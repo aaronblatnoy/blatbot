@@ -54,8 +54,11 @@ def settings_set(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def groups_list(store: Any) -> List[Dict[str, Any]]:
     """Every known group chat, across every channel, with its current response mode --
-    the console's per-chat speaking-rules list."""
-    return store.known_group_chats()
+    the console's per-chat speaking-rules list. Each carries its members (named from
+    People where matched) and, when the chat has no title of its own, a title made of
+    the members' first names (console/groups.py)."""
+    from . import groups as _groups
+    return _groups.groups_with_members(store)
 
 
 def groups_set_mode(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -72,7 +75,7 @@ def groups_set_mode(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
     events.publish("groups.changed", {"chat_id": chat_id, "response_mode": mode})
-    return {"ok": True, "groups": store.known_group_chats()}
+    return {"ok": True, "groups": groups_list(store)}
 
 
 class ValidationError(ValueError):
@@ -1249,7 +1252,9 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def _chat_labeler(store: Store) -> Callable[[str], str]:
-    groups = {g["chat_id"]: g["title"] for g in store.known_group_chats()}
+    known = store.known_group_chats()
+    groups = {g["chat_id"]: g["title"] for g in known}
+    raw_group_titles = {g["chat_id"]: f"{g.get('channel') or 'unknown'} group {g['chat_id']}" for g in known}
     names = store.console_chat_names()
     people_cache: Dict[str, str] = {}
 
@@ -1264,6 +1269,9 @@ def _chat_labeler(store: Store) -> Callable[[str], str]:
                 people_cache[pid] = "" if shown == pid else shown
             return people_cache[pid]
         if key in groups:
+            if groups[key] == raw_group_titles.get(key):
+                from . import groups as _groups
+                return _groups.member_title(_groups.group_members(store, key))
             return groups[key]
         if key in names:
             return names[key]
