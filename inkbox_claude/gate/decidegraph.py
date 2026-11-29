@@ -297,7 +297,8 @@ async def inherit_scopes(state: DecideState, config: RunnableConfig) -> Dict[str
     s = _s(config)
     from .scopes import SCOPES
     req, task = state["request"], state["task"]
-    inherited = [sc for sc in s.m.store.scopes_for_task(task["id"]) if sc in SCOPES]
+    # Only grants made in this same conversation: a group never inherits another chat's.
+    inherited = [sc for sc in s.m.store.scopes_for_task(task["id"], chat_id=s.history_chat()) if sc in SCOPES]
     if inherited:
         merged = list(req.scopes) + [sc for sc in inherited if sc not in req.scopes]
         if merged != req.scopes:

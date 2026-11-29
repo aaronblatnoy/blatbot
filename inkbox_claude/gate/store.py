@@ -538,6 +538,18 @@ _CONTACT_KINDS_SEED = [
 TASK_MEMORY_AGE = 21 * 24 * 3600    # finished tasks older than this are not shown
 OPEN_STATES = ("open", "waiting_aaron", "running")
 
+# The chat a task started in (its first event's chat), as a correlated subquery on `t`.
+_HOME_CHAT_SQL = ("(SELECT h.chat_id FROM task_events h WHERE h.task_id=t.id "
+                  "AND COALESCE(h.chat_id,'')<>'' ORDER BY h.id LIMIT 1)")
+
+
+def _task_text(text: Any) -> str:
+    """A task title or summary in the person's own words: never the bridge's group routing
+    label or its policy lines, including a label cut off before its closing bracket."""
+    from . import ownertext
+    out = " ".join(ownertext.strip_group_tag(str(text or "")).split())
+    return re.sub(r"^\s*\[(?:telegram|imessage|sms|whatsapp) group:[^\]]*\]\s*", "", out, flags=re.I).strip()
+
 
 @dataclass
 class Person:
@@ -3798,7 +3810,7 @@ class Store:
     def create_task(self, title: str, participants: Optional[List[Any]] = None) -> Dict[str, Any]:
         """Start a task. ``participants`` is a list of (raw_key, display) pairs or bare strings."""
         now = time.time()
-        title = " ".join((title or "").split())[:160] or "Untitled task"
+        title = _task_text(title)[:160] or "Untitled task"
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO tasks(key,display,title,state,created_at,updated_at) VALUES('','',?,?,?,?)",
@@ -4002,7 +4014,7 @@ class Store:
 
     def set_task_summary(self, task_id: int, summary: str) -> None:
         """The router's own plain-language description of where the task stands."""
-        summary = " ".join((summary or "").split())[:400]
+        summary = _task_text(summary)[:400]
         if not summary:
             return
         with self._lock:
@@ -4012,7 +4024,7 @@ class Store:
 
     def set_task_title(self, task_id: int, title: str) -> None:
         """Rename a task (the reply writer named it after it was created from the message)."""
-        title = " ".join((title or "").split())[:160]
+        title = _task_text(title)[:160]
         if not title:
             return
         with self._lock:
@@ -4047,13 +4059,18 @@ class Store:
             self._db.commit()
 
     def ledger_index(self, *, is_approver: bool, person: str = "", chat_id: str = "",
-                     thread_ids: Optional[List[int]] = None, now: Optional[float] = None) -> Dict[str, Any]:
-        """Read metadata only, through the live/activity index. Never fetch event bodies."""
+                     thread_ids: Optional[List[int]] = None, now: Optional[float] = None,
+                     home_chat: str = "") -> Dict[str, Any]:
+        """Read metadata only, through the live/activity index. Never fetch event bodies.
+        ``home_chat`` (a group): only tasks that started in that chat, nothing else."""
         from .ledger import index_entry
         cutoff = (time.time() if now is None else now) - 14 * 86400
         where = "t.state IN ('open','waiting_aaron','running')"
         args: List[Any] = []
-        if not is_approver:
+        if home_chat:
+            where += f" AND {_HOME_CHAT_SQL}=?"
+            args.append(home_chat)
+        elif not is_approver:
             keys = self.person_keys(person) if person else []
             access = ["EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.chat_id=?)"]
             args.append(chat_id)
@@ -4362,6 +4379,7 @@ class Store:
             sets, args = ["updated_at=?"], [now]
             if state:
                 sets.append("state=?"); args.append(state)
+            title = _task_text(title)[:160] if title else ""
             if title:
                 sets.append("title=?"); args.append(title)
             args.append(task_id)
@@ -4379,11 +4397,16 @@ class Store:
             r = self._db.execute("SELECT task_id FROM requests WHERE id=?", (rid,)).fetchone()
         return int(r["task_id"]) if r and r["task_id"] else None
 
-    def scopes_for_task(self, task_id: int) -> List[str]:
+    def scopes_for_task(self, task_id: int, chat_id: str = "") -> List[str]:
         """Every scope granted to any earlier request on this task, most recent first.
-        A follow-up ("try again", "yes do that") inherits these."""
+        A follow-up ("try again", "yes do that") inherits these. With ``chat_id`` only
+        requests made in that chat count: a group never inherits another chat's grants."""
         with self._lock:
-            rows = self._db.execute("SELECT scopes_json FROM requests WHERE task_id=? ORDER BY id DESC", (task_id,)).fetchall()
+            if chat_id:
+                rows = self._db.execute("SELECT scopes_json FROM requests WHERE task_id=? AND chat_id=? ORDER BY id DESC",
+                                        (task_id, chat_id)).fetchall()
+            else:
+                rows = self._db.execute("SELECT scopes_json FROM requests WHERE task_id=? ORDER BY id DESC", (task_id,)).fetchall()
         out: List[str] = []
         for r in rows:
             for sc in json.loads(r["scopes_json"] or "[]"):
@@ -4411,24 +4434,49 @@ class Store:
                     hits[tid] = hits.get(tid, 0) + 1
         return sorted(hits, key=lambda tid: -hits[tid])
 
-    def task_ids_for_chat(self, chat_id: str, limit: int = 3) -> List[int]:
-        """Tasks this thread has touched, most recent first."""
+    def task_ids_for_chat(self, chat_id: str, limit: int = 3, home_only: bool = False) -> List[int]:
+        """Tasks this thread has touched, most recent first. ``home_only``: only tasks
+        that started in this thread (what a group may see)."""
         with self._lock:
-            rows = self._db.execute(
-                "SELECT task_id, MAX(id) AS last FROM task_events WHERE chat_id=? GROUP BY task_id ORDER BY last DESC LIMIT ?",
-                (chat_id, limit),
-            ).fetchall()
+            if home_only:
+                rows = self._db.execute(
+                    "SELECT e.task_id, MAX(e.id) AS last FROM task_events e WHERE e.chat_id=? "
+                    "AND (SELECT h.chat_id FROM task_events h WHERE h.task_id=e.task_id "
+                    "AND COALESCE(h.chat_id,'')<>'' ORDER BY h.id LIMIT 1)=? "
+                    "GROUP BY e.task_id ORDER BY last DESC LIMIT ?",
+                    (chat_id, chat_id, limit),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT task_id, MAX(id) AS last FROM task_events WHERE chat_id=? GROUP BY task_id ORDER BY last DESC LIMIT ?",
+                    (chat_id, limit),
+                ).fetchall()
         return [int(r["task_id"]) for r in rows]
 
-    def task_with_events(self, task_id: int, limit: int = 8) -> Optional[Dict[str, Any]]:
+    def task_home_chat(self, task_id: int) -> str:
+        """The chat a task started in: where its first event was written. "" when it has none."""
+        with self._lock:
+            r = self._db.execute(
+                "SELECT chat_id FROM task_events WHERE task_id=? AND COALESCE(chat_id,'')<>'' ORDER BY id LIMIT 1",
+                (task_id,)).fetchone()
+        return str(r["chat_id"]) if r else ""
+
+    def task_with_events(self, task_id: int, limit: int = 8, only_chat: str = "") -> Optional[Dict[str, Any]]:
+        """A task with its latest events. ``only_chat``: only events written in that chat,
+        so a group's prompt never carries what was said in another conversation."""
         d = self.get_task(task_id)
         if not d:
             return None
         with self._lock:
-            ev = self._db.execute(
-                "SELECT kind,chat_id,request_id,text,created_at FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT ?",
-                (task_id, limit),
-            ).fetchall()
+            if only_chat:
+                ev = self._db.execute(
+                    "SELECT kind,chat_id,request_id,text,created_at FROM task_events WHERE task_id=? AND chat_id=? "
+                    "ORDER BY id DESC LIMIT ?", (task_id, only_chat, limit)).fetchall()
+            else:
+                ev = self._db.execute(
+                    "SELECT kind,chat_id,request_id,text,created_at FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT ?",
+                    (task_id, limit),
+                ).fetchall()
         d["events"] = [dict(e) for e in reversed(ev)]
         return d
 
@@ -4443,7 +4491,8 @@ class Store:
     def ledger_context_for_execution(self, task_id: int, message: str, *, recent: int = 6,
                                      match_cap: int = 6, budget_chars: int = 4000,
                                      pool_limit: int = 40,
-                                     now: Optional[float] = None) -> Tuple[str, Dict[str, int]]:
+                                     now: Optional[float] = None,
+                                     only_chat: str = "") -> Tuple[str, Dict[str, int]]:
         """One task's ledger for an executor run: the most recent `recent`
         events, plus up to `match_cap` older events that share a real word with
         `message`, instead of the whole history every event-kind carries.
@@ -4452,7 +4501,7 @@ class Store:
         (text, info); `info` is counts only -- pool size and how many events
         were kept/dropped -- never event text, for the caller to log."""
         from . import relevance
-        t = self.task_with_events(task_id, limit=pool_limit)
+        t = self.task_with_events(task_id, limit=pool_limit, only_chat=only_chat)
         if not t:
             return "", {"pool": 0, "kept": 0, "dropped": 0, "matched": 0}
         now = now or time.time()
@@ -4493,9 +4542,9 @@ class Store:
                 "matched": len(kept & set(matched_idx))}
         return "\n".join(lines), info
 
-    def task_memory_for_task(self, task_id: int, now: Optional[float] = None) -> str:
-        """One task's ledger, for the executor's context."""
-        t = self.task_with_events(task_id, limit=12)
+    def task_memory_for_task(self, task_id: int, now: Optional[float] = None, only_chat: str = "") -> str:
+        """One task's ledger, for the executor's context. ``only_chat``: that chat's events only."""
+        t = self.task_with_events(task_id, limit=12, only_chat=only_chat)
         if not t:
             return ""
         now = now or time.time()

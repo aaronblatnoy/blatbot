@@ -61,6 +61,20 @@ _NATIVE_POLICY_STARTS = (
     "Treat ordinary group chatter as context only.",
     "If no visible reply is warranted, return exactly [SILENT].",
 )
+# The same policy, sentence by sentence, for text whose lines were already joined into one
+# (a task title): the policy is cut sentence by sentence, never the person's words after it.
+_NATIVE_POLICY_SENTENCES = tuple(
+    f"Group {surface} response policy: you receive every message in this group so you can track context."
+    for surface in ("WhatsApp", "iMessage", "SMS")) + (
+    "Reply only when the latest message clearly addresses this Inkbox agent, asks it to act, or a visible "
+    "answer would be expected from the agent.",
+    "Treat ordinary group chatter as context only.",
+    "If no visible reply is warranted, return exactly [SILENT].",
+)
+# A native marker cut off before its closing "]" (a title stored cut at 160 characters,
+# 2026-11-28 T262): everything there is the marker, none of it is the person's words.
+_NATIVE_TAG_OPEN_RE = re.compile(r"^\s*\[inkbox:group_(?:whatsapp|imessage|sms)\b", re.I)
+_LEGACY_TAG_OPEN_RE = re.compile(r"^\s*\[(?:telegram|imessage|sms|whatsapp) group:[^\]]*$", re.I)
 _DASH_RE = re.compile(r"[ \t]*[—―][ \t]*")
 _EN_DASH_SPACED_RE = re.compile(r"[ \t]+–[ \t]+")
 _SPACES_RE = re.compile(r"[ \t]+")
@@ -101,9 +115,29 @@ def split_group_tag(text: object) -> Tuple[str, str, str]:
         g = _NATIVE_GROUP_RE.search(inner)
         f = _NATIVE_FROM_RE.search(inner)
         rest = [ln for ln in raw[native.end():].split("\n")]
-        while rest and (not rest[0].strip() or rest[0].strip().startswith(_NATIVE_POLICY_STARTS)):
-            rest.pop(0)
+        while rest:
+            head = rest[0].strip()
+            if not head:
+                rest.pop(0)
+                continue
+            cut = next((s for s in _NATIVE_POLICY_SENTENCES if head.startswith(s)), None)
+            if cut is not None:
+                rest[0] = head[len(cut):]
+                continue
+            if head.startswith(_NATIVE_POLICY_STARTS) or (
+                    "\n" not in raw[native.end():].strip() and any(s.startswith(head) for s in _NATIVE_POLICY_SENTENCES)):
+                # A policy line, or (in text joined onto one line and cut short) what is
+                # left of one: the start of a policy sentence and nothing after it.
+                rest.pop(0)
+                continue
+            break
         return (g.group(1) or g.group(2) or "").strip() if g else "", f.group(1) if f else "", "\n".join(rest).strip()
+    if _NATIVE_TAG_OPEN_RE.match(raw):
+        # The marker never closed: the text is all marker. Who sent it is still readable.
+        f = _NATIVE_FROM_RE.search(raw)
+        return "", f.group(1) if f else "", ""
+    if _LEGACY_TAG_OPEN_RE.match(raw):
+        return "", "", ""
     m = _GROUP_TAG_RE.match(raw)
     if not m:
         return "", "", raw.strip()

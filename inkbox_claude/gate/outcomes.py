@@ -235,9 +235,9 @@ def _schedule_origin(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
     if not target:
         return None
     title = " ".join(str(meta.get("group_title") or "").split())
-    who = f'the "{title}" group' if title else "Aaron"
-    from .manager import OWNER_THREAD
     group = _is_group(meta)
+    who = f'the "{title}" group' if title else ("the group chat" if group else "Aaron")
+    from .manager import OWNER_THREAD
     return _route_dest(target, mode, meta, who, record=target if group else OWNER_THREAD,
                        requester=True, owner=not group, group=group)
 
@@ -290,7 +290,10 @@ def _to_requester(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, A
     from .manager import OWNER_THREAD
     record = OWNER_THREAD if (owner and not group) else req.chat_id
     title = " ".join(str(meta.get("group_title") or "").split())
-    who = (f'the "{title}" group' if group and title else
+    # A group is named as the group, never as the person who wrote in it: an untitled group
+    # read "sent to Aaron Blatnoy" in the log and the notice when it went to the group
+    # (2026-11-28, #655), which looked like a reply to his own chat.
+    who = (f'the "{title}" group' if group and title else "the group chat" if group else
            "Aaron" if owner else (req.sender_name or "the person who asked"))
     return _route_dest(req.chat_id, mode, meta, who, record=record, requester=True,
                        owner=owner and not group, group=group)

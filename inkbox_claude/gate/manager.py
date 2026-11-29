@@ -25,6 +25,7 @@ from .jevagent import JevAgent, enabled as jev_agent_enabled
 from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
 from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
+from .scopes import DEFAULT_SCOPES, needs_asking
 from .store import Person, Request, Store, TaskRequired, task_key
 from .schedules import ScheduleService, starts_unasked
 from . import schedprop
@@ -406,6 +407,37 @@ class GateSession:
         """Whose own tasks join the ledger: the sender's in a direct chat, nobody's in a group."""
         return "" if self.in_group() else self._sender()
 
+    def history_chat(self) -> str:
+        """The one chat task history may come from on this turn: a group's own chat in a
+        group (whoever speaks, Aaron included), "" (no filter) anywhere else. Everything a
+        group run reads can end up in a reply the whole group sees (2026-11-28: a run for
+        Aaron and Mimi's chat was handed T262, which held other group chats' messages)."""
+        return self.record_id if self.in_group() else ""
+
+    def may_link(self, task: Optional[Dict[str, Any]]) -> bool:
+        """Whether this turn may put a message on `task` or read its history. Aaron in his
+        own chat: any task. In a group: only a task that started in that same group. In
+        anyone else's direct chat: never a task that started in a group. A task's chat is
+        where its first event was written (store.task_home_chat), so a task that later
+        collected messages elsewhere still belongs to the chat it started in."""
+        if not task or not task.get("id"):
+            return False
+        if self.reads_all_tasks():
+            return True
+        home = self.m.store.task_home_chat(int(task["id"]))
+        if self.in_group():
+            # A task with nothing on it yet holds no one's history; its first event makes
+            # this group its home.
+            return home in ("", self.record_id)
+        return not home or not knowledge.chat_is_group(self.m.store, home)
+
+    def _own_history(self, task: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """`task` with only this chat's events when history is limited to one chat."""
+        chat = self.history_chat()
+        if task and chat and task.get("events") is not None:
+            task = dict(task, events=[e for e in task.get("events") or [] if e.get("chat_id") == chat])
+        return task
+
     def memory_groups(self) -> Optional[List[str]]:
         """The long-term memory groups this turn's reader may search (None = all, owner only).
         The rule lives in graphmem.readable_groups; this only hands it who is asking."""
@@ -478,7 +510,8 @@ class GateSession:
         log conversation onto the task it most likely concerns. Never creates one."""
         if self.is_approver():
             return None
-        found = self.m.store.tasks_for_person(self._sender(), open_only=True, limit=1)
+        found = [t for t in self.m.store.tasks_for_person(self._sender(), open_only=True, limit=8)
+                 if self.may_link(t)]
         return found[0] if found else None
 
     def _ensure_inbound_on_task(self, task: Dict[str, Any], body: str) -> None:
@@ -619,6 +652,8 @@ class GateSession:
                 kw["any_of"] = [to_kw(sub) for sub in tq.any_of]
             return kw
         res = self.m.store.query_tasks(**to_kw(q))
+        kept_tasks = [self._own_history(t) for t in res["tasks"] if self.may_link(t)]
+        res = {"tasks": kept_tasks, "total": max(len(kept_tasks), res["total"] - (len(res["tasks"]) - len(kept_tasks)))}
         self._found_task_ids = [int(t["id"]) for t in res["tasks"]]
         shown = [t for t in res["tasks"] if f"Task T{t['id']} " not in in_view]
         logger.info("[gate %s] task query -> %d match(es), %d new to the router", self.chat_id, res["total"], len(shown))
@@ -633,7 +668,8 @@ class GateSession:
             self._found_task_ids = [int(t["id"]) for t in shown]
             self._ledger_selected_ids = kept
             self._ledger_candidates = [t for t in self._ledger_candidates if t["id"] in kept]
-            self._ledger_memory = "\n\n".join(self.m.store.task_memory_for_task(tid) for tid in kept) or "(no tasks on record)"
+            self._ledger_memory = "\n\n".join(self.m.store.task_memory_for_task(tid, only_chat=self.history_chat())
+                                               for tid in kept) or "(no tasks on record)"
         text = self.m.store.render_tasks(shown)
         if res["total"] > len(res["tasks"]):
             text += f"\n\n({res['total'] - len(res['tasks'])} more matched; narrow the lookup to see them)"
@@ -645,12 +681,12 @@ class GateSession:
         full-text hits on the message's own words, and the lookup's finds. Scored by how
         many signals agree plus recency, capped at 25 cards for the pick."""
         if hasattr(self, "_ledger_candidates"):
-            candidates = list(self._ledger_candidates)
+            candidates = [t for t in self._ledger_candidates if self.may_link(t)]
             existing = {t["id"] for t in candidates}
             for tid in self._found_task_ids:
                 if tid not in existing:
                     task = self.m.store.get_task(tid)
-                    if task:
+                    if task and self.may_link(task):
                         candidates.append(task)
             return candidates
         approver = self.reads_all_tasks()
@@ -666,7 +702,7 @@ class GateSession:
         if not approver and not group:
             for t in self.m.store.tasks_for_person(self._sender(), open_only=False, limit=6):
                 add(int(t["id"]), 3.0)
-        for i, tid in enumerate(self.m.store.task_ids_for_chat(self.record_id)):
+        for i, tid in enumerate(self.m.store.task_ids_for_chat(self.record_id, home_only=group)):
             add(tid, 3.0 - i * 0.5)                                   # locality: what this chat was on
         for tid in self.m.store.task_ids_for_thread(self.thread_key()):
             add(tid, 1.5)
@@ -697,14 +733,14 @@ class GateSession:
         for tid in self._found_task_ids:
             add(tid, 2.0)
         ranked = sorted(order, key=lambda tid: -score[tid])
-        if group:
-            # Names in the message can match anyone's tasks; a group keeps only its own.
-            own = set(self.m.store.task_ids_for_chat(self.record_id, limit=200))
-            ranked = [tid for tid in ranked if tid in own]
         out: List[Dict[str, Any]] = []
-        for tid in ranked[:25]:
-            t = self.m.store.task_with_events(tid, limit=4)
-            if t and t["state"] != "closed":
+        for tid in ranked:
+            if len(out) >= 25:
+                break
+            # Names in the message can match anyone's tasks; a group keeps only its own,
+            # and reads only what was said in it.
+            t = self.m.store.task_with_events(tid, limit=4, only_chat=self.history_chat())
+            if t and t["state"] != "closed" and self.may_link(t):
                 out.append(t)
         return out
 
@@ -737,8 +773,10 @@ class GateSession:
     def _peek_task(self, out: RouterOutput) -> Optional[Dict[str, Any]]:
         c = (out.task or "").strip().lower()
         if c.startswith("t") and c[1:].isdigit():
-            return self.m.store.get_task(int(c[1:]))
-        found = self.m.store.tasks_for_person(self._sender(), open_only=True, limit=1) if not self.is_approver() else []
+            t = self.m.store.get_task(int(c[1:]))
+            return t if self.may_link(t) else None
+        found = ([t for t in self.m.store.tasks_for_person(self._sender(), open_only=True, limit=8) if self.may_link(t)]
+                 if not self.is_approver() else [])
         return found[0] if found else None
 
     def build_task_prompt(self, body: str, history: List[Dict[str, Any]], task: Dict[str, Any]) -> str:
@@ -749,7 +787,8 @@ class GateSession:
         # Whole messages, not clipped ones: a half-read line is worse than a missing one,
         # and the window matches what the judgments upstream were given.
         convo = "\n".join(f"[{m.get('kind')}] {str(m.get('text') or '')}" for m in history[-20:]) or "(none)"
-        ledger = self.m.store.task_memory_for_task(int(task["id"])) or "(new task, no events yet)"
+        ledger = (self.m.store.task_memory_for_task(int(task["id"]), only_chat=self.history_chat())
+                  or "(new task, no events yet)")
         recalled = str(getattr(self, "_graph_memory", "") or "")
         recalled = f"--- {recalled}\n\n" if recalled else ""
         subject = str((self.reply_meta or {}).get("subject") or "").strip()
@@ -776,7 +815,7 @@ class GateSession:
             + (f"Subject: {subject}\n" if subject else "")
             + f"\n--- THEIR MESSAGE (verbatim) ---\n{body.strip()}\n"
             + _what_it_answers(body, history)
-            + _what_it_supplies(body, _last_failed_run(self.m.store, task))
+            + _what_it_supplies(body, _last_failed_run(self.m.store, task, only_chat=self.history_chat()))
             + "\n"
             f"--- RECENT CONVERSATION WITH THEM ---\n{convo}\n\n"
             + (f"{self.chat_context}\n\n" if self.chat_context else "")
@@ -926,7 +965,8 @@ class GateSession:
                 await self.jev_knowledge(out)
                 # A follow-up on a task keeps the tools its earlier requests had: "try again"
                 # carries no words for the scope judgment, but the task history does.
-                inherited = [sc for sc in self.m.store.scopes_for_task(task["id"]) if sc in SCOPES]
+                inherited = [sc for sc in self.m.store.scopes_for_task(task["id"], chat_id=self.history_chat())
+                             if sc in SCOPES]
                 if inherited:
                     merged = list(out.request.scopes) + [sc for sc in inherited if sc not in out.request.scopes]
                     if merged != out.request.scopes:
@@ -1109,11 +1149,13 @@ class GateSession:
         start = time.monotonic()
         result = self.m.store.ledger_index(
             is_approver=self.reads_all_tasks(), person=self.ledger_person(), chat_id=self.record_id,
-            thread_ids=self.m.store.task_ids_for_thread(self.thread_key()))
+            thread_ids=self.m.store.task_ids_for_thread(self.thread_key()), home_chat=self.history_chat())
+        if not self.reads_all_tasks():
+            result = dict(result, tasks=[t for t in result["tasks"] if self.may_link(t)])
         entries = result["tasks"]
         index = render_index(entries)
         self._ledger_fast_id = continuation_id(
-            message, entries, self.m.store.task_ids_for_chat(self.record_id), history)
+            message, entries, self.m.store.task_ids_for_chat(self.record_id, home_only=self.in_group()), history)
         timings = {"index": round(time.monotonic() - start, 3)}
         return {"start": start, "result": result, "entries": entries, "index": index, "timings": timings}
 
@@ -1236,7 +1278,7 @@ class GateSession:
         self._ledger_candidates = [t for tid in ids for t in entries if t["id"] == tid]
         self._found_task_ids = []
         load_start = time.monotonic()
-        blocks = [self.m.store.task_memory_for_task(tid) for tid in ids]
+        blocks = [self.m.store.task_memory_for_task(tid, only_chat=self.history_chat()) for tid in ids]
         self._ledger_memory = "\n\n".join(block for block in blocks if block) or "(no tasks on record)"
         timings["bodies"] = round(time.monotonic() - load_start, 3)
         timings["total"] = round(time.monotonic() - start, 3)
@@ -1257,9 +1299,11 @@ class GateSession:
         # Synchronous callers have no message to judge. Keep a bounded metadata fallback.
         result = self.m.store.ledger_index(is_approver=self.reads_all_tasks(), person=self.ledger_person(),
                                           chat_id=self.record_id,
-                                          thread_ids=self.m.store.task_ids_for_thread(self.thread_key()))
-        return "\n\n".join(self.m.store.task_memory_for_task(t["id"])
-                             for t in result["tasks"][:3]) or "(no tasks on record)"
+                                          thread_ids=self.m.store.task_ids_for_thread(self.thread_key()),
+                                          home_chat=self.history_chat())
+        tasks = [t for t in result["tasks"] if self.may_link(t)]
+        return "\n\n".join(self.m.store.task_memory_for_task(t["id"], only_chat=self.history_chat())
+                             for t in tasks[:3]) or "(no tasks on record)"
 
     # -- gateway interface ---------------------------------------------------
     async def handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
@@ -1973,8 +2017,10 @@ class GateSession:
         preflight: Optional[Dict[str, Any]] = None
         if system_note:
             # A result belongs to the task just completed, even when it has left the live index.
-            ids = self.m.store.task_ids_for_chat(self.record_id, limit=3)
-            memory = "\n\n".join(self.m.store.task_memory_for_task(tid) for tid in ids) or "(no tasks on record)"
+            ids = [tid for tid in self.m.store.task_ids_for_chat(self.record_id, limit=3, home_only=self.in_group())
+                   if self.may_link({"id": tid})]
+            memory = "\n\n".join(self.m.store.task_memory_for_task(tid, only_chat=self.history_chat())
+                                   for tid in ids) or "(no tasks on record)"
         else:
             prepared = self.prepare_task_index(prior, message)
             graph_on = (os.getenv("GATE_DECIDE_GRAPH") or "1").strip().lower() not in ("0", "false", "no")
@@ -2192,14 +2238,18 @@ class GateSession:
         if not approver:
             t = self.trust()
             allowed = set(t.get("scopes") or [])
-            trusted = bool(allowed) and set(out.request.scopes or []) <= allowed
+            # Reading the public web is every run's (scopes.DEFAULT_SCOPES): on its own it
+            # never asks Aaron, in a group or anywhere else. Anything beyond it still does.
+            beyond = set(needs_asking(out.request.scopes or []))
+            trusted = beyond <= allowed and (bool(allowed) or not beyond)
             if trusted:
                 logger.info("[gate %s] %s is trusted for %s; running without asking Aaron",
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
         req, created = self.m.store.create_request_once(
             chat_id=self.chat_id, sender=self._sender(), sender_name=self._sender_name(), mode=self.mode,
             subject=str(self.reply_meta.get("subject") or ""), original_message=body,
-            summary=ownertext.strip_group_tag(out.request.summary) or out.request.summary,
+            summary=(ownertext.strip_group_tag(out.request.summary)
+                     or wording.fallback_title_from_message(body)),
             scopes=out.request.scopes, prompt=out.request.prompt,
             state="approved" if (approver or trusted) else "pending", task_id=task["id"],
             inbound_id=self.inbound_id,
@@ -2505,7 +2555,7 @@ def _what_it_answers(body: str, history: List[Dict[str, Any]]) -> str:
     return ""
 
 
-def _last_failed_run(store: Any, task: Optional[Dict[str, Any]]) -> str:
+def _last_failed_run(store: Any, task: Optional[Dict[str, Any]], only_chat: str = "") -> str:
     """What the task's most recent run said when it failed, or "" when its last run
     succeeded or nothing has run. Read from the store, since the task dict a turn
     carries does not always come with its events."""
@@ -2513,7 +2563,8 @@ def _last_failed_run(store: Any, task: Optional[Dict[str, Any]]) -> str:
     if not tid:
         return ""
     try:
-        full = store.task_with_events(tid, limit=12) or {}
+        full = (store.task_with_events(tid, limit=12, only_chat=only_chat) if only_chat
+                else store.task_with_events(tid, limit=12)) or {}
     except Exception:
         return ""
     for e in reversed(full.get("events") or []):
@@ -3590,6 +3641,9 @@ class GateSessionManager:
     def format_request(self, req: Request, revised: bool = False) -> str:
         group, tagged_from, original = ownertext.split_group_tag(req.original_message or "")
         _, _, summary = ownertext.split_group_tag(req.summary or "")
+        # The person's own words: a summary that was only the routing label (cut off, so
+        # nothing is left once it is removed) falls back to what they actually wrote.
+        summary = summary or original or wording.fallback_title_from_message(req.original_message or "")
         name = ownertext.person(req.sender_name or tagged_from, req.sender)
         facts = [("Where", ownertext.where(req.mode, group)), ("Wants", summary),
                  ("Subject", req.subject or "")]
@@ -3635,6 +3689,12 @@ class GateSessionManager:
             if cand and cand["state"] != "closed":
                 allowed = (approver or self.store.is_participant(cand["id"], sender)
                            or cand["id"] in self.store.task_ids_for_thread(session.thread_key()))
+                if allowed and not session.may_link(cand):
+                    # A task that started in another chat: a group never joins it, and
+                    # nobody's direct chat joins a group's task (2026-11-28, T262).
+                    logger.warning("[gate] T%s started in another chat; %s starts a new task instead",
+                                   cand["id"], session.chat_id)
+                    allowed = False
                 if allowed:
                     chosen = cand
                 else:
@@ -3644,7 +3704,8 @@ class GateSessionManager:
             # No explicit choice: continue the most recent open task of the person this
             # concerns (the sender, or the named counterpart when Aaron is asking).
             person = counterpart if (approver and counterpart) else ("" if approver else sender)
-            found = self.store.tasks_for_person(person, open_only=True, limit=1) if person else []
+            found = ([t for t in self.store.tasks_for_person(person, open_only=True, limit=8) if session.may_link(t)]
+                     if person else [])
             if found:
                 chosen = found[0]
         if chosen is None:
@@ -3890,7 +3951,7 @@ class GateSessionManager:
             logger.warning("[gate] #%s could not read role access: %s", req.id, exc)
             role_scopes = set()
         in_group = knowledge.chat_is_group(self.store, req.chat_id)
-        covered = [s for s in wanted if not (in_group and knowledge.is_vault_scope(s)) and (
+        covered = [s for s in wanted if s in DEFAULT_SCOPES or not (in_group and knowledge.is_vault_scope(s)) and (
                    s in role_scopes or (_owner_request(self, req) and s not in EXPLICIT_ONLY_SCOPES))]
         uncovered = [s for s in wanted if s not in covered]
         if covered:
@@ -4171,6 +4232,20 @@ class GateSessionManager:
             return {"ok": True, "state": "pending", "error": ""}
         return {"ok": False, "error": f"unknown decision {decision!r}", "state": req.state}
 
+    def _not_pending_text(self, number: int, pending: List[Request], session: GateSession) -> str:
+        """The reply to "#<n> yes" when #<n> is not waiting: the handles that are. In a
+        group only that group's own, so nothing about another chat is said there."""
+        if session.in_group():
+            here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
+            pending = [p for p in pending if p.chat_id == here]
+        waiting = sorted({p.id for p in pending}, reverse=True)
+        if not waiting:
+            return f"#{number} isn't waiting on you, and nothing else is."
+        if len(waiting) == 1:
+            return f"#{number} isn't waiting on you. #{waiting[0]} is: reply #{waiting[0]} yes / no."
+        return (f"#{number} isn't waiting on you. Waiting: " + ", ".join(f"#{n}" for n in waiting[:6])
+                + ". Reply with one of those and yes / no.")
+
     async def handle_approver_command(self, session: GateSession, text: str) -> bool:
         """Parse Aaron's reply as a gate command. Returns True if consumed."""
         from . import suggestions as _suggestions
@@ -4209,6 +4284,16 @@ class GateSessionManager:
                         await self.send_to_approver(out["error"])
                     return True
         m = re.match(r"^\s*#?(\d+)\s*[:\-]?\s*(.*)$", t, re.S)
+        handle = re.match(r"^\s*#(\d+)\s*[:\-]?\s*(.*?)[.!]*\s*$", t, re.S)
+        if handle and not any(p.id == int(handle.group(1)) for p in pending):
+            word = handle.group(2).strip().lower()
+            if word in _YES or word in _NO or re.match(r"^edit\s*:", word):
+                # "#65 yes" when #65 is not waiting on him is a typo for a handle that is,
+                # never a new message to act on (2026-11-28: his "#65 yes" for #655 became
+                # #656 and re-ran the group's question in his own chat).
+                await session.send_to_sender(self._not_pending_text(int(handle.group(1)), pending, session),
+                                             role="answer")
+                return True
         req: Optional[Request] = None
         rest = t
         if m and any(p.id == int(m.group(1)) for p in pending):
@@ -5096,7 +5181,8 @@ class GateSessionManager:
         if tid:
             ledger_budget = max(1500, int(int(_settings.get("GATE_CONTEXT_BUDGET_CHARS") or 8000) * 0.4))
             context, ledger_info = self.store.ledger_context_for_execution(
-                tid, req.original_message or req.prompt or "", budget_chars=ledger_budget)
+                tid, req.original_message or req.prompt or "", budget_chars=ledger_budget,
+                only_chat=req.chat_id if knowledge.chat_is_group(self.store, req.chat_id) else "")
         else:
             context = ""
         ledger_chars = len(context)

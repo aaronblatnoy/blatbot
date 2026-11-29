@@ -493,8 +493,21 @@ BLATBOT_ADMIN_TOOLS: List[str] = [
 
 _generated_tools_for = tools_for
 
+# Reading the public web is every run's without asking (Aaron, 2026-11-28: "internet search
+# should be default on" / "i don't need a ping every time for that"): searching and reading
+# public pages, never acting on them. Granted to every run whatever its judged scopes, and
+# never on its own a reason to ask Aaron. browser_act, sends, Drive, mail and the rest keep
+# their approval rules.
+DEFAULT_SCOPES: List[str] = [s for s in ("web", "browser_read") if s in SCOPES]
+
+
+def needs_asking(scopes: List[str]) -> List[str]:
+    """The scopes in `scopes` that are not every run's by default."""
+    return [s for s in (scopes or []) if s not in DEFAULT_SCOPES]
+
 
 def tools_for(scopes: List[str]) -> List[str]:
+    scopes = list(scopes or []) + [s for s in DEFAULT_SCOPES if s not in (scopes or [])]
     out = _generated_tools_for(scopes)
     if BLATBOT_ADMIN_SCOPE in (scopes or []):
         out += [t for t in BLATBOT_ADMIN_TOOLS if t not in out]
