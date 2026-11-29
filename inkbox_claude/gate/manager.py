@@ -1956,12 +1956,12 @@ class GateSession:
             prior, message = history[:-1], body  # the new inbound is already stored last
         self._image_notes = ""
         if not system_note:
-            # An attached image is what a bare "do this" points at, so the judges below must
-            # read it: wait (bounded) for the local vision model, and give them its reading.
+            # An attached image is what a bare "do this" points at. Never wait for the vision
+            # model (about 20 s): give the judges its reading only when it is already there.
             from .. import imagememory
             images = imagememory.attached_images(body)
             if images:
-                self._image_notes = await imagememory.wait_descriptions(images)
+                self._image_notes = imagememory.descriptions_now(images)
                 if self._image_notes:
                     message = f"{body}\n\n{imagememory.NOTE_MARK}:\n{self._image_notes}\n]"
         # Long-term memory: facts from the graph that match this message, however old.
