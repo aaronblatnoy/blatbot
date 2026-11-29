@@ -1103,9 +1103,10 @@ class TaskPicker:
                             "already has tasks.",
                             f"Choose {NO_TASK} only when nothing needs doing or tracking.",
                             "When `new_message` is a bare instruction (\"do this\", \"execute this task\") "
-                            "and an attached image's reading is appended in brackets, the image is the task: "
-                            f"if what it shows is not the work of a listed task, choose {NEW}, never the "
-                            "nearest listed task.",
+                            "with a file attached (an attachments note, and sometimes the file's reading in "
+                            f"brackets), the attachment is the task: choose {NEW}, unless the message itself "
+                            "names a listed task or the attachment's reading shows that task's work. Never "
+                            "pick the nearest listed task just because it is the only one.",
                             "`router_suggestion` is a hint from another model and may be wrong.",
                         ],
                     },

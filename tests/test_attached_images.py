@@ -45,14 +45,9 @@ def test_attached_image_is_in_first_turn_and_readable(tmp_path, monkeypatch):
     assert decide(str(tmp_path / "media" / ".." / "secret.png")) == "deny"
 
 
-def test_waits_for_the_description(tmp_path, monkeypatch):
+def test_description_is_used_only_when_already_there(tmp_path, monkeypatch):
     shot, _ = _setup(tmp_path, monkeypatch)
-
-    async def go():
-        async def slow():
-            await asyncio.sleep(0.05)
-            imagememory._described[str(shot)] = "Texts about a sweet treat in Winter Park"
-        imagememory._reading[str(shot)] = asyncio.ensure_future(slow())
-        return await imagememory.wait_descriptions([str(shot)], timeout=2)
-
-    assert "Winter Park" in asyncio.run(go())
+    imagememory._described.pop(str(shot), None)
+    assert imagememory.descriptions_now([str(shot)]) == ""      # never waits for the vision model
+    imagememory._described[str(shot)] = "Texts about a sweet treat in Winter Park"
+    assert "Winter Park" in imagememory.descriptions_now([str(shot)])

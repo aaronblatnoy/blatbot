@@ -67,15 +67,9 @@ def attached_images(text: str) -> List[str]:
     return chatfiles.image_paths(text)
 
 
-async def wait_descriptions(paths: List[str], timeout: float = 35.0) -> str:
-    """What the vision model made of each of these images, waiting up to `timeout` seconds
-    for any still being read. "" for the ones it could not read in time."""
-    pending = [_reading[p] for p in paths if p in _reading and not _reading[p].done()]
-    if pending:
-        try:
-            await asyncio.wait_for(asyncio.shield(asyncio.gather(*pending, return_exceptions=True)), timeout)
-        except Exception:  # noqa: BLE001 - a slow description never holds up the turn
-            pass
+def descriptions_now(paths: List[str]) -> str:
+    """What the vision model has already made of each of these images. Never waits: a
+    reading still in progress is simply left out of this turn."""
     return "\n".join(f'{Path(p).name}: {_described[p]}' for p in paths if _described.get(p))
 
 
