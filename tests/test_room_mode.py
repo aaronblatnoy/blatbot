@@ -349,3 +349,22 @@ def test_groups_set_mode_requires_chat_id(tmp_path):
     store = make_store(tmp_path)
     with pytest.raises(console_api.ValidationError):
         console_api.groups_set_mode(store, {"response_mode": "mention"})
+
+
+def test_groups_list_names_unnamed_imessage_group_and_lists_members(tmp_path):
+    from inkbox_claude.console import api as console_api
+    store = make_store(tmp_path)
+    store.set_trust("+14078088771", person="Aaron Blatnoy", role="friend")
+    store.set_trust("+14075347508", person="Mimi Blatnoy", role="friend")
+    store.set_thread("imessage:abc", "idle", "imessage", {"conversation_kind": "group", "conversation_id": "abc"})
+    store.add_message("imessage:abc", "inbound",
+                      "[inkbox:group_imessage conversation_id=abc from=+14078088771 "
+                      "participants=+14075347508,+14078088771,+19995550100 reply_mode=conversation_id]\nhi", "imessage")
+    row = next(r for r in console_api.groups_list(store) if r["chat_id"] == "imessage:abc")
+    assert row["title"] == "Aaron, Mimi, +1 (999) 555-0100"
+    assert "abc" not in row["title"]
+    by_name = {m["name"]: m for m in row["members"]}
+    assert by_name["Aaron Blatnoy"]["person_id"] and by_name["Mimi Blatnoy"]["person_id"]
+    assert by_name["+1 (999) 555-0100"]["person_id"] == ""
+    assert by_name["Blatbot"]["is_blatbot"] is True
+    assert row["member_count"] == 4
