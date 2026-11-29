@@ -61,6 +61,12 @@ def access_description(request: Any) -> str:
             f"You can ask for: {listed or 'nothing further'}.")
 
 
+NO_SUCH_ACCESS = ("No such access exists here, and asking again will not create it. Do not ask for access again. "
+                  "Work with what you have (long-term memory facts and the public web), give the person what "
+                  "those actually contain, and say plainly which file or system you could not open. Never "
+                  "offer a file name as if it were the notes.")
+
+
 def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
     from .settings import get
     try:
@@ -94,7 +100,7 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
             if any(w in str(n).lower() for n in names for w in ("telegram", "send", "message", "post")):
                 return ("Sending needs no access. Call send_message: to is a person's name or a group chat's "
                         "name (Telegram groups included), and it goes out on the right surface.")
-            return "Unknown access name. Valid names: " + ", ".join(choices)
+            return NO_SUCH_ACCESS + " Valid names: " + ", ".join(choices)
         why = " ".join(str(args.get("why") or "").replace("—", ", ").split())[:500].strip()
         if not why:
             return "Say in one sentence why this task needs that access."
@@ -702,7 +708,13 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
         n = 15
     facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups)
     text = graphmem.render(facts)
-    return text or f"No remembered facts match {query!r}."
+    if not text:
+        return f"No remembered facts match {query!r}."
+    if re.search(r"\.(?:md|pdf|docx?|xlsx?|pptx?|txt|csv)\b", text, re.I):
+        text += ("\n\nA fact that names a file is not the file's content. If you have no tool that opens that "
+                 "file, do not offer its name as the deliverable and do not ask for access to it: answer from "
+                 "the facts above and say plainly that you could not open the file.")
+    return text
 
 
 def _vault_path(rel: str) -> Path:

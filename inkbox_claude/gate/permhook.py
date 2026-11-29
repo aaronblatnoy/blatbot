@@ -150,7 +150,7 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         if any(n in (req.status or {}).get("access_refused", []) for n in names):
             return "deny", "Aaron already refused that access for this task. Finish with what you have.", "access"
         if any(n not in choices for n in names):
-            return "deny", "Unknown access name. Finish with what you have.", "access"
+            return "deny", hosttools.NO_SUCH_ACCESS, "access"
         if not str(args.get("why") or "").strip():
             return "deny", "Say in one sentence why this task needs that access.", "access"
         # An access ask always ends the run here. What this person's role and their own

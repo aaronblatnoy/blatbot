@@ -124,6 +124,35 @@ async def _call(method: str, payload: Dict[str, Any], timeout: float = 20.0) -> 
     return data.get("result") or {}
 
 
+# Telegram turns any word ending in a real top-level domain into a web link, and ".md" (Moldova),
+# ".py" (Paraguay), ".sh", ".io", ".ai" and more are real ones, so a file name in a reply opens a dead
+# web address. A "code" entity marks a span as monospace text and is never linked. Real http(s) URLs
+# and bare web domains (.com, .org ...) are left alone and still link.
+_FILE_EXTS = (
+    "md|py|sh|io|ai|js|ts|tsx|jsx|json|yaml|yml|toml|txt|csv|pdf|docx|xlsx|pptx|html|css|sql|log|env|"
+    "cfg|ini|rs|go|rb|pl|so|cc|zip|tar|gz|png|jpg|jpeg|gif|svg|mp3|mp4|ipynb|conf|service|lock"
+)
+_FILE_TOKEN = re.compile(rf"(?<![\w@:/.-])(?:[\w~.-]+/)*[\w~-][\w~.-]*\.(?:{_FILE_EXTS})(?![\w/@-])", re.I)
+
+
+def file_entities(text: str) -> list:
+    """Telegram "code" entities (UTF-16 offsets) over every file name or path in the text."""
+    out = []
+    for m in _FILE_TOKEN.finditer(text):
+        before = text[max(0, m.start() - 8):m.start()].lower()
+        if "://" in text[max(0, m.start() - 3):m.start()] or before.endswith(("http://", "https://", "www.")):
+            continue
+        # not the middle of a URL: skip a match whose whitespace-delimited word holds "://"
+        ws = text.rfind(" ", 0, m.start()) + 1
+        ws = max(ws, text.rfind("\n", 0, m.start()) + 1)
+        if "://" in text[ws:m.start()]:
+            continue
+        off = len(text[:m.start()].encode("utf-16-le")) // 2
+        ln = len(m.group(0).encode("utf-16-le")) // 2
+        out.append({"type": "code", "offset": off, "length": ln})
+    return out
+
+
 async def send_message(chat_id: str, text: str) -> None:
     """One message to a chat, split at Telegram's length cap on line breaks."""
     text = (text or "").strip()
@@ -137,7 +166,11 @@ async def send_message(chat_id: str, text: str) -> None:
         text = text[cut:].lstrip()
     chunks.append(text)
     for part in chunks:
-        await _call("sendMessage", {"chat_id": chat_id, "text": part, "disable_web_page_preview": True})
+        payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+        ents = file_entities(part)
+        if ents:
+            payload["entities"] = ents
+        await _call("sendMessage", payload)
 
 
 async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
