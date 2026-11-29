@@ -361,7 +361,7 @@ def test_groups_list_names_unnamed_imessage_group_and_lists_members(tmp_path):
                       "[inkbox:group_imessage conversation_id=abc from=+14078088771 "
                       "participants=+14075347508,+14078088771,+19995550100 reply_mode=conversation_id]\nhi", "imessage")
     row = next(r for r in console_api.groups_list(store) if r["chat_id"] == "imessage:abc")
-    assert row["title"] == "Aaron, Mimi, +1 (999) 555-0100"
+    assert row["title"] == "Aaron, Mimi +1"
     assert "abc" not in row["title"]
     by_name = {m["name"]: m for m in row["members"]}
     assert by_name["Aaron Blatnoy"]["person_id"] and by_name["Mimi Blatnoy"]["person_id"]
