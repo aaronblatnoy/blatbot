@@ -304,7 +304,7 @@ def test_send_what_you_have_text_falls_back_when_nothing_was_found():
 def test_retry_request_recreates_with_same_prompt_and_scopes(tmp_path):
     m, sent = make_manager(tmp_path)
     m.router.next = RouterOutput(reply=None, request=RouterRequest(
-        prompt="P1 exact prompt", scopes=["web"], summary="look something up"))
+        prompt="P1 exact prompt", scopes=["calendar"], summary="look something up"))
     asyncio.run(m.get("c1").handle_inbound("look it up", "email", {"sender": "cand@nyu.edu", "to": "cand@nyu.edu",
                                                                    "subject": "x", "contact": {"id": "c1", "name": "Cand"}}))
     rid = m.store.pending()[0].id

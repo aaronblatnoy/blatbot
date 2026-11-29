@@ -660,11 +660,11 @@ async def test_group_thread_second_senders_ask_is_not_swallowed_by_the_first(tmp
         return {"sender": sender, "conversation_id": "group-conv", "conversation_kind": "group"}
 
     m.router.next = RouterOutput(reply="On it.", task=f"T{t['id']}",
-                                 request=RouterRequest(prompt="help alice", scopes=["web"], summary="help alice"))
+                                 request=RouterRequest(prompt="help alice", scopes=["calendar"], summary="help alice"))
     session_a = m.get("group-conv")
     await session_a.handle_inbound("can you help me", mode="imessage", meta=group_meta("alice"))
     m.router.next = RouterOutput(reply="On it.", task=f"T{t['id']}",
-                                 request=RouterRequest(prompt="help bob", scopes=["web"], summary="help bob"))
+                                 request=RouterRequest(prompt="help bob", scopes=["calendar"], summary="help bob"))
     session_b = m.get("group-conv")
     await session_b.handle_inbound("can you help me too", mode="imessage", meta=group_meta("bob"))
     rows = m.store._db.execute("SELECT sender FROM requests WHERE chat_id=?", ("group-conv",)).fetchall()

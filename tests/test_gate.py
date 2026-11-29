@@ -140,7 +140,7 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
 
 def test_aaron_yes_runs_exact_prompt_and_reports(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="s"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="s"))
     asyncio.run(m.get("c1").handle_inbound("q", "email", stranger_meta()))
     rid = m.store.pending()[0].id
     sent.clear()
@@ -157,10 +157,10 @@ def test_aaron_yes_runs_exact_prompt_and_reports(tmp_path):
 
 def test_aaron_no_rejects_and_router_may_reply(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="s"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="s"))
     asyncio.run(m.get("c1").handle_inbound("q", "email", stranger_meta()))
     rid = m.store.pending()[0].id
-    m.router.next = RouterOutput(reply="Sorry, Aaron can't do that.", request=RouterRequest(prompt="X", scopes=["web"], summary="x"))
+    m.router.next = RouterOutput(reply="Sorry, Aaron can't do that.", request=RouterRequest(prompt="X", scopes=["calendar"], summary="x"))
 
     async def go():
         await m.get("aaron").handle_inbound(f"#{rid} no", "imessage", approver_meta())
@@ -173,7 +173,7 @@ def test_aaron_no_rejects_and_router_may_reply(tmp_path):
 
 def test_aaron_edit_reshows_then_runs_edited(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="s"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="s"))
     asyncio.run(m.get("c1").handle_inbound("q", "email", stranger_meta()))
     rid = m.store.pending()[0].id
 
@@ -211,7 +211,7 @@ def test_aaron_direct_request_skips_gate(tmp_path):
 
 def test_aaron_chat_while_pending_is_not_consumed(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="s"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="s"))
     asyncio.run(m.get("c1").handle_inbound("q", "email", stranger_meta()))
     m.router.next = RouterOutput(reply="Here you go.", request=None)
     asyncio.run(m.get("aaron").handle_inbound("what's on my calendar", "imessage", approver_meta()))
@@ -221,7 +221,7 @@ def test_aaron_chat_while_pending_is_not_consumed(tmp_path):
 
 def test_email_from_aaron_address_is_not_approver(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P", scopes=["web"], summary="s"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P", scopes=["calendar"], summary="s"))
     asyncio.run(m.get("x").handle_inbound("do it", "email", {"sender": "owner@example.com", "to": "owner@example.com"}))
     assert m.store.pending() and m.executor.ran == []
 
@@ -389,7 +389,7 @@ def test_aaron_task_commands(tmp_path):
 
 def test_executor_receives_the_persons_ledger(tmp_path):
     m, sent = make_manager(tmp_path)
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="look up"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="look up"))
     asyncio.run(m.get("c1").handle_inbound("who am i", "email", stranger_meta()))
     rid = m.store.pending()[0].id
 
@@ -1574,7 +1574,10 @@ def test_no_action_reply_may_not_promise_action(tmp_path):
 def test_host_read_scope_maps_to_the_status_tool():
     from inkbox_claude.gate.scopes import tools_for
     from inkbox_claude.gate import hosttools
-    assert tools_for(["host_read"]) == ["mcp__host__host_status", "mcp__host__rows_where",
+    # Reading public web pages is every run's (scopes.DEFAULT_SCOPES); the rest is host_read's own.
+    web = {t for t in tools_for([]) if not t.startswith("mcp__host__")}
+    assert "WebSearch" in web
+    assert [t for t in tools_for(["host_read"]) if t not in web] == ["mcp__host__host_status", "mcp__host__rows_where",
                                        "mcp__host__set_followup", "mcp__host__cancel_followup",
                                        "mcp__host__request_access", "mcp__host__send_message",
                                        "mcp__host__nothing_to_send", "mcp__host__where_to_reach",
@@ -1622,7 +1625,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
                                      mode="email", subject="", original_message="check", summary="check",
                                      scopes=["host_read"], prompt="check", state="running",
                                      task_id=m.store.create_task("check")["id"])
-        status = {"access_request": {"scopes": ["web"], "why": "Need public facts.", "asked_at": time.time()},
+        status = {"access_request": {"scopes": ["calendar"], "why": "Need public facts.", "asked_at": time.time()},
                   "access_ask_count": 1, "session_id": "saved-session", "ok": False}
         assert await m.handle_access_ask(req, status) is None
         waiting = m.store.get_request(req.id)
@@ -1637,7 +1640,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         await asyncio.sleep(0)
         assert decided["ok"] and resumed[0]["resume_session"] == "saved-session"
         assert "Aaron said no" in resumed[0]["continuation"]
-        assert "web" in m.store.get_request(req.id).status["access_refused"]
+        assert "calendar" in m.store.get_request(req.id).status["access_refused"]
         approved_req = m.store.create_request(chat_id="d", sender="other@example.com", sender_name="Other",
                                               mode="email", subject="", original_message="check", summary="check",
                                               scopes=["host_read"], prompt="check", state="running",
@@ -1645,7 +1648,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         assert await m.handle_access_ask(approved_req, status) is None
         assert (await m.decide_request(approved_req.id, "yes"))["ok"]
         await asyncio.sleep(0)
-        assert "web" in m.store.get_request(approved_req.id).scopes
+        assert "calendar" in m.store.get_request(approved_req.id).scopes
         assert resumed[-1]["resume_session"] == "saved-session"
     asyncio.run(scenario())
 
@@ -2372,7 +2375,7 @@ def test_still_ungrounded_reply_to_a_stranger_never_leaks_the_raw_result(tmp_pat
     test_still_ungrounded_reply_falls_back_to_the_raw_result.)"""
     m, sent = make_manager(tmp_path)
     p = _jev_first(m, choice="new")
-    p.action, p.scopes = True, ["web"]
+    p.action, p.scopes = True, ["calendar"]
 
     async def judge_grounded(**kw):
         return {"grounded": False, "p": 0.1, "reason": "ok"}

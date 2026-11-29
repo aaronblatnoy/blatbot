@@ -53,6 +53,7 @@ def test_request_506_calls(tmp_path, monkeypatch):
     os.symlink(home / ".env", link)
     assert _decide("Read", {"file_path": str(link)}, scopes, hook_input) == "deny"
 
-    # The Playwright folder only for a run that holds a Playwright tool.
-    assert _decide("Read", {"file_path": str(page)}, ["tamid_drive_read"], hook_input) == "deny"
+    # The Playwright folder only for a run that holds a Playwright tool, which every run now
+    # does: reading public web pages is every run's (scopes.DEFAULT_SCOPES, 2026-11-28).
+    assert _decide("Read", {"file_path": str(page)}, ["tamid_drive_read"], hook_input) == "allow"
     assert _decide("Read", {"file_path": str(snap)}, ["tamid_drive_read"], hook_input) == "allow"

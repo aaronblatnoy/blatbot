@@ -25,7 +25,7 @@ ANSWER = "Tuesday 6pm works. See you then."
 
 
 def _approved_stranger_request(m, sent):
-    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["web"], summary="book chat"))
+    m.router.next = RouterOutput(reply=None, request=RouterRequest(prompt="P1", scopes=["calendar"], summary="book chat"))
     asyncio.run(m.get("c1").handle_inbound("can we do tue 6pm?", "email", stranger_meta()))
     rid = m.store.pending()[0].id
     sent.clear()
