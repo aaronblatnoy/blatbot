@@ -44,6 +44,45 @@ from .store import Request, sha256
 
 logger = logging.getLogger(__name__)
 
+# What the Claude Code CLI answers to every tool call of a session that still carries an
+# unanswered held (deferred) tool call.
+PARKED_REJECTION_TEXT = "wait for the user to tell you how to proceed"
+
+
+def session_parked_on_deferred(session_id: str) -> bool:
+    """True when the saved session's file ends with a deferred tool call nobody answered.
+
+    The CLI writes a `hook_deferred_tool` attachment when a PreToolUse hook parks a call,
+    and a `tool_result` for the same id once the call is answered. Resuming a session with
+    an unanswered one makes the CLI refuse every tool call of the new run.
+    """
+    if not session_id or "/" in session_id:
+        return False
+    base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+    try:
+        path = next((os.path.join(base, d, session_id + ".jsonl") for d in os.listdir(base)
+                     if os.path.isfile(os.path.join(base, d, session_id + ".jsonl"))), None)
+        if path is None:
+            return False
+        pending: set = set()
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "hook_deferred_tool" in line:
+                    try:
+                        att = (json.loads(line).get("attachment") or {})
+                    except ValueError:
+                        continue
+                    if att.get("type") == "hook_deferred_tool" and att.get("toolUseID"):
+                        pending.add(att["toolUseID"])
+                elif pending and '"tool_result"' in line:
+                    for tid in [t for t in pending if t in line]:
+                        pending.discard(tid)
+        return bool(pending)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[gate] could not check session %s for a held call: %s", session_id, exc)
+        return False
+
+
 MAX_IMAGES = 4
 _IMAGE_MAX_BYTES = 3_500_000      # under the API's 5 MB per image once base64-encoded
 
@@ -594,6 +633,7 @@ class Executor:
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
         tool_results: List[Dict[str, Any]] = []
+        parked_rejections: List[str] = []
         texts: List[str] = []
         denied_steps: List[Dict[str, Any]] = []
         # The key this run's Claude Code session resumes under. A scheduled run never
@@ -800,6 +840,18 @@ class Executor:
             except Exception as exc:
                 logger.warning("[gate] #%s could not read saved session: %s", req.id, exc)
                 saved_session = self._sessions.get(session_key)
+        if (saved_session and session_key is not None and not resume_session
+                and not (req.status or {}).get("deferred_decision")
+                and session_parked_on_deferred(saved_session)):
+            logger.warning("[gate] #%s saved session %s is parked on an unanswered held call; "
+                           "starting fresh instead of resuming it", req.id, saved_session)
+            self._sessions.pop(session_key, None)
+            try:
+                if self.manager is not None:
+                    self.manager.store.drop_session(session_key)
+            except Exception as drop_exc:
+                logger.warning("[gate] #%s could not drop parked session: %s", req.id, drop_exc)
+            saved_session = None
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,
@@ -876,6 +928,8 @@ class Executor:
                             name = tool_use_names.get(block.tool_use_id)
                             if name:
                                 tool_results.append({"tool": name, "ok": not bool(block.is_error)})
+                                if block.is_error and PARKED_REJECTION_TEXT in str(block.content or ""):
+                                    parked_rejections.append(name)
                                 if name == "mcp__host__make_page" and not block.is_error:
                                     page_urls.extend(pages.urls_in(block.content))
                 elif isinstance(msg, ResultMessage):
@@ -1115,6 +1169,20 @@ class Executor:
                     self.manager.store.drop_session(session_key)
             except Exception as drop_exc:
                 logger.warning("[gate] #%s could not drop refused session: %s", req.id, drop_exc)
+            return await self.run(req, context=context, prior_work=prior_work, model=model,
+                                  from_owner=from_owner, timezone=timezone, note=note,
+                                  resume_session="", _retried=True)
+        if (saved_session and session_key is not None and not _retried and not resume_session
+                and parked_rejections and not any(r.get("ok") for r in tool_results)
+                and not (req.status or {}).get("deferred_decision")):
+            logger.warning("[gate] #%s every tool call of the resumed session was refused as held "
+                           "(%s); dropping the session and running once fresh", req.id, parked_rejections[:3])
+            self._sessions.pop(session_key, None)
+            try:
+                if self.manager is not None:
+                    self.manager.store.drop_session(session_key)
+            except Exception as drop_exc:
+                logger.warning("[gate] #%s could not drop parked session: %s", req.id, drop_exc)
             return await self.run(req, context=context, prior_work=prior_work, model=model,
                                   from_owner=from_owner, timezone=timezone, note=note,
                                   resume_session="", _retried=True)
