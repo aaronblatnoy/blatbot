@@ -30,6 +30,53 @@ _NOTE_LINE = re.compile(r"^- (/\S+) \(([^)]*)\)\s*$", re.M)
 _CHANNEL = {"sms": "SMS", "imessage": "iMessage", "email": "email", "whatsapp": "WhatsApp"}
 _one_at_a_time: Optional[asyncio.Semaphore] = None
 _tasks: set = set()
+# Description of each image file read so far, and the background task still reading it, so
+# the turn that carries the image can wait for what the vision model made of it.
+_described: dict = {}
+_reading: dict = {}
+NOTE_MARK = "[Attached image, as read by the local vision model"
+
+
+def media_roots() -> List[Path]:
+    """Where inbound attachments are saved: the only places a run may be pointed to read."""
+    from . import chatfiles, media
+    return [media.media_dir(), chatfiles.MEDIA_DIR]
+
+
+def attached_files(text: str) -> List[str]:
+    """Every file the attachments note in `text` lists (any type), once each, that exists
+    inside an inbound media directory. A path typed into a message by hand does not count."""
+    if "[Attachments received" not in (text or ""):
+        return []
+    roots = [r.resolve() for r in media_roots()]
+    out: List[str] = []
+    for path, _ctype in _NOTE_LINE.findall(text):
+        try:
+            real = Path(path).resolve()
+        except OSError:
+            continue
+        if path in out or not real.is_file() or not any(real == r or r in real.parents for r in roots):
+            continue
+        out.append(path)
+    return out
+
+
+def attached_images(text: str) -> List[str]:
+    """The images named in `text`, either way chatfiles.image_paths reads them."""
+    from . import chatfiles
+    return chatfiles.image_paths(text)
+
+
+async def wait_descriptions(paths: List[str], timeout: float = 35.0) -> str:
+    """What the vision model made of each of these images, waiting up to `timeout` seconds
+    for any still being read. "" for the ones it could not read in time."""
+    pending = [_reading[p] for p in paths if p in _reading and not _reading[p].done()]
+    if pending:
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.gather(*pending, return_exceptions=True)), timeout)
+        except Exception:  # noqa: BLE001 - a slow description never holds up the turn
+            pass
+    return "\n".join(f'{Path(p).name}: {_described[p]}' for p in paths if _described.get(p))
 
 
 def image_paths(body: str) -> List[Tuple[str, str]]:
@@ -52,6 +99,8 @@ def schedule(store: Any, record_id: str, body: str, mode: str) -> None:
             return
         task = asyncio.get_running_loop().create_task(_describe_all(store, record_id, paths, mode),
                                                       name=f"image-memory-{record_id}")
+        for path, _ctype in paths:
+            _reading[path] = task
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     except Exception as exc:  # noqa: BLE001 - memory must never break storing a message
@@ -87,6 +136,7 @@ async def _describe_all(store: Any, record_id: str, paths: List[Tuple[str, str]]
         if read.startswith("(") and read.endswith(")"):
             logger.warning("[images] %s in %s not described: %s", p.name, record_id, read)
             continue
+        _described[path] = read
         try:
             store.add_message(record_id, "system", line(p.name, sender, channel, read))
             logger.info("[images] described %s in %s in %.1fs (%d chars)", p.name, record_id, took, len(read))

@@ -1102,6 +1102,10 @@ class TaskPicker:
                             f"Choose {NEW} when the message asks for a different job, even from someone who "
                             "already has tasks.",
                             f"Choose {NO_TASK} only when nothing needs doing or tracking.",
+                            "When `new_message` is a bare instruction (\"do this\", \"execute this task\") "
+                            "and an attached image's reading is appended in brackets, the image is the task: "
+                            f"if what it shows is not the work of a listed task, choose {NEW}, never the "
+                            "nearest listed task.",
                             "`router_suggestion` is a hint from another model and may be wrong.",
                         ],
                     },

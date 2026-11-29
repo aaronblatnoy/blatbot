@@ -40,6 +40,7 @@ from . import pages
 from . import schedrun
 from . import wording
 from . import permhook
+from .. import imagememory
 from .store import Request, sha256
 
 logger = logging.getLogger(__name__)
@@ -512,7 +513,15 @@ class Executor:
             # What the run said before this message is not its closing status any more.
             closing_texts.clear()
             logger.info("[gate] #%s steer delivered into the running session", request_id)
-            yield _msg(item)
+            # A message sent mid-run with a photo brings the photo itself, as the first turn does.
+            from .. import chatfiles
+            shots = chatfiles.image_paths(str(item))[:MAX_IMAGES] if isinstance(item, str) else []
+            blocks = image_blocks(item, shots) if shots else None
+            if blocks and len(blocks) > 1:
+                logger.info("[gate] #%s attaching %d image(s) to the steer", request_id, len(blocks) // 2)
+                yield _msg(blocks)
+            else:
+                yield _msg(item)
 
     def _mcp_servers_for(self, allowed_tools: List[str], host_server: Any) -> Dict[str, Any]:
         """Return the built-in servers plus user servers required by scoped tools."""
@@ -758,6 +767,8 @@ class Executor:
                     protected=self.protected, manager=self.manager,
                     confirm_sends=confirm_sends, owner_handle=_is_owner_handle,
                     read_dirs=permhook.run_read_dirs(input_data, allowed_set)
+                    # The files attached to the message this run answers, and only those.
+                    + imagememory.attached_files((req.prompt or "").split("--- RECENT CONVERSATION", 1)[0])
                     # The record of work already done that this run is told to Read first.
                     + [os.path.join(self.cwd, "findings", f"request-{req.id}.txt")])
                 if decision == "defer":

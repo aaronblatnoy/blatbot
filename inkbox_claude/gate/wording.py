@@ -589,6 +589,8 @@ def fallback_title_from_message(message: str) -> str:
     hand-off transcript (see caller_lines), else the message itself,
     whitespace-collapsed and whole, without the bridge's group tag."""
     from . import ownertext
+    from ..imagememory import NOTE_MARK
+    message = (message or "").split(NOTE_MARK, 1)[0]   # the image reading is for judges, not a title
     text = " ".join(_GROUP_TAG_RE.sub("", ownertext.strip_group_tag(message or ""), count=1).split())
     if _is_handoff_shaped(text):
         lines = caller_lines(message)
