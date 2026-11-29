@@ -116,10 +116,43 @@ def save_image(chat_id: str, key: str, name: str, data: bytes, at: float = 0.0) 
         return ""
 
 
-def image_paths(text: str) -> List[str]:
-    """Image files named in a text (a message, a prompt), in order, once each, that exist."""
+# The note the gateway appends for attachments on iMessage, SMS, email and the other Inkbox
+# channels (media.inbound_media_note): "- /path (image/png)". Telegram context uses
+# "image file: /path" instead; an image named either way is an image of the message.
+_NOTE_LINE_RE = re.compile(r"^- (/\S+) \(([^)]*)\)\s*$", re.M)
+
+
+def _inbound_media_roots() -> List[Path]:
+    from . import media
+    return [media.media_dir().resolve(), MEDIA_DIR.resolve()]
+
+
+def _attached_in_note(text: str) -> List[str]:
+    """Image files an attachments note lists, only when they sit in an inbound media
+    directory: a path typed into a message by hand is not an attachment."""
+    if "[Attachments received" not in (text or ""):
+        return []
+    roots = _inbound_media_roots()
     out: List[str] = []
-    for p in _IMAGE_RE.findall(text or ""):
+    for path, ctype in _NOTE_LINE_RE.findall(text):
+        if not ((ctype or "").lower().startswith("image/") or path.lower().endswith(IMAGE_EXTS)):
+            continue
+        if not path.lower().endswith(IMAGE_EXTS):
+            continue
+        try:
+            real = Path(path).resolve()
+        except OSError:
+            continue
+        if real.is_file() and any(real == r or r in real.parents for r in roots):
+            out.append(path)
+    return out
+
+
+def image_paths(text: str) -> List[str]:
+    """Image files named in a text (a message, a prompt), in order, once each, that exist:
+    "image file: /path" (Telegram) and the attachments note's "- /path (image/png)"."""
+    out: List[str] = []
+    for p in _IMAGE_RE.findall(text or "") + _attached_in_note(text):
         if p not in out and os.path.isfile(p):
             out.append(p)
     return out

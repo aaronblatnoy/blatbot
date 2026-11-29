@@ -756,8 +756,13 @@ class GateSession:
         from .. import chatfiles
         seen_text = f"{body}\n{convo}\n{self.chat_context or ''}"
         images_note = ""
-        if chatfiles.image_paths(seen_text) or chatfiles.mentions_unread_image(body):
-            images_note = (
+        from .. import imagememory
+        attached = imagememory.attached_images(body)
+        if attached and getattr(self, "_image_notes", ""):
+            images_note = ("--- IMAGES ATTACHED TO THEIR MESSAGE (as read by the local vision model; the images "
+                           "themselves are in this turn) ---\n" + self._image_notes + "\n\n")
+        if attached or chatfiles.image_paths(seen_text) or chatfiles.mentions_unread_image(body):
+            images_note += (
                 "IMAGES: every image named above (\"image file: ...\") is attached to this message as an image, "
                 "the ones in their message first. The \"automatic description\" under each comes from a small local "
                 "model and is often vague or wrong: answer from what you see in the attached image itself. When "
@@ -1949,6 +1954,16 @@ class GateSession:
             prior, message = history, "(No new message from the sender. A system note with a task result was just added above. Write the reply the sender should receive: for Aaron, give him the answer or outcome clearly and naturally, in his voice preference (brief, no emojis); for anyone else, tell them only what concerns them, without internal details. Reply null only if there is truly nothing to say. Do not create a request.)"
         else:
             prior, message = history[:-1], body  # the new inbound is already stored last
+        self._image_notes = ""
+        if not system_note:
+            # An attached image is what a bare "do this" points at, so the judges below must
+            # read it: wait (bounded) for the local vision model, and give them its reading.
+            from .. import imagememory
+            images = imagememory.attached_images(body)
+            if images:
+                self._image_notes = await imagememory.wait_descriptions(images)
+                if self._image_notes:
+                    message = f"{body}\n\n{imagememory.NOTE_MARK}:\n{self._image_notes}\n]"
         # Long-term memory: facts from the graph that match this message, however old.
         # Started now so it runs alongside the ledger work below; "" when off or slow.
         self._graph_memory = ""
