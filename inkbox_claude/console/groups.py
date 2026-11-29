@@ -33,6 +33,34 @@ def format_handle(handle: str) -> str:
     return h
 
 
+def _is_number(value: str) -> bool:
+    v = str(value or "")
+    return len(_digits(v)) >= 7 and not any(c.isalpha() for c in v)
+
+
+def _match_person(name: str, people: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The one person a Telegram sender name stands for: the exact display name, then
+    "Aaron B" for "Aaron Blatnoy" (first word equal, later words abbreviated) and "SP"
+    for "Sean Parnell" (initials). Several candidates match nobody."""
+    norm = " ".join(str(name or "").split()).lower()
+    if not norm:
+        return None
+    exact = [p for p in people if " ".join(str(p.get("display") or "").split()).lower() == norm]
+    if len(exact) == 1:
+        return exact[0]
+    found = []
+    for p in people:
+        words = " ".join(str(p.get("display") or "").split()).lower().split()
+        given = norm.split()
+        if len(given) > 1 and len(given) <= len(words) and words[0] == given[0] \
+                and all(w.startswith(g) for w, g in zip(words[1:], given[1:])):
+            found.append(p)
+        elif len(given) == 1 and len(words) > 1 and len(given[0]) == len(words) \
+                and "".join(w[0] for w in words) == given[0]:
+            found.append(p)
+    return found[0] if len(found) == 1 else None
+
+
 def _first_name(name: str) -> str:
     return (name or "").split()[0] if (name or "").strip() else ""
 
@@ -76,7 +104,8 @@ def group_members(store: Any, chat_id: str, channel: str = "") -> List[Dict[str,
         if key in seen_handles:
             return
         seen_handles.add(key)
-        row = {"name": name, "handle": handle, "person_id": person_id, "is_blatbot": False}
+        row = {"name": name, "handle": handle, "person_id": person_id, "is_blatbot": False,
+               "named": not _is_number(name)}
         members.append(row)
         if person_id:
             by_person[person_id] = row
@@ -86,32 +115,36 @@ def group_members(store: Any, chat_id: str, channel: str = "") -> List[Dict[str,
         if match.get("conflict"):
             match = {}
         pid = match.get("person_id") or ""
-        add(match.get("person") or format_handle(handle), handle, pid)
+        shown = match.get("person") or ""
+        add(format_handle(shown) if _is_number(shown) else (shown or format_handle(handle)), handle, pid)
 
     names = list(store._group_member_names(chat_id)) if not members else []
     if names:
-        people = {" ".join(str(p.get("display") or "").split()).lower(): p for p in store.list_people()}
+        people = store.list_people()
         for name in names:
-            person = people.get(" ".join(name.split()).lower())
+            person = _match_person(name, people)
             add(person["display"] if person else name, "", person["id"] if person else "")
 
     members.sort(key=lambda m: (not m["person_id"], m["name"].lower()))
-    members.append({"name": "Blatbot", "handle": "", "person_id": "", "is_blatbot": True})
+    members.append({"name": "Blatbot", "handle": "", "person_id": "", "is_blatbot": True, "named": True})
     return members
 
 
 def member_title(members: List[Dict[str, Any]]) -> str:
-    """"Aaron, Mimi": the members' first names (a number for someone unmatched), Blatbot left out."""
-    shown = []
-    for m in members:
-        if m.get("is_blatbot"):
-            continue
-        shown.append(_first_name(m["name"]) if m.get("person_id") else m["name"])
-    if not shown:
-        return "Group chat"
-    head = shown[:_TITLE_NAMES]
-    extra = len(shown) - len(head)
-    return ", ".join(head) + (f" +{extra}" if extra > 0 else "")
+    """"Aaron, Mimi": the members' first names, Blatbot left out. Members known only by a
+    number count as "+N"; a group of nothing but numbers shows its first few."""
+    people = [m for m in members if not m.get("is_blatbot")]
+    named = [_first_name(m["name"]) for m in people if m.get("named", True)]
+    numbers = [m["name"] for m in people if not m.get("named", True)]
+    if named:
+        head = named[:_TITLE_NAMES]
+        extra = len(named) - len(head) + len(numbers)
+        return ", ".join(head) + (f" +{extra}" if extra > 0 else "")
+    if numbers:
+        head = numbers[:3]
+        extra = len(numbers) - len(head)
+        return ", ".join(head) + (f" +{extra}" if extra > 0 else "")
+    return "Group chat"
 
 
 def groups_with_members(store: Any) -> List[Dict[str, Any]]:
