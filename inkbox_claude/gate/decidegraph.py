@@ -409,7 +409,8 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
             s.m.store.set_task_summary(task["id"], out.task_summary)
     elif state["pick"] == "none" and not state["needs_action"]:
         out.task = None
-    return {"out": out}
+    # _act_instead may attach a task late; hand it back so the caller does not crash.
+    return {"out": out, "task": task}
 
 
 async def _act_instead(state: DecideState, config: RunnableConfig) -> DecideState:
