@@ -492,12 +492,59 @@ def _scope_kind(name: str, spec: Dict[str, Any]) -> str:
     return "write"
 
 
+_HOME_PATH_RE = re.compile(r"(?:/home|/Users|/root)(?:/[^/\s\]\)\"'<>,;]+)*/([^/\s\]\)\"'<>,;]+)")
+
+
+def display_text(text: str) -> str:
+    """Console display only: an absolute path under a home directory shows as its
+    file name. Stored data and what runs see are never changed."""
+    return _HOME_PATH_RE.sub(lambda m: m.group(1), text) if "/" in text else text
+
+
+def display_data(value: Any) -> Any:
+    """display_text applied to every string in a JSON-shaped read model."""
+    if isinstance(value, str):
+        return display_text(value)
+    if isinstance(value, list):
+        return [display_data(v) for v in value]
+    if isinstance(value, dict):
+        return {k: display_data(v) for k, v in value.items()}
+    return value
+
+
+_GENERATED_MARK = re.compile(r"<!--\s*claude:(?:begin|end)\s*-->")
+
+
+def _scope_display_text(name: str, text: str) -> str:
+    """A knowledge-folder scope's description is its hub note's opening, which can
+    carry the generated notes index (headings, [[wiki links]]). The console shows only
+    the short opening line, never the index."""
+    if not name.startswith("vault:"):
+        return text
+    text = _GENERATED_MARK.sub(" ", text or "")
+    keep = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#") or line.startswith("- ") or "[[" in line:
+            break
+        if line.lower().startswith("hub note for"):
+            break
+        if line:
+            keep.append(line)
+    short = " ".join(keep).strip()
+    if not short:
+        leaf = name.split(":", 1)[1].rsplit("/", 1)[-1]
+        short = leaf.replace("-", " ").replace("_", " ").title()
+    return short
+
+
 def _scope_detail(name: str, *, roles_holding: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
     spec = SCOPES.get(name, {})
+    shown = _scope_display_text(name, spec.get("description") or name)
     return {
         "name": name,
-        "description": spec.get("description") or name,
-        "purpose": spec.get("purpose") or spec.get("description") or name,
+        "description": shown,
+        "purpose": _scope_display_text(name, spec.get("purpose") or spec.get("description") or name),
         "tools": list(spec.get("tools") or []),
         "tools_count": len(spec.get("tools") or []),
         "group": SCOPE_SYSTEM.get(name, "other"),
