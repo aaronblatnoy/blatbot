@@ -78,53 +78,7 @@ The phone is a surface, not a second brain. The voice model runs the conversatio
 
 The diagram above is one turn. Blatbot is not a chatbot that wakes when a message arrives and forgets when it replies. It is a long-running agent: one process that stays up, keeps its own clock, and remembers what it is in the middle of. Its structure follows Anthropic's [building always-on agents](https://claude.com/resources/articles/building-always-on-agents): **everything that can start work is an event in an inbox, everything it says leaves through an outbox, every run ends one of three ways, and every piece of state lives in the database so a restart loses nothing.**
 
-```
-   WHAT CAN WAKE IT                                 WHAT IT REMEMBERS (Postgres)
- ┌──────────────────────────────┐                 ┌──────────────────────────────────┐
- │ a message   (any surface)    │──┐              │ inbox_events   not yet handled   │
- │ a follow-up it set itself    │──┤              │ tasks + events the ledger        │
- │ a schedule coming due        │──┤  kind:       │ requests       what was approved │
- │ a suggestion slot (9/13/18)  │──┼─ message     │ sessions       Claude Code       │
- │ an approval: "#N yes / no"   │──┤  timer       │                sessions to resume│
- │ a webhook from a service     │──┘  external    │ followups · schedules ·          │
- └──────────────────────────────┘     │           │ suggestions    its own clock     │
-                                      v           │ outbox         not yet delivered │
- ┌──────────────────────────────────────────┐     │ + the Graphiti memory graph      │
- │ INBOX   written first, handled after.    │     └──────────────────────────────────┘
- │ One lane per person (I am one lane on    │
- │ every surface), one per group chat.      │
- │ One worker per lane: never two runs for  │
- │ the same person at once. Messages that   │
- │ arrive within a second are one turn.     │
- └───────────────────┬──────────────────────┘
-                     v
-        decide (judgments + reply writer)
-                     │ needs work
-                     v
- ┌──────────────────────────────────────────┐   a new message from the same person
- │ RUN   one Claude Code session per        │<── while it runs is STEERED into it,
- │       request, saved in `sessions`       │    "stop" ends it
- │                                          │
- │  tool call outside permissions ──> the   │   my "#N yes" days later resumes the
- │  session is PARKED (a deferred call) ────┼──> same session where it stopped, with
- │                                          │    everything it had already gathered
- │  long or multi-step work ──> it calls    │
- │  set_followup: a timer back into the ────┼──> inbox, firing a new run on the same
- │  inbox                                   │    task with the scopes already approved
- │                                          │
- │  ends exactly one way:                   │
- │    send_message · nothing_to_send ·      │
- │    ask_aaron (parks it, like above)      │
- └───────────────────┬──────────────────────┘
-                     v
- ┌──────────────────────────────────────────┐
- │ OUTBOX   the only sender. Retries a      │
- │ failed send after 30 s, 2 min, 10 min;   │
- │ never sends one message twice; paces     │
- │ unprompted messages (6 an hour); drops   │
- │ a reply that went stale (10 min).        │
- └──────────────────────────────────────────┘
-```
+<p align="center"><img src="docs/architecture.svg" alt="How everything fits together: timers and people feed the event inbox, which starts runs; runs read and write memory, act within permissions, set timers, and send through the outbox, which delivers back to people" width="100%"></p>
 
 **Loops that run beside the inbox**, all in the one process:
 
