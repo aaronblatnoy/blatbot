@@ -531,7 +531,7 @@ def _scope_display_text(name: str, text: str) -> str:
             break
         if line:
             keep.append(line)
-    short = " ".join(keep).strip()
+    short = re.sub(r"black[- ]?sky(?: server)?", "the server", " ".join(keep).strip(), flags=re.I)
     if not short:
         leaf = name.split(":", 1)[1].rsplit("/", 1)[-1]
         short = leaf.replace("-", " ").replace("_", " ").title()
