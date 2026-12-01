@@ -1,6 +1,6 @@
 # Blatbot
 
-An always-on personal agent that many people can reach, and only one person can command.
+A long running executive agent that many people can reach, and only one person can command.
 
 Blatbot is one long-running process with its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). It does not wake up for a message and forget when it replies. It keeps its own clock, sets its own reminders, remembers what it is in the middle of, and picks work back up days later. Anyone can talk to it, alone or in a group chat; it acts on my calendar, inbox, drives, websites and servers only within what each person is allowed, and asks me for the rest.
 
