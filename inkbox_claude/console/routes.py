@@ -18,7 +18,7 @@ from . import access, api, events
 
 
 def _json(data: Any, status: int = 200) -> web.Response:
-    return web.json_response(data, status=status)
+    return web.json_response(api.display_data(data), status=status)
 
 
 def _manager(request: web.Request) -> Any:

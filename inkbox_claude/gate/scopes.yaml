@@ -18,7 +18,7 @@ where_things_live:
 - A task that only reads never needs a write capability; a task that changes something needs the write capability
   of that system, not a browser.
 - '''black sky'' / ''black-sky'' is the server: containers, services, uptime. Not the web.'
-- 'What Aaron''s Claude Code sessions are doing (the Claude on his Mac and the Claude on black-sky: which are active,
+- 'What Aaron''s Claude Code sessions are doing (the Claude on his Mac and the Claude on the server: which are active,
   working or idle, what he last asked each, what each last did): the Claude sessions reader. Not the server''s status,
   not Blatbot''s own runs, not the web.'
 - 'What Aaron has written down for himself (notes on his projects, people, decisions, preferences, how something
@@ -156,14 +156,14 @@ systems:
     - image_make
     leaves: {}
   server:
-    description: 'The black-sky server Blatbot runs on (''black sky'', ''the server'', ''the box''): what is running,
+    description: 'The server Blatbot runs on (''the server'', ''the box''): what is running,
       containers, services, the gateway, uptime, disk, memory, GPUs.'
     always:
     - host_read
     leaves: {}
   claude_sessions:
     description: 'What Aaron''s own Claude Code sessions are doing (''what is claude doing'', ''what are my sessions up
-      to'', the Claude on his Mac, the Claude on black-sky): which are active, working or idle, his latest ask in each,
+      to'', the Claude on his Mac, the Claude on the server): which are active, working or idle, his latest ask in each,
       what each last did. Read-only. Not the server''s status, not a Blatbot run, not the web.'
     always:
     - claude_sessions_read
@@ -224,15 +224,15 @@ systems:
         - brightspace_act
   coolify:
     description: 'Aaron''s Coolify deployments (self-hosted PaaS): the apps, databases and services running on the
-      black-sky Coolify and the Vox Coolify, their deployments, logs, env vars, health.'
+      main Coolify and the Vox Coolify, their deployments, logs, env vars, health.'
     always: []
     leaves:
       coolify_read:
-        question: 'Read the black-sky Coolify: apps, services, databases, deployments, logs, health.'
+        question: 'Read the main Coolify: apps, services, databases, deployments, logs, health.'
         grants:
         - coolify_read
       coolify_control:
-        question: 'Change the black-sky Coolify: deploy, restart, stop, start, edit env vars.'
+        question: 'Change the main Coolify: deploy, restart, stop, start, edit env vars.'
         grants:
         - coolify_control
         - coolify_read
@@ -272,7 +272,7 @@ systems:
         grants:
         - corgi_write
   coolify_corgi:
-    description: 'The Corgi NYC Coolify instance (ANOS/Corgi deployments), separate from black-sky''s own Coolify
+    description: 'The Corgi NYC Coolify instance (ANOS/Corgi deployments), separate from the main Coolify
       and the Vox Coolify.'
     always: []
     leaves:
@@ -287,7 +287,7 @@ systems:
         - coolify_corgi_read
   dol_filings:
     description: 'dol-mcp: the Department of Labor Form 5500 public filing data server (local SQLite copy on
-      black-sky). Related to, but a separate server from, pension_filings (the Postgres-backed copy with signals).
+      the server). Related to, but a separate server from, pension_filings (the Postgres-backed copy with signals).
       Use this one when asked for dol-mcp or dol_ specifically; otherwise prefer pension_filings.'
     always:
     - dol_read
@@ -763,7 +763,7 @@ scopes:
     tools:
     - mcp__host__render_image
   host_read:
-    description: 'see what is running on the server Blatbot itself runs on (black-sky): containers, services, uptime,
+    description: 'see what is running on the server Blatbot itself runs on: containers, services, uptime,
       disk, memory, GPUs. Read-only status only; no commands, no changes.'
     label: 'check the server''s status'
     ask: 'check the server status'
@@ -775,7 +775,7 @@ scopes:
     tools:
     - mcp__host__host_status
   claude_sessions_read:
-    description: 'see what Aaron''s own Claude Code sessions are up to, on his Mac and on black-sky: which are active,
+    description: 'see what Aaron''s own Claude Code sessions are up to, on his Mac and on the server: which are active,
       working or idle, his latest ask in each, a short gist of what each last did, and one session in more detail.
       Read-only, short excerpts, Aaron only (never granted to anyone else). Not the server''s status, not the web.'
     label: 'see what your Claude sessions are doing'
@@ -999,10 +999,10 @@ scopes:
     - bs_create_calendar_event
     - bs_download_*
   coolify_read:
-    description: 'read the black-sky Coolify: infrastructure overview, apps, services, databases, deployments, logs,
+    description: 'read the main Coolify: infrastructure overview, apps, services, databases, deployments, logs,
       env var names, health, docs'
-    label: read the black-sky Coolify
-    ask: 'check the black-sky Coolify apps'
+    label: read the main Coolify
+    ask: 'check the main Coolify apps'
     synonyms:
     - the coolify
     - black-sky coolify
@@ -1029,10 +1029,10 @@ scopes:
     - database_backups
     - validate_server
   coolify_control:
-    description: 'change the black-sky Coolify: deploy, restart, stop, start, redeploy, edit env vars (each needs
+    description: 'change the main Coolify: deploy, restart, stop, start, redeploy, edit env vars (each needs
       Aaron''s yes)'
-    label: deploy and control the black-sky Coolify
-    ask: 'deploy and control the black-sky Coolify'
+    label: deploy and control the main Coolify
+    ask: 'deploy and control the main Coolify'
     synonyms:
     - deploy it
     - restart the app
@@ -1285,7 +1285,7 @@ scopes:
     - mcp__corgi-crm__crm_people_get_contacts
     - mcp__corgi-crm__crm_people_options
   coolify_corgi_read:
-    description: 'read the Corgi NYC Coolify (ANOS/Corgi deployments, separate from black-sky''s own Coolify):
+    description: 'read the Corgi NYC Coolify (ANOS/Corgi deployments, separate from the main Coolify):
       infrastructure overview, apps, services, databases, deployments, logs, env var names, health, docs'
     label: read the Corgi NYC Coolify
     ask: 'check the Corgi NYC Coolify apps'
@@ -1330,7 +1330,7 @@ scopes:
     - database
   dol_read:
     description: 'Form 5500 pension/benefit plan filings (US Department of Labor public data, local SQLite copy
-      on black-sky): plans, who advises and manages them (Schedule C), provider changes, lookalikes, consultant
+      on the server): plans, who advises and manages them (Schedule C), provider changes, lookalikes, consultant
       map, transition prospects. Read-only. Data is 7-10 months old; state and city pension funds are not here.'
     label: look up Form 5500 filings (dol-mcp)
     ask: 'look up Form 5500 filings'
