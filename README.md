@@ -2,7 +2,7 @@
 
 A long running executive agent that many people can reach, and only one person can command.
 
-Blatbot is one long-running process with its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). It does not wake up for a message and forget when it replies. It keeps its own clock, sets its own reminders, remembers what it is in the middle of, and picks work back up days later. Anyone can talk to it, alone or in a group chat; it acts on my calendar, inbox, drives, websites and servers only within what each person is allowed, and asks me for the rest.
+Blatbot is one long-running process with its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). It does not wake up for a message and forget when it replies. It works proactively, keeps its own clock, sets its own reminders, remembers what it is in the middle of, and picks work back up days later. Anyone can talk to it, alone or in a group chat; it acts on my calendar, inbox, drives, websites and servers only within what each person is allowed, and asks me for the rest.
 
 > **Built on Inkbox.** This project is a fork of [inkbox-ai/claude-code-plugin](https://github.com/inkbox-ai/claude-code-plugin), the Inkbox bridge that gives a Claude Code agent a mailbox, a phone number, SMS, iMessage, WhatsApp and a tunnel. All of the transport is Inkbox's work. Everything in the diagram below is this fork. The `main` branch is Inkbox's code, untouched; the `blatbot` branch is this project. [See exactly what was added.](https://github.com/aaronblatnoy/blatbot/compare/main...blatbot) Inkbox's original README is at [docs/inkbox-plugin-README.md](docs/inkbox-plugin-README.md).
 
