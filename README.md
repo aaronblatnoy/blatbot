@@ -1,6 +1,6 @@
 # Blatbot
 
-A personal AI assistant that many people can reach, and only one person can command.
+A long running executive agent that many people can reach, and only one person can command.
 
 Blatbot has its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). Anyone can write to it or call it, alone or in a group chat. It answers on my behalf, keeps a ledger of what each person asked for, remembers what it has learned, and can act on my calendar, inbox, drives, websites and servers. The rule that makes this safe: chatting is free, but every tool call and every memory lookup is checked in code against what the person asking is allowed to do. Anything outside that waits for my yes.
 
