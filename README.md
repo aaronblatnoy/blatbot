@@ -74,6 +74,76 @@ So the question is not "can the model do the task." It is "who is allowed to mak
 
 The phone is a surface, not a second brain. The voice model runs the conversation and knows nothing about the system behind it; when real work is needed it hands off into the same gateway, under the same rules, checked against the real caller number.
 
+## An always-on agent
+
+The diagram above is one turn. Blatbot is not a chatbot that wakes when a message arrives and forgets when it replies. It is a long-running agent: one process that stays up, keeps its own clock, and remembers what it is in the middle of. Its structure follows Anthropic's [building always-on agents](https://claude.com/resources/articles/building-always-on-agents): **everything that can start work is an event in an inbox, everything it says leaves through an outbox, every run ends one of three ways, and every piece of state lives in the database so a restart loses nothing.**
+
+```
+   WHAT CAN WAKE IT                                 WHAT IT REMEMBERS (Postgres)
+ ┌──────────────────────────────┐                 ┌──────────────────────────────────┐
+ │ a message   (any surface)    │──┐              │ inbox_events   not yet handled   │
+ │ a follow-up it set itself    │──┤              │ tasks + events the ledger        │
+ │ a schedule coming due        │──┤  kind:       │ requests       what was approved │
+ │ a suggestion slot (9/13/18)  │──┼─ message     │ sessions       Claude Code       │
+ │ an approval: "#N yes / no"   │──┤  timer       │                sessions to resume│
+ │ a webhook from a service     │──┘  external    │ followups · schedules ·          │
+ └──────────────────────────────┘     │           │ suggestions    its own clock     │
+                                      v           │ outbox         not yet delivered │
+ ┌──────────────────────────────────────────┐     │ + the Graphiti memory graph      │
+ │ INBOX   written first, handled after.    │     └──────────────────────────────────┘
+ │ One lane per person (I am one lane on    │
+ │ every surface), one per group chat.      │
+ │ One worker per lane: never two runs for  │
+ │ the same person at once. Messages that   │
+ │ arrive within a second are one turn.     │
+ └───────────────────┬──────────────────────┘
+                     v
+        decide (judgments + reply writer)
+                     │ needs work
+                     v
+ ┌──────────────────────────────────────────┐   a new message from the same person
+ │ RUN   one Claude Code session per        │<── while it runs is STEERED into it,
+ │       request, saved in `sessions`       │    "stop" ends it
+ │                                          │
+ │  tool call outside permissions ──> the   │   my "#N yes" days later resumes the
+ │  session is PARKED (a deferred call) ────┼──> same session where it stopped, with
+ │                                          │    everything it had already gathered
+ │  long or multi-step work ──> it calls    │
+ │  set_followup: a timer back into the ────┼──> inbox, firing a new run on the same
+ │  inbox                                   │    task with the scopes already approved
+ │                                          │
+ │  ends exactly one way:                   │
+ │    send_message · nothing_to_send ·      │
+ │    ask_aaron (parks it, like above)      │
+ └───────────────────┬──────────────────────┘
+                     v
+ ┌──────────────────────────────────────────┐
+ │ OUTBOX   the only sender. Retries a      │
+ │ failed send after 30 s, 2 min, 10 min;   │
+ │ never sends one message twice; paces     │
+ │ unprompted messages (6 an hour); drops   │
+ │ a reply that went stale (10 min).        │
+ └──────────────────────────────────────────┘
+```
+
+**Loops that run beside the inbox**, all in the one process:
+
+| Loop | Every | Does |
+|---|---|---|
+| Follow-ups | 30 s | fires due timers into the inbox |
+| Schedules | 30 s | fires due schedules; skips an overlap; pauses one after three failures |
+| Suggestions | each slot | one tool-less pass proposes at most two things for me to approve |
+| Expiry | 5 min | lapses approvals and suggestions nobody answered in 24 h |
+| Outbox | continuous | delivers, retries, paces |
+
+On its own it sets **two kinds of follow-up**: a reminder when a request has been waiting on me, and a check-back when a run goes past the reply timeout. That is what lets it say "I'll get back to you" and actually do it.
+
+**Surviving restarts.** Nothing it is doing lives only in memory. On startup it replays the inbox events it had not finished, picks the timers back up from the database, resumes parked sessions when their answer arrives, and reports any run the process died inside: an ordinary one is named on its own thread and offered again, a scheduled one is closed as failed and reported to me. Neither is retried on its own, because a half-finished run may already have changed something.
+
+**Staying up.** It runs as the systemd user unit `blatbot` through `watchdog.sh`, which waits for DNS after a cold boot and kills the gateway if its log goes quiet for 30 minutes (the signature of a tunnel hang), so systemd restarts it. A dropped tunnel makes the gateway exit for a fresh one. `/health` reports the tunnel, uptime and the inbox and outbox counts.
+
+**What it keeps across conversations.** Three layers, all read on demand: the task ledger (what each piece of work is, who it waits on, what happened), the Graphiti graph (facts about people and things, learned from every chat, readable per fact by where it was learned), and my notes vault. The prompt carries a small block of recalled facts as background; anything more, the run asks for with `memory_search`, under the same permission check as any tool.
+
 ### The judgments
 
 Jev (TypeSafe's System One model) never writes text. Each call is a question over a JSON state and returns a pick from a list or a probability. Code owns every threshold and every consequence. The ones that run on a turn:
