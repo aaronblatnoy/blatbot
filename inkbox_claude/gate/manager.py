@@ -1341,8 +1341,10 @@ class GateSession:
                     return
                 if self.mode != "voice" and await self.m.handle_followup_phrase(self, body):
                     return
-                if not self.is_approver() and self.mode != "voice":
-                    # Deterministic FYI to Aaron for every inbound from anyone else.
+                is_group = body.lstrip().startswith(("[inkbox:group_sms ", "[inkbox:group_imessage "))
+                if not self.is_approver() and self.mode != "voice" and not is_group:
+                    # Deterministic FYI to Aaron for every direct inbound; group chatter is
+                    # context only and never forwarded (Aaron 2026-12-01: "stop spamming me").
                     await self.m.notify_inbound(self, body)
                 await self._route_and_act(body)
             except Exception as exc:
