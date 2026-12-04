@@ -493,7 +493,7 @@ async def test_change_capabilities_needs_his_yes(env):
     session = FakeSession()
     reply = await schedcmd.handle(manager, session, _command(
         "change", target="Team total watch", scopes=["contacts"]))
-    assert "Reply yes to confirm" in reply
+    assert reply.startswith("Change Team total watch?") and "Reply" not in reply
     # The change is pending his yes, not live yet: it needs a fresh decide()
     # to go back to active (same as any other edited-while-active proposal).
     updated = store.get_schedule(schedule.id)
@@ -510,7 +510,7 @@ async def test_change_while_proposal_open_revises_and_resends_it(env):
         "change", target="Team total watch", cadence_kind="every", cadence={"minutes": 120}))
     # The proposal itself is resent (title + "starting"/"Reply yes"), not an
     # "applied" announcement, since it never started running.
-    assert "Reply yes to start" in reply
+    assert reply.startswith('Set up "Team total watch"?') and "starting" in reply
     updated = store.get_schedule(schedule.id)
     assert updated.state == "proposed"
     assert updated.cadence_kind == "every"

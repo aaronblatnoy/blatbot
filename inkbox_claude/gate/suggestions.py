@@ -722,8 +722,8 @@ def _shared_task(store: Any) -> int:
 
 
 def message_for(sid: int, text: str) -> str:
-    return ownertext.compose("ask", "Something I can do for you", body=text,
-                             handle=ownertext.reply_handle(sid))
+    # No "#id yes / no" line (Aaron, 2026-12-04): a tapback on it answers it.
+    return ownertext.compose("ask", "Something I can do for you", body=text)
 
 
 def screen(store: Any, items: List[Dict[str, Any]], blocks: Dict[str, List[str]], now: float,
@@ -846,8 +846,8 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List
                 key_of(item["text"]), item.get("kind") or "other", time.time()))
         text = message_for(req.id, item["text"])
         try:
-            await manager.send(dest["target"], text, dest["mode"], dest["meta"], chat_id=dest["record"],
-                               kind="proactive")
+            await manager.send(dest["target"], text, dest["mode"], {**dest["meta"], "ask_request_id": req.id},
+                               chat_id=dest["record"], kind="proactive")
             sent.append(req.id)
             logger.info("[suggest] %s sent #%s to Aaron on %s", slot, req.id, dest["mode"])
         except Exception as exc:
@@ -898,7 +898,7 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     """The one place a suggestion is answered, from a text or the console."""
     store = manager.store
     if decision not in ("yes", "no"):
-        return {"ok": False, "state": "", "error": f"#{sid} needs a yes or a no", "reply": ""}
+        return {"ok": False, "state": "", "error": "That suggestion needs a yes or a no", "reply": ""}
     row = get(store, sid)
     if row is None:
         return {"ok": False, "state": "", "error": f"no suggestion #{sid}", "reply": ""}
@@ -909,20 +909,20 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     if row["status"] not in open_states:
         said = {"accepted": "is already under way", "dismissed": "was dismissed",
                 "expired": "lapsed unanswered", "failed": "never reached you"}.get(row["status"], row["status"])
-        return {"ok": False, "state": row["status"], "error": f"#{sid} {said}",
-                "reply": f"#{sid} {said}."}
+        return {"ok": False, "state": row["status"], "error": f"That suggestion {said}",
+                "reply": f"That suggestion {said}."}
     if decision == "no":
         if _set_status(store, sid, "dismissed", from_states=open_states):
             try:
                 store.set_state(sid, "rejected")
             except Exception:
                 pass
-        return {"ok": True, "state": "dismissed", "error": "", "reply": f"Dismissed #{sid}. I will not suggest it again."}
+        return {"ok": True, "state": "dismissed", "error": "", "reply": "Dismissed. I will not suggest it again."}
     req = store.get_request(sid)
     if req is None:
         return {"ok": False, "state": "", "error": f"no request #{sid}", "reply": ""}
     if not _set_status(store, sid, "accepted", request_id=sid, from_states=open_states):
-        return {"ok": False, "state": "", "error": f"#{sid} was already answered", "reply": ""}
+        return {"ok": False, "state": "", "error": "That suggestion was already answered", "reply": ""}
     from .scopes import BLATBOT_ADMIN_SCOPE, SCOPES
     scopes = [sc for sc in SCOPES if not sc.startswith("vault:")] + [BLATBOT_ADMIN_SCOPE]
     if session is not None:

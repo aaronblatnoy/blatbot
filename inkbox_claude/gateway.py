@@ -2235,10 +2235,15 @@ class InkboxGateway:
     @staticmethod
     def _telegram_meta(u: Dict[str, Any]) -> Dict[str, Any]:
         chat_id, from_id, name = u["chat_id"], u["from_id"], u["name"]
-        return {"sender": f"telegram:{from_id}", "to": chat_id, "telegram_chat_id": chat_id,
+        meta = {"sender": f"telegram:{from_id}", "to": chat_id, "telegram_chat_id": chat_id,
                 "telegram_user_id": from_id, "contact": {"name": name} if name else {},
                 "conversation_kind": "group" if u["is_group"] else "direct",
                 "group_title": u.get("group_title") or ""}
+        reply_to = u.get("reply_to") or {}
+        if reply_to.get("is_bot") and reply_to.get("message_id"):
+            # A reply to one of the bot's own messages (an ask, when it is one).
+            meta["reply_to_message_id"] = f"tg:{chat_id}:{reply_to['message_id']}"
+        return meta
 
     @staticmethod
     def _telegram_stale_age(u: Dict[str, Any]) -> Optional[float]:
@@ -3450,6 +3455,10 @@ class InkboxGateway:
             "contact_memories": memories,
             "conversation_kind": "group" if is_group else "direct",
         }
+        reply_to = str(message.get("reply_to_message_id") or "").strip()
+        if reply_to:
+            # An inline reply: the message it answers (an ask, when it is one of Blatbot's).
+            meta["reply_to_message_id"] = reply_to
         if is_group and self._group_mode_blocks_reply(chat_id, text):
             self._overhear_group_text(chat_id, "imessage", sender, text)
             return web.json_response({"ok": True, "mode": "blocked"})
@@ -4897,13 +4906,14 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
-            await telegram.send_message(tg_chat, strip_markdown(content))
+            message_id = await telegram.send_message(tg_chat, strip_markdown(content))
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             turn = self._tg_turn.get(tg_chat)
             if turn:
                 self._tg_answered[tg_chat] = (time.time(), turn[0], turn[1])
-            return
+            # Kept on the outbox row: a reply to this message can be traced back to it.
+            return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
 
         if mode == "sms":
             text = content if meta.get("_inkbox_tool") else strip_markdown(content)
@@ -4949,7 +4959,9 @@ class InkboxGateway:
                     await asyncio.to_thread(_upload_media_url, identity, str(p))
                     for p in meta.get("generated_images") or []]
             msg = await asyncio.to_thread(identity.send_imessage, **kwargs)
-            return {"id": str(getattr(msg, "id", ""))} if meta.get("_inkbox_tool") else None
+            # The id is kept on the outbox row, so a tapback or an inline reply on this
+            # message can be traced back to it (an ask answered like a poll).
+            return {"id": str(getattr(msg, "id", "") or "")}
         else:  # email
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)
             subject = str(meta.get("subject") or "").strip()

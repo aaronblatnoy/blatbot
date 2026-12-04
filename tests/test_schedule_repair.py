@@ -106,7 +106,7 @@ async def test_apply_full_plan_proposes_then_activates(env):
     proposal_text = manager.notices[0][1]
     assert ("I will also drop the part of its instructions that mentions a tool "
            "that no longer exists.") in proposal_text
-    assert proposal_text.index("I will also drop") < proposal_text.rindex("Reply yes")
+    assert proposal_text.rstrip().endswith("that no longer exists.") and "Reply yes" not in proposal_text
 
     before = time.time()
     activated = await service.decide(proposed.id, True)

@@ -65,8 +65,8 @@ def test_pass_sends_numbered_offers_to_aaron_only(tmp_path):
         assert out["outcome"] == "sent" and len(out["sent"]) == 2
         texts = [t for _, t, _, _ in sent]
         assert len(texts) == 2
-        for sid, text in zip(out["sent"], texts):
-            assert text.endswith(f"#{sid} yes / no")
+        for sid, text, (_, _, _, meta) in zip(out["sent"], texts, sent):
+            assert "#" not in text and meta.get("ask_request_id") == sid
             assert "[" not in text and "STATUS" not in text
             assert m.store.get_request(sid).state == sg.SUGGESTED
         assert all(target == f"imessage:{APPROVER_CONV}" for target, _, _, _ in sent)
@@ -134,7 +134,7 @@ def test_dismissed_is_never_repeated(tmp_path):
         assert res["state"] == "dismissed"
         assert m.store.get_request(sid).state == "rejected"
         again = await sg.decide(m, sid, "no")
-        assert again["reply"] == f"#{sid} was dismissed."
+        assert again["reply"] == "That suggestion was dismissed."
         reworded = {**IDEA, "text": "I can redo the orgcomm Google Doc on your Stern Drive, it failed Sunday."}
         out = await sg.run_pass(m, "s2", model=_model([reworded]))
         assert out["outcome"] == "quiet" and len(sent) == 1

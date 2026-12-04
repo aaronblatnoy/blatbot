@@ -153,11 +153,12 @@ def file_entities(text: str) -> list:
     return out
 
 
-async def send_message(chat_id: str, text: str) -> None:
-    """One message to a chat, split at Telegram's length cap on line breaks."""
+async def send_message(chat_id: str, text: str) -> Optional[str]:
+    """One message to a chat, split at Telegram's length cap on line breaks. Returns the
+    message id of its first part (kept on the outbox row, so a reply to it can be traced)."""
     text = (text or "").strip()
     if not text:
-        return
+        return None
     chunks = []
     while len(text) > MAX_LENGTH:
         cut = text.rfind("\n", 0, MAX_LENGTH)
@@ -165,12 +166,16 @@ async def send_message(chat_id: str, text: str) -> None:
         chunks.append(text[:cut])
         text = text[cut:].lstrip()
     chunks.append(text)
+    first: Optional[str] = None
     for part in chunks:
         payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
         ents = file_entities(part)
         if ents:
             payload["entities"] = ents
-        await _call("sendMessage", payload)
+        result = await _call("sendMessage", payload)
+        if first is None and isinstance(result, dict) and result.get("message_id"):
+            first = str(result["message_id"])
+    return first
 
 
 async def send_photo(chat_id: str, path: str, caption: str = "") -> None:

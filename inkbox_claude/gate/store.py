@@ -547,7 +547,7 @@ def _task_text(text: Any) -> str:
     """A task title or summary in the person's own words: never the bridge's group routing
     label or its policy lines, including a label cut off before its closing bracket."""
     from . import ownertext
-    out = " ".join(ownertext.strip_group_tag(str(text or "")).split())
+    out = " ".join(ownertext.scrub(ownertext.strip_group_tag(str(text or "")), ids=False).split())
     return re.sub(r"^\s*\[(?:telegram|imessage|sms|whatsapp) group:[^\]]*\]\s*", "", out, flags=re.I).strip()
 
 
@@ -1779,6 +1779,25 @@ class Store:
                     "AND status='sent' AND sent_at>=? ORDER BY sent_at,id",
                     (target, mode, since)).fetchall()
             return [dict(row) for row in rows]
+
+    def outbox_by_provider_id(self, provider_message_id: str) -> Optional[Dict[str, Any]]:
+        """The outbox row of the message a channel knows by this id (a tapback or an
+        inline reply names the message it is on this way)."""
+        if not str(provider_message_id or "").strip():
+            return None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id,kind,meta_json,sent_at,target FROM outbox WHERE provider_message_id=? "
+                "ORDER BY id DESC LIMIT 1", (str(provider_message_id).strip(),)).fetchone()
+            return dict(row) if row else None
+
+    def last_sent_outbox(self, target: str) -> Optional[Dict[str, Any]]:
+        """The most recent message that went out to this target."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id,kind,meta_json,sent_at FROM outbox WHERE target=? AND status='sent' "
+                "ORDER BY sent_at DESC, id DESC LIMIT 1", (target,)).fetchone()
+            return dict(row) if row else None
 
     def outbox_counts(self) -> Dict[str, int]:
         counts = {status: 0 for status in ("queued", "sending", "sent", "failed", "held")}

@@ -369,7 +369,8 @@ def _insert_before_reply_yes(text: str, extra: str) -> str:
     marker = "Reply yes"
     idx = text.rfind(marker)
     if idx == -1:
-        return f"{text} {extra}".strip()
+        # Proposals no longer close with a reply line (2026-12-04): the note is its own paragraph.
+        return f"{text.rstrip()}\n\n{extra}".strip()
     if text[:idx].endswith("\n\n"):
         # The house format (ownertext.py) puts the reply line in its own paragraph.
         return f"{text[:idx]}{extra}\n\n{text[idx:]}"
@@ -1030,8 +1031,7 @@ class ScheduleService:
         await self._notice(schedule, ownertext.compose(
             "held", f"{_title_for_sentence(schedule.title)} is waiting for your yes",
             facts=[("To", what), ("Since", when)],
-            body="It skipped a run while it waits. Say yes or no to that first.",
-            handle=ownertext.reply_handle(running.id)), kind="approval")
+            body="It skipped a run while it waits."), kind="approval")
         self.store.set_state(running.id, running.state, status={**status, "held_skip_notified": True})
 
     async def _run_fired(self, req: Request, *, raise_errors: bool = False) -> None:

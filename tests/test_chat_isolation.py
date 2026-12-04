@@ -64,7 +64,8 @@ def test_a_group_reads_only_its_own_chat_and_titles_keep_only_the_persons_words(
         summary=" ".join(f"{LABEL} {POLICY}".split())[:160], scopes=["stern_email"], prompt="p",
         state="pending", task_id=chosen["id"])
     text = m.format_request(req)
-    assert "Wants: We want something near 310 genius dr" in text and "inkbox:" not in text
+    assert "\u201cWe want something near 310 genius dr\u201d" in text and "inkbox:" not in text
+    assert "policy" not in text and "#" not in text
 
 
 def test_typo_handle_starts_nothing_web_is_free_and_a_group_is_answered_in_the_group(tmp_path):
@@ -80,7 +81,8 @@ def test_typo_handle_starts_nothing_web_is_free_and_a_group_is_answered_in_the_g
     dm.mode, dm.reply_meta = "imessage", approver_meta()
     before = len(m.store.pending())
     assert asyncio.run(m.handle_approver_command(dm, f"#{req.id + 1000} yes"))
-    assert f"#{req.id} is: reply #{req.id} yes / no." in sent[-1][1]
+    assert sent[-1][1].startswith("That one isn't waiting on you.") and "We want something nearby" in sent[-1][1]
+    assert "#" not in sent[-1][1]
     assert len(m.store.pending()) == before and m.store.get_request(req.id).state == "pending"
     assert m.executor.ran == []
 

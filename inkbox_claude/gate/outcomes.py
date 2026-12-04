@@ -646,17 +646,11 @@ def ask_text(req: Any, question: str, kind: str, owner: bool) -> str:
     q = " ".join(str(question or "").replace("\u2014", ", ").split())
     if q and q[-1] not in ".?!":
         q += "."
-    if owner:
-        head = f"Your task has a question (#{req.id})"
-        facts = [("Task", ownertext.strip_group_tag(getattr(req, "summary", "") or ""))]
-    else:
-        group, tagged_from, _ = ownertext.split_group_tag(getattr(req, "original_message", "") or "")
-        who = ownertext.person(getattr(req, "sender_name", "") or tagged_from, getattr(req, "sender", ""))
-        head = f"{who}'s task has a question (#{req.id})"
-        facts = [("Task", ownertext.strip_group_tag(getattr(req, "summary", "") or "")),
-                 ("Where", ownertext.where(getattr(req, "mode", ""), group))]
-    handle = ownertext.reply_handle(req.id, answer=kind != "permission")
-    return ownertext.compose("ask", head, facts=facts, body=q, handle=handle)
+    group, tagged_from, _ = ownertext.split_group_tag(getattr(req, "original_message", "") or "")
+    who = "You" if owner else ownertext.person(getattr(req, "sender_name", "") or tagged_from,
+                                               getattr(req, "sender", ""))
+    words = ownertext.strip_group_tag(getattr(req, "summary", "") or "")
+    return ownertext.ask(who, words, group=group, note=q, limit=200)
 
 
 REACT_DESCRIPTION = (

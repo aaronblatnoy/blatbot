@@ -128,10 +128,12 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
         prompt="Book Tue 6pm", scopes=["calendar", "email_send"], summary="book chat"))
     asyncio.run(m.get("c1").handle_inbound("can we do tue 6pm?", "email", stranger_meta()))
     pend = m.store.pending(); assert len(pend) == 1
-    approver_msgs = [x for x in sent if x[2] == "imessage" and re.search(r"#\d+ yes / no", x[1])]
+    approver_msgs = [x for x in sent if x[2] == "imessage" and (x[3] or {}).get("ask_request_id") == pend[0].id]
     assert len(approver_msgs) == 1
     text = approver_msgs[0][1]
-    assert "can we do tue 6pm?" in text and "book chat" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
+    assert text.startswith("Cand Idate\n\n")
+    assert "can we do tue 6pm?" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
+    assert not re.search(r"#\d+|yes / no|via |Where:", text)
     sender_msgs = [x for x in sent if x[2] == "email"]
     assert sender_msgs and "confirm that with Aaron" in sender_msgs[0][1]
     assert m.store.thread_state("c1") == "awaiting_aaron"
@@ -151,7 +153,7 @@ def test_aaron_yes_runs_exact_prompt_and_reports(tmp_path):
     asyncio.run(go())
     assert m.executor.ran == [rid]
     assert m.store.get_request(rid).state == "done"
-    assert any(x[1].startswith("Done") and f"#{rid}" in x[1] for x in sent if x[2] == "imessage")
+    assert any(x[1].startswith("Done") and f"#{rid}" not in x[1] for x in sent if x[2] == "imessage")
     assert not [x for x in sent if x[2] == "email"]  # nothing to the sender from the executor
 
 
@@ -482,7 +484,7 @@ def test_realtime_consult_stranger_is_gated(tmp_path):
         prompt="Book Tue 6pm", scopes=["calendar"], summary="book chat"))
     out = asyncio.run(m.get("p1").voice_consult("book me tuesday", voice_meta("+12125550100")))
     assert "Aaron" in out and m.executor.ran == [] and len(m.store.pending()) == 1
-    assert [x for x in sent if x[2] == "imessage" and "needs your yes" in x[1]]
+    assert [x for x in sent if x[2] == "imessage" and (x[3] or {}).get("ask_request_id")]
 
 
 def test_realtime_consult_plain_answer(tmp_path):
@@ -983,7 +985,7 @@ def test_jev_action_creates_request_when_router_missed_it(tmp_path):
     pend = m.store.pending()
     assert len(pend) == 1 and pend[0].scopes == ["tamid_drive_write"]
     assert "Here is my application" in pend[0].prompt and m.store.task_id_for_request(pend[0].id) == t["id"]
-    assert any(x[2] == "imessage" and x[1].startswith("Sam Rivera needs your yes") and "Where: email" in x[1]
+    assert any(x[2] == "imessage" and x[1].startswith("Sam Rivera\n\n") and (x[3] or {}).get("ask_request_id")
                for x in sent)
 
 
@@ -1068,7 +1070,8 @@ def test_jev_first_stranger_request_waits_for_aaron(tmp_path):
     r = m.store.get_request(1)
     assert r.state == "pending" and r.scopes == ["calendar"]
     assert m.router.calls[-1]["action"] is True
-    assert any(s[2] == "imessage" and s[1].startswith("Cand Idate needs your yes") for s in sent)
+    assert any(s[2] == "imessage" and s[1].startswith("Cand Idate\n\n") and (s[3] or {}).get("ask_request_id") == 1
+               for s in sent)
 
 
 def test_jev_first_follow_up_inherits_task_scopes(tmp_path):
@@ -1630,8 +1633,9 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         assert await m.handle_access_ask(req, status) is None
         waiting = m.store.get_request(req.id)
         assert waiting.state == "pending" and waiting.status["session_id"] == "saved-session"
-        assert any(text.endswith(f"#{req.id} yes / no") and "Why: Need public facts" in text
-                   for _, text, *_ in sent)
+        assert any(text.startswith("Person\n\n") and "Blatbot also needs to" in text and "Need public facts" in text
+                   and f"#{req.id}" not in text and (meta or {}).get("ask_request_id") == req.id
+                   for _, text, _, meta in sent)
         resumed = []
         async def execute(_req, **kw):
             resumed.append(kw)
@@ -2511,14 +2515,12 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     m, _ = make_manager(tmp_path)
     req = _pretty_request(m)
     text = m.format_request(req)
-    assert text.startswith(f"Sarah Kim needs your yes (#{req.id})\n\nWhere: iMessage\n"
-                           "Wants: Move Thursday's TAMID meeting to 4pm")
-    assert '\u201chey can we push the meeting to 4\u201d' in text
-    assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender))
-    assert "calendar" in text and text.endswith(f"#{req.id} yes / no / edit: what to change")
+    # Aaron, 2026-12-04: who, their words, what would happen. No ids, no "Where:", no handle.
+    assert text == ("Sarah Kim\n\n\u201chey can we push the meeting to 4\u201d\n\n"
+                    "Blatbot would " + gm.schedprop.short_labels(["stern_calendar"]) + ".")
+    assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender, "#", "Where"))
     _pretty_request(m)
-    text = m.format_request(req)
-    assert text.endswith(f"#{req.id} yes / no / edit: what to change")
+    assert m.format_request(req) == text
 
 
 def test_approval_text_optional_parts_and_unknown_mode(tmp_path):
@@ -2527,9 +2529,8 @@ def test_approval_text_optional_parts_and_unknown_mode(tmp_path):
                           original_message="", scopes=[],
                           prompt="Move it\n\n--- AARON'S INSTRUCTIONS ---\nAfter class")
     assert m.format_request(req, revised=True) == (
-        f"+15550100002 needs your yes, revised (#{req.id})\n\n"
-        "Where: fax\nWants: Move Thursday's TAMID meeting to 4pm\nSubject: Meeting\n"
-        f"Your instructions: After class\n\n#{req.id} yes / no / edit: what to change"
+        "+15550100002, revised\n\n\u201cMove Thursday's TAMID meeting to 4pm\u201d\n\n"
+        "With your change: After class"
     )
 
 
@@ -2541,7 +2542,7 @@ def test_edit_single_pending_revises_without_running(tmp_path, command):
     revised = m.store.get_request(req.id)
     assert revised.state == "pending" and revised.revision == 1
     assert revised.prompt.endswith(command.split(":", 1)[1].strip())
-    assert "revised" in sent[-1][1] and "Your instructions:" in sent[-1][1]
+    assert "revised" in sent[-1][1] and "With your change:" in sent[-1][1]
     assert m.executor.ran == []
 
 
@@ -2569,8 +2570,9 @@ def test_confirmation_fallback_is_plain(tmp_path):
     text = sent[-1][1]
     assert "Before I do this" in text and "Sam Rivera" in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #"))
-    assert text.startswith(f"Before I do this, I need your yes (#{req.id})\n\n")
-    assert text.endswith(f"Nothing has happened yet.\n\n#{req.id} yes / no")
+    assert text.startswith("Before I do this, I need your yes\n\n")
+    assert text.endswith("Nothing has happened yet.") and f"#{req.id}" not in text
+    assert sent[-1][3].get("ask_request_id") == req.id
     assert asyncio.run(m._phrase_confirmation(req, "manage_event", {}, [])) == (
         "Before I do this, I need your yes. I don't have more detail on what this affects."
     )
@@ -2585,10 +2587,10 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
     plain = "Nothing has been sent. This is what would go out:\n\nTo: Sarah Kim\nSubject: Meeting\n\n4pm works."
-    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain + f"\n\n#{req.id} yes / no"
+    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain
     _pretty_request(m)
     asyncio.run(m.ask_confirmation(req, status))
-    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain + f"\n\n#{req.id} yes / no"
+    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain
     assert gm._draft_text({"internal_option": True}) == (
         "There's a message to send, but I couldn't lay out its parts plainly."
     )

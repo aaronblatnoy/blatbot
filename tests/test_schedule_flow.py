@@ -170,8 +170,7 @@ async def test_full_flow_propose_approve_fire_complete_notice(tmp_path):
     from inkbox_claude.gate import schedprop
     expected = (f'Set up "{schedule.title}"?\n\nWhen: every 4 hours, starting '
                + schedprop._first_run_text(schedule) + '\nIt will: read public web pages\n'
-               'You hear from it: only when something changed or it could not finish\n\n'
-               'Reply yes to start, or tell me what to change.')
+               'You hear from it: only when something changed or it could not finish')
     assert proposal_text == expected
 
     activated = await m.schedules.decide(schedule.id, True)
@@ -894,7 +893,7 @@ async def test_held_call_blocks_firing_with_one_notice_only_the_first_time(tmp_p
     skip_notice = sent[-1][1]
     assert schedule.title in skip_notice
     assert "waiting for your yes" in skip_notice
-    assert "Say yes or no to that first." in skip_notice
+    assert "It skipped a run while it waits." in skip_notice and "#" not in skip_notice
 
     schedule = m.store.get_schedule(schedule.id)
     await m.schedules.tick(now=schedule.next_run + 1)

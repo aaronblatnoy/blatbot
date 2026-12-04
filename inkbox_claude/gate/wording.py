@@ -1001,10 +1001,10 @@ def schedules_global_line(paused: bool, *, was: Optional[bool] = None) -> str:
 # ---------------------------------------------------------------------------
 
 def hold_line(ask: str, request_id: int) -> str:
-    """The question and its numbered handle: "Delete the interns role? ... Reply "#417 yes" ..."."""
+    """The question, waiting for his yes. No number (Aaron, 2026-12-04): a bare yes answers
+    it when it is the only thing open, and a typed "#<id> yes" still works unseen."""
     from . import ownertext
-    return ownertext.compose("ask", f"Needs your yes (#{request_id})", body=ask,
-                             handle=ownertext.reply_handle(request_id))
+    return ownertext.compose("ask", "Needs your yes", body=ask)
 
 
 def _names(names: List[str]) -> str:

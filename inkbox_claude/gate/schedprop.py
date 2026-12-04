@@ -535,8 +535,7 @@ def format_proposal(schedule: Any) -> str:
                  else "only when something changed or it could not finish")
     return ownertext.compose(
         "ask", f'Set up "{schedule.title}"?',
-        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)],
-        handle="Reply yes to start, or tell me what to change.")
+        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)])
 
 
 def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
@@ -551,5 +550,4 @@ def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
         facts.append(("Also allowed to", labels(added)))
     if not facts:
         return ""
-    return ownertext.compose("ask", f"Change {schedule.title}?", facts=facts,
-                             handle="Reply yes to confirm.")
+    return ownertext.compose("ask", f"Change {schedule.title}?", facts=facts)

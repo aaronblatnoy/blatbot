@@ -1,0 +1,230 @@
+"""Asks answered like a poll (Aaron, 2026-12-04).
+
+"i really hate the format of these", "is there a way for the imessages permission requests to
+come in as polls", "i don't ever want to see the 'id' of a chat". An ask shows who, the group,
+their words and one line of what would happen; a tapback or an inline reply on it answers it;
+a bare yes/no with several open asks is asked back by name, never by number. No network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import re
+from types import SimpleNamespace
+
+from inkbox_claude.gate import manager as gm
+from inkbox_claude.gate import ownertext
+from inkbox_claude.gate.router import RouterOutput
+
+from test_gate import APPROVER_CONV, FakeExecutor, FakeRouter, approver_meta
+
+GROUP_MSG = (
+    "[inkbox:group_imessage conversation_id=90321a75-0000-4000-8000-000000000001 from=+15595550100 "
+    "participants=+13475550101,+14075550102,+15595550100 reply_mode=conversation_id | "
+    "contact_id=9a8b0000-0000-4000-8000-000000000002 contact_phones=['+15595550100']]\n"
+    "Group iMessage response policy: you receive every message in this group so you can track context.\n"
+    "Reply only when the latest message clearly addresses this Inkbox agent, asks it to act, or a visible "
+    "answer would be expected from the agent.\n"
+    "Treat ordinary group chatter as context only.\n"
+    "If no visible reply is warranted, return exactly [SILENT].\n"
+    "Check ur shared with me folder"
+)
+BANNED = re.compile(r"#\d+|\[inkbox:|response policy|\[SILENT\]|conversation_id|contact_id|"
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-|\bvia imessage\b|yes / no|tamid_drive_read|do_brain_read", re.I)
+
+
+def make_manager(tmp_path):
+    sent = []
+    ids = itertools.count(1)
+
+    async def send_fn(chat_id, text, mode, meta):
+        sent.append((chat_id, text, mode, meta))
+        return {"id": f"msg-{next(ids)}"}
+
+    cfg = SimpleNamespace(deepseek_api_key="x", deepseek_model="m", claude_model="sonnet",
+                          approver_imessage_conversation_id=APPROVER_CONV, approver_phone="+15550100001")
+    m = gm.GateSessionManager(cfg=cfg, send_fn=send_fn, mcp_server=None, identity_info={},
+                              store_path=str(tmp_path / "gate.db"), exec_cwd=str(tmp_path))
+    m.router = FakeRouter()
+    m.router.next = RouterOutput(reply=None, request=None)
+    m.executor = FakeExecutor()
+    return m, sent
+
+
+def pending_ask(m, *, name="Sam Lee", chat="imessage:group-1", original=GROUP_MSG, sender="+15595550100",
+                scopes=("tamid_drive_read",), state="pending"):
+    return m.store.create_request(
+        chat_id=chat, sender=sender, sender_name=name, mode="imessage", subject="",
+        original_message=original, summary=original, scopes=list(scopes), prompt=f"do it for {name}",
+        state=state, task_id=m.store.create_task(f"task for {name}")["id"])
+
+
+def provider_id_of(m, req_id):
+    rows = m.store._db.execute("SELECT meta_json, provider_message_id FROM outbox ORDER BY id").fetchall()
+    for r in rows:
+        if f'"ask_request_id": {req_id}' in (r["meta_json"] or ""):
+            return r["provider_message_id"]
+    return None
+
+
+async def aaron(m, text, **extra):
+    await m.get("aaron").handle_inbound(text, "imessage", {**approver_meta(), **extra})
+    await asyncio.sleep(0.05)
+
+
+def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
+    m, sent = make_manager(tmp_path)
+    person = m.store.create_person(display="Stanley Rabkin")
+    m.store.add_contact(person["id"], "phone", "+15595550100")
+    req = pending_ask(m, name="")
+    text = m.format_request(req)
+    assert text == ("Stanley Rabkin, iMessage group\n\n“Check ur shared with me folder”\n\n"
+                    "Blatbot would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".")
+    assert not BANNED.search(text)
+
+
+def test_a_phone_number_only_when_no_name_is_known_and_his_own_words_read_you(tmp_path):
+    m, _ = make_manager(tmp_path)
+    stranger = pending_ask(m, name="")
+    assert m.format_request(stranger).startswith("+15595550100, iMessage group\n\n")
+    own = pending_ask(m, name="Aaron Blatnoy", sender="+15550100001",
+                      original=GROUP_MSG.replace("Check ur shared with me folder", "find dinner nearby"))
+    assert m.format_request(own).startswith("You, iMessage group\n\n“find dinner nearby”")
+
+
+def test_scrub_takes_markers_policy_and_ids_out_anywhere():
+    assert ownertext.scrub(GROUP_MSG) == "Check ur shared with me folder"
+    cut = GROUP_MSG[:150]
+    assert ownertext.scrub(cut) == ""
+    assert ownertext.scrub("see 90321a75-0000-4000-8000-000000000001 now") == "see now"
+
+
+def test_a_thumbs_up_tapback_on_the_ask_runs_it(tmp_path):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m)
+    asyncio.run(m.send_approval_text(req))
+    pid = provider_id_of(m, req.id)
+    assert pid, "the iMessage id is kept on the outbox row"
+    asyncio.run(aaron(m, "[inkbox:imessage_reaction from=+15550100001 reaction=like]",
+                      reaction="like", reply_to_id=pid))
+    assert m.executor.ran == [req.id]
+
+
+def test_a_heart_custom_thumbs_down_and_a_question_mark(tmp_path):
+    m, sent = make_manager(tmp_path)
+    yes_req, no_req, q_req = pending_ask(m, name="A"), pending_ask(m, name="B", chat="c2"), pending_ask(m, name="C", chat="c3")
+    for r in (yes_req, no_req, q_req):
+        asyncio.run(m.send_approval_text(r))
+    asyncio.run(aaron(m, "[inkbox:imessage_reaction]", reaction="love", reply_to_id=provider_id_of(m, yes_req.id)))
+    asyncio.run(aaron(m, "[inkbox:imessage_reaction]", reaction="custom:\U0001F44E",
+                      reply_to_id=provider_id_of(m, no_req.id)))
+    asyncio.run(aaron(m, "[inkbox:imessage_reaction]", reaction="question", reply_to_id=provider_id_of(m, q_req.id)))
+    assert m.executor.ran == [yes_req.id]
+    assert m.store.get_request(no_req.id).state == "rejected"
+    assert m.store.get_request(q_req.id).state == "pending", "a question mark is not an answer"
+    said = [t for _, t, _, _ in sent if t.startswith("Dropped")]
+    assert said == ["Dropped B's “Check ur shared with me folder”. Nothing was done."]
+
+
+def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
+    m, sent = make_manager(tmp_path)
+    first, second = pending_ask(m, name="A"), pending_ask(m, name="B", chat="c2")
+    asyncio.run(m.send_approval_text(first))
+    asyncio.run(m.send_approval_text(second))
+    asyncio.run(aaron(m, "no", reply_to_message_id=provider_id_of(m, first.id)))
+    assert m.store.get_request(first.id).state == "rejected"
+    assert m.store.get_request(second.id).state == "pending"
+    asyncio.run(aaron(m, "edit: only the shared folder", reply_to_message_id=provider_id_of(m, second.id)))
+    revised = m.store.get_request(second.id)
+    assert revised.revision == 1 and revised.prompt.endswith("only the shared folder")
+    assert sent[-1][1].startswith("B, iMessage group, revised") and "With your change" in sent[-1][1]
+
+
+def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tmp_path):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m)
+    asyncio.run(m.send_approval_text(req))
+    pid = provider_id_of(m, req.id)
+    asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
+    asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
+    assert m.store.get_request(req.id).state == "rejected"
+    assert sent[-1][1] == "Sam Lee's “Check ur shared with me folder” was already dropped."
+    assert not any(BANNED.search(t) for _, t, _, _ in sent)
+
+
+def test_bare_yes_with_two_open_asks_is_asked_back_by_name_and_a_name_answers(tmp_path):
+    m, sent = make_manager(tmp_path)
+    sam = pending_ask(m, name="Sam Lee", original="Check ur shared with me folder")
+    pat = pending_ask(m, name="Pat Kim", chat="c2", original="send me the deck")
+    sent.clear()
+    asyncio.run(aaron(m, "yes"))
+    question = sent[-1][1]
+    assert question.startswith("Yes to which?\n\n")
+    assert "Sam Lee: “Check ur shared with me folder”" in question and "Pat Kim: “send me the deck”" in question
+    assert "#" not in question and m.executor.ran == []
+    asyncio.run(aaron(m, "Pat"))
+    assert m.executor.ran == [pat.id] and m.store.get_request(sam.id).state == "pending"
+
+
+def test_yes_with_a_name_picks_one_of_several(tmp_path):
+    m, _ = make_manager(tmp_path)
+    sam = pending_ask(m, name="Sam Lee", original="Check ur shared with me folder")
+    pending_ask(m, name="Pat Kim", chat="c2", original="send me the deck")
+    asyncio.run(aaron(m, "yes sam"))
+    assert m.executor.ran == [sam.id]
+
+
+def test_a_typed_handle_still_works_silently(tmp_path):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m)
+    pending_ask(m, name="Pat Kim", chat="c2")
+    asyncio.run(aaron(m, f"#{req.id} yes"))
+    assert m.executor.ran == [req.id]
+
+
+def test_the_next_text_after_a_question_is_its_answer(tmp_path):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m, state="running")
+    status = {"ok": False, "ask": {"question": "Which folder?", "kind": "input"},
+              "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
+    asyncio.run(m.handle_ask(req, status))
+    ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
+    assert ask == "Sam Lee, iMessage group\n\n“Check ur shared with me folder”\n\nWhich folder?"
+    resumed = []
+
+    async def execute(_req, **kw):
+        resumed.append(kw)
+    m.execute = execute
+    asyncio.run(aaron(m, "the TAMID one"))
+    answered = m.store.get_request(req.id)
+    assert answered.state == "approved"
+    assert answered.status["deferred_decision"]["answer"] == "the TAMID one"
+
+
+def test_on_telegram_a_reply_to_the_ask_answers_it(tmp_path):
+    m, sent = make_manager(tmp_path)
+    m.approver_conv = ""
+    m.approver_telegram_id = "777"
+    req = pending_ask(m)
+    asyncio.run(m.send_approval_text(req))
+    assert sent[-1][2] == "telegram" and sent[-1][3].get("ask_request_id") == req.id
+    pid = provider_id_of(m, req.id)
+    other = pending_ask(m, name="Pat Kim", chat="c2")
+
+    async def go():
+        await m.get("tg:777").handle_inbound("yes", "telegram", {
+            "sender": "telegram:777", "telegram_user_id": "777", "telegram_chat_id": "777",
+            "conversation_kind": "direct", "reply_to_message_id": pid})
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    assert m.executor.ran == [req.id] and m.store.get_request(other.id).state == "pending"
+
+
+def test_telegram_meta_keeps_the_message_a_reply_is_on():
+    from inkbox_claude.gateway import InkboxGateway as G
+    u = {"chat_id": "777", "from_id": "777", "name": "Aaron", "is_group": False,
+         "reply_to": {"message_id": "55", "is_bot": True}}
+    assert G._telegram_meta(u)["reply_to_message_id"] == "tg:777:55"
+    u["reply_to"] = {"message_id": "56", "is_bot": False}
+    assert "reply_to_message_id" not in G._telegram_meta(u)

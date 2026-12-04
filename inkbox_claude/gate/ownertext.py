@@ -12,15 +12,15 @@ his phone:
 
     The body: the message, the result, the question.
 
-    #472 yes / no
-
 * The first line is the header: a few plain words that say what the text is. No
   symbols or marks of any kind. There are no bracket tags,
   no ALL CAPS words and no "STATUS:" lines.
 * Label lines carry who, what, where and when, only when they help.
-* The reply handle, when there is one, is the last line on its own, so it can be
-  copied or typed straight back ("#472 yes"). The inbound parser reads "#<id> yes",
-  "#<id> no", "#<id> edit: ..." and "#<id> <answer>", which is what the handle shows.
+* No ids of any kind and no reply instructions. Aaron, 2026-12-04: "i don't ever want
+  to see the 'id' of a chat, it's completely irrelevant to me." An ask is answered like
+  a poll: a tapback on it (thumbs up or heart is yes, thumbs down is no), an inline
+  reply to it, or a bare yes / no when it is the only one open. "#<id> yes" typed by
+  hand still works, silently (manager.handle_approver_command); it is never printed.
 * Plain text only: no markdown (iMessage and SMS show asterisks as asterisks), no
   em dashes, no raw ids such as "telegram:8804662817" and no internal names.
 """
@@ -176,12 +176,67 @@ def person(name: Optional[str], handle: Optional[str] = None) -> str:
 
 
 def reply_handle(req_id: object, *, edit: bool = False, answer: bool = False) -> str:
-    """The reply line: what to type back, with the request number."""
-    if answer:
-        return f"#{req_id} and your answer"
-    if edit:
-        return f"#{req_id} yes / no / edit: what to change"
-    return f"#{req_id} yes / no"
+    """Formerly the "#472 yes / no" line under every ask. Nothing now: an ask is answered
+    with a tapback or a reply on it, never by typing its number back (Aaron, 2026-12-04).
+    Kept so every caller drops the line in one place."""
+    return ""
+
+
+# Any Inkbox routing marker, wherever it sits in a text (not only at its start), and the
+# fixed group policy sentences. Owner texts never carry either (scrub()).
+_ANY_NATIVE_TAG_RE = re.compile(r"\[inkbox:[a-z_]+\b(?:[^\[\]]|\[[^\[\]]*\])*\]?", re.I)
+_RAW_ID_RE = re.compile(
+    r"\b(?:conversation_id|contact_id|chat_id|message_id|thread_id)=\S+|"
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+
+
+def scrub(text: object, *, ids: bool = True) -> str:
+    """Text with every routing marker, group policy sentence and (unless ids=False) raw
+    id taken out: the last guard on anything shown to Aaron, whatever upstream left in it."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    _, _, raw = split_group_tag(raw) if raw.lstrip().startswith("[") else ("", "", raw)
+    raw = _ANY_NATIVE_TAG_RE.sub(" ", raw)
+    for sentence in _NATIVE_POLICY_SENTENCES:
+        raw = raw.replace(sentence, " ")
+    for start in _NATIVE_POLICY_STARTS:
+        raw = raw.replace(start, " ")
+    if ids:
+        raw = _RAW_ID_RE.sub(" ", raw)
+    raw = "\n".join(_SPACES_RE.sub(" ", line).strip() for line in raw.split("\n"))
+    return _BLANKS_RE.sub("\n\n", raw).strip()
+
+
+def ask(who: str, words: object, *, group: str = "", would: object = "", note: object = "",
+        revised: bool = False, limit: int = 400) -> str:
+    """One ask, as clean as a poll (Aaron, 2026-12-04: "i'd like them to be cleaner"):
+    who asked (and the group, when it came from one), their own words, and what would
+    happen, in one plain line. Nothing else: no ids, no "via", no reply instructions.
+
+        Dana Whitfield, Book Club
+
+        “any follow ups we need to send?”
+
+        Blatbot would read the club's Drive and send email from its own account.
+    """
+    head = one_line(who) or "Someone"
+    group = one_line(group)
+    if group:
+        head += f", {group}"
+    if revised:
+        head += ", revised"
+    blocks = [head]
+    said = quote(scrub(words), limit=limit)
+    if said:
+        blocks.append(said)
+    line = one_line(scrub(would))
+    if line:
+        blocks.append(line if line[-1] in ".?!…" else line + ".")
+    extra = clean(scrub(note))
+    if extra:
+        blocks.append(extra)
+    return "\n\n".join(blocks)
 
 
 def quote(text: object, limit: int = 600) -> str:
@@ -215,7 +270,7 @@ def compose(kind: str, headline: str, *, facts: Sequence[Tuple[str, object]] = (
     blocks = [head]
     fact_lines = []
     for label, value in facts:
-        value = one_line(value)
+        value = one_line(scrub(value, ids=False))
         if value:
             fact_lines.append(f"{label}: {value}")
     if fact_lines:
