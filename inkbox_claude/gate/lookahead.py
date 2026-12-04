@@ -155,7 +155,7 @@ async def calendar(now: float) -> List[str]:
             line += f"; with {', '.join(others[:6])}" + (f" and {len(others) - 6} more" if len(others) > 6 else "")
         if ev["unanswered"]:
             line += "; Aaron has not answered the invite"
-        about = _clip(_URL_RE.sub("", ev["description"]), 160)
+        about = _clip(re.sub(r"\s*[A-Za-z ]{2,20}:\s*$", "", _URL_RE.sub("", ev["description"]).strip()), 160)
         if about:
             line += f"; about: {about}"
         out.append(line)
@@ -239,15 +239,23 @@ async def due(now: float) -> List[str]:
 
 # -- his own Claude Code sessions --------------------------------------------------
 
+_SESSION_LINE_RE = re.compile(r"^\d+\. \[")
+
+
 async def sessions(now: float) -> List[str]:
+    """One line per session: machine, state, folder, when, and its title. The excerpts of what
+    was asked and said are left out: the title is enough to know what is in hand, and an
+    excerpt can carry something typed into a session that should not travel further."""
     from . import ccsessions
     text = await asyncio.to_thread(ccsessions.report, {"hours": 12}, now)
-    keep = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith(("Excerpts are cut", "("))]
     out, used = [], 0
-    for ln in keep[1:]:      # the first line is the report's own heading
+    for ln in text.splitlines():
+        if not _SESSION_LINE_RE.match(ln.strip()):
+            continue
+        ln = re.sub(r" \| id [0-9a-f]+", "", ln.strip())
         if used + len(ln) > MAX_SESSION_CHARS:
             break
-        out.append(ln.rstrip())
+        out.append(ln)
         used += len(ln)
     return out
 

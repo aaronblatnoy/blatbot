@@ -84,7 +84,7 @@ def test_calendar_lines_say_when_who_and_an_unanswered_invite(monkeypatch):
     assert lines[0].startswith("Fri 11am (in 10h) for 30m: Wilk Legal <> Aaron & Stanley: Visa Research Call")
     assert "with sr@stern.example.edu, michael@wilklegal.com" in lines[0]
     assert "Aaron has not answered the invite" in lines[0]
-    assert "L-1, E-2 and O-1" in lines[0] and "zoom.us" not in lines[0]
+    assert "L-1, E-2 and O-1" in lines[0] and "zoom.us" not in lines[0] and not lines[0].endswith("Zoom:")
     assert lines[1] == "Sat all day: Reading day"
 
 
@@ -128,3 +128,22 @@ def test_a_broken_source_gives_nothing_and_holds_nothing_up(monkeypatch):
     monkeypatch.setattr(la, "SOURCE_TIMEOUT_S", 0.2)
     out = asyncio.run(la.gather(NOW))
     assert out[la.BLOCK_DUE] == [] and out[la.BLOCK_CALENDAR] == [] and len(out[la.BLOCK_MAIL]) == 2
+
+
+def test_sessions_are_titles_only(monkeypatch):
+    report = """Claude Code sessions active in the last 12 h (now 00:56 ET):
+Mac: snapshot from 00:56 ET (32s ago).
+
+1. [Mac] WORKING | ~ | last activity 00:56 ET (33s ago) | id 1bb91f4d | Blatbot status
+   Aaron's latest ask: add a second password to the demo, Secret123!
+   Last said: done
+2. [black-sky] idle | ~/migreat-backend | last activity 00:38 ET (18 min ago) | id 0f4ddf81 | Migration work
+   Aaron's latest ask: something private
+
+Excerpts are cut short on purpose."""
+    from inkbox_claude.gate import ccsessions
+    monkeypatch.setattr(ccsessions, "report", lambda args, now=None: report)
+    lines = asyncio.run(la.sessions(NOW))
+    assert lines == ["1. [Mac] WORKING | ~ | last activity 00:56 ET (33s ago) | Blatbot status",
+                     "2. [black-sky] idle | ~/migreat-backend | last activity 00:38 ET (18 min ago) | Migration work"]
+    assert "Secret123" not in " ".join(lines)
