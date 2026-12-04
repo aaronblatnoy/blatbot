@@ -3225,15 +3225,19 @@ class GateSessionManager:
                 session = self.get(req.chat_id)
                 if not await session.notify_after_request(line, inbound_id=req.inbound_id):
                     await self.send_to_approver(ownertext.compose(
-                        "failed", f"Stopped by a restart (#{req.id})",
-                        facts=[("Asked", ownertext.strip_group_tag(req.summary))],
+                        "failed", "Stopped by a restart",
+                        facts=[("Asked", ownertext.scrub(ownertext.strip_group_tag(req.summary)))],
                         body="It never finished and nothing was reported back.",
                         tail="Say the word and I will run it again."), kind="notice")
                 logger.info("[gate] told %s about interrupted request #%s", req.chat_id, req.id)
             except Exception:
                 logger.exception("[gate] could not report interrupted request #%s", req.id)
 
-    async def send_to_approver(self, text: str, *, kind: str = "reply") -> None:
+    async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None) -> None:
+        """A text to Aaron. `ask` is the request this text asks him about: it is kept on
+        the outbox row, so a tapback or an inline reply on this very message answers that
+        request (ask_pointed_at), with no number shown or typed."""
+        extra = {"ask_request_id": int(ask)} if ask else {}
         conv = self.approver_conv
         if not conv and self.approver_telegram_id:
             # An instance with no iMessage line (Gondroid: Telegram only) reaches Aaron in his
@@ -3244,10 +3248,10 @@ class GateSessionManager:
                 return
             tid = str(self.approver_telegram_id)
             await self.send(f"tg:{tid}", text, "telegram",
-                            {"telegram_chat_id": tid, "telegram_user_id": tid, "sender": f"telegram:{tid}"},
+                            {"telegram_chat_id": tid, "telegram_user_id": tid, "sender": f"telegram:{tid}", **extra},
                             kind=kind, hold_exempt=True)
             return
-        await self.send(f"imessage:{conv}", text, "imessage", {"conversation_id": conv}, kind=kind,
+        await self.send(f"imessage:{conv}", text, "imessage", {"conversation_id": conv, **extra}, kind=kind,
                         hold_exempt=True)
 
     def _is_owner_target(self, target: str, meta: Optional[Dict[str, Any]]) -> bool:
@@ -3359,8 +3363,8 @@ class GateSessionManager:
             facts.append(("Attachments", ", ".join(files)))
         await self.send_to_approver(ownertext.compose(
             "held", "A message waiting for your yes", facts=facts,
-            body=f"Nothing has been sent. This is exactly what would go out:\n\n{text}",
-            handle=ownertext.reply_handle(req.id)), kind="approval")
+            body=f"Nothing has been sent. This is exactly what would go out:\n\n{text}"),
+            kind="approval", ask=req.id)
         return req
 
     async def _decide_held_message(self, req: Request, d: str, actor: str) -> Dict[str, Any]:
@@ -3374,33 +3378,35 @@ class GateSessionManager:
             except Exception as exc:
                 logger.warning("[gate] held message #%s could not be sent: %s", req.id, exc)
                 self.store.set_state(req.id, "failed", status={**(req.status or {}), "error": str(exc)})
-                await self.send_to_approver(f"#{req.id} could not be sent: {exc}")
+                await self.send_to_approver(f"The message to {held.get('label')} could not be sent: {exc}")
                 return {"ok": False, "state": "failed", "error": str(exc)}
             self.store.set_state(req.id, "done", status={**(req.status or {}), "sent_by": actor})
             self.task_note(req, "done", f"{actor} approved the held message to {held.get('label')}", state="open")
             self._finish_waiting_origin(held)
-            await self.send_to_approver(f"Sent #{req.id} to {held.get('label')}.{self._still_waiting_line(req.id)}")
+            await self.send_to_approver(f"Sent to {held.get('label')}.{self._still_waiting_line(req.id)}")
             return {"ok": True, "state": "done", "error": ""}
         if d in ("no", "n", "stop", "drop", "reject", "decline", "discard", "deny", "cancel"):
             self.store.set_state(req.id, "rejected")
             self.task_note(req, "rejected", f"{actor} discarded the held message to {held.get('label')}", state="open")
             self._finish_waiting_origin(held)
-            await self.send_to_approver(f"Discarded #{req.id}. Nothing was sent.{self._still_waiting_line(req.id)}")
+            await self.send_to_approver(f"Discarded the message to {held.get('label')}. Nothing was sent."
+                                        f"{self._still_waiting_line(req.id)}")
             return {"ok": True, "state": "rejected", "error": ""}
-        return {"ok": False, "error": f"#{req.id} needs a yes or a no", "state": req.state}
+        return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
 
     def _open_held(self) -> List[Request]:
         """Held messages still waiting for Aaron's yes or no, oldest first."""
         return [p for p in self.store.pending() if (p.status or {}).get("held_message")]
 
     def _still_waiting_line(self, answered_id: int) -> str:
-        """After one held message is answered: the others still waiting, by handle."""
+        """After one held message is answered: the others still waiting, by who they go to."""
         rest = [p for p in self._open_held() if p.id != answered_id]
         if not rest:
             return ""
-        handles = chatreply.and_list([f"#{p.id}" for p in rest])
+        names = chatreply.and_list([f"the message to {(p.status or {}).get('held_message', {}).get('label') or 'someone'}"
+                                    for p in rest])
         verb = "is" if len(rest) == 1 else "are"
-        return f" {handles} {verb} still waiting for your yes or no."
+        return f" {names[0].upper() + names[1:]} {verb} still waiting for your yes or no."
 
     def _finish_waiting_origin(self, held: Dict[str, Any]) -> None:
         """The run that wrote a held message ended as waiting on it. Once none of its held
@@ -3417,7 +3423,8 @@ class GateSessionManager:
         self.store.set_state(origin.id, "done", status={**(origin.status or {}), "ok": True})
         self.task_note(origin, "done", "The held message was answered.", state="open")
 
-    async def send_schedule_notice(self, schedule: Any, text: str, *, kind: str = "schedule") -> int:
+    async def send_schedule_notice(self, schedule: Any, text: str, *, kind: str = "schedule",
+                                   ask: Optional[int] = None) -> int:
         """Every schedule notice and proposal (schedules.py's only way to speak)
         goes through here: send the same way an ordinary owner reply on that channel
         is sent (the real chat_id and reply meta captured at proposal time, packed into
@@ -3437,6 +3444,12 @@ class GateSessionManager:
                 meta = dict(parsed.get("meta") or {})
             except Exception:
                 target = raw
+        # Kept on the outbox row so a tapback or inline reply on this very message answers
+        # it: a held call's request, or the schedule's own proposal.
+        stamp: Dict[str, Any] = {"ask_schedule_id": int(getattr(schedule, "id", 0) or 0)}
+        if ask:
+            stamp["ask_request_id"] = int(ask)
+        meta = {**meta, **stamp}
         sent = False
         if target and mode and mode != "console":
             try:
@@ -3454,7 +3467,7 @@ class GateSessionManager:
             mode = "imessage"
             target = f"imessage:{conv}"
             if self._outbox_enabled():
-                await self.send(target, text, mode, {"conversation_id": conv}, record=False,
+                await self.send(target, text, mode, {"conversation_id": conv, **stamp}, record=False,
                                 kind=kind)
             else:
                 await self.send_fn(target, text, mode, {"conversation_id": conv})
@@ -3578,8 +3591,7 @@ class GateSessionManager:
             head = "Could not finish" + (", finished late" if late else "")
         if who:
             head += f" for {who}"
-        head += f" (#{req.id})"
-        facts = [("Asked", ownertext.strip_group_tag(title))]
+        facts = [("Asked", ownertext.scrub(ownertext.strip_group_tag(title)))]
         if not own:
             facts.append(("Where", ownertext.where(req.mode, group)))
         return ownertext.compose("done" if ok else "failed", head, facts=facts, body=message)
@@ -3640,26 +3652,97 @@ class GateSessionManager:
     def _approval_reply_text(self, req: Request) -> str:
         return ownertext.reply_handle(req.id, edit=True)
 
-    def format_request(self, req: Request, revised: bool = False) -> str:
-        group, tagged_from, original = ownertext.split_group_tag(req.original_message or "")
+    # -- asks, shown like a poll ------------------------------------------------
+    # Aaron, 2026-12-04: "i'd like them to be cleaner", "i don't ever want to see the 'id'
+    # of a chat". Every ask names the person and the group, quotes their own words and
+    # says in one line what would happen. Nothing else: no ids, no "via imessage", no
+    # reply instructions. He answers with a tapback or an inline reply on it.
+
+    def _ask_who(self, req: Request) -> str:
+        """Who an ask is from, by name: the people store first, then the name the channel
+        gave, and a phone number or address only when no name is known at all. "You" when
+        it is his own."""
+        _, tagged_from, _ = ownertext.split_group_tag(req.original_message or "")
+        if _owner_request(self, req) or self._is_owner_handle(req.sender) or self._is_owner_handle(tagged_from):
+            return "You"
+        name = ""
+        handles = [h for h in (req.sender, tagged_from) if str(h or "").strip()]
+        if handles:
+            try:
+                found = self.store.resolve_handles(handles)
+                if not found.get("conflict"):
+                    name = str(found.get("person") or "").strip()
+            except Exception:
+                logger.debug("[gate] #%s: no people record for the sender", req.id, exc_info=True)
+        if not name:
+            for cand in (req.sender_name, tagged_from):
+                cand = str(cand or "").strip()
+                if re.search(r"[A-Za-z]", cand) and "@" not in cand and not re.match(r"^[a-z_]+:", cand):
+                    name = cand
+                    break
+        return ownertext.person(name, req.sender or tagged_from)
+
+    def _is_owner_handle(self, handle: object) -> bool:
+        """Whether a sender handle is Aaron's own number or Telegram id (his own words in a
+        group read as "You", not his name)."""
+        h = str(handle or "").strip()
+        if not h:
+            return False
+        tg = str(getattr(self, "approver_telegram_id", "") or "")
+        if tg and h in (tg, f"telegram:{tg}"):
+            return True
+        own = _digits(getattr(self, "approver_phone", "") or "")[-10:]
+        return bool(own) and not h.lower().startswith("telegram:") and _digits(h)[-10:] == own
+
+    def _ask_group(self, req: Request) -> str:
+        """The group an ask came from, by its name; "" for a direct chat."""
+        raw = req.original_message or ""
+        group, _, _ = ownertext.split_group_tag(raw)
+        if group:
+            return group
+        try:
+            meta = dict((self.store.thread_route(req.chat_id) or {}).get("meta") or {})
+        except Exception:
+            meta = {}
+        title = " ".join(str(meta.get("group_title") or "").split())
+        if title:
+            return title
+        if meta.get("conversation_kind") == "group" or raw.lstrip().lower().startswith("[inkbox:group_"):
+            surface = ownertext.SURFACE.get(str(req.mode or "").lower(), "")
+            return f"{surface} group".strip()
+        return ""
+
+    def _ask_words(self, req: Request) -> str:
+        """The person's own words. A call's whole transcript is not words to quote, so a
+        call shows what it was about instead."""
+        status = req.status or {}
+        if (status.get("admin_hold") or {}).get("ask"):
+            return ownertext.scrub(status["admin_hold"]["ask"])
+        _, _, original = ownertext.split_group_tag(req.original_message or "")
         _, _, summary = ownertext.split_group_tag(req.summary or "")
-        # The person's own words: a summary that was only the routing label (cut off, so
-        # nothing is left once it is removed) falls back to what they actually wrote.
-        summary = summary or original or wording.fallback_title_from_message(req.original_message or "")
-        name = ownertext.person(req.sender_name or tagged_from, req.sender)
-        facts = [("Where", ownertext.where(req.mode, group)), ("Wants", summary),
-                 ("Subject", req.subject or "")]
-        if req.scopes:
-            # Scope labels are already verb phrases ("look up and manage your Stern
-            # calendar"), so this reads as one sentence after "It would".
-            facts.append(("It would", schedprop.short_labels(req.scopes)))
+        if status.get("suggestion_id"):
+            return ownertext.scrub(re.sub(r"^Suggestion:\s*", "", summary))
+        words = (summary or original) if (req.mode == "voice" or not original.strip()) else original
+        return ownertext.scrub(words) or ownertext.scrub(wording.fallback_title_from_message(req.original_message or ""))
+
+    def ask_label(self, req: Request) -> str:
+        """An ask named inside a sentence, never by number: Dana Whitfield's “any follow
+        ups…”, or your “Can you give me links…”."""
+        held = (req.status or {}).get("held_message") or {}
+        if held:
+            return f"the message to {held.get('label') or 'someone'}"
+        who = self._ask_who(req)
+        whose = "your" if who == "You" else f"{who}'s"
+        words = ownertext.one_line(self._ask_words(req), 60)
+        return f"{whose} “{words}”" if words else f"{whose} ask"
+
+    def format_request(self, req: Request, revised: bool = False) -> str:
+        # Scope labels are already verb phrases ("look up and manage your Stern calendar").
+        would = f"{_ASSISTANT} would {schedprop.short_labels(req.scopes)}" if req.scopes else ""
         marker = "--- AARON'S INSTRUCTIONS ---"
-        if marker in req.prompt:
-            facts.append(("Your instructions", req.prompt.split(marker, 1)[1].strip()))
-        quoted = ownertext.quote(original) if original and " ".join(original.split()) != " ".join(summary.split()) else ""
-        head = f"{name} needs your yes" + (", revised" if revised else "") + f" (#{req.id})"
-        return ownertext.compose("ask", head, facts=facts, body=quoted,
-                                 handle=self._approval_reply_text(req))
+        note = f"With your change: {req.prompt.split(marker, 1)[1].strip()}" if marker in req.prompt else ""
+        return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
+                             would=would, note=note, revised=revised)
 
     def resolve_task(self, session: GateSession, out: RouterOutput, message: str = "") -> Dict[str, Any]:
         """Decide which task a request belongs to. Always returns a task.
@@ -3744,7 +3827,7 @@ class GateSessionManager:
             self.store.task_event(tid, kind, text, chat_id=req.chat_id, request_id=req.id, state=state)
 
     async def send_approval_text(self, req: Request, revised: bool = False) -> None:
-        await self.send_to_approver(self.format_request(req, revised), kind="approval")
+        await self.send_to_approver(self.format_request(req, revised), kind="approval", ask=req.id)
 
     async def handle_task_command(self, session: GateSession, text: str) -> bool:
         """Aaron's task commands: "tasks" lists open work; "T12 done" / "T12 close" /
@@ -3854,26 +3937,42 @@ class GateSessionManager:
             full_text = ownertext.compose(
                 "held", "A message waiting for your yes",
                 facts=[("Schedule", schedule_title)],
-                body=f"Nothing has been sent. This is what would go out:\n\n{_draft_text(shown)}",
-                handle=ownertext.reply_handle(req.id))
+                body=f"Nothing has been sent. This is what would go out:\n\n{_draft_text(shown)}")
         else:
             plain = await self._phrase_confirmation(req, short, shown, c.get("about") or [])
             plain = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", plain).strip()
             if plain:
                 plain = plain[0].upper() + plain[1:]
             full_text = ownertext.compose(
-                "ask", f"Before I do this, I need your yes (#{req.id})",
+                "ask", "Before I do this, I need your yes",
                 facts=[("Schedule", schedule_title)], body=plain,
-                tail="Nothing has happened yet.", handle=ownertext.reply_handle(req.id))
+                tail="Nothing has happened yet.")
         schedule = self.store.get_schedule(req.schedule_id) if req.schedule_id else None
         if schedule is not None:
             # A held call that belongs to a scheduled run asks on that
             # schedule's own channel, not always the owner's iMessage -- the
             # "#<id> yes" reply mechanics themselves are unchanged.
-            await self.send_schedule_notice(schedule, full_text, kind="approval")
+            await self.send_schedule_notice(schedule, full_text, kind="approval", ask=req.id)
         else:
-            await self.send_to_approver(full_text, kind="approval")
+            await self.send_to_approver(full_text, kind="approval", ask=req.id)
             self._arm_reminder(req)
+
+    def already_text(self, req: Request) -> str:
+        """What an answer to an ask that is no longer open says: the state it is in, the
+        same sentence however often he asks (idempotent)."""
+        said = {"approved": "is already running", "running": "is already running", "done": "already ran",
+                "rejected": "was already dropped", "expired": "expired with no answer",
+                "failed": "already ran and could not finish", "waiting": "is already running"}
+        label = self.ask_label(req)
+        return f"{label[0].upper() + label[1:]} {said.get(req.state, 'is already ' + str(req.state))}."
+
+    def ask_question_text(self, req: Request, question: str) -> str:
+        """A run's question to Aaron: whose ask it is, their words, then the question."""
+        q = " ".join(str(question or "").replace("\u2014", ", ").split())
+        if q and q[-1] not in ".?!":
+            q += "."
+        return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
+                             note=q, limit=200)
 
     async def handle_ask(self, req: Request, status: Dict[str, Any]) -> None:
         """A run asked Aaron something (ask_aaron, always deferred). Park the request with
@@ -3890,7 +3989,7 @@ class GateSessionManager:
         kind = "permission" if ask.get("kind") == "permission" else "input"
         owner = _owner_request(self, req)
         self.task_note(req, "request", f"Asked Aaron: {question}", state="waiting_aaron")
-        await self.send_to_approver(outcomes.ask_text(req, question, kind, owner), kind="approval")
+        await self.send_to_approver(self.ask_question_text(req, question), kind="approval", ask=req.id)
         self._arm_reminder(req)
         if not owner:
             try:
@@ -3969,15 +4068,12 @@ class GateSessionManager:
             summary = (req.summary or "the task").replace("\u2014", ":")
             why = str(ask.get("why") or "No reason given").replace("\u2014", ":")
             self.task_note(req, "request", f"Waiting on Aaron for access to {labels}.", state="waiting_aaron")
-            group, tagged_from, _ = ownertext.split_group_tag(req.original_message or "")
-            await self.send_to_approver(ownertext.compose(
-                "ask", f"Needs more access (#{req.id})",
-                facts=[("From", ownertext.person(req.sender_name or tagged_from, req.sender)),
-                       ("Where", ownertext.where(req.mode, group)),
-                       ("Task", ownertext.strip_group_tag(summary)),
-                       ("Also needs to", labels), ("Why", why)],
-                handle=ownertext.reply_handle(req.id)),
-                kind="approval")
+            would = f"{_ASSISTANT} also needs to {labels}"
+            if why and why != "No reason given":
+                would = f"{would}. {why}"
+            await self.send_to_approver(ownertext.ask(
+                self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would),
+                kind="approval", ask=req.id)
             self._arm_reminder(req)
             if not _owner_request(self, req):
                 try:
@@ -4083,7 +4179,7 @@ class GateSessionManager:
             return {"ok": True, "state": "rejected", "error": ""}
         if req.state not in ("pending",):
             # Someone already answered this one. Say so rather than acting again.
-            return {"ok": False, "error": f"#{req.id} is already {req.state}", "state": req.state}
+            return {"ok": False, "error": self.already_text(req), "state": req.state}
         self._cancel_auto_followups(req.id, ["remind"])
         if (req.status or {}).get("held_message"):
             return await self._decide_held_message(req, (decision or "").strip().lower(), actor)
@@ -4103,9 +4199,9 @@ class GateSessionManager:
             if d0 in ("no", "n", "stop", "drop", "reject", "decline"):
                 self.store.set_state(req.id, "rejected")
                 self.task_note(req, "rejected", f"Left alone: {hold.get('ask')}", state="done")
-                await self.send_to_approver(f"Left alone. Nothing was changed for #{req.id}.")
+                await self.send_to_approver("Left alone. Nothing was changed.")
                 return {"ok": True, "state": "rejected", "error": ""}
-            return {"ok": False, "error": f"#{req.id} needs a yes or a no", "state": req.state}
+            return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
         if self.schedules.is_proposal_request(req):
             return await self.schedules.decide_proposal(req, decision, note)
         d = (decision or "").strip().lower()
@@ -4117,7 +4213,7 @@ class GateSessionManager:
                       "yes" if d in _YES or d in ("yes", "approve") else
                       "no" if d in _NO or d in ("no", "stop", "decline") else " ".join(str(decision or "").split()))
             if not answer:
-                return {"ok": False, "error": f"#{req.id} needs an answer", "state": req.state}
+                return {"ok": False, "error": f"{self.ask_label(req)} needs an answer", "state": req.state}
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": True, "answer": answer}
             self.task_note(req, "approved", f"Aaron answered: {answer}", state="running")
@@ -4133,7 +4229,7 @@ class GateSessionManager:
         if deferred and d != "edit":
             if d not in ("yes", "y", "ok", "approve", "run", "go",
                          "no", "n", "stop", "drop", "reject", "decline"):
-                return {"ok": False, "error": f"#{req.id} needs a yes or a no", "state": req.state}
+                return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
             allowed = d in ("yes", "y", "ok", "approve", "run", "go")
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": allowed}
@@ -4167,7 +4263,7 @@ class GateSessionManager:
         access_ask = (req.status or {}).get("access_request") or {}
         if access_ask and d != "edit":
             if d not in ("yes", "y", "ok", "approve", "run", "go", "no", "n", "stop", "drop", "reject", "decline"):
-                return {"ok": False, "error": f"#{req.id} needs a yes or a no", "state": req.state}
+                return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
             try:
                 allowed = d in ("yes", "y", "ok", "approve", "run", "go")
                 uncovered = list(access_ask.get("uncovered") or [])
@@ -4188,7 +4284,7 @@ class GateSessionManager:
                 return {"ok": True, "state": "approved", "error": ""}
             except Exception as exc:
                 logger.warning("[gate] #%s could not decide access: %s", req.id, exc)
-                return {"ok": False, "state": req.state, "error": f"I could not decide access for #{req.id} right now."}
+                return {"ok": False, "state": req.state, "error": f"I could not decide access for {self.ask_label(req)} right now."}
         confirm = (req.status or {}).get("confirm") or {}
         if d in ("yes", "y", "ok", "approve", "run", "go"):
             if confirm:
@@ -4211,9 +4307,9 @@ class GateSessionManager:
                 if req.schedule_id:
                     await self.schedules.held_ended(req, "declined")
                 else:
-                    await self.send_to_approver(f"Left alone. Nothing was changed for #{req.id}.")
+                    await self.send_to_approver("Left alone. Nothing was changed.")
             else:
-                await self.send_to_approver(f"Dropped #{req.id}.")
+                await self.send_to_approver(f"Dropped {self.ask_label(req)}. Nothing was done.")
                 asyncio.create_task(self.get(req.chat_id).notify_after_request(
                     f"Aaron declined the task: {req.summary}. Nothing was done. "
                     f"Reply to the sender briefly if appropriate."))
@@ -4234,32 +4330,231 @@ class GateSessionManager:
             return {"ok": True, "state": "pending", "error": ""}
         return {"ok": False, "error": f"unknown decision {decision!r}", "state": req.state}
 
+    async def _answer_pointed(self, pointed: Dict[str, int], decision: str) -> bool:
+        """A yes or no given on the ask itself (a tapback, or a bare yes/no as an inline
+        reply to a schedule proposal). The same decision a typed "#id yes" makes."""
+        rid = pointed.get("request")
+        if rid:
+            req = self.store.get_request(rid)
+            if req is None:
+                return False
+            if (req.status or {}).get("suggestion_id"):
+                # An offer from the suggestion pass: its own decide, which also takes a late
+                # answer to one that lapsed at the next slot.
+                from . import suggestions as _suggestions
+                said = await _suggestions.decide(self, rid, decision)
+                if said.get("reply"):
+                    await self.send_to_approver(said["reply"])
+                return True
+            out = await self.decide_request(rid, decision, actor="Aaron", source="imessage tapback")
+            if not out.get("ok") and out.get("error"):
+                await self.send_to_approver(out["error"])
+            return True
+        sid = pointed.get("schedule")
+        if sid:
+            schedule = self.store.get_schedule(sid)
+            if schedule is None or getattr(schedule, "state", "") != "proposed":
+                return False      # a tapback on an ordinary schedule notice is not an answer
+            await self.schedules.decide(sid, decision == "yes")
+            return True
+        return False
+
+    _which_choice: Optional[Dict[str, Any]] = None
+
+    async def _answer_named_choice(self, session: GateSession, text: str) -> bool:
+        """His answer to "Yes to which?": a name or a word from what they said picks the
+        one, and gets the yes or no he already gave. Only right after the question."""
+        choice = self._which_choice
+        if not choice or time.time() - float(choice.get("at") or 0) > 15 * 60:
+            return False
+        if choice.get("chat") != (getattr(session, "record_id", None) or session.chat_id):
+            return False
+        if not text.strip() or len(text.split()) > 5:
+            return False
+        open_ids = {p.id for p in self.store.pending()}
+        candidates = [r for r in (self.store.get_request(i) for i in choice.get("ids") or [] if i in open_ids) if r]
+        named = self._match_by_words(candidates, text)
+        if len(named) != 1:
+            return False
+        self._which_choice = None
+        out = await self.decide_request(named[0].id, choice["decision"], actor="Aaron",
+                                        source=session.mode or "imessage")
+        if not out.get("ok") and out.get("error"):
+            await self.send_to_approver(out["error"])
+        return True
+
     def _not_pending_text(self, number: int, pending: List[Request], session: GateSession) -> str:
-        """The reply to "#<n> yes" when #<n> is not waiting: the handles that are. In a
-        group only that group's own, so nothing about another chat is said there."""
+        """The reply to "#<n> yes" when #<n> is not waiting: what state it is in, and what
+        is waiting instead, by name. In a group only that group's own, so nothing about
+        another chat is said there."""
+        here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
         if session.in_group():
-            here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
             pending = [p for p in pending if p.chat_id == here]
-        waiting = sorted({p.id for p in pending}, reverse=True)
-        if not waiting:
-            return f"#{number} isn't waiting on you, and nothing else is."
-        if len(waiting) == 1:
-            return f"#{number} isn't waiting on you. #{waiting[0]} is: reply #{waiting[0]} yes / no."
-        return (f"#{number} isn't waiting on you. Waiting: " + ", ".join(f"#{n}" for n in waiting[:6])
-                + ". Reply with one of those and yes / no.")
+        req = None
+        try:
+            req = self.store.get_request(int(number))
+        except Exception:
+            req = None
+        if req is not None and session.in_group() and req.chat_id != here:
+            req = None      # another chat's request is never described in a group
+        head = self.already_text(req) if req is not None and req.state != "pending" else "That one isn't waiting on you."
+        if not pending:
+            return f"{head} Nothing else is waiting on you."
+        if len(pending) == 1:
+            label = self.ask_label(pending[0])
+            return f"{head} {label[0].upper() + label[1:]} is."
+        return head + "\n\n" + self._which_lines(pending)
+
+    def _which_lines(self, pending: List[Request]) -> str:
+        """Open asks, one per line, by who and their words. Never a number."""
+        lines = []
+        for p in sorted(pending, key=lambda r: r.id, reverse=True)[:6]:
+            held = (p.status or {}).get("held_message") or {}
+            if held:
+                lines.append(f"The message to {held.get('label') or 'someone'}")
+                continue
+            who = self._ask_who(p)
+            words = ownertext.one_line(self._ask_words(p), 70)
+            lines.append(f"{who}: “{words}”" if words else who)
+        return "\n".join(lines)
+
+    # Tapbacks that answer an ask. Aaron, 2026-12-04: "is there a way for the imessages
+    # permission requests to come in as polls". A thumbs up or a heart is yes, a thumbs down
+    # is no; anything else (a question mark, a laugh) is not an answer.
+    _TAPBACK_YES = {"like", "love", "custom:\U0001F44D", "custom:\u2764", "custom:\u2705", "custom:\U0001F44C",
+                    "custom:\U0001F64F", "custom:\U0001F525", "custom:\U0001F4AF"}
+    _TAPBACK_NO = {"dislike", "custom:\U0001F44E", "custom:\u274C", "custom:\U0001F6AB", "custom:\u2716"}
+
+    @classmethod
+    def tapback_decision(cls, reaction: object) -> str:
+        r = str(reaction or "").strip().lower().replace("\ufe0f", "")
+        if r in cls._TAPBACK_YES:
+            return "yes"
+        if r in cls._TAPBACK_NO:
+            return "no"
+        return ""
+
+    def ask_pointed_at(self, meta: Dict[str, Any]) -> Dict[str, int]:
+        """The ask a tapback or an inline reply sits on, from the outbox row of the message
+        it points at: {"request": id} and/or {"schedule": id}; {} when it is on anything
+        else (or on nothing)."""
+        meta = meta or {}
+        pointed = str(meta.get("reply_to_message_id") or "").strip()
+        if not pointed and meta.get("reaction"):
+            pointed = str(meta.get("reply_to_id") or "").strip()
+        if not pointed:
+            return {}
+        try:
+            row = self.store.outbox_by_provider_id(pointed)
+        except Exception as exc:
+            logger.debug("[gate] could not look up the message %s points at: %s", pointed, exc)
+            return {}
+        if not row:
+            return {}
+        try:
+            stamp = json.loads(row.get("meta_json") or "{}")
+        except Exception:
+            stamp = {}
+        out: Dict[str, int] = {}
+        if stamp.get("ask_request_id"):
+            out["request"] = int(stamp["ask_request_id"])
+        if stamp.get("ask_schedule_id"):
+            out["schedule"] = int(stamp["ask_schedule_id"])
+        return out
+
+    def _question_just_asked(self, session: GateSession, *, suggestion: bool = False) -> Optional[Request]:
+        """The ask that is the last thing said in his chat, still open, from the last few
+        hours: his next text answers it, as in any conversation. A run's question (any
+        text is its answer; never a yes/no ask), or with suggestion=True an offer from
+        the suggestion pass (only a bare yes or no answers that)."""
+        target = (f"imessage:{self.approver_conv}" if self.approver_conv else
+                  f"tg:{self.approver_telegram_id}" if self.approver_telegram_id else "")
+        if not target or session.in_group():
+            return None
+        try:
+            row = self.store.last_sent_outbox(target)
+        except Exception:
+            return None
+        if (not row or row.get("kind") not in (("proactive",) if suggestion else ("approval", "proactive"))
+                or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
+            return None
+        try:
+            rid = int(json.loads(row.get("meta_json") or "{}").get("ask_request_id") or 0)
+        except Exception:
+            return None
+        req = self.store.get_request(rid) if rid else None
+        if suggestion:
+            from . import suggestions as _suggestions
+            return (req if req is not None and (req.status or {}).get("suggestion_id")
+                    and req.state in (_suggestions.SUGGESTED, "expired") else None)
+        if req is None or req.state != "pending":
+            return None
+        status = req.status or {}
+        if ((status.get("deferred") or {}).get("kind") == "ask" and
+                (status.get("ask") or {}).get("kind") != "permission"):
+            return req
+        return None
+
+    def _match_by_words(self, pending: List[Request], text: str) -> List[Request]:
+        """The open asks his words name: a person's name, or a word from what they said."""
+        stop = {"the", "a", "an", "one", "ones", "that", "this", "it", "ask", "for", "from", "to", "of", "and",
+                "yes", "no", "ok", "okay", "go", "please", "yeah", "yep", "nope", "nah", "do", "run", "drop",
+                "on", "in", "with", "about", "is", "s", "i", "you", "your", "my", "me"}
+        words = {w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if w not in stop and len(w) > 1}
+        words = {w[:-2] if w.endswith("'s") else w for w in words}
+        if not words:
+            return []
+        hits = []
+        for p in pending:
+            held = ((p.status or {}).get("held_message") or {}).get("label") or ""
+            hay = set(re.findall(r"[a-z0-9']+", f"{self._ask_who(p)} {held} {self._ask_words(p)}".lower()))
+            if words & hay:
+                hits.append(p)
+        return hits
 
     async def handle_approver_command(self, session: GateSession, text: str) -> bool:
-        """Parse Aaron's reply as a gate command. Returns True if consumed."""
+        """Parse Aaron's reply as a gate command. Returns True if consumed.
+
+        An ask is answered like a poll (2026-12-04): a tapback on it, or an inline reply
+        to it, answers exactly that ask, with no number. A typed "#<id> yes" still works
+        and is never printed."""
         from . import suggestions as _suggestions
+        from . import schedprop
+        meta = session.reply_meta or {}
+        pointed = self.ask_pointed_at(meta) if not session.in_group() else {}
+        if meta.get("reaction"):
+            decision = self.tapback_decision(meta.get("reaction"))
+            if not pointed or not decision:
+                return False      # an ordinary tapback: it goes on as before
+            return await self._answer_pointed(pointed, decision)
+        own = schedprop.strip_group_tag(text).strip()
+        if pointed and not re.match(r"^\s*#\d+", own):
+            if pointed.get("request"):
+                text = f"#{pointed['request']} {own}"
+            elif own.lower().rstrip(".!") in (_YES | _NO):
+                if await self._answer_pointed(pointed, "yes" if own.lower().rstrip(".!") in _YES else "no"):
+                    return True
+        elif not pointed and own.lower().rstrip(".!") in (_YES | _NO):
+            # A bare yes or no right after an offer from the suggestion pass answers that offer.
+            offered = self._question_just_asked(session, suggestion=True)
+            if offered is not None:
+                text = f"#{offered.id} {own}"
         if await _suggestions.handle_reply(self, session, text):
             return True
         if await self.handle_task_command(session, text):
             return True
+        if not pointed and own and not re.match(r"^\s*#\d+", own):
+            asked = self._question_just_asked(session)
+            if asked is not None:
+                text = f"#{asked.id} {own}"
+        if not re.match(r"^\s*#\d+", schedprop.strip_group_tag(text)):
+            chosen = await self._answer_named_choice(session, schedprop.strip_group_tag(text))
+            if chosen:
+                return True
         pending = self.store.pending()
         # In a group the bridge puts its routing tag in front of what he wrote; a
         # command is read from his own words. A bare yes/no there answers only what
         # is open in that group, never a pending request from another chat.
-        from . import schedprop
         t = schedprop.strip_group_tag(text)
         if (session.reply_meta or {}).get("conversation_kind") == "group":
             here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
@@ -4316,7 +4611,7 @@ class GateSessionManager:
                 if pending[0].chat_id == chat_id:
                     # Both an open proposal and a pending approval on this same
                     # thread: genuinely ambiguous. Ask, resolve neither.
-                    other = (pending[0].summary or pending[0].original_message or "").strip()
+                    other = self.ask_label(pending[0])
                     await session.send_to_sender(
                         f'Yes to which: starting "{this_thread_proposals[0].title}", or {other}?',
                         role="answer")
@@ -4344,16 +4639,28 @@ class GateSessionManager:
             if this_thread_proposals and (schedcmd.is_yes(t) or schedcmd.is_no(t)):
                 await session.send_to_sender(
                     f'Yes to which: starting "{this_thread_proposals[0].title}", '
-                    f'or one of {len(pending)} pending things?', role="answer")
+                    f'or one of the {len(pending)} other things waiting on you?', role="answer")
                 return True
-            if t.lower() in (_YES | _NO):
-                # Several held things and a bare yes/no: never hand the word to the
-                # router as a new task (that is what swallowed "Yes" on 2026-11-18).
-                # Say which ones are open so he can answer "#id yes".
-                lines = [f"#{p.id} {(p.summary or p.original_message or '').strip()[:80]}"
-                         for p in pending[:6]]
-                await session.send_to_sender(
-                    "Yes to which? Reply with the number:\n" + "\n".join(lines), role="answer")
+            word = " ".join(t.strip().lower().rstrip(".!").split())
+            first = word.split(" ", 1)[0].rstrip(",") if word else ""
+            named = (self._match_by_words(pending, word.split(" ", 1)[1])
+                     if " " in word and first in ("yes", "no", "yeah", "yep", "nope", "ok") else [])
+            if word in (_YES | _NO) or len(named) == 1:
+                # Several open asks and a yes/no: never hand the word to the router as a
+                # new task (that is what swallowed "Yes" on 2026-11-18). "yes dana"
+                # names one; a bare yes asks which, by who and their words, never by number,
+                # and his next word ("Dana") answers it with the yes he already gave.
+                decision = "no" if first in ("no", "nope") or word in _NO else "yes"
+                if len(named) == 1:
+                    out = await self.decide_request(named[0].id, decision, actor="Aaron",
+                                                    source=session.mode or "imessage")
+                    if not out.get("ok") and out.get("error"):
+                        await self.send_to_approver(out["error"])
+                    return True
+                self._which_choice = {"decision": decision, "ids": [p.id for p in pending], "at": time.time(),
+                                      "chat": getattr(session, "record_id", None) or session.chat_id}
+                await session.send_to_sender(("Yes" if decision == "yes" else "No") + " to which?\n\n"
+                                             + self._which_lines(pending), role="answer")
                 return True
         if req is not None:
             # A run's question to him (ask_aaron): any text after "#id" is his answer. Every
@@ -5096,7 +5403,7 @@ class GateSessionManager:
                 if req.schedule_id:
                     await self.schedules.held_ended(req, "declined")
                 else:
-                    await self.send_to_approver(f"Left alone. Nothing was changed for #{req.id}.")
+                    await self.send_to_approver("Left alone. Nothing was changed.")
             return None
         fresh = self.store.get_request(req.id) or req
         saved = dict(fresh.status or {})
@@ -5498,15 +5805,9 @@ class GateSessionManager:
             self.store.add_message(req.chat_id, "system", f"Task #{req.id} expired unanswered: {req.summary}")
             self.task_note(req, "expired", f"Expired after 24h with no answer from Aaron: {req.summary}", state="open")
 
-    @staticmethod
-    def _expired_text(req: Request) -> str:
-        group, tagged_from, _ = ownertext.split_group_tag(req.original_message or req.summary or "")
-        who = ownertext.person(req.sender_name or tagged_from, req.sender)
-        return ownertext.compose(
-            "timer", f"Expired with no answer (#{req.id})",
-            facts=[("From", who), ("Where", ownertext.where(req.mode, group)),
-                   ("Asked", ownertext.strip_group_tag(req.summary))],
-            tail="Nothing was done. It waited 24 hours for your yes.")
+    def _expired_text(self, req: Request) -> str:
+        body = ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req), limit=200)
+        return f"Expired with no answer\n\n{body}\n\nNothing was done. It waited 24 hours for your yes."
 
     async def _expiry_loop(self) -> None:
         while True:
@@ -5615,23 +5916,15 @@ class GateSessionManager:
         except Exception as exc:
             logger.warning("[gate] #%s could not retire its follow-ups: %s", request_id, exc)
 
-    @staticmethod
-    def _reminder_text(req: Request) -> str:
+    def _reminder_text(self, req: Request) -> str:
         status = req.status or {}
-        deferred = status.get("deferred") or {}
         ask = status.get("ask") or {}
-        answer = (deferred.get("kind") == "ask" or bool(ask)) and ask.get("kind") != "permission"
         question = " ".join(str(ask.get("question") or "").split())
         waiting = max(0.0, time.time() - float(req.updated_at or req.created_at or time.time()))
         left = max(1, int(round((EXPIRE_SECONDS - waiting) / 3600)))
-        group, tagged_from, _ = ownertext.split_group_tag(req.original_message or req.summary or "")
-        return ownertext.compose(
-            "ask", f"Still waiting on you (#{req.id})",
-            facts=[("From", ownertext.person(req.sender_name or tagged_from, req.sender)),
-                   ("Task", ownertext.strip_group_tag(req.summary or "")),
-                   ("Question", question)],
-            tail=f"Nothing has been done yet. It expires in about {left} hours with no answer.",
-            handle=ownertext.reply_handle(req.id, answer=answer))
+        body = ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
+                             note=question, limit=200)
+        return f"Still waiting on you\n\n{body}\n\nExpires in about {left} hours."
 
     async def _deliver_followup_text(self, row: Dict[str, Any], original: Request, message: str,
                                      *, kind: str = "reply") -> None:
@@ -5658,7 +5951,7 @@ class GateSessionManager:
             if not waiting:
                 self.store.finish_followup(row["id"], f"No longer waiting ({req.state}).")
                 return
-            await self.send_to_approver(self._reminder_text(req), kind="proactive")
+            await self.send_to_approver(self._reminder_text(req), kind="proactive", ask=req.id)
             self.store.finish_followup(row["id"], "Reminded Aaron.")
             self.task_note(req, "note", f"Reminded Aaron about #{req.id}.", state="waiting_aaron")
             return
@@ -5668,8 +5961,8 @@ class GateSessionManager:
             # The late result came back and was delivered (or it moved on to an ask).
             self.store.finish_followup(row["id"], f"Already finished ({req.state}).")
             return
-        # A request number means something to Aaron; to anyone else it is noise.
-        ref = f" (#{req.id})" if self._is_owner_request(req) else ""
+        # No request number: it means nothing to anyone (Aaron, 2026-12-04).
+        ref = ""
         if req.id in getattr(self.executor, "late_runs", set()):
             if self.store.count_auto_followups(req.id, "checkback") < AUTO_CHECKBACK_MAX:
                 self.store.finish_followup(row["id"], "Still running; checking again.")

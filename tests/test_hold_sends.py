@@ -52,7 +52,7 @@ def test_answer_to_a_non_owner_is_held_with_the_exact_text(tmp_path):
     assert len(held) == 1
     h = held[0].status["held_message"]
     assert h["text"] == ANSWER and h["mode"] == "email" and h["for_request"] == rid
-    prompts = [t for _, t, mode, _ in sent if mode == "imessage" and f"#{held[0].id}" in t]
+    prompts = [t for _, t, mode, meta in sent if mode == "imessage" and (meta or {}).get("ask_request_id") == held[0].id]
     assert prompts and ANSWER in prompts[0] and "To: Cand Idate" in prompts[0] and "cand@nyu.edu" not in prompts[0]
 
 

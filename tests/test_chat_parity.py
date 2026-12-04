@@ -92,7 +92,7 @@ def test_role_memory_widening_asks_once_then_idempotent(tmp_path):
     store = world(tmp_path)
     first = clean_reply(say(store, "set the corgi teammate role's memory to everything"))
     again = clean_reply(say(store, "set the corgi teammate role's memory to everything"))
-    assert first == again and re.search(r"#\d+ yes / no$", first)
+    assert first == again and first.startswith("Needs your yes") and "#" not in first
     own = clean_reply(say(store, "set the corgi teammate role's memory to own"))
     assert own == "The corgi teammate role remembers only their own conversations."
 

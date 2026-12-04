@@ -308,12 +308,12 @@ def test_a_role_hold_for_memory_or_sending_waits_for_a_numbered_yes(tmp_path):
     m.store.set_role("interns", [], "")
     aaron(m, "let the interns role remember everything")
     ask = last_text(sent)
-    assert ask.startswith("Needs your yes (#")
+    assert ask.startswith("Needs your yes\n\n") and "#" not in ask
     assert "\n\nLet the interns role remember everything? That widens access" in ask
-    handle = re.search(r'#(\d+) yes', ask).group(1)
+    handle = str(m.store.pending()[-1].id)
     assert role_scopes(m.store, "interns") == [], "nothing changes before his yes"
     aaron(m, "let the interns role remember everything")
-    assert re.search(r'#(\d+) yes', last_text(sent)).group(1) == handle, "the same ask is the same hold"
+    assert last_text(sent) == ask and str(m.store.pending()[-1].id) == handle, "the same ask is the same hold"
     assert len(m.store.pending()) == 1
     aaron(m, f"#{handle} yes")
     assert role_scopes(m.store, "interns") == ["memory:all"]
@@ -328,9 +328,8 @@ def test_a_no_leaves_the_role_alone(tmp_path):
     seed(m.store)
     m.store.set_role("interns", [], "")
     aaron(m, "delete the interns role")
-    assert last_text(sent) == ('Needs your yes (#1)\n\nDelete the interns role? Nobody holds it.\n\n'
-                               '#1 yes / no')
-    handle = re.search(r'#(\d+) yes', last_text(sent)).group(1)
+    assert last_text(sent) == 'Needs your yes\n\nDelete the interns role? Nobody holds it.'
+    handle = str(m.store.pending()[-1].id)
     aaron(m, f"#{handle} no")
     assert any(r["name"] == "interns" for r in m.store.roles())
     assert "Left alone" in last_text(sent)
@@ -341,7 +340,7 @@ def test_delete_a_role_after_yes_and_the_undo_phrase_recreates_it(tmp_path):
     seed_people(m.store)
     aaron(m, "delete the corgi teammate role")
     assert "held by Sean Parnell" in last_text(sent) and "keep their other roles" in last_text(sent)
-    handle = re.search(r'#(\d+) yes', last_text(sent)).group(1)
+    handle = str(m.store.pending()[-1].id)
     aaron(m, f"#{handle} yes")
     assert not any(r["name"] == "corgi teammate" for r in m.store.roles())
     assert last_text(sent).startswith("The corgi teammate role is deleted; Sean Parnell keeps their other roles") or \
@@ -437,14 +436,14 @@ def test_merge_and_remove_a_person_wait_for_a_yes(tmp_path):
     aaron(m, "add Jordan L to people")
     aaron(m, "merge Jordan L into Jordan Lee")
     assert "\n\nMerge Jordan L into Jordan Lee? Every contact of Jordan L moves to Jordan Lee" in last_text(sent)
-    handle = re.search(r'#(\d+) yes', last_text(sent)).group(1)
+    handle = str(m.store.pending()[-1].id)
     assert len(m.store.list_people()) >= 3, "nothing merged yet"
     aaron(m, f"#{handle} yes")
     assert last_text(sent) == "Jordan L is merged into Jordan Lee."
     assert not any(p["display"] == "Jordan L" for p in m.store.list_people())
     aaron(m, "remove Jordan Lee from people")
     assert "\n\nRemove Jordan Lee from People?" in last_text(sent)
-    handle = re.search(r'#(\d+) yes', last_text(sent)).group(1)
+    handle = str(m.store.pending()[-1].id)
     aaron(m, f"#{handle} yes")
     assert last_text(sent) == "Jordan Lee is no longer in People."
     assert not any(p["display"] == "Jordan Lee" for p in m.store.list_people())
@@ -547,7 +546,7 @@ def test_pause_resume_and_run_a_schedule_by_name_and_stop_waits_for_a_yes(tmp_pa
     aaron(m, "stop the Corgi NYC digest schedule")
     assert "\n\nEnd the Corgi NYC digest schedule for good?" in last_text(sent)
     assert m.store.get_schedule(schedule.id).state == "active", "stop waits for his yes"
-    handle = re.search(r'#(\d+) yes', last_text(sent)).group(1)
+    handle = str(m.store.pending()[-1].id)
     aaron(m, f"#{handle} yes")
     assert m.store.get_schedule(schedule.id).state != "active"
 

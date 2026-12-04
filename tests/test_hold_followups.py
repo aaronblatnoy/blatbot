@@ -75,7 +75,7 @@ def test_bare_yes_sends_the_newest_held_message_and_names_the_others(tmp_path):
     assert m.store.get_request(older.id).state == "pending"
     to_aaron = [t for _, t, mode, _ in sent if mode == "imessage"]
     label = newest.status["held_message"]["label"]
-    assert to_aaron == [f"Sent #{newest.id} to {label}. #{older.id} is still waiting for your yes or no."]
+    assert to_aaron == [f"Sent to {label}. The message to {label} is still waiting for your yes or no."]
     assert len(m.store.pending()) == before - 1, "no new request was created"
 
 
@@ -92,7 +92,8 @@ def test_bare_no_discards_the_newest_held_message(tmp_path):
     asyncio.run(go())
     assert not [x for x in sent if x[0] == GROUP]
     assert m.store.get_request(hid).state == "rejected"
-    assert [t for _, t, mode, _ in sent if mode == "imessage"] == [f"Discarded #{hid}. Nothing was sent."]
+    label = m.store.get_request(hid).status["held_message"]["label"]
+    assert [t for _, t, mode, _ in sent if mode == "imessage"] == [f"Discarded the message to {label}. Nothing was sent."]
 
 
 # -- defect 2: a run whose send is held waits, and Aaron gets only the prompt ----------
@@ -139,7 +140,8 @@ def test_held_tool_sends_end_the_run_waiting_and_yes_finishes_it(tmp_path, monke
     to_aaron = [t for _, t, mode, _ in sent if mode == "imessage"]
     held = sorted(_held(m), key=lambda r: r.id)
     assert len(held) == 2 and len(to_aaron) == 2
-    assert all(t.endswith(f"#{h.id} yes / no") for t, h in zip(to_aaron, held))
+    asks = [meta.get("ask_request_id") for _, _, mode, meta in sent if mode == "imessage"]
+    assert asks == [h.id for h in held] and not any("#" in t for t in to_aaron)
     assert not any("blocked" in t or "failed" in t.lower() for t in to_aaron)
     assert m.store.get_request(req.id).state == "waiting"
 

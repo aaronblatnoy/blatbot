@@ -90,7 +90,8 @@ def test_sentinel_falls_through_to_the_approval_flow(tmp_path, monkeypatch):
     assert len(m.store.pending()) == 1, "the request waits for Aaron as before"
     room = [t for chat, t, mode, _ in sent if chat == "tg:-100"]
     assert Router.PLAIN_TALK_SENTINEL not in " ".join(room)
-    assert any(mode == "imessage" and re.search(r"#\d+ yes / no", t) for _, t, mode, _ in sent)
+    assert any(mode == "imessage" and (meta or {}).get("ask_request_id") and "#" not in t
+               for _, t, mode, meta in sent)
 
 
 def test_plain_talk_error_falls_through(tmp_path, monkeypatch):

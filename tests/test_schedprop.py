@@ -222,8 +222,7 @@ def test_format_proposal_matches_the_specs_example_shape(monkeypatch):
         'Set up "Team total watch"?\n\n'
         'When: every 4 hours, starting 2:30 PM today\n'
         'It will: read public web pages and look up and edit contacts\n'
-        'You hear from it: only when something changed or it could not finish\n\n'
-        'Reply yes to start, or tell me what to change.'
+        'You hear from it: only when something changed or it could not finish'
     )
     assert "cron" not in text
     assert "#" not in text
@@ -278,14 +277,14 @@ def test_format_change_cadence_only(monkeypatch):
     schedule = _schedule(title="Team total watch", cadence_kind="daily", cadence={"time": "08:00"})
     text = schedprop.format_change(schedule, {"cadence_kind": "daily", "cadence": {"time": "08:00"}})
     assert text == ("Change Team total watch?\n\n"
-                    "Runs: daily at 8:00 AM, next 8:00 AM tomorrow\n\nReply yes to confirm.")
+                    "Runs: daily at 8:00 AM, next 8:00 AM tomorrow")
 
 
 def test_format_change_added_capabilities_only(monkeypatch):
     schedule = _schedule(title="Team total watch")
     text = schedprop.format_change(schedule, {"scopes": ["contacts"]})
     assert text == ("Change Team total watch?\n\n"
-                    "Also allowed to: look up and edit contacts\n\nReply yes to confirm.")
+                    "Also allowed to: look up and edit contacts")
 
 
 def test_format_change_both_cadence_and_capabilities(monkeypatch):
@@ -295,7 +294,7 @@ def test_format_change_both_cadence_and_capabilities(monkeypatch):
     text = schedprop.format_change(schedule, {"cadence_kind": "daily", "scopes": ["contacts"]})
     assert text == ("Change Team total watch?\n\n"
                     "Runs: daily at 8:00 AM, next 8:00 AM tomorrow\n"
-                    "Also allowed to: look up and edit contacts\n\nReply yes to confirm.")
+                    "Also allowed to: look up and edit contacts")
 
 
 # ---------------------------------------------------------------------------
