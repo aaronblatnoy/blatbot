@@ -13,20 +13,20 @@ from inkbox_claude.gate import lookahead as la
 OWNER = "aaron@stern.example.edu"
 
 EVENTS = """Successfully retrieved 2 events from calendar 'primary' for aaron@stern.example.edu:
-- "Wilk Legal <> Aaron & Stanley: Visa Research Call" (Starts: 2026-12-04T11:00:00-05:00 [America/New_York; weekday: Friday; ISO weekday: 5], Ends: 2026-12-04T11:30:00-05:00 [America/New_York; weekday: Friday; ISO weekday: 5])
+- "Acme Legal <> Aaron & Sam: Research Call" (Starts: 2026-12-04T11:00:00-05:00 [America/New_York; weekday: Friday; ISO weekday: 5], Ends: 2026-12-04T11:30:00-05:00 [America/New_York; weekday: Friday; ISO weekday: 5])
   Description: Thank you for your time!
 
-30-minute call on L-1, E-2 and O-1 work for Israeli startup teams.
+30-minute call on visa work for startup teams.
 
 Zoom: https://us05web.zoom.us/j/1?pwd=x
   Location: https://us05web.zoom.us/j/1?pwd=x
   Color ID: None
   Creator: <sr@stern.example.edu>
   Organizer: <sr@stern.example.edu>
-  Attendees: sr@stern.example.edu, aaron@stern.example.edu, michael@wilklegal.com
+  Attendees: sr@stern.example.edu, aaron@stern.example.edu, mike@acmelegal.example
   Attendee Details: sr@stern.example.edu: accepted (organizer)
     aaron@stern.example.edu: needsAction
-    michael@wilklegal.com: accepted
+    mike@acmelegal.example: accepted
   ID: abc | Link: https://www.google.com/calendar/event?eid=x
 - "Reading day" (Starts: 2026-12-05 [America/New_York], Ends: 2026-12-06 [America/New_York])
   ID: def | Link: https://www.google.com/calendar/event?eid=y
@@ -36,8 +36,8 @@ MAIL = """Found 2 messages matching 'in:inbox':
 
 \U0001f4e7 MESSAGES:
   1. Message ID: 1a23bee0dd3b55d4
-     Subject: Re: NYU Stern Senior Interested in Atash Law's Immigration Work
-     From: Stanley Rabkin <stanley@example.com>
+     Subject: Re: Student interested in Acme Law's work
+     From: Sam Lee <sam@example.com>
      Date: Thu, 3 Dec 2026 07:42:53 -0500
      Labels: UNREAD, IMPORTANT, CATEGORY_PERSONAL, INBOX
      Thread ID: 1a22cbf73a467672
@@ -81,10 +81,10 @@ def test_calendar_lines_say_when_who_and_an_unanswered_invite(monkeypatch):
     calls = _fake(monkeypatch, {"mcp__stern-drive__get_events": EVENTS})
     lines = asyncio.run(la.calendar(NOW))
     assert calls[0][1]["user_google_email"] == OWNER
-    assert lines[0].startswith("Fri 11am (in 10h) for 30m: Wilk Legal <> Aaron & Stanley: Visa Research Call")
-    assert "with sr@stern.example.edu, michael@wilklegal.com" in lines[0]
+    assert lines[0].startswith("Fri 11am (in 10h) for 30m: Acme Legal <> Aaron & Sam: Research Call")
+    assert "with sr@stern.example.edu, mike@acmelegal.example" in lines[0]
     assert "Aaron has not answered the invite" in lines[0]
-    assert "L-1, E-2 and O-1" in lines[0] and "zoom.us" not in lines[0] and not lines[0].endswith("Zoom:")
+    assert "visa work for startup teams" in lines[0] and "zoom.us" not in lines[0] and not lines[0].endswith("Zoom:")
     assert lines[1] == "Sat all day: Reading day"
 
 
@@ -92,7 +92,7 @@ def test_mail_lines(monkeypatch):
     _fake(monkeypatch, {"mcp__stern-drive__search_gmail_messages": MAIL})
     lines = asyncio.run(la.inbox(NOW))
     assert len(lines) == 2
-    assert lines[0].startswith("from Stanley Rabkin <stanley@example.com>: Re: NYU Stern Senior Interested")
+    assert lines[0].startswith("from Sam Lee <sam@example.com>: Re: Student interested in Acme Law")
     assert "Office hours moved" in lines[1]
     _fake(monkeypatch, {"mcp__stern-drive__search_gmail_messages": "No messages found for query: 'x'"})
     assert asyncio.run(la.inbox(NOW)) == []

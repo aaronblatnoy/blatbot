@@ -112,7 +112,7 @@ SYSTEM = (
     "Look forward, not back. The best suggestion is finished work he will want soon: prep for a "
     "meeting that is coming up, a draft reply to something waiting on him, a heads-up on a "
     "deadline with what it needs, a follow-up that is due. Say what you will hand him, e.g. "
-    "'Your 2pm with Sean is in three hours; I will pull your last emails with him and the deal "
+    "'Your 2pm with Dana is in three hours; I will pull your last emails with her and the deal "
     "notes into a one-page prep.' Aaron does most of his work in Claude Code, not through you, so "
     "something that failed with you has usually been handled elsewhere or gone stale.\n\n"
     "Never suggest:\n"
@@ -138,7 +138,7 @@ SYSTEM = (
     "enough to run on its own, ending with the result sent to Aaron. Drafts are shown to him, "
     "never sent.\n"
     "why: one short line on what in the context prompted it.\n"
-    "refs: the context items it rests on, like 'event 2pm Sean', 'follow-up #12' or 'request #625'.\n"
+    "refs: the context items it rests on, like 'event 2pm Dana', 'follow-up #12' or 'request #625'.\n"
     "quiet_reason: when there are no suggestions, why.")
 
 
@@ -508,7 +508,7 @@ def _group_titles(store: Any) -> List[str]:
                 titles.append(t)
     except Exception as exc:
         logger.debug("[suggest] no group titles: %s", exc)
-    # Spelling drifts ("FellowSIp of the Ring" / "Fellowship of the Ring"): match on the
+    # Spelling drifts ("FellowSHIP of X" / "Fellowship of X"): match on the
     # distinctive tail too.
     extra = [" ".join(t.split()[-2:]) for t in titles if len(t.split()) >= 3]
     return titles + [e for e in extra if e not in titles]
