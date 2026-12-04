@@ -11,7 +11,8 @@ How it works:
   slot missed by more than PASS_WINDOW_S is skipped, not caught up hours late.
 * The pass reads, in code, what is coming up (lookahead.py: his Stern calendar for the
   next day and a half, unread Stern mail, coursework due on Brightspace, what his own
-  Claude Code sessions are doing) and what Aaron said to Blatbot lately: his own direct messages, open follow-ups, failing schedules, the long-term memory graph,
+  Claude Code sessions are doing) and what Aaron said to Blatbot lately: his own direct
+  messages, open follow-ups, failing schedules, the long-term memory graph,
   the few failed requests that are still worth one more try (see `retry_candidates`),
   and how he answered past suggestions. One model call with no tools turns that into
   zero, one or two suggestions. Nothing is done by the pass.
