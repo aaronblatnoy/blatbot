@@ -96,8 +96,9 @@ def test_set_level_read_grants_exactly_read_set_and_leaves_other_systems_alone(t
     # stern_calendar carries manage_event (a change tool), so "Read" no longer
     # keeps it -- selecting Read must not silently also grant change. The
     # brightspace scopes are a different system (nyu_brightspace); this call
-    # only ever touches aaron_stern's own scopes.
-    assert set(row["scopes"]) == {"stern_email_read", "brightspace_read", "brightspace_act"}
+    # only ever touches aaron_stern's own scopes. Read on aaron_stern is its email and,
+    # since the Drive leaf (#94), its Drive read scope too.
+    assert set(row["scopes"]) == {"stern_email_read", "stern_drive_read", "brightspace_read", "brightspace_act"}
     sy = next(s for s in result["systems"] if s["system"] == "aaron_stern")
     assert sy["level"] == "read"
     brightspace_sy = next(s for s in result["systems"] if s["system"] == "nyu_brightspace")
