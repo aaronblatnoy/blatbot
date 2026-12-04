@@ -23,8 +23,8 @@ How it works:
   answers now); never anything posted into a group chat; and a kind of suggestion he
   keeps letting lapse or dismissing is not offered again for a month (`avoided_kinds`).
 * Each suggestion reserves a request id (state "suggested", never "pending", so it never
-  takes part in a bare yes or in the 24 hour approval expiry) and is sent to Aaron alone,
-  on his most recent surface, as outbox kind "proactive" with the usual "#id yes / no".
+  takes part in a bare yes or in the 24 hour approval expiry) and is sent to Aaron alone
+  over iMessage (his approver conversation), as outbox kind "proactive".
 * "#id yes" turns that request into an ordinary owner request with his standing scopes
   and runs it. "#id no" dismisses it; a dismissed or accepted suggestion is never made
   again (the ledger is checked by meaning, not only by exact text). An unanswered one
@@ -112,9 +112,14 @@ SYSTEM = (
     "Look forward, not back. The best suggestion is finished work he will want soon: prep for a "
     "meeting that is coming up, a draft reply to something waiting on him, a heads-up on a "
     "deadline with what it needs, a follow-up that is due. Say what you will hand him, e.g. "
-    "'Your 2pm with Dana is in three hours; I will pull your last emails with her and the deal "
+    "'Your 2pm with Dana is in 3h; I will pull your last emails with her and the deal "
     "notes into a one-page prep.' Aaron does most of his work in Claude Code, not through you, so "
     "something that failed with you has usually been handled elsewhere or gone stale.\n\n"
+    "TIME: the context opens with Now, and upcoming items already carry how far off they are "
+    "('in 10h', 'in 2d', 'now', 'started'). Those relative times are computed in code and are "
+    "correct for Now. Copy them into text as written. Never recompute how far away something is "
+    "from the clock time yourself; that is how 'in 3 hours' gets invented for a meeting that is "
+    "actually in 5.\n\n"
     "Never suggest:\n"
     "- posting, replying or weighing in in a group chat, or speaking for Aaron to anyone. A draft "
     "for him to read is fine; sending is not.\n"
@@ -133,7 +138,8 @@ SYSTEM = (
     "waiting on him), deadline (something due soon), followup (a due follow-up or loose end he "
     "set), retry (a RETRY CANDIDATE), fix (a schedule or setup of his that keeps failing), other.\n"
     "text: what you would do, to Aaron, one or two short sentences, first person, plain, no "
-    "question mark at the end, no greeting, no markdown, no em dashes. Name the thing and when.\n"
+    "question mark at the end, no greeting, no markdown, no em dashes. Name the thing and when, "
+    "using the relative time already on that item in the context.\n"
     "task: the instruction you would run if he says yes, written as Aaron asking you, complete "
     "enough to run on its own, ending with the result sent to Aaron. Drafts are shown to him, "
     "never sent.\n"
@@ -301,15 +307,19 @@ def expire_old(store: Any, now: Optional[float] = None, older_than: float = EXPI
 # -- context ------------------------------------------------------------------
 
 def _ago(ts: Any, now: float) -> str:
+    """How long ago `ts` was. Round like lookahead._rel: 1h 50m ago is '2h ago', not '1h ago'."""
+    from . import lookahead
     try:
         secs = max(0, now - float(ts))
     except (TypeError, ValueError):
         return ""
+    if secs < 90:
+        return "just now"
     if secs < 3600:
-        return f"{int(secs // 60)}m ago"
-    if secs < 86400:
-        return f"{int(secs // 3600)}h ago"
-    return f"{int(secs // 86400)}d ago"
+        return f"{max(1, lookahead._round(secs / 60))}m ago"
+    if secs < 86400 * 2:
+        return f"{max(1, lookahead._round(secs / 3600))}h ago"
+    return f"{max(1, lookahead._round(secs / 86400))}d ago"
 
 
 def _short(text: Any, limit: int = 220) -> str:
@@ -608,9 +618,9 @@ async def gather(manager: Any, now: Optional[float] = None,
     return blocks
 
 
-def render(blocks: Dict[str, List[str]]) -> str:
+def render(blocks: Dict[str, List[str]], now: Optional[float] = None) -> str:
     from .router import now_line
-    parts = [f"Now: {now_line()}"]
+    parts = [f"Now: {now_line(now)}"]
     for title, lines in blocks.items():
         parts.append(f"--- {title.upper()} ---\n" + ("\n".join(lines) if lines else "(none)"))
     return "\n\n".join(parts)
@@ -694,21 +704,6 @@ def is_repeat(store: Any, text: str, task: str, now: Optional[float] = None) -> 
 
 # -- the pass -----------------------------------------------------------------
 
-def _owner_home(manager: Any) -> Tuple[str, str, str]:
-    """(chat_id, mode, sender) of Aaron's most recent direct thread with Blatbot."""
-    from .manager import OWNER_THREAD
-    store = manager.store
-    try:
-        for row in store.thread_routes(store.owner_threads()):
-            meta = row.get("meta") or {}
-            if meta.get("conversation_kind") == "group" or meta.get("group_title"):
-                continue
-            return row["chat_id"], row["mode"] or "imessage", str(meta.get("sender") or "Aaron")
-    except Exception as exc:
-        logger.debug("[suggest] no owner thread: %s", exc)
-    return OWNER_THREAD, "imessage", "Aaron"
-
-
 def _shared_task(store: Any) -> int:
     rows = _rows(store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1", (SHARED_TASK_TITLE,))
     if rows:
@@ -766,7 +761,7 @@ async def think(manager: Any, now: float, model: Optional[Callable[[str, str], A
     """Gather, ask the model, screen. Records and sends nothing."""
     store = manager.store
     blocks = await gather(manager, now, probe, ahead)
-    out: Dict[str, Any] = {"blocks": blocks, "context": render(blocks), "raw": "", "kept": [], "dropped": [],
+    out: Dict[str, Any] = {"blocks": blocks, "context": render(blocks, now), "raw": "", "kept": [], "dropped": [],
                            "quiet_reason": ""}
     if not has_signal(blocks):
         out["quiet_reason"] = "nothing recent to go on"
@@ -828,15 +823,14 @@ async def run_pass(manager: Any, slot: str, *, model: Optional[Callable[[str, st
 
 
 async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List[int]:
-    from . import outcomes
+    """Send each offer to Aaron on iMessage (his approver conversation), not his latest surface."""
+    from .manager import OWNER_THREAD
     store = manager.store
-    chat_id, mode, sender = _owner_home(manager)
     task_id = _shared_task(store)
-    dest = outcomes._to_owner(manager, None, None)
     sent: List[int] = []
     for item in items:
         req = store.create_request(
-            chat_id=chat_id, sender=sender, sender_name="Aaron", mode=mode, subject="",
+            chat_id=OWNER_THREAD, sender="Aaron", sender_name="Aaron", mode="imessage", subject="",
             original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
             scopes=[], prompt=item["task"], state=SUGGESTED, task_id=task_id)
         store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, "why": item["why"]})
@@ -846,10 +840,9 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List
                 key_of(item["text"]), item.get("kind") or "other", time.time()))
         text = message_for(req.id, item["text"])
         try:
-            await manager.send(dest["target"], text, dest["mode"], {**dest["meta"], "ask_request_id": req.id},
-                               chat_id=dest["record"], kind="proactive")
+            await manager.send_to_approver(text, kind="proactive", ask=req.id)
             sent.append(req.id)
-            logger.info("[suggest] %s sent #%s to Aaron on %s", slot, req.id, dest["mode"])
+            logger.info("[suggest] %s sent #%s to Aaron on iMessage", slot, req.id)
         except Exception as exc:
             logger.warning("[suggest] #%s could not be sent: %s", req.id, exc)
             _set_status(store, req.id, "failed")

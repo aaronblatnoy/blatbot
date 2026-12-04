@@ -101,8 +101,22 @@ def test_mail_lines(monkeypatch):
 def test_due_items_once_each_and_not_done_ones(monkeypatch):
     _fake(monkeypatch, {"mcp__brightspace__bs_whats_due": json.dumps(DUE)})
     lines = asyncio.run(la.due(NOW))
-    assert lines == ["Homework 6 (assignment, Operations Management) due Sun 11:59pm (in 2d)",
+    # Fri 1am → Sun 11:59pm is almost 3 days; round, do not floor to "in 2d".
+    assert lines == ["Homework 6 (assignment, Operations Management) due Sun 11:59pm (in 3d)",
                      "Deliverable 7 (assignment, Organizational Comm) due Mon 11am (in 3d)"]
+
+
+def test_relative_times_round_instead_of_flooring():
+    now = datetime(2026, 12, 4, 10, 0, tzinfo=la.TZ)
+    almost_two_hours = datetime(2026, 12, 4, 11, 50, tzinfo=la.TZ)
+    assert la._when(almost_two_hours, now) == "Fri 11:50am (in 2h)"
+    # Fri 10am → Mon 4am is 2d 18h; round up to "in 3d", never floor to "in 2d".
+    almost_three_days = datetime(2026, 12, 7, 4, 0, tzinfo=la.TZ)
+    assert la._when(almost_three_days, now) == "Mon 4am (in 3d)"
+    # A bare local wall time (no offset) is New York, not the host's UTC.
+    naive = datetime(2026, 12, 4, 15, 0)
+    assert la._parse_ts("2026-12-04T15:00:00") == naive.replace(tzinfo=la.TZ)
+    assert la._when(naive, now) == "Fri 3pm (in 5h)"
 
 
 def test_only_reads_and_only_reachable_systems(monkeypatch):
