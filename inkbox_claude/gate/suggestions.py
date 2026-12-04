@@ -9,8 +9,10 @@ How it works:
 * A pass runs at the times in SUGGESTION_TIMES (New York time) while GATE_SUGGESTIONS is
   on. Each slot is claimed once in `suggestion_passes`, so a restart never repeats it; a
   slot missed by more than PASS_WINDOW_S is skipped, not caught up hours late.
-* The pass reads, in code, what is coming up and what Aaron said to Blatbot lately: his
-  own direct messages, open follow-ups, failing schedules, the long-term memory graph,
+* The pass reads, in code, what is coming up (lookahead.py: his Stern calendar for the
+  next day and a half, unread Stern mail, coursework due on Brightspace, what his own
+  Claude Code sessions are doing) and what Aaron said to Blatbot lately: his own direct
+  messages, open follow-ups, failing schedules, the long-term memory graph,
   the few failed requests that are still worth one more try (see `retry_candidates`),
   and how he answered past suggestions. One model call with no tools turns that into
   zero, one or two suggestions. Nothing is done by the pass.
@@ -110,7 +112,7 @@ SYSTEM = (
     "Look forward, not back. The best suggestion is finished work he will want soon: prep for a "
     "meeting that is coming up, a draft reply to something waiting on him, a heads-up on a "
     "deadline with what it needs, a follow-up that is due. Say what you will hand him, e.g. "
-    "'Your 2pm with Sean is in three hours; I will pull your last emails with him and the deal "
+    "'Your 2pm with Dana is in three hours; I will pull your last emails with her and the deal "
     "notes into a one-page prep.' Aaron does most of his work in Claude Code, not through you, so "
     "something that failed with you has usually been handled elsewhere or gone stale.\n\n"
     "Never suggest:\n"
@@ -136,7 +138,7 @@ SYSTEM = (
     "enough to run on its own, ending with the result sent to Aaron. Drafts are shown to him, "
     "never sent.\n"
     "why: one short line on what in the context prompted it.\n"
-    "refs: the context items it rests on, like 'event 2pm Sean', 'follow-up #12' or 'request #625'.\n"
+    "refs: the context items it rests on, like 'event 2pm Dana', 'follow-up #12' or 'request #625'.\n"
     "quiet_reason: when there are no suggestions, why.")
 
 
@@ -506,19 +508,31 @@ def _group_titles(store: Any) -> List[str]:
                 titles.append(t)
     except Exception as exc:
         logger.debug("[suggest] no group titles: %s", exc)
-    # Spelling drifts ("FellowSIp of the Ring" / "Fellowship of the Ring"): match on the
+    # Spelling drifts ("FellowSHIP of X" / "Fellowship of X"): match on the
     # distinctive tail too.
     extra = [" ".join(t.split()[-2:]) for t in titles if len(t.split()) >= 3]
     return titles + [e for e in extra if e not in titles]
 
 
 async def gather(manager: Any, now: Optional[float] = None,
-                 probe: Optional[Callable[[str], Awaitable[bool]]] = None) -> Dict[str, Any]:
-    """Everything the pass may read, as short text blocks."""
+                 probe: Optional[Callable[[str], Awaitable[bool]]] = None,
+                 ahead: Optional[Callable[[float], Awaitable[Dict[str, List[str]]]]] = None) -> Dict[str, Any]:
+    """Everything the pass may read, as short text blocks: what is coming up first (his
+    calendar, unread mail, coursework due, his own Claude Code sessions; see lookahead.py),
+    then what he said to Blatbot and how he answered past suggestions."""
     from .manager import OWNER_THREAD
+    from . import lookahead
     store = manager.store
     now = time.time() if now is None else now
     blocks: Dict[str, List[str]] = {}
+    try:
+        coming = await (ahead or lookahead.gather)(now)
+    except Exception as exc:
+        logger.warning("[suggest] could not read what is coming up: %s", exc)
+        coming = {}
+    for title in (lookahead.BLOCK_CALENDAR, lookahead.BLOCK_DUE, lookahead.BLOCK_MAIL, lookahead.BLOCK_SESSIONS):
+        if title in coming:
+            blocks[title] = list(coming[title])
 
     avoid = avoided_kinds(store, now)
     blocks["kinds Aaron has not wanted (never suggest these)"] = [
@@ -566,6 +580,9 @@ async def gather(manager: Any, now: Optional[float] = None,
                     continue
                 who = "Blatbot" if m["kind"] == "outbound" else "Aaron"
                 text = ownertext.strip_group_tag(m["text"])
+                if m["kind"] == "outbound" and text.startswith(("Something I can do for you", "Still waiting on you",
+                                                                  "Expired with no answer")):
+                    continue        # its own offers and reminders: shown, with his answers, above
                 msgs.append((float(m["created_at"]), f"{_ago(m['created_at'], now)} {who}: {_short(text, 260)}"))
     except Exception as exc:
         logger.warning("[suggest] could not read messages: %s", exc)
@@ -600,12 +617,15 @@ def render(blocks: Dict[str, List[str]]) -> str:
 
 
 # The blocks that can carry something to act on; the rest only steer.
-SIGNAL_BLOCKS = ("open follow-ups", "retry candidates", "schedules whose last run did not complete",
-                 "Aaron's recent direct messages with Blatbot")
+def _signal_blocks() -> Tuple[str, ...]:
+    from . import lookahead
+    return (lookahead.BLOCK_CALENDAR, lookahead.BLOCK_DUE, lookahead.BLOCK_MAIL,
+            "open follow-ups", "retry candidates", "schedules whose last run did not complete",
+            "Aaron's recent direct messages with Blatbot")
 
 
 def has_signal(blocks: Dict[str, List[str]]) -> bool:
-    return any(blocks.get(k) for k in SIGNAL_BLOCKS)
+    return any(blocks.get(k) for k in _signal_blocks())
 
 
 # -- the model call -------------------------------------------------------------
@@ -741,10 +761,11 @@ def screen(store: Any, items: List[Dict[str, Any]], blocks: Dict[str, List[str]]
 
 
 async def think(manager: Any, now: float, model: Optional[Callable[[str, str], Awaitable[str]]] = None,
-                probe: Optional[Callable[[str], Awaitable[bool]]] = None) -> Dict[str, Any]:
+                probe: Optional[Callable[[str], Awaitable[bool]]] = None,
+                ahead: Optional[Callable[[float], Awaitable[Dict[str, List[str]]]]] = None) -> Dict[str, Any]:
     """Gather, ask the model, screen. Records and sends nothing."""
     store = manager.store
-    blocks = await gather(manager, now, probe)
+    blocks = await gather(manager, now, probe, ahead)
     out: Dict[str, Any] = {"blocks": blocks, "context": render(blocks), "raw": "", "kept": [], "dropped": [],
                            "quiet_reason": ""}
     if not has_signal(blocks):
@@ -760,12 +781,13 @@ async def think(manager: Any, now: float, model: Optional[Callable[[str, str], A
 
 
 async def preview(manager: Any, *, model: Optional[Callable[[str, str], Awaitable[str]]] = None,
-                  now: Optional[float] = None) -> Dict[str, Any]:
+                  now: Optional[float] = None,
+                  ahead: Optional[Callable[[float], Awaitable[Dict[str, List[str]]]]] = None) -> Dict[str, Any]:
     """A dry run of a pass on the live context: the model is asked, nothing is recorded, nothing
     lapses and nothing is sent. For the console and for checking a change."""
     if not _ensure(manager.store):
         return {"ok": False, "error": "storage unavailable"}
-    out = await think(manager, time.time() if now is None else now, model)
+    out = await think(manager, time.time() if now is None else now, model, ahead=ahead)
     return {"ok": True, "context": out["context"], "raw": out["raw"], "quiet_reason": out["quiet_reason"],
             "would_send": [{**k, "message": message_for(0, k["text"])} for k in out["kept"]],
             "screened_out": [{**d, "reason": why} for d, why in out["dropped"]]}
@@ -773,7 +795,8 @@ async def preview(manager: Any, *, model: Optional[Callable[[str, str], Awaitabl
 
 async def run_pass(manager: Any, slot: str, *, model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                    now: Optional[float] = None,
-                   probe: Optional[Callable[[str], Awaitable[bool]]] = None) -> Dict[str, Any]:
+                   probe: Optional[Callable[[str], Awaitable[bool]]] = None,
+                   ahead: Optional[Callable[[float], Awaitable[Dict[str, List[str]]]]] = None) -> Dict[str, Any]:
     """One pass for one slot. Returns {"outcome": sent|quiet|skipped|failed, "sent": [...ids], "note"}."""
     store = manager.store
     if not _ensure(store):
@@ -785,7 +808,7 @@ async def run_pass(manager: Any, slot: str, *, model: Optional[Callable[[str, st
         # Whatever the last slot offered and he did not answer lapses now; it never holds
         # this pass back.
         expire_old(store, now, older_than=0)
-        out = await think(manager, now, model, probe)
+        out = await think(manager, now, model, probe, ahead)
         fresh = out["kept"]
         for item, why in out["dropped"]:
             logger.info("[suggest] %s screened out (%s): %s", slot, why, _short(item["text"], 120))

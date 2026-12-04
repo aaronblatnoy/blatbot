@@ -10,9 +10,21 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from inkbox_claude.gate import manager as gm
+from inkbox_claude.gate import lookahead as sg_lookahead
 from inkbox_claude.gate import suggestions as sg
 
 APPROVER_CONV = "conv-aaron"
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _nothing_coming_up(monkeypatch):
+    """No test reaches a real calendar, inbox or course site."""
+    async def none(now):
+        return {}
+    monkeypatch.setattr(sg_lookahead, "gather", none)
 
 
 def _manager(tmp_path):
@@ -198,8 +210,8 @@ def test_retry_only_when_fresh_single_and_cause_gone(tmp_path):
     async def run():
         m, sent = _manager(tmp_path)
         rid = _failed(m, "Make the orgcomm Google Doc on my Stern Drive", DOWN)
-        old = _failed(m, "Summarize the Vervo deck into a Google Doc", DOWN, ago=2 * 86400)
-        twice = [_failed(m, "LL Bean case briefing from Operations Management", DOWN) for _ in range(2)]
+        old = _failed(m, "Summarize the pitch deck into a Google Doc", DOWN, ago=2 * 86400)
+        twice = [_failed(m, "Case briefing from the operations course", DOWN) for _ in range(2)]
         noaccess = _failed(m, "Set the WhatsApp chat mode", {"ok": False, "summary": "needs the chat-admin tool, "
                            "which isn't in this task's granted access"})
 
@@ -215,8 +227,8 @@ def test_retry_only_when_fresh_single_and_cause_gone(tmp_path):
         # A retry that cites the candidate is kept; one that invents a retry is screened out.
         good = {"kind": "retry", "text": "Stern Drive is back; I can make the orgcomm Google Doc now.",
                 "task": "Make the orgcomm Google Doc on my Stern Drive.", "refs": [f"request #{rid}"]}
-        bad = {"kind": "other", "text": "I can try the LL Bean briefing again.",
-               "task": "Retry the LL Bean case briefing.", "refs": [f"request #{twice[0]}"]}
+        bad = {"kind": "other", "text": "I can try the case briefing again.",
+               "task": "Retry the case briefing.", "refs": [f"request #{twice[0]}"]}
         out = await sg.run_pass(m, "s1", model=_model([good, bad]), probe=up)
         assert len(out["sent"]) == 1 and sg.get(m.store, out["sent"][0])["kind"] == "retry"
         # Answered by a later request on the same thing: no longer a candidate.
@@ -243,11 +255,11 @@ def test_quota_retry_only_when_quota_is_back(tmp_path):
 def test_never_speaks_in_a_group_chat(tmp_path):
     async def run():
         m, sent = _manager(tmp_path)
-        group = "tg:-5275613007"
-        m.store.set_thread(group, "idle", "telegram", {"group_title": "FellowSIp of the Ring", "conversation_kind": "group"})
-        m.store.add_message(group, "inbound", "can someone summarize the Alex call", "telegram")
-        idea = {"kind": "other", "text": "I'll post the summary of the Alex call in Fellowship of the Ring.",
-                "task": "Post a summary of the Alex call in the Fellowship of the Ring group chat."}
+        group = "tg:-100200300"
+        m.store.set_thread(group, "idle", "telegram", {"group_title": "The Weekend Hikers Club", "conversation_kind": "group"})
+        m.store.add_message(group, "inbound", "can someone summarize the trip call", "telegram")
+        idea = {"kind": "other", "text": "I'll post the summary of the trip call in Hikers Club.",
+                "task": "Post a summary of the trip call for the hikers."}
         idea2 = {"kind": "other", "text": "I'll weigh in on the lawyer point in the group chat.",
                  "task": "Reply in the group with the lawyer point."}
         model = _model([idea, idea2])
@@ -255,7 +267,7 @@ def test_never_speaks_in_a_group_chat(tmp_path):
         assert out["outcome"] == "quiet" and sent == []
         assert "group chat" in out["note"]
         # The group's own chatter is not shown as Aaron's.
-        assert "summarize the Alex call" not in model.prompts[0]
+        assert "summarize the trip call" not in model.prompts[0]
     asyncio.run(run())
 
 
@@ -265,7 +277,7 @@ def test_kinds_he_lets_lapse_are_not_offered_again(tmp_path):
         sg._ensure(m.store)
         now = time.time()
         for i, text in enumerate(["I can try the Stern Drive doc again.", "I'll retry the Migreat check.",
-                                  "The L.L. Bean case failed; I can run it again."]):
+                                  "The case briefing failed; I can run it again."]):
             m.store._db.execute("INSERT INTO suggestions(id, pass_slot, text, task, status, created_at) "
                                 "VALUES(?,?,?,?,?,?)", (9000 + i, "old", text, text, "expired", now - 86400 * (i + 1)))
         m.store._db.commit()
@@ -298,4 +310,31 @@ def test_preview_records_and_sends_nothing(tmp_path):
         assert "RECENT DIRECT MESSAGES" in out["context"]
         assert len(sent) == 1 and sg.get(m.store, first["sent"][0])["status"] == "pending"
         assert len(sg.recent(m.store)) == 1 and len(sg.passes(m.store)) == 1
+    asyncio.run(run())
+
+
+def test_what_is_coming_up_leads_the_context(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        m.store._db.execute("DELETE FROM messages")
+        m.store._db.commit()
+
+        async def ahead(now):
+            return {sg_lookahead.BLOCK_CALENDAR: ["Fri 11am (in 10h) for 30m: Acme Legal <> Aaron & Sam: "
+                                                  "Research Call; with mike@acmelegal.example; Aaron has not answered the invite"],
+                    sg_lookahead.BLOCK_SESSIONS: ["1. Mac migreat-frontend working: fixing the case page"]}
+        prep = {"kind": "prep", "text": "Your 11am with Acme Legal is in 10 hours; I can put together a one-page prep.",
+                "task": "Make me a one-page prep for my 11am Acme Legal research call and send it to me."}
+        model = _model([prep])
+        out = await sg.run_pass(m, "s1", model=model, ahead=ahead)
+        assert out["outcome"] == "sent" and sg.get(m.store, out["sent"][0])["kind"] == "prep"
+        prompt = model.prompts[0]
+        assert prompt.index("NEXT 36 HOURS") < prompt.index("HOW AARON ANSWERED")
+        assert "Acme Legal" in prompt and "fixing the case page" in prompt
+        # His own Claude Code sessions alone are not something to act on.
+        async def only_sessions(now):
+            return {sg_lookahead.BLOCK_SESSIONS: ["1. Mac working"]}
+        model2 = _model([prep])
+        out = await sg.run_pass(m, "s2", model=model2, ahead=only_sessions)
+        assert out["outcome"] == "quiet" and model2.prompts == []
     asyncio.run(run())
