@@ -80,6 +80,21 @@ def test_pass_sends_numbered_offers_to_aaron_only(tmp_path):
     asyncio.run(run())
 
 
+def test_suggestions_go_over_imessage_even_when_he_last_used_telegram(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        m.approver_telegram_id = "999001"
+        # His most recent direct chat is Telegram; suggestions still go to iMessage.
+        m.store.set_thread("tg:999001", "idle", "telegram",
+                           {"telegram_chat_id": "999001", "sender": "telegram:999001"})
+        m.store.add_message("tg:999001", "inbound", "hey from telegram", "telegram")
+        out = await sg.run_pass(m, "s-imessage", model=_model([IDEA]))
+        assert out["outcome"] == "sent"
+        assert sent and sent[0][0] == f"imessage:{APPROVER_CONV}" and sent[0][2] == "imessage"
+        assert m.store.get_request(out["sent"][0]).mode == "imessage"
+    asyncio.run(run())
+
+
 def test_pass_stays_quiet(tmp_path):
     async def run():
         m, sent = _manager(tmp_path)
@@ -95,7 +110,7 @@ def test_unanswered_lapse_at_the_next_slot_instead_of_blocking(tmp_path):
         first = await sg.run_pass(m, "s1", model=_model([IDEA, IDEA2]))
         assert len(first["sent"]) == 2
         # Two still unanswered no longer hold the next pass back: they lapse and it asks again.
-        model = _model([{"kind": "prep", "text": "Your 2pm with Mark is in three hours; I can pull a one-page prep.",
+        model = _model([{"kind": "prep", "text": "Your 2pm with Mark is in 3h; I can pull a one-page prep.",
                          "task": "Make me a one-page prep for my 2pm with Mark from my email and calendar."}])
         out = await sg.run_pass(m, "s2", model=model)
         assert model.prompts and out["outcome"] == "sent" and len(sent) == 3

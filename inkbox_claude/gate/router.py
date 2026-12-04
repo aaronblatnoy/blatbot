@@ -26,9 +26,15 @@ from .scopes import SCOPES
 logger = logging.getLogger(__name__)
 
 
-def now_line() -> str:
-    """Current date and time in New York, e.g. 'Friday, September 18, 2026, 1:24 PM EDT'."""
-    return datetime.now(ZoneInfo("America/New_York")).strftime("%A, %B %d, %Y, %-I:%M %p %Z")
+def now_line(now: float | None = None) -> str:
+    """Current date and time in New York, e.g. 'Friday, September 18, 2026, 1:24 PM EDT'.
+
+    Pass `now` (unix seconds) when the caller already fixed a reference instant, so relative
+    times computed against that instant stay consistent with this line.
+    """
+    dt = (datetime.fromtimestamp(now, ZoneInfo("America/New_York")) if now is not None
+          else datetime.now(ZoneInfo("America/New_York")))
+    return dt.strftime("%A, %B %d, %Y, %-I:%M %p %Z")
 
 DEFAULT_STANDING = """You are an executive assistant. You handle your owner's inbox, texts and
 scheduling. Be brief, warm, and professional. No emojis. No em dashes; write a comma, a colon or a

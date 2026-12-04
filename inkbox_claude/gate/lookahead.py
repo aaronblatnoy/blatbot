@@ -61,23 +61,36 @@ async def call(tool: str, args: Dict[str, Any]) -> str:
 
 
 def _local(ts: datetime) -> datetime:
+    if ts.tzinfo is None:
+        # Calendar and course tools sometimes omit a zone; Aaron's wall clock is New York.
+        return ts.replace(tzinfo=TZ)
     return ts.astimezone(TZ)
 
 
-def _when(at: datetime, now: datetime) -> str:
-    """'Fri 11:00am (in 10h)'."""
-    at = _local(at)
-    clock = at.strftime("%-I:%M%p").lower().replace(":00", "")
-    secs = (at - now).total_seconds()
+def _round(n: float) -> int:
+    """Nearest int, halves up (not banker's): 2.5 → 3. Floor made 'in 1h' of a 1h 50m wait."""
+    return int(n + 0.5)
+
+
+def _rel(secs: float) -> str:
+    """How far away `secs` is from now. Round, do not floor: 1h 50m is 'in 2h', not 'in 1h'."""
     if secs < 0:
-        rel = "now" if secs > -3600 else "started"
-    elif secs < 3600:
-        rel = f"in {int(secs // 60)}m"
-    elif secs < 86400 * 2:
-        rel = f"in {int(secs // 3600)}h"
-    else:
-        rel = f"in {int(secs // 86400)}d"
-    return f"{at.strftime('%a')} {clock} ({rel})"
+        return "now" if secs > -3600 else "started"
+    if secs < 90:
+        return "in a minute"
+    if secs < 3600:
+        return f"in {max(1, _round(secs / 60))}m"
+    if secs < 86400 * 2:
+        return f"in {max(1, _round(secs / 3600))}h"
+    return f"in {max(1, _round(secs / 86400))}d"
+
+
+def _when(at: datetime, now: datetime) -> str:
+    """'Fri 11am (in 10h)'."""
+    at = _local(at)
+    now = _local(now) if now.tzinfo is None else now.astimezone(TZ)
+    clock = at.strftime("%-I:%M%p").lower().replace(":00", "")
+    return f"{at.strftime('%a')} {clock} ({_rel((at - now).total_seconds())})"
 
 
 def _clip(text: str, n: int) -> str:
@@ -96,7 +109,9 @@ def _parse_ts(value: str) -> Optional[datetime]:
     try:
         if len(value) == 10:     # an all-day event: a date
             return datetime.fromisoformat(value).replace(tzinfo=TZ)
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # A bare local wall time (no offset) is New York, not the host's UTC.
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=TZ)
     except ValueError:
         return None
 
