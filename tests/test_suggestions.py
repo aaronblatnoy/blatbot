@@ -37,11 +37,11 @@ def _model(items, quiet=""):
     return call
 
 
-IDEA = {"text": "I can redo the orgcomm Google Doc on your Stern Drive that failed Sunday.",
-        "task": "Make the orgcomm deliverable a Google Doc on my Stern Drive.", "why": "request failed",
-        "refs": ["request #625"]}
-IDEA2 = {"text": "I can draft the reply to Sean about the NDA he asked for Tuesday.",
-         "task": "Draft a reply to Sean Parnell with the NDA he asked for.", "why": "open thread",
+IDEA = {"kind": "deadline", "text": "Your orgcomm deliverable is due Friday; I can outline it in a Google Doc on your Stern Drive.",
+        "task": "Outline the orgcomm deliverable in a Google Doc on my Stern Drive and send me the link.",
+        "why": "he asked for the doc", "refs": ["message 2h ago"]}
+IDEA2 = {"kind": "reply", "text": "I can draft the reply to Sean about the NDA he asked for Tuesday.",
+         "task": "Draft a reply to Sean Parnell with the NDA he asked for and show it to me.", "why": "open thread",
          "refs": []}
 
 
@@ -73,12 +73,43 @@ def test_pass_stays_quiet(tmp_path):
         m, sent = _manager(tmp_path)
         out = await sg.run_pass(m, "s1", model=_model([], "nothing new"))
         assert out == {"outcome": "quiet", "sent": [], "note": "nothing new"}
-        # Two still unanswered: the next pass does not even ask the model.
-        await sg.run_pass(m, "s2", model=_model([IDEA, IDEA2]))
-        model = _model([{**IDEA, "text": "Something else entirely about calendars", "task": "calendar"}])
-        out = await sg.run_pass(m, "s3", model=model)
-        assert out["outcome"] == "quiet" and model.prompts == []
-        assert len(sent) == 2
+        assert sent == []
+    asyncio.run(run())
+
+
+def test_unanswered_lapse_at_the_next_slot_instead_of_blocking(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        first = await sg.run_pass(m, "s1", model=_model([IDEA, IDEA2]))
+        assert len(first["sent"]) == 2
+        # Two still unanswered no longer hold the next pass back: they lapse and it asks again.
+        model = _model([{"kind": "prep", "text": "Your 2pm with Mark is in three hours; I can pull a one-page prep.",
+                         "task": "Make me a one-page prep for my 2pm with Mark from my email and calendar."}])
+        out = await sg.run_pass(m, "s2", model=model)
+        assert model.prompts and out["outcome"] == "sent" and len(sent) == 3
+        for sid in first["sent"]:
+            assert sg.get(m.store, sid)["status"] == "expired"
+            assert m.store.get_request(sid).state == "expired"
+        assert [r["id"] for r in sg.pending(m.store)] == out["sent"]
+        # A late yes within a day still runs the lapsed one.
+        ran = []
+
+        async def fake_execute(req, notify=True, **kw):
+            ran.append(req.id)
+            return ""
+        m.execute = fake_execute
+        res = await sg.decide(m, first["sent"][0], "yes")
+        await asyncio.sleep(0)
+        assert res["ok"] and ran == [first["sent"][0]]
+        # A late no turns the other into a dismissal.
+        res = await sg.decide(m, first["sent"][1], "no")
+        assert res["state"] == "dismissed"
+        # Past a day, a lapsed one is gone.
+        m.store._db.execute("UPDATE suggestions SET created_at=created_at-? WHERE id=?", (sg.EXPIRE_S + 60, out["sent"][0]))
+        m.store._db.commit()
+        await sg.run_pass(m, "s3", model=_model([]))
+        res = await sg.decide(m, out["sent"][0], "yes")
+        assert not res["ok"] and "lapsed" in res["reply"]
     asyncio.run(run())
 
 
@@ -146,4 +177,125 @@ def test_due_slot_and_expiry(tmp_path, monkeypatch):
         assert sg.expire_old(m.store, time.time() + sg.EXPIRE_S + 5) == 1
         assert sg.get(m.store, sid)["status"] == "expired"
         assert m.store.get_request(sid).state == "expired"
+    asyncio.run(run())
+
+
+def _failed(m, summary, status, chat_id=None, ago=3600):
+    req = m.store.create_request(chat_id=chat_id or gm.OWNER_THREAD, sender="Aaron", sender_name="Aaron",
+                                 mode="imessage", subject="", original_message=summary, summary=summary,
+                                 scopes=["stern_drive_write"], prompt=summary, state="failed",
+                                 task_id=m.store.create_task("t", [])["id"])
+    m.store.set_state(req.id, "failed", status=status)
+    m.store._db.execute("UPDATE requests SET created_at=? WHERE id=?", (time.time() - ago, req.id))
+    m.store._db.commit()
+    return req.id
+
+
+DOWN = {"ok": False, "summary": "Stern Drive tools are currently disconnected.\n\nSTATUS: FAILED"}
+
+
+def test_retry_only_when_fresh_single_and_cause_gone(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        rid = _failed(m, "Make the orgcomm Google Doc on my Stern Drive", DOWN)
+        old = _failed(m, "Summarize the Vervo deck into a Google Doc", DOWN, ago=2 * 86400)
+        twice = [_failed(m, "LL Bean case briefing from Operations Management", DOWN) for _ in range(2)]
+        noaccess = _failed(m, "Set the WhatsApp chat mode", {"ok": False, "summary": "needs the chat-admin tool, "
+                           "which isn't in this task's granted access"})
+
+        async def up(server):
+            return server == "stern-drive"
+
+        async def down(server):
+            return False
+        lines = await sg.retry_candidates(m, time.time(), probe=up)
+        assert len(lines) == 1 and f"request #{rid}" in lines[0] and "stern-drive answers now" in lines[0]
+        assert not any(f"#{i}" in " ".join(lines) for i in [old, noaccess, *twice])
+        assert await sg.retry_candidates(m, time.time(), probe=down) == []
+        # A retry that cites the candidate is kept; one that invents a retry is screened out.
+        good = {"kind": "retry", "text": "Stern Drive is back; I can make the orgcomm Google Doc now.",
+                "task": "Make the orgcomm Google Doc on my Stern Drive.", "refs": [f"request #{rid}"]}
+        bad = {"kind": "other", "text": "I can try the LL Bean briefing again.",
+               "task": "Retry the LL Bean case briefing.", "refs": [f"request #{twice[0]}"]}
+        out = await sg.run_pass(m, "s1", model=_model([good, bad]), probe=up)
+        assert len(out["sent"]) == 1 and sg.get(m.store, out["sent"][0])["kind"] == "retry"
+        # Answered by a later request on the same thing: no longer a candidate.
+        later = m.store.create_request(chat_id=gm.OWNER_THREAD, sender="Aaron", sender_name="Aaron", mode="imessage",
+                                       subject="", original_message="x", summary="Make the orgcomm Google Doc on my Stern Drive",
+                                       scopes=[], prompt="x", state="done", task_id=m.store.create_task("t2", [])["id"])
+        assert later and await sg.retry_candidates(m, time.time(), probe=up) == []
+    asyncio.run(run())
+
+
+def test_quota_retry_only_when_quota_is_back(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        rid = _failed(m, "Check my Stern calendar for next week", {"ok": False, "quota_error": True,
+                      "error": "Blatbot's model quota is exhausted until 9pm"})
+        m.executor.quota_state = lambda: {"state": "exhausted"}
+        assert await sg.retry_candidates(m, time.time()) == []
+        m.executor.quota_state = lambda: {"state": "ok"}
+        lines = await sg.retry_candidates(m, time.time())
+        assert len(lines) == 1 and f"#{rid}" in lines[0] and "quota is back" in lines[0]
+    asyncio.run(run())
+
+
+def test_never_speaks_in_a_group_chat(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        group = "tg:-5275613007"
+        m.store.set_thread(group, "idle", "telegram", {"group_title": "FellowSIp of the Ring", "conversation_kind": "group"})
+        m.store.add_message(group, "inbound", "can someone summarize the Alex call", "telegram")
+        idea = {"kind": "other", "text": "I'll post the summary of the Alex call in Fellowship of the Ring.",
+                "task": "Post a summary of the Alex call in the Fellowship of the Ring group chat."}
+        idea2 = {"kind": "other", "text": "I'll weigh in on the lawyer point in the group chat.",
+                 "task": "Reply in the group with the lawyer point."}
+        model = _model([idea, idea2])
+        out = await sg.run_pass(m, "s1", model=model)
+        assert out["outcome"] == "quiet" and sent == []
+        assert "group chat" in out["note"]
+        # The group's own chatter is not shown as Aaron's.
+        assert "summarize the Alex call" not in model.prompts[0]
+    asyncio.run(run())
+
+
+def test_kinds_he_lets_lapse_are_not_offered_again(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        sg._ensure(m.store)
+        now = time.time()
+        for i, text in enumerate(["I can try the Stern Drive doc again.", "I'll retry the Migreat check.",
+                                  "The L.L. Bean case failed; I can run it again."]):
+            m.store._db.execute("INSERT INTO suggestions(id, pass_slot, text, task, status, created_at) "
+                                "VALUES(?,?,?,?,?,?)", (9000 + i, "old", text, text, "expired", now - 86400 * (i + 1)))
+        m.store._db.commit()
+        avoid = sg.avoided_kinds(m.store, now)
+        assert avoid["retry"] == (0, 3) and "group post" in avoid
+        rid = _failed(m, "Make the orgcomm Google Doc on my Stern Drive", DOWN)
+
+        async def up(server):
+            return True
+        retry = {"kind": "retry", "text": "Stern Drive is back; I can make the orgcomm doc now.",
+                 "task": "Make the orgcomm Google Doc on my Stern Drive.", "refs": [f"request #{rid}"]}
+        model = _model([retry, IDEA2])
+        out = await sg.run_pass(m, "s1", model=model, probe=up)
+        assert len(out["sent"]) == 1 and sg.get(m.store, out["sent"][0])["text"] == IDEA2["text"]
+        prompt = model.prompts[0]
+        assert "retry: 3 offered in the last 30 days, 0 taken" in prompt
+        assert "let it lapse (retry" in prompt
+        assert f"request #{rid}" not in prompt.split("--- RETRY CANDIDATES ---")[1].split("---")[0]
+    asyncio.run(run())
+
+
+def test_preview_records_and_sends_nothing(tmp_path):
+    async def run():
+        m, sent = _manager(tmp_path)
+        first = await sg.run_pass(m, "s1", model=_model([IDEA]))
+        out = await sg.preview(m, model=_model([IDEA2, {**IDEA2, "text": "I'll post it in the group chat",
+                                                         "task": "post it in the group chat"}]))
+        assert out["ok"] and len(out["would_send"]) == 1 and out["would_send"][0]["text"] == IDEA2["text"]
+        assert out["screened_out"][0]["reason"] == "would speak in a group chat"
+        assert "RECENT DIRECT MESSAGES" in out["context"]
+        assert len(sent) == 1 and sg.get(m.store, first["sent"][0])["status"] == "pending"
+        assert len(sg.recent(m.store)) == 1 and len(sg.passes(m.store)) == 1
     asyncio.run(run())

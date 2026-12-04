@@ -364,6 +364,12 @@ async def get_suggestions(request: web.Request) -> web.StreamResponse:
     return _json(suggestions.console_view(_manager(request).store, _limit(request, 100, 500)))
 
 
+async def post_suggestions_preview(request: web.Request) -> web.StreamResponse:
+    """A dry run of a suggestion pass on the live context: asks the model, records and sends nothing."""
+    from ..gate import suggestions
+    return _json(await suggestions.preview(_manager(request)))
+
+
 async def get_followups(request: web.Request) -> web.StreamResponse:
     return _json(api.followups_view(_manager(request).store, _limit(request, 100, 1000)))
 
@@ -467,6 +473,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/outbox", _endpoint(get_outbox))
     app.router.add_get("/console/api/followups", _endpoint(get_followups))
     app.router.add_get("/console/api/suggestions", _endpoint(get_suggestions))
+    app.router.add_post("/console/api/suggestions/preview", _endpoint(post_suggestions_preview, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
     app.router.add_get("/console/api/pages", _endpoint(get_pages))
     app.router.add_get("/console/api/settings", _endpoint(get_settings))
@@ -486,7 +493,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/memory", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/memory", "/console/api/pages",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
