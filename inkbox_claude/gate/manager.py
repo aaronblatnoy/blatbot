@@ -1614,24 +1614,38 @@ class GateSession:
                 # Long-term memory for a spoken turn too; runs alongside the ledger pick.
                 recall = asyncio.ensure_future(graphmem.recall_facts(body, self.record_id, approver, self.memory_groups()))
                 self._recall = recall if graphmem.enabled() else None
-                memory = await self.indexed_task_memory(history[:-1], body)
-                found = await self.lookup_tasks(history[:-1], body, memory)
+                prepared = self.prepare_task_index(history[:-1], body)
+                preflight = None
+                graph_on = (os.getenv("GATE_DECIDE_GRAPH") or "1").strip().lower() not in ("0", "false", "no")
+                parallel = max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS"))) > 1
+                if parallel and self.m.task_picker is not None and not self.m.router_defines_requests and graph_on:
+                    preflight = await self.run_preflight(body, body, history[:-1], prepared)
+                memory = await self.indexed_task_memory(
+                    history[:-1], body, prepared=prepared,
+                    pick=preflight.get("ledger", _MISSING) if preflight else _MISSING)
+                if preflight is not None:
+                    found = await self.lookup_tasks(
+                        history[:-1], body, memory, plan=preflight.get("lookup", _MISSING),
+                        fallback_query=preflight.get("query", _MISSING),
+                        lookup_inputs=preflight["lookup_inputs"])
+                else:
+                    found = await self.lookup_tasks(history[:-1], body, memory)
                 self._graph_memory = graphmem.block(await recall)
                 self._recall = None
                 if self._graph_memory:
                     memory = f"{memory}\n\n{self._graph_memory}"
                 memory = self._ledger_memory
                 self.log_ledger_selection(memory, found)
-                # One request per ask, including from the trusted caller: the realtime
-                # voice model hands this consult one transcript fragment at a time, so
-                # one spoken request can arrive as several calls a few seconds apart.
-                # running_for_thread already covers both 'approved' and 'running' (and
-                # already excludes schedule requests), so a fragment that lands while
-                # the first fragment's request is still open folds in as more context on
-                # that request -- the same "meanwhile" handling an ordinary follow-up
-                # message gets in _route_and_act -- instead of becoming a second request.
-                running = self.m.store.running_for_thread(self.chat_id)
+                # Voice fragments use the same existing judgments as text. Without a
+                # confident independent task, keep folding into the latest live request.
+                runs = self.m.store.running_requests_for_thread(self.chat_id)
+                running, _matched = self._select_running(runs, preflight, body)
                 if running is not None:
+                    if not running.sender or running.sender == self._sender():
+                        self.m.store.claim_run_message(self.inbound_id, running.id)
+                    if parallel and await self._steer_into_run(running, body, body, acknowledge=False):
+                        self.m.store.add_message(self.record_id, "outbound", wording.STEER_ACK, "voice")
+                        return wording.STEER_ACK
                     logger.info("[gate %s] request #%s still open; folding this voice fragment into it "
                                 "instead of starting another", self.chat_id, running.id)
                     if t is not None:
@@ -1647,19 +1661,8 @@ class GateSession:
                     if t is not None:
                         self.m.store.task_event(t["id"], "outbound", f"(phone) {reply}", chat_id=self.record_id)
                     return reply
-                # Item A5: checking for the fold BEFORE calling decide() here would save
-                # a model round on a certain dedupe hit, but it cannot be done safely:
-                # the running_for_thread check just above already covers every case
-                # where create_request_once's content-based dedupe would also fire --
-                # running_for_thread is broader while a request remains open, so it has
-                # already folded this fragment through the branch above and returned.
-                # The only way create_request_once's
-                # dedupe still fires below is a race in the time decide() itself takes
-                # (another fragment's request lands mid-call) -- a window too narrow to
-                # pre-check meaningfully, so the model round still happens; only the
-                # reply said on that rare hit is fixed, just below.
                 out, task = await self.decide(body=body, message=body, prior=history[:-1], mode="voice",
-                                              memory=memory, found=found)
+                                              memory=memory, found=found, preflight=preflight)
                 if task is not None and out.request is not None:
                     # Item 4: this ask's task may be the same one a request already
                     # failed under on this call -- never start a second run of it.
@@ -1701,6 +1704,7 @@ class GateSession:
                     self.m.store.set_thread(self.chat_id, "awaiting_aaron")
                     await self.m.send_approval_text(req)
                     return reply or "I need to confirm that with Aaron first. I will follow up by text once he answers."
+                self.m._prepare_run_session(req, self)
             except Exception:
                 logger.exception("[gate %s] voice consult failed", self.chat_id)
                 return "Something went wrong on my end. Please try that again."
@@ -1829,9 +1833,9 @@ class GateSession:
         if request_id is not None:
             req = self.m.store.get_request(request_id)
             return req if req is not None and req.state in ("approved", "running") and not req.schedule_id else None
-        req = self.m.store.running_for_thread(self.chat_id)
-        if req is not None:
-            return req
+        running = self.m.store.running_requests_for_thread(self.chat_id)
+        if running:
+            return running[0] if len(running) == 1 else None
         if self.is_approver():
             running = [r for r in self.m.store.requests_in_state("running") if not r.schedule_id]
             if len(running) == 1:
@@ -1932,6 +1936,31 @@ class GateSession:
                                      "Plain talk: answered in the room without Aaron's approval, no tools used.")
         return sent
 
+    def _select_running(self, runs: List[Request], preflight: Optional[Dict[str, Any]], body: str = ""
+                        ) -> Tuple[Optional[Request], Optional[Request]]:
+        """Use existing judgments only: return the target and an explicit task match."""
+        if not runs:
+            return None, None
+        cap = max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS")))
+        if cap == 1:
+            return runs[0], None
+        pick = (preflight or {}).get("pick") or {}
+        choice = pick.get("choice")
+        fast = getattr(self, "_ledger_fast_id", None)
+        if fast is not None and re.search(rf"\bT{fast}\b", body, re.I):
+            choice = f"T{fast}"
+        matched = next((r for r in runs
+                        if choice == f"T{self.m.store.task_id_for_request(r.id)}"), None)
+        if matched is not None:
+            return matched, matched
+        confident = float(pick.get("confidence") or 0) >= float(_settings.get("GATE_PARALLEL_PICK_MIN"))
+        other_task = choice in ("new", "new_task") or bool(re.fullmatch(r"T\d+", str(choice or "")))
+        if (len(runs) < cap and confident and other_task
+                and ((preflight or {}).get("action") or {}).get("needs_action") is True
+                and ((preflight or {}).get("actionable") or {}).get("actionable") is True):
+            return None, None
+        return runs[0], None
+
     async def _route_and_act(self, body: str, system_note: Optional[str] = None) -> bool:
         approver = self.is_approver()
         if not system_note:
@@ -2019,8 +2048,11 @@ class GateSession:
         preflight: Optional[Dict[str, Any]] = None
         if system_note:
             # A result belongs to the task just completed, even when it has left the live index.
-            ids = [tid for tid in self.m.store.task_ids_for_chat(self.record_id, limit=3, home_only=self.in_group())
-                   if self.may_link({"id": tid})]
+            result_id = _request_id_from_note(system_note)
+            result_task = self.m.store.task_id_for_request(result_id) if result_id else None
+            ids = ([result_task] if result_task else
+                   self.m.store.task_ids_for_chat(self.record_id, limit=3, home_only=self.in_group()))
+            ids = [tid for tid in ids if self.may_link({"id": tid})]
             memory = "\n\n".join(self.m.store.task_memory_for_task(tid, only_chat=self.history_chat())
                                    for tid in ids) or "(no tasks on record)"
         else:
@@ -2048,12 +2080,31 @@ class GateSession:
             if self._graph_memory:
                 memory = f"{memory}\n\n{self._graph_memory}"
         task: Optional[Dict[str, Any]] = None
-        running = None if system_note else self.m.store.running_for_thread(self.chat_id)
+        runs = [] if system_note else self.m.store.running_requests_for_thread(self.chat_id)
+        running, matched = self._select_running(runs, preflight, body)
+        event = (preflight or {}).get("event") or {}
+        cancellation = ((event.get("raw_kind") or event.get("kind")) == "declined_or_cancelled")
+        progress = wording.is_progress_question(body) and (
+            running is not None or wording.is_fixed_progress_phrase(body))
+        if len(runs) == 1 and (cancellation or progress):
+            running = runs[0]
+        if len(runs) > 1 and max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS"))) > 1:
+            cancelled = cancellation and float(event.get("kind_conf") or 0) >= 0.8
+            exact_stop, _ = wording.parse_stop(body)
+            if (approver or self._is_owner_person()) and (cancelled or exact_stop) and matched is None:
+                return await self.send_to_sender(wording.parallel_stop_choice([r.summary for r in runs]), role="answer")
+            if progress and matched is None:
+                return await self.send_to_sender(
+                    "\n".join(wording.parallel_progress_line(r.id, r.summary, self._progress_reply(r)) for r in runs), role="ack")
+            if matched is not None and (approver or self._is_owner_person()) and (cancelled or exact_stop):
+                line = await self.m.stop_request(matched)
+                return await self.send_to_sender(line, role="answer")
+            if matched is not None and progress:
+                running = matched
         if running is not None:
-            # One request at a time per thread. The new message is already on the
-            # thread and the task; when the running request ends, execute() re-reads
-            # what arrived meanwhile (and re-decides it if the run failed). Creating a
-            # second request here is what made the assistant answer twice.
+            if (not wording.is_progress_question(body)
+                    and (not running.sender or running.sender == self._sender())):
+                self.m.store.claim_run_message(self.inbound_id, running.id)
             logger.info("[gate %s] request #%s still running; not starting another for this message",
                         self.chat_id, running.id)
             if approver or self._is_owner_person():
@@ -2070,7 +2121,8 @@ class GateSession:
             if await self._steer_into_run(running, body, message):
                 return True
             steer = False
-            if (approver or self._is_owner_person()) and not wording.is_progress_question(body):
+            if ((approver or self._is_owner_person()) and not wording.is_progress_question(body)
+                    and (not running.sender or running.sender == self._sender())):
                 # Steering, by code: a new instruction from him while a request runs stops
                 # that request and this message is done instead, read with the chat so far.
                 # In his own chat every such message steers; in a group only one that opens
@@ -2275,6 +2327,7 @@ class GateSession:
         if approver or trusted:
             # Run after this turn releases the session lock; execute() will
             # re-enter the session to phrase the result.
+            self.m._prepare_run_session(req, self)
             asyncio.create_task(self.m.execute(req))
             return True
         self.m.store.set_thread(self.chat_id, "awaiting_aaron")
@@ -2296,7 +2349,7 @@ class GateSession:
 
     STEER_WINDOW_S = float(os.environ.get("GATE_STEER_WINDOW_S", "0") or 0)   # 0 = the whole run
 
-    async def _steer_into_run(self, running: Any, body: str, message: str) -> bool:
+    async def _steer_into_run(self, running: Any, body: str, message: str, *, acknowledge: bool = True) -> bool:
         """A message from the same person, in the same chat, while their request runs, is
         written into that run as one more user turn, the way a message sent to a running
         session is. The run keeps its own scopes, tools and permission checks; text that
@@ -2325,7 +2378,8 @@ class GateSession:
         t = self._peek_task(RouterOutput(task=f"T{self.m.store.task_id_for_request(running.id)}"))
         if t:
             self._ensure_inbound_on_task(t, body)
-        await self.send_to_sender(wording.STEER_ACK, role="ack")
+        if acknowledge:
+            await self.send_to_sender(wording.STEER_ACK, role="ack")
         return True
 
     def _progress_reply(self, running: Request) -> str:
@@ -2463,10 +2517,16 @@ class GateSession:
         return ("I do not have an answer ready for that right now. I have let Aaron "
                 "know, and he will follow up if there is more to share.")
 
-    async def handle_followup(self, body: str, inbound_id: Optional[int] = None) -> bool:
+    async def handle_followup(self, body: str, inbound_id: Optional[int] = None,
+                              request_id: Optional[int] = None) -> bool:
         """Re-decide a message that was received while a request was running. The
         message is already stored on the thread, so this only routes and acts."""
         async with self._lock:
+            if request_id is not None:
+                req = self.m.store.get_request(request_id)
+                if req is None or not any(m["id"] == inbound_id for m in
+                                          self.m.store.inbound_for_run(req, self.record_id)):
+                    return False
             if inbound_id:
                 self.inbound_id = inbound_id
             return await self._route_and_act(body)
@@ -2697,6 +2757,7 @@ class GateSessionManager:
         # Aaron can stop a running request: the asyncio task each top-level run is on,
         # by request id, and the requests he has already been asked "stop #N?" about.
         self._run_tasks: Dict[int, asyncio.Task] = {}
+        self._run_sessions: Dict[int, GateSession] = {}
         self._stop_asked: set = set()
         runguard.reset()
         runguard.set_store_check(self.store.request_cancelled)
@@ -5403,8 +5464,10 @@ class GateSessionManager:
         deferred = (req.status or {}).get("deferred") or {}
         decision = (req.status or {}).get("deferred_decision") or {}
         try:
-            self.executor._sessions.pop(req.chat_id, None)
-            self.store.drop_session(req.chat_id)
+            key = self.executor._session_key(req)
+            if key is not None:
+                self.executor._sessions.pop(key, None)
+                self.store.drop_session(key)
         except Exception as exc:
             logger.warning("[gate] #%s could not clear saved session: %s", req.id, exc)
         if deferred.get("kind") in ("send", "destructive"):
@@ -5435,6 +5498,20 @@ class GateSessionManager:
                                        from_owner=_owner_request(self, fresh), resume_session="",
                                        continuation=again)
 
+    def _prepare_run_session(self, req: Request, live: GateSession) -> None:
+        """Freeze routing and acknowledgements before another inbound changes them."""
+        if req.schedule_id or (req.status or {}).get("feed_source") or req.id in self._run_sessions:
+            return
+        session = GateSession(req.chat_id, self)
+        session.mode = req.mode
+        session.reply_meta = dict(live.reply_meta)
+        session.reply_meta["sender"] = req.sender
+        session.room, session.chat_context = live.room, live.chat_context
+        session.deferred_ack = live.deferred_ack
+        session.inbound_id = req.inbound_id
+        session._lock = live._lock
+        self._run_sessions[req.id] = session
+
     async def execute(self, req: Request, notify: bool = True, *, continuation: str = "",
                       resume_session: Optional[str] = None) -> str:
         """Run an approved request. With notify=False the caller delivers the
@@ -5451,6 +5528,7 @@ class GateSessionManager:
         outer = req.id not in self._run_tasks and task is not None
         if outer:
             self._run_tasks[req.id] = task  # type: ignore[assignment]
+            self._prepare_run_session(req, self.get(req.chat_id))
         try:
             return await self._execute(req, notify, continuation=continuation,
                                        resume_session=resume_session)
@@ -5458,6 +5536,10 @@ class GateSessionManager:
             runguard.unbind(token)
             if outer and self._run_tasks.get(req.id) is task:
                 self._run_tasks.pop(req.id, None)
+            if outer:
+                session = self._run_sessions.pop(req.id, None)
+                if session is not None:
+                    session.typing_stop()
 
     async def stop_request(self, req: Request, *, by: str = "aaron") -> str:
         """Aaron said stop. Mark it cancelled first (every later send or write for it is
@@ -5470,7 +5552,7 @@ class GateSessionManager:
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
         try:
-            self.get(req.chat_id).typing_stop()
+            (getattr(self, "_run_sessions", {}).get(req.id) or self.get(req.chat_id)).typing_stop()
         except Exception:
             logger.debug("[gate] typing stop after #%s failed", req.id, exc_info=True)
         try:
@@ -5493,7 +5575,7 @@ class GateSessionManager:
             schedule_revision = (fresh.status or {}).get("schedule_revision") if fresh else None
         fresh = self.store.get_request(req.id) if req.schedule_id else None
         usage_retry = ((fresh.status or {}).get("usage_retry", False) if fresh else False)
-        session = self.get(req.chat_id)
+        session = getattr(self, "_run_sessions", {}).get(req.id) or self.get(req.chat_id)
         slow_ack: Optional[asyncio.Task] = None
         if notify and req.mode in ("imessage", "telegram"):
             session.typing_start()
@@ -5700,7 +5782,7 @@ class GateSessionManager:
                           and req.chat_id not in self._approver_chat_ids() and req.chat_id != OWNER_THREAD)
         note = f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}"
         # Messages live on the person's record, which for the owner spans every surface.
-        meanwhile = self.store.inbound_since(self.get(req.chat_id).record_id, req.created_at)
+        meanwhile = self.store.inbound_for_run(req, session.record_id)
         if from_owner_call:
             # Delivered once, directly, in the first person (wording.py's own text
             # already reads that way), never through this stale session's
@@ -5741,7 +5823,8 @@ class GateSessionManager:
                     logger.info("[gate] #%s failed with %d message(s) received meanwhile; handling the latest",
                                 req.id, len(meanwhile))
                     try:
-                        await session.handle_followup(meanwhile[-1]["text"], inbound_id=meanwhile[-1]["id"])
+                        await session.handle_followup(meanwhile[-1]["text"], inbound_id=meanwhile[-1]["id"],
+                                                      request_id=req.id)
                     except Exception:
                         logger.exception("[gate] follow-up after #%s failed", req.id)
                 session.typing_stop()
@@ -5783,7 +5866,8 @@ class GateSessionManager:
                 logger.info("[gate] #%s failed with %d message(s) received meanwhile; handling the latest",
                             req.id, len(meanwhile))
                 try:
-                    await session.handle_followup(meanwhile[-1]["text"], inbound_id=meanwhile[-1]["id"])
+                    await session.handle_followup(meanwhile[-1]["text"], inbound_id=meanwhile[-1]["id"],
+                                                      request_id=req.id)
                 except Exception:
                     logger.exception("[gate] follow-up after #%s failed", req.id)
             session.typing_stop()

@@ -416,6 +416,16 @@ def parse_stop(body: str) -> tuple:
     return False, None
 
 
+def parallel_stop_choice(summaries: List[str]) -> str:
+    """Asked when a stop cannot be tied to one of several running requests. No ids."""
+    return "Which one should I stop: " + ", or ".join(s.strip().rstrip(".") for s in summaries if s) + "?"
+
+
+def parallel_progress_line(request_id: int, summary: str, progress: str) -> str:
+    # The progress text already names the work; no ids.
+    return progress
+
+
 def stopped_line(request_id: int, sent: List[str]) -> str:
     """The one line Aaron gets when a request is stopped."""
     if sent:

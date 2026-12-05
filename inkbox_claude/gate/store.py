@@ -1006,6 +1006,11 @@ class Store:
                 self._migrate_schedule_cadence_model()
                 self._seed_contact_kinds_locked()
                 self._db.commit()
+            # Durable routing ownership prevents another run from replaying this inbound.
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS run_messages ("
+                "message_id BIGINT PRIMARY KEY, request_id BIGINT NOT NULL)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS run_messages_request ON run_messages(request_id, message_id)")
             # Failure metadata is additive for both existing SQLite and Postgres stores.
             for table, columns in {
                 "schedules": {"failure_reset_at": "DOUBLE PRECISION NOT NULL DEFAULT 0",
@@ -3461,25 +3466,50 @@ class Store:
     RUN_STALE_S = 15 * 60  # longer than any executor timeout: a run this old died without reporting
 
     def running_for_thread(self, chat_id: str) -> Optional[Request]:
-        """The request currently executing on this thread, if any. A run older than
-        RUN_STALE_S is not running any more whatever its row says (a restart mid-run
-        leaves 'running' behind); it is marked failed here so it never blocks a thread.
+        """The most recently started ordinary request, if anything is running."""
+        requests = self.running_requests_for_thread(chat_id)
+        return requests[0] if requests else None
 
-        Schedule requests are excluded even when they share the owner's chat_id: a
-        scheduled run must never make the owner's own thread look busy -- a message he
-        sends while it fires is a fresh turn, not something to hold for the schedule."""
+    def running_requests_for_thread(self, chat_id: str) -> List[Request]:
+        """All live ordinary requests, newest first, on either database backend."""
         with self._lock:
-            r = self._db.execute(
+            rows = self._db.execute(
                 "SELECT * FROM requests WHERE chat_id=? AND state IN ('approved','running') "
-                "AND schedule_id IS NULL ORDER BY id DESC LIMIT 1",
-                (chat_id,),
-            ).fetchone()
-            if r and time.time() - float(r["updated_at"]) > self.RUN_STALE_S:
-                self._db.execute("UPDATE requests SET state='failed', updated_at=? WHERE id=?", (time.time(), r["id"]))
-                self._db.commit()
-                logger.warning("[store] request #%s had been 'running' since %s; marked failed (stale)", r["id"], r["updated_at"])
-                return None
-        return Request.from_row(r) if r else None
+                "AND schedule_id IS NULL ORDER BY created_at DESC, id DESC", (chat_id,)
+            ).fetchall()
+            live = []
+            for row in rows:
+                req = Request.from_row(row)
+                if (req.status or {}).get("feed_source"):
+                    continue
+                if time.time() - float(row["updated_at"]) > self.RUN_STALE_S:
+                    self._db.execute("UPDATE requests SET state='failed', updated_at=? WHERE id=?",
+                                     (time.time(), row["id"]))
+                    logger.warning("[store] request #%s was stale; marked failed", req.id)
+                else:
+                    live.append(req)
+            self._db.commit()
+        return live
+
+    def claim_run_message(self, message_id: Optional[int], request_id: int) -> None:
+        if not message_id:
+            return
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO run_messages(message_id, request_id) VALUES(?,?) "
+                "ON CONFLICT(message_id) DO NOTHING", (message_id, request_id))
+            self._db.commit()
+
+    def inbound_for_run(self, req: Request, chat_id: str) -> List[Dict[str, Any]]:
+        """Only unconsumed follow-ups assigned to this run, never another ask."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT m.id, m.text FROM messages m JOIN run_messages r ON r.message_id=m.id "
+                "WHERE m.chat_id=? AND m.kind='inbound' AND r.request_id=? AND m.id<>? "
+                "AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.inbound_id=m.id) "
+                "AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.reply_to=m.id AND a.role='answer') "
+                "ORDER BY m.id", (chat_id, req.id, req.inbound_id or 0)).fetchall()
+        return [{"id": int(r["id"]), "text": r["text"]} for r in rows]
 
     def inbound_since(self, chat_id: str, since: float) -> List[Dict[str, Any]]:
         """Inbound messages ({id, text}) on this thread after a point in time, oldest first.
