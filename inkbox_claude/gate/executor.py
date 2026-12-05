@@ -611,7 +611,9 @@ class Executor:
             }
         started_at = time.time()
         from .settings import get as _setting
-        native_defer = bool(_setting("GATE_NATIVE_DEFER"))
+        feed_run = bool((req.status or {}).get("feed_source"))
+        # Every unsolicited call is checked, including SDK-preapproved tools.
+        native_defer = feed_run or bool(_setting("GATE_NATIVE_DEFER"))
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
         if not _setting("GATE_ACCESS_ASKS"):
@@ -622,13 +624,21 @@ class Executor:
                                "mcp__host__ask_aaron")]
         if (req.status or {}).get("followup_id"):
             scoped_allowed = [t for t in scoped_allowed if t not in ("mcp__host__request_access", "mcp__host__ask_aaron")]
+        if feed_run:
+            from .feeds import allowed_tools
+            scoped_allowed = allowed_tools(scoped_allowed)
+            # Outcomes remain available even if globally disabled for ordinary runs.
+            scoped_allowed += [t for t in ("mcp__host__send_message", "mcp__host__nothing_to_send")
+                               if t not in scoped_allowed]
         if req.mode == "voice":
             # A live call speaks the run's result to the caller; it keeps ending that way.
             from .outcomes import ALL_TOOLS as _outcome_tools
             scoped_allowed = [t for t in scoped_allowed if t not in _outcome_tools]
-        run_outcomes = bool(_setting("GATE_RUN_OUTCOMES")) and "mcp__host__send_message" in scoped_allowed
+        run_outcomes = ((bool(_setting("GATE_RUN_OUTCOMES")) or feed_run)
+                        and "mcp__host__send_message" in scoped_allowed)
         outcome_log: Dict[str, Any] = {"sends": [], "quiet": None}
-        pages_ok = bool(scoped_allowed) and not req.schedule_id and pages.allowed_for(bool(from_owner))
+        pages_ok = (bool(scoped_allowed) and not feed_run and not req.schedule_id
+                    and pages.allowed_for(bool(from_owner)))
         if pages_ok:
             scoped_allowed = list(scoped_allowed) + ["mcp__host__make_page"]
         allowed = list(scoped_allowed)
@@ -651,7 +661,7 @@ class Executor:
         # pick up: every run of a schedule starts cold, with only the carried `note`
         # (not a reused conversation) linking it to the last one. An ordinary request
         # still resumes its thread's session as before.
-        session_key = None if req.schedule_id else req.chat_id
+        session_key = None if req.schedule_id or feed_run else req.chat_id
 
         self.held_send = None
         held_destructive: Optional[Dict[str, Any]] = None
@@ -678,6 +688,12 @@ class Executor:
                 return PermissionResultDeny(message=runguard.refusal(req.id), interrupt=True)
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
+            if feed_run:
+                decision, reason, _kind = permhook.decide(
+                    req, tool_name, input_data or {}, allowed_set, from_owner=True,
+                    protected=self.protected, manager=self.manager, confirm_sends=False,
+                    owner_handle=_is_owner_handle)
+                return PermissionResultAllow() if decision == "allow" else PermissionResultDeny(message=reason)
             if tool_name not in allowed_set:
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "scope"})
                 from .scopes import scope_for_tool
@@ -1107,9 +1123,13 @@ class Executor:
         go_task.add_done_callback(lambda _t, _rid=req.id: self._steers.pop(_rid, None))
         try:
             result = await asyncio.wait_for(asyncio.shield(go_task), timeout=eff_timeout_s)
+        except asyncio.CancelledError:
+            if feed_run:
+                go_task.cancel()
+            raise
         except asyncio.TimeoutError:
             logger.info("[gate] #%s timed out after %ss", req.id, int(eff_timeout_s))
-            if self.manager is not None:
+            if self.manager is not None and not feed_run:
                 asyncio.create_task(self._continue_after_timeout(
                     req, go_task, _finalize, _finalize_exception))
             else:

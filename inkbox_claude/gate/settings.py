@@ -20,6 +20,12 @@ logger = logging.getLogger(__name__)
 
 # name, kind, default, group, label, help
 KNOBS: List[Dict[str, Any]] = [
+    {"name": "GATE_FEEDS", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Watch for new events", "help": "Read connected systems and flag important changes."},
+    {"name": "FEED_POLL_SECONDS", "kind": "number", "default": 300, "min": 60,
+     "group": "Speaking", "label": "Seconds between feed polls", "help": "Minimum 60 seconds."},
+    {"name": "FEEDS_OFF", "kind": "text", "default": "", "group": "Speaking",
+     "label": "Disabled feeds", "help": "Comma separated: mail, calendar, coursework, code."},
     # -- when it speaks -------------------------------------------------------
     {"name": "GATE_INBOX", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Use the message inbox",

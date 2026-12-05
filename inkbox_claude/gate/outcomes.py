@@ -503,7 +503,8 @@ def _task_id(manager: Any, req: Any) -> Optional[int]:
 
 async def send_message(args: Dict[str, Any], manager: Any, request: Any,
                        log: Optional[Dict[str, Any]] = None) -> str:
-    if not enabled() or manager is None or request is None:
+    feed_run = bool((getattr(request, "status", None) or {}).get("feed_source"))
+    if (not enabled() and not feed_run) or manager is None or request is None:
         return "Sending is unavailable for this run. Put the message in your final status."
     text = str(args.get("text") or "").strip()
     if not text and not args.get("images"):
@@ -512,6 +513,13 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         dest = resolve(manager, request, args.get("to"), args.get("surface"))
     except ValueError as exc:
         return str(exc)
+    if feed_run:
+        if not dest["owner"] or dest["mode"] == "email" or args.get("images"):
+            return "Feed runs may send only one short text to Aaron."
+        if log is not None and (log.get("sends") or log.get("quiet")):
+            return "The feed outcome was already recorded. End the run."
+        if len(text) > 1200:
+            return "Keep the feed update to one short text, at most 1200 characters."
     meta = dict(dest["meta"])
     if args.get("images"):
         from . import imagetool
@@ -527,7 +535,7 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         elif meta.get("_inkbox_tool") and not meta.get("subject"):
             meta["subject"] = f"A message from {_ASSISTANT}"
     kind = ("schedule" if request.schedule_id else
-            "proactive" if (request.status or {}).get("followup_id") else "reply")
+            "proactive" if (feed_run or (request.status or {}).get("followup_id")) else "reply")
     try:
         result = await manager.send(dest["target"], text, dest["mode"], meta, chat_id=dest["record"],
                                     record=False, kind=kind)
@@ -579,7 +587,7 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
 
 def nothing_to_send(args: Dict[str, Any], manager: Any, request: Any,
                     log: Optional[Dict[str, Any]] = None) -> str:
-    if not enabled():
+    if not enabled() and not (getattr(request, "status", None) or {}).get("feed_source"):
         return "Put your result in your final status."
     reason = " ".join(str(args.get("reason") or "").split()) or "nothing new to report"
     if log is not None:
