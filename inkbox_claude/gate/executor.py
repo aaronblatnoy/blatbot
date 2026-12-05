@@ -463,6 +463,7 @@ class Executor:
         # a stand-in built without one simply never offers those tools (sdk_server
         # with manager=None resolves every admin_* call to a plain refusal).
         self.manager = manager
+        self._sessions: Dict[str, str] = {}
         self._quota_until: Optional[float] = None
         self._quota_reset_text: Optional[str] = None
         # request id -> messages that arrived while that request runs, fed into the same
@@ -578,7 +579,13 @@ class Executor:
     allow_send = False        # set for one run, after the owner has read the draft and said yes
     held_send: Optional[Dict[str, Any]] = None   # the call that was stopped, for the gate to show him
 
-    _sessions: Dict[str, str] = {}      # thread -> the Claude session that thread is having
+    def _session_key(self, req: Any, *, feed_run: bool = False) -> Optional[str]:
+        from .settings import get as _setting
+        if req.schedule_id or feed_run:
+            return None
+        if max(1, int(_setting("GATE_MAX_PARALLEL_RUNS"))) == 1:
+            return req.chat_id
+        return f"request:{req.id}"
 
     async def run(self, req: Request, context: str = "", prior_work: str = "", model: Optional[str] = None,
                   from_owner: bool = False, timezone: str = "America/New_York",
@@ -660,10 +667,10 @@ class Executor:
         # runs' session -- and its own session id is never stored for a later run to
         # pick up: every run of a schedule starts cold, with only the carried `note`
         # (not a reused conversation) linking it to the last one. An ordinary request
-        # still resumes its thread's session as before.
-        session_key = None if req.schedule_id or feed_run else req.chat_id
+        # uses a request-specific key when parallel runs are enabled.
+        session_key = self._session_key(req, feed_run=feed_run)
 
-        self.held_send = None
+        held_send: Optional[Dict[str, Any]] = None
         held_destructive: Optional[Dict[str, Any]] = None
         # A message the owner asked to have sent is him speaking to someone through the
         # assistant, and he sees it before it goes. A request that came from someone else
@@ -682,6 +689,7 @@ class Executor:
             allowed = [t for t in allowed if not _out(t, {})]
 
         async def can_use(tool_name: str, input_data: Dict[str, Any], context: Any):
+            nonlocal held_send
             from . import runguard
             if runguard.is_cancelled(req.id):
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "stopped"})
@@ -724,7 +732,7 @@ class Executor:
                         pass   # every recipient is Aaron himself; the schedule's own job, not a hold
                     else:
                         who = ", ".join(recips) or "(no recipient in the call)"
-                        self.held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
+                        held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
                         return PermissionResultDeny(message=(
                             "A scheduled run only sends on its own to Aaron himself. This would have "
                             f"reached: {who}. Do not try another tool or another route to send it. Put the "
@@ -736,7 +744,7 @@ class Executor:
                         and all(_is_owner_handle(r, self.protected) for r in recipients_of(input_data or {}))):
                     # A text to Aaron himself never needs his sign-off; only third parties are held.
                     who = ", ".join(recipients_of(input_data or {})) or "(no recipient in the call)"
-                    self.held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
+                    held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
                     return PermissionResultDeny(message=(
                         "Nothing goes out to another person without Aaron seeing it first, including when he "
                         f"asked for it. This would have reached: {who}. Do not try another tool or another "
@@ -867,6 +875,16 @@ class Executor:
             except Exception as exc:
                 logger.warning("[gate] #%s could not read saved session: %s", req.id, exc)
                 saved_session = self._sessions.get(session_key)
+        if (saved_session is None and session_key is not None and session_key != req.chat_id
+                and self.manager is not None):
+            # The thread's conversation carries on in a new request whenever no other
+            # request on the thread is live to be using it.
+            try:
+                others = [r for r in self.manager.store.running_requests_for_thread(req.chat_id) if r.id != req.id]
+                if not others:
+                    saved_session = self.manager.store.get_session(req.chat_id)
+            except Exception as exc:
+                logger.warning("[gate] #%s could not read the thread session: %s", req.id, exc)
         if (saved_session and session_key is not None and not resume_session
                 and not (req.status or {}).get("deferred_decision")
                 and session_parked_on_deferred(saved_session)):
@@ -879,6 +897,18 @@ class Executor:
             except Exception as drop_exc:
                 logger.warning("[gate] #%s could not drop parked session: %s", req.id, drop_exc)
             saved_session = None
+        if saved_session and self.manager is not None:
+            # Even explicit continuations cannot borrow another live request's session.
+            for other in self.manager.store.requests_in_state("running"):
+                if other.id == req.id:
+                    continue
+                other_key = self._session_key(other, feed_run=bool((other.status or {}).get("feed_source")))
+                other_session = (other.status or {}).get("session_id")
+                if other_key is not None:
+                    other_session = other_session or self.manager.store.get_session(other_key)
+                if saved_session == other_session:
+                    saved_session = None
+                    break
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,
@@ -889,10 +919,8 @@ class Executor:
             permission_mode=permission_mode,
             allowed_tools=allowed,
             mcp_servers=mcp_servers,
-            # One conversation per thread, continued rather than restarted, for an ordinary
-            # request: what was looked up an hour ago is still in view and a follow-up does
-            # not arrive as a stranger's first sentence. A scheduled run never resumes:
-            # session_key is None for it, so resume is always None too.
+            # Each ordinary request owns its conversation when parallel runs are enabled.
+            # Scheduled and feed runs start fresh and do not save a session key.
             resume=saved_session,
             can_use_tool=can_use,
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[permission_hook])]} if native_defer else None,
@@ -965,6 +993,14 @@ class Executor:
                         session_id = sid
                     if sid and session_key is not None:
                         self._sessions[session_key] = sid
+                        # Keep the latest thread session visible to existing diagnostics.
+                        # Parallel runs resume only their request-specific key above.
+                        self._sessions[req.chat_id] = sid
+                        if self.manager is not None and session_key != req.chat_id:
+                            try:
+                                self.manager.store.set_session(req.chat_id, sid)
+                            except Exception as exc:
+                                logger.warning("[gate] #%s could not save the thread session: %s", req.id, exc)
                         if self.manager is not None:
                             try:
                                 self.manager.store.set_session(session_key, sid)
@@ -1002,7 +1038,7 @@ class Executor:
             return {"ok": False, "error": error, "tool_calls": tool_calls, "raw": "\n".join(texts),
                     "stop": False, "result_line": "", "final_status": "", "note": "",
                     "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
-                    "held": bool(self.held_send or held_destructive), "tool_results": tool_results,
+                    "held": bool(held_send or held_destructive), "tool_results": tool_results,
                     "started_at": started_at, "finished_at": finished_at, "cost_usd": None,
                     **({"quota_error": True, "reset_time": reset_time} if quota_error else {})}
 
@@ -1049,7 +1085,7 @@ class Executor:
                 "tool_calls": tool_calls,
                 "tool_results": tool_results,
                 "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
-                "held": bool(self.held_send or held_destructive),
+                "held": bool(held_send or held_destructive),
                 "raw": raw,
                 "steps": denied_steps,
                 "started_at": started_at,
@@ -1107,10 +1143,10 @@ class Executor:
                 out["access_ask_count"] = (req.status or {}).get("access_ask_count", 1)
                 out["access_refused"] = (req.status or {}).get("access_refused", [])
                 out["ok"] = False
-            if self.held_send is not None:
+            if held_send is not None:
                 # Something was going to be said to someone else. It is not sent, it is shown.
-                out["confirm"] = {"tool": self.held_send["tool"], "args": self.held_send["args"],
-                                  "about": [self.held_send["to"]], "kind": "send"}
+                out["confirm"] = {"tool": held_send["tool"], "args": held_send["args"],
+                                  "about": [held_send["to"]], "kind": "send"}
                 out["ok"] = False
             elif held_destructive is not None:
                 out["confirm"] = {"tool": held_destructive["tool"], "args": held_destructive["args"],
@@ -1141,7 +1177,7 @@ class Executor:
                     "final_status": still_working, "summary": still_working,
                     "note": "", "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")}
                                            for d in denied_steps],
-                    "held": bool(self.held_send or held_destructive), "tool_results": tool_results,
+                    "held": bool(held_send or held_destructive), "tool_results": tool_results,
                     "started_at": started_at, "finished_at": finished_at, "cost_usd": None,
                     "timed_out": True}
         except Exception as exc:  # noqa: BLE001

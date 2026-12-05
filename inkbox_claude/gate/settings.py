@@ -140,6 +140,12 @@ KNOBS: List[Dict[str, Any]] = [
      "help": "After this many days the link returns not found and the page is deleted."},
 
     # -- how it runs ----------------------------------------------------------
+    {"name": "GATE_MAX_PARALLEL_RUNS", "kind": "number", "default": 4, "min": 1,
+     "step": 1, "group": "Engine", "label": "Maximum runs per chat",
+     "help": "Independent requests may run together up to this limit. One keeps serial behavior."},
+    {"name": "GATE_PARALLEL_PICK_MIN", "kind": "number", "default": 0.8, "min": 0, "max": 1,
+     "step": 0.05, "group": "Engine", "label": "Confidence for a separate request",
+     "help": "Task picks below this confidence keep steering the latest running request."},
     {"restart": True, "name": "GATE_EXECUTOR", "kind": "choice", "default": "claude", "choices": ["claude", "jev"],
      "group": "Engine", "label": "Which engine does the work",
      "help": "claude is Claude Code, slower and broader. jev is the typed-judgment agent, "
