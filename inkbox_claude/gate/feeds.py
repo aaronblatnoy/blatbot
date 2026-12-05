@@ -1,0 +1,390 @@
+"""Fixed, read-only polling. Only unseen identifiers enter the owner's durable inbox."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import logging
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable
+
+from . import lookahead, settings
+
+logger = logging.getLogger(__name__)
+TIMEOUT = 45
+RETENTION = 60 * 86400
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def rows(text: str, *keys: str) -> list[dict]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        # Some servers print one JSON object after another instead of a list.
+        data, pos, dec = [], 0, json.JSONDecoder()
+        while pos < len(text):
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text):
+                break
+            obj, pos = dec.raw_decode(text, pos)
+            data.append(obj)
+    if isinstance(data, dict) and (data.get('error') or data.get('ok') is False):
+        raise ValueError('source reported an error')
+    if isinstance(data, dict) and ('number' in data or 'id' in data or 'name' in data):
+        data = [data]      # a single row printed bare
+    while isinstance(data, dict):
+        for key in (*keys, 'data', 'items', 'results'):
+            if key in data:
+                data = data[key]
+                break
+        else:
+            raise ValueError('unrecognized source response')
+    if not isinstance(data, list) or any(not isinstance(x, dict) for x in data):
+        raise ValueError('unrecognized source rows')
+    return data
+
+
+READ_TOOLS = frozenset({
+    *(f'mcp__{server}__{tool}' for server in ('stern-drive', 'tamid-drive', 'migreat-google')
+      for tool in ('search_gmail_messages', 'list_calendars', 'get_events')),
+    'mcp__brightspace__bs_whats_due', 'mcp__brightspace__bs_notifications',
+    'mcp__brightspace__bs_list_courses', 'mcp__brightspace__bs_my_grades',
+    'mcp__brightspace__bs_list_announcements',
+    *(f'mcp__github-corgi__{tool}' for tool in
+      ('gh_list_repos', 'gh_list_pull_requests', 'gh_list_workflow_runs')),
+})
+
+
+async def call(tool: str, args: dict) -> str:
+    if tool not in READ_TOOLS:
+        raise ValueError('not a feed read tool')
+    from . import jevagent
+    from .executor import _USER_MCP_SERVERS
+    async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
+        result = str(await box.call(tool, args))
+    if re.match(r'\s*(error\b|failed\b)', result, re.I):
+        raise ValueError('source reported an error')
+    return result
+
+
+def item(key: Any, title: Any, when: Any = '', detail: Any = '') -> dict:
+    return {'key': str(key), 'title': lookahead._clip(str(title), 240),
+            'when': str(when or ''), 'detail': lookahead._clip(str(detail), 400)}
+
+
+def accounts(calendar: bool = False) -> list[tuple[str, str]]:
+    from .scopes import available_systems, OWNER_ACCOUNT, ORG_ACCOUNT, SCOPES
+    systems = set(available_systems())
+    tools = {tool for scope in SCOPES.values() for tool in scope.get('tools', [])}
+    required = 'get_events' if calendar else 'search_gmail_messages'
+    return [(s, a) for system, s, a in
+            [('aaron_stern', 'stern-drive', OWNER_ACCOUNT),
+             ('tamid_calendar' if calendar else 'tamid_workspace', 'tamid-drive', ORG_ACCOUNT),
+             ('migreat_google', 'migreat-google', 'aaron@migreat.us')]
+            if system in systems and f'mcp__{s}__{required}' in tools]
+
+
+async def mail(now: float) -> list[dict]:
+    out = []
+    for server, account in accounts():
+        text = await call(f'mcp__{server}__search_gmail_messages', {
+            'user_google_email': account, 'query': lookahead.MAIL_QUERY.replace('is:unread ', ''),
+            'page_size': 100, 'include_headers': True})
+        if text.strip().lower().startswith('no messages') or re.search(r'found 0 messages', text, re.I):
+            continue
+        if text.lstrip().startswith(('{', '[')):
+            messages = rows(text, 'messages')
+        else:
+            # Keep the provider's message id; subjects are not identifiers.
+            blocks = re.split(r'(?im)^\s*(?:\d+\.\s*)?(?:Message ID|ID)\s*:\s*', text)[1:]
+            messages = []
+            for block in blocks:
+                parsed = lookahead.parse_mail(block)
+                if parsed:
+                    messages.append({**parsed[0], 'id': block.splitlines()[0].strip()})
+            if not messages:
+                raise ValueError('mail response has no message identifiers')
+        for msg in messages:
+            key = msg.get('id') or msg.get('message_id')
+            if not key:
+                raise ValueError('mail message has no identifier')
+            out.append(item(f'{server}:{key}', msg.get('subject', ''), msg.get('date'),
+                            msg.get('from', msg.get('sender', ''))))
+    return out
+
+
+def calendar_ids(text: str) -> list[str]:
+    if text.lstrip().startswith(('{', '[')):
+        return [str(row['id']) for row in rows(text, 'calendars')]
+    if 'no calendars' in text.lower():
+        return []
+    ids = re.findall(r'(?:Calendar ID|ID):\s*[`\'"]?([^\s)\]`\'"]+)', text, re.I)
+    if not ids:
+        raise ValueError('calendar list has no identifiers')
+    return list(dict.fromkeys(ids))
+
+
+async def calendar(now: float) -> list[dict]:
+    out = []
+    start = datetime.fromtimestamp(now, timezone.utc)
+    for server, account in accounts(calendar=True):
+        calendars = calendar_ids(await call(f'mcp__{server}__list_calendars', {'user_google_email': account}))
+        for calendar_id in calendars:
+            text = await call(f'mcp__{server}__get_events', {
+                'user_google_email': account, 'calendar_id': calendar_id, 'time_min': start.isoformat(),
+                'time_max': (start + timedelta(days=7)).isoformat(), 'max_results': 250, 'detailed': True})
+            if text.strip().lower().startswith('no events') or re.search(r'retrieved 0 events', text, re.I):
+                continue
+            if text.lstrip().startswith(('{', '[')):
+                events = rows(text, 'events')
+            else:
+                events = lookahead.parse_events(text, account)
+                # The text renderer omits updated time. Fingerprint the complete stable
+                # event block, including location and attendee responses, instead.
+                blocks = re.split(r'(?m)^- "', text)[1:]
+                for ev, block in zip(events, blocks):
+                    identifier = re.search(r'(?im)^\s*(?:Event ID|ID):\s*(\S+)', block)
+                    if identifier:
+                        ev['id'] = identifier.group(1)
+                    ev['updated'] = digest(block.strip())
+                if not events:
+                    raise ValueError('unrecognized calendar response')
+            for ev in events:
+                title = ev.get('summary') or ev.get('title', '')
+                at = ev.get('start', '')
+                stable = {k: v for k, v in ev.items() if k != 'unanswered'}
+                key = f"{server}:{calendar_id}:{ev.get('id') or digest([title, at])}:{ev.get('updated') or digest(stable)}"
+                out.append(item(key, title, at, ev.get('description', '')))
+    return out
+
+
+async def coursework(now: float) -> list[dict]:
+    out = []
+    due = rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': 7, 'limit': 100}))
+    for it in due:
+        if it.get('date_completed') or it.get('is_exempt'):
+            continue
+        at = it.get('due_date')
+        if not at:
+            continue
+        key = [it.get('course_id'), it.get('source'), it.get('item_id') or it.get('id') or it.get('name'), at]
+        out.append(item('due:' + digest(key), it.get('name', ''), at, it.get('course_name', '')))
+    notices = rows(await call('mcp__brightspace__bs_notifications', {}), 'notifications', 'alerts')
+    for it in notices:
+        key = [it.get('course_id'), it.get('alert_id') or it.get('id') or it.get('identifier'), it.get('alert_date_time')]
+        if not key[1]:
+            key = digest(it)
+        out.append(item('notice:' + digest(key), it.get('title') or it.get('subject') or it.get('name', ''),
+                        it.get('alert_date_time') or it.get('date') or it.get('created_at'), it.get('category', '')))
+    courses = rows(await call('mcp__brightspace__bs_list_courses', {'term': 'current', 'limit': 100}))
+    for course in courses:
+        cid = str(course['course_id'])
+        grades = rows(await call('mcp__brightspace__bs_my_grades', {'course': cid}), 'values')
+        for grade in grades:
+            if not grade.get('assessed'):
+                continue
+            key = [cid, grade.get('grade_object_id'), grade.get('displayed_grade'),
+                   grade.get('points_numerator'), grade.get('last_modified')]
+            out.append(item('grade:' + digest(key), grade.get('name', 'Grade released'),
+                            grade.get('released_date'), f"Grade: {grade.get('displayed_grade') or grade.get('points_numerator')}"))
+        announcements = rows(await call('mcp__brightspace__bs_list_announcements', {'course': cid, 'limit': 100}))
+        for news in announcements:
+            if news.get('is_hidden') or news.get('is_published') is False:
+                continue
+            key = [cid, news.get('news_id'), news.get('last_modified_date')]
+            out.append(item('news:' + digest(key), news.get('title', ''), news.get('start_date'), course.get('name', '')))
+    return out
+
+
+async def code(now: float) -> list[dict]:
+    out = []
+    for repo in rows(await call('mcp__github-corgi__gh_list_repos', {}), 'repositories', 'repos'):
+        name = repo['name']
+        # Only repos with a push in the last three days; the rest cannot have news.
+        if repo.get('archived') or (repo.get('pushed_at') and str(repo['pushed_at']) < time.strftime(
+                '%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 3 * 86400))):
+            continue
+        try:
+            prs = rows(await call('mcp__github-corgi__gh_list_pull_requests', {'repo': name, 'state': 'all'}), 'pull_requests')
+        except ValueError:
+            prs = []
+        for pr in prs:
+            # His own pull requests change many times a day and he already knows;
+            # only ones that ask someone for a review are news.
+            author = pr.get('user')
+            author = author.get('login') if isinstance(author, dict) else author
+            if (str(author or '').lower() == os.environ.get('GATE_OWNER_GITHUB', 'aaronblatnoy').lower()
+                    and not pr.get('requested_reviewers')):
+                continue
+            state = 'merged' if pr.get('merged_at') or pr.get('merged') else pr.get('state', '')
+            review = sorted(str(r.get('login', '')) if isinstance(r, dict) else str(r)
+                            for r in pr.get('requested_reviewers') or [])
+            key = [name, pr['number'], state, review]
+            out.append(item('pr:' + digest(key), pr.get('title', ''), pr.get('updated_at'),
+                            f'{name} #{pr["number"]}: {state}; review requested: {", ".join(review) or "none"}'))
+        try:
+            runs = rows(await call('mcp__github-corgi__gh_list_workflow_runs', {'repo': name}), 'workflow_runs', 'runs')
+        except ValueError:
+            runs = []
+        for run in runs:
+            if run.get('conclusion') in ('failure', 'timed_out', 'action_required'):
+                out.append(item(f'ci:{name}:{run["id"]}:{run.get("run_attempt", 1)}',
+                                run.get('name', 'CI failed'), run.get('updated_at'),
+                                f'{name}: {run["conclusion"]}'))
+    return out
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    fetch: Callable[[float], Awaitable[list[dict]]]
+    interval: float = 300
+
+
+def registry() -> list[Source]:
+    from .scopes import available_systems, SCOPES
+    systems = set(available_systems())
+    tools = {tool for scope in SCOPES.values() for tool in scope.get('tools', [])}
+    sources = []
+    if systems & {'aaron_stern', 'tamid_workspace', 'migreat_google'}:
+        sources.append(Source('mail', mail))
+    if systems & {'aaron_stern', 'tamid_calendar', 'migreat_google'}:
+        sources.append(Source('calendar', calendar))
+    if 'nyu_brightspace' in systems:
+        sources.append(Source('coursework', coursework))
+    if 'corgi_github' in systems and {t for t in READ_TOOLS if '__github-corgi__' in t} <= tools:
+        sources.append(Source('code', code))
+    return sources
+
+
+def disabled() -> set[str]:
+    return {s.strip().lower() for s in str(settings.get('FEEDS_OFF') or '').split(',') if s.strip()}
+
+
+class Feeds:
+    def __init__(self, manager: Any):
+        self.manager = manager
+        self.store = manager.store
+        self.locks: dict[str, asyncio.Lock] = {}
+
+    def state(self, source: str) -> dict:
+        with self.store._lock:
+            row = self.store._db.execute('SELECT * FROM feed_state WHERE source=?', (source,)).fetchone()
+            return dict(row) if row else {}
+
+    def save(self, name: str, **values: Any) -> None:
+        with self.store._lock:
+            self.store._db.execute('INSERT INTO feed_state(source) VALUES(?) ON CONFLICT(source) DO NOTHING', (name,))
+            for key, value in values.items():
+                self.store._db.execute(f'UPDATE feed_state SET {key}=? WHERE source=?', (value, name))
+            self.store._db.commit()
+
+    async def poll(self, source: Source, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if not settings.get('GATE_FEEDS') or source.name in disabled():
+            return
+        async with self.locks.setdefault(source.name, asyncio.Lock()):
+            previous = self.state(source.name)
+            interval = max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval))
+            if previous.get('failures', 0) >= 5:
+                interval = max(interval, 3600)
+            if previous.get('last_poll') is not None and now - previous['last_poll'] < interval:
+                return
+            self.save(source.name, last_poll=now)
+            try:
+                items = await asyncio.wait_for(source.fetch(now), TIMEOUT)
+                items = list({it['key']: it for it in items}.values())
+                with self.store._lock:
+                    seen = {r['item_key'] for r in self.store._db.execute(
+                        'SELECT item_key FROM feed_items WHERE source=?', (source.name,)).fetchall()}
+                fresh = [it for it in items if it['key'] not in seen]
+                if previous.get('last_ok') is not None and fresh:
+                    from .manager import OWNER_THREAD
+                    meta = {'event_type': 'feed', 'source': source.name, 'items': fresh[:15],
+                            'more_count': max(0, len(fresh) - 15)}
+                    gateway = getattr(self.manager.send_fn, '__self__', None)
+                    if gateway is None:
+                        raise RuntimeError('feed inbox unavailable')
+                    # Submit before recording keys. On a crash the inbox dedup key
+                    # absorbs a retry; a failed submit never loses the items.
+                    gateway._ensure_inbox().submit(OWNER_THREAD, 'feeds',
+                        f'feed:{source.name}:{digest(sorted(it["key"] for it in fresh))}',
+                        'external', f'New {source.name} items', meta, kind='external')
+                with self.store._lock:
+                    for it in fresh:
+                        self.store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
+                            'ON CONFLICT(source,item_key) DO NOTHING', (source.name, it['key'], now, it['title']))
+                    self.store._db.execute('DELETE FROM feed_items WHERE first_seen<?', (now - RETENTION,))
+                    self.store._db.commit()
+                self.save(source.name, last_ok=now, last_error='', failures=0,
+                          last_new_at=now if fresh and previous.get('last_ok') is not None else previous.get('last_new_at'))
+                logger.info('[feeds] %s: %d items, %d new', source.name, len(items), len(fresh))
+            except Exception as exc:
+                # Provider exceptions can contain entire HTTP responses or credentials.
+                self.save(source.name, last_error=type(exc).__name__, failures=previous.get('failures', 0) + 1)
+                logger.warning('[feeds] %s failed (%s)', source.name, type(exc).__name__)
+
+    async def loop(self) -> None:
+        while True:
+            try:
+                await asyncio.gather(*(self.poll(s) for s in registry()))
+            except Exception as exc:
+                logger.warning('[feeds] poll loop failed (%s)', type(exc).__name__)
+            await asyncio.sleep(15)
+
+    def report(self) -> list[dict]:
+        now = time.time()
+        available = {s.name for s in registry()}
+        out = []
+        for name in ('mail', 'calendar', 'coursework', 'code'):
+            state = self.state(name)
+            out.append({'source': name, **state, 'available': name in available,
+                        'on': bool(settings.get('GATE_FEEDS')) and name not in disabled() and name in available,
+                        'last_poll_age': now - state['last_poll'] if state.get('last_poll') is not None else None})
+        return out
+
+    async def command(self, text: str) -> bool:
+        text = text.strip().lower()
+        match = re.fullmatch(r'feed\s+(\w+)\s+(on|off)', text)
+        if match:
+            name, action = match.groups()
+            if name not in ('mail', 'calendar', 'coursework', 'code'):
+                await self.manager.send_to_approver('Unknown feed. Use mail, calendar, coursework or code.')
+                return True
+            off = disabled()
+            off.add(name) if action == 'off' else off.discard(name)
+            self.store.set_setting('FEEDS_OFF', ','.join(sorted(off)))
+            settings.invalidate()
+            await self.manager.send_to_approver(f'Feed {name} is {action}.')
+            return True
+        if text != 'feeds':
+            return False
+        def stamp(ts: Any) -> str:
+            return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else 'never'
+        lines = [f"{r['source']}: {'on' if r['on'] else 'off'}; last checked {stamp(r.get('last_poll'))}; "
+                 f"last new item {stamp(r.get('last_new_at'))}; last error {r.get('last_error') or 'none'}"
+                 + ('; unavailable' if not r['available'] else '')
+                 for r in self.report()]
+        await self.manager.send_to_approver('\n'.join(lines))
+        return True
+
+
+def allowed_tools(tools: list[str]) -> list[str]:
+    """Enforce the background run's read ceiling even for mixed calendar scopes."""
+    from .scopes import SCOPES
+    from .wording import truly_read_only
+    safe = {t for s, spec in SCOPES.items()
+            if truly_read_only(s) and s not in ('image_make', 'web')
+            for t in spec.get('tools', [])}
+    safe = {t for t in safe if not t.startswith('mcp__playwright__')}
+    safe.update(READ_TOOLS)
+    safe.update({'mcp__host__send_message', 'mcp__host__nothing_to_send', 'mcp__host__rows_where'})
+    return [t for t in tools if t in safe]

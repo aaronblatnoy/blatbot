@@ -18,6 +18,15 @@ from .peopleindex import same_name as same_name_tokens
 from .roommode import MODES as ROOM_MODES, DEFAULT_GROUP_MODE, normalize_mode as _normalize_room_mode
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS feed_items (
+ source TEXT NOT NULL, item_key TEXT NOT NULL, first_seen REAL NOT NULL,
+ title TEXT NOT NULL, PRIMARY KEY(source, item_key)
+);
+CREATE TABLE IF NOT EXISTS feed_state (
+ source TEXT PRIMARY KEY, last_poll REAL, last_ok REAL, last_error TEXT NOT NULL DEFAULT '',
+ last_new_at REAL, failures INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS threads (
   chat_id TEXT PRIMARY KEY,
   state TEXT NOT NULL DEFAULT 'idle',
@@ -256,6 +265,16 @@ CREATE TABLE IF NOT EXISTS contact_kinds (
 # FTS5 MATCH/bm25 -- see the `_is_pg` branch there for the documented
 # difference in ranking and matching behaviour.
 SCHEMA_PG = """
+CREATE TABLE IF NOT EXISTS feed_items (
+ source TEXT NOT NULL, item_key TEXT NOT NULL, first_seen DOUBLE PRECISION NOT NULL,
+ title TEXT NOT NULL, PRIMARY KEY(source, item_key)
+);
+CREATE TABLE IF NOT EXISTS feed_state (
+ source TEXT PRIMARY KEY, last_poll DOUBLE PRECISION, last_ok DOUBLE PRECISION,
+ last_error TEXT NOT NULL DEFAULT '', last_new_at DOUBLE PRECISION,
+ failures INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS threads (
   chat_id TEXT PRIMARY KEY,
   state TEXT NOT NULL DEFAULT 'idle',

@@ -97,6 +97,16 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    if (req.status or {}).get("feed_source"):
+        if name == outcomes.SEND_TOOL:
+            try:
+                dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
+            except ValueError:
+                return "deny", "No owner destination is available.", "feed"
+            if not dest["owner"] or dest["mode"] == "email" or args.get("images"):
+                return "deny", "Feed runs may send only one short text to Aaron.", "feed"
+        # Feed tools have already been restricted to reads and the two outcomes.
+        return "allow", "", ""
     if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL):
         # Ending quietly and looking up where someone can be reached touch nothing.
         return "allow", "", ""

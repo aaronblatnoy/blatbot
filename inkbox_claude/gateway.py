@@ -1771,6 +1771,8 @@ class InkboxGateway:
                 report["outbox"] = store.outbox_counts()
             except Exception as exc:
                 logger.warning("[gateway] outbox health counts unavailable: %s", exc)
+        if getattr(self.sessions, "feeds", None) is not None:
+            report["feeds"] = self.sessions.feeds.report()
         return web.json_response(report)
 
     def _inbox_session(self, chat_id: str, mode: str, meta: Dict[str, Any]) -> Any:
@@ -1882,7 +1884,9 @@ class InkboxGateway:
     async def _inbox_external_event(self, event: Dict[str, Any]) -> None:
         meta = json.loads(event["meta_json"])
         subtype = meta.get("event_type")
-        if subtype == "webhook":
+        if subtype == "feed":
+            await self.sessions.handle_feed_event(event)
+        elif subtype == "webhook":
             await self._run_external_turn(event["chat_id"], event["body"],
                                           str(meta["directive"]), raise_errors=True)
         elif subtype == "a2a_inbound":
@@ -4816,6 +4820,13 @@ class InkboxGateway:
             lines.append("Inbound: not connected")
 
         lines.append(f"Claude: {_claude_health()}")
+        if getattr(self.sessions, "feeds", None) is not None:
+            for feed in self.sessions.feeds.report():
+                age = feed["last_poll_age"]
+                checked = f"checked {int(age)}s ago" if age is not None else "never checked"
+                lines.append(f"Feed {feed['source']}: {'on' if feed['on'] else 'off'}, {checked}")
+                if feed.get("last_error"):
+                    lines.append(f"Feed {feed['source']} error: {feed['last_error']}")
         return "\n".join(lines)
 
     async def send_typing(self, chat_id: str, mode: str, meta: Dict[str, Any]) -> None:
