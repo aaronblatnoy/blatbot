@@ -851,7 +851,7 @@ class Executor:
             system_append += "\n" + IMAGE_GUIDANCE
         from . import ledgerfiles
         if ledgerfiles.SEARCH_TOOL in scoped_allowed:
-            system_append += "\n" + ledgerfiles.GUIDANCE
+            system_append += "\n" + ledgerfiles.guidance()
         if context.strip():
             system_append += (
                 "\n\nTASK LEDGER (read-only background on this person; the task text below is what to do):\n"

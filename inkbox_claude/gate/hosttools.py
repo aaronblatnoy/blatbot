@@ -541,14 +541,15 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for Gondroid
         tools.append(_claude_sessions)
     from . import ledgerfiles
-    if ledgerfiles.registered():   # per instance: Gondroid only (TELEGRAM_LEDGER + LEDGER_FILES)
+    if ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every file received (filestore.py)
         @tool("search_stored_files", ledgerfiles.SEARCH_DESCRIPTION, ledgerfiles.SEARCH_SCHEMA)
         async def _search_stored_files(args: Dict[str, Any]) -> Dict[str, Any]:
-            return {"content": [{"type": "text", "text": await asyncio.to_thread(ledgerfiles.search, args)}]}
+            text = await asyncio.to_thread(ledgerfiles.search, args, manager, request)
+            return {"content": [{"type": "text", "text": text}]}
 
         @tool("read_stored_file", ledgerfiles.READ_DESCRIPTION, ledgerfiles.READ_SCHEMA)
         async def _read_stored_file(args: Dict[str, Any]) -> Dict[str, Any]:
-            return {"content": [{"type": "text", "text": await ledgerfiles.read(args)}]}
+            return {"content": [{"type": "text", "text": await ledgerfiles.read(args, manager, request)}]}
 
         @tool("post_stored_file", ledgerfiles.POST_DESCRIPTION, ledgerfiles.POST_SCHEMA)
         async def _post_stored_file(args: Dict[str, Any]) -> Dict[str, Any]:

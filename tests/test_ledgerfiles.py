@@ -121,16 +121,18 @@ def test_post_goes_only_into_the_requests_own_chat(files, env, monkeypatch):
     assert len([c for c in env.calls["tg"] if c[0] == "sendDocument"]) == 1
 
 
-def test_tools_are_gondroid_only(monkeypatch):
+def test_the_ledger_is_gondroids_and_blatbot_reads_its_own_store(monkeypatch):
+    # Blatbot (no ledger) has the same tools over its channel file store (tests/test_filestore.py);
+    # only the ledger flags point them at the ledger's files.
     monkeypatch.delenv("TELEGRAM_LEDGER", raising=False)
     monkeypatch.delenv("LEDGER_FILES", raising=False)
-    assert not ledgerfiles.registered()
-    from inkbox_claude.gate import jevagent, scopes
-    assert ledgerfiles.SCOPE not in scopes.SCOPES and ledgerfiles.SCOPE not in scopes.DEFAULT_SCOPES
-    assert not any(t in jevagent.VIRTUAL_TOOLS for t in ledgerfiles.TOOLS)
+    monkeypatch.setenv("FILE_STORE", "0")
+    assert not ledgerfiles.registered() and not ledgerfiles.ledger_mode()
+    monkeypatch.delenv("FILE_STORE")
+    assert ledgerfiles.registered() and not ledgerfiles.ledger_mode()
     monkeypatch.setenv("TELEGRAM_LEDGER", "1")
     monkeypatch.setenv("LEDGER_FILES", "1")
-    assert ledgerfiles.registered()
+    assert ledgerfiles.registered() and ledgerfiles.ledger_mode()
 
 
 def test_post_is_a_write_that_needs_no_yes():

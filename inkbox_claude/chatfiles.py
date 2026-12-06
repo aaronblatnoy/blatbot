@@ -200,26 +200,81 @@ _reads: Dict[str, "asyncio.Future[Tuple[str, str]]"] = {}
 _by_time: Dict[Tuple[str, int], str] = {}   # (chat_id, unix second) -> rendered files of that message
 
 
-async def _read_bot_file(item: Dict[str, Any], chat_id: str = "", at: float = 0.0) -> Tuple[str, str]:
-    """(text as read, kept image path or "")."""
+DOWNLOAD_TRIES = 3
+
+
+async def download_with_retry(file_id: str) -> bytes:
+    """A Bot API file's bytes, tried up to three times (1 s, then 3 s apart)."""
     from . import telegram
+    last: Optional[BaseException] = None
+    for attempt in range(DOWNLOAD_TRIES):
+        if attempt:
+            await asyncio.sleep(1.0 if attempt == 1 else 3.0)
+        try:
+            return await telegram.download(file_id)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            logger.warning("[files] telegram download failed (try %d): %s", attempt + 1, type(exc).__name__)
+    assert last is not None
+    raise last
+
+
+def keep_in_store(item: Dict[str, Any], chat_id: str, at: float, origin: Optional[Dict[str, Any]],
+                  data: Optional[bytes], path: str = "", reason: str = "") -> Optional[str]:
+    """One Telegram file into the file store (filestore.py): the kept image by its path, any other
+    file's bytes under the store, or a missed record when it could not be downloaded."""
+    from . import filestore
+    if origin is None or not filestore.enabled():
+        return None
+    name = str(item.get("name") or "file")
+    common = dict(channel="telegram", chat_id=f"tg:{chat_id}", chat=str(origin.get("chat") or ""),
+                  sender=str(origin.get("sender") or ""), at=at or None, message_id=str(origin.get("message_id") or ""))
+    try:
+        if data is None:
+            filestore.record_missed(original_name=name, reason=reason or "not downloaded", **common)
+            return None
+        ctype = str(item.get("mime_type") or "")
+        if path:
+            return filestore.add(path=path, original_name=name, sender_id=str(origin.get("sender_id") or ""),
+                                 content_type=ctype or "image/jpeg", file_id=str(item.get("file_id") or ""), **common)
+        return filestore.keep_bytes(data, original_name=name, sender_id=str(origin.get("sender_id") or ""),
+                                    content_type=ctype, file_id=str(item.get("file_id") or ""), **common)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[files] could not keep %s from chat %s: %s", name, chat_id, exc)
+        return None
+
+
+async def _read_bot_file(item: Dict[str, Any], chat_id: str = "", at: float = 0.0,
+                         origin: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(text as read, kept image path or ""). With `origin` (who sent it, where), the file is also
+    kept in the file store."""
+    from . import filestore
     if int(item.get("size") or 0) > FILE_MAX_BYTES:
+        keep_in_store(item, chat_id, at, origin, None, reason="over 20 MB, more than a bot may download")
         return "(too large to read)", ""
     try:
-        data = await telegram.download(item["file_id"])
+        data = await download_with_retry(item["file_id"])
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[files] download failed (%s): %s", item.get("kind"), type(exc).__name__)
+        logger.error("[files] telegram %s NOT downloaded after %d tries: %s", item.get("kind"), DOWNLOAD_TRIES,
+                     type(exc).__name__)
+        keep_in_store(item, chat_id, at, origin, None, reason=f"download failed ({type(exc).__name__})")
         return f"(could not be downloaded: {type(exc).__name__})", ""
     path = ""
     if is_image(item.get("kind") or "", item.get("name") or ""):
         path = save_image(chat_id, str(item.get("file_unique_id") or item.get("file_id") or ""),
                           item.get("name") or "", data, at)
+    stored = keep_in_store(item, chat_id, at, origin, data, path)
     if not path:
-        return await read_bytes(item.get("name") or "file", data), path
+        read = await read_bytes(item.get("name") or "file", data)
+        if stored:
+            filestore.read_later(stored)       # the whole text, not the capped one
+        return read, path
     # An image goes to Claude itself, so the small local model's description must never hold
     # the reply: wait a few seconds for it, then go ahead without it and let it finish in the
     # background for the stored record.
     task = asyncio.ensure_future(asyncio.wait_for(read_bytes(item.get("name") or "file", data), VISION_BG_S))
+    if stored:
+        task.add_done_callback(lambda t: _keep_description(t, stored))
     try:
         return await asyncio.wait_for(asyncio.shield(task), VISION_WAIT_S), path
     except asyncio.TimeoutError:
@@ -227,6 +282,62 @@ async def _read_bot_file(item: Dict[str, Any], chat_id: str = "", at: float = 0.
         return NO_DESCRIPTION, path
     except Exception as exc:  # noqa: BLE001
         return f"(could not be read: {type(exc).__name__})", path
+
+
+_EXTRA_KINDS = {"voice": ("voice", ".ogg"), "audio": ("audio", ".mp3"), "video": ("video", ".mp4"),
+                "video_note": ("video", ".mp4"), "animation": ("animation", ".mp4")}
+
+
+def extra_media_of(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The files on a message that are not read for an answer (voice notes, audio, video, video
+    notes, animations): kept in the file store all the same."""
+    out = []
+    for key, (kind, ext) in _EXTRA_KINDS.items():
+        m = msg.get(key)
+        if isinstance(m, dict) and m.get("file_id"):
+            name = str(m.get("file_name") or f"{kind}-{msg.get('message_id') or ''}{ext}")
+            out.append({"kind": kind, "file_id": m["file_id"], "file_unique_id": m.get("file_unique_id") or m["file_id"],
+                        "name": name, "size": int(m.get("file_size") or 0), "mime_type": str(m.get("mime_type") or "")})
+    return out
+
+
+async def keep_extra_media(update: Dict[str, Any]) -> int:
+    """Keep the voice notes, audio and video on one Telegram update in the file store. Never raises."""
+    from . import filestore
+    msg = update.get("message") or {}
+    items = extra_media_of(msg)
+    if not items or not filestore.enabled():
+        return 0
+    chat, frm = msg.get("chat") or {}, msg.get("from") or {}
+    chat_id = str(chat.get("id") or "")
+    who = " ".join(str(frm.get(k) or "").strip() for k in ("first_name", "last_name")).strip() or str(frm.get("username") or "")
+    origin = {"sender": who, "sender_id": str(frm.get("id") or ""), "chat": str(chat.get("title") or ""),
+              "message_id": str(msg.get("message_id") or "")}
+    at = float(msg.get("date") or 0)
+    kept = 0
+    for item in items:
+        if int(item.get("size") or 0) > FILE_MAX_BYTES:
+            keep_in_store(item, chat_id, at, origin, None, reason="over 20 MB, more than a bot may download")
+            continue
+        try:
+            data = await download_with_retry(item["file_id"])
+        except Exception as exc:  # noqa: BLE001
+            keep_in_store(item, chat_id, at, origin, None, reason=f"download failed ({type(exc).__name__})")
+            continue
+        if keep_in_store(item, chat_id, at, origin, data):
+            kept += 1
+    return kept
+
+
+def _keep_description(task: "asyncio.Future[str]", stored: str) -> None:
+    """An image's description, once read, is its text in the file store."""
+    from . import filestore
+    try:
+        read = task.result()
+    except BaseException:  # noqa: BLE001
+        return
+    if read and not read.startswith("(") and read != NO_DESCRIPTION:
+        filestore.read_later(stored, read)
 
 
 NO_DESCRIPTION = "(automatic description unavailable)"
@@ -249,15 +360,17 @@ def _late_description(task: "asyncio.Future[str]", item: Dict[str, Any], chat_id
         _by_time[(str(chat_id), int(at))] = rendered
 
 
-async def read_media(media: List[Dict[str, Any]], chat_id: str = "", at: float = 0.0) -> str:
+async def read_media(media: List[Dict[str, Any]], chat_id: str = "", at: float = 0.0,
+                     origin: Optional[Dict[str, Any]] = None) -> str:
     """All files on one Bot API message, rendered. One read per file however many
-    messages ask (the photo and a reply to it share the same read)."""
+    messages ask (the photo and a reply to it share the same read). With `origin`
+    ({"sender", "sender_id", "chat", "message_id"}) each file is kept in the file store."""
     parts = []
     for item in media or []:
         key = str(item.get("file_unique_id") or item.get("file_id") or "")
         fut = _reads.get(key)
         if fut is None:
-            fut = asyncio.ensure_future(_read_bot_file(item, chat_id, at))
+            fut = asyncio.ensure_future(_read_bot_file(item, chat_id, at, origin))
             _reads[key] = fut
             if len(_reads) > 500:
                 for k in list(_reads)[:100]:
@@ -355,7 +468,8 @@ asyncio.run(main())
 """
 
 
-async def _account_window(chat_id: str, since: float, downloads: int, until: float = 0.0) -> List[Dict[str, Any]]:
+async def _account_window(chat_id: str, since: float, downloads: int, until: float = 0.0,
+                          chat_title: str = "") -> List[Dict[str, Any]]:
     """The group's messages since `since`, newest first, through Aaron's account, with up
     to `downloads` files fetched that Blatbot has not already read."""
     from .gate import tgread
@@ -379,6 +493,14 @@ async def _account_window(chat_id: str, since: float, downloads: int, until: flo
             name = r.get("file_name") or Path(p).name
             kept = (save_image(chat_id, f"m{r.get('id')}", name, raw, float(r.get("at") or 0))
                     if is_image(r.get("media") or "", name) else "")
+            who = r.get("name") or "?"
+            if r.get("is_bot") and r.get("username"):
+                who = f"{who} (@{r['username']}, a bot)"
+            # Files other bots post never reach a bot through the Bot API: this read is the only
+            # time Blatbot sees them, so they are kept here.
+            keep_in_store({"name": "photo.jpg" if r.get("media") == "photo" and not r.get("file_name") else name},
+                          chat_id, float(r.get("at") or 0),
+                          {"sender": who, "chat": chat_title or "", "message_id": str(r.get("id") or "")}, raw, kept)
             r["read"] = render(r.get("media") or "file", r.get("file_name") or "", await read_bytes(name, raw), kept)
         return rows
     finally:

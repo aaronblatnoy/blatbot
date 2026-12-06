@@ -90,6 +90,7 @@ try:
     from .webhook_providers import match_provider
     from . import telegram
     from . import teamledger
+    from . import filestore
     from .gate import rooms
     from .gate import roommode
 except ImportError:  # pragma: no cover - direct local import/test fallback
@@ -124,6 +125,7 @@ except ImportError:  # pragma: no cover - direct local import/test fallback
     from webhook_providers import match_provider
     import telegram
     import teamledger
+    import filestore
     from gate import rooms
     from gate import roommode
 
@@ -902,6 +904,10 @@ class InkboxGateway:
                 logger.error("[bridge] telegram getMe failed: %s", exc)
         if teamledger.enabled():
             await teamledger.start()
+        try:
+            filestore.start()
+        except Exception as exc:
+            logger.error("[bridge] file store did not start: %s", exc)
 
         if not offline:
             await asyncio.to_thread(self._patch_identity_objects)
@@ -2293,7 +2299,8 @@ class InkboxGateway:
             from . import chatfiles
             files = reply.get("read") or ""
             if not files and reply.get("media"):
-                files = await chatfiles.read_media(reply["media"], chat_id, float(reply.get("date") or 0))
+                files = await chatfiles.read_media(reply["media"], chat_id, float(reply.get("date") or 0),
+                                                   self._telegram_origin(reply, u))
             text = chatfiles.reply_block(reply, files) + chr(10) + text
         # The run reads this chat's recent messages (everyone's, files as read) when it
         # starts; only this chat's, keyed by the chat the message came from.
@@ -2361,6 +2368,12 @@ class InkboxGateway:
     async def _telegram_update(self, update: Dict[str, Any]) -> "web.Response":
         """One Telegram update, however it arrived (the webhook above, or the long-polling loop
         of an instance with no public URL)."""
+        if (isinstance(update, dict) and update.get("message") and not teamledger.enabled()
+                and filestore.enabled()):
+            from . import chatfiles as _cf
+            if _cf.extra_media_of(update["message"]):
+                # Voice notes, audio and video are not read for an answer, but they are kept.
+                asyncio.create_task(_cf.keep_extra_media(update), name="telegram-keep-media")
         joined = telegram.parse_new_members(update if isinstance(update, dict) else {})
         if joined is not None:
             self._index_telegram_members(joined)
@@ -2403,18 +2416,30 @@ class InkboxGateway:
             return web.json_response({"ok": True, "reading": True})
         return await self._telegram_route(u)
 
+    @staticmethod
+    def _telegram_origin(m: Dict[str, Any], chat: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Who sent a Telegram message's files and where, for the file store."""
+        chat = chat or m
+        who = str(m.get("name") or m.get("username") or "")
+        if m.get("is_bot") and m.get("username"):
+            who = f"{who} (@{m['username']}, a bot)"
+        return {"sender": who, "sender_id": str(m.get("from_id") or ""), "message_id": str(m.get("message_id") or ""),
+                "chat": str(chat.get("group_title") or "") or ("Telegram DM" if not chat.get("is_group") else "")}
+
     async def _telegram_read_then_route(self, u: Dict[str, Any]) -> None:
         from . import chatfiles
         try:
             if u.get("media"):
-                rendered = await chatfiles.read_media(u["media"], u["chat_id"], float(u.get("date") or 0))
+                rendered = await chatfiles.read_media(u["media"], u["chat_id"], float(u.get("date") or 0),
+                                                      self._telegram_origin(u))
                 chatfiles.remember_read(u["chat_id"], int(u.get("date") or 0), rendered)
                 u["text"] = (rendered + (chr(10) + u["text"] if u["text"] else "")).strip()
                 logger.info("[bridge] telegram: read %d file(s) from %s in chat %s (%d chars)",
                             len(u["media"]), u.get("name") or u.get("from_id"), u["chat_id"], len(rendered))
             reply = u.get("reply_to") or {}
             if reply.get("media"):
-                reply["read"] = await chatfiles.read_media(reply["media"], u["chat_id"], float(reply.get("date") or 0))
+                reply["read"] = await chatfiles.read_media(reply["media"], u["chat_id"], float(reply.get("date") or 0),
+                                                           self._telegram_origin(reply, u))
             await self._telegram_route(u)
         except Exception:
             logger.exception("[bridge] telegram message with files failed")
@@ -3014,6 +3039,7 @@ class InkboxGateway:
         body_text = await asyncio.to_thread(self._fetch_mail_body, message)
         if message.get("has_attachments"):
             saved = await self._fetch_mail_attachments(message)
+            self._stash_files(f"mail-{message.get('id') or ''}", saved)
             body_text = (body_text + inbound_media_note(saved)).strip()
         thread_key = self._thread_key("email", message.get("thread_id"))
         contact = await self._resolve_contact_full(kind="email", value=sender)
@@ -3031,6 +3057,9 @@ class InkboxGateway:
             contact=contact,
             allow_webhook_contact=False,
         )
+        self._keep_files(f"mail-{message.get('id') or ''}", channel="email", chat_id=chat_id, sender=sender,
+                         chat=f"email: {subject}" if subject else "email", contact=contact,
+                         message_id=str(message.get("id") or ""))
         meta = {
             "to": sender,
             "sender": sender,
@@ -3070,28 +3099,39 @@ class InkboxGateway:
         try:
             detail = await asyncio.to_thread(self._identity.get_message, msg_id)
             metadata = list(getattr(detail, "attachment_metadata", None) or [])
-        except Exception:
-            logger.debug("[bridge] attachment metadata fetch failed", exc_info=True)
-            return []
+        except Exception as exc:
+            # The message says it has attachments; not knowing which is a miss, never silence.
+            logger.error("[bridge] email attachment list could not be fetched: %s", exc)
+            return [{"missed": True, "reason": f"the attachment list could not be fetched ({type(exc).__name__})",
+                     "content_type": "", "filename": ""}]
 
         items: List[Dict[str, Any]] = []
+        lost: List[Dict[str, Any]] = []
         for att in metadata:
             filename = att.get("filename") if isinstance(att, dict) else getattr(att, "filename", None)
+            ctype = att.get("content_type") if isinstance(att, dict) else getattr(att, "content_type", None)
             if not filename:
                 continue
-            try:
-                # Mint a signed URL per attachment (mirrors identity.get_message).
-                signed = await asyncio.to_thread(
-                    self._inkbox._messages.get_attachment, email, msg_id, filename
-                )
-            except Exception:
-                logger.debug("[bridge] attachment URL fetch failed for %s", filename, exc_info=True)
-                continue
-            url = signed.get("url") if isinstance(signed, dict) else None
+            url, why = None, ""
+            for attempt in range(2):
+                try:
+                    # Mint a signed URL per attachment (mirrors identity.get_message).
+                    signed = await asyncio.to_thread(
+                        self._inkbox._messages.get_attachment, email, msg_id, filename
+                    )
+                    url = signed.get("url") if isinstance(signed, dict) else None
+                    why = "" if url else "no download link"
+                    break
+                except Exception as exc:
+                    why = f"the download link could not be fetched ({type(exc).__name__})"
+                    if not attempt:
+                        await asyncio.sleep(1.0)
             if url:
-                ctype = att.get("content_type") if isinstance(att, dict) else None
-                items.append({"url": url, "content_type": ctype, "size": None})
-        return await download_media(items, prefix=f"mail-{msg_id}")
+                items.append({"url": url, "content_type": ctype, "size": None, "filename": filename})
+            else:
+                logger.error("[bridge] email attachment %s NOT saved: %s", filename, why)
+                lost.append({"missed": True, "reason": why, "content_type": ctype or "", "filename": filename})
+        return (await download_media(items, prefix=f"mail-{msg_id}") if items else []) + lost
 
     def _fetch_mail_body(self, message: Dict[str, Any]) -> str:
         # message.received carries the body, so the common case needs no
@@ -3357,6 +3397,9 @@ class InkboxGateway:
                 allow_webhook_contact=False,
             )
         )
+        self._keep_files(f"sms-{message.get('id', '')}", channel="sms", chat_id=chat_id, sender=sender,
+                         chat="SMS group" if is_group else "SMS", contact=contact,
+                         message_id=str(message.get("id") or ""))
         meta = {
             "conversation_id": conversation_id or None,
             "to": sender,
@@ -3456,6 +3499,9 @@ class InkboxGateway:
                 allow_webhook_contact=False,
             )
         )
+        self._keep_files(f"imsg-{message.get('id', '')}", channel="imessage", chat_id=chat_id, sender=sender,
+                         chat="iMessage group" if is_group else "iMessage", contact=contact,
+                         message_id=str(message.get("id") or ""))
         meta = {
             "conversation_id": conversation_id or None,
             "sender": sender,
@@ -3573,7 +3619,32 @@ class InkboxGateway:
         if not media:
             return text
         saved = await download_media(media, prefix=prefix)
+        self._stash_files(prefix, saved)
         return (text + inbound_media_note(saved)).strip()
+
+    def _stash_files(self, prefix: str, saved: List[Dict[str, Any]]) -> None:
+        """Hold one message's downloaded attachments until its chat is known (_keep_files)."""
+        pending = self.__dict__.setdefault("_pending_files", {})
+        now = time.time()
+        for k in [k for k, v in pending.items() if now - v[1] > 3600]:
+            # Never claimed (a handler failed half way): the sweep indexes the files on disk.
+            pending.pop(k, None)
+        pending[prefix] = (list(saved or []), now)
+
+    def _keep_files(self, prefix: str, *, channel: str, chat_id: str, sender: str, chat: str = "",
+                    contact: Optional[Dict[str, Any]] = None, message_id: str = "") -> None:
+        """Index the attachments of one message in the file store, with its chat and sender.
+        Never raises: the message goes on whatever happens to its files."""
+        saved, _ = self.__dict__.get("_pending_files", {}).pop(prefix, ([], 0))
+        if not saved or not filestore.enabled():
+            return
+        name = str((contact or {}).get("name") or (contact or {}).get("display") or "").strip()
+        who = f"{name} ({sender})" if name and sender and name != sender else (name or sender)
+        try:
+            filestore.index_received(saved, channel=channel, chat_id=chat_id, chat=chat, sender=who,
+                                     sender_id=sender, at=time.time(), message_id=message_id)
+        except Exception as exc:
+            logger.error("[files] could not index %d attachment(s) from %s: %s", len(saved), channel, exc)
 
     # ------------------------------------------------------------------
     # Outbound delivery failures
