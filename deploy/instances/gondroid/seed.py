@@ -16,7 +16,7 @@ import sys
 from inkbox_claude.config import read_config
 from inkbox_claude.gate.store import Store
 
-ROLE, ROLE_SCOPES = "team", ["memory_read", "web"]
+ROLE, ROLE_SCOPES = "team", ["memory_read", "stored_files", "web"]
 NAMES = {"8804662817": "Stanley Rabkin"}
 
 

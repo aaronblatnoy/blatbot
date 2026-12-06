@@ -130,6 +130,11 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     },
 }
 from . import ccsessions as _ccsessions  # noqa: E402
+from . import ledgerfiles as _ledgerfiles  # noqa: E402
+if _ledgerfiles.registered():   # Gondroid only (TELEGRAM_LEDGER + LEDGER_FILES); never registered for Blatbot
+    VIRTUAL_TOOLS[_ledgerfiles.SEARCH_TOOL] = {"description": _ledgerfiles.SEARCH_DESCRIPTION, "schema": _ledgerfiles.SEARCH_SCHEMA}
+    VIRTUAL_TOOLS[_ledgerfiles.READ_TOOL] = {"description": _ledgerfiles.READ_DESCRIPTION, "schema": _ledgerfiles.READ_SCHEMA}
+    VIRTUAL_TOOLS[_ledgerfiles.POST_TOOL] = {"description": _ledgerfiles.POST_DESCRIPTION, "schema": _ledgerfiles.POST_SCHEMA}
 if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_SESSIONS_ENABLED), never for Gondroid
     VIRTUAL_TOOLS["mcp__host__claude_sessions"] = {"description": hosttools.CLAUDE_SESSIONS_DESCRIPTION,
                                                    "schema": hosttools.CLAUDE_SESSIONS_SCHEMA}
@@ -348,6 +353,12 @@ class ToolBox:
             return hosttools.rows_where(args, getattr(self, "facts", None) or {})
         if name == "mcp__host__memory_search":
             return await asyncio.to_thread(hosttools.memory_search, args, self._memory_groups)
+        if name in _ledgerfiles.TOOLS and name in VIRTUAL_TOOLS:
+            if name == _ledgerfiles.SEARCH_TOOL:
+                return await asyncio.to_thread(_ledgerfiles.search, args)
+            if name == _ledgerfiles.READ_TOOL:
+                return await _ledgerfiles.read(args)
+            return await _ledgerfiles.post(args, self._manager, self._request)
         if name == "mcp__host__vault_search":
             return hosttools.vault_search(args)
         if name == "mcp__host__vault_read":
@@ -1520,7 +1531,7 @@ class JevAgent:
 
 
 
-_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail"
+_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file"
                        r"|browser_click|browser_type|browser_fill_form|browser_select_option|browser_press_key|browser_drag|browser_drop|browser_file_upload|browser_handle_dialog)", re.I)
 
 

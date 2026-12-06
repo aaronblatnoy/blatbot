@@ -1,10 +1,14 @@
-# Gondroid's scope registry: the team brain (memory search) and the public web. Nothing of
+# Gondroid's scope registry: the team brain (memory search), the files kept from the team chats
+# (stored_files, granted to every run while LEDGER_FILES is on) and the public web. Nothing of
 # Aaron's personal systems (no Drive, Gmail, TAMID, Brightspace, vault, server, Coolify,
 # Telegram account), no Inkbox mailbox or phone. Add scopes here only if Aaron asks.
 version: 1
 where_things_live:
 - 'What was said or shared in the Definite Optimists chats (who said what and when, decisions, plans, files and
   their contents): the team brain, searched with memory search. It is the team''s shared record.'
+- 'Files posted in the team chats (documents, PDFs, decks, writeups, debriefs, transcripts, photos, voice
+  notes), by people and by other bots such as Samwise: the stored files, found with search_stored_files, read
+  with read_stored_file, and posted back into the chat with post_stored_file. Every file posted is kept.'
 - 'The public web is only for things outside the team: other organizations, people''s public profiles,
   articles, general facts.'
 systems:
@@ -14,6 +18,13 @@ systems:
     requires: graphiti
     always:
     - memory_read
+    leaves: {}
+  stored_files:
+    description: 'Every file posted in the team''s Telegram chats (documents, PDFs, decks, writeups, transcripts,
+      photos, voice notes), by people and by other bots, kept as the original with its text. For any ask about a
+      document, a writeup or anything that was posted.'
+    always:
+    - stored_files
     leaves: {}
   public_web:
     description: 'The public internet, for facts that live OUTSIDE the team''s chats: another organization''s
@@ -34,6 +45,21 @@ scopes:
     read: true
     tools:
     - mcp__host__memory_search
+  stored_files:
+    description: 'find, read and post the files posted in the team''s Telegram chats (every one is kept, with
+      who sent it, when, and its text). Posting goes only into the chat the request came from.'
+    label: find and post the team's stored files
+    ask: 'find, read and post the files posted in the team chats'
+    synonyms:
+    - send the file
+    - circulate the writeup
+    - the document
+    - the deck
+    read: false
+    tools:
+    - mcp__host__search_stored_files
+    - mcp__host__read_stored_file
+    - mcp__host__post_stored_file
   web:
     description: search the public web and open web pages, only when the answer lives OUTSIDE the team's chats.
     label: read public web pages

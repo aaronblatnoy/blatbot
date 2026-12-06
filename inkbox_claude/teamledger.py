@@ -15,7 +15,9 @@ calling that file's own functions, while its answers go through the gate like Bl
                            trusted group (the send guard in telegram.py). A group message is answered
                            only when it @mentions the bot's handle (gondroid.py's rule); an edit is
                            recorded, never answered.
-  LEDGER_FILES=1           "send me the <name>" from an answerer posts the stored file in that chat.
+  LEDGER_FILES=1           "send me the <name>" from an answerer posts the stored file in that chat, and every
+                           run gets the stored-file tools (gate/ledgerfiles.py): search, read and post a file
+                           kept from the group chats.
   LEDGER_INBOX=1           other bots' messages and files, which Telegram never delivers to a bot, are
                            read from <state>/inbox where deploy/gondroid/bridge.py puts them.
   LEDGER_STATE_DIR         where trust.json, files/, transcripts/ and inbox/ live
@@ -209,11 +211,11 @@ async def take(update: Dict[str, Any]) -> Dict[str, Any]:
         return out
     out["trusted"] = True
     text = (msg.get("text") or msg.get("caption") or "").strip()
+    # Every file is kept: documents and photos (read and written to the brain), and voice notes, audio and
+    # video (kept and named, not transcribed).
     doc = mod.doc_of(msg)
-    if not doc:
-        pass
-    elif (doc.get("mime_type") or "").startswith(("audio/", "video/")) or (doc.get("file_name") or "").lower().endswith(mod.MEDIA_EXT):
-        doc = None
+    if not doc or mod.is_media(doc.get("file_name") or "", doc.get("mime_type") or ""):
+        doc = mod.media_of(msg) or doc
     if doc and not text:
         text = f'[sent the file "{doc.get("file_name") or "file"}"]'
     if not text:
