@@ -191,10 +191,16 @@ def add(*, path: str, original_name: str, channel: str, chat_id: str, chat: str 
                       message_id=message_id, at=at, reason=f"file not on disk after download ({type(exc).__name__})")
         return None
     sha = hashlib.sha256(data).hexdigest()
+    real = str(Path(path).resolve())
     with _lock:
         idx = load_index()
         for k, v in idx.items():
             if v.get("sha256") == sha and str(v.get("chat_id") or "") == str(chat_id or ""):
+                # The same file again: one entry, and the other copy's path is remembered so the
+                # sweep knows it is indexed.
+                if v.get("path") and real != v.get("path") and real not in (v.get("also_at") or []):
+                    v.setdefault("also_at", []).append(real)
+                    _write_index(idx)
                 return k
         try:
             ts = float(at or 0) or time.time()
@@ -386,7 +392,10 @@ def sweep(rows: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, int]:
     a caller knows it (scripts/backfill_stored_files.py reads that from the database). Returns
     {"indexed", "full", "partial", "already"}. Never moves or deletes a file."""
     counts = {"indexed": 0, "full": 0, "partial": 0, "already": 0}
-    known = {str(Path(str(v.get("path"))).resolve()) for v in load_index().values() if v.get("path")}
+    idx = load_index()
+    known = {str(Path(str(v.get("path"))).resolve()) for v in idx.values() if v.get("path")}
+    known |= {str(p) for v in idx.values() for p in (v.get("also_at") or [])}
+    before = set(idx)
     for path, channel, chat_id in media_files():
         real = str(Path(path).resolve())
         if real in known:
@@ -407,6 +416,11 @@ def sweep(rows: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, int]:
                      message_id=info.get("message_id") or "", content_type=ctype)
         if not stored:
             continue
+        known.add(real)
+        if stored in before:
+            counts["already"] += 1          # the same bytes as a file already indexed in that chat
+            continue
+        before.add(stored)
         if info.get("text"):
             save_text(stored, str(info["text"]))
         counts["indexed"] += 1

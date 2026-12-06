@@ -196,6 +196,14 @@ def test_the_same_file_twice_in_one_chat_is_indexed_once(store):
     b = filestore.add(path=q, original_name="photo.png", channel="imessage", chat_id="c1")
     c = filestore.add(path=q, original_name="photo.png", channel="imessage", chat_id="c2")
     assert a == b and c != a and len(filestore.load_index()) == 2
+    assert filestore.load_index()[a]["also_at"] == [os.path.realpath(q)]
+
+
+def test_a_duplicate_copy_on_disk_is_counted_once_and_not_again_by_the_next_sweep(store):
+    _file(store / "media" / "telegram" / "-1" / "A.jpg", b"same photo")
+    _file(store / "media" / "telegram" / "-1" / "B.jpg", b"same photo")
+    assert filestore.sweep()["indexed"] == 1
+    assert filestore.sweep() == {"indexed": 0, "full": 0, "partial": 0, "already": 2}
 
 
 def test_a_file_that_cannot_be_written_is_recorded_as_missed(store, monkeypatch):

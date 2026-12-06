@@ -354,8 +354,8 @@ def search(args: Dict[str, Any], manager: Any = None, request: Any = None) -> st
     lines = [f"{len(found)} stored file(s) match; showing {min(limit, len(found))}, best match first:"]
     for score, stored, snip in found[:limit]:
         e = idx[stored]
-        lines.append(f"- stored_name: {stored}\n  original name: {e.get('original_name')}\n  sent by: {e.get('sender')}"
-                     f"\n  chat: {e.get('chat')}\n  date: {e.get('date')}" + (f"\n  snippet: {snip}" if snip else ""))
+        lines.append(f"- stored_name: {stored}\n  original name: {e.get('original_name')}\n  sent by: {e.get('sender') or 'unknown'}"
+                     f"\n  chat: {e.get('chat') or 'unknown'}\n  date: {e.get('date')}" + (f"\n  snippet: {snip}" if snip else ""))
     return "\n".join(lines)
 
 
@@ -378,7 +378,7 @@ async def read(args: Dict[str, Any], manager: Any = None, request: Any = None) -
     if text is None:
         name = ent.get("original_name") or stored
         if mod.is_media(name):
-            return (f"{name} is audio or video, sent by {ent.get('sender')} on {ent.get('date')}. It is kept but "
+            return (f"{name} is audio or video, sent by {ent.get('sender') or 'unknown'} on {ent.get('date')}. It is kept but "
                     "not transcribed; post_stored_file can post it.")
         try:
             with open(_path(mod, stored, ent), "rb") as f:
@@ -390,14 +390,14 @@ async def read(args: Dict[str, Any], manager: Any = None, request: Any = None) -
         if text:
             mod.save_text(stored, text)
     if not text:
-        return (f"{ent.get('original_name')} (sent by {ent.get('sender')} on {ent.get('date')}) has no readable "
+        return (f"{ent.get('original_name')} (sent by {ent.get('sender') or 'unknown'} on {ent.get('date')}) has no readable "
                 "text. The original is kept; post_stored_file can post it.")
     try:
         offset = max(0, int(args.get("offset") or 0))
     except (TypeError, ValueError):
         offset = 0
     page = text[offset:offset + PAGE_CHARS]
-    head = (f"{ent.get('original_name')}, sent by {ent.get('sender')} in {ent.get('chat')} on {ent.get('date')}. "
+    head = (f"{ent.get('original_name')}, sent by {ent.get('sender') or 'unknown'} in {ent.get('chat') or 'an unknown chat'} on {ent.get('date')}. "
             f"Characters {offset} to {offset + len(page)} of {len(text)}.")
     tail = (f"\n(continues: call read_stored_file with offset {offset + len(page)})"
             if offset + len(page) < len(text) else "\n(end of file)")
