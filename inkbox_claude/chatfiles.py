@@ -423,7 +423,7 @@ def reply_block(reply: Dict[str, Any], rendered_files: str) -> str:
 # downloaded, stored and read by a background task; a turn waits for it at most FILES_WAIT_S in
 # total and shows what is not finished as present but not yet read.
 
-FILES_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_FILES_WAIT_S") or 8)    # all files together, per turn
+FILES_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_FILES_WAIT_S") or 5)    # all files together, per turn
 WINDOW_READ_S = float(os.getenv("BLATBOT_CONTEXT_READ_S") or 12)        # the account read of the text
 ACCOUNT_LOCK_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_LOCK_WAIT_S") or 3)
 FILL_TIMEOUT_S = float(os.getenv("BLATBOT_CONTEXT_FILL_S") or 150)      # a background download run
