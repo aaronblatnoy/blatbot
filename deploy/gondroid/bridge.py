@@ -93,10 +93,15 @@ async def main() -> None:
                         item = {"chat_id": chat, "chat_title": titles[key], "uid": m.id, "from_id": sid, "name": name or username or "a bot",
                                 "username": username, "date": int(m.date.timestamp()), "text": m.message or ""}
                         f, mime = m.file, (m.file.mime_type or "") if m.file else ""
-                        if f and not mime.startswith(("audio/", "video/")) and not m.sticker and (f.size or 0) <= MAX_BYTES:
+                        # Every file is passed on, audio and video included (kept, not transcribed); stickers are not files.
+                        if f and not m.sticker and (f.size or 0) <= MAX_BYTES:
                             data = await m.download_media(bytes)
                             if data:
-                                item["file_name"] = f.name or (f"photo-u{m.id}.jpg" if m.photo else f"file-u{m.id}{f.ext or ''}")
+                                item["mime_type"] = mime
+                                item["file_name"] = f.name or (f"photo-u{m.id}.jpg" if m.photo else
+                                                               f"voice-u{m.id}{f.ext or '.ogg'}" if m.voice else
+                                                               f"video-u{m.id}{f.ext or '.mp4'}" if (m.video or m.video_note) else
+                                                               f"file-u{m.id}{f.ext or ''}")
                                 item["blob"] = f"{chat}_{m.id:012d}.bin"
                                 put(c, item["blob"], data)
                         if item["text"] or item.get("blob"):

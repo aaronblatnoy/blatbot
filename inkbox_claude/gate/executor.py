@@ -840,6 +840,9 @@ class Executor:
             system_append += "\n" + pages.PAGE_GUIDANCE
         if "mcp__host__render_image" in scoped_allowed:
             system_append += "\n" + IMAGE_GUIDANCE
+        from . import ledgerfiles
+        if ledgerfiles.SEARCH_TOOL in scoped_allowed:
+            system_append += "\n" + ledgerfiles.GUIDANCE
         if context.strip():
             system_append += (
                 "\n\nTASK LEDGER (read-only background on this person; the task text below is what to do):\n"

@@ -2367,6 +2367,11 @@ class InkboxGateway:
             return web.json_response({"ok": True, "members": len(joined["members"])})
         u = telegram.parse_update(update if isinstance(update, dict) else {})
         if u is None:
+            if teamledger.enabled() and isinstance(update, dict) and (update.get("message") or update.get("edited_message")):
+                # Ledger mode keeps what the gateway itself does not read (a voice note, a video note):
+                # recorded and stored, never answered.
+                await teamledger.take(update)
+                return web.json_response({"ok": True, "ledger": True})
             return web.json_response({"ok": True, "ignored": True})
         if self.sessions is None:
             return web.json_response({"ok": True, "no_sessions": True})

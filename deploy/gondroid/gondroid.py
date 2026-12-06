@@ -24,10 +24,12 @@ Excel .xlsx/.xls, any text file (.txt, .md, .csv, .json), and images (png, jpg, 
 via a vision model: the Bedrock one (BEDROCK_VISION_KEY, BEDROCK_VISION_MODEL, default
 qwen.qwen3-vl-235b-a22b-instruct) when its key is set, else local Ollama (OLLAMA_URL, qwen2.5vl:7b). It
 describes the picture and transcribes the visible text; an image goes to the brain as one entry,
-'Image "<name or photo>" sent by X in Y on Z. What it shows: ... Text in it: ...'. Audio and video are not read. After a file is ingested an allowed sender gets
+'Image "<name or photo>" sent by X in Y on Z. What it shows: ... Text in it: ...'. Audio and video (voice notes,
+video notes, audio/video files) are not transcribed but are still kept, with one brain entry naming them. After a file is ingested an allowed sender gets
 one reply line: file name, parts written, stored.
 The original bytes are also kept in STATE_DIR/files/<YYYYMMDD-HHMMSS>-<name> with an index.json
-(original name, Telegram file_id, sha256, size, chat, sender, date); every brain entry for the file
+(original name, Telegram file_id, sha256, size, chat, sender, date) and the text read from it in
+STATE_DIR/files/text/<stored name>.txt (search and read use it; never extracted twice); every brain entry for the file
 carries a "Stored file: <stored name> (telegram file_id <id>)" line. An allowed user who asks
 Gondroid to send/give/share a file gets it posted in the chat they asked in. Files over 20 MB
 cannot be downloaded by a bot and are not kept.
@@ -370,6 +372,33 @@ def load_index() -> Dict[str, Any]:
         return {}
 
 
+def text_path(stored: str) -> str:
+    """Where the text read from a stored file is kept, so it is never extracted twice."""
+    return os.path.join(FILES_DIR, "text", os.path.basename(stored) + ".txt")
+
+
+def cached_text(stored: str) -> Optional[str]:
+    try:
+        with open(text_path(stored), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def save_text(stored: str, text: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(text_path(stored)), exist_ok=True)
+        with open(text_path(stored) + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(text_path(stored) + ".tmp", text_path(stored))
+    except OSError as exc:
+        log.error("file text cache write failed: %s", exc)
+
+
+def is_media(name: str, mime: str = "") -> bool:
+    return (mime or "").startswith(("audio/", "video/")) or (name or "").lower().endswith(MEDIA_EXT)
+
+
 def save_file(name: str, data: bytes, file_id: str, chat: str, sender: str, when: str) -> str:
     """Keep the original bytes under FILES_DIR and record them in index.json. Returns the stored name."""
     os.makedirs(FILES_DIR, exist_ok=True)
@@ -488,14 +517,20 @@ async def record_file(doc: Dict[str, Any], who: str, where: str, when: str, chat
     async with httpx.AsyncClient(timeout=120.0) as c:
         r = await c.get(f"https://api.telegram.org/file/bot{TOKEN}/{info['file_path']}")
         r.raise_for_status()
-    return await keep_file(name, r.content, doc["file_id"], who, where, when, chat_title, sink)
+    return await keep_file(name, r.content, doc["file_id"], who, where, when, chat_title, sink,
+                           media=bool(doc.get("_media")) or is_media(name, doc.get("mime_type") or ""))
 
 
 async def keep_file(name: str, data: bytes, file_id: str, who: str, where: str, when: str, chat_title: str,
-                    sink: Optional[Dict[str, str]] = None) -> str:
-    """Keep one file's original bytes and write its text to the brain. Returns a one-line outcome."""
+                    sink: Optional[Dict[str, str]] = None, media: bool = False) -> str:
+    """Keep one file's original bytes and write its text to the brain. Returns a one-line outcome.
+    Audio and video are kept and named in the brain, never transcribed."""
     stored = await asyncio.to_thread(save_file, name, data, file_id, chat_title, who, when)
     ref = f"Stored file: {stored}" + (f" (telegram file_id {file_id})" if file_id else "")
+    if media or is_media(name):
+        await brain_add(f'Audio or video "{name}", sent by {who} in {where} on {when}. It is not transcribed, but the '
+                        f'original is kept. {ref}', f"File {name} ({chat_title})")
+        return f"audio or video {name}: kept as {stored}, not transcribed"
     try:
         text = await extract(name, data)
     except Exception as exc:
@@ -507,6 +542,7 @@ async def keep_file(name: str, data: bytes, file_id: str, who: str, where: str, 
         return f"file {name}: kept as {stored}, no readable text"
     if sink is not None:
         sink["text"] = text
+    save_text(stored, text)
     if name.lower().endswith(IMAGE_EXT):
         label = "photo" if name.startswith("photo-") else name
         await brain_add(f'Image "{label}" sent by {who} in {where} on {when}. {text[:6000]}\n{ref}',
@@ -530,6 +566,22 @@ def doc_of(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         ph = max(msg["photo"], key=lambda x: x.get("file_size") or x.get("width", 0))
         doc = {"file_id": ph["file_id"], "file_size": ph.get("file_size"), "file_name": f"photo-{msg['message_id']}.jpg"}
     return doc
+
+
+def media_of(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A voice note, audio, video, video note or animation in a message (or an audio/video document), shaped like
+    record_file wants it, marked _media so it is kept without being read."""
+    mid = msg.get("message_id")
+    doc = msg.get("document")
+    if doc and is_media(doc.get("file_name") or "", doc.get("mime_type") or ""):
+        return dict(doc, file_name=doc.get("file_name") or f"media-{mid}", _media=True)
+    for kind, default in (("voice", "voice-{}.ogg"), ("audio", "audio-{}.mp3"), ("video", "video-{}.mp4"),
+                          ("video_note", "video-note-{}.mp4"), ("animation", "animation-{}.mp4")):
+        m = msg.get(kind)
+        if m and m.get("file_id"):
+            return {"file_id": m["file_id"], "file_size": m.get("file_size"), "mime_type": m.get("mime_type") or "",
+                    "file_name": m.get("file_name") or default.format(mid), "_media": True}
+    return None
 
 
 async def read_doc(doc: Dict[str, Any]) -> str:
@@ -609,7 +661,7 @@ async def ingest_bot_reply(msg: Dict[str, Any], chat_id: str, where: str, chat_t
         return
     if any(r.get("id") == rep.get("message_id") for r in tx_rows(chat_id)):
         return
-    doc = doc_of(rep)
+    doc = doc_of(rep) or media_of(rep)
     text = (rep.get("text") or rep.get("caption") or "").strip() or (f'[sent the file "{doc.get("file_name") or "file"}"]' if doc else "")
     if not text or already_have(chat_id, str(sender.get("id") or ""), text):
         return
@@ -620,7 +672,7 @@ async def ingest_bot_reply(msg: Dict[str, Any], chat_id: str, where: str, chat_t
                         "text": text[:4000], "reply_to": None, "file": (doc or {}).get("file_name"), "edited": False})
     try:
         await brain_add(f"On {when} in {where}, {who} said: {text}", f"Telegram {chat_title}: {name} {when}")
-        if doc and not (doc.get("mime_type") or "").startswith(("audio/", "video/")):
+        if doc:
             sink: Dict[str, str] = {}
             log.info("bot file via reply: %s (msg %s in %s)", await asyncio.wait_for(
                 record_file(doc, who, where, when, chat_title, None, sink), 150), rep["message_id"], chat_id)
@@ -657,7 +709,8 @@ async def ingest_outside(item: Dict[str, Any], data: Optional[bytes]) -> None:
             log.info("outside file %s already kept", fname)
         else:
             sink: Dict[str, str] = {}
-            log.info("outside file: %s (%s)", await asyncio.wait_for(keep_file(fname, data, "", who, where, when, title, sink), 300), chat_id)
+            log.info("outside file: %s (%s)", await asyncio.wait_for(keep_file(fname, data, "", who, where, when, title, sink,
+                                                                             media=is_media(fname, item.get("mime_type") or "")), 300), chat_id)
             if sink.get("text"):
                 tx_set_file_text(chat_id, row_id, sink["text"])
     await brain_add(f"On {when} in {where}, {who} said: {text}", f"Telegram {title}: {name} {when}")
@@ -816,7 +869,29 @@ async def tee_update(update: Dict[str, Any]) -> None:
         await c.post(TEE_URL, json=update, headers={"X-Telegram-Bot-Api-Secret-Token": TEE_SECRET})
 
 
+def standalone_allowed() -> bool:
+    """The one-file Gondroid (the old Coolify container) runs only when GONDROID_STANDALONE=1. Gondroid now runs as a
+    gateway instance (deploy/instances/gondroid.yaml) that polls the same bot token; two pollers fight over getUpdates."""
+    return (os.environ.get("GONDROID_STANDALONE") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+async def idle_forever() -> None:
+    """Stay up without touching Telegram, keeping the container health check (the age of STATE_DIR/alive) passing."""
+    log.info("gondroid standalone is off (GONDROID_STANDALONE is not 1): idling, Telegram is not polled")
+    alive = os.path.join(os.path.dirname(STATE), "alive")
+    while True:
+        try:
+            os.makedirs(os.path.dirname(alive), exist_ok=True)
+            open(alive, "w").close()
+        except OSError:
+            pass
+        await asyncio.sleep(30)
+
+
 async def main() -> None:
+    if not standalone_allowed():
+        await idle_forever()
+        return
     ME.update(await tg("getMe", {}))
     await tg("deleteWebhook", {"drop_pending_updates": False})
     log.info("gondroid up as @%s; owner set: %s; allowlist loaded: %d user(s); reads all group messages: %s",
