@@ -1212,6 +1212,15 @@ class GateSession:
         if picker is not None and hasattr(picker, "judge_complexity"):
             calls.append(("complexity", picker.judge_complexity(
                 prompt=source_prompt, summary=summary, scopes=["web"])))
+        if picker is not None and hasattr(picker, "judge_steer_or_parallel"):
+            # Work from this chat still in progress that this sender may steer: whether this
+            # message belongs inside it or runs alongside, asked with everything else.
+            steerable = self._steerable_runs(self.m.store.running_requests_for_thread(self.chat_id))
+            if steerable and not wording.is_progress_question(body) and not wording.parse_stop(body)[0]:
+                calls.append(("steer", picker.judge_steer_or_parallel(
+                    message=message, sender_label=label, runs=self._steer_inputs(steerable),
+                    history=history, in_group=self.in_group(),
+                    addressed=wording.addressed_to_assistant(body))))
         if (not self.is_approver() and picker is not None
                 and hasattr(picker, "judge_scopes_tree")):
             calls.append(("scopes", picker.judge_scopes_tree(
@@ -1232,6 +1241,8 @@ class GateSession:
                       "resolves_task": 0.0, "reason": "unavailable"},
             "complexity": {"complex": None, "p": 0.0, "reason": "unavailable"},
             "scopes": {"scopes": None, "probabilities": {}, "reason": "unavailable"},
+            "steer": {"choice": "parallel", "steer_id": None, "confidence": 0.0, "probabilities": {},
+                      "reason": "unavailable"},
         }
         results: Dict[str, Any] = {}
         for (name, _), value in zip(calls, values):
@@ -1648,10 +1659,21 @@ class GateSession:
                 # confident independent task, keep folding into the latest live request.
                 runs = self.m.store.running_requests_for_thread(self.chat_id)
                 running, _matched = self._select_running(runs, preflight, body)
+                fold_only = False
+                if runs and not wording.is_progress_question(body) and not wording.parse_stop(body)[0]:
+                    judged = await self._steer_verdict(runs, body, body, history[:-1], preflight)
+                    if judged is not None:
+                        cap = max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS")))
+                        if judged["target"] is not None:
+                            running = judged["target"]
+                        elif len(runs) < cap:
+                            running = None
+                        else:
+                            running, fold_only = runs[0], True
                 if running is not None:
                     if not running.sender or running.sender == self._sender():
                         self.m.store.claim_run_message(self.inbound_id, running.id)
-                    if parallel and await self._steer_into_run(running, body, body, acknowledge=False):
+                    if parallel and not fold_only and await self._steer_into_run(running, body, body, acknowledge=False):
                         self.m.store.add_message(self.record_id, "outbound", wording.STEER_ACK, "voice")
                         return wording.STEER_ACK
                     logger.info("[gate %s] request #%s still open; folding this voice fragment into it "
@@ -1969,6 +1991,67 @@ class GateSession:
             return None, None
         return runs[0], None
 
+    def _steer_judge(self) -> Any:
+        """The steer-or-parallel judgment, or None when no judgment model is wired (the
+        older code rules then decide, exactly as before)."""
+        picker = self.m.task_picker
+        return getattr(picker, "judge_steer_or_parallel", None) if picker is not None else None
+
+    def _steerable_runs(self, runs: List[Request]) -> List[Request]:
+        """Runs this sender may steer. By code, never by judgment: a message is only ever
+        handed into a run its own sender started, so another person's words can never
+        steer someone else's run (least of all Aaron's) into doing what only they may ask."""
+        me = self._sender()
+        return [r for r in runs if not r.sender or r.sender == me]
+
+    def _steer_inputs(self, runs: List[Request]) -> List[Dict[str, Any]]:
+        now = time.time()
+        last = getattr(self.m, "_last_steer_at", {}) or {}
+        out = []
+        for r in runs:
+            created = float(r.created_at or now)
+            try:
+                doing = self._progress_reply(r)
+            except Exception:  # noqa: BLE001 - background for the judgment only
+                doing = r.summary or ""
+            out.append({"id": r.id, "asked": r.original_message or r.summary or "",
+                        "summary": r.summary or "", "asked_by": r.sender_name or r.sender or "",
+                        "started": r.state == "running",
+                        "asked_seconds_ago": now - created,
+                        "seconds_since_last_message": now - max(created, float(last.get(r.id) or 0)),
+                        "doing_now": doing})
+        return out
+
+    async def _steer_verdict(self, runs: List[Request], body: str, message: str,
+                             history: List[Dict[str, Any]],
+                             preflight: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """Steer one of the runs in progress, or run this message in parallel?
+
+        None: no judgment is wired, the older rules apply. Otherwise {"target": Request
+        or None}: None means parallel. Only runs this sender started are candidates; with
+        none, the answer is parallel with no model call. A failed or unsure judgment is
+        parallel (judge_steer_or_parallel's own fallback)."""
+        judge = self._steer_judge()
+        if judge is None:
+            return None
+        candidates = self._steerable_runs(runs)
+        if not candidates:
+            logger.info("[gate %s] steer judgment: parallel (no run in progress was started by this sender)",
+                        self.chat_id)
+            return {"target": None, "verdict": {"choice": "parallel", "reason": "other sender"}}
+        verdict = (preflight or {}).get("steer")
+        if not verdict:
+            try:
+                verdict = await judge(
+                    message=message, sender_label=self._sender_name() or self._sender() or "",
+                    runs=self._steer_inputs(candidates), history=history,
+                    in_group=self.in_group(), addressed=wording.addressed_to_assistant(body))
+            except Exception as exc:  # noqa: BLE001 - the judgment's failure is a parallel run
+                logger.warning("[gate %s] steer judgment failed (%s); running in parallel", self.chat_id, exc)
+                verdict = {"choice": "parallel", "steer_id": None, "reason": f"error: {exc}"}
+        target = next((r for r in candidates if r.id == verdict.get("steer_id")), None)
+        return {"target": target, "verdict": verdict}
+
     async def _route_and_act(self, body: str, system_note: Optional[str] = None) -> bool:
         approver = self.is_approver()
         if not system_note:
@@ -2109,6 +2192,26 @@ class GateSession:
                 return await self.send_to_sender(line, role="answer")
             if matched is not None and progress:
                 running = matched
+        # Steer or parallel: a judgment, not a fixed rule. A stop or cancellation keeps its
+        # own handling above and below; a progress question is answered from the rows.
+        judged: Optional[Dict[str, Any]] = None
+        no_steer = False
+        if runs and not progress and not cancellation and not wording.parse_stop(body)[0]:
+            judged = await self._steer_verdict(runs, body, message, prior, preflight)
+            if judged is not None:
+                cap = max(1, int(_settings.get("GATE_MAX_PARALLEL_RUNS")))
+                if judged["target"] is not None:
+                    running = judged["target"]
+                elif len(runs) < cap:
+                    logger.info("[gate %s] running this message in parallel with %d request(s) in progress",
+                                self.chat_id, len(runs))
+                    running = None
+                else:
+                    # Its own ask, but the chat is at its limit of parallel runs: it waits
+                    # for the work in progress and is never pushed into it.
+                    logger.info("[gate %s] judged its own ask but %d run(s) are at the limit; queuing",
+                                self.chat_id, len(runs))
+                    running, no_steer = runs[0], True
         if running is not None:
             if (not wording.is_progress_question(body)
                     and (not running.sender or running.sender == self._sender())):
@@ -2126,16 +2229,20 @@ class GateSession:
                 if kind == "declined_or_cancelled" and conf >= 0.5 and running.id not in self.m._stop_asked:
                     self.m._stop_asked.add(running.id)
                     return await self.send_to_sender(wording.ask_stop_line(running.id), role="answer")
-            if await self._steer_into_run(running, body, message):
+            if not no_steer and await self._steer_into_run(running, body, message):
                 return True
             steer = False
-            if ((approver or self._is_owner_person()) and not wording.is_progress_question(body)
+            if (not no_steer and (approver or self._is_owner_person()) and not wording.is_progress_question(body)
                     and (not running.sender or running.sender == self._sender())):
-                # Steering, by code: a new instruction from him while a request runs stops
-                # that request and this message is done instead, read with the chat so far.
-                # In his own chat every such message steers; in a group only one that opens
-                # with the assistant's name, so talking to other people there changes nothing.
-                steer = (not self.in_group()) or wording.addressed_to_assistant(body)
+                # The run could not take the message (its input already closed, or the
+                # message names scopes it lacks): a new instruction from him stops that
+                # request and this message is done instead, read with the chat so far.
+                # With the steer judgment wired this happens only when it judged the message
+                # part of that run; without it, every such message in his own chat. In a group
+                # only one that opens with the assistant's name, so talking to other people
+                # there never stops his work.
+                if judged is None or judged.get("target") is not None:
+                    steer = (not self.in_group()) or wording.addressed_to_assistant(body)
             if steer:
                 logger.info("[gate %s] steered: stopping #%s for a new instruction", self.chat_id, running.id)
                 await self.m.stop_request(running)
@@ -2380,9 +2487,21 @@ class GateSession:
             logger.info("[gate %s] steer for #%s names scopes the run lacks (%s); queuing instead",
                         self.chat_id, running.id, sorted(wanted - set(running.scopes or [])))
             return False
-        if not steer(running.id, wording.steer_note(running.sender_name, body)):
-            return False
-        logger.info("[gate %s] steer: message handed to running #%s", self.chat_id, running.id)
+        note = wording.steer_note(running.sender_name, body)
+        if steer(running.id, note):
+            logger.info("[gate %s] steer: message handed to running #%s", self.chat_id, running.id)
+        else:
+            # Accepted but its run has not opened its input yet (still being prepared, or
+            # its context still being read): fold the message in so the run starts with it.
+            hold = getattr(self.m.executor, "hold_steer", None)
+            in_flight = getattr(self.m, "run_in_flight", None)
+            if not (hold is not None and in_flight is not None and in_flight(running.id)
+                    and str(_settings.get("GATE_EXECUTOR") or "claude") == "claude"
+                    and hold(running.id, note)):
+                return False
+            logger.info("[gate %s] steer: message folded into #%s before its run opened", self.chat_id, running.id)
+        if isinstance(getattr(self.m, "_last_steer_at", None), dict):
+            self.m._last_steer_at[running.id] = time.time()
         t = self._peek_task(RouterOutput(task=f"T{self.m.store.task_id_for_request(running.id)}"))
         if t:
             self._ensure_inbound_on_task(t, body)
@@ -2767,6 +2886,8 @@ class GateSessionManager:
         self._run_tasks: Dict[int, asyncio.Task] = {}
         self._run_sessions: Dict[int, GateSession] = {}
         self._stop_asked: set = set()
+        # request id -> when a message was last steered into it (the steer judgment's gap).
+        self._last_steer_at: Dict[int, float] = {}
         runguard.reset()
         runguard.set_store_check(self.store.request_cancelled)
         self.approver_phone = str(getattr(cfg, "approver_phone", "") or "")
@@ -5607,6 +5728,10 @@ class GateSessionManager:
         session._lock = live._lock
         self._run_sessions[req.id] = session
 
+    def run_in_flight(self, request_id: int) -> bool:
+        """This process has taken the request to run (it may still be preparing it)."""
+        return request_id in self._run_tasks or request_id in self._run_sessions
+
     async def execute(self, req: Request, notify: bool = True, *, continuation: str = "",
                       resume_session: Optional[str] = None) -> str:
         """Run an approved request. With notify=False the caller delivers the
@@ -5629,6 +5754,15 @@ class GateSessionManager:
                                        resume_session=resume_session)
         finally:
             runguard.unbind(token)
+            if outer:
+                self._last_steer_at.pop(req.id, None)
+                drop = getattr(self.executor, "drop_held", None)
+                left = drop(req.id) if drop is not None else []
+                if left:
+                    # Folded in before the run opened, and the run never opened (it failed
+                    # first): the messages stay claimed by this run, so the failure path
+                    # above already decided them again.
+                    logger.info("[gate] #%s ended with %d folded message(s) it never opened", req.id, len(left))
             if outer and self._run_tasks.get(req.id) is task:
                 self._run_tasks.pop(req.id, None)
             if outer:
