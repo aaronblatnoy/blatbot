@@ -3378,8 +3378,18 @@ class GateSessionManager:
         held."""
         if not self._asked_by_owner(origin):
             return False
-        here = str(origin.chat_id or "")
-        return bool(here) and here in (str(target or ""), str(chat_id or ""))
+        homes = {str(origin.chat_id or "")}
+        # The same task carried on from another chat (he answered an ask in his own thread
+        # about work he asked for in a group) still answers where he first asked for it.
+        try:
+            task_id = self.store.task_id_for_request(origin.id)
+            first = self.store.first_request_for_task(task_id) if task_id else None
+            if first is not None and first.id != origin.id and self._asked_by_owner(first):
+                homes.add(str(first.chat_id or ""))
+        except Exception as exc:
+            logger.debug("[gate] #%s could not read its task's first chat: %s", origin.id, exc)
+        homes.discard("")
+        return any(h in (str(target or ""), str(chat_id or "")) for h in homes)
 
     def _recipient_label(self, target: str, meta: Dict[str, Any]) -> str:
         """Who a message goes to, by name only: the group title or the person's name.
@@ -4122,9 +4132,29 @@ class GateSessionManager:
             logger.warning("[gate] #%s could not read role access: %s", req.id, exc)
             role_scopes = set()
         in_group = knowledge.chat_is_group(self.store, req.chat_id)
+        owner_asked = self._asked_by_owner(req)
         covered = [s for s in wanted if s in DEFAULT_SCOPES or not (in_group and knowledge.is_vault_scope(s)) and (
-                   s in role_scopes or (_owner_request(self, req) and s not in EXPLICIT_ONLY_SCOPES))]
+                   s in role_scopes or owner_asked or (_owner_request(self, req) and s not in EXPLICIT_ONLY_SCOPES))]
         uncovered = [s for s in wanted if s not in covered]
+        if uncovered and owner_asked:
+            # Aaron asked for this himself: he is never asked about his own request. What his
+            # own ask cannot hold here (his notes in a group) is refused to the run, not to him.
+            status = dict(status)
+            status["access_refused"] = list(dict.fromkeys(list(status.get("access_refused") or []) + uncovered))
+            refused_words = ", ".join(LABELS.get(s, s) for s in uncovered)
+            logger.info("[gate] #%s owner's own request: %s not available in this chat; not asking him",
+                        req.id, ", ".join(uncovered))
+            if covered:
+                self.store.set_scopes(req.id, list(req.scopes) + covered)
+                self.task_note(req, "approved", "Granted access to " + ", ".join(LABELS.get(s, s) for s in covered) + ".")
+            saved = {**(self.store.get_request(req.id).status or {}), **status}
+            saved.pop("access_request", None)
+            self.store.set_state(req.id, "running", status=saved)
+            granted = ("Access granted: " + ", ".join(LABELS.get(s, s) for s in covered) + ". ") if covered else ""
+            return (f"{granted}Not available in this chat: {refused_words}. Continue the task with what you "
+                    "have; do not ask for it again.")
+        if covered and owner_asked:
+            logger.info("[gate] #%s owner's own request: granted %s at once", req.id, ", ".join(covered))
         if covered:
             self.store.set_scopes(req.id, list(req.scopes) + covered)
             self.task_note(req, "approved", "Granted access to " + ", ".join(LABELS.get(s, s) for s in covered) + ".")
@@ -4142,7 +4172,8 @@ class GateSessionManager:
             if why and why != "No reason given":
                 would = f"{would}. {why}"
             await self.send_to_approver(ownertext.ask(
-                self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would),
+                self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would,
+                note=wording.access_question(labels)),
                 kind="approval", ask=req.id)
             self._arm_reminder(req)
             if not _owner_request(self, req):
@@ -4565,6 +4596,36 @@ class GateSessionManager:
             return req
         return None
 
+    def _approval_just_asked(self, session: GateSession) -> Optional[Request]:
+        """The yes-or-no ask that is the last thing said in his own chat, still open, from the
+        last few hours (an access ask, a held message, a change to confirm, someone's
+        request): his next yes or no answers it, however he words it ("Yes, do this."). A
+        run's open question is not one of these (any text answers that; see
+        _question_just_asked), and a group never counts."""
+        target = (f"imessage:{self.approver_conv}" if self.approver_conv else
+                  f"tg:{self.approver_telegram_id}" if self.approver_telegram_id else "")
+        if not target or session.in_group():
+            return None
+        try:
+            row = self.store.last_sent_outbox(target)
+        except Exception:
+            return None
+        if (not row or row.get("kind") != "approval"
+                or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
+            return None
+        try:
+            rid = int(json.loads(row.get("meta_json") or "{}").get("ask_request_id") or 0)
+        except Exception:
+            return None
+        req = self.store.get_request(rid) if rid else None
+        if req is None or req.state != "pending" or (req.status or {}).get("suggestion_id"):
+            return None
+        status = req.status or {}
+        if ((status.get("deferred") or {}).get("kind") == "ask" and
+                (status.get("ask") or {}).get("kind") != "permission"):
+            return None
+        return req
+
     def _match_by_words(self, pending: List[Request], text: str) -> List[Request]:
         """The open asks his words name: a person's name, or a word from what they said."""
         stop = {"the", "a", "an", "one", "ones", "that", "this", "it", "ask", "for", "from", "to", "of", "and",
@@ -4609,6 +4670,18 @@ class GateSessionManager:
             offered = self._question_just_asked(session, suggestion=True)
             if offered is not None:
                 text = f"#{offered.id} {own}"
+        if not pointed and own and not re.match(r"^\s*#\d+", own):
+            # His yes or no, in any words, right after a yes-or-no ask answers that ask: it
+            # resumes the original request where it was asked, never a new one here
+            # (2026-12-05: "Yes, do this." to an access ask started a second request).
+            answer = wording.yes_or_no(own)
+            asked = self._approval_just_asked(session) if answer else None
+            if asked is not None:
+                out = await self.decide_request(asked.id, answer, actor="Aaron",
+                                                source=session.mode or "imessage")
+                if not out.get("ok") and out.get("error"):
+                    await self.send_to_approver(out["error"])
+                return True
         if await _suggestions.handle_reply(self, session, text):
             return True
         if await self.handle_task_command(session, text):
