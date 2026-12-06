@@ -42,6 +42,10 @@ from . import runguard
 HELD_FOR_AARON = object()
 
 logger = logging.getLogger(__name__)
+
+# The most a turn waits for the chat's recent messages (chatfiles.recent_chat falls back to
+# Blatbot's own record well inside this); never long enough to make a reply minutes late.
+CHAT_CONTEXT_TIMEOUT_S = float(os.getenv("BLATBOT_CHAT_CONTEXT_TIMEOUT_S") or 30)
 _MISSING = object()
 _OUTBOX_HELD = object()
 
@@ -1371,9 +1375,11 @@ class GateSession:
             from .. import chatfiles
             self.chat_context = await asyncio.wait_for(chatfiles.recent_chat(
                 str(spec["chat_id"]), is_group=bool(spec.get("is_group")), store=self.m.store,
-                before=float(spec.get("before") or 0)), 150)
+                before=float(spec.get("before") or 0)), CHAT_CONTEXT_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 - context is help, never a reason to fail the turn
-            logger.warning("[gate %s] could not read the chat's recent messages: %s", self.chat_id, exc)
+            why = (f"timed out after {CHAT_CONTEXT_TIMEOUT_S:g} s" if isinstance(exc, asyncio.TimeoutError)
+                   else (f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__))
+            logger.warning("[gate %s] could not read the chat's recent messages: %s", self.chat_id, why)
 
     async def file_inbound(self, text: str, mode: str, meta: Dict[str, Any]) -> Optional[int]:
         """Keep a message in this conversation's history, and so in long-term memory,

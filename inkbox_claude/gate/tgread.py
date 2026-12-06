@@ -280,7 +280,7 @@ class SubprocessTransport(Transport):
             pass
         return env
 
-    async def _run(self, script: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    async def _run(self, script: str, args: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
         if not self.python.exists():
             raise ReaderError("the Telegram reader is not set up on this server")
         async with self._lock:
@@ -289,7 +289,7 @@ class SubprocessTransport(Transport):
                 cwd=str(self.dir), env=self._env(),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
-                out, err = await asyncio.wait_for(proc.communicate(), DEFAULT_TIMEOUT_SECONDS)
+                out, err = await asyncio.wait_for(proc.communicate(), timeout or DEFAULT_TIMEOUT_SECONDS)
             except asyncio.TimeoutError:
                 proc.kill()
                 raise ReaderError("the Telegram reader timed out")
