@@ -416,6 +416,20 @@ def reply_block(reply: Dict[str, Any], rendered_files: str) -> str:
 
 
 # -- the chat's recent messages ----------------------------------------------------------
+#
+# The window's text is read first, through Aaron's account, with no downloads: a few seconds.
+# Files are looked up in the file store (filestore.py) by chat and message id; one already kept
+# is never downloaded again and its cached text is reused, across restarts. A file not kept yet is
+# downloaded, stored and read by a background task; a turn waits for it at most FILES_WAIT_S in
+# total and shows what is not finished as present but not yet read.
+
+FILES_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_FILES_WAIT_S") or 8)    # all files together, per turn
+WINDOW_READ_S = float(os.getenv("BLATBOT_CONTEXT_READ_S") or 12)        # the account read of the text
+ACCOUNT_LOCK_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_LOCK_WAIT_S") or 3)
+FILL_TIMEOUT_S = float(os.getenv("BLATBOT_CONTEXT_FILL_S") or 150)      # a background download run
+FILL_PER_FILE_S = float(os.getenv("BLATBOT_CONTEXT_FILE_S") or 45)
+GIVE_UP_S = 600.0                                                         # a failed file is not retried sooner
+NOT_READ_YET = "(not read yet; being read now)"
 
 _CONTEXT_SCRIPT = r"""
 import sys, json, asyncio, os
@@ -426,9 +440,6 @@ async def main():
     c = await server.client()
     ent = await server._entity(c, a["chat"])
     since = float(a["since"])
-    known = set(int(x) for x in a.get("known") or [])
-    budget = int(a.get("downloads") or 0)
-    ddir = a.get("dir")
     out = []
     keep = int(a.get("keep") or 0)
     until = float(a.get("until") or 0)
@@ -449,62 +460,212 @@ async def main():
             row["media"] = "photo" if m.photo else ("file" if m.document else "media")
             f = getattr(m, "file", None)
             row["file_name"] = (getattr(f, "name", None) or "") if f else ""
-            size = (getattr(f, "size", 0) or 0) if f else 0
-            if (ddir and budget > 0 and int(ts) not in known and row["media"] in ("photo", "file")
-                    and size <= 20 * 1024 * 1024):
-                d = os.path.join(ddir, str(m.id))
-                os.makedirs(d, exist_ok=True)
-                try:
-                    p = await m.download_media(file=d + "/")
-                    if p:
-                        row["path"] = p
-                        budget -= 1
-                except Exception as e:
-                    row["download_error"] = type(e).__name__
+            row["size"] = int((getattr(f, "size", 0) or 0) if f else 0)
         out.append(row)
     print(json.dumps({"messages": out}))
 
 asyncio.run(main())
 """
 
+_FILES_SCRIPT = r"""
+import sys, json, asyncio, os
+import server
 
-async def _account_window(chat_id: str, since: float, downloads: int, until: float = 0.0,
-                          chat_title: str = "") -> List[Dict[str, Any]]:
-    """The group's messages since `since`, newest first, through Aaron's account, with up
-    to `downloads` files fetched that Blatbot has not already read."""
+async def main():
+    a = json.loads(sys.argv[1])
+    c = await server.client()
+    ent = await server._entity(c, a["chat"])
+    out = []
+    for mid in a["ids"]:
+        row = {"id": int(mid)}
+        try:
+            m = await c.get_messages(ent, ids=int(mid))
+            if m is not None and m.media:
+                d = os.path.join(a["dir"], str(mid))
+                os.makedirs(d, exist_ok=True)
+                p = await asyncio.wait_for(m.download_media(file=d + "/"), float(a["per_file"]))
+                if p:
+                    row["path"] = p
+                else:
+                    row["download_error"] = "nothing came back"
+        except asyncio.TimeoutError:
+            row["download_error"] = "TimeoutError"
+        except Exception as e:
+            row["download_error"] = type(e).__name__
+        out.append(row)
+    print(json.dumps({"files": out}))
+
+asyncio.run(main())
+"""
+
+_account_lock: Optional[asyncio.Lock] = None
+_filling: Dict[Tuple[str, int], "asyncio.Task[None]"] = {}   # files being fetched right now
+_mem: Dict[Tuple[str, int], str] = {}                       # (chat_id, message id) -> rendered, when no file store keeps it
+_gave_up: Dict[Tuple[str, int], float] = {}                 # (chat_id, message id) -> when a download last failed
+
+
+def _lock() -> asyncio.Lock:
+    global _account_lock
+    if _account_lock is None:
+        _account_lock = asyncio.Lock()
+    return _account_lock
+
+
+async def _run_account(script: str, args: Dict[str, Any], timeout: float, wait_lock: Optional[float]) -> Dict[str, Any]:
+    """One subprocess through Aaron's Telegram account. Only one runs at a time in this process
+    (they share one session file); `wait_lock` bounds how long to wait for the one in front."""
     from .gate import tgread
     transport = tgread.SubprocessTransport()
-    known = [t for (c, t) in _by_time if c == str(chat_id)]
+    lock = _lock()
+    try:
+        if wait_lock is None:
+            await lock.acquire()
+        else:
+            await asyncio.wait_for(lock.acquire(), wait_lock)
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"the Telegram account was busy for {wait_lock:g} s (a file download is running)") from None
+    try:
+        return await asyncio.wait_for(transport._run(script, args, timeout=timeout), timeout + 5)
+    finally:
+        lock.release()
+
+
+async def _account_window(chat_id: str, since: float, until: float = 0.0) -> List[Dict[str, Any]]:
+    """The group's messages since `since`, newest first, through Aaron's account: text and
+    what each file is, no file downloaded."""
+    data = await _run_account(_CONTEXT_SCRIPT, {
+        "chat": int(chat_id), "since": since, "limit": WINDOW_MESSAGES,
+        "keep": WINDOW_MIN_MESSAGES, "until": until}, WINDOW_READ_S, ACCOUNT_LOCK_WAIT_S)
+    return list(data.get("messages") or [])
+
+
+def _kept_files(chat_id: str) -> Dict[str, Tuple[str, Dict[str, Any]]]:
+    """message id -> (stored name, index entry) for every file kept from this chat."""
+    from . import filestore
+    if not filestore.enabled():
+        return {}
+    key = f"tg:{chat_id}"
+    out: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for stored, ent in filestore.load_index().items():
+        if str(ent.get("chat_id") or "") == key and ent.get("message_id"):
+            out.setdefault(str(ent["message_id"]), (stored, ent))
+    return out
+
+
+def _file_name(r: Dict[str, Any]) -> str:
+    return r.get("file_name") or ("photo.jpg" if r.get("media") == "photo" else "")
+
+
+def _render_row_file(chat_id: str, r: Dict[str, Any], kept: Dict[str, Tuple[str, Dict[str, Any]]]) -> str:
+    """How one message's file reads now: from the store's cached text (never read twice), from this
+    process's memory, or present but not read yet. "" when the message has no file."""
+    from . import filestore
+    media = r.get("media") or ""
+    if not media:
+        return ""
+    mid = str(r.get("id") or "")
+    name = _file_name(r)
+    hit = kept.get(mid)
+    if hit:
+        stored, ent = hit
+        text = filestore.cached_text(stored)
+        path = ""
+        if is_image(media, name):
+            p = filestore.file_path(stored, ent)
+            path = p if os.path.isfile(p) else ""
+        if text is None:
+            mem = _mem.get((str(chat_id), int(mid or 0)))
+            if mem:
+                return mem
+            filestore.read_later(stored)       # it is on disk but unread: read it in the background
+            return render(media, name, NOT_READ_YET, path)
+        return render(media, name, _cap(text) or "(no readable text)", path)
+    mem = _mem.get((str(chat_id), int(mid or 0)))
+    if mem:
+        return mem
+    return f"[{label(media, name)}, not read yet]"
+
+
+def _wanted_files(chat_id: str, rows: List[Dict[str, Any]],
+                  kept: Dict[str, Tuple[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Files in the window to fetch now: not kept, not read this run, not already being fetched,
+    not failed lately; the newest few."""
+    now = time.time()
+    out = []
+    for r in rows:
+        if r.get("media") not in ("photo", "file") or not r.get("id"):
+            continue
+        key = (str(chat_id), int(r["id"]))
+        if str(r["id"]) in kept or key in _mem or key in _filling:
+            continue
+        if now - _gave_up.get(key, 0) < GIVE_UP_S or int(r.get("size") or 0) > FILE_MAX_BYTES:
+            continue
+        out.append(r)
+    out.sort(key=lambda r: float(r.get("at") or 0), reverse=True)
+    return out[:DOWNLOADS_PER_WINDOW]
+
+
+async def _fill_files(chat_id: str, items: List[Dict[str, Any]], chat_title: str = "") -> None:
+    """Download, keep in the store and read these files. Runs in the background; never raises."""
+    ids = [int(r["id"]) for r in items]
+    by_id = {int(r["id"]): r for r in items}
     tmp = tempfile.mkdtemp(prefix="blatbot-files-")
     try:
-        data = await asyncio.wait_for(transport._run(_CONTEXT_SCRIPT, {
-            "chat": int(chat_id), "since": since, "limit": WINDOW_MESSAGES, "known": known,
-            "keep": WINDOW_MIN_MESSAGES, "until": until,
-            "downloads": downloads, "dir": tmp}), 120)
-        rows = list(data.get("messages") or [])
-        for r in rows:
-            p = r.pop("path", None)
-            if not p:
+        data = await _run_account(_FILES_SCRIPT, {"chat": int(chat_id), "ids": ids, "dir": tmp,
+                                                  "per_file": FILL_PER_FILE_S}, FILL_TIMEOUT_S, None)
+        for row in data.get("files") or []:
+            r = by_id.get(int(row.get("id") or 0))
+            if r is None:
                 continue
+            key = (str(chat_id), int(r["id"]))
+            p = row.get("path")
             try:
-                raw = Path(p).read_bytes()
+                raw = Path(p).read_bytes() if p else None
             except OSError:
+                raw = None
+            if raw is None:
+                _gave_up[key] = time.time()
+                logger.warning("[files] chat %s message %s not downloaded through the account: %s",
+                               chat_id, r["id"], row.get("download_error") or "no file")
                 continue
-            name = r.get("file_name") or Path(p).name
-            kept = (save_image(chat_id, f"m{r.get('id')}", name, raw, float(r.get("at") or 0))
-                    if is_image(r.get("media") or "", name) else "")
-            who = r.get("name") or "?"
-            if r.get("is_bot") and r.get("username"):
-                who = f"{who} (@{r['username']}, a bot)"
-            # Files other bots post never reach a bot through the Bot API: this read is the only
-            # time Blatbot sees them, so they are kept here.
-            keep_in_store({"name": "photo.jpg" if r.get("media") == "photo" and not r.get("file_name") else name},
-                          chat_id, float(r.get("at") or 0),
-                          {"sender": who, "chat": chat_title or "", "message_id": str(r.get("id") or "")}, raw, kept)
-            r["read"] = render(r.get("media") or "file", r.get("file_name") or "", await read_bytes(name, raw), kept)
-        return rows
+            await _keep_and_read(chat_id, r, raw, chat_title)
+    except Exception as exc:  # noqa: BLE001
+        for r in items:
+            _gave_up[(str(chat_id), int(r["id"]))] = time.time()
+        logger.warning("[files] background download for chat %s failed: %s", chat_id, _why(exc))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        for r in items:
+            _filling.pop((str(chat_id), int(r["id"])), None)
+
+
+async def _keep_and_read(chat_id: str, r: Dict[str, Any], raw: bytes, chat_title: str) -> None:
+    from . import filestore
+    media = r.get("media") or "file"
+    name = _file_name(r) or "file"
+    kept = save_image(chat_id, f"m{r.get('id')}", name, raw, float(r.get("at") or 0)) if is_image(media, name) else ""
+    who = r.get("name") or "?"
+    if r.get("is_bot") and r.get("username"):
+        who = f"{who} (@{r['username']}, a bot)"
+    # Files other bots post never reach a bot through the Bot API: this read is the only
+    # time Blatbot sees them, so they are kept here, before they are read.
+    stored = keep_in_store({"name": name}, chat_id, float(r.get("at") or 0),
+                           {"sender": who, "chat": chat_title or "", "message_id": str(r.get("id") or "")}, raw, kept)
+    read = await read_bytes(name, raw)
+    if stored and not read.startswith("("):
+        if kept:
+            filestore.read_later(stored, read)
+        else:
+            filestore.read_later(stored)           # the whole text, not the capped one
+    _mem[(str(chat_id), int(r["id"]))] = render(media, name, read, kept)
+    if len(_mem) > 500:
+        for k in list(_mem)[:100]:
+            _mem.pop(k, None)
+
+
+def _why(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}" if str(exc) else (
+        "timed out" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__)
 
 
 def _store_lines(store: Any, chat_key: str, since: float, before: float) -> List[str]:
@@ -536,14 +697,28 @@ async def recent_chat(chat_id: str, *, is_group: bool, store: Any, before: float
     """The last ~40 messages or ~6 hours of THIS chat (whichever is smaller, but never fewer
     than the last 20 however old), oldest first,
     with names, times and files as read. Before `before` (the message being answered,
-    shown separately). "" when there is nothing."""
+    shown separately). "" when there is nothing. The text never waits on files (see above);
+    when the account cannot be read quickly, Blatbot's own record stands in at once."""
     now = time.time()
     before = before or now + 1
     since = max(now - WINDOW_SECONDS, 0)
     lines: List[str] = []
     if is_group and str(chat_id).startswith("-"):
         try:
-            rows = await _account_window(chat_id, since, DOWNLOADS_PER_WINDOW, before)
+            rows = await _account_window(chat_id, since, before)
+            kept = _kept_files(chat_id)
+            wanted = _wanted_files(chat_id, rows, kept)
+            if wanted:
+                task = asyncio.ensure_future(_fill_files(chat_id, wanted))
+                for r in wanted:
+                    _filling[(str(chat_id), int(r["id"]))] = task
+                await asyncio.wait({task}, timeout=FILES_WAIT_S)   # not cancelled when it runs out
+                kept = _kept_files(chat_id)
+            else:
+                waiting = {t for (c, _), t in _filling.items() if c == str(chat_id)}
+                if waiting:
+                    await asyncio.wait(waiting, timeout=FILES_WAIT_S)
+                    kept = _kept_files(chat_id)
             for r in reversed(rows):
                 at = float(r.get("at") or 0)
                 if at >= before:
@@ -551,16 +726,14 @@ async def recent_chat(chat_id: str, *, is_group: bool, store: Any, before: float
                 who = r.get("name") or "?"
                 if r.get("is_bot") and r.get("username"):
                     who = f"{who} (@{r['username']}, bot)"
-                files = r.get("read") or _by_time.get((str(chat_id), int(at)), "")
-                if r.get("media") and not files:
-                    files = f"[{label(r['media'], r.get('file_name') or '')}, not read]"
+                files = _render_row_file(chat_id, r, kept) or _by_time.get((str(chat_id), int(at)), "")
                 text = (r.get("text") or "").strip()
                 body = "\n".join(x for x in (files, text) if x)
                 lines.append(f"{when(at)} {who}: {body}")
             lines = lines[-WINDOW_MESSAGES:]
         except Exception as exc:  # noqa: BLE001
             logger.warning("[files] could not read the chat through Aaron's account (%s); using Blatbot's own record",
-                           type(exc).__name__)
+                           _why(exc))
             lines = []
     if not lines and store is not None:
         try:
