@@ -129,3 +129,21 @@ def test_a_timeout_is_logged_with_its_reason(monkeypatch, caplog):
         asyncio.run(s._read_chat_context({"_context_chat": {"chat_id": CHAT, "is_group": True}}))
     assert s.chat_context == ""
     assert any("timed out after 0.1 s" in r.getMessage() for r in caplog.records)
+
+
+def test_a_file_the_store_already_holds_under_another_message_id_is_fetched_once(env):
+    """The store keeps one entry per file content and chat, under the message id it met it with first
+    (the Bot API's, not the account's), so the account's id is recorded and never fetched again."""
+    filestore.keep_bytes(b"quarterly plan", original_name="plan.txt", channel="telegram", chat_id=f"tg:{CHAT}",
+                         message_id="777")
+
+    async def go():
+        await _chat()
+        for task in list(chatfiles._filling.values()):
+            await task
+        assert env.files == 1
+        for d in (chatfiles._mem, chatfiles._filling, chatfiles._gave_up):
+            d.clear()
+        out = await _chat()
+        assert env.files == 1 and "plan.txt" in out
+    asyncio.run(go())
