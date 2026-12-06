@@ -24,7 +24,7 @@ from . import settings as _settings
 from .jevagent import JevAgent, enabled as jev_agent_enabled
 from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
-from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
+from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
 from .scopes import DEFAULT_SCOPES, needs_asking
 from .store import Person, Request, Store, TaskRequired, task_key
 from .schedules import ScheduleService, starts_unasked
@@ -1015,7 +1015,7 @@ class GateSession:
         except Exception:
             logger.exception("[gate %s] could not read the sender's role", self.chat_id)
             return []
-        return [sc for sc in SCOPES if sc in role_scopes]
+        return [sc for sc in SCOPES if sc in role_scopes and sc not in OWNER_ONLY_SCOPES]
 
     async def jev_scopes(self, out: RouterOutput, strict: bool = False,
                          owner_generous: bool = True,
@@ -1086,6 +1086,8 @@ class GateSession:
             # A member with a role has everything that role allows on every run. What the
             # judgment adds beyond the role is the part that still waits for the owner.
             chosen = list(dict.fromkeys(list(chosen) + standing))
+        # Owner-only scopes never reach anyone else's request, not even as something to ask him for.
+        chosen = [sc for sc in chosen if sc not in OWNER_ONLY_SCOPES]
         if set(chosen) != set(out.request.scopes):
             logger.info("[gate %s] scopes: router %s -> jev %s", self.chat_id, out.request.scopes, chosen)
         out.request.scopes = chosen
@@ -4133,6 +4135,20 @@ class GateSessionManager:
             role_scopes = set()
         in_group = knowledge.chat_is_group(self.store, req.chat_id)
         owner_asked = self._asked_by_owner(req)
+        if not owner_asked and any(s in OWNER_ONLY_SCOPES for s in wanted):
+            # Owner-only access (passing messages into his Claude sessions) is never asked of
+            # Aaron for someone else's request: refused to the run, nothing sent to him.
+            barred = [s for s in wanted if s in OWNER_ONLY_SCOPES]
+            wanted = [s for s in wanted if s not in OWNER_ONLY_SCOPES]
+            status = dict(status)
+            status["access_refused"] = list(dict.fromkeys(list(status.get("access_refused") or []) + barred))
+            logger.info("[gate] #%s owner-only access %s refused for someone else's request", req.id, ", ".join(barred))
+            if not wanted:
+                saved = {**((self.store.get_request(req.id) or req).status or {}), **status}
+                saved.pop("access_request", None)
+                self.store.set_state(req.id, "running", status=saved)
+                return ("Not available: " + ", ".join(LABELS.get(s, s) for s in barred) + " is Aaron's own and only "
+                        "for his own requests. Continue with what you have; do not ask for it again.")
         covered = [s for s in wanted if s in DEFAULT_SCOPES or not (in_group and knowledge.is_vault_scope(s)) and (
                    s in role_scopes or owner_asked or (_owner_request(self, req) and s not in EXPLICIT_ONLY_SCOPES))]
         uncovered = [s for s in wanted if s not in covered]

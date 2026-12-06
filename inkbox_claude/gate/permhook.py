@@ -85,6 +85,8 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         return "allow", "", ""
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
+    if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
     if name.startswith("mcp__host__admin_") and not from_owner:
         return "deny", f"Only Aaron, as the verified commander, can change {_ASSISTANT}'s own settings.", "commander_only"
     if name not in allowed_set:
@@ -153,7 +155,7 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     if name == "mcp__host__request_access":
         if int((req.status or {}).get("access_ask_count") or 0) >= 2:
             return "deny", "You have already asked twice; finish with what you have.", "access"
-        choices = hosttools.access_choices(req)
+        choices = hosttools.access_choices(req, bool(from_owner) or hosttools.owner_asked_request(manager, req))
         names = args.get("access")
         if not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names):
             return "deny", "Give one or more exact access names.", "access"

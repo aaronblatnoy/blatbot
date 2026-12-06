@@ -721,6 +721,9 @@ class Executor:
                         f"Call request_access with access [\"{scope}\"] and one sentence saying why. "
                         "Then stop and say you are waiting. Do not try another route to the same data."))
                 return PermissionResultDeny(message=f"{tool_name} is outside this task's scope; do not retry it.")
+            if tool_name == "mcp__host__claude_session_send" and not owner_asked:
+                denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
+                return PermissionResultDeny(message="Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.")
             if tool_name == "mcp__host__claude_sessions" and not owner_asked:
                 # Aaron's own Claude Code sessions: even if a role was ever handed the scope, only the
                 # verified commander's own run may call it.

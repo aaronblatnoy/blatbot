@@ -170,11 +170,17 @@ systems:
   claude_sessions:
     description: 'What Aaron''s own Claude Code sessions are doing (''what is claude doing'', ''what are my sessions up
       to'', the Claude on his Mac, the Claude on the server): which are active, working or idle, his latest ask in each,
-      what each last did. Read-only. Not the code itself (that is migreat_code), not the server''s status, not a
-      Blatbot run, not the web.'
+      what each last did; and passing a message from Aaron into one of them (''tell the session that ...'', ''tell that
+      claude ...'', ''pass this to the migreat session''). Not the code itself (that is migreat_code), not the server''s
+      status, not a Blatbot run, not the web.'
     always:
     - claude_sessions_read
-    leaves: {}
+    leaves:
+      claude_sessions_write:
+        question: 'Pass a message from Aaron into one of his own Claude Code sessions (''tell the session that ...'',
+          ''tell that claude ...'', ''pass this to the migreat session'').'
+        grants:
+        - claude_sessions_write
   stored_files:
     description: 'Every file people sent Blatbot (photos, screenshots, PDFs, documents, decks, sheets, voice notes)
       on iMessage, SMS, email, WhatsApp and Telegram, kept as the original with who sent it, where, when and its
@@ -800,7 +806,8 @@ scopes:
   claude_sessions_read:
     description: 'see what Aaron''s own Claude Code sessions are up to, on his Mac and on the server: which are active,
       working or idle, his latest ask in each, a short gist of what each last did, and one session in more detail.
-      Read-only, short excerpts, Aaron only (never granted to anyone else). Not the server''s status, not the web.'
+      Only reads them (passing a message into one is claude_sessions_write), short excerpts, Aaron only (never granted
+      to anyone else). Not the server''s status, not the web.'
     label: 'see what your Claude sessions are doing'
     ask: 'see what your Claude sessions are doing'
     synonyms:
@@ -831,6 +838,24 @@ scopes:
     - mcp__host__search_stored_files
     - mcp__host__read_stored_file
     - mcp__host__post_stored_file
+  claude_sessions_write:
+    description: 'pass a message from Aaron into one of his own live Claude Code sessions, on his Mac or on the server,
+      so that session takes it as its next message (''tell the session that ...'', ''tell that claude ...'', ''pass
+      this to the migreat session''). His own words only, marked as from him. Aaron''s own requests only: never
+      granted to anyone else and never asked for on anyone else''s behalf. Not a message to a person.'
+    label: 'pass a message into your Claude session'
+    ask: 'pass a message into your Claude session'
+    synonyms:
+    - tell the session
+    - tell that claude
+    - tell claude that
+    - pass this to the session
+    - send this to my claude session
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__claude_session_send
   migreat_code_read:
     description: 'read Aaron''s own Migreat code (Definite Optimists repositories: frontend, backend, ui, legal,
       pomerado, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.
