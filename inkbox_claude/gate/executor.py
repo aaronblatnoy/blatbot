@@ -470,6 +470,9 @@ class Executor:
         # session as further user turns (see steer()). None in the queue closes the input.
         self._steers: Dict[int, "asyncio.Queue[Optional[str]]"] = {}
         self._steers_closed: set = set()
+        # request id -> messages folded in before that request's run opened its input
+        # (it was still being prepared); the queue starts with them when it opens.
+        self._held: Dict[int, List[str]] = {}
 
     def _open_steer_queue(self, req: Request) -> Optional["asyncio.Queue[Optional[str]]"]:
         """A live-input queue for an ordinary request. A scheduled run takes its prompt
@@ -479,6 +482,8 @@ class Executor:
         q: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
         self._steers[req.id] = q
         self._steers_closed.discard(req.id)
+        for text in self._held.pop(req.id, []):
+            q.put_nowait(text)
         return q
 
     def _close_steer_queue(self, request_id: int) -> None:
@@ -498,6 +503,24 @@ class Executor:
             return False
         q.put_nowait(str(text))
         return True
+
+    def hold_steer(self, request_id: int, text: str) -> bool:
+        """A message for a request this process has accepted but whose run has not opened
+        its input yet: kept, and given to the run as its next turn the moment it opens.
+        The caller checks the request is in flight here. False once that run has closed
+        its input (it is finishing), exactly like steer()."""
+        if not str(text or "").strip() or request_id in self._steers_closed:
+            return False
+        q = self._steers.get(request_id)
+        if q is not None:
+            q.put_nowait(str(text))
+            return True
+        self._held.setdefault(request_id, []).append(str(text))
+        return True
+
+    def drop_held(self, request_id: int) -> List[str]:
+        """Whatever was folded in for a request that never opened its input."""
+        return self._held.pop(request_id, [])
 
     async def _steerable_stream(self, request_id: int, first: Any, q: "asyncio.Queue[Optional[str]]",
                                 closing_texts: List[str]):
@@ -1171,7 +1194,10 @@ class Executor:
 
         eff_timeout_s = self.voice_timeout_s if req.mode == "voice" else self.timeout_s
         go_task = asyncio.ensure_future(_go())
-        go_task.add_done_callback(lambda _t, _rid=req.id: self._steers.pop(_rid, None))
+        def _run_closed(_t: Any, _rid: int = req.id) -> None:
+            self._steers.pop(_rid, None)
+            self._steers_closed.add(_rid)
+        go_task.add_done_callback(_run_closed)
         try:
             result = await asyncio.wait_for(asyncio.shield(go_task), timeout=eff_timeout_s)
         except asyncio.CancelledError:

@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 TYPESAFE_URL = "https://api.typesafe.ai/v1/systemone"
 NEW = "new_task"
 NO_TASK = "no_task"
+STEER_PARALLEL = "parallel"
 LEDGER_FLAT_SCORE_MAX = 40
 
 
@@ -989,6 +990,100 @@ class TaskPicker:
         logger.info("event judgment: kind=%s (%.2f) waiting_on=%s (%.2f) resolves=%.2f", kind, kc, wo, wc, res)
         return {"kind": kind if kc >= self.min_confidence else None, "kind_conf": kc, "raw_kind": kind,
                 "waiting_on": wo if wc >= self.min_confidence else None, "resolves_task": res, "reason": "ok"}
+
+    async def judge_steer_or_parallel(self, *, message: str, sender_label: str,
+                                      runs: List[Dict[str, Any]], history: List[Dict[str, Any]],
+                                      in_group: bool = False, addressed: bool = False) -> Dict[str, Any]:
+        """A message arrived while work from this chat is still in progress. Does it belong
+        inside one of those runs (it corrects, adds to, redirects or answers that work: a
+        steer), or is it an ask of its own that should run alongside them (parallel)?
+
+        `runs` are the in-progress requests this sender may steer, each a dict with id,
+        asked, summary, asked_by, started, asked_seconds_ago, seconds_since_last_message
+        and doing_now. The gap in time is an input to weigh, never a cutoff.
+
+        Returns {"choice": "R<id>" | "parallel", "steer_id": int | None, "confidence",
+        "probabilities", "reason"}. A steer is returned only above GATE_STEER_MIN; below
+        it, and whenever the call fails, the answer is parallel: a missed steer costs a
+        duplicate answer, a wrong steer corrupts a run."""
+        parallel = {"choice": STEER_PARALLEL, "steer_id": None, "confidence": 0.0, "probabilities": {}}
+        if not self.api_key or not runs:
+            return dict(parallel, reason="disabled")
+
+        def ago(seconds: Any) -> str:
+            s = max(0, int(float(seconds or 0)))
+            return f"{s} seconds ago" if s < 120 else _age(s)
+
+        options: Dict[str, Any] = {}
+        for r in runs[:6]:
+            options[f"R{r['id']}"] = {
+                "meaning": "new_message belongs inside this work already in progress: steer it.",
+                "what_was_asked": str(r.get("asked") or "")[:600],
+                "short_title": str(r.get("summary") or "")[:200],
+                "asked_by": r.get("asked_by") or "the same person",
+                "state": ("working on it now" if r.get("started")
+                          else "accepted, not started yet (still being prepared)"),
+                "asked": ago(r.get("asked_seconds_ago")),
+                "last_message_on_this_work": ago(r.get("seconds_since_last_message")),
+                "doing_now": str(r.get("doing_now") or "")[:300],
+            }
+        options[STEER_PARALLEL] = (
+            "new_message is an ask of its own: a separate question or job that can be answered or "
+            "done fully without the work in progress, even when it is about the same subject, company "
+            "or person. It runs by itself, alongside the work already going.")
+        state = {
+            "sender": sender_label,
+            "in_a_group_chat": bool(in_group),
+            "opens_by_naming_the_assistant": bool(addressed),
+            "conversation_so_far": [f"[{m.get('kind')}] {str(m.get('text') or '')[:300]}" for m in history[-8:]],
+            "new_message": message,
+        }
+        body = {"state": state, "model": self.model, "questions": {"route": {
+            "type": "choice",
+            "instructions": {
+                "question": "While the work listed in the options is in progress, `new_message` arrived from "
+                            "the same chat. Does it belong inside one of those runs, or is it its own ask?",
+                "how_to_decide": [
+                    "Choose a run when `new_message` only makes sense as part of that work: it corrects it, "
+                    "adds a detail or a constraint, narrows or widens it, changes how it is done, reacts to "
+                    "what it has produced so far (\"however\", \"but\", \"be more\", \"not what I wanted\", "
+                    "\"also include\"), answers something it was waiting on, or repeats the same ask.",
+                    f"Choose {STEER_PARALLEL} when `new_message` stands on its own: a different question or job "
+                    "whose answer does not depend on that run's result. Two different questions about the same "
+                    "topic, product or company are two asks, not one.",
+                    "With several runs, pick the one the message is about; a message about none of them is "
+                    f"{STEER_PARALLEL}.",
+                    "The times are evidence, not a rule: a message seconds after an ask is more likely a "
+                    "fragment or correction of it, a message long after is more likely new, but a short gap "
+                    "never turns an independent question into part of another run.",
+                    f"When unsure, choose {STEER_PARALLEL}.",
+                ],
+            },
+            "criteria": options,
+        }}}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                r = await client.post(TYPESAFE_URL, headers={"Authorization": f"Bearer {self.api_key}"}, json=body)
+                r.raise_for_status()
+                ans = r.json()["answers"]["route"]
+        except Exception as exc:
+            logger.warning("steer judgment via TypeSafe failed: %s; running in parallel", exc)
+            return dict(parallel, reason=f"error: {exc}")
+        choice = str(ans.get("choice") or "")
+        conf = float(ans.get("confidence") or 0.0)
+        probs = ans.get("probabilities") or {}
+        floor = float(_settings.get("GATE_STEER_MIN"))
+        top = sorted(probs.items(), key=lambda kv: -float(kv[1] or 0))[:4]
+        gaps = {f"R{r['id']}": int(float(r.get("seconds_since_last_message") or 0)) for r in runs[:6]}
+        if choice.startswith("R") and choice[1:].isdigit() and choice in options and conf >= floor:
+            logger.info("steer judgment: steer %s (conf %.2f, floor %.2f) gaps=%s top=%s",
+                        choice, conf, floor, gaps, top)
+            return {"choice": choice, "steer_id": int(choice[1:]), "confidence": conf,
+                    "probabilities": probs, "reason": "ok"}
+        logger.info("steer judgment: parallel (pick %s conf %.2f, floor %.2f) gaps=%s top=%s",
+                    choice or "-", conf, floor, gaps, top)
+        return {"choice": STEER_PARALLEL, "steer_id": None, "confidence": conf, "probabilities": probs,
+                "reason": "ok" if choice == STEER_PARALLEL else "undecided"}
 
     async def plan_lookup(self, *, message: str, history: List[Dict[str, Any]], sender_label: str,
                           in_view_titles: List[str], candidates: List[str]) -> Dict[str, Any]:

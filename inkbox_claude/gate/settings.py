@@ -146,6 +146,10 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "GATE_PARALLEL_PICK_MIN", "kind": "number", "default": 0.8, "min": 0, "max": 1,
      "step": 0.05, "group": "Engine", "label": "Confidence for a separate request",
      "help": "Task picks below this confidence keep steering the latest running request."},
+    {"name": "GATE_STEER_MIN", "kind": "number", "default": 0.6, "min": 0, "max": 1,
+     "step": 0.05, "group": "Engine", "label": "Confidence to steer a running request",
+     "help": "A message that arrives while work is in progress steers that work only when the "
+             "steer judgment is at least this sure; otherwise it runs in parallel."},
     {"restart": True, "name": "GATE_EXECUTOR", "kind": "choice", "default": "claude", "choices": ["claude", "jev"],
      "group": "Engine", "label": "Which engine does the work",
      "help": "claude is Claude Code, slower and broader. jev is the typed-judgment agent, "
