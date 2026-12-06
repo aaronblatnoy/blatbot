@@ -46,7 +46,7 @@ MEDIA_DIR = Path(os.getenv("BLATBOT_MEDIA_DIR") or (Path.home() / "blatbot" / "m
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 IMAGE_MARK = "image file: "
 _IMAGE_RE = re.compile(r"image file: (/\S+?\.(?:jpg|jpeg|png|webp|gif))", re.IGNORECASE)
-DOWNLOADS_PER_WINDOW = 3               # files read through Aaron's account per context build
+DOWNLOADS_PER_WINDOW = 12              # files fetched in the background per context build (the whole window, once)
 TZ = ZoneInfo("America/New_York")
 
 _GONDROID = Path(__file__).resolve().parents[1] / "deploy" / "gondroid" / "gondroid.py"
@@ -426,7 +426,7 @@ def reply_block(reply: Dict[str, Any], rendered_files: str) -> str:
 FILES_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_FILES_WAIT_S") or 5)    # all files together, per turn
 WINDOW_READ_S = float(os.getenv("BLATBOT_CONTEXT_READ_S") or 12)        # the account read of the text
 ACCOUNT_LOCK_WAIT_S = float(os.getenv("BLATBOT_CONTEXT_LOCK_WAIT_S") or 3)
-FILL_TIMEOUT_S = float(os.getenv("BLATBOT_CONTEXT_FILL_S") or 150)      # a background download run
+FILL_TIMEOUT_S = float(os.getenv("BLATBOT_CONTEXT_FILL_S") or 420)      # a background download run
 FILL_PER_FILE_S = float(os.getenv("BLATBOT_CONTEXT_FILE_S") or 45)
 GIVE_UP_S = 600.0                                                         # a failed file is not retried sooner
 NOT_READ_YET = "(not read yet; being read now)"
