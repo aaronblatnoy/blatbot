@@ -131,7 +131,7 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
 }
 from . import ccsessions as _ccsessions  # noqa: E402
 from . import ledgerfiles as _ledgerfiles  # noqa: E402
-if _ledgerfiles.registered():   # Gondroid only (TELEGRAM_LEDGER + LEDGER_FILES); never registered for Blatbot
+if _ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every file received (filestore.py)
     VIRTUAL_TOOLS[_ledgerfiles.SEARCH_TOOL] = {"description": _ledgerfiles.SEARCH_DESCRIPTION, "schema": _ledgerfiles.SEARCH_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.READ_TOOL] = {"description": _ledgerfiles.READ_DESCRIPTION, "schema": _ledgerfiles.READ_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.POST_TOOL] = {"description": _ledgerfiles.POST_DESCRIPTION, "schema": _ledgerfiles.POST_SCHEMA}
@@ -358,9 +358,9 @@ class ToolBox:
             return await asyncio.to_thread(hosttools.memory_search, args, self._memory_groups)
         if name in _ledgerfiles.TOOLS and name in VIRTUAL_TOOLS:
             if name == _ledgerfiles.SEARCH_TOOL:
-                return await asyncio.to_thread(_ledgerfiles.search, args)
+                return await asyncio.to_thread(_ledgerfiles.search, args, self._manager, self._request)
             if name == _ledgerfiles.READ_TOOL:
-                return await _ledgerfiles.read(args)
+                return await _ledgerfiles.read(args, self._manager, self._request)
             return await _ledgerfiles.post(args, self._manager, self._request)
         if name in _coderead.SPECS:
             return await asyncio.to_thread(_coderead.SPECS[name][2], args or {})

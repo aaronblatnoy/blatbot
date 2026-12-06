@@ -1578,7 +1578,8 @@ def test_host_read_scope_maps_to_the_status_tool():
     from inkbox_claude.gate.scopes import tools_for
     from inkbox_claude.gate import hosttools
     # Reading public web pages is every run's (scopes.DEFAULT_SCOPES); the rest is host_read's own.
-    web = {t for t in tools_for([]) if not t.startswith("mcp__host__")}
+    from inkbox_claude.gate import ledgerfiles
+    web = {t for t in tools_for([]) if not t.startswith("mcp__host__")} | set(ledgerfiles.TOOLS)
     assert "WebSearch" in web
     assert [t for t in tools_for(["host_read"]) if t not in web] == ["mcp__host__host_status", "mcp__host__rows_where",
                                        "mcp__host__set_followup", "mcp__host__cancel_followup",

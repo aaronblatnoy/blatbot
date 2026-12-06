@@ -12,7 +12,15 @@ tools let a run find, read and post those files:
   post_stored_file     posts the original file into the chat the request came from, and only there,
                        through the ledger's guarded send_document.
 
-Registered only when TELEGRAM_LEDGER and LEDGER_FILES are on, so Blatbot never sees them.
+The same three tools, same names and behaviour, work on either store:
+
+  Gondroid (TELEGRAM_LEDGER and LEDGER_FILES on): the ledger's files, seen by every run (the team's
+           chats are shared), posted through the ledger's guarded send_document.
+  Blatbot  (any other instance, FILE_STORE on by default): the channel file store
+           (inkbox_claude/filestore.py), every file received on iMessage, SMS, email, WhatsApp and
+           Telegram. Aaron's own requests (the verified sender, as access asks judge it) see every
+           file; anyone else's request sees only the files sent in the chat it was asked in. A file
+           is posted back only into that same chat, through the gateway's normal send.
 """
 
 from __future__ import annotations
@@ -39,9 +47,18 @@ def _flag(name: str) -> bool:
     return (os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def registered() -> bool:
-    """Whether the tools exist in this instance at all (Gondroid's profile turns both on)."""
+def ledger_mode() -> bool:
+    """Gondroid: the tools read the ledger's files."""
     return _flag("TELEGRAM_LEDGER") and _flag("LEDGER_FILES")
+
+
+def registered() -> bool:
+    """Whether the tools exist in this instance at all: the ledger's files (Gondroid) or the
+    channel file store (Blatbot, unless FILE_STORE=0)."""
+    if ledger_mode():
+        return True
+    from .. import filestore
+    return filestore.enabled()
 
 
 SEARCH_DESCRIPTION = (
@@ -96,6 +113,43 @@ GUIDANCE = (
     "post_stored_file, then say in one line which file it was. Never say you cannot open or do not have a "
     "file before you have searched for it.")
 
+# Blatbot's wording: the same tools over every file it received, on every channel.
+STORE_SEARCH_DESCRIPTION = (
+    "SEARCH THE FILES PEOPLE SENT BLATBOT (photos, screenshots, PDFs, documents, decks, sheets, voice notes) on "
+    "iMessage, SMS, email, WhatsApp and Telegram. Every file received is kept. Words are matched against the file "
+    "name, who sent it, the chat, the date and the text inside the file. Optional sender and date filters. Returns "
+    "each match's stored_name (for read_stored_file and post_stored_file), original name, sender, chat, date and a "
+    "matching snippet. An empty query lists the newest files. Aaron's own requests see every file; anyone else "
+    "sees only the files sent in the chat they asked in.")
+STORE_READ_DESCRIPTION = (
+    "READ A STORED FILE someone sent: the text read out of it (a document's text, a photo's description and "
+    "visible text). Give the stored_name search_stored_files printed. Long files come in pages; pass the offset it "
+    "gives to continue.")
+STORE_POST_DESCRIPTION = (
+    "POST A STORED FILE (the original photo, PDF, document) into this chat, the one the request came from. Use it "
+    "when someone asks to send, share, forward or resend a file that was sent before. Give the stored_name "
+    "search_stored_files printed. It can post only here.")
+STORE_PURPOSE = {
+    SEARCH_TOOL: "FIND A FILE SOMEONE SENT (a photo, screenshot, PDF, document, deck, voice note) on any channel: by "
+                 "its name, who sent it, when, or words inside it. Use it first whenever someone asks for a file or "
+                 "anything that was sent.",
+    READ_TOOL: "READ A STORED FILE'S TEXT by the stored_name search_stored_files printed. Read-only.",
+    POST_TOOL: "POST A STORED FILE INTO THIS CHAT (send, share, forward the original file) by its stored_name. Only "
+               "into the chat the request came from.",
+}
+STORE_GUIDANCE = (
+    "STORED FILES: every file people sent (photos, screenshots, PDFs, documents, decks, voice notes, on iMessage, "
+    "SMS, email, WhatsApp and Telegram) is kept. Whenever someone asks for a file, a document, a photo or anything "
+    "that was sent, call search_stored_files first (with words from the ask: a person, a topic, a kind of file). "
+    "Read it with read_stored_file. When they ask to send, share or forward it, post the file itself with "
+    "post_stored_file, then say in one line which file it was. Never say you cannot open or do not have a file "
+    "before you have searched for it.")
+
+
+def guidance() -> str:
+    return GUIDANCE if ledger_mode() else STORE_GUIDANCE
+
+
 # Words that name a kind of document: asking for one also matches the others.
 _KIND = ["writeup", "write", "debrief", "memo", "summary", "notes", "note", "recap", "report", "doc", "document",
          "brief", "readout"]
@@ -114,8 +168,41 @@ team all with about on is was what which his her their its s up""".split())
 
 
 def _lib() -> Any:
-    from .. import teamledger
-    return teamledger.lib()
+    """The store the tools read: the ledger (gondroid.py as configured by teamledger) or the
+    channel file store. Both have the same index, text cache and readers."""
+    if ledger_mode():
+        from .. import teamledger
+        return teamledger.lib()
+    from .. import filestore
+    return filestore
+
+
+def _path(mod: Any, stored: str, ent: Dict[str, Any]) -> str:
+    return str(ent.get("path") or os.path.join(mod.FILES_DIR, stored))
+
+
+def _visible(manager: Any, request: Any) -> Optional[Any]:
+    """None when the request may see every stored file, else a test an index entry must pass.
+    The ledger's files are the team's, seen by every run. In the channel store, Aaron's own
+    request sees everything; anyone else's only what was sent in the chat it was asked in."""
+    if ledger_mode():
+        return None
+    if request is not None and manager is not None:
+        for fn in ("_asked_by_owner", "_is_owner_request"):
+            check = getattr(manager, fn, None)
+            try:
+                if callable(check) and check(request):
+                    return None
+            except Exception:  # noqa: BLE001
+                pass
+    chat = str(getattr(request, "chat_id", "") or "")
+    return lambda ent: bool(chat) and str(ent.get("chat_id") or "") == chat
+
+
+def _index(mod: Any, manager: Any = None, request: Any = None) -> Dict[str, Any]:
+    idx = mod.load_index()
+    ok = _visible(manager, request)
+    return idx if ok is None else {k: v for k, v in idx.items() if ok(v)}
 
 
 def _tokens(q: str) -> List[str]:
@@ -132,7 +219,7 @@ def _transcript_texts(mod: Any) -> Dict[str, str]:
     """Original file name -> the text the ledger read from it, from the chat transcripts (photos mostly)."""
     out: Dict[str, str] = {}
     try:
-        names = os.listdir(mod.TX_DIR)
+        names = os.listdir(getattr(mod, "TX_DIR", "") or "")
     except OSError:
         return out
     for n in names:
@@ -168,7 +255,7 @@ def text_for_search(mod: Any, stored: str, ent: Dict[str, Any], tx: Dict[str, st
     if os.path.exists(none_mark):
         return ""     # no text layer: tried once; read_stored_file still tries the full read (scans by vision)
     try:
-        with open(os.path.join(mod.FILES_DIR, stored), "rb") as f:
+        with open(_path(mod, stored, ent), "rb") as f:
             data = f.read()
         text = (mod.file_text(name, data) or "").strip()
     except Exception as exc:  # noqa: BLE001
@@ -247,11 +334,12 @@ def rank(idx: Dict[str, Dict[str, Any]], texts: Dict[str, str], query: str, send
     return out
 
 
-def search(args: Dict[str, Any]) -> str:
+def search(args: Dict[str, Any], manager: Any = None, request: Any = None) -> str:
     mod = _lib()
-    idx = mod.load_index()
+    idx = _index(mod, manager, request)
     if not idx:
-        return "No files are stored yet."
+        return "No files are stored yet." if ledger_mode() or not mod.load_index() else \
+            "No files were sent in this chat."
     try:
         limit = max(1, min(30, int(args.get("limit") or 8)))
     except (TypeError, ValueError):
@@ -271,8 +359,8 @@ def search(args: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _resolve(mod: Any, name: str) -> Optional[str]:
-    idx = mod.load_index()
+def _resolve(mod: Any, name: str, manager: Any = None, request: Any = None) -> Optional[str]:
+    idx = _index(mod, manager, request)
     name = os.path.basename((name or "").strip())
     if name in idx:
         return name
@@ -280,9 +368,9 @@ def _resolve(mod: Any, name: str) -> Optional[str]:
     return same[0] if same else None
 
 
-async def read(args: Dict[str, Any]) -> str:
+async def read(args: Dict[str, Any], manager: Any = None, request: Any = None) -> str:
     mod = _lib()
-    stored = _resolve(mod, str(args.get("stored_name") or ""))
+    stored = _resolve(mod, str(args.get("stored_name") or ""), manager, request)
     if not stored:
         return "No stored file by that name. Use the stored_name search_stored_files printed."
     ent = mod.load_index()[stored]
@@ -293,7 +381,7 @@ async def read(args: Dict[str, Any]) -> str:
             return (f"{name} is audio or video, sent by {ent.get('sender')} on {ent.get('date')}. It is kept but "
                     "not transcribed; post_stored_file can post it.")
         try:
-            with open(os.path.join(mod.FILES_DIR, stored), "rb") as f:
+            with open(_path(mod, stored, ent), "rb") as f:
                 data = f.read()
             text = (await mod.extract(name, data)).strip()
         except Exception as exc:  # noqa: BLE001
@@ -336,6 +424,8 @@ def _request_chat(manager: Any, request: Any) -> Optional[str]:
 
 
 async def post(args: Dict[str, Any], manager: Any, request: Any) -> str:
+    if not ledger_mode():
+        return await _post_from_store(args, manager, request)
     from .. import teamledger
     if not teamledger.files_enabled():
         return "Posting stored files is off."
@@ -356,3 +446,61 @@ async def post(args: Dict[str, Any], manager: Any, request: Any) -> str:
         return f"Could not post {name} just now ({type(exc).__name__})."
     logger.info("[ledgerfiles] #%s posted stored file %s", getattr(request, "id", "?"), stored)
     return f"Posted {name} in this chat. Do not post it again; say in one line which file it was."
+
+
+async def _post_from_store(args: Dict[str, Any], manager: Any, request: Any) -> str:
+    """Blatbot: the stored original, sent into the chat the request came from (the requester's own
+    destination, as a reply), on whatever channel that chat is on. Under its original name, so the
+    media directory's file names never go out."""
+    import shutil
+    from .. import filestore
+    if not filestore.enabled():
+        return "Posting stored files is off."
+    if manager is None or request is None or getattr(request, "schedule_id", None):
+        return "This request did not come from a chat, so there is nowhere to post the file."
+    mod = _lib()
+    stored = _resolve(mod, str(args.get("stored_name") or ""), manager, request)
+    if not stored:
+        return "No stored file by that name. Use the stored_name search_stored_files printed."
+    ent = mod.load_index()[stored]
+    name = ent.get("original_name") or stored
+    from . import outcomes
+    try:
+        dest = outcomes._to_requester(manager, request, None)
+    except Exception:  # noqa: BLE001
+        dest = None
+    if not dest or not dest.get("requester"):
+        return "This request did not come from a chat, so there is nowhere to post the file."
+    src = _path(mod, stored, ent)
+    if not os.path.isfile(src):
+        return f"The original of {name} is no longer on disk."
+    outdir = os.path.join(filestore.store_dir(), "outgoing", stored)
+    out = os.path.join(outdir, filestore.safe_name(name))
+    try:
+        os.makedirs(outdir, exist_ok=True)
+        if not os.path.exists(out):
+            shutil.copyfile(src, out)
+    except OSError as exc:
+        return f"Could not prepare {name} to post ({type(exc).__name__})."
+    meta = dict(dest.get("meta") or {})
+    meta["generated_images"] = [out]
+    if dest.get("mode") == "email":
+        meta.setdefault("subject", name)
+    from .manager import HELD_FOR_AARON
+    try:
+        result = await manager.send(dest["target"], name, dest["mode"], meta, chat_id=dest["record"],
+                                    record=False, kind="reply")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[ledgerfiles] post of %s failed: %s", stored, type(exc).__name__)
+        return f"Could not post {name} just now ({type(exc).__name__})."
+    if result is HELD_FOR_AARON:
+        return f"{name} is held for Aaron's yes before it goes out. Do not post it again."
+    logger.info("[ledgerfiles] #%s posted stored file %s", getattr(request, "id", "?"), stored)
+    return f"Posted {name} in this chat. Do not post it again; say in one line which file it was."
+
+
+if not ledger_mode():
+    # Blatbot: the descriptions the tools are registered with speak of every channel, not a team's chats.
+    SEARCH_DESCRIPTION, READ_DESCRIPTION, POST_DESCRIPTION = (STORE_SEARCH_DESCRIPTION, STORE_READ_DESCRIPTION,
+                                                              STORE_POST_DESCRIPTION)
+    PURPOSE = dict(STORE_PURPOSE)

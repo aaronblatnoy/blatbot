@@ -24,6 +24,9 @@ where_things_live:
 - 'What Aaron''s Claude Code sessions are doing (the Claude on his Mac and the Claude on the server: which are active,
   working or idle, what he last asked each, what each last did): the Claude sessions reader. Not the server''s status,
   not Blatbot''s own runs, not the web.'
+- 'Files people sent Blatbot (photos, screenshots, PDFs, documents, decks, voice notes) on iMessage, SMS, email,
+  WhatsApp or Telegram: the stored files, found with search_stored_files, read with read_stored_file and sent back
+  into the chat with post_stored_file. Every file received is kept. Not Drive, not the vault, not the web.'
 - 'What Aaron has written down for himself (notes on his projects, people, decisions, preferences, how something
   was set up, daily notes): his second brain, the Obsidian vault. Not Drive, not the public web.'
 - 'What happened in earlier conversations with Blatbot, on any channel (who someone is, what they asked for, what
@@ -171,6 +174,13 @@ systems:
       Blatbot run, not the web.'
     always:
     - claude_sessions_read
+    leaves: {}
+  stored_files:
+    description: 'Every file people sent Blatbot (photos, screenshots, PDFs, documents, decks, sheets, voice notes)
+      on iMessage, SMS, email, WhatsApp and Telegram, kept as the original with who sent it, where, when and its
+      text. For any ask about a file, a photo or a document someone sent. Not Drive, not the vault, not the web.'
+    always:
+    - stored_files
     leaves: {}
   migreat_code:
     description: 'Aaron''s own code: the source of Migreat (Definite Optimists), his immigration app. The frontend
@@ -804,6 +814,23 @@ scopes:
     explicit_only: true
     tools:
     - mcp__host__claude_sessions
+  stored_files:
+    description: 'find, read and post the files people sent Blatbot on any channel (every one is kept, with who sent
+      it, where, when, and its text). Aaron sees every file; anyone else only the files sent in the chat they asked
+      in. Posting goes only into the chat the request came from.'
+    label: find and send back the files people sent
+    ask: 'find, read and send back the files people sent'
+    synonyms:
+    - send the file
+    - the photo I sent
+    - the pdf
+    - the document
+    - the screenshot
+    read: false
+    tools:
+    - mcp__host__search_stored_files
+    - mcp__host__read_stored_file
+    - mcp__host__post_stored_file
   migreat_code_read:
     description: 'read Aaron''s own Migreat code (Definite Optimists repositories: frontend, backend, ui, legal,
       pomerado, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.

@@ -503,8 +503,10 @@ _generated_tools_for = tools_for
 # never on its own a reason to ask Aaron. browser_act, sends, Drive, mail and the rest keep
 # their approval rules.
 DEFAULT_SCOPES: List[str] = [s for s in ("web", "browser_read") if s in SCOPES]
-# Gondroid (LEDGER_FILES): the files posted in the team's own chats are every run's too, for the
-# owner and for the team role alike; posting one goes only into the chat the request came from.
+# Stored files are every run's too: on Gondroid (LEDGER_FILES) the files posted in the team's own
+# chats, for the owner and the team role alike; on Blatbot every file received, where the tools
+# themselves hold anyone but Aaron to the files of the chat they asked in. Posting one goes only
+# into the chat the request came from.
 from . import ledgerfiles as _ledgerfiles  # noqa: E402
 if _ledgerfiles.registered() and _ledgerfiles.SCOPE in SCOPES:
     DEFAULT_SCOPES.append(_ledgerfiles.SCOPE)

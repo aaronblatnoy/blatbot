@@ -34,6 +34,10 @@ os.environ.setdefault("GATE_HOLD_SENDS_TO_OTHERS", "0")
 os.environ["GATE_FEEDS"] = "0"
 # The FYI copy is off by default since 2026-11-18; the old tests still exercise that path.
 os.environ.setdefault("GATE_FYI_INBOUND", "1")
+# The file store (inkbox_claude/filestore.py) is on by default; in the suite it writes only to a
+# throwaway folder, never the real ~/.inkbox-claude/files.
+import tempfile as _tempfile  # noqa: E402
+os.environ.setdefault("FILE_STORE_DIR", _tempfile.mkdtemp(prefix="blatbot-test-files-"))
 
 # A handful of tests build a LEGACY sqlite file by hand (raw sqlite3.connect +
 # executescript with the pre-people-model trust/people/synced_people tables,

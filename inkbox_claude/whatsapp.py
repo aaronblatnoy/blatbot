@@ -101,24 +101,48 @@ async def with_media(gateway, message: Dict[str, Any], text: str) -> str:
     if not media:
         return text
     refreshed = []
+    lost = []
+    prefix = f"whatsapp-{message.get('id', '')}"
+
+    def _lose(item: Any, reason: str) -> None:
+        lost.append({"missed": True, "reason": reason,
+                     "content_type": str((item or {}).get("content_type") or "") if isinstance(item, dict) else "",
+                     "filename": str((item or {}).get("filename") or "") if isinstance(item, dict) else ""})
+
     for item in media:
         media_id = item.get("id") if isinstance(item, dict) else None
         if not media_id or item.get("status") == "unavailable":
             text += f"\n[WhatsApp attachment {media_id or 'unknown'} unavailable]"
+            _lose(item, "WhatsApp marked it unavailable")
             continue
         try:
             fresh = await asyncio.to_thread(require_method(gateway._identity, "get_whatsapp_media"), media_id)
-        except Exception:
+        except Exception as exc:
             text += f"\n[WhatsApp attachment {media_id} unavailable; do not guess its contents]"
+            _lose(item, f"its link could not be refreshed ({type(exc).__name__})")
             continue
         if field(fresh, "status") == "ready" and field(fresh, "url"):
             refreshed.append({"url": field(fresh, "url"), "content_type": field(fresh, "content_type"),
-                              "size": field(fresh, "size")})
+                              "size": field(fresh, "size"), "filename": field(fresh, "filename")
+                              or (item.get("filename") if isinstance(item, dict) else None)})
         else:
             text += f"\n[WhatsApp attachment {media_id} unavailable]"
+            _lose(item, f"not ready ({field(fresh, 'status') or 'no status'})")
     if not refreshed:
+        if lost:
+            _stash(gateway, prefix, lost)
         return text
-    return await gateway._with_media(text, refreshed, prefix=f"whatsapp-{message.get('id', '')}")
+    out = await gateway._with_media(text, refreshed, prefix=prefix)
+    if lost:
+        pending = gateway.__dict__.get("_pending_files", {})
+        saved, at = pending.get(prefix, ([], 0))
+        _stash(gateway, prefix, list(saved) + lost)
+    return out
+
+
+def _stash(gateway, prefix: str, items: List[Dict[str, Any]]) -> None:
+    if hasattr(gateway, "_stash_files"):
+        gateway._stash_files(prefix, items)
 
 
 def group_prompt(body: str, *, sender: str, conversation_id: str, participants: List[str],
@@ -232,6 +256,10 @@ async def _receive_once(gateway, envelope: Dict[str, Any]):
     # the chat; a direct chat keeps its per-contact chat like iMessage.
     chat_id = thread_key if group else gateway._chat_key(
         data, sender, thread_key, contact=contact, allow_webhook_contact=False)
+    if hasattr(gateway, "_keep_files"):
+        gateway._keep_files(f"whatsapp-{message.get('id', '')}", channel="whatsapp", chat_id=chat_id, sender=sender,
+                            chat=(f"WhatsApp group {group_name}" if group_name else "WhatsApp group") if group
+                            else "WhatsApp", contact=contact, message_id=message_id)
     meta: Dict[str, Any] = {
         "conversation_id": conversation_id,
         "sender": sender,
