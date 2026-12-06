@@ -1128,3 +1128,46 @@ def group_role_skipped(names: List[str]) -> str:
 def hold_group_role(title: str, role: str, names: List[str], skipped: List[str]) -> str:
     ask = f"Give the {role} role to {_names(names)} in {title}? These are the members found in stored chat history."
     return ask + ("\n" + group_role_skipped(skipped) if skipped else "")
+
+
+def access_question(labels: str) -> str:
+    """The last line of an access ask to Aaron: one plain question he answers with a yes or
+    a no (a word, a tapback or an inline reply), with no ids and nothing to type back."""
+    what = " ".join(str(labels or "").replace("—", ":").split()).rstrip(".")
+    if not what:
+        return f"Let {_ASSISTANT} have that access for this?"
+    return f"Let {_ASSISTANT} {what} for this?"
+
+
+_YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "yea", "y", "sure", "ok", "okay", "k", "approve",
+              "approved", "absolutely", "definitely", "go", "granted", "allowed", "fine"}
+_NO_WORDS = {"no", "nope", "nah", "n", "deny", "denied", "decline", "reject", "dont", "don't", "never"}
+_YES_FILLER = {"please", "do", "it", "this", "that", "go", "ahead", "for", "sure", "ok", "okay", "thanks",
+               "thank", "you", "fine", "allow", "let", "him", "them", "grant", "approved", "approve",
+               "yes", "yeah", "go-ahead", "sounds", "good", "great", "now", "proceed", "continue", "and",
+               "just", "all", "good"}
+_NO_FILLER = {"thanks", "thank", "you", "dont", "don't", "do", "it", "that", "this", "not", "now", "please",
+              "no", "way", "for", "stop", "skip", "leave", "alone", "drop"}
+_YES_PHRASES = {"go ahead", "do it", "do this", "do that", "sounds good", "let it", "allow it", "grant it",
+                "go for it", "proceed", "approve it"}
+
+
+def yes_or_no(text: str) -> str:
+    """"yes", "no" or "" for a short reply that plainly says one of them ("Yes, do this.",
+    "go ahead", "nope, leave it"). Anything longer, any question, or any "but" is neither:
+    it is a message, not an answer."""
+    t = " ".join(str(text or "").lower().replace("’", "'").split())
+    if not t or "?" in t or len(t) > 60:
+        return ""
+    words = [w for w in re.findall(r"[a-z']+", t)]
+    if not words or len(words) > 6 or "but" in words or "wait" in words:
+        return ""
+    joined = " ".join(words)
+    if words[0] in _YES_WORDS and all(w in _YES_FILLER or w in _YES_WORDS for w in words[1:]):
+        return "yes"
+    if any(joined == p or joined.startswith(p + " ") for p in _YES_PHRASES) and \
+            all(w in _YES_FILLER or w in _YES_WORDS for w in words):
+        return "yes"
+    if words[0] in _NO_WORDS and all(w in _NO_FILLER or w in _NO_WORDS for w in words[1:]):
+        return "no"
+    return ""

@@ -135,6 +135,9 @@ if _ledgerfiles.registered():   # Gondroid only (TELEGRAM_LEDGER + LEDGER_FILES)
     VIRTUAL_TOOLS[_ledgerfiles.SEARCH_TOOL] = {"description": _ledgerfiles.SEARCH_DESCRIPTION, "schema": _ledgerfiles.SEARCH_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.READ_TOOL] = {"description": _ledgerfiles.READ_DESCRIPTION, "schema": _ledgerfiles.READ_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.POST_TOOL] = {"description": _ledgerfiles.POST_DESCRIPTION, "schema": _ledgerfiles.POST_SCHEMA}
+from . import coderead as _coderead  # noqa: E402
+for _name, (_desc, _schema, _fn) in _coderead.SPECS.items():
+    VIRTUAL_TOOLS[_name] = {"description": _desc, "schema": _schema}
 if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_SESSIONS_ENABLED), never for Gondroid
     VIRTUAL_TOOLS["mcp__host__claude_sessions"] = {"description": hosttools.CLAUDE_SESSIONS_DESCRIPTION,
                                                    "schema": hosttools.CLAUDE_SESSIONS_SCHEMA}
@@ -359,6 +362,8 @@ class ToolBox:
             if name == _ledgerfiles.READ_TOOL:
                 return await _ledgerfiles.read(args)
             return await _ledgerfiles.post(args, self._manager, self._request)
+        if name in _coderead.SPECS:
+            return await asyncio.to_thread(_coderead.SPECS[name][2], args or {})
         if name == "mcp__host__vault_search":
             return hosttools.vault_search(args)
         if name == "mcp__host__vault_read":

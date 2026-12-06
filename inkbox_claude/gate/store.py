@@ -4460,6 +4460,13 @@ class Store:
             self._db.execute("UPDATE requests SET task_id=? WHERE id=?", (task_id, rid))
             self._db.commit()
 
+    def first_request_for_task(self, task_id: int) -> Optional[Request]:
+        """The request that opened a task: where the work was first asked for."""
+        with self._lock:
+            r = self._db.execute("SELECT id FROM requests WHERE task_id=? ORDER BY id LIMIT 1",
+                                 (int(task_id),)).fetchone()
+        return self.get_request(int(r["id"])) if r else None
+
     def task_id_for_request(self, rid: int) -> Optional[int]:
         with self._lock:
             r = self._db.execute("SELECT task_id FROM requests WHERE id=?", (rid,)).fetchone()

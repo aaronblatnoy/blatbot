@@ -111,10 +111,13 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
                 handles = session.handles() if session._sender() == request.sender else [request.sender]
                 role_scopes = set(manager.store.trust_for(handles).get("scopes") or [])
                 owner = bool(manager._is_owner_request(fresh))
+                asked = getattr(manager, "_asked_by_owner", None)
+                owner_asked = bool(asked(fresh)) if callable(asked) else False
                 from .knowledge import chat_is_group, is_vault_scope
                 in_group = chat_is_group(manager.store, request.chat_id)
                 if all(not (in_group and is_vault_scope(n)) and (
-                        n in role_scopes or (owner and n not in EXPLICIT_ONLY_SCOPES)) for n in names):
+                        n in role_scopes or owner_asked
+                        or (owner and n not in EXPLICIT_ONLY_SCOPES)) for n in names):
                     manager.store.set_scopes(request.id, list(fresh.scopes) + names)
                     status["access_ask_count"] = int(status.get("access_ask_count") or 0) + 1
                     status["access_granted"] = names
@@ -370,7 +373,8 @@ async def telegram_read_chat(args: Dict[str, Any]) -> str:
 
 def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = None,
                is_commander: bool = False, memory_groups: Optional[List[str]] = [],
-               request: Any = None, outcome_log: Optional[Dict[str, Any]] = None) -> Any:  # noqa: B006
+               request: Any = None, outcome_log: Optional[Dict[str, Any]] = None,
+               owner_asked: Optional[bool] = None) -> Any:  # noqa: B006
     """The same tool as an in-process MCP server for the Claude Code executor.
 
     vault_prefixes bounds vault_search/vault_read/vault_list to the vault-relative
@@ -419,7 +423,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     @tool("claude_sessions", CLAUDE_SESSIONS_DESCRIPTION, CLAUDE_SESSIONS_SCHEMA)
     async def _claude_sessions(args: Dict[str, Any]) -> Dict[str, Any]:
-        return {"content": [{"type": "text", "text": await claude_sessions(args, is_commander)}]}
+        return {"content": [{"type": "text", "text": await claude_sessions(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
     @tool("set_followup", SET_FOLLOWUP_DESCRIPTION, SET_FOLLOWUP_SCHEMA)
     async def _set_followup(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -522,6 +527,16 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access]
+    from . import coderead
+
+    def _code_tool(name: str) -> Any:
+        desc, schema, fn = coderead.SPECS[name]
+
+        @tool(name.split("__")[-1], desc, schema)
+        async def _run_code(args: Dict[str, Any]) -> Dict[str, Any]:
+            return {"content": [{"type": "text", "text": await asyncio.to_thread(fn, args or {})}]}
+        return _run_code
+    tools += [_code_tool(n) for n in coderead.TOOLS]
     from . import ccsessions
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for Gondroid
         tools.append(_claude_sessions)

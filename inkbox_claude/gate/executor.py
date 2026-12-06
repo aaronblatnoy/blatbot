@@ -669,6 +669,15 @@ class Executor:
         # (not a reused conversation) linking it to the last one. An ordinary request
         # uses a request-specific key when parallel runs are enabled.
         session_key = self._session_key(req, feed_run=feed_run)
+        # Aaron wrote the message this run answers, wherever he wrote it (his own thread or
+        # a group he is in), judged from the request's verified sender. His own Claude
+        # sessions are his to read on his own ask, in any chat.
+        owner_asked = bool(from_owner)
+        if not owner_asked and self.manager is not None:
+            try:
+                owner_asked = bool(self.manager._asked_by_owner(req))
+            except Exception:
+                owner_asked = False
 
         held_send: Optional[Dict[str, Any]] = None
         held_destructive: Optional[Dict[str, Any]] = None
@@ -712,7 +721,7 @@ class Executor:
                         f"Call request_access with access [\"{scope}\"] and one sentence saying why. "
                         "Then stop and say you are waiting. Do not try another route to the same data."))
                 return PermissionResultDeny(message=f"{tool_name} is outside this task's scope; do not retry it.")
-            if tool_name == "mcp__host__claude_sessions" and not from_owner:
+            if tool_name == "mcp__host__claude_sessions" and not owner_asked:
                 # Aaron's own Claude Code sessions: even if a role was ever handed the scope, only the
                 # verified commander's own run may call it.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
@@ -866,7 +875,7 @@ class Executor:
         memory_groups = graphmem.groups_for_request(getattr(self.manager, "store", None), req, bool(from_owner))
         host_server = hosttools.sdk_server(vault_prefixes=vault_prefixes, manager=self.manager,
                                            is_commander=bool(from_owner), memory_groups=memory_groups,
-                                           request=req, outcome_log=outcome_log)
+                                           request=req, outcome_log=outcome_log, owner_asked=owner_asked)
         mcp_servers = self._mcp_servers_for(scoped_allowed, host_server)
         logger.info("[gate] #%s mcp servers: %s", req.id, sorted(mcp_servers.keys()))
         saved_session = resume_session

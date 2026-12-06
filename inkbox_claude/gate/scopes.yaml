@@ -18,6 +18,9 @@ where_things_live:
 - A task that only reads never needs a write capability; a task that changes something needs the write capability
   of that system, not a browser.
 - '''black sky'' / ''black-sky'' is the server: containers, services, uptime. Not the web.'
+- 'The code of Migreat, Aaron''s immigration app (frontend, backend, ui, legal, pomerado, website: its files,
+  components, functions, commits, what is actually wrong in it): the Migreat code reader, read straight from GitHub.
+  Not his Claude sessions (those only say what a session did), not Corgi''s GitHub, not a browser.'
 - 'What Aaron''s Claude Code sessions are doing (the Claude on his Mac and the Claude on the server: which are active,
   working or idle, what he last asked each, what each last did): the Claude sessions reader. Not the server''s status,
   not Blatbot''s own runs, not the web.'
@@ -164,9 +167,19 @@ systems:
   claude_sessions:
     description: 'What Aaron''s own Claude Code sessions are doing (''what is claude doing'', ''what are my sessions up
       to'', the Claude on his Mac, the Claude on the server): which are active, working or idle, his latest ask in each,
-      what each last did. Read-only. Not the server''s status, not a Blatbot run, not the web.'
+      what each last did. Read-only. Not the code itself (that is migreat_code), not the server''s status, not a
+      Blatbot run, not the web.'
     always:
     - claude_sessions_read
+    leaves: {}
+  migreat_code:
+    description: 'Aaron''s own code: the source of Migreat (Definite Optimists), his immigration app. The frontend
+      (''my frontend'', ''the migreat frontend'', the React web app, its pages, components and styles), the backend
+      (API, services, database code), the ui kit, the legal rules engine, pomerado and the website. Read the files,
+      search the code, see recent commits, to understand how something works or find what is actually wrong. Always
+      the latest on GitHub. Read-only. Not Corgi''s GitHub, not his Claude sessions, not the live site in a browser.'
+    always:
+    - migreat_code_read
     leaves: {}
   telegram_account:
     description: 'Aaron''s own Telegram account (his personal account, not Blatbot''s bot): his groups, channels
@@ -791,6 +804,26 @@ scopes:
     explicit_only: true
     tools:
     - mcp__host__claude_sessions
+  migreat_code_read:
+    description: 'read Aaron''s own Migreat code (Definite Optimists repositories: frontend, backend, ui, legal,
+      pomerado, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.
+      Read-only: no edits, no pushes. Not Corgi''s GitHub.'
+    label: 'read your Migreat code'
+    ask: 'read your Migreat code'
+    synonyms:
+    - read my frontend
+    - migreat frontend
+    - migreat backend
+    - the migreat code
+    - my code
+    - the codebase
+    - read the code
+    read: true
+    tools:
+    - mcp__host__code_list
+    - mcp__host__code_search
+    - mcp__host__code_read
+    - mcp__host__code_log
   telegram_read:
     description: 'read Aaron''s own Telegram account (his personal account, not Blatbot''s bot): find a chat,
       list chats, read messages in a chat. Read-only: no send, edit, delete or mark-read.'
