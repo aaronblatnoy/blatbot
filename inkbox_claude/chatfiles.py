@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -539,16 +541,54 @@ async def _account_window(chat_id: str, since: float, until: float = 0.0) -> Lis
     return list(data.get("messages") or [])
 
 
+_seen_lock = threading.Lock()
+
+
+def _seen_path() -> str:
+    from . import filestore
+    return os.path.join(filestore.store_dir(), "chat-context-seen.json")
+
+
+def _load_seen() -> Dict[str, Dict[str, str]]:
+    try:
+        with open(_seen_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember_seen(chat_id: str, message_id: Any, stored: str) -> None:
+    """This account message id is kept as `stored`. The store itself keeps one entry per file
+    content and chat, with the message id it first met it under (often the Bot API's, which is not
+    this account's id for the same message), so the account's ids are recorded here."""
+    try:
+        with _seen_lock:
+            data = _load_seen()
+            data.setdefault(str(chat_id), {})[str(message_id)] = stored
+            os.makedirs(os.path.dirname(_seen_path()), exist_ok=True)
+            tmp = _seen_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, _seen_path())
+    except OSError as exc:
+        logger.warning("[files] could not record message %s of chat %s as kept: %s", message_id, chat_id, exc)
+
+
 def _kept_files(chat_id: str) -> Dict[str, Tuple[str, Dict[str, Any]]]:
-    """message id -> (stored name, index entry) for every file kept from this chat."""
+    """account message id -> (stored name, index entry) for every file kept from this chat."""
     from . import filestore
     if not filestore.enabled():
         return {}
     key = f"tg:{chat_id}"
+    idx = filestore.load_index()
     out: Dict[str, Tuple[str, Dict[str, Any]]] = {}
-    for stored, ent in filestore.load_index().items():
+    for stored, ent in idx.items():
         if str(ent.get("chat_id") or "") == key and ent.get("message_id"):
             out.setdefault(str(ent["message_id"]), (stored, ent))
+    for mid, stored in (_load_seen().get(str(chat_id)) or {}).items():
+        if stored in idx:
+            out[str(mid)] = (stored, idx[stored])
     return out
 
 
@@ -651,6 +691,12 @@ async def _keep_and_read(chat_id: str, r: Dict[str, Any], raw: bytes, chat_title
     # time Blatbot sees them, so they are kept here, before they are read.
     stored = keep_in_store({"name": name}, chat_id, float(r.get("at") or 0),
                            {"sender": who, "chat": chat_title or "", "message_id": str(r.get("id") or "")}, raw, kept)
+    if stored:
+        _remember_seen(chat_id, r.get("id"), stored)
+    cached = filestore.cached_text(stored) if stored else None
+    if cached:                                   # the same content was read before: never read twice
+        _mem[(str(chat_id), int(r["id"]))] = render(media, name, _cap(cached), kept)
+        return
     read = await read_bytes(name, raw)
     if stored and not read.startswith("("):
         if kept:
