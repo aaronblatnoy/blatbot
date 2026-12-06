@@ -1048,6 +1048,15 @@ class TaskPicker:
                     "adds a detail or a constraint, narrows or widens it, changes how it is done, reacts to "
                     "what it has produced so far (\"however\", \"but\", \"be more\", \"not what I wanted\", "
                     "\"also include\"), answers something it was waiting on, or repeats the same ask.",
+                    "A message that opens with a connective or a reaction (\"however\", \"but\", \"also\", "
+                    "\"and\", \"actually\", \"instead\", \"plus\") continues the sender's own previous ask: it "
+                    "belongs to that run. When the run is passing something on, writing, or sending (tell "
+                    "someone, pass to a session, draft, reply), more of what to say, or a change in tone or "
+                    "content, belongs to that run even when it reads like a fresh opinion.",
+                    "A new question asking for different information (a different fact, source, meeting or "
+                    "comparison) is its own ask, even when it is about the same product or company, opens "
+                    "with \"re\" or \"and\", or follows within minutes. Steering is for changing the work in "
+                    "progress, not for asking a second thing.",
                     f"Choose {STEER_PARALLEL} when `new_message` stands on its own: a different question or job "
                     "whose answer does not depend on that run's result. Two different questions about the same "
                     "topic, product or company are two asks, not one.",
