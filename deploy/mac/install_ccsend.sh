@@ -1,0 +1,38 @@
+#!/bin/bash
+# One-time install on the Mac: the link that lets Blatbot pass Aaron's messages into his live Claude Code
+# sessions here. A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
+# reaches in); requests arrive down it within a second or two and each result goes back up it.
+# Uses the same ssh key as the session snapshot push; no new secret.
+# Usage: bash deploy/mac/install_ccsend.sh   (from a checkout of this repo)
+set -eu
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DIR="$HOME/.local/share/blatbot-ccsend"
+LABEL="com.aaron.blatbot-ccsend"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+PY="${CCSEND_PYTHON:-$(command -v python3)}"
+CLAUDE_BIN="$(command -v claude || echo /opt/homebrew/bin/claude)"
+mkdir -p "$DIR"
+cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
+cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$PY</string><string>-u</string><string>$DIR/ccsend.py</string><string>client</string><string>black-sky</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:$(dirname "$CLAUDE_BIN"):$(dirname "$PY")</string>
+    <key>CCSEND_CLAUDE_BIN</key><string>$CLAUDE_BIN</string>
+    <key>HOME</key><string>$HOME</string>
+  </dict>
+  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardErrorPath</key><string>$DIR/link.log</string>
+  <key>StandardOutPath</key><string>$DIR/link.out</string>
+</dict></plist>
+PL
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "loaded $LABEL; log: $DIR/link.log"

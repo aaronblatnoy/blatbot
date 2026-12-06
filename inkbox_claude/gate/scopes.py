@@ -121,6 +121,14 @@ EXPLICIT_ONLY_SCOPES: set = {
     if spec.get("explicit_only")
 }
 
+# Scopes a registry entry marks `owner_only: true`: only the verified owner's own request may hold
+# one. Never in a role, never granted by a blanket yes, never asked of him for anyone else's request
+# (gate/manager.py handle_access_ask, gate/hosttools.py request_access).
+OWNER_ONLY_SCOPES: set = {
+    name for name, spec in (_REGISTRY.get("scopes") or {}).items()  # type: ignore[union-attr]
+    if spec.get("owner_only")
+}
+
 # The Jev scope tree, derived from the registry's systems.
 SCOPE_TREE_SYSTEMS: Dict[str, str] = {k: _expand(str(v.get("description") or k)) for k, v in (_REGISTRY.get("systems") or {}).items()}  # type: ignore[union-attr]
 SCOPE_TREE_ALWAYS: Dict[str, List[str]] = {k: list(v.get("always") or []) for k, v in (_REGISTRY.get("systems") or {}).items()}  # type: ignore[union-attr]
@@ -396,7 +404,8 @@ TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__vault_read": "READ ONE VAULT NOTE IN FULL by the path vault_search or vault_list printed, or by title. Read-only.",
     "mcp__host__vault_list": "LIST THE NOTES in Aaron's vault, all or under one folder (Projects, Areas, Daily, Reference, Inbox, Archive). Read-only.",
     "mcp__host__render_image": "DRAW AN IMAGE AS SVG CODE AND RENDER IT TO PNG (logos, icons, diagrams, cards, contact sheets of variants), then look at it, fix it and send it with send_message images. No image model: you write the vector shapes.",
-    "mcp__host__claude_sessions": "WHAT AARON'S CLAUDE CODE SESSIONS ARE UP TO, on his Mac and on black-sky: machine, folder, last activity, working or idle, his latest ask, a short gist. Use for 'what's claude doing', 'what are my sessions up to'. Pass session=<id> for one in detail. Read-only, Aaron only.",
+    "mcp__host__claude_sessions": "WHAT AARON'S CLAUDE CODE SESSIONS ARE UP TO, on his Mac and on black-sky: machine, folder, last activity, working or idle, his latest ask, a short gist. Use for 'what's claude doing', 'what are my sessions up to'. Pass session=<id> for one in detail. Only reads them (claude_session_send passes a message in), Aaron only.",
+    "mcp__host__claude_session_send": "PASS AARON'S MESSAGE INTO ONE OF HIS LIVE CLAUDE CODE SESSIONS (Mac or black-sky) as its next message: 'tell the session that ...', 'tell that claude ...', 'pass this to the migreat session'. session = id prefix or words that pick out one open session; message = his words as given, nothing added. Says whether it was delivered and why not. Aaron only.",
     "mcp__host__code_list": "LIST AARON'S MIGREAT CODE: the repositories, or the files under a folder of one (frontend, backend, ui, legal, pomerado, website). Start here to find where something lives. Read-only.",
     "mcp__host__code_search": "SEARCH AARON'S MIGREAT CODE for lines containing a text (a component, function, class, error message); omit repo for every repository. Read-only.",
     "mcp__host__code_read": "READ ONE FILE OF AARON'S MIGREAT CODE by the path code_list or code_search printed, a range of lines at a time. Read-only.",

@@ -141,6 +141,8 @@ for _name, (_desc, _schema, _fn) in _coderead.SPECS.items():
 if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_SESSIONS_ENABLED), never for Gondroid
     VIRTUAL_TOOLS["mcp__host__claude_sessions"] = {"description": hosttools.CLAUDE_SESSIONS_DESCRIPTION,
                                                    "schema": hosttools.CLAUDE_SESSIONS_SCHEMA}
+    VIRTUAL_TOOLS["mcp__host__claude_session_send"] = {"description": hosttools.CLAUDE_SESSION_SEND_DESCRIPTION,
+                                                       "schema": hosttools.CLAUDE_SESSION_SEND_SCHEMA}
 
 
 class _SessionWorker:
@@ -280,6 +282,16 @@ class ToolBox:
         self._is_commander = is_commander
         self._request = request
 
+    def _owner_asked(self) -> bool:
+        """The verified commander's own request, wherever he wrote it (his thread or a group)."""
+        if self._is_commander:
+            return True
+        try:
+            return bool(self._manager is not None and self._request is not None
+                        and self._manager._asked_by_owner(self._request))
+        except Exception:
+            return False
+
     async def __aenter__(self) -> "ToolBox":
         return self
 
@@ -317,7 +329,7 @@ class ToolBox:
 
     async def schema(self, name: str) -> Dict[str, Any]:
         if name == "mcp__host__request_access":
-            return {"description": hosttools.access_description(self._request), "schema": hosttools.REQUEST_ACCESS_SCHEMA}
+            return {"description": hosttools.access_description(self._request, self._owner_asked()), "schema": hosttools.REQUEST_ACCESS_SCHEMA}
         if name in VIRTUAL_TOOLS:
             return VIRTUAL_TOOLS[name]
         server, short = split_tool(name)
@@ -350,6 +362,8 @@ class ToolBox:
             return await hosttools.host_status(args)
         if name == "mcp__host__claude_sessions":
             return await hosttools.claude_sessions(args, self._is_commander)
+        if name == "mcp__host__claude_session_send":
+            return await hosttools.claude_session_send(args, self._owner_asked())
         if name == "mcp__host__render_image":
             return (await imagetool.render(args))["text"] + "\n(This agent cannot see the picture; it was rendered and saved.)"
         if name == "mcp__host__rows_where":
@@ -1571,7 +1585,9 @@ _SEND_RE = re.compile(r"(send|reply|forward|publish_post|publish|post_message|dm
 # Reading about messages, counting them, staging one for a person to look at, or deleting
 # one already out there: none of those puts new words in front of anyone.
 _NOT_SEND = re.compile(r"(draft|stage|schedule_send|list|get|read|search|check|insight|limit|recent|"
-                       r"delete|remove|modify|settings|history|count)", re.I)
+                       r"delete|remove|modify|settings|history|count|claude_session_send)", re.I)
+# claude_session_send puts Aaron's own words into his own Claude Code session: nobody else reads
+# it, so it is not held like a message to a person (it is still a write: never retried).
 
 
 def _holds_send(req: Any, args: Dict[str, Any], protected: List[str]) -> bool:

@@ -39,8 +39,19 @@ REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["access", "why"], "prope
     "why": {"type": "string", "description": "One sentence saying why the task needs this access"}}}
 
 
-def access_choices(request: Any) -> Dict[str, str]:
-    from .scopes import SCOPES, LABELS, BLATBOT_ADMIN_SCOPE
+def owner_asked_request(manager: Any, request: Any) -> bool:
+    """Whether Aaron himself wrote the message this request came from (any chat)."""
+    try:
+        asked = getattr(manager, "_asked_by_owner", None)
+        return bool(request is not None and callable(asked) and asked(request))
+    except Exception:
+        return False
+
+
+def access_choices(request: Any, owner_asked: bool = False) -> Dict[str, str]:
+    """What a run may ask for. Owner-only scopes (scopes.OWNER_ONLY_SCOPES) are listed only for
+    Aaron's own request: nobody else's run can ask for them, so he is never asked on their behalf."""
+    from .scopes import SCOPES, LABELS, BLATBOT_ADMIN_SCOPE, OWNER_ONLY_SCOPES
     refused = set((request.status or {}).get("access_refused") or [])
     # A vault folder can be asked for by name ("read your notes in Projects / Corgi"); the
     # ask goes to Aaron unless the person's own role already holds that folder (never in a
@@ -49,12 +60,13 @@ def access_choices(request: Any) -> Dict[str, str]:
     return {name: LABELS.get(name) or str(spec.get("description") or name)
             for name, spec in SCOPES.items()
             if name not in (request.scopes or []) and name not in refused and name != BLATBOT_ADMIN_SCOPE
+            and (owner_asked or name not in OWNER_ONLY_SCOPES)
             and not name.startswith("memory:")
             and not (name.startswith("vault:") and "vault_read" in (request.scopes or []))}
 
 
-def access_description(request: Any) -> str:
-    choices = access_choices(request)
+def access_description(request: Any, owner_asked: bool = False) -> str:
+    choices = access_choices(request, owner_asked)
     listed = "; ".join(f"{name}: {label}" for name, label in choices.items())
     return ("When this task needs a system you were not given, ask here with the exact names and one "
             "sentence saying why, then stop and say you are waiting; never try another route to the same data. "
@@ -87,7 +99,7 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
             return "You have already asked twice; finish with what you have."
         if status.get("access_request"):
             return "An access request is already waiting. Stop now and wait for the answer."
-        choices = access_choices(fresh)
+        choices = access_choices(fresh, owner_asked_request(manager, fresh))
         names = args.get("access")
         if not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names):
             return "Give one or more exact access names. Valid names: " + ", ".join(choices)
@@ -246,7 +258,8 @@ CLAUDE_SESSIONS_DESCRIPTION = (
     "last few hours with its machine, project folder, last activity time, whether it is working or idle, his latest ask "
     "and a short gist of what it last did or said. Give session=<id prefix, name or folder> for one session in more "
     "detail (recent asks and turns). Use it for 'what is claude doing', 'what are my sessions up to', 'what is the "
-    "claude on my mac working on', 'is anything still running'. Read-only, commander only, short excerpts only. If the "
+    "claude on my mac working on', 'is anything still running'. This tool only reads (claude_session_send passes a "
+    "message in), commander only, short excerpts only. If the "
     "Mac has not reported recently it says when the Mac was last seen instead of presenting old data as current."
 )
 CLAUDE_SESSIONS_SCHEMA = {"type": "object", "properties": {
@@ -264,6 +277,37 @@ async def claude_sessions(args: Dict[str, Any], is_commander: bool) -> str:
     if not is_commander:
         return CLAUDE_SESSIONS_REFUSAL
     return await asyncio.to_thread(ccsessions.report, args or {})
+
+
+CLAUDE_SESSION_SEND_DESCRIPTION = (
+    "PASS A MESSAGE FROM AARON INTO ONE OF HIS OWN LIVE CLAUDE CODE SESSIONS, on his Mac or on black-sky, so that "
+    "session takes it as its next message and acts on it (an idle session starts working; a busy one reads it at its "
+    "next step). Use it for 'tell the session that ...', 'tell that claude ...', 'pass this to the migreat session'. "
+    "session: an id prefix from claude_sessions, or words that pick out exactly one open session (its name, title or "
+    "folder); call claude_sessions first when unsure which one he means. message: Aaron's own words exactly as he "
+    "gave them; you may drop a leading 'tell the session that'. Never add instructions, context or wording of your "
+    "own: the session already knows its work. Several of his messages about the same thing go in one call, in his "
+    "order, one paragraph each. The text arrives marked as from Aaron through the assistant. It says whether the "
+    "message was delivered and, if not, why. Aaron only."
+)
+CLAUDE_SESSION_SEND_SCHEMA = {"type": "object", "required": ["session", "message"], "properties": {
+    "session": {"type": "string", "description": "an id prefix from claude_sessions, or a name, title or folder that picks out one open session"},
+    "message": {"type": "string", "description": "Aaron's own words, as he gave them"},
+    "machine": {"type": "string", "enum": ["all", "mac", "black-sky"], "description": "which machine to look on (default all)"}}}
+CLAUDE_SESSION_SEND_REFUSAL = "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions. Nothing was sent."
+
+
+async def claude_session_send(args: Dict[str, Any], is_commander: bool) -> str:
+    from . import ccsessions, ccsend
+    if not ccsessions.enabled():
+        return "Passing messages into Claude sessions is not switched on for this assistant. Nothing was sent."
+    if not is_commander:
+        return CLAUDE_SESSION_SEND_REFUSAL
+    try:
+        return await asyncio.to_thread(ccsend.report, args or {})
+    except Exception as exc:   # a failure is reported, never swallowed
+        logger.exception("[gate] claude_session_send failed")
+        return f"Not delivered: the send failed ({exc}). Nothing is known to have arrived."
 
 
 async def _run(cmd: list) -> str:
@@ -426,6 +470,11 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await claude_sessions(
             args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
+    @tool("claude_session_send", CLAUDE_SESSION_SEND_DESCRIPTION, CLAUDE_SESSION_SEND_SCHEMA)
+    async def _claude_session_send(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await claude_session_send(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
     @tool("set_followup", SET_FOLLOWUP_DESCRIPTION, SET_FOLLOWUP_SCHEMA)
     async def _set_followup(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": set_followup(args, manager, request)}]}
@@ -434,7 +483,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _cancel_followup(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": cancel_followup(args, manager, request)}]}
 
-    @tool("request_access", access_description(request) if request is not None else "Ask for access to a missing system.", REQUEST_ACCESS_SCHEMA)
+    @tool("request_access", access_description(request, bool(owner_asked) if owner_asked is not None else bool(is_commander))
+          if request is not None else "Ask for access to a missing system.", REQUEST_ACCESS_SCHEMA)
     async def _request_access(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": request_access(args, manager, request)}]}
 
@@ -540,6 +590,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     from . import ccsessions
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for Gondroid
         tools.append(_claude_sessions)
+        tools.append(_claude_session_send)
     from . import ledgerfiles
     if ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every file received (filestore.py)
         @tool("search_stored_files", ledgerfiles.SEARCH_DESCRIPTION, ledgerfiles.SEARCH_SCHEMA)
