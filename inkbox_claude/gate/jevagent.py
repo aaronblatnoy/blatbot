@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT, TOOL_DESCRIPTIONS, TOOL_PURPOSE, blocks_requester_send, sends_to_requester, tools_for
-from . import hosttools, imagetool
+from . import hosttools, imagetool, mcphttp
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -164,11 +164,19 @@ class _SessionWorker:
 
     async def _run(self) -> None:
         from mcp import ClientSession
-        from mcp.client.stdio import StdioServerParameters, stdio_client
-        params = StdioServerParameters(command=self.cfg["command"], args=list(self.cfg.get("args") or []),
-                                       env={**os.environ, **(self.cfg.get("env") or {})})
         try:
-            async with stdio_client(params) as (read, write):
+            async with AsyncExitStack() as stack:
+                if mcphttp.is_http(self.cfg):
+                    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+                    headers = await asyncio.to_thread(mcphttp.headers_for, self.server, self.cfg)
+                    client = await stack.enter_async_context(create_mcp_http_client(headers=headers))
+                    streams = await stack.enter_async_context(streamable_http_client(self.cfg["url"], http_client=client))
+                else:
+                    from mcp.client.stdio import StdioServerParameters, stdio_client
+                    params = StdioServerParameters(command=self.cfg["command"], args=list(self.cfg.get("args") or []),
+                                                   env={**os.environ, **(self.cfg.get("env") or {})})
+                    streams = await stack.enter_async_context(stdio_client(params))
+                read, write = streams[0], streams[1]
                 async with ClientSession(read, write) as session:
                     await session.initialize()
                     listed = await session.list_tools()
@@ -304,8 +312,8 @@ class ToolBox:
         cfg = self._cfg.get(server)
         if not cfg:
             raise RuntimeError(f"no launch config for MCP server {server}")
-        if cfg.get("type") not in (None, "stdio") or not cfg.get("command"):
-            raise RuntimeError(f"MCP server {server} is not a stdio server (type={cfg.get('type')})")
+        if not mcphttp.is_launchable(cfg):
+            raise RuntimeError(f"MCP server {server} has neither a command nor a url (type={cfg.get('type')})")
         worker = await pool().get(server, cfg)
         self._schemas.update(worker.schemas)
         proxy = _SessionProxy(worker)

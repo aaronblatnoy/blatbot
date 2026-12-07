@@ -42,8 +42,9 @@ async def _sync(servers: List[str]) -> Dict[str, Dict[str, str]]:
             if name not in cfg:
                 print(f"FAIL {name}: not in ~/.claude.json mcpServers", file=sys.stderr)
                 continue
-            if cfg[name].get("type") not in (None, "stdio") or not cfg[name].get("command"):
-                print(f"SKIP {name}: only stdio servers can be resolved (type={cfg[name].get('type')})", file=sys.stderr)
+            from .gate import mcphttp
+            if not mcphttp.is_launchable(cfg[name]):
+                print(f"SKIP {name}: neither a command nor a url (type={cfg[name].get('type')})", file=sys.stderr)
                 continue
             try:
                 s = await asyncio.wait_for(box._session(name), 60)
