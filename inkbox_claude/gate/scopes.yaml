@@ -38,6 +38,11 @@ where_things_live:
 - 'US pension and benefit plans, their Form 5500 filings, plan assets, trustees, investment managers, consultants
   and other service providers: the pension filings database (public Department of Labor data). Not the public web.'
 - "The Definite Optimists startup's shared team memory (what the team and its agents have written down about the company, its plans, people, decisions and how things were set up): the Definite Optimists brain. Not Blatbot's own long-term memory of conversations, not Aaron's vault, not the public web."
+- 'Aaron''s meetings at Corgi/ANOS (what was said, decided, assigned): Granola. Not Blatbot''s memory, not the DO brain.'
+- 'Aaron''s own GitHub (his repos, every org his token reaches, issues and PRs, write access): github_personal. Corgi-NYC status reads: corgi_github. Reading Migreat code: migreat_code.'
+- 'Files in the ANOS Advisors team Dropbox: dropbox. Files in a Google Drive: the matching Google account. Files sent to Blatbot: stored files.'
+- 'Corgi Bullpen (deals, the firm CRM, decks, models inside a firm): corgi_bullpen (signed in as the demo firm user Julian Price) or corgi_bullpen_anos (signed in as ANOS Dev). The firms themselves (create, roles, sign-in): corgi_operators. The pension-fund CRM is Corgi Command.'
+- 'Immigration law questions for Migreat: migreat_uscis for USCIS rules, forms, processing times and BIA decisions; migreat_legal for raw statute and regulation text and the draft O-1A rules. Both need an attorney''s review before advice.'
 systems:
   long_term_memory:
     description: 'Blatbot''s long-term memory: a graph of dated facts from every past conversation it has had,
@@ -234,6 +239,7 @@ systems:
       and metrics, key events, data streams, retention, user access.'
     always:
     - tamid_analytics_read
+    - tamid_analytics_reports
     leaves:
       analytics_write:
         question: 'Change the Analytics property: create, update, archive or delete a dimension, metric, key event,
@@ -371,6 +377,194 @@ systems:
         question: 'Send Migreat email, or create or change Migreat calendar events, Docs, Sheets or Drive files.'
         grants:
         - migreat_google_write
+  corgi_google:
+    description: 'Aaron''s Corgi NYC Google Workspace account (his work Gmail, Drive, Docs, Sheets and Calendar at Corgi NYC). Not Migreat, Stern, TAMID or the Orlando Derm account.'
+    always: []
+    leaves:
+      corgi_google_read_leaf:
+        question: 'Read or look something up in Aaron''s Corgi NYC Google Workspace account.'
+        grants:
+        - corgi_google_read
+      corgi_google_write_leaf:
+        question: 'Create, change, send or remove something in Aaron''s Corgi NYC Google Workspace account.'
+        grants:
+        - corgi_google_write
+  granola:
+    description: 'Granola meeting notes for the ANOS Capital workspace (Corgi/ANOS meetings Aaron recorded): notes, summaries, transcripts, folders. Not Blatbot''s memory, not the vault.'
+    always: []
+    leaves:
+      granola_read_leaf:
+        question: 'Read or look something up in Granola meeting notes for the ANOS Capital workspace.'
+        grants:
+        - granola_read
+      granola_write_leaf:
+        question: 'Create, change, send or remove something in Granola meeting notes for the ANOS Capital workspace.'
+        grants:
+        - granola_write
+  migreat_legal:
+    description: 'Migreat''s legal source library (raw immigration statutes, regulations and cited sources with version dates) and its draft O-1A rule sets. Raw source text, never approved legal advice. Not the USCIS reference, not Migreat Google.'
+    always: []
+    leaves:
+      migreat_legal_read_leaf:
+        question: 'Read or look something up in Migreat''s legal source library.'
+        grants:
+        - migreat_legal_read
+  migreat_uscis:
+    description: 'Migreat''s USCIS reference: regulations, visa category rules, form requirements, processing times, the USCIS Policy Manual and BIA decisions. Public reference data. Not the legal source library, not the web.'
+    always: []
+    leaves:
+      migreat_uscis_read_leaf:
+        question: 'Read or look something up in Migreat''s USCIS reference.'
+        grants:
+        - migreat_uscis_read
+  corgiiq:
+    description: 'CorgiIQ: US investment intelligence (Form 5500 plans, SEC 13F holdings, N-PORT funds, Form ADV advisers, public pensions). Read-only. Not Corgi Command (the CRM), not the pension filings database.'
+    always: []
+    leaves:
+      corgiiq_read_leaf:
+        question: 'Read or look something up in CorgiIQ.'
+        grants:
+        - corgiiq_read
+  auth0:
+    description: 'The Corgi Bullpen Auth0 tenant (login for the Bullpen firms): applications, APIs, actions, forms, logs. Not Google, not Coolify.'
+    always: []
+    leaves:
+      auth0_read_leaf:
+        question: 'Read or look something up in The Corgi Bullpen Auth0 tenant.'
+        grants:
+        - auth0_read
+      auth0_write_leaf:
+        question: 'Create, change, send or remove something in The Corgi Bullpen Auth0 tenant.'
+        grants:
+        - auth0_write
+  aws:
+    description: 'Aaron''s AWS projects (profiles aaronblatnoy and venture-key) through the official AWS MCP server: AWS documentation, regions, and running AWS API scripts. Not Coolify, not the server.'
+    always: []
+    leaves:
+      aws_read_leaf:
+        question: 'Read or look something up in Aaron''s AWS projects.'
+        grants:
+        - aws_read
+      aws_write_leaf:
+        question: 'Create, change, send or remove something in Aaron''s AWS projects.'
+        grants:
+        - aws_write
+  corgi_operators:
+    description: 'Corgi Bullpen operator console: the firms on Bullpen, their roles, admins, sign-in settings, CRM and graph setup. Not inside one firm''s Bullpen (that is Corgi Bullpen).'
+    always: []
+    leaves:
+      corgi_operators_read_leaf:
+        question: 'Read or look something up in Corgi Bullpen operator console.'
+        grants:
+        - corgi_operators_read
+      corgi_operators_write_leaf:
+        question: 'Create, change, send or remove something in Corgi Bullpen operator console.'
+        grants:
+        - corgi_operators_write
+  corgi_bullpen:
+    description: 'Corgi Bullpen as the demo firm user Julian Price (MD, admin): deals, buyers, prospects, the firm CRM (companies, people, opportunities, email, campaigns), decks and models, meetings, library, autopilot. Not Corgi Command (corgi-crm), not Granola.'
+    always: []
+    leaves:
+      corgi_bullpen_read_leaf:
+        question: 'Read or look something up in Corgi Bullpen as the demo firm user Julian Price.'
+        grants:
+        - corgi_bullpen_read
+      corgi_bullpen_write_leaf:
+        question: 'Create, change, send or remove something in Corgi Bullpen as the demo firm user Julian Price.'
+        grants:
+        - corgi_bullpen_write
+  corgi_bullpen_anos:
+    description: 'Corgi Bullpen as the ANOS firm user ANOS Dev (admin): deals, buyers, prospects, the firm CRM (companies, people, opportunities, email, campaigns), decks and models, meetings, library, autopilot. Not Corgi Command (corgi-crm), not Granola.'
+    always: []
+    leaves:
+      corgi_bullpen_anos_read_leaf:
+        question: 'Read or look something up in Corgi Bullpen as the ANOS firm user ANOS Dev.'
+        grants:
+        - corgi_bullpen_anos_read
+      corgi_bullpen_anos_write_leaf:
+        question: 'Create, change, send or remove something in Corgi Bullpen as the ANOS firm user ANOS Dev.'
+        grants:
+        - corgi_bullpen_anos_write
+  treg:
+    description: 'treg: Aaron''s paid data and generation marketplace (SEO, enrichment, scraping, image, video and voice models). Each call spends treg credits. Not the public web search.'
+    always: []
+    leaves:
+      treg_read_leaf:
+        question: 'Read or look something up in treg.'
+        grants:
+        - treg_read
+      treg_write_leaf:
+        question: 'Create, change, send or remove something in treg.'
+        grants:
+        - treg_write
+  runpod:
+    description: 'Aaron''s RunPod account (GPU pods, serverless endpoints, volumes, templates, billing). Creating things costs money. Not the server, not Coolify.'
+    always: []
+    leaves:
+      runpod_read_leaf:
+        question: 'Read or look something up in Aaron''s RunPod account.'
+        grants:
+        - runpod_read
+      runpod_write_leaf:
+        question: 'Create, change, send or remove something in Aaron''s RunPod account.'
+        grants:
+        - runpod_write
+  quickbooks:
+    description: 'QuickBooks Online for the Fair Play Motor Freight sale (Checo): P&L, balance sheet, debt, revenue by customer, reports. Read-only; served from Aaron''s Mac, so only while the Mac is awake. Not Corgi, not Migreat.'
+    always: []
+    leaves:
+      quickbooks_read_leaf:
+        question: 'Read or look something up in QuickBooks Online for the Fair Play Motor Freight sale.'
+        grants:
+        - quickbooks_read
+  apollo:
+    description: 'Aaron''s Apollo.io account (prospecting, contacts, accounts, sequences, emailer campaigns, calls). Enrichment spends Apollo credits. Not Corgi Command, not Gmail.'
+    always: []
+    leaves:
+      apollo_read_leaf:
+        question: 'Read or look something up in Aaron''s Apollo.io account.'
+        grants:
+        - apollo_read
+      apollo_write_leaf:
+        question: 'Create, change, send or remove something in Aaron''s Apollo.io account.'
+        grants:
+        - apollo_write
+  linear:
+    description: 'The Corgi/ANOS Linear workspace (Aaron is admin): issues, projects, cycles, documents, releases, comments, notifications. Not GitHub, not Corgi Command tasks.'
+    always: []
+    leaves:
+      linear_read_leaf:
+        question: 'Read or look something up in The Corgi/ANOS Linear workspace.'
+        grants:
+        - linear_read
+      linear_write_leaf:
+        question: 'Create, change, send or remove something in The Corgi/ANOS Linear workspace.'
+        grants:
+        - linear_write
+  dropbox:
+    description: 'The ANOS Advisors team Dropbox (files, folders, Paper docs, shared links, file requests, Dropbox Sign requests). Not Google Drive, not Blatbot''s stored files.'
+    always: []
+    leaves:
+      dropbox_read_leaf:
+        question: 'Read or look something up in The ANOS Advisors team Dropbox.'
+        grants:
+        - dropbox_read
+      dropbox_write_leaf:
+        question: 'Create, change, send or remove something in The ANOS Advisors team Dropbox.'
+        grants:
+        - dropbox_write
+  github_personal:
+    description: 'Aaron''s own GitHub account (his personal token: his repos and every org he belongs to): code, commits, branches, issues, pull requests, releases. The Corgi-NYC org read-only view is corgi_github; the Migreat code reader is migreat_code.'
+    always: []
+    leaves:
+      github_personal_read_leaf:
+        question: 'Read or look something up in Aaron''s own GitHub account.'
+        grants:
+        - github_personal_read
+      github_personal_write_leaf:
+        question: 'Create, change, send or remove something in Aaron''s own GitHub account.'
+        grants:
+        - github_personal_write
 scopes:
   calendar:
     description: 'TAMID calendar: read and write the club''s Google Calendar (org@example.org; interviews, club
@@ -1521,3 +1715,293 @@ scopes:
     read: false
     tools:
     - mcp__do-brain__add_memory
+  corgi_google_read:
+    description: 'read Aaron''s Corgi NYC Google account: Gmail, Calendar, Drive, Docs, Sheets; no sending or editing. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read your Corgi email, calendar and Drive'
+    ask: 'read your Corgi email, calendar and Drive'
+    synonyms: ['my corgi email', 'corgi inbox', 'corgi drive', 'corgi calendar']
+    read: true
+    owner_only: true
+    server: corgi-google
+    include: ['search_*', 'get_*', 'list_*', 'query_freebusy', 'inspect_*', 'read_*', 'check_*', 'debug_*']
+  corgi_google_write:
+    description: 'change Aaron''s Corgi NYC Google account: send or draft Gmail, labels and filters, create or edit calendar events, Docs, Sheets and Drive files and their sharing. Aaron''s own requests only; never granted to anyone else.'
+    label: 'send Corgi email and edit Corgi Drive and calendar'
+    ask: 'send Corgi email and edit Corgi Drive and calendar'
+    synonyms: ['email from my corgi account', 'corgi calendar invite']
+    read: false
+    owner_only: true
+    server: corgi-google
+    include: ['*']
+    exclude: ['search_*', 'get_*', 'list_*', 'query_freebusy', 'inspect_*', 'read_*', 'check_*', 'debug_*', 'start_google_auth']
+  granola_read:
+    description: 'search and read ANOS Capital Granola meeting notes, summaries and transcripts. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read your Granola meeting notes'
+    ask: 'read your Granola meeting notes'
+    synonyms: ['granola', 'meeting notes', 'what was said in the meeting', 'meeting transcript']
+    read: true
+    owner_only: true
+    server: granola
+    include: ['get_*', 'list_*', 'search_*']
+  granola_write:
+    description: 'change Granola: folders, meeting titles, private notes and summaries, notes from a transcript. Aaron''s own requests only; never granted to anyone else.'
+    label: 'edit your Granola notes'
+    ask: 'edit your Granola notes'
+    synonyms: ['add to granola folder', 'update the meeting summary']
+    read: false
+    owner_only: true
+    server: granola
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'sign_out', 'share_meeting']
+  migreat_legal_read:
+    description: 'search and read Migreat''s raw legal source text and evaluate its draft O-1A rule sets (unapproved drafts, must be routed to an attorney). Aaron''s own requests only; never granted to anyone else.'
+    label: 'look up Migreat''s legal sources'
+    ask: 'look up Migreat''s legal sources'
+    synonyms: ['migreat legal', 'legal sources', 'o-1a rules']
+    read: true
+    owner_only: true
+    server: migreat-legal
+    include: ['*']
+  migreat_uscis_read:
+    description: 'look up USCIS regulations, visa category rules, form requirements, processing times, Policy Manual sections and BIA decisions (Migreat''s USCIS reference). Aaron''s own requests only; never granted to anyone else.'
+    label: 'look up USCIS rules'
+    ask: 'look up USCIS rules'
+    synonyms: ['uscis', 'policy manual', 'processing time', 'bia decision', 'visa rules']
+    read: true
+    owner_only: true
+    server: migreat-uscis
+    include: ['*']
+  corgiiq_read:
+    description: 'search and read CorgiIQ investment intelligence: funds, holdings, managers, people, securities, public pensions. Read-only. Aaron''s own requests only; never granted to anyone else.'
+    label: 'look up CorgiIQ'
+    ask: 'look up CorgiIQ'
+    synonyms: ['corgiiq', '13f holdings', 'fund holdings', 'form adv']
+    read: true
+    owner_only: true
+    server: corgiiq
+    include: ['*']
+  auth0_read:
+    description: 'read the Corgi Bullpen Auth0 tenant: applications, APIs, actions, forms, login logs. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read the Auth0 tenant'
+    ask: 'read the Auth0 tenant'
+    synonyms: ['auth0', 'login logs', 'auth0 app']
+    read: true
+    owner_only: true
+    server: auth0
+    include: ['auth0_list_*', 'auth0_get_*']
+  auth0_write:
+    description: 'change the Corgi Bullpen Auth0 tenant: create or update applications, APIs, actions, forms, grants; deploy an action (needs Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change the Auth0 tenant'
+    ask: 'change the Auth0 tenant'
+    synonyms: ['update auth0', 'deploy the auth0 action']
+    read: false
+    owner_only: true
+    server: auth0
+    include: ['*']
+    exclude: ['auth0_list_*', 'auth0_get_*', 'auth0_save_credentials_to_file']
+  aws_read:
+    description: 'AWS documentation, skills, regions and regional availability, task status. No access to account resources. Aaron''s own requests only; never granted to anyone else.'
+    label: 'look up AWS documentation'
+    ask: 'look up AWS documentation'
+    synonyms: ['aws docs', 'aws region']
+    read: true
+    owner_only: true
+    server: aws-mcp
+    include: ['aws___search_documentation', 'aws___read_documentation', 'aws___retrieve_skill', 'aws___list_regions', 'aws___get_regional_availability', 'aws___get_tasks']
+  aws_write:
+    description: 'run AWS API scripts against Aaron''s AWS projects (read or change resources) and make S3 presigned URLs; every script needs Aaron''s yes. Aaron''s own requests only; never granted to anyone else.'
+    label: 'work in your AWS account'
+    ask: 'work in your AWS account'
+    synonyms: ['my aws', 's3 bucket', 'lambda', 'aws resources']
+    read: false
+    owner_only: true
+    server: aws-mcp
+    include: ['aws___run_script', 'aws___get_presigned_url']
+  corgi_operators_read:
+    description: 'read the Corgi Bullpen operator console: firms, firm roles, sign-in settings, overview. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read the Bullpen operator console'
+    ask: 'read the Bullpen operator console'
+    synonyms: ['bullpen firms', 'operator console']
+    read: true
+    owner_only: true
+    server: corgi-operators
+    include: ['whoami', 'overview', 'list_*', 'get_*']
+  corgi_operators_write:
+    description: 'change the Corgi Bullpen operator console: create or update firms, role defaults, sign-in settings, invite people, add admins, activate or deactivate people, set up CRM and graph (sign-in and activation changes need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change Bullpen firms'
+    ask: 'change Bullpen firms'
+    synonyms: ['create a firm', 'invite to bullpen', 'add a bullpen admin']
+    read: false
+    owner_only: true
+    server: corgi-operators
+    include: ['*']
+    exclude: ['whoami', 'overview', 'list_*', 'get_*']
+  corgi_bullpen_read:
+    description: 'read Corgi Bullpen as the demo firm user Julian Price (MD, admin): deals, pipeline, CRM records, email threads, meetings, library, today. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read Corgi Bullpen (the demo firm user Julian Price (MD, admin))'
+    ask: 'read Corgi Bullpen (the demo firm user Julian Price (MD, admin))'
+    synonyms: ['bullpen', 'bullpen deals', 'bullpen crm']
+    read: true
+    owner_only: true
+    server: corgi-bullpen
+    include: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages']
+  corgi_bullpen_write:
+    description: 'change Corgi Bullpen as the demo firm user Julian Price (MD, admin): deals, CRM records, notes, tasks, decks, models, campaigns, email (sends and anything that removes or schedules a campaign need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change Corgi Bullpen (the demo firm user Julian Price (MD, admin))'
+    ask: 'change Corgi Bullpen (the demo firm user Julian Price (MD, admin))'
+    synonyms: ['update the deal', 'build a deck in bullpen', 'add to the bullpen crm']
+    read: false
+    owner_only: true
+    server: corgi-bullpen
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages', 'login', 'auto_login', 'demo_login', 'view_as', 'mint_token', 'revoke_*']
+  corgi_bullpen_anos_read:
+    description: 'read Corgi Bullpen as the ANOS firm user ANOS Dev (admin): deals, pipeline, CRM records, email threads, meetings, library, today. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read Corgi Bullpen (the ANOS firm user ANOS Dev (admin))'
+    ask: 'read Corgi Bullpen (the ANOS firm user ANOS Dev (admin))'
+    synonyms: ['bullpen anos', 'bullpen deals', 'bullpen crm']
+    read: true
+    owner_only: true
+    server: corgi-bullpen-anos
+    include: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages']
+  corgi_bullpen_anos_write:
+    description: 'change Corgi Bullpen as the ANOS firm user ANOS Dev (admin): deals, CRM records, notes, tasks, decks, models, campaigns, email (sends and anything that removes or schedules a campaign need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change Corgi Bullpen (the ANOS firm user ANOS Dev (admin))'
+    ask: 'change Corgi Bullpen (the ANOS firm user ANOS Dev (admin))'
+    synonyms: ['update the deal', 'build a deck in bullpen', 'add to the bullpen crm']
+    read: false
+    owner_only: true
+    server: corgi-bullpen-anos
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages', 'login', 'auto_login', 'demo_login', 'view_as', 'mint_token', 'revoke_*']
+  treg_read:
+    description: 'search the treg catalog, read a tool''s price and parameters, check the credit balance and earlier call results. Aaron''s own requests only; never granted to anyone else.'
+    label: 'look in the treg catalog'
+    ask: 'look in the treg catalog'
+    synonyms: ['treg', 'treg balance']
+    read: true
+    owner_only: true
+    server: treg
+    include: ['catalog_search', 'catalog_get', 'balance', 'my_tools', 'resources_list', 'call_result']
+  treg_write:
+    description: 'call a treg tool (spends credits), request a catalog addition, rate or mark results. Aaron''s own requests only; never granted to anyone else.'
+    label: 'run a treg tool'
+    ask: 'run a treg tool'
+    synonyms: ['use treg', 'generate an image with treg', 'enrich with treg']
+    read: false
+    owner_only: true
+    server: treg
+    include: ['call', 'call_media', 'catalog_request', 'feedback', 'review', 'mark', 'compare']
+  runpod_read:
+    description: 'read Aaron''s RunPod account: pods, endpoints, jobs, volumes, templates, capacity, billing, docs. Aaron''s own requests only; never granted to anyone else.'
+    label: 'check RunPod'
+    ask: 'check RunPod'
+    synonyms: ['runpod', 'my pods', 'gpu pod', 'runpod billing']
+    read: true
+    owner_only: true
+    server: runpod
+    include: ['list-*', 'get-*', 'endpoint-health', 'stream-*', 'search-*', 'lookup-concept', 'read-guide', 'describe-tool', 'read_journal']
+  runpod_write:
+    description: 'change Aaron''s RunPod account: create, update, start, stop or delete pods, endpoints, volumes, templates, secrets; run jobs (costs money; deletes and stops need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change RunPod'
+    ask: 'change RunPod'
+    synonyms: ['start a pod', 'stop the pod', 'deploy to runpod']
+    read: false
+    owner_only: true
+    server: runpod
+    include: ['*']
+    exclude: ['list-*', 'get-*', 'endpoint-health', 'stream-*', 'search-*', 'lookup-concept', 'read-guide', 'describe-tool', 'read_journal', 'report_feedback', 'save_to_journal', 'ask_question']
+  quickbooks_read:
+    description: 'read the Fair Play Motor Freight QuickBooks: monthly and TTM P&L, balance sheet, debt schedule, EBITDA bridge, revenue by customer, any report, account registers. Read-only. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read the Fair Play QuickBooks'
+    ask: 'read the Fair Play QuickBooks'
+    synonyms: ['quickbooks', 'fair play financials', 'checo p&l']
+    read: true
+    owner_only: true
+    server: quickbooks
+    include: ['fp_*', 'qb_list_*', 'qb_run_report', 'qb_export_report', 'qb_read_table', 'qb_auth_status', 'qb_account_register', 'qb_goto', 'qb_navigate', 'qb_switch_company']
+  apollo_read:
+    description: 'search and read Apollo: people and companies, contacts, accounts, deals, sequences and their messages, calls, tasks, usage. Aaron''s own requests only; never granted to anyone else.'
+    label: 'look up Apollo'
+    ask: 'look up Apollo'
+    synonyms: ['apollo', 'apollo contacts', 'apollo sequence']
+    read: true
+    owner_only: true
+    server: apollo
+    include: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_messages_email_send_status', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task']
+  apollo_write:
+    description: 'change Apollo: create or update contacts, accounts, deals, labels, tasks, sequences; enrich (spends credits); add people to or approve a sequence and send emails (needs Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change Apollo'
+    ask: 'change Apollo'
+    synonyms: ['add to apollo', 'enrich in apollo', 'add to the sequence']
+    read: false
+    owner_only: true
+    server: apollo
+    include: ['*']
+    exclude: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_messages_email_send_status', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task', 'apollo_survey_submit', 'apollo_feedback_log', 'apollo_agent_connect_mailbox']
+  linear_read:
+    description: 'read Linear: issues, projects, cycles, documents, comments, teams, users, releases, notifications. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read Linear'
+    ask: 'read Linear'
+    synonyms: ['linear', 'linear issues', 'linear project']
+    read: true
+    owner_only: true
+    server: linear
+    include: ['get_*', 'list_*', 'search_*', 'whoami', 'extract_images']
+  linear_write:
+    description: 'change Linear: create or update issues, comments, projects, documents, labels, milestones, releases, status updates (deletes, retires and merges need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change Linear'
+    ask: 'change Linear'
+    synonyms: ['make a linear issue', 'update the linear ticket']
+    read: false
+    owner_only: true
+    server: linear
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'whoami', 'extract_images']
+  dropbox_read:
+    description: 'search and read the ANOS Advisors Dropbox: files, folders, Paper docs, shared links, file requests, Dropbox Sign requests. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read the Dropbox'
+    ask: 'read the Dropbox'
+    synonyms: ['dropbox', 'anos dropbox', 'dropbox file']
+    read: true
+    owner_only: true
+    server: dropbox
+    include: ['search', 'fetch', 'list_*', 'get_*', 'file_preview', 'who_am_i', 'download_link', 'check_job_status', 'paper_read_document', 'paper_list_recent_docs', 'paper_get_doc_history', 'sign_list_*', 'sign_download_*']
+  dropbox_write:
+    description: 'change the ANOS Advisors Dropbox: create files and folders, copy, move, delete, share links, file requests, edit Paper docs, draft or cancel Dropbox Sign requests and send reminders (deletes, cancels and sends need Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change the Dropbox'
+    ask: 'change the Dropbox'
+    synonyms: ['save to dropbox', 'share the dropbox file']
+    read: false
+    owner_only: true
+    server: dropbox
+    include: ['*']
+    exclude: ['search', 'fetch', 'list_*', 'get_*', 'file_preview', 'who_am_i', 'download_link', 'check_job_status', 'paper_read_document', 'paper_list_recent_docs', 'paper_get_doc_history', 'sign_list_*', 'sign_download_*', 'client_log_proxy']
+  github_personal_read:
+    description: 'read GitHub as Aaron: repos, files, commits, branches, issues, pull requests, releases, code search. Aaron''s own requests only; never granted to anyone else.'
+    label: 'read your GitHub'
+    ask: 'read your GitHub'
+    synonyms: ['my github', 'github issue', 'pull request', 'my repo']
+    read: true
+    owner_only: true
+    server: github
+    include: ['get_*', 'list_*', 'search_*', 'issue_read', 'pull_request_read', 'ui_get']
+  github_personal_write:
+    description: 'change GitHub as Aaron: issues, comments, branches, files, pull requests and reviews; merge or delete (needs Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
+    label: 'change your GitHub'
+    ask: 'change your GitHub'
+    synonyms: ['open a pr', 'comment on the issue', 'merge the pr']
+    read: false
+    owner_only: true
+    server: github
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'issue_read', 'pull_request_read', 'ui_get']
+  tamid_analytics_reports:
+    description: 'run Google Analytics reports on the TAMID Group at NYU property: traffic, realtime, funnels,
+      conversions, key events, custom dimensions, Google Ads links. Read-only.'
+    label: run TAMID website traffic reports
+    ask: run TAMID website traffic reports
+    synonyms: ['tamid website traffic', 'site visitors', 'analytics report']
+    read: true
+    server: analytics-mcp
+    include: ['*']
