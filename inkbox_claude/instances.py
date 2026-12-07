@@ -684,6 +684,10 @@ def agents_signin(inst: Dict[str, Any]) -> str:
 
 
 def listing(runner: Optional[Runner] = None) -> List[Dict[str, Any]]:
+    try:
+        purge_removed(runner)
+    except Exception:  # noqa: BLE001 - listing never fails on this
+        pass
     return [status(i, runner) for i in everyone()]
 
 
@@ -1195,7 +1199,46 @@ def remove(slug: str, *, runner: Optional[Runner] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {"removed": slug}
     if inst.get("memory") == "graph" or inst.get("graph_used"):
         out["graph_purged"] = purge_graph(graph_group(slug), runner)
+        # Writes the graph service still has queued land after this; the group is purged
+        # again on every later listing until a day has passed.
+        _remember_purge(graph_group(slug))
     return out
+
+
+def _purge_file() -> Path:
+    return registry_dir() / "graph-purges.json"
+
+
+def _remember_purge(group: str) -> None:
+    try:
+        data = json.loads(_purge_file().read_text(encoding="utf-8")) if _purge_file().exists() else {}
+    except Exception:  # noqa: BLE001
+        data = {}
+    data[group] = time.time()
+    _write_private(_purge_file(), json.dumps(data) + "\n")
+
+
+_LAST_PURGE = [0.0]
+
+
+def purge_removed(runner: Optional[Runner] = None, every_s: float = 600.0) -> None:
+    """Purge removed bots' graph groups again (at most every ten minutes, for a day)."""
+    if time.time() - _LAST_PURGE[0] < every_s or not _purge_file().exists():
+        return
+    _LAST_PURGE[0] = time.time()
+    try:
+        data = json.loads(_purge_file().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    live = {graph_group(i["slug"]) for i in created()}
+    keep = {}
+    for group, at in data.items():
+        if group in live:
+            continue
+        purge_graph(group, runner)
+        if time.time() - float(at) < 86400:
+            keep[group] = at
+    _write_private(_purge_file(), json.dumps(keep) + "\n")
 
 
 # -- login (run by a person in a terminal) ----------------------------------------------------
