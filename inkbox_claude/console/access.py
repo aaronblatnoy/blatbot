@@ -61,9 +61,21 @@ async def tailnet_gate(request: web.Request, handler):
     if not request.path.startswith("/console/api") and request.path != "/console/events":
         return await handler(request)
     peer = peer_address(request)
-    if not is_tailnet_peer(peer):
+    if not is_tailnet_peer(peer) and not via_link_socket(request):
         raise web.HTTPNotFound()
     return await handler(request)
+
+
+def via_link_socket(request: web.Request) -> bool:
+    """A bot on another machine is reached by the dashboard through black-sky's link: an ssh
+    tunnel from a tailnet port on black-sky to this Unix socket (CONSOLE_LINK_SOCKET, mode 600,
+    only the bot's own user can open it). Loopback TCP is never trusted (the public tunnel
+    arrives there); only a request that came in on that socket is."""
+    want = (os.getenv("CONSOLE_LINK_SOCKET") or "").strip()
+    if not want or request.transport is None:
+        return False
+    sock = request.transport.get_extra_info("sockname")
+    return isinstance(sock, str) and sock == want
 
 
 @web.middleware

@@ -1021,6 +1021,20 @@ class InkboxGateway:
         site = web.TCPSite(self._runner, self.cfg.host, self.cfg.port)
         await site.start()
         logger.info("[bridge] webhook server on %s:%d", self.cfg.host, self.cfg.port)
+        link = (os.getenv("CONSOLE_LINK_SOCKET") or "").strip()
+        if link:
+            # A bot on another machine: black-sky's link reaches the same app on this socket.
+            try:
+                os.unlink(link)
+            except FileNotFoundError:
+                pass
+            old_umask = os.umask(0o077)
+            try:
+                await web.UnixSite(self._runner, link).start()
+            finally:
+                os.umask(old_umask)
+            os.chmod(link, 0o600)
+            logger.info("[bridge] link socket ready")
 
     async def _open_tunnel(self) -> None:
         if not INKBOX_TUNNEL_AVAILABLE:
