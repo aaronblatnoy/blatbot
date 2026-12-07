@@ -783,8 +783,9 @@ def listing() -> Dict[str, Any]:
                         "tools": [{"name": t.split("__")[-1], "read": any(t in (sc.SCOPES.get(s, {}).get("tools") or [])
                                    and sc.SCOPES.get(s, {}).get("read") for s in servers[srv])} for t in dict.fromkeys(tools)],
                         "removable": False})
+    taken = added_names | _reserved_names()
     catalog = [{"key": k, "title": c["title"], "logo": c.get("logo", ""), "auth": c["auth"],
-                "secret_label": c.get("secret_label", ""), "connected": k in added_names}
+                "secret_label": c.get("secret_label", ""), "connected": k in taken}
                for k, c in CATALOG.items()]
     return {"added": added, "builtin": builtin, "catalog": catalog}
 
