@@ -868,6 +868,26 @@ def _graph_port() -> int:
         return 0
 
 
+def graph_tunnel_port(port: int) -> int:
+    """Where a remote bot with graph memory reaches the graph service: a port of its own on its
+    machine, tunnelled back to black-sky by its link (two bots never share one)."""
+    return int(port) + 10000
+
+
+def _remote_graph_secret(memory: str, port: int) -> Dict[str, Optional[str]]:
+    return {"GRAPHITI_URL": f"http://127.0.0.1:{graph_tunnel_port(port)}" if memory == "graph" else None}
+
+
+def _write_link(drv: Any, slug: str, port: int, memory: str, runner: Runner) -> None:
+    link = unit_dir() / f"{link_unit_name(slug)}.service"
+    graph = memory == "graph" and _graph_port()
+    link.write_text(drv.link_unit(slug, port, _graph_port() if graph else 0, graph_tunnel_port(port) if graph else 0),
+                    encoding="utf-8")
+    _systemctl(runner, "daemon-reload")
+    _systemctl(runner, "enable", link_unit_name(slug))
+    _systemctl(runner, "restart", link_unit_name(slug))
+
+
 def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, agent: str, model: str,
                    agent_env: Dict[str, Optional[str]], runner: Runner, wait_s: float,
                    health_fn: Callable[[int], bool]) -> Dict[str, Any]:
@@ -900,7 +920,9 @@ def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, age
     scopes = (app_dir() / "deploy" / "instances" / "new" / "scopes.yaml").read_text(encoding="utf-8")
     spec = {"slug": slug, "unit": _unit_text(slug, title, rprofile, rfolder, cli=drv.app_cli(), path_home=root, remote=True),
             "files": {f"{slug}/{MARKER}": (slug + "\n", 0o644),
-                      f"{slug}/.env": ("\n".join(_fresh_secrets(owner, memory)) + "\n", 0o600),
+                      f"{slug}/.env": ("\n".join([l for l in _fresh_secrets(owner, memory) if not l.startswith("GRAPHITI_URL=")]
+                                                 + [f"{k}={v}" for k, v in _remote_graph_secret(memory, port).items() if v])
+                                       + "\n", 0o600),
                       f"{slug}/home/.claude.json": (json.dumps({"mcpServers": {}}) + "\n", 0o600),
                       f"{slug}/scopes.yaml": (scopes, 0o644),
                       f".config/blatbot-instances/{slug}.yaml": (prof_text, 0o644)}}
@@ -911,12 +933,9 @@ def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, age
         registry_dir().mkdir(parents=True, exist_ok=True)
         _write_private(local_profile, prof_text, 0o644)
         unit_dir().mkdir(parents=True, exist_ok=True)
-        link_file.write_text(drv.link_unit(slug, port, _graph_port() if memory == "graph" or graph_url() else 0),
-                             encoding="utf-8")
-        for args in (("daemon-reload",), ("enable", "--now", link_unit_name(slug))):
-            res = _systemctl(runner, *args)
-            if res.returncode != 0:
-                raise InstanceError(f"The link did not start: {(res.stderr or res.stdout).strip()[:200]}")
+        _write_link(drv, slug, port, memory, runner)
+        if _systemctl(runner, "is-enabled", link_unit_name(slug)).returncode != 0:
+            raise InstanceError("The link did not start.")
         deadline = time.time() + max(wait_s, 90.0)
         while not health_fn(port):
             if time.time() > deadline:
@@ -1013,6 +1032,10 @@ def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", 
             changed = True
     if not changed:
         return status(find(inst["slug"]) or inst, runner)
+    drv_c = driver_of(inst)
+    if drv_c is not None and memory:
+        secret.update(_remote_graph_secret(memory, int(inst["port"])))
+        _write_link(drv_c, inst["slug"], int(inst["port"]), memory, runner)
     if secret:
         _update_env(inst, secret)
     doc["meta"], doc["env"] = meta, env
@@ -1100,10 +1123,10 @@ def move(slug: str, machine: str, *, runner: Optional[Runner] = None, wait_s: fl
             dst.install({"slug": slug, "files": {f".config/blatbot-instances/{slug}.yaml": (prof_text, 0o644)},
                          "unit": _unit_text(slug, title, rprofile, newf, cli=dst.app_cli(), path_home=root, remote=True)})
             _write_private(Path(inst["profile"]), prof_text, 0o644)
-            link = unit_dir() / f"{link_unit_name(slug)}.service"
-            link.write_text(dst.link_unit(slug, port, _graph_port() if graph_url() else 0), encoding="utf-8")
-            for args in (("daemon-reload",), ("enable", "--now", link_unit_name(slug))):
-                _systemctl(runner, *args)
+            moved = find(slug) or inst
+            _update_env(moved, _remote_graph_secret(str(meta.get("memory") or ""), port))
+            dst.restart(slug)
+            _write_link(dst, slug, port, str(meta.get("memory") or ""), runner)
         else:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tf:
                 if any(m.name != slug and not m.name.startswith(slug + "/") for m in tf.getmembers()):
@@ -1112,6 +1135,7 @@ def move(slug: str, machine: str, *, runner: Optional[Runner] = None, wait_s: fl
             os.chmod(newf, 0o700)
             profile = registry_dir() / f"{slug}.yaml"
             _write_private(profile, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
+            _set_env_lines(newf / ".env", _memory_secret(str(meta.get("memory") or "")))
             (unit_dir() / f"{UNIT_PREFIX}{slug}.service").write_text(_unit_text(slug, title, profile, newf), encoding="utf-8")
             for args in (("daemon-reload",), ("enable", "--now", f"{UNIT_PREFIX}{slug}")):
                 _systemctl(runner, *args)

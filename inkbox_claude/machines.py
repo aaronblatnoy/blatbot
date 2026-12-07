@@ -395,13 +395,14 @@ class SshDriver(Driver):
     def link_socket(self, slug: str) -> str:
         return f"{self.root()}/{slug}/console.sock"
 
-    def link_unit(self, slug: str, port: int, graph_port: int = 0) -> str:
+    def link_unit(self, slug: str, port: int, graph_port: int = 0, graph_remote_port: int = 0) -> str:
         t = self._target()
         # To the bot's link socket (the only way in its console trusts), not its loopback port.
         fwd = ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
                "-L", f"0.0.0.0:{port}:{self.link_socket(slug)}"]
-        if graph_port:
-            fwd += ["-R", f"127.0.0.1:{graph_port}:127.0.0.1:{graph_port}"]
+        if graph_port and graph_remote_port:
+            # Only a bot with graph memory gets the graph, on a port of its own on that machine.
+            fwd += ["-R", f"127.0.0.1:{graph_remote_port}:127.0.0.1:{graph_port}"]
         cmd = " ".join(shlex.quote(a) for a in t[:-1] + fwd + [t[-1]])
         return f"""[Unit]
 Description=Link to the bot {slug} on {self.machine.get('title') or self.key} (dashboard, health, graph)
