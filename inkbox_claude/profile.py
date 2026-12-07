@@ -35,7 +35,7 @@ from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 PROFILE_ENV = "INSTANCE_PROFILE"
-_KNOWN_KEYS = {"name", "env", "env_files", "secret_files", "description"}
+_KNOWN_KEYS = {"name", "env", "env_files", "secret_files", "description", "meta"}  # meta: instances.py bookkeeping, never exported
 
 # What the last apply() did, for `inkbox-claude profile` and the console: var -> source.
 applied: Dict[str, str] = {}
