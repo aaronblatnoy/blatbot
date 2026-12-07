@@ -202,6 +202,31 @@ One codebase runs several assistants. `INSTANCE_PROFILE` points at a YAML file i
 - **Blatbot** (`deploy/instances/blatbot.yaml`): everything above. systemd user unit `blatbot`.
 - **Gondroid** (`deploy/instances/gondroid.yaml`): the Definite Optimists team's Telegram ledger. Same gateway with its own scope tree, SQLite store, HOME and state directory; memory reads the team brain; answers only allowlisted people. Its features are gateway switches, all off by default: `TELEGRAM_LEDGER`, `TELEGRAM_ANSWER_ONLY`, `LEDGER_FILES`, `LEDGER_INBOX`, `TELEGRAM_POLL`, `TELEGRAM_SHADOW`, `MEMORY_BACKEND`. Unit `gondroid`, `PartOf=blatbot.service`, so a Blatbot restart restarts it too.
 
+### New bots
+
+The dashboard's Bots page (New) and `inkbox-claude instance create <name>` make another bot from a name: its own folder, database, home, scopes, generated secrets, systemd unit and port. Every bot keeps the same architecture (inbox, runs and sessions, permissions, memory, timers, outbox); these parts are its own, chosen behind New's Options and changeable later on the bot's row (or `inkbox-claude instance set <slug> --memory/--agent/--model/--machine`):
+
+| Part | Choices | Default |
+|---|---|---|
+| Memory | own store (SQLite full-text file in its folder), own graph (group `bot_<slug>` in the Graphiti service; never Blatbot's group, enforced in code), none | own store |
+| Agent | Claude Code (sonnet, opus, haiku; signed in with `inkbox-claude instance login <slug>`), Jev (deepseek-chat, deepseek-reasoner; its own TypeSafe and DeepSeek keys) | Claude Code |
+| Machine | black-sky, Sandbox, AWS, Vercel (see below) | black-sky |
+| Contact | its own Inkbox identity (key and handle: email, phone, iMessage, WhatsApp) and its own Telegram bot (token and @name) | none |
+| Connections | its own, added on the Connections page with that bot selected | none |
+
+Keys go only into the bot's own env file (mode 600) and are never shown back. A Telegram bot or Inkbox handle that belongs to another bot is refused, so one token never has two pollers. Nothing here buys a number, creates an account or messages anyone: a missing phone line or Telegram bot links to where it is made (Inkbox, BotFather). Agents are named drivers in `inkbox_claude/agents.py`; another agent is one more entry plus an executor with the same `run()` contract.
+
+**Machines** (`inkbox_claude/machines.py`, listed in `~/.config/blatbot-instances/machines.yaml`) share one driver interface: install, start, stop, restart, state, logs, sign-in command, remove. Moving a bot stops it, copies its whole folder, starts it on the new machine, and only then deletes the old copy.
+
+| Target | Driver | Holds |
+|---|---|---|
+| black-sky | `local`: systemd user units, `PartOf=blatbot.service` | the whole bot |
+| Sandbox, or any Linux host | `ssh`: copies the gateway code at this server's commit, installs the same package versions, installs them into one venv there (`~/.blatbot/venv`), runs the bot under systemd there; a `blatbot-<slug>-link` unit on black-sky tunnels a tailnet port to the bot's private link socket (and the graph service out), so the dashboard reaches it at the same address while its loopback stays untrusted | the whole bot |
+| AWS | an EC2 or Lightsail Linux host is an `ssh` machine once its host is set on the dashboard (black-sky's public key is shown there to add on the host); `deploy/container/` runs the same bot on ECS, App Runner or any container host, all state in `/data`. Nothing here creates AWS resources | the whole bot, once a host or container exists |
+| Vercel | named only: Vercel runs short request functions, and the gateway is one long-running process (pollers, timers, an event stream) | runs only, not implemented |
+
+Sandbox is a systemd container on black-sky (`~/bot-sandbox`, podman, ssh on 127.0.0.1:2222) used to prove the ssh driver without spending anything.
+
 Two small standalone services also live here: `deploy/dj-khaled/` and `deploy/migreat-mail/`.
 
 ## The console
