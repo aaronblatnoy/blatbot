@@ -993,6 +993,16 @@ class InkboxGateway:
         from .gate import pages as _pages
         _pages.register(app)
         try:
+            # One-time pages for a connection's key or sign-in (gate/connpages.py).
+            from .gate import connpages as _connpages, connections as _connections
+            _connpages.register(app)
+
+            async def _connection_done(rec, res, _gw=self):
+                await _connections.report_back(getattr(_gw, "sessions", None), rec, res)
+            app["connections.notify"] = _connection_done
+        except Exception:
+            logger.exception("[bridge] connection pages registration failed; serving without them")
+        try:
             from .console import register as register_console
             register_console(app, self)
             logger.info("[bridge] console at /console")

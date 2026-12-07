@@ -126,6 +126,15 @@ def _history_text(history: List[Dict[str, Any]], limit: int = 12) -> str:
     return "\n".join(out)
 
 
+
+def _connection_lines() -> List[str]:
+    """The connections Aaron added himself (gate/connections.py), for the action judgment."""
+    try:
+        from . import connections
+        return connections.capability_lines()
+    except Exception:  # noqa: BLE001
+        return []
+
 class TaskPicker:
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None,
                  min_confidence: Optional[float] = None, timeout: float = 20.0):
@@ -303,7 +312,7 @@ class TaskPicker:
                     "meeting notes, Corgi Bullpen and its operator console, CorgiIQ, Auth0, AWS, RunPod, Apollo, "
                     "Linear, the ANOS Dropbox, his GitHub, treg, the Fair Play QuickBooks, and Migreat's USCIS "
                     "reference and legal sources: look things up, and create or change things there.",
-                ],
+                ] + _connection_lines(),
                 "count_as_yes": [
                     "The sender asks for anything to be done, made, fetched, booked, moved, cancelled, sent, "
                     "looked up, checked, changed, added, closed, counted, computed, drafted or found out.",

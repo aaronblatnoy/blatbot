@@ -91,6 +91,17 @@ def build_scopes(reg: Dict[str, object], resolved: Dict[str, List[str]]) -> Dict
 
 
 _REGISTRY = load_registry()
+
+
+def _load_registry_scopes() -> Dict[str, Dict[str, object]]:
+    """The scopes written in scopes.yaml (never the added connections)."""
+    return {k: dict(v) for k, v in (_REGISTRY.get("scopes") or {}).items()}  # type: ignore[union-attr]
+
+
+def _registry_systems() -> Dict[str, object]:
+    return dict(_REGISTRY.get("systems") or {})  # type: ignore[arg-type]
+
+
 SCOPES: Dict[str, Dict[str, object]] = build_scopes(_REGISTRY, load_resolved())
 READ_SCOPES: List[str] = [k for k, v in SCOPES.items() if v.get("read")]
 
@@ -243,6 +254,8 @@ def system_available(sysname: str) -> bool:
 
 def available_systems() -> Dict[str, str]:
     """SCOPE_TREE_SYSTEMS limited to the systems Blatbot can reach right now."""
+    from . import connections
+    connections.apply()
     return {k: v for k, v in SCOPE_TREE_SYSTEMS.items() if system_available(k)}
 TOOL_SYSTEM: Dict[str, str] = {}
 for _sc, _v in SCOPES.items():
@@ -527,7 +540,13 @@ def needs_asking(scopes: List[str]) -> List[str]:
     return [s for s in (scopes or []) if s not in DEFAULT_SCOPES]
 
 
+# Connections Aaron added himself (gate/connections.py), merged into the dicts above in place.
+from . import connections as _connections  # noqa: E402
+_connections.apply()
+
+
 def tools_for(scopes: List[str]) -> List[str]:
+    _connections.apply()
     scopes = list(scopes or []) + [s for s in DEFAULT_SCOPES if s not in (scopes or [])]
     out = _generated_tools_for(scopes)
     if BLATBOT_ADMIN_SCOPE in (scopes or []):

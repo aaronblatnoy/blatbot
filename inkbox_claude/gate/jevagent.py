@@ -253,6 +253,13 @@ class McpPool:
         await w.ready
         return w
 
+    async def drop(self, server: str) -> None:
+        """Stop one warm server (a connection that was removed)."""
+        async with self._lock:
+            w = self._workers.pop(server, None)
+        if w is not None:
+            await w.close()
+
     async def close_all(self) -> None:
         for w in list(self._workers.values()):
             await w.close()
@@ -479,9 +486,14 @@ def mcp_config_from_claude_json() -> Dict[str, Dict[str, Any]]:
     """The same launch config Claude Code uses on this machine."""
     try:
         d = json.load(open(os.path.expanduser("~/.claude.json")))
-        return dict(d.get("mcpServers") or {})
+        out = dict(d.get("mcpServers") or {})
     except Exception:
-        return {}
+        out = {}
+    # Connections Aaron added himself (gate/connections.py), never shadowing a hand-set one.
+    from . import connections
+    for name, cfg in connections.mcp_servers().items():
+        out.setdefault(name, cfg)
+    return out
 
 
 # ----------------------------------------------------------------------------
