@@ -528,11 +528,17 @@ def _instance_bases(request: web.Request, rows: list) -> list:
     return rows
 
 
+def _raw(data: Any, status: int = 200) -> web.Response:
+    """Instances carry commands and folders as values the person copies; the display pass
+    (which shortens paths for reading) would break them."""
+    return web.json_response(data, status=status)
+
+
 async def get_instances(request: web.Request) -> web.StreamResponse:
     import asyncio
     from .. import instances
     rows = await asyncio.to_thread(instances.listing)
-    return _json({"instances": _instance_bases(request, rows)})
+    return _raw({"instances": _instance_bases(request, rows)})
 
 
 async def post_instances_create(request: web.Request) -> web.StreamResponse:
@@ -542,9 +548,9 @@ async def post_instances_create(request: web.Request) -> web.StreamResponse:
     try:
         row = await asyncio.to_thread(instances.create, str(body.get("name") or ""), str(body.get("owner") or ""))
     except instances.InstanceError as exc:
-        return _json({"error": str(exc)}, status=400)
+        return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
-    return _json({"created": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
+    return _raw({"created": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
 
 
 async def post_instances_remove(request: web.Request) -> web.StreamResponse:
@@ -554,9 +560,9 @@ async def post_instances_remove(request: web.Request) -> web.StreamResponse:
     try:
         await asyncio.to_thread(instances.remove, str(body.get("slug") or ""))
     except instances.InstanceError as exc:
-        return _json({"error": str(exc)}, status=400)
+        return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
-    return _json({"removed": str(body.get("slug") or ""), "instances": _instance_bases(request, rows)})
+    return _raw({"removed": str(body.get("slug") or ""), "instances": _instance_bases(request, rows)})
 
 
 async def get_connections(request: web.Request) -> web.StreamResponse:

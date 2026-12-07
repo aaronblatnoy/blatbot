@@ -188,7 +188,10 @@ def test_console_routes(root, monkeypatch):
             r = await client.post("/console/api/instances/create", json={"name": "Web Made"}, headers={"Origin": host})
             data = await r.json()
             assert r.status == 200, data
-            assert data["created"]["slug"] == "web-made" and data["created"]["login_command"]
+            assert data["created"]["slug"] == "web-made"
+            # The command is a value to copy: its full path survives (no display shortening).
+            assert data["created"]["login_command"] == instances.login_command("web-made")
+            assert "/bin/inkbox-claude instance login web-made" in data["created"]["login_command"]
             r = await client.post("/console/api/instances/create", json={"name": "Web Made"}, headers={"Origin": host})
             assert r.status == 400
             r = await client.post("/console/api/instances/remove", json={"slug": "web-made"}, headers={"Origin": host})
