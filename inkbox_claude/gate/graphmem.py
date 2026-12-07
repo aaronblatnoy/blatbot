@@ -315,6 +315,20 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
         _log_error("write", exc)
 
 
+def write_now(payload: Dict[str, Any]) -> bool:
+    """Post one prepared episode body to this instance's own graph and say whether it was
+    accepted (accountledger.py moves its cursor only on True). Blocking; never raises. Refuses
+    in do_brain mode: nothing written here may ever reach the team brain."""
+    if _do_brain() or not enabled() or payload.get("group_id") != SHARED_GROUP:
+        return False
+    try:
+        _post("/messages", payload, WRITE_TIMEOUT)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _log_error("write", exc)
+        return False
+
+
 _chat_lookup: Optional[Callable[[List[int]], Dict[int, str]]] = None
 _chat_cache: Dict[int, str] = {}
 CHAT_CACHE_LIMIT = 50000

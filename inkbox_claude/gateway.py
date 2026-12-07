@@ -976,6 +976,11 @@ class InkboxGateway:
         await self._catch_up_a2a_tasks()
         if telegram.poll_enabled():
             self._tg_poller = asyncio.create_task(self._telegram_poll(), name="telegram-poll")
+        from . import accountledger as _acct
+        if _acct.enabled():
+            # Aaron's own Telegram chats with the team, into this instance's memory graph.
+            self._acct_ledger = asyncio.create_task(
+                _acct.run(lambda: getattr(self.sessions, "store", None)), name="account-ledger")
 
         logger.info(
             "[bridge] ready — %s / %s / %s → Claude Code in %s",
@@ -1743,6 +1748,9 @@ class InkboxGateway:
         poller = getattr(self, "_tg_poller", None)
         if poller is not None:
             poller.cancel()
+        ledger = getattr(self, "_acct_ledger", None)
+        if ledger is not None:
+            ledger.cancel()
         if self.inbox is not None:
             await self.inbox.close()
         jobs = list(self._hosted_call_jobs.values())
