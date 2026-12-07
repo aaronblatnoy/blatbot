@@ -18,7 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from inkbox_claude import logredact
-from inkbox_claude.gate import connections, connpages
+from inkbox_claude.gate import connections, connpages, hosttools, permhook
 from inkbox_claude.gate import scopes as sc
 
 FIXTURE = str(Path(__file__).parent / "fixtures" / "throwaway_mcp.py")
@@ -147,6 +147,13 @@ def test_secret_never_lands_in_logs_or_history(tmp_path):
     assert SECRET not in rec.getMessage()
 
 
+def test_chat_tool_never_takes_or_echoes_a_key():
+    req = SimpleNamespace(id=12)
+    text = run(hosttools.connection_add(_secret_request(), True, req))
+    assert "https://bot.example.test/c/" in text and "works once" in text
+    assert "secret" not in hosttools.CONNECTION_ADD_SCHEMA["properties"]
+    rec = connections.read_link(text.split("/c/")[1].split()[0].rstrip("."))
+    assert rec and rec["request_id"] == 12
 
 
 def test_console_add_with_secret_and_remove(tmp_path, monkeypatch):
@@ -185,8 +192,24 @@ def test_only_the_owner_can_add_change_or_remove():
     assert run(connections.remove("throwaway", by_owner=False))["status"] == "refused"
     assert run(connections.test("throwaway", by_owner=False))["status"] == "refused"
     assert "throwaway" in connections.load()
+    for fn in (hosttools.connections_list, hosttools.connection_test, hosttools.disconnect_connection):
+        assert run(fn({"name": "throwaway"}, False)) == connections.OWNER_ONLY_MESSAGE
+    assert run(hosttools.connection_add({"service": "notion"}, False, None)) == connections.OWNER_ONLY_MESSAGE
+    assert "connections_manage" in sc.OWNER_ONLY_SCOPES
 
 
+def test_permission_hook_denies_connection_tools_to_anyone_else():
+    req = SimpleNamespace(status={}, scopes=["connections_manage"], schedule_id=None, sender="x", chat_id="tg:1")
+    mgr = SimpleNamespace(_asked_by_owner=lambda r: False)
+    for name in hosttools.CONNECTION_TOOLS:
+        decision, _, kind = permhook.decide(req, name, {}, [name], from_owner=False, manager=mgr,
+                                            protected=[], confirm_sends=False, owner_handle=None)
+        assert decision == "deny" and kind == "commander_only"
+    owner = SimpleNamespace(_asked_by_owner=lambda r: True)
+    decision, _, _ = permhook.decide(req, "mcp__host__connection_add", {}, ["mcp__host__connection_add"],
+                                     from_owner=False, manager=owner, protected=[], confirm_sends=False,
+                                     owner_handle=None)
+    assert decision == "allow"
 
 
 def test_adding_never_widens_what_others_can_use():
@@ -241,6 +264,17 @@ def test_catalogue_matches_his_words():
     assert connections.find_catalog("connect my fridge") is None
 
 
+def test_oauth_service_returns_a_sign_in_link(monkeypatch):
+    from inkbox_claude.gate import connoauth
+
+    async def fake_start(e, client=None, extra=None):
+        tok = connections.new_link(e["name"], "oauth", {"auth_url": "https://auth.example.test/authorize", **(extra or {})})
+        return "https://auth.example.test/authorize", tok
+    monkeypatch.setattr(connoauth, "start", fake_start)
+    text = run(hosttools.connection_add({"service": "notion"}, True, SimpleNamespace(id=3)))
+    assert "sign in to Notion" in text and "https://bot.example.test/c/" in text
+    for ch in ("—", "–"):
+        assert ch not in text
 
 
 def test_url_connection_through_the_relay_with_a_bearer_key():
@@ -292,4 +326,27 @@ def test_read_and_write_split_by_verb():
     assert not connections.is_read_name("notion-update-page", "notion")
 
 
+def test_a_key_pasted_in_the_chat_is_taken_before_it_is_kept(monkeypatch):
+    monkeypatch.setenv("THROWAWAY_EXPECT", SECRET)
+    req = SimpleNamespace(id=21, chat_id="tg:555")
+    run(hosttools.connection_add(_secret_request(), True, req))
+    stranger = SimpleNamespace(chat_id="tg:555", mode="telegram", is_approver=lambda: False,
+                               m=SimpleNamespace(_asked_by_owner=lambda r: False), _sender=lambda: "telegram:9")
+    assert run(connections.capture_chat_secret(stranger, SECRET)) is None
+    other_chat = SimpleNamespace(chat_id="tg:777", mode="telegram", is_approver=lambda: True)
+    assert run(connections.capture_chat_secret(other_chat, SECRET)) is None
+    owner = SimpleNamespace(chat_id="tg:555", mode="telegram", is_approver=lambda: True)
+    assert run(connections.capture_chat_secret(owner, "thanks, done")) is None
+    got = run(connections.capture_chat_secret(owner, SECRET))
+    assert got and SECRET not in got["note"] and SECRET not in got["reply"]
+    assert got["reply"] == "Throwaway is connected and ready to use."
+    assert connections.load()["throwaway"]["status"] == "connected"
 
+
+def test_owner_gets_new_scopes_without_asking():
+    from inkbox_claude.gate import manager as mgr
+    add_plain()
+    rd, wr = connections.scope_names("throwaway")
+    fake = SimpleNamespace(is_approver=lambda: True)
+    standing = mgr.GateSession._standing_scopes(fake)
+    assert rd in standing and wr in standing and "connections_manage" in standing

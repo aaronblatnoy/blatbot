@@ -297,6 +297,113 @@ CLAUDE_SESSION_SEND_SCHEMA = {"type": "object", "required": ["session", "message
 CLAUDE_SESSION_SEND_REFUSAL = "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions. Nothing was sent."
 
 
+# ---------------------------------------------------------------------------
+# Connections (gate/connections.py): Aaron adds, lists, tests and removes this assistant's own
+# connections in his own words, in any chat. Verified owner only; the tool itself refuses anyone
+# else, whatever let the call through. A key is never taken in a chat: it goes into a one-time page.
+# ---------------------------------------------------------------------------
+
+CONNECTION_TOOLS = ["mcp__host__connections_list", "mcp__host__connection_add",
+                    "mcp__host__connection_test", "mcp__host__disconnect_connection"]
+
+CONNECTIONS_LIST_DESCRIPTION = (
+    f"LIST {_ASSISTANT_UPPER}'S CONNECTIONS: the services and MCP servers it can use, the ones Aaron added himself "
+    "(with whether each works) and the known services he can add by name. Aaron only. Read-only."
+)
+CONNECTIONS_LIST_SCHEMA = {"type": "object", "properties": {}}
+CONNECTION_ADD_DESCRIPTION = (
+    f"ADD A CONNECTION TO {_ASSISTANT_UPPER} ITSELF, for 'connect notion', 'add the linear mcp', 'hook up X'. "
+    "service: a known service by name (notion, linear, sentry, stripe, github, hugging face, airtable, brave search, "
+    "context7, cloudflare docs). For anything else give name plus url (its MCP endpoint) or command (how to start it), "
+    "and secret_env when the command needs a key in an environment variable, or needs_secret=true when a URL needs a "
+    "key. It registers the server, gives it read and write permissions and makes it usable at once. When it needs a "
+    "sign-in or a key it returns a one-time link: send Aaron that link as it is. NEVER ask him to type a key or "
+    "password into the chat and never repeat one. Aaron only. Patient-data systems (AdvancedMD, Availity, the "
+    "clinic's Google Workspace) are always refused."
+)
+CONNECTION_ADD_SCHEMA = {"type": "object", "properties": {
+    "service": {"type": "string", "description": "a known service by name, e.g. notion"},
+    "name": {"type": "string", "description": "short name for a custom connection (letters, digits, dashes)"},
+    "url": {"type": "string", "description": "a custom connection's MCP endpoint (https://...)"},
+    "command": {"type": "string", "description": "a custom connection's start command, e.g. npx -y some-mcp-server"},
+    "secret_env": {"type": "string", "description": "the environment variable the command reads its key from"},
+    "needs_secret": {"type": "boolean", "description": "a custom URL that needs a key (sent as a bearer token)"},
+    "title": {"type": "string", "description": "display name, e.g. Acme CRM"}}}
+CONNECTION_TEST_DESCRIPTION = (
+    "TEST ONE OF THE CONNECTIONS AARON ADDED: start it and list its tools, saying whether it works. Aaron only."
+)
+CONNECTION_NAME_SCHEMA = {"type": "object", "required": ["name"], "properties": {
+    "name": {"type": "string", "description": "the connection's name as connections_list shows it"}}}
+DISCONNECT_DESCRIPTION = (
+    "REMOVE ONE OF THE CONNECTIONS AARON ADDED, with its stored key or sign-in, when he asks to remove, disconnect or "
+    "unhook it. Connections set up by hand are never removed here. Aaron only."
+)
+
+
+def _connection_refusal(owner_asked: bool) -> Optional[str]:
+    from . import connections
+    return None if owner_asked else connections.OWNER_ONLY_MESSAGE
+
+
+async def connections_list(args: Dict[str, Any], owner_asked: bool) -> str:
+    refusal = _connection_refusal(owner_asked)
+    if refusal:
+        return refusal
+    from . import connections
+    data = connections.listing()
+    lines = []
+    for c in data["added"]:
+        state = "works" if c["status"] == "connected" else ("waiting for its key or sign-in" if c["status"] == "pending" else "not working")
+        lines.append(f"- {c['title']} (name {c['name']}): {state}, {len(c['tools'])} tools")
+    out = "Added by Aaron:\n" + ("\n".join(lines) if lines else "(none yet)")
+    out += "\nSet up by hand: " + ", ".join(b["title"] for b in data["builtin"])
+    out += "\nKnown services that can be added by name: " + ", ".join(
+        c["title"] for c in data["catalog"] if not c["connected"])
+    return out
+
+
+async def connection_add(args: Dict[str, Any], owner_asked: bool, request: Any = None) -> str:
+    refusal = _connection_refusal(owner_asked)
+    if refusal:
+        return refusal
+    from . import connections
+    origin = {"request_id": int(request.id), "chat_id": str(getattr(request, "chat_id", "") or "")} \
+        if getattr(request, "id", None) else None
+    res = await connections.add(dict(args or {}), by_owner=True, origin=origin)
+    st = res.get("status")
+    title = res.get("title") or res.get("name") or "It"
+    if st == "connected":
+        return (f"{title} is connected: {res.get('tools')} tools, usable from now on. Tell Aaron in one short line.")
+    if st in ("needs_secret", "needs_signin"):
+        link = res.get("link") or ""
+        if not link:
+            return "It needs a key or a sign-in, but this assistant has no public address for the link. Say so."
+        what = "sign in to" if st == "needs_signin" else "enter the key for"
+        return (f"Send Aaron this link to {what} {title}; it works once, for 30 minutes: {link}\n"
+                "Say nothing else about keys. When he finishes, the result is posted in this chat by itself.")
+    return connections.result_line(res, title) if st != "exists" else str(res.get("message") or "")
+
+
+async def connection_test(args: Dict[str, Any], owner_asked: bool) -> str:
+    refusal = _connection_refusal(owner_asked)
+    if refusal:
+        return refusal
+    from . import connections
+    res = await connections.test(str((args or {}).get("name") or ""), by_owner=True)
+    if res.get("status") == "connected":
+        return f"It works: {res.get('tools')} tools."
+    return str(res.get("message") or "It did not answer.")
+
+
+async def disconnect_connection(args: Dict[str, Any], owner_asked: bool) -> str:
+    refusal = _connection_refusal(owner_asked)
+    if refusal:
+        return refusal
+    from . import connections
+    res = await connections.remove(str((args or {}).get("name") or ""), by_owner=True)
+    return connections.result_line(res) if res.get("status") == "removed" else str(res.get("message") or "")
+
+
 async def claude_session_send(args: Dict[str, Any], is_commander: bool) -> str:
     from . import ccsessions, ccsend
     if not ccsessions.enabled():
@@ -570,7 +677,26 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _make_page(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await pages.publish_page(args, pages.allowed_for(is_commander))}]}
 
-    tools = [_make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
+    _conn_owner = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+
+    @tool("connections_list", CONNECTIONS_LIST_DESCRIPTION, CONNECTIONS_LIST_SCHEMA)
+    async def _connections_list(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await connections_list(args, _conn_owner)}]}
+
+    @tool("connection_add", CONNECTION_ADD_DESCRIPTION, CONNECTION_ADD_SCHEMA)
+    async def _connection_add(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await connection_add(args, _conn_owner, request)}]}
+
+    @tool("connection_test", CONNECTION_TEST_DESCRIPTION, CONNECTION_NAME_SCHEMA)
+    async def _connection_test(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await connection_test(args, _conn_owner)}]}
+
+    @tool("disconnect_connection", DISCONNECT_DESCRIPTION, CONNECTION_NAME_SCHEMA)
+    async def _disconnect_connection(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await disconnect_connection(args, _conn_owner)}]}
+
+    tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
+             _make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
              _send_message, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron,
              _vault_search, _vault_read, _vault_list, _memory_search,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat,

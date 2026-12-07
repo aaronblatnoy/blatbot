@@ -135,6 +135,14 @@ if _ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every f
     VIRTUAL_TOOLS[_ledgerfiles.SEARCH_TOOL] = {"description": _ledgerfiles.SEARCH_DESCRIPTION, "schema": _ledgerfiles.SEARCH_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.READ_TOOL] = {"description": _ledgerfiles.READ_DESCRIPTION, "schema": _ledgerfiles.READ_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.POST_TOOL] = {"description": _ledgerfiles.POST_DESCRIPTION, "schema": _ledgerfiles.POST_SCHEMA}
+VIRTUAL_TOOLS["mcp__host__connections_list"] = {"description": hosttools.CONNECTIONS_LIST_DESCRIPTION,
+                                                "schema": hosttools.CONNECTIONS_LIST_SCHEMA}
+VIRTUAL_TOOLS["mcp__host__connection_add"] = {"description": hosttools.CONNECTION_ADD_DESCRIPTION,
+                                              "schema": hosttools.CONNECTION_ADD_SCHEMA}
+VIRTUAL_TOOLS["mcp__host__connection_test"] = {"description": hosttools.CONNECTION_TEST_DESCRIPTION,
+                                               "schema": hosttools.CONNECTION_NAME_SCHEMA}
+VIRTUAL_TOOLS["mcp__host__disconnect_connection"] = {"description": hosttools.DISCONNECT_DESCRIPTION,
+                                                     "schema": hosttools.CONNECTION_NAME_SCHEMA}
 from . import coderead as _coderead  # noqa: E402
 for _name, (_desc, _schema, _fn) in _coderead.SPECS.items():
     VIRTUAL_TOOLS[_name] = {"description": _desc, "schema": _schema}
@@ -379,6 +387,14 @@ class ToolBox:
             return await hosttools.claude_sessions(args, self._is_commander)
         if name == "mcp__host__claude_session_send":
             return await hosttools.claude_session_send(args, self._owner_asked())
+        if name == "mcp__host__connections_list":
+            return await hosttools.connections_list(args, self._owner_asked())
+        if name == "mcp__host__connection_add":
+            return await hosttools.connection_add(args, self._owner_asked(), self._request)
+        if name == "mcp__host__connection_test":
+            return await hosttools.connection_test(args, self._owner_asked())
+        if name == "mcp__host__disconnect_connection":
+            return await hosttools.disconnect_connection(args, self._owner_asked())
         if name == "mcp__host__render_image":
             return (await imagetool.render(args))["text"] + "\n(This agent cannot see the picture; it was rendered and saved.)"
         if name == "mcp__host__rows_where":

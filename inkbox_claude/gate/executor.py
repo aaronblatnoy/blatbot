@@ -751,6 +751,9 @@ class Executor:
             if tool_name == "mcp__host__claude_session_send" and not owner_asked:
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message="Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.")
+            if tool_name in hosttools.CONNECTION_TOOLS and not owner_asked:
+                denied_steps.append({"tool": tool_name, "args": {}, "ok": False, "denied": "commander_only"})
+                return PermissionResultDeny(message="Only Aaron, as the verified owner, can add, change or remove a connection.")
             if tool_name == "mcp__host__claude_sessions" and not owner_asked:
                 # Aaron's own Claude Code sessions: even if a role was ever handed the scope, only the
                 # verified commander's own run may call it.

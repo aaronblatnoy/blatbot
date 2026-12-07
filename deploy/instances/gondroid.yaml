@@ -38,6 +38,9 @@ env:
   CLAUDE_PROJECT_DIR: ~/gondroid/exec
   GATE_STANDING_PATH: ${INSTANCE_DIR}/gondroid/standing.md
   GATE_SCOPES_FILE: ${INSTANCE_DIR}/gondroid/scopes.yaml
+  # Connections Aaron adds in a chat (gate/connections.py): Gondroid has no public tunnel, so a
+  # one-time key link is served on its own port over the tailnet.
+  CONNECTIONS_LINK_BASE: http://100.94.62.115:8772
   BLATBOT_MEDIA_DIR: ~/gondroid/media/telegram
   BLATBOT_GENERATED_DIR: ~/gondroid/media/generated
   BLATBOT_VAULT_DIR: ~/gondroid/vault
