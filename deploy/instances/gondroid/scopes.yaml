@@ -32,7 +32,35 @@ systems:
     always:
     - web
     leaves: {}
+  connections:
+    description: 'This assistant''s own connections, managed by Aaron: add a new service or MCP server to it (''connect
+      notion'', ''add the linear mcp'', ''hook up X'', ''give yourself access to Y''), list what it is connected to,
+      test one, or remove one he added. Not using a connected service (that is the service''s own system), not the
+      web.'
+    always:
+    - connections_manage
+    leaves: {}
 scopes:
+  connections_manage:
+    description: 'add, list, test or remove this assistant''s own connections (MCP servers and services such as Notion
+      or Linear). A key or sign-in goes through a one-time link, never the chat. Aaron''s own requests only: never
+      granted to anyone else and never asked for on anyone else''s behalf.'
+    label: 'manage your connections'
+    ask: 'manage your connections'
+    synonyms:
+    - connect notion
+    - add an mcp
+    - hook up
+    - add a connection
+    - remove a connection
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__connections_list
+    - mcp__host__connection_add
+    - mcp__host__connection_test
+    - mcp__host__disconnect_connection
   memory_read:
     description: 'search the Definite Optimists team brain (every message and file from the team''s Telegram
       chats, with who said it and when). Read-only.'

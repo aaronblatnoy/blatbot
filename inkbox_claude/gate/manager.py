@@ -1336,6 +1336,16 @@ class GateSession:
                 # Remembered on disk: notices have to land here even when no session is loaded.
                 self.m.store.mark_owner_thread(self.chat_id, mode)
             body = _strip_quoted(text) if mode == "email" else text.strip()
+            # A key Aaron pastes right after asking for a connection is taken here, before the
+            # message is kept, logged or seen by any model, and only a note of it is kept.
+            from . import connections as _connections
+            captured = await _connections.capture_chat_secret(self, body)
+            if captured is not None:
+                self.inbound_id = self.m.store.add_message(self.record_id, "inbound", captured["note"], mode)
+                await self.send_to_sender(captured["reply"])
+                if self.m.store.thread_state(self.chat_id) == "routing":
+                    self.m.store.set_thread(self.chat_id, "idle")
+                return
             self.inbound_id = self.m.store.add_message(self.record_id, "inbound", body, mode)
             from .. import imagememory
             imagememory.schedule(self.m.store, self.record_id, body, mode)   # background, never waits
