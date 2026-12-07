@@ -489,6 +489,12 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/connections/test", _endpoint(post_connections_test, mutation=True))
     app.router.add_post("/console/api/connections/remove", _endpoint(post_connections_remove, mutation=True))
     app.router.add_get(r"/console/api/connections/logo/{domain:[A-Za-z0-9.-]{3,80}}", get_connection_logo)
+    # Instances (instances.py): every assistant this server runs, and creating or removing one.
+    app.router.add_get("/console/api/instances", _endpoint(get_instances))
+    app.router.add_post("/console/api/instances/create", _endpoint(post_instances_create, mutation=True))
+    app.router.add_post("/console/api/instances/remove", _endpoint(post_instances_remove, mutation=True))
+    for path in ("/console/api/instances", "/console/api/instances/create", "/console/api/instances/remove"):
+        app.router.add_route("OPTIONS", path, _options)
     for path in ("/console/api/connections", "/console/api/connections/add", "/console/api/connections/secret",
                  "/console/api/connections/test", "/console/api/connections/remove"):
         app.router.add_route("OPTIONS", path, _options)
@@ -508,6 +514,49 @@ def register(app: web.Application, gateway: Any) -> None:
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
+
+
+def _instance_bases(request: web.Request, rows: list) -> list:
+    """Each instance's own console API, at the host the browser used to reach this one."""
+    host = request.host.rsplit(":", 1)[0] if request.host.count(":") == 1 else request.host
+    me = int(request.url.port or 0)
+    for row in rows:
+        port = int(row.get("port") or 0)
+        row["api_base"] = f"http://{host}:{port}/console/api"
+        row["events_url"] = f"http://{host}:{port}/console/events"
+        row["current"] = bool(me and port == me)
+    return rows
+
+
+async def get_instances(request: web.Request) -> web.StreamResponse:
+    import asyncio
+    from .. import instances
+    rows = await asyncio.to_thread(instances.listing)
+    return _json({"instances": _instance_bases(request, rows)})
+
+
+async def post_instances_create(request: web.Request) -> web.StreamResponse:
+    import asyncio
+    from .. import instances
+    body = await _payload(request)
+    try:
+        row = await asyncio.to_thread(instances.create, str(body.get("name") or ""), str(body.get("owner") or ""))
+    except instances.InstanceError as exc:
+        return _json({"error": str(exc)}, status=400)
+    rows = await asyncio.to_thread(instances.listing)
+    return _json({"created": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
+
+
+async def post_instances_remove(request: web.Request) -> web.StreamResponse:
+    import asyncio
+    from .. import instances
+    body = await _payload(request)
+    try:
+        await asyncio.to_thread(instances.remove, str(body.get("slug") or ""))
+    except instances.InstanceError as exc:
+        return _json({"error": str(exc)}, status=400)
+    rows = await asyncio.to_thread(instances.listing)
+    return _json({"removed": str(body.get("slug") or ""), "instances": _instance_bases(request, rows)})
 
 
 async def get_connections(request: web.Request) -> web.StreamResponse:

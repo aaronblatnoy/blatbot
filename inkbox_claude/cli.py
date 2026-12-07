@@ -77,6 +77,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     profile_p = sub.add_parser("profile", help="show what an instance profile sets (names and sources, never values)")
     profile_p.add_argument("path", nargs="?", default="", help="profile file; default $INSTANCE_PROFILE")
+    inst_p = sub.add_parser("instance", help="create, list, sign in or remove a gateway instance (same code as the dashboard)")
+    inst_sub = inst_p.add_subparsers(dest="instance_command", required=True)
+    create_p = inst_sub.add_parser("create", help="create and start a new instance from a name")
+    create_p.add_argument("name", nargs="+")
+    create_p.add_argument("--owner", default="", help="the owner's name (default: this server's owner)")
+    inst_sub.add_parser("list", help="every instance and its state")
+    login_p = inst_sub.add_parser("login", help="sign an instance's agent in to its own Claude account")
+    login_p.add_argument("slug")
+    remove_p = inst_sub.add_parser("remove", help="stop an instance and delete its unit, folder and database")
+    remove_p.add_argument("slug")
+    remove_p.add_argument("--yes", action="store_true", help="confirm the deletion")
     sub.add_parser("doctor", help="check configuration and dependencies")
     sub.add_parser("whoami", help="show the bridged Inkbox identity")
 
@@ -84,6 +95,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scopes":
         from .scopes_cli import run as scopes_run
         return scopes_run(args)
+    if args.command == "instance":
+        from . import instances
+        return instances.cli(args)
     if args.command == "profile":
         from . import profile as _profile
         path = args.path or os.getenv(_profile.PROFILE_ENV, "")
