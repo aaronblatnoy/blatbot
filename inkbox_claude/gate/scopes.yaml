@@ -8,6 +8,9 @@ where_things_live:
   submissions: the club website admin (the board list there states each person''s position). Never the public
   web, never a browser.'
 - 'Aaron''s own schedule and his own mail: his Stern account, not the TAMID calendar.'
+- 'Aaron''s Google accounts are separate systems: Migreat (his immigration startup, aaron@migreat.us) is the
+  migreat-google server; Corgi NYC is corgi-google; NYU Stern is stern-drive; TAMID is tamid-drive. Migreat email,
+  Migreat Drive files, Migreat calendar invites and anything sent to or from migreat.us: Migreat Google only.'
 - 'Aaron''s classes, assignments, grades, due dates: NYU Brightspace.'
 - 'TAMID''s posts, followers, post performance: TAMID social (Instagram, LinkedIn). Website traffic configuration:
   TAMID analytics.'

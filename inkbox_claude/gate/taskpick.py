@@ -275,6 +275,8 @@ class TaskPicker:
                     "schedules, trackers, form responses); read docs; write cells, append rows, create sheets, "
                     "docs and folders; read a form's questions and every response.",
                     "TAMID Gmail and Aaron's Stern Gmail: search messages and threads, read one in full.",
+                    "Aaron's Migreat Google account (aaron@migreat.us): search and read Migreat Gmail, Drive, "
+                    "Docs, Sheets and Calendar; draft or send Migreat email, create or edit Migreat events and files.",
                     f"{_ASSISTANT}'s own Inkbox mailbox, texts and iMessages: list and read threads, send email, "
                     "SMS or iMessage to a third party; look up, create and update contacts and their notes.",
                     "TAMID and SJBA website admin: list and read board members and bios, events, members, "
@@ -315,6 +317,8 @@ class TaskPicker:
                     "'what's the link to that sheet', 'what's the exact title of the form'.",
                     "Mail: 'did we email X', 'what did X say', 'has X replied', 'forward me the thread', "
                     "'find the invitation we sent'.",
+                    "Migreat: 'check my migreat email', 'what's on my migreat calendar', 'find the deck in "
+                    "the migreat drive', 'did the lawyer reply to my migreat address'.",
                     "Websites: 'who is on the board', 'update X's bio', 'add the event', 'who contacted us "
                     "through the site', 'take X off the board page', 'swap the headshot'.",
                     "Contacts and messaging: 'text X that ...', 'email X the list', 'what's X's number', "
