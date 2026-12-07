@@ -2882,7 +2882,9 @@ class GateSessionManager:
         self.caller: JevAgent = self.jev_agent or JevAgent(inkbox_server=mcp_server, router=self.router,
                                                            protected=protected, manager=self)
         self.jev_fallback = (os.getenv("GATE_EXECUTOR_FALLBACK") or "claude").strip().lower() != "none"
-        logger.info("[gate] executor: %s", "jev agent (fallback %s)" % ("claude" if self.jev_fallback else "none") if self.jev_agent else "claude code")
+        from .. import agents as _agents
+        logger.info("[gate] agent %s; executor: %s", _agents.running(),
+                    "jev agent (fallback %s)" % ("claude" if self.jev_fallback else "none") if self.jev_agent else "claude code")
         self.task_picker: Optional[TaskPicker] = TaskPicker() if jev_enabled() else None
         # With Jev on, the request is built by code from the task record (title, ledger,
         # Jev scopes); DeepSeek only writes replies. GATE_ROUTER_DEFINES_REQUEST=1 restores

@@ -84,9 +84,13 @@ def main(argv: list[str] | None = None) -> int:
     create_p.add_argument("--owner", default="", help="the owner's name (default: this server's owner)")
     create_p.add_argument("--memory", default="", choices=["", "local", "graph", "none"],
                           help="long-term memory: local (own store, default), graph (own graph group) or none")
+    create_p.add_argument("--agent", default="", choices=["", "claude_code", "jev"], help="which agent handles its runs")
+    create_p.add_argument("--model", default="", help="the agent's model (default: the agent's own default)")
     set_p = inst_sub.add_parser("set", help="change a created instance's choices and restart it")
     set_p.add_argument("slug")
     set_p.add_argument("--memory", default="", choices=["", "local", "graph", "none"])
+    set_p.add_argument("--agent", default="", choices=["", "claude_code", "jev"])
+    set_p.add_argument("--model", default="")
     inst_sub.add_parser("list", help="every instance and its state")
     login_p = inst_sub.add_parser("login", help="sign an instance's agent in to its own Claude account")
     login_p.add_argument("slug")
