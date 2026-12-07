@@ -1928,7 +1928,7 @@ scopes:
     read: true
     owner_only: true
     server: apollo
-    include: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_messages_email_send_status', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task']
+    include: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task']
   apollo_write:
     description: 'change Apollo: create or update contacts, accounts, deals, labels, tasks, sequences; enrich (spends credits); add people to or approve a sequence and send emails (needs Aaron''s yes). Aaron''s own requests only; never granted to anyone else.'
     label: 'change Apollo'
@@ -1938,7 +1938,7 @@ scopes:
     owner_only: true
     server: apollo
     include: ['*']
-    exclude: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_messages_email_send_status', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task', 'apollo_survey_submit', 'apollo_feedback_log', 'apollo_agent_connect_mailbox']
+    exclude: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task', 'apollo_survey_submit', 'apollo_feedback_log', 'apollo_agent_connect_mailbox']
   linear_read:
     description: 'read Linear: issues, projects, cycles, documents, comments, teams, users, releases, notifications. Aaron''s own requests only; never granted to anyone else.'
     label: 'read Linear'
