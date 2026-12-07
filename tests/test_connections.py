@@ -350,3 +350,7 @@ def test_owner_gets_new_scopes_without_asking():
     fake = SimpleNamespace(is_approver=lambda: True)
     standing = mgr.GateSession._standing_scopes(fake)
     assert rd in standing and wr in standing and "connections_manage" in standing
+
+
+def test_a_refusal_reads_as_itself():
+    assert run(hosttools.connection_add({"service": "availity"}, True, None)) == connections.BLOCKED_MESSAGE
