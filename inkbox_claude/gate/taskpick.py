@@ -299,6 +299,10 @@ class TaskPicker:
                     "find lookalike plans, search plan events.",
                     "The Definite Optimists brain (the startup's shared team memory): search it, list recent "
                     "memories, add a memory.",
+                    "Aaron's other accounts (his own requests): Corgi NYC Google (Gmail, Drive, Calendar), Granola "
+                    "meeting notes, Corgi Bullpen and its operator console, CorgiIQ, Auth0, AWS, RunPod, Apollo, "
+                    "Linear, the ANOS Dropbox, his GitHub, treg, the Fair Play QuickBooks, and Migreat's USCIS "
+                    "reference and legal sources: look things up, and create or change things there.",
                 ],
                 "count_as_yes": [
                     "The sender asks for anything to be done, made, fetched, booked, moved, cancelled, sent, "
@@ -332,6 +336,9 @@ class TaskPicker:
                     "'tell that claude to be more aggressive', 'pass this to the migreat session'.",
                     "Notes: 'what do my notes say about X', 'check the vault for Y', 'what did I write about Z', "
                     "'look it up in my second brain'.",
+                    "Other accounts: 'what did we decide in the ANOS meeting', 'are my runpod pods running', "
+                    "'open a linear issue for X', 'what's the processing time for an I-140', 'find the deck in "
+                    "dropbox', 'what's Fair Play's TTM EBITDA', 'any PRs waiting on me'.",
                     "Definite Optimists brain: 'what does the DO brain say about X', 'check the team brain for "
                     "Y', 'save to the Definite Optimists brain that Z'.",
                     "Social: 'what did we post last', 'how did the recruitment post do', 'how many followers', "
