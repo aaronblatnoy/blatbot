@@ -495,8 +495,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/instances/remove", _endpoint(post_instances_remove, mutation=True))
     app.router.add_post("/console/api/instances/configure", _endpoint(post_instances_configure, mutation=True))
     app.router.add_post("/console/api/instances/secret", _endpoint(post_instances_secret, mutation=True))
+    app.router.add_post("/console/api/instances/machine", _endpoint(post_instances_machine, mutation=True))
     for path in ("/console/api/instances", "/console/api/instances/create", "/console/api/instances/remove",
-                 "/console/api/instances/configure", "/console/api/instances/secret"):
+                 "/console/api/instances/configure", "/console/api/instances/secret", "/console/api/instances/machine"):
         app.router.add_route("OPTIONS", path, _options)
     for path in ("/console/api/connections", "/console/api/connections/add", "/console/api/connections/secret",
                  "/console/api/connections/test", "/console/api/connections/remove"):
@@ -541,7 +542,9 @@ async def get_instances(request: web.Request) -> web.StreamResponse:
     import asyncio
     from .. import instances
     rows = await asyncio.to_thread(instances.listing)
-    return _raw({"instances": _instance_bases(request, rows), "options": instances.options()})
+    from .. import machines
+    return _raw({"instances": _instance_bases(request, rows), "options": instances.options(),
+                 "machine_key": await asyncio.to_thread(machines.public_key)})
 
 
 async def post_instances_create(request: web.Request) -> web.StreamResponse:
@@ -551,7 +554,7 @@ async def post_instances_create(request: web.Request) -> web.StreamResponse:
     try:
         row = await asyncio.to_thread(instances.create, str(body.get("name") or ""), str(body.get("owner") or ""),
                                       memory=str(body.get("memory") or ""), agent=str(body.get("agent") or ""),
-                                      model=str(body.get("model") or ""))
+                                      model=str(body.get("model") or ""), machine=str(body.get("machine") or ""))
     except instances.InstanceError as exc:
         return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
@@ -565,7 +568,7 @@ async def post_instances_configure(request: web.Request) -> web.StreamResponse:
     try:
         row = await asyncio.to_thread(instances.configure, str(body.get("slug") or ""),
                                       memory=str(body.get("memory") or ""), agent=str(body.get("agent") or ""),
-                                      model=str(body.get("model") or ""))
+                                      model=str(body.get("model") or ""), machine=str(body.get("machine") or ""))
     except instances.InstanceError as exc:
         return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
@@ -584,6 +587,20 @@ async def post_instances_secret(request: web.Request) -> web.StreamResponse:
         return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
     return _raw({"configured": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
+
+
+async def post_instances_machine(request: web.Request) -> web.StreamResponse:
+    """Point an ssh machine at a host (host, user, port); black-sky and Vercel are fixed."""
+    import asyncio
+    from .. import instances, machines
+    body = await _payload(request)
+    try:
+        await asyncio.to_thread(machines.set_machine, str(body.get("key") or ""), str(body.get("host") or ""),
+                                str(body.get("user") or ""), int(body.get("port") or 0))
+    except (machines.MachineError, ValueError) as exc:
+        return _raw({"error": str(exc)}, status=400)
+    rows = await asyncio.to_thread(instances.listing)
+    return _raw({"instances": _instance_bases(request, rows), "options": instances.options()})
 
 
 async def post_instances_remove(request: web.Request) -> web.StreamResponse:

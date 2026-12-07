@@ -200,7 +200,7 @@ def options() -> Dict[str, Any]:
     from . import agents
     return {"memory": [{"key": k, **v, "available": k != "graph" or bool(graph_url()), "default": k == DEFAULT_MEMORY}
                        for k, v in MEMORY.items()],
-            "agent": agents.options()}
+            "agent": agents.options(), "machine": __import__("inkbox_claude.machines", fromlist=["options"]).options()}
 
 
 def set_secret(slug: str, name: str, value: str, *, runner: Optional[Runner] = None, wait_s: float = 60.0,
@@ -219,7 +219,7 @@ def set_secret(slug: str, name: str, value: str, *, runner: Optional[Runner] = N
     if value and (len(value) < 8 or len(value) > 4000 or any(c in value for c in "\r\n")):
         raise InstanceError("That does not look like a key.")
     _check_secret(inst, name, value)
-    _set_env_lines(Path(inst["folder"]) / ".env", {name: value or None})
+    _update_env(inst, {name: value or None})
     return _restart(inst, runner or _run, wait_s, health_fn or health)
 
 
@@ -229,7 +229,8 @@ def _check_secret(inst: Dict[str, Any], name: str, value: str) -> None:
 
 
 def _restart(inst: Dict[str, Any], runner: Runner, wait_s: float, health_fn: Callable[[int], bool]) -> Dict[str, Any]:
-    res = _systemctl(runner, "restart", inst["unit"])
+    drv = driver_of(inst)
+    res = drv.restart(inst["slug"]) if drv is not None else _systemctl(runner, "restart", inst["unit"])
     if res.returncode != 0:
         raise InstanceError(f"The service did not restart: {(res.stderr or res.stdout).strip()[:200]}")
     deadline = time.time() + wait_s
@@ -241,13 +242,47 @@ def _restart(inst: Dict[str, Any], runner: Runner, wait_s: float, health_fn: Cal
     return status(find(inst["slug"]) or inst, runner)
 
 
+def _env_text(inst: Dict[str, Any]) -> str:
+    drv = driver_of(inst)
+    if drv is not None:
+        return drv.read_file(f"{inst['slug']}/.env")
+    p = Path(inst["folder"]) / ".env"
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _env_pairs(text: str) -> List[tuple]:
+    out = []
+    for line in text.splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            out.append((k.strip(), v.strip()))
+    return out
+
+
 def env_names(inst: Dict[str, Any]) -> List[str]:
-    """Names (never values) in a bot's own env file."""
+    """Names (never values) in a bot's own env file, wherever the bot lives."""
     try:
-        from .profile import parse_env_file
-        return [k for k, v in parse_env_file(str(Path(inst["folder"]) / ".env")) if v]
-    except OSError:
+        return [k for k, v in _env_pairs(_env_text(inst)) if v]
+    except Exception:  # noqa: BLE001
         return []
+
+
+def _update_env(inst: Dict[str, Any], updates: Dict[str, Optional[str]]) -> None:
+    drv = driver_of(inst)
+    if drv is None:
+        _set_env_lines(Path(inst["folder"]) / ".env", updates)
+        return
+    lines, seen = [], set()
+    for line in _env_text(inst).splitlines():
+        key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else ""
+        if key in updates:
+            seen.add(key)
+            if updates[key] is not None:
+                lines.append(f"{key}={updates[key]}")
+            continue
+        lines.append(line)
+    lines += [f"{k}={v}" for k, v in updates.items() if k not in seen and v is not None]
+    drv.write_file(f"{inst['slug']}/.env", "\n".join(lines) + "\n", 0o600)
 
 
 def _neo4j_container(runner: Runner) -> str:
@@ -299,9 +334,26 @@ def slugify(name: str) -> str:
 
 def builtins() -> List[Dict[str, Any]]:
     """Blatbot and Gondroid, from their checked-in profiles. Never created over or removed."""
+    benv = user_home() / "blatbot" / ".env"
+
+    def bval(key: str, default: str) -> str:
+        # Non-secret settings, by name: the env file Blatbot's unit loads, then its profile.
+        got = _env_value(benv, key)
+        if got:
+            return got
+        try:
+            from .profile import read
+            return str((read(str(app_dir() / "deploy" / "instances" / "blatbot.yaml")).get("env") or {}).get(key) or default)
+        except Exception:  # noqa: BLE001
+            return default
+    from . import agents as _agents
+    bexec = bval("GATE_EXECUTOR", "claude")
     out = [{"slug": "blatbot", "title": "Blatbot", "unit": "blatbot", "port": int(os.getenv("BLATBOT_PORT") or 8771),
-            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": "Aaron Blatnoy", "memory": "graph",
-            "agent": "claude_code", "model": "opus"}]
+            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": "Aaron Blatnoy",
+            "memory": "graph" if bval("GRAPHITI_URL", "") and bval("MEMORY_BACKEND", "graphiti") == "graphiti" else "none",
+            "agent": "jev" if bexec == "jev" else "claude_code",
+            "model": bval("DEEPSEEK_MODEL", "deepseek-chat") if bexec == "jev" else bval("CLAUDE_MODEL", "sonnet"),
+            "machine": "black-sky"}]
     gondroid = app_dir() / "deploy" / "instances" / "gondroid.yaml"
     if gondroid.exists():
         try:
@@ -309,8 +361,10 @@ def builtins() -> List[Dict[str, Any]]:
             env = read(str(gondroid)).get("env") or {}
             out.append({"slug": "gondroid", "title": str(env.get("ASSISTANT_NAME") or "Gondroid"), "unit": "gondroid",
                         "port": int(env.get("INKBOX_BRIDGE_PORT") or 8772), "folder": str(user_home() / "gondroid"),
-                        "builtin": True, "owner": str(env.get("OWNER_NAME") or ""), "memory": "brain",
-                        "agent": "claude_code", "model": str(env.get("CLAUDE_MODEL") or "sonnet")})
+                        "builtin": True, "owner": str(env.get("OWNER_NAME") or ""),
+                        "memory": "brain" if str(env.get("MEMORY_BACKEND") or "") == "do_brain" else "graph",
+                        "agent": "jev" if str(env.get("GATE_EXECUTOR") or "claude") == "jev" else "claude_code",
+                        "model": str(env.get("CLAUDE_MODEL") or "sonnet"), "machine": "black-sky"})
         except Exception:  # noqa: BLE001
             pass
     return out
@@ -324,6 +378,8 @@ def created() -> List[Dict[str, Any]]:
         return out
     import yaml
     for path in sorted(d.glob("*.yaml")):
+        if path.name == "machines.yaml":   # the machine list (machines.py), not a bot
+            continue
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             meta = dict(data.get("meta") or {})
@@ -333,7 +389,8 @@ def created() -> List[Dict[str, Any]]:
                         "owner": str(meta.get("owner") or ""), "created_at": float(meta.get("created_at") or 0),
                         "profile": str(path), "memory": str(meta.get("memory") or "none"),
                         "graph_used": bool(meta.get("graph_used")),
-                        "agent": str(meta.get("agent") or "claude_code"), "model": str(meta.get("model") or "sonnet")})
+                        "agent": str(meta.get("agent") or "claude_code"), "model": str(meta.get("model") or "sonnet"),
+                        "machine": str(meta.get("machine") or "black-sky")})
         except Exception:  # noqa: BLE001 - one bad file never hides the others
             continue
     return out
@@ -400,7 +457,10 @@ def signed_in(inst: Dict[str, Any], runner: Optional[Runner] = None) -> bool:
     with HOME set to its home and no token or key of this process leaking in."""
     folder = Path(inst["folder"])
     env_file = folder / ".env"
-    if _env_value(env_file, "CLAUDE_CODE_OAUTH_TOKEN") or _env_value(env_file, "ANTHROPIC_API_KEY"):
+    if inst.get("builtin") or driver_of(inst) is None:
+        if _env_value(env_file, "CLAUDE_CODE_OAUTH_TOKEN") or _env_value(env_file, "ANTHROPIC_API_KEY"):
+            return True
+    elif {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} & set(env_names(inst)):
         return True
     if inst.get("builtin"):
         return (user_home() / ".claude" / ".credentials.json").exists() if inst["slug"] == "blatbot" else False
@@ -411,6 +471,14 @@ def signed_in(inst: Dict[str, Any], runner: Optional[Runner] = None) -> bool:
     hit = _AUTH_CACHE.get(inst["slug"])
     if hit and time.time() - hit[0] < _AUTH_TTL:
         return hit[1]
+    drv = driver_of(inst)
+    if drv is not None:
+        try:
+            ok = bool(drv.signed_in_probe(inst["slug"]))
+        except Exception:  # noqa: BLE001
+            ok = False
+        _AUTH_CACHE[inst["slug"]] = (time.time(), ok)
+        return ok
     home = folder / "home"
     ok = False
     if (home / ".claude" / ".credentials.json").exists():
@@ -441,14 +509,19 @@ def _auth_runner(home: Path) -> Runner:
 
 def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, Any]:
     """One instance as the dashboard shows it. No secret, no file content."""
+    drv = driver_of(inst)
     try:
-        active = _systemctl(runner or _run, "is-active", inst["unit"]).stdout.strip()
+        active = drv.active(inst["slug"]) if drv is not None else \
+            _systemctl(runner or _run, "is-active", inst["unit"]).stdout.strip()
     except Exception:  # noqa: BLE001
         active = "unknown"
     up = health(inst["port"]) if inst.get("port") else False  # looked up at call time (tests swap it)
     signed = signed_in(inst)
     out = {k: inst.get(k) for k in ("slug", "title", "unit", "port", "folder", "builtin", "owner", "created_at",
-                                    "memory")}
+                                    "memory", "machine")}
+    from . import machines as _machines
+    out["machine"] = out.get("machine") or _machines.DEFAULT
+    out["machine_title"] = (_machines.machines().get(out["machine"]) or {}).get("title") or out["machine"]
     out["memory_title"] = (MEMORY.get(str(inst.get("memory") or "")) or {}).get("title") or \
         {"brain": "Team brain"}.get(str(inst.get("memory") or ""), "")
     from . import agents
@@ -462,7 +535,8 @@ def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, A
                 "state": "ready" if (active == "active" and up and signed) else
                          "needs_login" if (active == "active" and up) else
                          "starting" if active in ("activating", "active") else "down",
-                "login_command": "" if inst.get("builtin") or (agents_signin(inst) != "claude") else login_command(inst["slug"])})
+                "login_command": "" if inst.get("builtin") or (agents_signin(inst) != "claude") else
+                                 (drv.login_command(inst["slug"]) if drv is not None else login_command(inst["slug"]))})
     return out
 
 
@@ -477,7 +551,7 @@ def listing(runner: Optional[Runner] = None) -> List[Dict[str, Any]]:
 
 # -- create ------------------------------------------------------------------------------------
 
-def _profile_env(slug: str, title: str, owner: str, port: int, folder: Path) -> Dict[str, str]:
+def _profile_env(slug: str, title: str, owner: str, port: int, folder: Path, bind: str = "0.0.0.0") -> Dict[str, str]:
     f = str(folder)
     host = _tailnet_host()
     env = {
@@ -485,7 +559,7 @@ def _profile_env(slug: str, title: str, owner: str, port: int, folder: Path) -> 
         "OWNER_NAME": owner, "OWNER_FIRST_NAME": owner.split()[0] if owner.split() else owner,
         # No Inkbox identity, mailbox, phone or tunnel until a channel is added.
         "INKBOX_MODE": "gate", "INKBOX_OFFLINE": "1", "INKBOX_IDENTITY": slug, "INKBOX_REALTIME_ENABLED": "0",
-        "INKBOX_BRIDGE_HOST": "0.0.0.0", "INKBOX_BRIDGE_PORT": str(port),
+        "INKBOX_BRIDGE_HOST": bind, "INKBOX_BRIDGE_PORT": str(port),
         "INKBOX_CLAUDE_HOME": f, "INKBOX_CLAUDE_ENV_FILE": f"{f}/.env",
         "GATE_DB_PATH": f"{f}/gate.db", "GATE_EXEC_DIR": f"{f}/exec", "CLAUDE_PROJECT_DIR": f"{f}/exec",
         "GATE_STANDING_PATH": f"{f}/standing.md", "GATE_SCOPES_FILE": f"{f}/scopes.yaml",
@@ -507,21 +581,25 @@ def _profile_env(slug: str, title: str, owner: str, port: int, folder: Path) -> 
     return env
 
 
-def _unit_text(slug: str, title: str, profile: Path, folder: Path) -> str:
+def _unit_text(slug: str, title: str, profile: Path, folder: Path, *, cli: str = "", path_home: str = "",
+               remote: bool = False) -> str:
     f = str(folder)
+    cli = cli or str(cli_path())
+    part = "" if remote else "PartOf=blatbot.service\n"
+    after = "network-online.target" if remote else "network-online.target blatbot.service"
+    wanted = "multi-user.target" if remote and path_home == "/root" else "default.target"
     return f"""[Unit]
 Description={title} (a Blatbot instance, created from the dashboard)
-After=network-online.target blatbot.service
-PartOf=blatbot.service
-
+After={after}
+{part}
 [Service]
 Type=simple
 WorkingDirectory={f}
 Environment=HOME={f}/home
 Environment=INSTANCE_PROFILE={profile}
-Environment=PATH={user_home()}/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH={path_home or user_home()}/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=/usr/bin/mkdir -p {f}/home {f}/logs {f}/exec
-ExecStart={cli_path()} run
+ExecStart={cli} run
 Restart=always
 RestartSec=5
 TimeoutStopSec=20
@@ -530,7 +608,7 @@ StandardOutput=append:{f}/logs/gateway.log
 StandardError=append:{f}/logs/gateway.log
 
 [Install]
-WantedBy=default.target
+WantedBy={wanted}
 """
 
 
@@ -555,11 +633,24 @@ def validate(name: str) -> str:
     return slug
 
 
-def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", model: str = "",
+def _fresh_secrets(owner: str, memory: str) -> List[str]:
+    """Fresh secrets only. The owner's Telegram id is copied when the owner is Blatbot's own,
+    so a bot token added later answers him; it is an id, not a secret."""
+    lines = [f"TELEGRAM_WEBHOOK_SECRET={secrets.token_urlsafe(32)}", f"INSTANCE_SECRET={secrets.token_urlsafe(32)}"]
+    blat_owner = (os.getenv("OWNER_NAME") or "Aaron Blatnoy").strip()
+    approver = (os.getenv("GATE_APPROVER_TELEGRAM_ID") or "").strip() or \
+        _env_value(user_home() / "blatbot" / ".env", "GATE_APPROVER_TELEGRAM_ID")
+    if approver and owner.lower() == blat_owner.lower():
+        lines.append(f"GATE_APPROVER_TELEGRAM_ID={approver}")
+    lines += [f"{k}={v}" for k, v in _memory_secret(memory).items() if v is not None]
+    return lines
+
+
+def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", model: str = "", machine: str = "",
            runner: Optional[Runner] = None, wait_s: float = 60.0,
            health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
     """Make, start and check a new instance. Rolls everything back if it does not come up.
-    Every choice left out takes its default: own local memory."""
+    Every choice left out takes its default: black-sky, Claude Code, own local memory."""
     runner = runner or _run
     health_fn = health_fn or health
     title = " ".join(str(name or "").split())
@@ -568,6 +659,14 @@ def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", mod
     mem_env = _memory_env(memory, slug, user_home() / slug)
     agent, model, agent_env = _agent_env(agent, model)
     owner = " ".join(str(owner or "").split()) or (os.getenv("OWNER_NAME") or "").strip() or "Aaron Blatnoy"
+    from . import machines
+    machine = (machine or machines.DEFAULT).strip().lower()
+    try:
+        drv = machines.driver_for(machine)
+    except machines.MachineError as exc:
+        raise InstanceError(str(exc)) from None
+    if drv.remote:
+        return _create_remote(drv, slug, title, owner, memory, agent, model, agent_env, runner, wait_s, health_fn)
     port = free_port()
     folder = user_home() / slug
     profile = registry_dir() / f"{slug}.yaml"
@@ -582,16 +681,7 @@ def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", mod
         (folder / MARKER).write_text(slug + "\n", encoding="utf-8")
         _write_private(folder / "home" / ".claude.json", json.dumps({"mcpServers": {}}) + "\n")
         shutil.copyfile(app_dir() / "deploy" / "instances" / "new" / "scopes.yaml", folder / "scopes.yaml")
-        # Fresh secrets only. The owner's Telegram id is copied when the owner is Blatbot's own,
-        # so a bot token added later answers him; it is an id, not a secret.
-        lines = [f"TELEGRAM_WEBHOOK_SECRET={secrets.token_urlsafe(32)}", f"INSTANCE_SECRET={secrets.token_urlsafe(32)}"]
-        blat_owner = (os.getenv("OWNER_NAME") or "Aaron Blatnoy").strip()
-        approver = (os.getenv("GATE_APPROVER_TELEGRAM_ID") or "").strip() or \
-            _env_value(user_home() / "blatbot" / ".env", "GATE_APPROVER_TELEGRAM_ID")
-        if approver and owner.lower() == blat_owner.lower():
-            lines.append(f"GATE_APPROVER_TELEGRAM_ID={approver}")
-        lines += [f"{k}={v}" for k, v in _memory_secret(memory).items() if v is not None]
-        _write_private(folder / ".env", "\n".join(lines) + "\n")
+        _write_private(folder / ".env", "\n".join(_fresh_secrets(owner, memory)) + "\n")
         env = _profile_env(slug, title, owner, port, folder)
         env.update({k: v for k, v in mem_env.items() if v is not None})
         env.update({k: v for k, v in agent_env.items() if v is not None})
@@ -599,7 +689,8 @@ def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", mod
         registry_dir().mkdir(parents=True, exist_ok=True)
         doc = {"name": slug, "description": f"{title}, created from the dashboard",
                "meta": {"title": title, "owner": owner, "port": port, "unit": unit, "folder": str(folder),
-                        "created_at": round(time.time(), 3), "memory": memory, "agent": agent, "model": model},
+                        "created_at": round(time.time(), 3), "memory": memory, "agent": agent, "model": model,
+                        "machine": "black-sky"},
                "env_files": [str(folder / ".env")], "env": env}
         _write_private(profile, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
         made.append(profile)
@@ -623,14 +714,119 @@ def create(name: str, owner: str = "", *, memory: str = "", agent: str = "", mod
     return status(inst, runner)
 
 
+def link_unit_name(slug: str) -> str:
+    return f"{UNIT_PREFIX}{slug}-link"
+
+
+def _graph_port() -> int:
+    from urllib.parse import urlsplit
+    try:
+        return int(urlsplit(graph_url()).port or 0)
+    except ValueError:
+        return 0
+
+
+def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, agent: str, model: str,
+                   agent_env: Dict[str, Optional[str]], runner: Runner, wait_s: float,
+                   health_fn: Callable[[int], bool]) -> Dict[str, Any]:
+    """The same bot on another machine: its folder, profile and unit are written there by the
+    machine's driver, its code installed there, and a link unit here makes its port answer on
+    this server, so the dashboard and health checks reach it the same way as a local bot."""
+    from . import machines
+    import yaml
+    try:
+        drv.ensure_app()
+        candidates = [p for p in PORTS if p not in {i["port"] for i in everyone()} and _port_free(p)]
+        port = drv.free_port(candidates)
+    except machines.MachineError as exc:
+        raise InstanceError(str(exc)) from None
+    root = drv.root()
+    rfolder = Path(f"{root}/{slug}")
+    rprofile = Path(f"{root}/.config/blatbot-instances/{slug}.yaml")
+    env = _profile_env(slug, title, owner, port, rfolder, bind="127.0.0.1")
+    env.update({k: v for k, v in _memory_env(memory, slug, rfolder).items() if v is not None})
+    env.update({k: v for k, v in agent_env.items() if v is not None})
+    meta = {"title": title, "owner": owner, "port": port, "unit": f"{UNIT_PREFIX}{slug}", "folder": str(rfolder),
+            "created_at": round(time.time(), 3), "memory": memory, "agent": agent, "model": model,
+            "machine": drv.key, "link_unit": link_unit_name(slug)}
+    doc = {"name": slug, "description": f"{title}, created from the dashboard on {drv.machine.get('title') or drv.key}",
+           "meta": meta, "env_files": [str(rfolder / ".env")], "env": env}
+    prof_text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    scopes = (app_dir() / "deploy" / "instances" / "new" / "scopes.yaml").read_text(encoding="utf-8")
+    spec = {"slug": slug, "unit": _unit_text(slug, title, rprofile, rfolder, cli=drv.app_cli(), path_home=root, remote=True),
+            "files": {f"{slug}/{MARKER}": (slug + "\n", 0o644),
+                      f"{slug}/.env": ("\n".join(_fresh_secrets(owner, memory)) + "\n", 0o600),
+                      f"{slug}/home/.claude.json": (json.dumps({"mcpServers": {}}) + "\n", 0o600),
+                      f"{slug}/scopes.yaml": (scopes, 0o644),
+                      f".config/blatbot-instances/{slug}.yaml": (prof_text, 0o644)}}
+    local_profile = registry_dir() / f"{slug}.yaml"
+    link_file = unit_dir() / f"{link_unit_name(slug)}.service"
+    try:
+        drv.install(spec)
+        registry_dir().mkdir(parents=True, exist_ok=True)
+        _write_private(local_profile, prof_text, 0o644)
+        unit_dir().mkdir(parents=True, exist_ok=True)
+        link_file.write_text(drv.link_unit(slug, port, _graph_port() if memory == "graph" or graph_url() else 0),
+                             encoding="utf-8")
+        for args in (("daemon-reload",), ("enable", "--now", link_unit_name(slug))):
+            res = _systemctl(runner, *args)
+            if res.returncode != 0:
+                raise InstanceError(f"The link did not start: {(res.stderr or res.stdout).strip()[:200]}")
+        deadline = time.time() + max(wait_s, 90.0)
+        while not health_fn(port):
+            if time.time() > deadline:
+                raise InstanceError(f"{title} did not answer its health check in time.")
+            time.sleep(1.0)
+    except Exception:
+        try:
+            drv.remove(slug)
+        except Exception:  # noqa: BLE001
+            pass
+        _remove_link(slug, runner)
+        local_profile.unlink(missing_ok=True)
+        raise
+    return status(find(slug) or {**meta, "slug": slug, "builtin": False}, runner)
+
+
+def _remove_link(slug: str, runner: Runner) -> None:
+    try:
+        _systemctl(runner, "disable", "--now", link_unit_name(slug))
+    except Exception:  # noqa: BLE001
+        pass
+    (unit_dir() / f"{link_unit_name(slug)}.service").unlink(missing_ok=True)
+    try:
+        _systemctl(runner, "daemon-reload")
+        _systemctl(runner, "reset-failed", link_unit_name(slug))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def driver_of(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Any:
+    """The machine driver a created bot lives on (None for black-sky itself)."""
+    from . import machines
+    key = str(inst.get("machine") or machines.DEFAULT)
+    if inst.get("builtin") or key == machines.DEFAULT:
+        return None
+    try:
+        return machines.driver_for(key)
+    except machines.MachineError:
+        return None
+
+
 # -- change a bot later ------------------------------------------------------------------------
 
-def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", runner: Optional[Runner] = None,
-              wait_s: float = 60.0, health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
+def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", machine: str = "",
+              runner: Optional[Runner] = None, wait_s: float = 60.0,
+              health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
     """Change a created bot's choices and restart it on them. Built-in bots are never changed
-    here. A memory change starts the new memory empty; the old one is kept until removal."""
+    here. A memory change starts the new memory empty; the old one is kept until removal. A
+    machine change moves the whole bot (move)."""
     runner = runner or _run
     health_fn = health_fn or health
+    if machine:
+        move(slug, machine, runner=runner, health_fn=health_fn)
+        if not (memory or agent or model):
+            return status(find(slug) or {"slug": slug}, runner)
     inst = find(str(slug or "").strip())
     if inst is None:
         raise InstanceError("No such instance.")
@@ -673,10 +869,128 @@ def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", 
     if not changed:
         return status(find(inst["slug"]) or inst, runner)
     if secret:
-        _set_env_lines(folder / ".env", secret)
+        _update_env(inst, secret)
     doc["meta"], doc["env"] = meta, env
-    _write_private(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
+    text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    drv = driver_of(inst)
+    if drv is not None:
+        drv.write_file(f".config/blatbot-instances/{inst['slug']}.yaml", text, 0o644)
+    _write_private(path, text, 0o644)
     return _restart(find(inst["slug"]) or inst, runner, wait_s, health_fn)
+
+
+def move(slug: str, machine: str, *, runner: Optional[Runner] = None, wait_s: float = 90.0,
+         health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
+    """Move a created bot to another machine, whole: it is stopped, its folder (database, home,
+    files, env file) copied to the new machine, its profile and unit written there for the new
+    paths, started and checked; only then is the old copy removed. On any failure before that
+    the old copy is started again and nothing is deleted."""
+    import io
+    import tarfile
+    import yaml
+    from . import machines
+    runner = runner or _run
+    health_fn = health_fn or health
+    inst = find(str(slug or "").strip())
+    if inst is None:
+        raise InstanceError("No such instance.")
+    if inst.get("builtin"):
+        raise InstanceError(f"{inst['title']} is built in and cannot be moved here.")
+    machine = (machine or "").strip().lower()
+    if machine == str(inst.get("machine") or machines.DEFAULT):
+        return status(inst, runner)
+    try:
+        dst = machines.driver_for(machine)
+    except machines.MachineError as exc:
+        raise InstanceError(str(exc)) from None
+    src = driver_of(inst)
+    if src is None and str(inst.get("machine") or machines.DEFAULT) != machines.DEFAULT:
+        raise InstanceError("That bot's machine is not reachable.")
+    doc = yaml.safe_load(Path(inst["profile"]).read_text(encoding="utf-8")) or {}
+    meta = dict(doc.get("meta") or {})
+    title, owner = str(meta.get("title") or slug), str(meta.get("owner") or "")
+    if dst.remote:
+        try:
+            dst.ensure_app()
+        except machines.MachineError as exc:
+            raise InstanceError(str(exc)) from None
+    # Stop the old copy and take its folder.
+    if src is not None:
+        src.stop(slug)
+        data = src.export_folder(slug)
+    else:
+        _systemctl(runner, "stop", inst["unit"])
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            tf.add(str(user_home() / slug), arcname=slug)
+        data = buf.getvalue()
+    old_port = int(meta.get("port") or 0)
+    try:
+        if dst.remote:
+            root, bind = dst.root(), "127.0.0.1"
+            taken = {i["port"] for i in everyone() if i["slug"] != slug}
+            port = dst.free_port([p for p in ([old_port] + PORTS) if p not in taken and (p == old_port or _port_free(p))])
+        else:
+            root, bind = str(user_home()), "0.0.0.0"
+            if (user_home() / slug).exists():
+                raise InstanceError("A folder with that name is already on black-sky.")
+            taken = {i["port"] for i in everyone() if i["slug"] != slug}
+            port = old_port if old_port and old_port not in taken and _port_free(old_port) else free_port()
+        newf = Path(root) / slug
+        env = _profile_env(slug, title, owner, port, newf, bind=bind)
+        env.update({k: v for k, v in _memory_env(str(meta.get("memory") or "none"), slug, newf).items() if v is not None})
+        _, _, a_env = _agent_env(str(meta.get("agent") or ""), str(meta.get("model") or ""))
+        env.update({k: v for k, v in a_env.items() if v is not None})
+        meta.update({"port": port, "folder": str(newf), "machine": machine})
+        meta.pop("link_unit", None)
+        if dst.remote:
+            meta["link_unit"] = link_unit_name(slug)
+        doc.update({"meta": meta, "env": env, "env_files": [str(newf / ".env")]})
+        if dst.remote:
+            rprofile = Path(f"{root}/.config/blatbot-instances/{slug}.yaml")
+            prof_text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+            dst.ssh(f"mkdir -p {root}/.config/blatbot-instances && tar -x -C {root}", input=data, timeout=1800)
+            dst.install({"slug": slug, "files": {f".config/blatbot-instances/{slug}.yaml": (prof_text, 0o644)},
+                         "unit": _unit_text(slug, title, rprofile, newf, cli=dst.app_cli(), path_home=root, remote=True)})
+            _write_private(Path(inst["profile"]), prof_text, 0o644)
+            link = unit_dir() / f"{link_unit_name(slug)}.service"
+            link.write_text(dst.link_unit(slug, port, _graph_port() if graph_url() else 0), encoding="utf-8")
+            for args in (("daemon-reload",), ("enable", "--now", link_unit_name(slug))):
+                _systemctl(runner, *args)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tf:
+                if any(m.name != slug and not m.name.startswith(slug + "/") for m in tf.getmembers()):
+                    raise InstanceError("The copied folder held something outside the bot's own folder.")
+                tf.extractall(str(user_home()), filter="data")
+            os.chmod(newf, 0o700)
+            profile = registry_dir() / f"{slug}.yaml"
+            _write_private(profile, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
+            (unit_dir() / f"{UNIT_PREFIX}{slug}.service").write_text(_unit_text(slug, title, profile, newf), encoding="utf-8")
+            for args in (("daemon-reload",), ("enable", "--now", f"{UNIT_PREFIX}{slug}")):
+                _systemctl(runner, *args)
+        deadline = time.time() + wait_s
+        while not health_fn(port):
+            if time.time() > deadline:
+                raise InstanceError(f"{title} did not answer its health check on the new machine.")
+            time.sleep(1.0)
+    except Exception:
+        if src is not None:
+            src.start(slug)
+        else:
+            _systemctl(runner, "start", inst["unit"])
+        raise
+    # The new copy answers: remove the old one (only what was made for it).
+    if src is not None:
+        src.remove(slug)
+        if not dst.remote:
+            _remove_link(slug, runner)
+    else:
+        _systemctl(runner, "disable", inst["unit"])
+        (unit_dir() / f"{inst['unit']}.service").unlink(missing_ok=True)
+        _systemctl(runner, "daemon-reload")
+        _remove_folder(slug, user_home() / slug)
+    _AUTH_CACHE.pop(slug, None)
+    return status(find(slug) or inst, runner)
 
 
 # -- remove ------------------------------------------------------------------------------------
@@ -724,8 +1038,17 @@ def remove(slug: str, *, runner: Optional[Runner] = None) -> Dict[str, Any]:
         raise InstanceError("No such instance.")
     if inst.get("builtin"):
         raise InstanceError(f"{inst['title']} is built in and cannot be removed here.")
-    _teardown(slug, Path(inst["folder"]), Path(inst["profile"]), inst["unit"],
-              unit_dir() / f"{inst['unit']}.service", runner or _run)
+    drv = driver_of(inst)
+    if drv is not None:
+        drv.remove(slug)
+        _remove_link(slug, runner or _run)
+        Path(inst["profile"]).unlink(missing_ok=True)
+        _AUTH_CACHE.pop(slug, None)
+    elif str(inst.get("machine") or "black-sky") != "black-sky":
+        raise InstanceError("That bot's machine is not reachable; it was not removed.")
+    else:
+        _teardown(slug, Path(inst["folder"]), Path(inst["profile"]), inst["unit"],
+                  unit_dir() / f"{inst['unit']}.service", runner or _run)
     out: Dict[str, Any] = {"removed": slug}
     if inst.get("memory") == "graph" or inst.get("graph_used"):
         out["graph_purged"] = purge_graph(graph_group(slug), runner)
@@ -763,7 +1086,7 @@ def cli(args: Any) -> int:
     try:
         if cmd == "create":
             res = create(" ".join(args.name), owner=args.owner or "", memory=args.memory or "",
-                         agent=args.agent or "", model=args.model or "")
+                         agent=args.agent or "", model=args.model or "", machine=args.machine or "")
             print(f"{res['title']}: unit {res['unit']} {res['unit_state']}, port {res['port']}, "
                   f"health {'ok' if res['healthy'] else 'failing'}")
             if res["login_command"]:
@@ -781,13 +1104,15 @@ def cli(args: Any) -> int:
         if cmd == "login":
             return login(args.slug)
         if cmd == "set":
-            res = configure(args.slug, memory=args.memory or "", agent=args.agent or "", model=args.model or "")
+            res = configure(args.slug, memory=args.memory or "", agent=args.agent or "", model=args.model or "",
+                            machine=args.machine or "")
             print(f"{res['title']}: memory {res['memory']}, agent {res['agent']} ({res['model']}), unit {res['unit_state']}, "
                   f"health {'ok' if res['healthy'] else 'failing'}")
             return 0
         if cmd == "list":
             for s in listing():
-                print(f"{s['slug']:<16} {s['state']:<12} port {s['port']:<5} memory {s.get('memory') or '-':<6} unit {s['unit']}")
+                print(f"{s['slug']:<16} {s['state']:<12} port {s['port']:<5} memory {s.get('memory') or '-':<6} "
+                      f"agent {s.get('agent') or '-':<12} machine {s.get('machine') or '-':<10} unit {s['unit']}")
             return 0
     except InstanceError as exc:
         print(str(exc))
