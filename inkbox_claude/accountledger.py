@@ -1,0 +1,391 @@
+"""Account ledger: Aaron's own Telegram conversations with a team, written into Blatbot's
+long-term memory graph (gate/graphmem.py, the self-hosted Graphiti group).
+
+Aaron (2026-12-07): "make sure blatbot is logging stuff from corgi into the brain from telegram"
+and "all conversations with anyone on the corgi team need to go into blatbot's brain."
+
+The bot only sees the chats it was added to. Most team conversations happen on Aaron's own
+account, so this reads them through the same read-only reader as the `telegram_read` scope
+(gate/tgread.py: a fresh subprocess per call into ~/blatbot/telegram-user, which never sends,
+edits, deletes or marks anything read) and writes them to the graph as dated transcripts.
+
+  ACCOUNT_LEDGER=1          switch; off by default. Blatbot only: it refuses to run when long-term
+                            memory is the Definite Optimists team brain (MEMORY_BACKEND=do_brain,
+                            Gondroid), so team content can never reach that brain from here.
+  ACCOUNT_LEDGER_ROLES      comma-separated role names whose people are the team
+                            (default "corgi teammate"); their Telegram contacts are the anchors.
+  ACCOUNT_LEDGER_EVERY      seconds between sweeps (default 600).
+  ACCOUNT_LEDGER_EXCLUDE    regex of chat titles never read (default: patient-data words).
+
+Who counts: the people holding one of the roles, plus every member of a group in which at least
+two of them sit (a team working group). A direct chat with any of them, and every group with any
+of them in it, is written. Channels and bots are never read.
+
+Who reads it: each episode is named tgacct-<chat>-<first id>-<last id>, not msg-<row id>, so the
+per-fact provenance rule in graphmem.readable_by never resolves it for anyone else's turn; only
+the owner's own reads (every chat) see these facts.
+
+State (cursor per chat, group membership cache) is in $INKBOX_CLAUDE_HOME/account-ledger.json.
+A chat's cursor moves only after Graphiti accepted its episodes, so an outage delays, never drops.
+The first sweeps backfill each chat's whole history, a capped number of episodes per sweep so the
+graph's own queue keeps up with live messages.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
+from zoneinfo import ZoneInfo
+
+from .config import env_flag, state_dir
+from .gate import graphmem
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_ROLES = "corgi teammate"
+DEFAULT_EVERY = 600.0
+FIRST_DELAY = 60.0
+DEFAULT_EXCLUDE = r"orlando|derm|advancedmd|availity|patient|clinic|medical|\bphi\b"
+MEMBERS_TTL = 6 * 3600          # a group's member list is re-read at most every six hours
+DIALOG_LIMIT = 300
+READ_LIMIT = 400                # messages read from one chat in one sweep
+EPISODE_CHARS = 4000            # one episode = one chat, one local day, at most this much text
+MAX_EPISODES_PER_CHAT = 10      # per sweep
+MAX_EPISODES_PER_SWEEP = 30
+TZ = "America/New_York"
+SUBPROCESS_TIMEOUT = 180.0
+
+
+def enabled() -> bool:
+    """On only when switched on and memory is this instance's own graph (never the team brain)."""
+    return env_flag("ACCOUNT_LEDGER") and graphmem.backend() != "do_brain" and graphmem.enabled()
+
+
+def roles() -> Set[str]:
+    raw = os.getenv("ACCOUNT_LEDGER_ROLES") or DEFAULT_ROLES
+    return {r.strip().lower() for r in raw.split(",") if r.strip()}
+
+
+def excluded(title: str) -> bool:
+    pat = os.getenv("ACCOUNT_LEDGER_EXCLUDE") or DEFAULT_EXCLUDE
+    try:
+        return bool(re.search(pat, str(title or ""), re.IGNORECASE))
+    except re.error:
+        return bool(re.search(DEFAULT_EXCLUDE, str(title or ""), re.IGNORECASE))
+
+
+def state_path() -> Path:
+    return state_dir() / "account-ledger.json"
+
+
+def load_state(path: Optional[Path] = None) -> Dict[str, Any]:
+    p = path or state_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("cursors", {})
+            data.setdefault("members", {})
+            data.setdefault("chats", {})
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"cursors": {}, "members": {}, "chats": {}}
+
+
+def save_state(state: Dict[str, Any], path: Optional[Path] = None) -> None:
+    p = path or state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+# --- who is on the team, which chats are theirs ------------------------------------------------
+
+def role_telegram_ids(people: Iterable[Dict[str, Any]], wanted: Set[str]) -> Set[int]:
+    """Telegram user ids of the people holding one of the wanted roles (a person's role field
+    may list several, comma-separated)."""
+    out: Set[int] = set()
+    for p in people or []:
+        held = {r.strip().lower() for r in str(p.get("role") or "").split(",") if r.strip()}
+        if not held & wanted:
+            continue
+        for c in p.get("contacts") or []:
+            v = str(c.get("value") or "").strip()
+            if str(c.get("kind") or "") == "telegram" and v.lstrip("-").isdigit():
+                out.add(int(v))
+    return out
+
+
+def select(dialogs: List[Dict[str, Any]], members: Dict[str, List[int]], anchors: Set[int]):
+    """(team ids, chosen dialogs). The team is the anchors plus every member of a group holding
+    two or more anchors; chosen are direct chats with a team member and groups with one in them."""
+    team: Set[int] = set(anchors)
+    for d in dialogs:
+        if d.get("kind") == "group":
+            ids = set(members.get(str(d["id"])) or [])
+            if len(ids & anchors) >= 2:
+                team |= ids
+    chosen = []
+    for d in dialogs:
+        if excluded(d.get("title") or ""):
+            continue
+        kind = d.get("kind")
+        if kind == "dm" and int(d["id"]) in team:
+            chosen.append(d)
+        elif kind == "group" and set(members.get(str(d["id"])) or []) & team:
+            chosen.append(d)
+    return team, chosen
+
+
+# --- transcripts -----------------------------------------------------------------------------
+
+def _local(ts: float) -> datetime:
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(ZoneInfo(TZ))
+
+
+def _line(m: Dict[str, Any]) -> str:
+    text = " ".join(str(m.get("text") or "").split())
+    media = str(m.get("media") or "").strip()
+    if media:
+        text = (text + " " if text else "") + f"[{media}]"
+    who = str(m.get("sender_name") or "someone").strip() or "someone"
+    return f"[{_local(m['at']).strftime('%H:%M')}] {who}: {text}" if text else ""
+
+
+def chunks(messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+    """Messages (oldest first) cut into one-day, size-capped runs."""
+    out: List[List[Dict[str, Any]]] = []
+    cur: List[Dict[str, Any]] = []
+    size, day = 0, None
+    for m in messages:
+        line = _line(m)
+        d = _local(m["at"]).date()
+        if cur and (d != day or size + len(line) > EPISODE_CHARS):
+            out.append(cur)
+            cur, size = [], 0
+        cur.append(m)
+        size += len(line) + 1
+        day = d
+    if cur:
+        out.append(cur)
+    return out
+
+
+def episode(chat: Dict[str, Any], run: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """One run of messages as the body Graphiti's POST /messages takes; None when it has no text."""
+    lines = [ln for ln in (_line(m) for m in run) if ln]
+    if not lines:
+        return None
+    title = " ".join(str(chat.get("title") or chat.get("id")).split())
+    where = f"direct chat with {title}" if chat.get("kind") == "dm" else f"group chat {title}"
+    day = _local(run[0]["at"]).strftime("%Y-%m-%d")
+    body = f"Telegram {where}, {day} (times US Eastern):\n" + "\n".join(lines)
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+        "content": body, "role_type": "user", "role": f"Telegram {where}",
+        "timestamp": datetime.fromtimestamp(float(run[0]["at"]), tz=timezone.utc).isoformat(),
+        "name": f"tgacct-{chat['id']}-{run[0]['id']}-{run[-1]['id']}",
+        "source_description": f"Aaron's own Telegram account, {where}, {day}",
+    }]}
+
+
+# --- the reader (Aaron's account, read-only) ---------------------------------------------------
+
+_DIALOGS_SCRIPT = r"""
+import sys, json, asyncio, time
+import server
+
+async def main():
+    args = json.loads(sys.argv[1])
+    fresh = set(str(x) for x in args.get("fresh") or [])
+    c = await server.client()
+    me = await c.get_me()
+    out, members = [], {}
+    async for d in c.iter_dialogs(limit=int(args.get("limit") or 300)):
+        kind = server._kind(d)
+        top = getattr(d.message, "id", 0) or 0
+        out.append({"id": d.id, "title": d.name or "", "kind": kind, "top_id": top,
+                    "last_at": d.date.timestamp() if d.date else None})
+        if kind == "group" and str(d.id) not in fresh:
+            try:
+                ps = await c.get_participants(d.entity, limit=500)
+                members[str(d.id)] = [p.id for p in ps if not getattr(p, "bot", False) and p.id != me.id]
+            except Exception as exc:
+                members[str(d.id)] = None
+    print(json.dumps({"dialogs": out, "members": members}))
+
+asyncio.run(main())
+"""
+
+_READ_SCRIPT = r"""
+import sys, json, asyncio
+import server
+
+def _media(m):
+    if not m.media:
+        return ""
+    if m.photo:
+        return "photo"
+    f = m.file
+    name = (getattr(f, "name", None) or "") if f else ""
+    if m.voice:
+        return "voice note"
+    if m.video:
+        return "video" + (": " + name if name else "")
+    if m.document:
+        return "file" + (": " + name if name else "")
+    return "attachment"
+
+async def main():
+    args = json.loads(sys.argv[1])
+    c = await server.client()
+    ent = await server._entity(c, args["chat"])
+    after = int(args.get("after") or 0)
+    msgs = []
+    async for m in c.iter_messages(ent, min_id=after, reverse=True, limit=int(args.get("limit") or 400)):
+        if getattr(m, "action", None) is not None:
+            continue
+        s = m.sender
+        if s is None:
+            try:
+                s = await m.get_sender()
+            except Exception:
+                s = None
+        name = " ".join(x for x in [getattr(s, "first_name", None), getattr(s, "last_name", None)] if x) \
+            or getattr(s, "title", None) or getattr(s, "username", None) or "someone"
+        msgs.append({"id": m.id, "at": m.date.timestamp(), "sender_id": m.sender_id,
+                     "sender_name": name, "text": m.message or "", "media": _media(m)})
+    print(json.dumps({"messages": msgs}))
+
+asyncio.run(main())
+"""
+
+
+class Reader:
+    """What a sweep needs from Aaron's account. Read-only by construction: listing dialogs and
+    their members, and reading messages after an id. Tests substitute a fake."""
+
+    async def dialogs(self, fresh: List[str], limit: int) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
+        raise NotImplementedError
+
+
+class SubprocessReader(Reader):
+    """The same subprocess transport (and lock) the telegram_read scope uses, so a sweep and a
+    person's read never open Aaron's session at the same time inside this process."""
+
+    def _transport(self):
+        from .gate import tgread
+        t = tgread._get_transport()
+        if not isinstance(t, tgread.SubprocessTransport):
+            raise RuntimeError("the Telegram reader is not the subprocess transport")
+        return t
+
+    async def dialogs(self, fresh: List[str], limit: int) -> Dict[str, Any]:
+        return await self._transport()._run(_DIALOGS_SCRIPT, {"fresh": fresh, "limit": limit},
+                                            timeout=SUBPROCESS_TIMEOUT)
+
+    async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
+        data = await self._transport()._run(_READ_SCRIPT, {"chat": chat, "after": after, "limit": limit},
+                                            timeout=SUBPROCESS_TIMEOUT)
+        return list(data.get("messages") or [])
+
+
+# --- one sweep --------------------------------------------------------------------------------
+
+def _post(payload: Dict[str, Any]) -> bool:
+    return graphmem.write_now(payload)
+
+
+async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, Any],
+                post: Callable[[Dict[str, Any]], bool] = _post, now: Optional[float] = None) -> Dict[str, Any]:
+    """Read what is new in every team chat and write it. Mutates and returns `state`; the
+    returned dict also carries this sweep's counts under "last"."""
+    now = time.time() if now is None else now
+    anchors = role_telegram_ids(people, roles())
+    counts = {"chats": 0, "episodes": 0, "messages": 0, "errors": 0, "at": now}
+    state["last"] = counts
+    if not anchors:
+        return state
+    fresh = [k for k, v in (state.get("members") or {}).items()
+             if isinstance(v, dict) and v.get("ids") is not None and now - float(v.get("at") or 0) < MEMBERS_TTL]
+    listing = await reader.dialogs(fresh, DIALOG_LIMIT)
+    for k, ids in (listing.get("members") or {}).items():
+        if ids is not None:
+            state["members"][str(k)] = {"ids": [int(i) for i in ids], "at": now}
+    members = {k: v.get("ids") or [] for k, v in state["members"].items() if isinstance(v, dict)}
+    dialogs = list(listing.get("dialogs") or [])
+    _team, chosen = select(dialogs, members, anchors)
+    budget = MAX_EPISODES_PER_SWEEP
+    for d in chosen:
+        if budget <= 0:
+            break
+        key = str(d["id"])
+        state["chats"][key] = {"title": d.get("title") or "", "kind": d.get("kind")}
+        after = int(state["cursors"].get(key) or 0)
+        if d.get("top_id") and int(d["top_id"]) <= after:
+            continue
+        counts["chats"] += 1
+        try:
+            msgs = await reader.read(d["id"], after, READ_LIMIT)
+        except Exception as exc:  # noqa: BLE001 - one chat failing never stops the others
+            counts["errors"] += 1
+            logger.warning("[account-ledger] could not read chat %s: %s", key, exc)
+            continue
+        msgs = sorted((m for m in msgs if int(m.get("id") or 0) > after), key=lambda m: int(m["id"]))
+        if not msgs and d.get("top_id"):
+            # Only service messages (or nothing readable) since the cursor: do not re-read it.
+            state["cursors"][key] = max(after, int(d["top_id"]))
+            continue
+        written = 0
+        for run in chunks(msgs):
+            if budget <= 0 or written >= MAX_EPISODES_PER_CHAT:
+                break
+            ep = episode(d, run)
+            if ep is not None:
+                ok = await asyncio.to_thread(post, ep)
+                if not ok:
+                    counts["errors"] += 1
+                    break       # the cursor stays before this run; the next sweep retries it
+                written += 1
+                budget -= 1
+                counts["episodes"] += 1
+            counts["messages"] += len(run)
+            state["cursors"][key] = int(run[-1]["id"])
+    return state
+
+
+async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None) -> None:
+    """The background loop the gateway starts; never raises."""
+    reader = reader or SubprocessReader()
+    every = DEFAULT_EVERY
+    try:
+        every = max(60.0, float(os.getenv("ACCOUNT_LEDGER_EVERY") or DEFAULT_EVERY))
+    except ValueError:
+        pass
+    await asyncio.sleep(FIRST_DELAY)
+    while True:
+        try:
+            store = store_fn()
+            if store is not None and enabled():
+                people = await asyncio.to_thread(store.list_people)
+                state = load_state()
+                await sweep(people, reader, state)
+                save_state(state)
+                c = state.get("last") or {}
+                logger.info("[account-ledger] sweep: %d chat(s) with news, %d episode(s), %d message(s), %d error(s)",
+                            c.get("chats", 0), c.get("episodes", 0), c.get("messages", 0), c.get("errors", 0))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the ledger must never take the gateway down
+            logger.warning("[account-ledger] sweep failed: %s", exc)
+        await asyncio.sleep(every)

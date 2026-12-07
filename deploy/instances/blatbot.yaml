@@ -14,3 +14,5 @@ env:
   # default in code, on here, explicitly off in gondroid.yaml. The Mac's push job writes into
   # ~/blatbot/ccsessions, which only this instance reads.
   CLAUDE_SESSIONS_ENABLED: "1"
+  # ACCOUNT_LEDGER=1 (Aaron's own Telegram chats with the Corgi team into this instance's
+  # memory graph, inkbox_claude/accountledger.py) is set in ~/blatbot/.env, which the unit reads.
