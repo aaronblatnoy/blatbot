@@ -146,7 +146,12 @@ def _private_dir(name: str) -> Path:
 
 
 def _write_private(path: Path, data: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -877,6 +882,8 @@ def result_line(res: Dict[str, Any], title: str = "") -> str:
         return f"{title} is connected and ready to use."
     if st == "removed":
         return f"{title} is removed."
+    if st in ("blocked", "refused", "exists"):
+        return str(res.get("message") or "")
     msg = str(res.get("message") or "").rstrip(".")
     return f"{title} did not connect: {msg}." if msg else f"{title} did not connect."
 
