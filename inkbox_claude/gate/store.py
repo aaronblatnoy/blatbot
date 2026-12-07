@@ -1956,6 +1956,9 @@ class Store:
         (the inbound they respond to) and `role` ('ack' or 'answer'); an outbound
         schedule notice also carries `schedule_id`, so a bare reply on that thread
         can be understood as answering that schedule (see schedule_for_message)."""
+        # A pasted key (a connection's API key, a token) is never kept in history or memory.
+        from ..logredact import mask_credentials
+        text = mask_credentials(text)
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO messages(chat_id,kind,mode,text,created_at,reply_to,role,schedule_id) "

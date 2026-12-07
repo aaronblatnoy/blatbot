@@ -14,20 +14,48 @@ _TOKEN = re.compile(r"bot[0-9]+:[A-Za-z0-9_-]+")
 REDACTED = "bot<redacted>"
 
 
+# Keys people paste: well-known prefixes only, so ordinary words are never touched.
+_CREDENTIAL = re.compile(
+    r"\b(?:ntn_|secret_|lin_api_|lin_oauth_|sk-(?:ant-|proj-)?|sk_(?:live|test)_|rk_(?:live|test)_|ghp_|gho_|ghs_|"
+    r"github_pat_|glpat-|xox[abposr]-|hf_|pat[A-Za-z0-9]{14}\.|AKIA|ASIA|AIza|ya29\.|key[A-Za-z0-9]{14})[A-Za-z0-9_.\-]{10,}")
+CREDENTIAL_REDACTED = "[secret removed]"
+# Secret values this process has stored (a connection's key, a sign-in token): never logged.
+_KNOWN: set = set()
+
+
+def add_secret(value: str) -> None:
+    if value and len(value) >= 8:
+        _KNOWN.add(value)
+
+
+def mask_credentials(text: str) -> str:
+    """Remove pasted keys and every stored secret from a text that is about to be kept."""
+    if not text:
+        return text
+    for v in _KNOWN:
+        if v in text:
+            text = text.replace(v, CREDENTIAL_REDACTED)
+    return _CREDENTIAL.sub(CREDENTIAL_REDACTED, text)
+
+
+def has_credential(text: str) -> bool:
+    return bool(text) and (bool(_CREDENTIAL.search(text)) or any(v in text for v in _KNOWN))
+
+
 def redact(text: str) -> str:
-    return _TOKEN.sub(REDACTED, text)
+    return mask_credentials(_TOKEN.sub(REDACTED, text))
 
 
 class TokenRedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
-            if _TOKEN.search(message):
+            if _TOKEN.search(message) or has_credential(message):
                 record.msg = redact(message)
                 record.args = ()
             if record.exc_info and not record.exc_text:
                 text = logging.Formatter().formatException(record.exc_info)
-                if _TOKEN.search(text):
+                if _TOKEN.search(text) or has_credential(text):
                     record.exc_text = redact(text)
             elif record.exc_text:
                 record.exc_text = redact(record.exc_text)

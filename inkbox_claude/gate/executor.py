@@ -550,6 +550,8 @@ class Executor:
     def _mcp_servers_for(self, allowed_tools: List[str], host_server: Any) -> Dict[str, Any]:
         """Return the built-in servers plus user servers required by scoped tools."""
         servers: Dict[str, Any] = {"inkbox": self.mcp_server, "host": host_server}
+        from . import connections
+        added = connections.mcp_servers()   # connections Aaron added (gate/connections.py), live
         names = {
             parts[1]
             for name in allowed_tools
@@ -562,6 +564,8 @@ class Executor:
                 continue
             if name in _USER_MCP_SERVERS:
                 servers[name] = _USER_MCP_SERVERS[name]
+            elif name in added:
+                servers[name] = added[name]
             elif name not in _WARNED_MISSING_MCP_SERVERS:
                 logger.warning("[gate] scoped MCP server %s is missing from ~/.claude.json", name)
                 _WARNED_MISSING_MCP_SERVERS.add(name)

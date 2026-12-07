@@ -38,6 +38,10 @@ os.environ.setdefault("GATE_FYI_INBOUND", "1")
 # throwaway folder, never the real ~/.inkbox-claude/files.
 import tempfile as _tempfile  # noqa: E402
 os.environ.setdefault("FILE_STORE_DIR", _tempfile.mkdtemp(prefix="blatbot-test-files-"))
+# Connections Aaron adds (gate/connections.py): a throwaway registry and env file, never the real ones.
+_conn_tmp = _tempfile.mkdtemp(prefix="blatbot-test-connections-")
+os.environ.setdefault("CONNECTIONS_HOME", _conn_tmp + "/connections")
+os.environ.setdefault("CONNECTIONS_ENV_FILE", _conn_tmp + "/.env")
 
 # A handful of tests build a LEGACY sqlite file by hand (raw sqlite3.connect +
 # executescript with the pre-people-model trust/people/synced_people tables,

@@ -481,6 +481,17 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/groups", _endpoint(get_groups))
     app.router.add_post("/console/api/groups/mode", _endpoint(post_groups_mode, mutation=True))
     app.router.add_get("/console/events", get_events)
+    # Connections (gate/connections.py): the console is tailnet-only and the owner's own, so
+    # every call here counts as his.
+    app.router.add_get("/console/api/connections", _endpoint(get_connections))
+    app.router.add_post("/console/api/connections/add", _endpoint(post_connections_add, mutation=True))
+    app.router.add_post("/console/api/connections/secret", _endpoint(post_connections_secret, mutation=True))
+    app.router.add_post("/console/api/connections/test", _endpoint(post_connections_test, mutation=True))
+    app.router.add_post("/console/api/connections/remove", _endpoint(post_connections_remove, mutation=True))
+    app.router.add_get(r"/console/api/connections/logo/{domain:[A-Za-z0-9.-]{3,80}}", get_connection_logo)
+    for path in ("/console/api/connections", "/console/api/connections/add", "/console/api/connections/secret",
+                 "/console/api/connections/test", "/console/api/connections/remove"):
+        app.router.add_route("OPTIONS", path, _options)
     for path in (
         "/console/api/overview", "/console/api/home", "/console/api/people", "/console/api/people/sync",
         "/console/api/people/directory", "/console/api/people/create", "/console/api/people/update",
@@ -497,6 +508,53 @@ def register(app: web.Application, gateway: Any) -> None:
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
+
+
+async def get_connections(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    return _json(connections.listing())
+
+
+def _conn_reply(res: Dict[str, Any]) -> web.StreamResponse:
+    from ..gate import connections
+    res = {k: v for k, v in res.items() if k != "token"}
+    res["listing"] = connections.listing()
+    status = {"refused": 403, "blocked": 403, "error": 400}.get(str(res.get("status")), 200)
+    return _json(res, status=status)
+
+
+async def post_connections_add(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    body = await _payload(request)
+    secret = str(body.pop("secret", "") or "")
+    return _conn_reply(await connections.add(body, by_owner=True, secret=secret))
+
+
+async def post_connections_secret(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    body = await _payload(request)
+    return _conn_reply(await connections.set_secret(str(body.get("name") or ""), str(body.get("secret") or ""),
+                                                    by_owner=True))
+
+
+async def post_connections_test(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    body = await _payload(request)
+    return _conn_reply(await connections.test(str(body.get("name") or ""), by_owner=True))
+
+
+async def post_connections_remove(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    body = await _payload(request)
+    return _conn_reply(await connections.remove(str(body.get("name") or ""), by_owner=True))
+
+
+async def get_connection_logo(request: web.Request) -> web.StreamResponse:
+    from ..gate import connections
+    data = await connections.logo_bytes(request.match_info.get("domain", ""))
+    if not data:
+        raise web.HTTPNotFound()
+    return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
 
 
 async def _options(request: web.Request) -> web.StreamResponse:
