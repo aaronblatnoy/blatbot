@@ -404,7 +404,10 @@ class FakeRemote:
     def login_command(self, slug): return f"ssh -t black-sky ssh -t root@sandbox inkbox-claude instance login {slug}"
     def signed_in_probe(self, slug): return False
     def link_socket(self, slug): return f"/root/{slug}/console.sock"
-    def link_unit(self, slug, port, graph_port=0): return f"[Service]\nExecStart=/usr/bin/ssh -L 0.0.0.0:{port}:127.0.0.1:{port}\n"
+    def link_unit(self, slug, port, graph_port=0, graph_remote_port=0):
+        self.links = getattr(self, "links", {})
+        self.links[slug] = (graph_port, graph_remote_port)
+        return f"[Service]\nExecStart=/usr/bin/ssh -L 0.0.0.0:{port}:/root/{slug}/console.sock\n"
     def remove(self, slug):
         self.active_units.discard(slug)
         for rel in [r for r in self.files if r.startswith(slug + "/") or r.endswith(f"/{slug}.yaml")]:
@@ -438,7 +441,7 @@ def test_remote_machine_create_status_secret_remove(root, monkeypatch):
     assert prof["env"]["CONSOLE_LINK_SOCKET"] == "/root/far-away/console.sock"
     assert "PartOf" not in fake.units["far-away"] and "/root/.blatbot/app/.venv/bin/inkbox-claude run" in fake.units["far-away"]
     assert (root / ".config" / "systemd" / "user" / "blatbot-far-away-link.service").exists()
-    assert ["systemctl", "--user", "enable", "--now", "blatbot-far-away-link"] in sd.calls
+    assert ["systemctl", "--user", "enable", "blatbot-far-away-link"] in sd.calls and ["systemctl", "--user", "restart", "blatbot-far-away-link"] in sd.calls
     # A key goes into the env file on the machine.
     row = instances.set_secret("far-away", "TYPESAFE_API_KEY", "ts-remote-123456", runner=sd, wait_s=1)
     assert "TYPESAFE_API_KEY=ts-remote-123456" in fake.files["far-away/.env"][0]
@@ -589,3 +592,22 @@ def test_removed_graph_group_is_purged_again_later(root, monkeypatch):
     assert purged == ["bot_graph_gone", "bot_graph_gone"]
     instances.purge_removed(sd)              # not again within ten minutes
     assert len(purged) == 2
+
+
+def test_remote_graph_bots_each_get_their_own_tunnel(root, monkeypatch):
+    from inkbox_claude import machines
+    with open(root / "blatbot" / ".env", "a") as fh:
+        fh.write("GRAPHITI_URL=http://127.0.0.1:8009\n")
+    fake = FakeRemote()
+    real = machines.driver_for
+    monkeypatch.setattr(machines, "driver_for", lambda key, runner=None: fake if key == "sandbox" else real(key, runner))
+    sd = FakeSystemd()
+    a = instances.create("Remote Plain", machine="sandbox", runner=sd, wait_s=1)
+    b = instances.create("Remote Graphy", machine="sandbox", memory="graph", runner=sd, wait_s=1)
+    assert fake.links["remote-plain"] == (0, 0)
+    assert fake.links["remote-graphy"] == (8009, b["port"] + 10000)
+    assert f"GRAPHITI_URL=http://127.0.0.1:{b['port'] + 10000}" in fake.files["remote-graphy/.env"][0]
+    assert "GRAPHITI_URL" not in fake.files["remote-plain/.env"][0]
+    instances.configure("remote-plain", memory="graph", runner=sd, wait_s=1)
+    assert fake.links["remote-plain"] == (8009, a["port"] + 10000)
+    assert f"GRAPHITI_URL=http://127.0.0.1:{a['port'] + 10000}" in fake.files["remote-plain/.env"][0]
