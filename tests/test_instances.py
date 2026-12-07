@@ -366,3 +366,122 @@ def test_agent_registry_matches_the_gateway_switch(monkeypatch):
     monkeypatch.setenv("GATE_EXECUTOR", "claude")
     assert agents.running() == "claude_code"
     assert {o["key"] for o in agents.options()} == {"claude_code", "jev"}
+
+
+# -- machine: where a bot lives, behind one driver interface ---------------------------------------
+
+class FakeRemote:
+    """A machine driver that keeps files in a dict, like a host reached over ssh."""
+    remote = True
+
+    def __init__(self):
+        self.key, self.machine = "sandbox", {"title": "Sandbox"}
+        self.files, self.units, self.active_units, self.calls = {}, {}, set(), []
+
+    def ensure_app(self): self.calls.append("ensure_app"); return "abc"
+    def ssh(self, script, input=None, timeout=60):
+        import io, tarfile
+        if input:
+            with tarfile.open(fileobj=io.BytesIO(input), mode="r") as tf:
+                for m in tf.getmembers():
+                    if m.isfile():
+                        self.files[m.name] = (tf.extractfile(m).read().decode(), m.mode)
+        return subprocess.CompletedProcess([], 0, "", "")
+    def free_port(self, wanted): return wanted[0]
+    def root(self): return "/root"
+    def app_cli(self): return "/root/.blatbot/app/.venv/bin/inkbox-claude"
+    def install(self, spec):
+        for rel, (text, mode) in spec["files"].items():
+            self.files[rel] = (text, mode)
+        self.units[spec["slug"]] = spec["unit"]
+        self.active_units.add(spec["slug"])
+    def active(self, slug): return "active" if slug in self.active_units else "inactive"
+    def restart(self, slug): self.calls.append(("restart", slug)); return subprocess.CompletedProcess([], 0, "", "")
+    def stop(self, slug): self.active_units.discard(slug)
+    def start(self, slug): self.active_units.add(slug)
+    def read_file(self, rel): return self.files[rel][0]
+    def write_file(self, rel, text, mode=0o600): self.files[rel] = (text, mode)
+    def login_command(self, slug): return f"ssh -t black-sky ssh -t root@sandbox inkbox-claude instance login {slug}"
+    def signed_in_probe(self, slug): return False
+    def link_unit(self, slug, port, graph_port=0): return f"[Service]\nExecStart=/usr/bin/ssh -L 0.0.0.0:{port}:127.0.0.1:{port}\n"
+    def remove(self, slug):
+        self.active_units.discard(slug)
+        for rel in [r for r in self.files if r.startswith(slug + "/") or r.endswith(f"/{slug}.yaml")]:
+            del self.files[rel]
+    def export_folder(self, slug):
+        import io, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for rel, (text, mode) in self.files.items():
+                if rel.startswith(slug + "/"):
+                    data = text.encode()
+                    info = tarfile.TarInfo(rel); info.size, info.mode = len(data), mode
+                    tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+
+def test_remote_machine_create_status_secret_remove(root, monkeypatch):
+    from inkbox_claude import machines
+    fake = FakeRemote()
+    real = machines.driver_for
+    monkeypatch.setattr(machines, "driver_for", lambda key, runner=None: fake if key == "sandbox" else real(key, runner))
+    sd = FakeSystemd()
+    row = instances.create("Far Away", machine="sandbox", agent="jev", runner=sd, wait_s=1)
+    assert row["machine"] == "sandbox" and row["healthy"] and row["unit_state"] == "active"
+    assert row["folder"] == "/root/far-away" and row["missing"] == ["TYPESAFE_API_KEY", "DEEPSEEK_API_KEY"]
+    # Its files are on the machine, not here; the profile is mirrored here; a link unit runs here.
+    assert not (root / "far-away").exists()
+    assert "far-away/.env" in fake.files and fake.files["far-away/.env"][1] == 0o600
+    prof = yaml.safe_load(fake.files[".config/blatbot-instances/far-away.yaml"][0])
+    assert prof["env"]["INKBOX_BRIDGE_HOST"] == "127.0.0.1" and prof["env"]["GATE_DB_PATH"] == "/root/far-away/gate.db"
+    assert "PartOf" not in fake.units["far-away"] and "/root/.blatbot/app/.venv/bin/inkbox-claude run" in fake.units["far-away"]
+    assert (root / ".config" / "systemd" / "user" / "blatbot-far-away-link.service").exists()
+    assert ["systemctl", "--user", "enable", "--now", "blatbot-far-away-link"] in sd.calls
+    # A key goes into the env file on the machine.
+    row = instances.set_secret("far-away", "TYPESAFE_API_KEY", "ts-remote-123456", runner=sd, wait_s=1)
+    assert "TYPESAFE_API_KEY=ts-remote-123456" in fake.files["far-away/.env"][0]
+    assert row["missing"] == ["DEEPSEEK_API_KEY"] and ("restart", "far-away") in fake.calls
+    instances.remove("far-away", runner=sd)
+    assert "far-away/.env" not in fake.files and instances.find("far-away") is None
+    assert not (root / ".config" / "systemd" / "user" / "blatbot-far-away-link.service").exists()
+
+
+def test_machine_options_and_named_targets(root):
+    from inkbox_claude import machines
+    opts = {o["key"]: o for o in instances.options()["machine"]}
+    assert opts["black-sky"]["available"] and opts["black-sky"]["default"]
+    assert opts["vercel"]["available"] is False and opts["aws"]["available"] is False
+    with pytest.raises(instances.InstanceError):
+        instances.create("On Vercel", machine="vercel", runner=FakeSystemd(), wait_s=1)
+    with pytest.raises(instances.InstanceError):
+        instances.create("On Aws", machine="aws", runner=FakeSystemd(), wait_s=1)
+    assert not (root / "on-vercel").exists() and not (root / "on-aws").exists()
+
+
+def test_move_local_to_remote_and_back(root, monkeypatch):
+    from inkbox_claude import machines
+    fake = FakeRemote()
+    real = machines.driver_for
+    monkeypatch.setattr(machines, "driver_for", lambda key, runner=None: fake if key == "sandbox" else real(key, runner))
+    sd = FakeSystemd()
+    instances.create("Mover", runner=sd, wait_s=1)
+    (root / "mover" / "gate.db").write_text("db")
+    row = instances.configure("mover", machine="sandbox", runner=sd, wait_s=1)
+    assert row["machine"] == "sandbox" and fake.files["mover/gate.db"][0] == "db"
+    assert not (root / "mover").exists()
+    row = instances.configure("mover", machine="black-sky", runner=sd, wait_s=1)
+    assert row["machine"] == "black-sky" and (root / "mover" / "gate.db").read_text() == "db"
+    assert "mover/gate.db" not in fake.files
+    assert _env(root, "mover")["GATE_DB_PATH"] == f"{root}/mover/gate.db"
+
+
+def test_setting_an_ssh_machine_host(root):
+    from inkbox_claude import machines
+    with pytest.raises(machines.MachineError):
+        machines.set_machine("vercel", "example.com")
+    with pytest.raises(machines.MachineError):
+        machines.set_machine("aws", "bad host; rm -rf /")
+    entry = machines.set_machine("aws", "ec2-1-2-3-4.compute.amazonaws.com", "ubuntu")
+    assert entry["driver"] == "ssh" and entry["host"].startswith("ec2-") and entry["user"] == "ubuntu"
+    assert machines.public_key().startswith("ssh-ed25519 ")
+    assert machines.available(machines.get("aws")) is True
