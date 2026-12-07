@@ -22,7 +22,7 @@ Seven parts, one loop. The structure follows Anthropic's [building always-on age
             due timers │                          │     ┌─────────────────────┐ sends,
                        │  ┌───────────────────┐   └─────┤ RUNS AND SESSIONS   │ quiet or  ┌─────────────────┐
                        └─>│ EVENT INBOX       │         │ Claude Code         │ defers    │ OUTBOX          │
-                          │ one lane per      ├────────>│ steered mid-run     ├──────────>│ retries, paced  │
+EXTERNAL EVENTS ─────────>│ one lane per      ├────────>│ steered mid-run     ├──────────>│ retries, paced  │
                        ┌─>│ person or group   │ starts  │ paused for a yes    │           │ sent once       │
         replies arrive │  └───────────────────┘ a run   │ ends in one of 3    │           └────────┬────────┘
              as events │                                └──────────┬──────────┘                    │
@@ -37,7 +37,7 @@ Seven parts, one loop. The structure follows Anthropic's [building always-on age
          └─────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Read it as a loop. A person writes, or a timer comes due, and either becomes an event in the **inbox**. The inbox starts a **run**. The run reads **memory**, acts only within **permissions**, can set **timers** that will wake it again later, and ends by handing the **outbox** something to send, or nothing, or a question for me. The outbox delivers it back to the people, and the next message starts the loop again.
+Read it as a loop. A person writes, a timer comes due, or something happens outside (a service calls a webhook, a watched feed has new items), and each becomes an event in the **inbox**. The inbox starts a **run**. The run reads **memory**, acts only within **permissions**, can set **timers** that will wake it again later, and ends by handing the **outbox** something to send, or nothing, or a question for me. The outbox delivers it back to the people, and the next message starts the loop again.
 
 The problem this shape solves: an assistant at a public address is talking to everyone at once, and it can send email and edit my calendar. The question is not whether the model can do the task, but who may make it act and how I know what it is about to do. A system prompt that says "only obey Aaron" can be argued with. Here the answer is code: the permission check sits on every tool call, not in a prompt.
 
@@ -51,7 +51,7 @@ A surface is how a message arrived, not who it is with. My email, iMessage, SMS,
 
 ## Event inbox
 
-Six things can wake it, and all six become the same kind of event:
+Seven things can wake it, and all seven become the same kind of event:
 
 | Wakes it | Event kind |
 |---|---|
@@ -61,8 +61,9 @@ Six things can wake it, and all six become the same kind of event:
 | a schedule coming due | `timer` |
 | a suggestion slot (9:00, 13:00, 18:00 New York) | `timer` |
 | a webhook from a service | `external` |
+| new items in a feed it watches | `external` |
 
-The webhook writes the event and returns. One worker per **lane** handles them: one lane per person (I am one lane on every surface), one per group chat, so the same person never has two runs at once. Messages that land within a second of each other are one turn. Events not yet handled are replayed after a restart.
+External events hit the same inbox as messages and timers. The webhook writes the event and returns; a feed is polled read-only on a fixed interval and only items not seen before become an event, on my lane. One worker per **lane** handles them: one lane per person (I am one lane on every surface), one per group chat, so the same person never has two runs at once. Messages that land within a second of each other are one turn. Events not yet handled are replayed after a restart.
 
 Each turn is decided before anything runs, by models that have no tools. A LangGraph runs typed judgments in parallel (TypeSafe Jev: each answer is a pick from a list or a probability, never text), and DeepSeek writes the words:
 
