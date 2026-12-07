@@ -573,3 +573,19 @@ def test_console_trusts_the_link_socket_not_loopback(tmp_path, monkeypatch):
         finally:
             await runner.cleanup()
     asyncio.run(go())
+
+
+def test_removed_graph_group_is_purged_again_later(root, monkeypatch):
+    with open(root / "blatbot" / ".env", "a") as fh:
+        fh.write("GRAPHITI_URL=http://127.0.0.1:8009\n")
+    purged = []
+    monkeypatch.setattr(instances, "purge_graph", lambda g, runner=None: purged.append(g) or True)
+    sd = FakeSystemd()
+    instances.create("Graph Gone", memory="graph", runner=sd, wait_s=1)
+    instances.remove("graph-gone", runner=sd)
+    assert purged == ["bot_graph_gone"]
+    instances._LAST_PURGE[0] = 0.0
+    instances.purge_removed(sd)
+    assert purged == ["bot_graph_gone", "bot_graph_gone"]
+    instances.purge_removed(sd)              # not again within ten minutes
+    assert len(purged) == 2
