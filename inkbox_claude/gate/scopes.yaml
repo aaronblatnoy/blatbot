@@ -1807,7 +1807,7 @@ scopes:
     read: true
     owner_only: true
     server: aws-mcp
-    include: ['aws___search_documentation', 'aws___read_documentation', 'aws___retrieve_skill', 'aws___list_regions', 'aws___get_regional_availability', 'aws___get_tasks']
+    include: ['*_search_documentation', '*_read_documentation', '*_retrieve_skill', '*_list_regions', '*_get_regional_availability', '*_get_tasks']
   aws_write:
     description: 'run AWS API scripts against Aaron''s AWS projects (read or change resources) and make S3 presigned URLs; every script needs Aaron''s yes. Aaron''s own requests only; never granted to anyone else.'
     label: 'work in your AWS account'
@@ -1816,7 +1816,7 @@ scopes:
     read: false
     owner_only: true
     server: aws-mcp
-    include: ['aws___run_script', 'aws___get_presigned_url']
+    include: ['*_run_script', '*_get_presigned_url']
   corgi_operators_read:
     description: 'read the Corgi Bullpen operator console: firms, firm roles, sign-in settings, overview. Aaron''s own requests only; never granted to anyone else.'
     label: 'read the Bullpen operator console'
