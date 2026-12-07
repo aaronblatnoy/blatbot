@@ -295,9 +295,11 @@ class SshDriver(Driver):
         res = self.ssh(f"rm -rf {dest} && mkdir -p {dest} && tar -x -C {dest}", input=tar, timeout=300)
         if res.returncode != 0:
             raise MachineError(f"Copying the code failed: {res.stderr.strip()[:200]}")
-        freeze = subprocess.run([str(Path(os.sys.prefix) / "bin" / "pip"), "freeze", "--exclude-editable"],
-                                capture_output=True, text=True, timeout=120).stdout
-        pins = "\n".join(l for l in freeze.splitlines() if l and not l.startswith(("-e ", "#")) and " @ " not in l)
+        # This server's exact package versions (its venv may have no pip: read them directly).
+        from importlib import metadata
+        own = {"claude-code-plugin", "claude_code_plugin"}
+        pins = "\n".join(sorted({f"{d.metadata['Name']}=={d.version}" for d in metadata.distributions()
+                                 if d.metadata.get("Name") and d.metadata["Name"] not in own}))
         self.ssh(f"cat > {dest}/requirements.lock", input=pins.encode(), timeout=60)
         log("installing the gateway")
         res = self.ssh(f"cd {dest} && python3 -m venv .venv && .venv/bin/pip install -q --upgrade pip && "

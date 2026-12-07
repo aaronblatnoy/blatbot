@@ -73,8 +73,8 @@ DEFAULT_MEMORY = "local"
 # Secrets a bot may be given from the dashboard, by name: its agent's keys (agents.py). Values
 # go only into the bot's own env file (mode 600) and are never shown back.
 def secret_names() -> List[str]:
-    from . import agents
-    return sorted({k for d in agents.DRIVERS.values() for k in d["keys"]})
+    from . import agents, contacts
+    return sorted({k for d in agents.DRIVERS.values() for k in d["keys"]} | set(contacts.SECRETS))
 
 
 # -- where things live -------------------------------------------------------------------------
@@ -218,14 +218,141 @@ def set_secret(slug: str, name: str, value: str, *, runner: Optional[Runner] = N
     value = str(value or "").strip()
     if value and (len(value) < 8 or len(value) > 4000 or any(c in value for c in "\r\n")):
         raise InstanceError("That does not look like a key.")
+    from . import contacts
+    try:
+        contacts.validate_secret(name, value)
+    except ValueError as exc:
+        raise InstanceError(str(exc)) from None
     _check_secret(inst, name, value)
+    before = name in env_names(inst)
     _update_env(inst, {name: value or None})
-    return _restart(inst, runner or _run, wait_s, health_fn or health)
+    if name == "INKBOX_API_KEY":
+        # With its own Inkbox identity the bot leaves offline mode; without one it goes back.
+        _set_profile_env(inst, {"INKBOX_OFFLINE": "0" if value else "1"})
+    try:
+        return _restart(inst, runner or _run, wait_s, health_fn or health)
+    except InstanceError:
+        if name in contacts.SECRETS and value:
+            # A new identity that keeps the bot from starting is taken out again.
+            _update_env(inst, {name: None})
+            if name == "INKBOX_API_KEY":
+                _set_profile_env(inst, {"INKBOX_OFFLINE": "1"})
+            _restart(inst, runner or _run, wait_s, health_fn or health)
+            raise InstanceError("The bot did not come up with that; it was taken out again.") from None
+        raise
+
+
+def _identity_values(exclude: str) -> List[Dict[str, Any]]:
+    """Every other bot's Telegram token and Inkbox handle (values stay in memory, compared by hash)."""
+    out: List[Dict[str, Any]] = []
+    benv = user_home() / "blatbot" / ".env"
+    out.append({"title": "Blatbot", "TELEGRAM_BOT_TOKEN": _env_value(benv, "TELEGRAM_BOT_TOKEN"),
+                "INKBOX_IDENTITY": _env_value(benv, "INKBOX_IDENTITY") or "blatbot"})
+    try:
+        from .profile import read
+        g = read(str(app_dir() / "deploy" / "instances" / "gondroid.yaml"))
+        tok_file = str((g.get("secret_files") or {}).get("TELEGRAM_BOT_TOKEN") or "")
+        tok = Path(tok_file.replace("~", str(user_home()), 1)).read_text(encoding="utf-8").strip() if tok_file else ""
+        out.append({"title": "Gondroid", "TELEGRAM_BOT_TOKEN": tok,
+                    "INKBOX_IDENTITY": str((g.get("env") or {}).get("INKBOX_IDENTITY") or "gondroid")})
+    except Exception:  # noqa: BLE001
+        pass
+    for inst in created():
+        if inst["slug"] == exclude:
+            continue
+        try:
+            pairs = dict(_env_pairs(_env_text(inst)))
+        except Exception:  # noqa: BLE001
+            pairs = {}
+        out.append({"title": inst["title"], "TELEGRAM_BOT_TOKEN": pairs.get("TELEGRAM_BOT_TOKEN", ""),
+                    "INKBOX_IDENTITY": str(_profile_doc(inst).get("env", {}).get("INKBOX_IDENTITY") or inst["slug"])})
+    return out
 
 
 def _check_secret(inst: Dict[str, Any], name: str, value: str) -> None:
-    """Hook for secrets that must stay unique to one bot (contact identities)."""
-    return None
+    """A Telegram bot or Inkbox identity belongs to one bot only: never two pollers on one token."""
+    if not value or name not in ("TELEGRAM_BOT_TOKEN", "INKBOX_IDENTITY"):
+        return
+    from . import contacts
+    taken = contacts.owner_of(name, value, _identity_values(inst["slug"]))
+    if taken:
+        raise InstanceError(f"That already belongs to {taken}.")
+
+
+def _profile_doc(inst: Dict[str, Any]) -> Dict[str, Any]:
+    import yaml
+    try:
+        return yaml.safe_load(Path(inst["profile"]).read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _set_profile_env(inst: Dict[str, Any], updates: Dict[str, Optional[str]]) -> None:
+    """Change plain settings in a created bot's profile, here and on its machine."""
+    import yaml
+    doc = _profile_doc(inst)
+    env = dict(doc.get("env") or {})
+    for k, v in updates.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
+    doc["env"] = env
+    text = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    drv = driver_of(inst)
+    if drv is not None:
+        drv.write_file(f".config/blatbot-instances/{inst['slug']}.yaml", text, 0o644)
+    _write_private(Path(inst["profile"]), text, 0o644)
+
+
+def set_value(slug: str, name: str, value: str, *, runner: Optional[Runner] = None, wait_s: float = 60.0,
+              health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
+    """A bot's own contact names (its Inkbox handle, its Telegram bot's @name), into its profile."""
+    from . import contacts
+    inst = find(str(slug or "").strip())
+    if inst is None:
+        raise InstanceError("No such instance.")
+    if inst.get("builtin"):
+        raise InstanceError(f"{inst['title']} is built in; its identity is managed by hand.")
+    name = str(name or "").strip().upper()
+    if name not in contacts.VALUES:
+        raise InstanceError("That is not a setting this bot takes.")
+    try:
+        value = contacts.validate_value(name, value)
+    except ValueError as exc:
+        raise InstanceError(str(exc)) from None
+    _check_secret(inst, name, value)
+    updates: Dict[str, Optional[str]] = {name: value or None}
+    if name == "INKBOX_IDENTITY":
+        updates[name] = value or inst["slug"]
+    _set_profile_env(inst, updates)
+    return _restart(find(inst["slug"]) or inst, runner or _run, wait_s, health_fn or health)
+
+
+def contact_rows(inst: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The bot's own email, phone, iMessage, WhatsApp and Telegram, as values or missing items."""
+    from . import contacts
+    try:
+        if inst.get("builtin"):
+            if inst["slug"] == "blatbot":
+                benv = user_home() / "blatbot" / ".env"
+                key, handle = _env_value(benv, "INKBOX_API_KEY"), _env_value(benv, "INKBOX_IDENTITY")
+                has_token = bool(_env_value(benv, "TELEGRAM_BOT_TOKEN"))
+                log = user_home() / "blatbot" / "logs" / "gateway.log"
+            else:
+                key, handle, has_token = "", "", True
+                log = Path(inst["folder"]) / "logs" / "gateway.log"
+            return contacts.view(has_key=bool(key), has_token=has_token, handle=handle,
+                                 tg_name=contacts._log_telegram_name(log), editable=False,
+                                 ident=contacts.identity(key, handle, inst["slug"]))
+        pairs = dict(_env_pairs(_env_text(inst)))
+        env = dict(_profile_doc(inst).get("env") or {})
+        key, handle = pairs.get("INKBOX_API_KEY", ""), str(env.get("INKBOX_IDENTITY") or "")
+        return contacts.view(has_key=bool(key), has_token=bool(pairs.get("TELEGRAM_BOT_TOKEN")), handle=handle,
+                             tg_name=str(env.get("TELEGRAM_BOT_NAME") or ""), editable=True,
+                             ident=contacts.identity(key, handle, inst["slug"]))
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _restart(inst: Dict[str, Any], runner: Runner, wait_s: float, health_fn: Callable[[int], bool]) -> Dict[str, Any]:
@@ -242,10 +369,18 @@ def _restart(inst: Dict[str, Any], runner: Runner, wait_s: float, health_fn: Cal
     return status(find(inst["slug"]) or inst, runner)
 
 
+_ENV_CACHE: Dict[str, Any] = {}
+
+
 def _env_text(inst: Dict[str, Any]) -> str:
     drv = driver_of(inst)
     if drv is not None:
-        return drv.read_file(f"{inst['slug']}/.env")
+        hit = _ENV_CACHE.get(inst["slug"])
+        if hit and time.time() - hit[0] < 10.0:
+            return hit[1]
+        text = drv.read_file(f"{inst['slug']}/.env")
+        _ENV_CACHE[inst["slug"]] = (time.time(), text)
+        return text
     p = Path(inst["folder"]) / ".env"
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
@@ -268,6 +403,7 @@ def env_names(inst: Dict[str, Any]) -> List[str]:
 
 
 def _update_env(inst: Dict[str, Any], updates: Dict[str, Optional[str]]) -> None:
+    _ENV_CACHE.pop(inst["slug"], None)
     drv = driver_of(inst)
     if drv is None:
         _set_env_lines(Path(inst["folder"]) / ".env", updates)
@@ -283,6 +419,7 @@ def _update_env(inst: Dict[str, Any], updates: Dict[str, Optional[str]]) -> None
         lines.append(line)
     lines += [f"{k}={v}" for k, v in updates.items() if k not in seen and v is not None]
     drv.write_file(f"{inst['slug']}/.env", "\n".join(lines) + "\n", 0o600)
+    _ENV_CACHE.pop(inst["slug"], None)
 
 
 def _neo4j_container(runner: Runner) -> str:
@@ -531,6 +668,7 @@ def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, A
     out.update({"agent": akey, "agent_title": driver.get("title") or akey, "model": inst.get("model") or "",
                 "signin": driver.get("signin") or "claude",
                 "missing": [k for k in driver.get("keys") or [] if k not in have] if not inst.get("builtin") else []})
+    out["contacts"] = contact_rows(inst)
     out.update({"unit_state": active or "unknown", "healthy": up, "signed_in": signed,
                 "state": "ready" if (active == "active" and up and signed) else
                          "needs_login" if (active == "active" and up) else
@@ -740,6 +878,8 @@ def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, age
         port = drv.free_port(candidates)
     except machines.MachineError as exc:
         raise InstanceError(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - worded for the dashboard, never a bare 500
+        raise InstanceError(f"Setting up {drv.machine.get('title') or drv.key} failed: {type(exc).__name__}") from None
     root = drv.root()
     rfolder = Path(f"{root}/{slug}")
     rprofile = Path(f"{root}/.config/blatbot-instances/{slug}.yaml")

@@ -496,8 +496,10 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/instances/configure", _endpoint(post_instances_configure, mutation=True))
     app.router.add_post("/console/api/instances/secret", _endpoint(post_instances_secret, mutation=True))
     app.router.add_post("/console/api/instances/machine", _endpoint(post_instances_machine, mutation=True))
+    app.router.add_post("/console/api/instances/value", _endpoint(post_instances_value, mutation=True))
     for path in ("/console/api/instances", "/console/api/instances/create", "/console/api/instances/remove",
-                 "/console/api/instances/configure", "/console/api/instances/secret", "/console/api/instances/machine"):
+                 "/console/api/instances/configure", "/console/api/instances/secret", "/console/api/instances/machine",
+                 "/console/api/instances/value"):
         app.router.add_route("OPTIONS", path, _options)
     for path in ("/console/api/connections", "/console/api/connections/add", "/console/api/connections/secret",
                  "/console/api/connections/test", "/console/api/connections/remove"):
@@ -582,6 +584,20 @@ async def post_instances_secret(request: web.Request) -> web.StreamResponse:
     body = await _payload(request)
     try:
         row = await asyncio.to_thread(instances.set_secret, str(body.get("slug") or ""), str(body.get("name") or ""),
+                                      str(body.get("value") or ""))
+    except instances.InstanceError as exc:
+        return _raw({"error": str(exc)}, status=400)
+    rows = await asyncio.to_thread(instances.listing)
+    return _raw({"configured": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
+
+
+async def post_instances_value(request: web.Request) -> web.StreamResponse:
+    """One of a bot's own contact names (Inkbox handle, Telegram @name) into its profile."""
+    import asyncio
+    from .. import instances
+    body = await _payload(request)
+    try:
+        row = await asyncio.to_thread(instances.set_value, str(body.get("slug") or ""), str(body.get("name") or ""),
                                       str(body.get("value") or ""))
     except instances.InstanceError as exc:
         return _raw({"error": str(exc)}, status=400)
