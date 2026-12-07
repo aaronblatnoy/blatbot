@@ -168,7 +168,7 @@ def test_console_routes(root, monkeypatch):
     monkeypatch.setattr(instances, "_run", FakeSystemd())
     sd = FakeSystemd()
     real_create, real_remove = instances.create, instances.remove
-    monkeypatch.setattr(instances, "create", lambda name, owner="": real_create(name, owner, runner=sd, wait_s=1))
+    monkeypatch.setattr(instances, "create", lambda name, owner="", **kw: real_create(name, owner, runner=sd, wait_s=1, **kw))
     monkeypatch.setattr(instances, "remove", lambda slug: real_remove(slug, runner=sd))
     monkeypatch.setattr(instances, "listing", lambda runner=None: [instances.status(i, sd) for i in instances.everyone()])
 
@@ -200,3 +200,109 @@ def test_console_routes(root, monkeypatch):
         finally:
             await client.close()
     asyncio.run(go())
+
+
+# -- memory: every created bot has its own, chosen at creation and changeable later ---------------
+
+def _env(root, slug):
+    return profile.read(str(root / ".config" / "blatbot-instances" / f"{slug}.yaml"))["env"]
+
+
+def test_default_memory_is_its_own_local_store(root):
+    row = instances.create("Mem Default", runner=FakeSystemd(), wait_s=1)
+    env = _env(root, "mem-default")
+    assert row["memory"] == "local" and env["MEMORY_BACKEND"] == "local"
+    assert env["MEMORY_LOCAL_PATH"] == f"{root}/mem-default/memory.db"
+    assert env["BLATBOT_CREATED_INSTANCE"] == "1" and "GRAPHITI_GROUP" not in env
+    names = [k for k, _ in profile.parse_env_file(str(root / "mem-default" / ".env"))]
+    assert "GRAPHITI_URL" not in names
+    assert "long_term_memory" in (root / "mem-default" / "scopes.yaml").read_text()
+
+
+def test_graph_memory_is_its_own_group_never_blatbots(root, monkeypatch):
+    monkeypatch.delenv("GRAPHITI_URL", raising=False)
+    with pytest.raises(instances.InstanceError):     # no graph service: refused, nothing made
+        instances.create("Graphy", memory="graph", runner=FakeSystemd(), wait_s=1)
+    assert not (root / "graphy").exists()
+    with open(root / "blatbot" / ".env", "a") as fh:
+        fh.write("GRAPHITI_URL=http://127.0.0.1:8009\n")
+    assert [o for o in instances.options()["memory"] if o["key"] == "graph"][0]["available"]
+    instances.create("Graphy", memory="graph", runner=FakeSystemd(), wait_s=1)
+    env = _env(root, "graphy")
+    assert env["MEMORY_BACKEND"] == "graphiti" and env["GRAPHITI_GROUP"] == "bot_graphy"
+    assert "GRAPHITI_URL" not in env   # the address goes in the private env file only
+    assert dict(profile.parse_env_file(str(root / "graphy" / ".env")))["GRAPHITI_URL"] == "http://127.0.0.1:8009"
+
+
+def test_none_and_bad_memory(root):
+    instances.create("No Mem", memory="none", runner=FakeSystemd(), wait_s=1)
+    assert _env(root, "no-mem")["MEMORY_BACKEND"] == "none"
+    with pytest.raises(instances.InstanceError):
+        instances.create("Odd Mem", memory="blatbots", runner=FakeSystemd(), wait_s=1)
+
+
+def test_configure_changes_memory_and_restarts(root):
+    with open(root / "blatbot" / ".env", "a") as fh:
+        fh.write("GRAPHITI_URL=http://127.0.0.1:8009\n")
+    sd = FakeSystemd()
+    instances.create("Changer", runner=sd, wait_s=1)
+    row = instances.configure("changer", memory="graph", runner=sd, wait_s=1)
+    assert row["memory"] == "graph" and ["systemctl", "--user", "restart", "blatbot-changer"] in sd.calls
+    env = _env(root, "changer")
+    assert env["GRAPHITI_GROUP"] == "bot_changer" and "MEMORY_LOCAL_PATH" not in env
+    row = instances.configure("changer", memory="none", runner=sd, wait_s=1)
+    assert row["memory"] == "none" and "GRAPHITI_GROUP" not in _env(root, "changer")
+    names = [k for k, _ in profile.parse_env_file(str(root / "changer" / ".env"))]
+    assert "GRAPHITI_URL" not in names and "INSTANCE_SECRET" in names
+    assert stat.S_IMODE((root / "changer" / ".env").stat().st_mode) == 0o600
+    assert instances.find("changer")["graph_used"] is True
+    with pytest.raises(instances.InstanceError):
+        instances.configure("blatbot", memory="none", runner=sd)
+
+
+def test_remove_purges_only_a_bot_group(root):
+    calls = []
+
+    def runner(args):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+    assert instances.purge_graph("blatbot", runner) is False
+    assert instances.purge_graph("bot_x; DROP", runner) is False
+    assert calls == []
+
+
+def test_graph_guard_refuses_a_shared_group(monkeypatch):
+    from inkbox_claude.gate import graphmem
+    monkeypatch.setenv("MEMORY_BACKEND", "graphiti")
+    monkeypatch.setenv("GRAPHITI_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("BLATBOT_CREATED_INSTANCE", "1")
+    monkeypatch.setattr(graphmem, "SHARED_GROUP", "blatbot")
+    assert graphmem.enabled() is False
+    monkeypatch.setattr(graphmem, "SHARED_GROUP", "bot_ops")
+    assert graphmem.enabled() is True
+    monkeypatch.setenv("MEMORY_BACKEND", "none")
+    assert graphmem.enabled() is False
+
+
+def test_local_memory_store_and_privacy(tmp_path, monkeypatch):
+    from inkbox_claude.gate import graphmem, localmem
+    monkeypatch.setenv("MEMORY_BACKEND", "local")
+    monkeypatch.setenv("MEMORY_LOCAL_PATH", str(tmp_path / "memory.db"))
+    localmem.reset()
+    try:
+        assert graphmem.enabled()
+        graphmem.record("owner", "inbound", "The quarterly offsite is in Lisbon on March 3", message_id=7)
+        graphmem.record("tg:555", "inbound", "My favourite colour is teal", message_id=8, speaker="Dana")
+        graphmem.record("owner", "outbound", "Booked the Lisbon hotel", message_id=9)
+        assert stat.S_IMODE((tmp_path / "memory.db").stat().st_mode) == 0o600
+        owner = graphmem.search("where is the offsite", "owner", True)
+        assert any("Lisbon" in f["fact"] for f in owner)
+        # Another chat's reader never sees the owner's lines.
+        other = graphmem.search("offsite Lisbon", "tg:555", False)
+        assert other == []
+        mine = graphmem.search("favourite colour", "tg:555", False)
+        assert len(mine) == 1 and "teal" in mine[0]["fact"] and mine[0]["fact"].startswith("Dana said")
+        assert graphmem.write_now({"group_id": graphmem.SHARED_GROUP, "messages": []}) is False
+        assert "Lisbon" in graphmem.render(owner)
+    finally:
+        localmem.reset()

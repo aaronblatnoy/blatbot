@@ -89,7 +89,21 @@ DO_BRAIN_RECENT = 20          # newest raw entries added to a recall, each clipp
 
 
 def backend() -> str:
+    """graphiti (default; on when GRAPHITI_URL is set), do_brain (Gondroid), local (an SQLite
+    full-text store of the instance's own, gate/localmem.py) or none (no long-term memory)."""
     return (os.getenv("MEMORY_BACKEND") or "graphiti").strip().lower()
+
+
+def _local() -> bool:
+    return backend() == "local"
+
+
+def _isolated() -> bool:
+    """A bot created from the dashboard writes and reads only a graph group of its own
+    (bot_<slug>), never Blatbot's or Gondroid's. Anything else turns its graph memory off."""
+    if (os.getenv("BLATBOT_CREATED_INSTANCE") or "").strip() != "1":
+        return True
+    return SHARED_GROUP.startswith("bot_")
 
 
 def _do_brain() -> bool:
@@ -123,9 +137,14 @@ def _brain_search(q: str, max_facts: int, timeout: float) -> List[Dict[str, Any]
 
 
 def enabled() -> bool:
-    if _do_brain():
+    b = backend()
+    if b == "none":
+        return False
+    if b == "local":
+        return True
+    if b == "do_brain":
         return bool((os.getenv("DO_BRAIN_KEY") or "").strip())
-    return bool(base_url())
+    return bool(base_url()) and _isolated()
 
 
 def group_for(chat_id: str) -> str:
@@ -306,6 +325,14 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
     """Hand one stored message to the graph. Returns at once; never raises."""
     if _do_brain() or not enabled() or not str(text or "").strip():
         return
+    if _local():
+        try:
+            from . import localmem
+            ep = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker)["messages"][0]
+            localmem.add(chat_id, kind, ep["role"], ep["content"], created_at, message_id)
+        except Exception as exc:  # noqa: BLE001 - memory must never take the gate down
+            _log_error("write", exc)
+        return
     try:
         _queue.put_nowait(episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker))
         _ensure_worker()
@@ -319,7 +346,7 @@ def write_now(payload: Dict[str, Any]) -> bool:
     """Post one prepared episode body to this instance's own graph and say whether it was
     accepted (accountledger.py moves its cursor only on True). Blocking; never raises. Refuses
     in do_brain mode: nothing written here may ever reach the team brain."""
-    if _do_brain() or not enabled() or payload.get("group_id") != SHARED_GROUP:
+    if _do_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
         return False
     try:
         _post("/messages", payload, WRITE_TIMEOUT)
@@ -386,6 +413,14 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
         groups = None if is_approver else [group_for(chat_id)]
     if groups is not None and not groups and not _do_brain():
         return []
+    if _local():
+        try:
+            from . import localmem
+            allowed = None if groups is None else set(groups)
+            return localmem.search(q, None if allowed is None else (lambda c: group_for(c) in allowed), max_facts)
+        except Exception as exc:  # noqa: BLE001 - fails closed: no facts
+            _log_error("search", exc)
+            return []
     if _do_brain():
         try:
             return _brain_search(q, max_facts, timeout)[:max_facts + DO_BRAIN_RECENT]
