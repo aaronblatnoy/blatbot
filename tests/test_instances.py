@@ -306,3 +306,63 @@ def test_local_memory_store_and_privacy(tmp_path, monkeypatch):
         assert "Lisbon" in graphmem.render(owner)
     finally:
         localmem.reset()
+
+
+# -- agent: which agent handles the runs, its model and its own sign-in -------------------------
+
+def test_default_agent_is_claude_code_with_its_own_login(root):
+    row = instances.create("Agent Default", runner=FakeSystemd(), wait_s=1)
+    env = _env(root, "agent-default")
+    assert row["agent"] == "claude_code" and row["model"] == "sonnet" and row["signin"] == "claude"
+    assert env["GATE_AGENT"] == "claude_code" and env["GATE_EXECUTOR"] == "claude" and env["CLAUDE_MODEL"] == "sonnet"
+    assert env["GATE_FAST_MODEL"] == "sonnet" and "DEEPSEEK_MODEL" not in env
+    assert row["login_command"].endswith("instance login agent-default") and row["missing"] == []
+
+
+def test_jev_agent_needs_its_own_keys(root):
+    sd = FakeSystemd()
+    row = instances.create("Jevvy", agent="jev", runner=sd, wait_s=1)
+    env = _env(root, "jevvy")
+    assert env["GATE_EXECUTOR"] == "jev" and env["DEEPSEEK_MODEL"] == "deepseek-chat"
+    assert env["GATE_EXECUTOR_FALLBACK"] == "none" and "CLAUDE_MODEL" not in env
+    assert row["login_command"] == "" and row["signed_in"] is False
+    assert row["missing"] == ["TYPESAFE_API_KEY", "DEEPSEEK_API_KEY"] and row["state"] == "needs_login"
+    # Nothing of Blatbot's was copied in.
+    names = [k for k, _ in profile.parse_env_file(str(root / "jevvy" / ".env"))]
+    assert "TYPESAFE_API_KEY" not in names and "DEEPSEEK_API_KEY" not in names
+    instances.set_secret("jevvy", "TYPESAFE_API_KEY", "ts-key-123456", runner=sd, wait_s=1)
+    row = instances.set_secret("jevvy", "deepseek_api_key", "ds-key-123456", runner=sd, wait_s=1)
+    assert row["signed_in"] is True and row["missing"] == [] and row["state"] == "ready"
+    assert stat.S_IMODE((root / "jevvy" / ".env").stat().st_mode) == 0o600
+    assert "ds-key-123456" not in str(row)
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("jevvy", "PATH", "/tmp/evil-path", runner=sd)
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("jevvy", "TYPESAFE_API_KEY", "a\nB=c-long-enough", runner=sd)
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("blatbot", "TYPESAFE_API_KEY", "ts-key-123456", runner=sd)
+
+
+def test_configure_switches_agent_and_model(root):
+    sd = FakeSystemd()
+    instances.create("Switcher", runner=sd, wait_s=1)
+    row = instances.configure("switcher", model="opus", runner=sd, wait_s=1)
+    assert row["model"] == "opus" and _env(root, "switcher")["CLAUDE_MODEL"] == "opus"
+    row = instances.configure("switcher", agent="jev", runner=sd, wait_s=1)
+    env = _env(root, "switcher")
+    assert row["agent"] == "jev" and row["model"] == "deepseek-chat"
+    assert env["GATE_EXECUTOR"] == "jev" and "CLAUDE_MODEL" not in env and "GATE_FAST_MODEL" not in env
+    with pytest.raises(instances.InstanceError):
+        instances.configure("switcher", model="opus", runner=sd)   # not a Jev model
+    with pytest.raises(instances.InstanceError):
+        instances.create("Bad Agent", agent="codex", runner=sd, wait_s=1)
+
+
+def test_agent_registry_matches_the_gateway_switch(monkeypatch):
+    from inkbox_claude import agents
+    monkeypatch.delenv("GATE_AGENT", raising=False)
+    monkeypatch.setenv("GATE_EXECUTOR", "jev")
+    assert agents.running() == "jev"
+    monkeypatch.setenv("GATE_EXECUTOR", "claude")
+    assert agents.running() == "claude_code"
+    assert {o["key"] for o in agents.options()} == {"claude_code", "jev"}
