@@ -485,3 +485,56 @@ def test_setting_an_ssh_machine_host(root):
     assert entry["driver"] == "ssh" and entry["host"].startswith("ec2-") and entry["user"] == "ubuntu"
     assert machines.public_key().startswith("ssh-ed25519 ")
     assert machines.available(machines.get("aws")) is True
+
+
+# -- contact identity: each bot's own email, phone, lines and Telegram bot ---------------------
+
+def test_contacts_are_missing_until_entered_and_never_shared(root, monkeypatch):
+    from inkbox_claude import contacts
+    monkeypatch.setattr(contacts, "identity", lambda key, handle, ck: (
+        {"email": f"{handle}@inkboxmail.com", "phone": "+15550001111", "imessage": True, "whatsapp": False} if key else {}))
+    (root / "blatbot" / ".env").write_text((root / "blatbot" / ".env").read_text()
+                                           + "TELEGRAM_BOT_TOKEN=12345:" + "B" * 35 + "\nINKBOX_IDENTITY=blatbot\n")
+    sd = FakeSystemd()
+    row = instances.create("Contact Bot", runner=sd, wait_s=1)
+    rows = {r["kind"]: r for r in row["contacts"]}
+    assert all(r["missing"] for r in rows.values())
+    assert [f["name"] for f in rows["email"]["fields"]] == ["INKBOX_API_KEY", "INKBOX_IDENTITY"]
+    assert rows["telegram"]["where"] == "https://t.me/BotFather" and rows["phone"]["where"] == "https://inkbox.ai"
+    # Blatbot's own Telegram bot and Inkbox handle are refused: never two bots on one identity.
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("contact-bot", "TELEGRAM_BOT_TOKEN", "12345:" + "B" * 35, runner=sd, wait_s=1)
+    with pytest.raises(instances.InstanceError):
+        instances.set_value("contact-bot", "INKBOX_IDENTITY", "blatbot", runner=sd, wait_s=1)
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("contact-bot", "TELEGRAM_BOT_TOKEN", "not-a-token-at-all", runner=sd, wait_s=1)
+    row = instances.set_secret("contact-bot", "TELEGRAM_BOT_TOKEN", "67890:" + "C" * 35, runner=sd, wait_s=1)
+    row = instances.set_value("contact-bot", "TELEGRAM_BOT_NAME", "contact_test_bot", runner=sd, wait_s=1)
+    tg = {r["kind"]: r for r in row["contacts"]}["telegram"]
+    assert tg["value"] == "@contact_test_bot" and not tg["missing"] and "C" * 35 not in str(row)
+    row = instances.set_value("contact-bot", "INKBOX_IDENTITY", "contact-bot-id", runner=sd, wait_s=1)
+    row = instances.set_secret("contact-bot", "INKBOX_API_KEY", "ink-key-123456", runner=sd, wait_s=1)
+    rows = {r["kind"]: r for r in row["contacts"]}
+    assert rows["email"]["value"] == "contact-bot-id@inkboxmail.com" and rows["imessage"]["value"] == "+15550001111"
+    assert rows["whatsapp"]["missing"] and _env(root, "contact-bot")["INKBOX_OFFLINE"] == "0"
+    # A second bot cannot take the first one's Telegram bot.
+    instances.create("Second Contact", runner=sd, wait_s=1)
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("second-contact", "TELEGRAM_BOT_TOKEN", "67890:" + "C" * 35, runner=sd, wait_s=1)
+    # Removing the Inkbox key puts the bot back offline.
+    instances.set_secret("contact-bot", "INKBOX_API_KEY", "", runner=sd, wait_s=1)
+    assert _env(root, "contact-bot")["INKBOX_OFFLINE"] == "1"
+
+
+def test_identity_that_breaks_start_is_taken_out(root, monkeypatch):
+    sd = FakeSystemd()
+    instances.create("Fragile", runner=sd, wait_s=1)
+    calls = {"n": 0}
+
+    def flaky(port, timeout=2.0):
+        calls["n"] += 1
+        return calls["n"] != 1      # the first health check after the key fails
+    with pytest.raises(instances.InstanceError):
+        instances.set_secret("fragile", "INKBOX_API_KEY", "ink-key-123456", runner=sd, wait_s=0, health_fn=flaky)
+    assert "INKBOX_API_KEY" not in instances.env_names(instances.find("fragile"))
+    assert _env(root, "fragile")["INKBOX_OFFLINE"] == "1"
