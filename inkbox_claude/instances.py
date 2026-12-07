@@ -884,6 +884,7 @@ def _create_remote(drv: Any, slug: str, title: str, owner: str, memory: str, age
     rfolder = Path(f"{root}/{slug}")
     rprofile = Path(f"{root}/.config/blatbot-instances/{slug}.yaml")
     env = _profile_env(slug, title, owner, port, rfolder, bind="127.0.0.1")
+    env["CONSOLE_LINK_SOCKET"] = drv.link_socket(slug)
     env.update({k: v for k, v in _memory_env(memory, slug, rfolder).items() if v is not None})
     env.update({k: v for k, v in agent_env.items() if v is not None})
     meta = {"title": title, "owner": owner, "port": port, "unit": f"{UNIT_PREFIX}{slug}", "folder": str(rfolder),
@@ -1078,6 +1079,8 @@ def move(slug: str, machine: str, *, runner: Optional[Runner] = None, wait_s: fl
             port = old_port if old_port and old_port not in taken and _port_free(old_port) else free_port()
         newf = Path(root) / slug
         env = _profile_env(slug, title, owner, port, newf, bind=bind)
+        if dst.remote:
+            env["CONSOLE_LINK_SOCKET"] = dst.link_socket(slug)
         env.update({k: v for k, v in _memory_env(str(meta.get("memory") or "none"), slug, newf).items() if v is not None})
         _, _, a_env = _agent_env(str(meta.get("agent") or ""), str(meta.get("model") or ""))
         env.update({k: v for k, v in a_env.items() if v is not None})

@@ -24,8 +24,8 @@ Drivers that exist:
   local   black-sky itself: systemd user units, the bot's folder in the account's home (what
           instances.py has always done).
   ssh     any Linux host reached over ssh with a key: the gateway's code is copied from this
-          server's checkout (git archive of HEAD) into ~/.blatbot/app-<commit> on the host,
-          installed into a venv with this server's exact package versions, and the bot runs as
+          server's checkout (git archive of HEAD) and installed into one venv on the host
+          (~/.blatbot/venv) with this server's exact package versions, and the bot runs as
           a systemd unit there (a system unit when the ssh user is root, a user unit otherwise).
           The dashboard and health checks reach it through a link unit on black-sky
           (blatbot-<slug>-link: an ssh tunnel to the bot's port, and back to black-sky's graph
@@ -263,11 +263,11 @@ class SshDriver(Driver):
     def root(self) -> str:
         return "/root" if self.is_root() else f"/home/{self.machine.get('user')}"
 
-    def app_dir(self) -> str:
-        return f"{self.root()}/.blatbot/app"
+    def venv(self) -> str:
+        return f"{self.root()}/.blatbot/venv"
 
     def app_cli(self) -> str:
-        return f"{self.app_dir()}/.venv/bin/inkbox-claude"
+        return f"{self.venv()}/bin/inkbox-claude"
 
     def systemctl(self, *args: str):
         user = [] if self.is_root() else ["--user"]
@@ -278,19 +278,20 @@ class SshDriver(Driver):
 
     # -- the app ------------------------------------------------------------------------
     def ensure_app(self, log: Callable[[str], None] = lambda s: None) -> str:
-        """Copy this server's gateway code (HEAD of its checkout) and install it with the same
-        package versions, once per commit. Returns the commit."""
+        """Bring the machine's one gateway install up to this server's commit: its code at HEAD,
+        installed into one venv there with this server's exact package versions. Like black-sky,
+        every bot on a machine runs the installed code from its next restart. Returns the commit."""
         from .instances import app_dir
         here = str(app_dir())
         commit = subprocess.run(["git", "-C", here, "rev-parse", "--short=12", "HEAD"], capture_output=True,
                                 text=True, timeout=20).stdout.strip()
         if not commit:
             raise MachineError("This server's gateway checkout has no commit to copy.")
-        dest = f"{self.root()}/.blatbot/app-{commit}"
-        if self.ssh(f"test -x {dest}/.venv/bin/inkbox-claude && test -f {dest}/.ready").returncode == 0:
-            self.ssh(f"ln -sfn {dest} {self.app_dir()}")
+        base, venv = f"{self.root()}/.blatbot", self.venv()
+        if self.ssh(f"test -x {venv}/bin/inkbox-claude && test \"$(cat {venv}/.commit 2>/dev/null)\" = {commit}").returncode == 0:
             return commit
         log("copying the gateway code")
+        dest = f"{base}/src"
         tar = subprocess.run(["git", "-C", here, "archive", "--format=tar", "HEAD"], capture_output=True, timeout=120).stdout
         res = self.ssh(f"rm -rf {dest} && mkdir -p {dest} && tar -x -C {dest}", input=tar, timeout=300)
         if res.returncode != 0:
@@ -302,9 +303,11 @@ class SshDriver(Driver):
                                  if d.metadata.get("Name") and d.metadata["Name"] not in own}))
         self.ssh(f"cat > {dest}/requirements.lock", input=pins.encode(), timeout=60)
         log("installing the gateway")
-        res = self.ssh(f"cd {dest} && python3 -m venv .venv && .venv/bin/pip install -q --upgrade pip && "
-                       f"(.venv/bin/pip install -q -r requirements.lock || true) && .venv/bin/pip install -q . && "
-                       f"touch .ready && ln -sfn {dest} {self.app_dir()}", timeout=1800)
+        res = self.ssh(f"cd {dest} && (test -x {venv}/bin/pip || python3 -m venv {venv}) && "
+                       f"{venv}/bin/pip install -q --upgrade pip && "
+                       f"({venv}/bin/pip install -q -r requirements.lock || true) && "
+                       f"{venv}/bin/pip install -q --no-deps --force-reinstall . && {venv}/bin/pip install -q . && "
+                       f"echo {commit} > {venv}/.commit && rm -rf {base}/app-*", timeout=1800)
         if res.returncode != 0:
             raise MachineError(f"Installing the gateway failed: {(res.stderr or res.stdout).strip()[-300:]}")
         return commit
@@ -378,7 +381,7 @@ class SshDriver(Driver):
 
     def signed_in_probe(self, slug: str) -> bool:
         res = self.ssh(f"test -f {self.root()}/{slug}/home/.claude/.credentials.json && "
-                       f"HOME={self.root()}/{slug}/home {self.app_dir()}/.venv/lib/python3*/site-packages/claude_agent_sdk/_bundled/claude auth status --json")
+                       f"HOME={self.root()}/{slug}/home {self.venv()}/lib/python3*/site-packages/claude_agent_sdk/_bundled/claude auth status --json")
         return '"loggedIn": true' in (res.stdout or "") or '"loggedIn":true' in (res.stdout or "")
 
     def remove(self, slug: str) -> None:
@@ -389,10 +392,14 @@ class SshDriver(Driver):
         self.systemctl("daemon-reload")
 
     # -- the link on black-sky ------------------------------------------------------------
+    def link_socket(self, slug: str) -> str:
+        return f"{self.root()}/{slug}/console.sock"
+
     def link_unit(self, slug: str, port: int, graph_port: int = 0) -> str:
         t = self._target()
+        # To the bot's link socket (the only way in its console trusts), not its loopback port.
         fwd = ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-               "-L", f"0.0.0.0:{port}:127.0.0.1:{port}"]
+               "-L", f"0.0.0.0:{port}:{self.link_socket(slug)}"]
         if graph_port:
             fwd += ["-R", f"127.0.0.1:{graph_port}:127.0.0.1:{graph_port}"]
         cmd = " ".join(shlex.quote(a) for a in t[:-1] + fwd + [t[-1]])

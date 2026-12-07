@@ -403,6 +403,7 @@ class FakeRemote:
     def write_file(self, rel, text, mode=0o600): self.files[rel] = (text, mode)
     def login_command(self, slug): return f"ssh -t black-sky ssh -t root@sandbox inkbox-claude instance login {slug}"
     def signed_in_probe(self, slug): return False
+    def link_socket(self, slug): return f"/root/{slug}/console.sock"
     def link_unit(self, slug, port, graph_port=0): return f"[Service]\nExecStart=/usr/bin/ssh -L 0.0.0.0:{port}:127.0.0.1:{port}\n"
     def remove(self, slug):
         self.active_units.discard(slug)
@@ -434,6 +435,7 @@ def test_remote_machine_create_status_secret_remove(root, monkeypatch):
     assert "far-away/.env" in fake.files and fake.files["far-away/.env"][1] == 0o600
     prof = yaml.safe_load(fake.files[".config/blatbot-instances/far-away.yaml"][0])
     assert prof["env"]["INKBOX_BRIDGE_HOST"] == "127.0.0.1" and prof["env"]["GATE_DB_PATH"] == "/root/far-away/gate.db"
+    assert prof["env"]["CONSOLE_LINK_SOCKET"] == "/root/far-away/console.sock"
     assert "PartOf" not in fake.units["far-away"] and "/root/.blatbot/app/.venv/bin/inkbox-claude run" in fake.units["far-away"]
     assert (root / ".config" / "systemd" / "user" / "blatbot-far-away-link.service").exists()
     assert ["systemctl", "--user", "enable", "--now", "blatbot-far-away-link"] in sd.calls
@@ -538,3 +540,36 @@ def test_identity_that_breaks_start_is_taken_out(root, monkeypatch):
         instances.set_secret("fragile", "INKBOX_API_KEY", "ink-key-123456", runner=sd, wait_s=0, health_fn=flaky)
     assert "INKBOX_API_KEY" not in instances.env_names(instances.find("fragile"))
     assert _env(root, "fragile")["INKBOX_OFFLINE"] == "1"
+
+
+def test_console_trusts_the_link_socket_not_loopback(tmp_path, monkeypatch):
+    import asyncio
+    import aiohttp
+    from aiohttp import web
+    from inkbox_claude.console import access
+
+    import tempfile
+    sock = str(Path(tempfile.mkdtemp(prefix="cl", dir="/tmp")) / "c.sock")   # AF_UNIX paths are short
+    monkeypatch.setenv("CONSOLE_LINK_SOCKET", sock)
+
+    async def ok(request):
+        return web.json_response({"ok": True})
+
+    async def go():
+        app = web.Application(middlewares=[access.tailnet_gate])
+        app.router.add_get("/console/api/people", ok)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        await web.UnixSite(runner, sock).start()
+        port = runner.addresses[0][1]
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(f"http://127.0.0.1:{port}/console/api/people") as r:
+                    assert r.status == 404          # loopback TCP: never trusted
+            async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=sock)) as s:
+                async with s.get("http://link/console/api/people") as r:
+                    assert r.status == 200          # the link socket: trusted
+        finally:
+            await runner.cleanup()
+    asyncio.run(go())
