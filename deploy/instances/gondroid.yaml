@@ -44,6 +44,9 @@ env:
   # Connections Aaron adds in a chat (gate/connections.py): Gondroid has no public tunnel, so a
   # one-time key link is served on its own port over the tailnet.
   CONNECTIONS_LINK_BASE: http://100.94.62.115:8772
+  # The one dashboard (blatbot-console, tailnet only) shows every bot; it reads Gondroid's own
+  # console API from the browser, so Gondroid answers that origin as Blatbot does.
+  CONSOLE_ALLOWED_ORIGINS: http://100.94.62.115:8793
   BLATBOT_MEDIA_DIR: ~/gondroid/media/telegram
   BLATBOT_GENERATED_DIR: ~/gondroid/media/generated
   BLATBOT_VAULT_DIR: ~/gondroid/vault
