@@ -1,7 +1,7 @@
 # The scope registry every new instance starts with (inkbox_claude/instances.py copies this file to
 # ~/<slug>/scopes.yaml when the instance is created). Safe defaults only: the public web, the
 # instance's own stored files, and managing its own connections. Nothing of Aaron's own systems
-# (no Drive, Gmail, Telegram account, server, Coolify, vault, memory graph, Claude sessions), and
+# (no Drive, Gmail, Telegram account, server, Coolify, vault, Claude sessions), and
 # no MCP server: the instance's own ~/.claude.json starts empty. Its owner adds connections later
 # through the dashboard or a chat, which writes them into that instance's own copy of this file.
 version: 1
@@ -21,6 +21,13 @@ systems:
       fact.'
     always:
     - web
+    leaves: {}
+  long_term_memory:
+    description: 'This assistant''s own long-term memory of its past conversations (what people said, asked, agreed
+      and decided, and when), kept by it alone. For looking back past the recent conversation. Not the web.'
+    requires: graphiti
+    always:
+    - memory_read
     leaves: {}
   connections:
     description: 'This assistant''s own connections, managed by its owner: add a new service or MCP server to it
@@ -50,6 +57,18 @@ scopes:
     - mcp__host__connection_add
     - mcp__host__connection_test
     - mcp__host__disconnect_connection
+  memory_read:
+    description: 'look back through this assistant''s own long-term memory of past conversations. Read-only. Each
+      person only reaches their own conversations unless their role grants more; the owner reaches all of it.'
+    label: look back through past conversations
+    ask: 'look back through past conversations'
+    synonyms:
+    - what did we say
+    - earlier conversation
+    - long-term memory
+    read: true
+    tools:
+    - mcp__host__memory_search
   stored_files:
     description: 'find, read and post the files sent in this assistant''s own chats (every one is kept, with who sent
       it, when, and its text). Posting goes only into the chat the request came from.'

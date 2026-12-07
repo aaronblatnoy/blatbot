@@ -493,7 +493,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/instances", _endpoint(get_instances))
     app.router.add_post("/console/api/instances/create", _endpoint(post_instances_create, mutation=True))
     app.router.add_post("/console/api/instances/remove", _endpoint(post_instances_remove, mutation=True))
-    for path in ("/console/api/instances", "/console/api/instances/create", "/console/api/instances/remove"):
+    app.router.add_post("/console/api/instances/configure", _endpoint(post_instances_configure, mutation=True))
+    for path in ("/console/api/instances", "/console/api/instances/create", "/console/api/instances/remove",
+                 "/console/api/instances/configure"):
         app.router.add_route("OPTIONS", path, _options)
     for path in ("/console/api/connections", "/console/api/connections/add", "/console/api/connections/secret",
                  "/console/api/connections/test", "/console/api/connections/remove"):
@@ -538,7 +540,7 @@ async def get_instances(request: web.Request) -> web.StreamResponse:
     import asyncio
     from .. import instances
     rows = await asyncio.to_thread(instances.listing)
-    return _raw({"instances": _instance_bases(request, rows)})
+    return _raw({"instances": _instance_bases(request, rows), "options": instances.options()})
 
 
 async def post_instances_create(request: web.Request) -> web.StreamResponse:
@@ -546,11 +548,25 @@ async def post_instances_create(request: web.Request) -> web.StreamResponse:
     from .. import instances
     body = await _payload(request)
     try:
-        row = await asyncio.to_thread(instances.create, str(body.get("name") or ""), str(body.get("owner") or ""))
+        row = await asyncio.to_thread(instances.create, str(body.get("name") or ""), str(body.get("owner") or ""),
+                                      memory=str(body.get("memory") or ""))
     except instances.InstanceError as exc:
         return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)
     return _raw({"created": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
+
+
+async def post_instances_configure(request: web.Request) -> web.StreamResponse:
+    import asyncio
+    from .. import instances
+    body = await _payload(request)
+    try:
+        row = await asyncio.to_thread(instances.configure, str(body.get("slug") or ""),
+                                      memory=str(body.get("memory") or ""))
+    except instances.InstanceError as exc:
+        return _raw({"error": str(exc)}, status=400)
+    rows = await asyncio.to_thread(instances.listing)
+    return _raw({"configured": _instance_bases(request, [row])[0], "instances": _instance_bases(request, rows)})
 
 
 async def post_instances_remove(request: web.Request) -> web.StreamResponse:

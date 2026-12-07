@@ -14,7 +14,10 @@ does all of that from one name:
     a free port in 8781-8799
 
 A new instance starts with the safe default scopes (deploy/instances/new/scopes.yaml), an empty
-~/.claude.json (no MCP servers) and none of Blatbot's secrets, connections, memory or files. It
+~/.claude.json (no MCP servers) and none of Blatbot's secrets, connections, memory or files. Its
+long-term memory is its own and chosen at creation (`memory`): its own local store (the default),
+its own group in the Graphiti service (bot_<slug>, never Blatbot's), or none; `configure`
+changes it later. It
 has no channel either: a Telegram bot token, email or phone is added afterwards through the
 connections flow. The one step left for a person is signing the instance's agent in to its own
 Claude account, which `login_command` names and `inkbox-claude instance login <slug>` performs:
@@ -53,6 +56,19 @@ Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]
 
 class InstanceError(ValueError):
     """A plain refusal or failure, worded for the person who pressed the button."""
+
+
+# -- what each bot may be configured with -------------------------------------------------------
+# Every bot keeps the same architecture (inbox, runs and sessions, permissions, memory, timers,
+# outbox); these are the parts that are its own and chosen per bot. `logo` is the real
+# organization's own domain, for its logo on the dashboard.
+
+MEMORY: Dict[str, Dict[str, Any]] = {
+    "local": {"title": "Own store", "logo": "sqlite.org"},
+    "graph": {"title": "Own graph", "logo": "getzep.com"},
+    "none": {"title": "None", "logo": ""},
+}
+DEFAULT_MEMORY = "local"
 
 
 # -- where things live -------------------------------------------------------------------------
@@ -116,6 +132,90 @@ def _env_value(path: Path, key: str) -> str:
     return ""
 
 
+def _set_env_lines(path: Path, updates: Dict[str, Optional[str]]) -> None:
+    """Set or (None) drop KEY=VALUE lines in an instance's private env file; mode stays 600."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    out, seen = [], set()
+    for line in lines:
+        key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else ""
+        if key in updates:
+            seen.add(key)
+            if updates[key] is not None:
+                out.append(f"{key}={updates[key]}")
+            continue
+        out.append(line)
+    out += [f"{k}={v}" for k, v in updates.items() if k not in seen and v is not None]
+    _write_private(path, "\n".join(out) + "\n")
+
+
+def graph_url() -> str:
+    """The Graphiti service Blatbot's memory uses (read by name, never printed); "" if none."""
+    return (os.getenv("GRAPHITI_URL") or "").strip() or _env_value(user_home() / "blatbot" / ".env", "GRAPHITI_URL")
+
+
+def graph_group(slug: str) -> str:
+    """A created bot's own graph group: never Blatbot's ("blatbot") or Gondroid's."""
+    return "bot_" + re.sub(r"[^a-z0-9]", "_", slug)
+
+
+def _memory_env(choice: str, slug: str, folder: Path) -> Dict[str, Optional[str]]:
+    """Profile env for a memory choice. Keys set to None are removed."""
+    if choice not in MEMORY:
+        raise InstanceError("No such memory choice.")
+    if choice == "graph":
+        if not graph_url():
+            raise InstanceError("No graph service on this server.")
+        return {"MEMORY_BACKEND": "graphiti", "GRAPHITI_GROUP": graph_group(slug), "MEMORY_LOCAL_PATH": None}
+    if choice == "local":
+        return {"MEMORY_BACKEND": "local", "MEMORY_LOCAL_PATH": f"{folder}/memory.db", "GRAPHITI_GROUP": None}
+    return {"MEMORY_BACKEND": "none", "MEMORY_LOCAL_PATH": None, "GRAPHITI_GROUP": None}
+
+
+def _memory_secret(choice: str) -> Dict[str, Optional[str]]:
+    """What the bot's private env file needs for a memory choice (the graph's address)."""
+    return {"GRAPHITI_URL": graph_url() if choice == "graph" else None}
+
+
+def options() -> Dict[str, Any]:
+    """The choices the dashboard offers, each with whether it works on this server."""
+    return {"memory": [{"key": k, **v, "available": k != "graph" or bool(graph_url()), "default": k == DEFAULT_MEMORY}
+                       for k, v in MEMORY.items()]}
+
+
+def _neo4j_container(runner: Runner) -> str:
+    """The Neo4j container behind the graph service (the one paired with the container that
+    publishes GRAPHITI_URL's port)."""
+    from urllib.parse import urlsplit
+    port = urlsplit(graph_url()).port
+    if not port:
+        return ""
+    res = runner(["docker", "ps", "--format", "{{.Names}} {{.Ports}}"])
+    for line in (res.stdout or "").splitlines():
+        name, _, ports = line.partition(" ")
+        if f":{port}->" in ports and "-" in name:
+            twin = "neo4j-" + name.split("-", 1)[1]
+            names = runner(["docker", "ps", "--format", "{{.Names}}"]).stdout.split()
+            return twin if twin in names else ""
+    return ""
+
+
+def purge_graph(group: str, runner: Optional[Runner] = None) -> bool:
+    """Delete everything a removed bot put in the graph. Only ever a bot_ group."""
+    if not re.fullmatch(r"bot_[a-z0-9_]{2,40}", group or ""):
+        return False
+    runner = runner or _run
+    try:
+        box = _neo4j_container(runner)
+        if not box:
+            return False
+        res = runner(["docker", "exec", box, "sh", "-c",
+                      'cypher-shell -u neo4j -p "$NEO4J_PASSWORD" '
+                      f'"MATCH (n) WHERE n.group_id = \'{group}\' DETACH DELETE n"'])
+        return res.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _tailnet_host() -> str:
     from urllib.parse import urlsplit
     origin = _dashboard_origins().split(",")[0].strip()
@@ -132,7 +232,7 @@ def slugify(name: str) -> str:
 def builtins() -> List[Dict[str, Any]]:
     """Blatbot and Gondroid, from their checked-in profiles. Never created over or removed."""
     out = [{"slug": "blatbot", "title": "Blatbot", "unit": "blatbot", "port": int(os.getenv("BLATBOT_PORT") or 8771),
-            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": "Aaron Blatnoy"}]
+            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": "Aaron Blatnoy", "memory": "graph"}]
     gondroid = app_dir() / "deploy" / "instances" / "gondroid.yaml"
     if gondroid.exists():
         try:
@@ -140,7 +240,7 @@ def builtins() -> List[Dict[str, Any]]:
             env = read(str(gondroid)).get("env") or {}
             out.append({"slug": "gondroid", "title": str(env.get("ASSISTANT_NAME") or "Gondroid"), "unit": "gondroid",
                         "port": int(env.get("INKBOX_BRIDGE_PORT") or 8772), "folder": str(user_home() / "gondroid"),
-                        "builtin": True, "owner": str(env.get("OWNER_NAME") or "")})
+                        "builtin": True, "owner": str(env.get("OWNER_NAME") or ""), "memory": "brain"})
         except Exception:  # noqa: BLE001
             pass
     return out
@@ -161,7 +261,8 @@ def created() -> List[Dict[str, Any]]:
                         "unit": str(meta.get("unit") or UNIT_PREFIX + path.stem), "port": int(meta.get("port") or 0),
                         "folder": str(meta.get("folder") or user_home() / path.stem), "builtin": False,
                         "owner": str(meta.get("owner") or ""), "created_at": float(meta.get("created_at") or 0),
-                        "profile": str(path)})
+                        "profile": str(path), "memory": str(meta.get("memory") or "none"),
+                        "graph_used": bool(meta.get("graph_used"))})
         except Exception:  # noqa: BLE001 - one bad file never hides the others
             continue
     return out
@@ -271,7 +372,10 @@ def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, A
         active = "unknown"
     up = health(inst["port"]) if inst.get("port") else False  # looked up at call time (tests swap it)
     signed = signed_in(inst)
-    out = {k: inst.get(k) for k in ("slug", "title", "unit", "port", "folder", "builtin", "owner", "created_at")}
+    out = {k: inst.get(k) for k in ("slug", "title", "unit", "port", "folder", "builtin", "owner", "created_at",
+                                    "memory")}
+    out["memory_title"] = (MEMORY.get(str(inst.get("memory") or "")) or {}).get("title") or \
+        {"brain": "Team brain"}.get(str(inst.get("memory") or ""), "")
     out.update({"unit_state": active or "unknown", "healthy": up, "signed_in": signed,
                 "state": "ready" if (active == "active" and up and signed) else
                          "needs_login" if (active == "active" and up) else
@@ -300,13 +404,16 @@ def _profile_env(slug: str, title: str, owner: str, port: int, folder: Path) -> 
         "GATE_STANDING_PATH": f"{f}/standing.md", "GATE_SCOPES_FILE": f"{f}/scopes.yaml",
         "BLATBOT_MEDIA_DIR": f"{f}/media/telegram", "BLATBOT_GENERATED_DIR": f"{f}/media/generated",
         "BLATBOT_VAULT_DIR": f"{f}/vault", "GATE_DEV_DIR": f"{f}/devwork",
-        # Nothing of Aaron's own: not his Telegram account, Claude sessions, account ledger,
-        # memory graph (GRAPHITI_URL unset) or feeds.
+        # Nothing of Aaron's own: not his Telegram account, Claude sessions, account ledger
+        # or feeds. Memory is the bot's own (MEMORY below): a local store, a graph group of
+        # its own, or none; never Blatbot's graph group.
         "BLATBOT_TELEGRAM_USER_DIR": f"{f}/telegram-user", "CLAUDE_SESSIONS_ENABLED": "0", "ACCOUNT_LEDGER": "0",
         "GATE_FEEDS": "0",
         "CLAUDE_MODEL": "sonnet", "GATE_EXECUTOR": "claude", "GATE_EXECUTOR_FALLBACK": "claude",
         "TELEGRAM_POLL": "1",
         "CONNECTIONS_LINK_BASE": f"http://{host}:{port}",
+        # Marks a dashboard-made bot: its graph memory, if any, must be a bot_ group of its own.
+        "BLATBOT_CREATED_INSTANCE": "1",
     }
     origins = _dashboard_origins()
     if origins:
@@ -362,13 +469,16 @@ def validate(name: str) -> str:
     return slug
 
 
-def create(name: str, owner: str = "", *, runner: Optional[Runner] = None, wait_s: float = 60.0,
+def create(name: str, owner: str = "", *, memory: str = "", runner: Optional[Runner] = None, wait_s: float = 60.0,
            health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
-    """Make, start and check a new instance. Rolls everything back if it does not come up."""
+    """Make, start and check a new instance. Rolls everything back if it does not come up.
+    Every choice left out takes its default: own local memory."""
     runner = runner or _run
     health_fn = health_fn or health
     title = " ".join(str(name or "").split())
     slug = validate(title)
+    memory = (memory or DEFAULT_MEMORY).strip().lower()
+    mem_env = _memory_env(memory, slug, user_home() / slug)
     owner = " ".join(str(owner or "").split()) or (os.getenv("OWNER_NAME") or "").strip() or "Aaron Blatnoy"
     port = free_port()
     folder = user_home() / slug
@@ -392,13 +502,16 @@ def create(name: str, owner: str = "", *, runner: Optional[Runner] = None, wait_
             _env_value(user_home() / "blatbot" / ".env", "GATE_APPROVER_TELEGRAM_ID")
         if approver and owner.lower() == blat_owner.lower():
             lines.append(f"GATE_APPROVER_TELEGRAM_ID={approver}")
+        lines += [f"{k}={v}" for k, v in _memory_secret(memory).items() if v is not None]
         _write_private(folder / ".env", "\n".join(lines) + "\n")
+        env = _profile_env(slug, title, owner, port, folder)
+        env.update({k: v for k, v in mem_env.items() if v is not None})
         import yaml
         registry_dir().mkdir(parents=True, exist_ok=True)
         doc = {"name": slug, "description": f"{title}, created from the dashboard",
                "meta": {"title": title, "owner": owner, "port": port, "unit": unit, "folder": str(folder),
-                        "created_at": round(time.time(), 3)},
-               "env_files": [str(folder / ".env")], "env": _profile_env(slug, title, owner, port, folder)}
+                        "created_at": round(time.time(), 3), "memory": memory},
+               "env_files": [str(folder / ".env")], "env": env}
         _write_private(profile, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
         made.append(profile)
         unit_dir().mkdir(parents=True, exist_ok=True)
@@ -419,6 +532,55 @@ def create(name: str, owner: str = "", *, runner: Optional[Runner] = None, wait_
     inst = find(slug) or {"slug": slug, "title": title, "unit": unit, "port": port, "folder": str(folder),
                           "builtin": False, "owner": owner}
     return status(inst, runner)
+
+
+# -- change a bot later ------------------------------------------------------------------------
+
+def configure(slug: str, *, memory: str = "", runner: Optional[Runner] = None,
+              wait_s: float = 60.0, health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
+    """Change a created bot's choices and restart it on them. Built-in bots are never changed
+    here. A memory change starts the new memory empty; the old one is kept until removal."""
+    runner = runner or _run
+    health_fn = health_fn or health
+    inst = find(str(slug or "").strip())
+    if inst is None:
+        raise InstanceError("No such instance.")
+    if inst.get("builtin"):
+        raise InstanceError(f"{inst['title']} is built in and cannot be changed here.")
+    import yaml
+    path = Path(inst["profile"])
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    meta, env = dict(doc.get("meta") or {}), dict(doc.get("env") or {})
+    folder = Path(inst["folder"])
+    secret: Dict[str, Optional[str]] = {}
+    changed = False
+    memory = (memory or "").strip().lower()
+    if memory and memory != meta.get("memory"):
+        for k, v in _memory_env(memory, inst["slug"], folder).items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        secret.update(_memory_secret(memory))
+        if meta.get("memory") == "graph":
+            meta["graph_used"] = True
+        meta["memory"] = memory
+        changed = True
+    if not changed:
+        return status(find(inst["slug"]) or inst, runner)
+    if secret:
+        _set_env_lines(folder / ".env", secret)
+    doc["meta"], doc["env"] = meta, env
+    _write_private(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), 0o644)
+    res = _systemctl(runner, "restart", inst["unit"])
+    if res.returncode != 0:
+        raise InstanceError(f"The service did not restart: {(res.stderr or res.stdout).strip()[:200]}")
+    deadline = time.time() + wait_s
+    while not health_fn(int(inst["port"])):
+        if time.time() > deadline:
+            raise InstanceError(f"{inst['title']} did not answer its health check in time.")
+        time.sleep(1.0)
+    return status(find(inst["slug"]) or inst, runner)
 
 
 # -- remove ------------------------------------------------------------------------------------
@@ -468,7 +630,10 @@ def remove(slug: str, *, runner: Optional[Runner] = None) -> Dict[str, Any]:
         raise InstanceError(f"{inst['title']} is built in and cannot be removed here.")
     _teardown(slug, Path(inst["folder"]), Path(inst["profile"]), inst["unit"],
               unit_dir() / f"{inst['unit']}.service", runner or _run)
-    return {"removed": slug}
+    out: Dict[str, Any] = {"removed": slug}
+    if inst.get("memory") == "graph" or inst.get("graph_used"):
+        out["graph_purged"] = purge_graph(graph_group(slug), runner)
+    return out
 
 
 # -- login (run by a person in a terminal) ----------------------------------------------------
@@ -501,7 +666,7 @@ def cli(args: Any) -> int:
     cmd = args.instance_command
     try:
         if cmd == "create":
-            res = create(" ".join(args.name), owner=args.owner or "")
+            res = create(" ".join(args.name), owner=args.owner or "", memory=getattr(args, "memory", "") or "")
             print(f"{res['title']}: unit {res['unit']} {res['unit_state']}, port {res['port']}, "
                   f"health {'ok' if res['healthy'] else 'failing'}")
             print(f"Sign in: {res['login_command']}")
@@ -515,9 +680,14 @@ def cli(args: Any) -> int:
             return 0
         if cmd == "login":
             return login(args.slug)
+        if cmd == "set":
+            res = configure(args.slug, memory=args.memory or "")
+            print(f"{res['title']}: memory {res['memory']}, unit {res['unit_state']}, "
+                  f"health {'ok' if res['healthy'] else 'failing'}")
+            return 0
         if cmd == "list":
             for s in listing():
-                print(f"{s['slug']:<16} {s['state']:<12} port {s['port']:<5} unit {s['unit']}")
+                print(f"{s['slug']:<16} {s['state']:<12} port {s['port']:<5} memory {s.get('memory') or '-':<6} unit {s['unit']}")
             return 0
     except InstanceError as exc:
         print(str(exc))
