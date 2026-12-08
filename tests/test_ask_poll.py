@@ -3,7 +3,9 @@
 "i really hate the format of these", "is there a way for the imessages permission requests to
 come in as polls", "i don't ever want to see the 'id' of a chat". An ask shows who, the group,
 their words and one line of what would happen; a tapback or an inline reply on it answers it;
-a bare yes/no with several open asks is asked back by name, never by number. No network.
+a bare yes/no with several open asks is asked back by name. Aaron, 2026-12-07: "bring back the
+#N yes/no" until Inkbox ships polls, so every ask ends with its "#N yes / no" line again; the
+tapback and inline-reply answers stay. No network.
 """
 
 from __future__ import annotations
@@ -30,8 +32,8 @@ GROUP_MSG = (
     "If no visible reply is warranted, return exactly [SILENT].\n"
     "Check ur shared with me folder"
 )
-BANNED = re.compile(r"#\d+|\[inkbox:|response policy|\[SILENT\]|conversation_id|contact_id|"
-                    r"[0-9a-f]{8}-[0-9a-f]{4}-|\bvia imessage\b|yes / no|tamid_drive_read|do_brain_read", re.I)
+BANNED = re.compile(r"\[inkbox:|response policy|\[SILENT\]|conversation_id|contact_id|"
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-|\bvia imessage\b|tamid_drive_read|do_brain_read", re.I)
 
 
 def make_manager(tmp_path):
@@ -80,7 +82,8 @@ def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
     req = pending_ask(m, name="")
     text = m.format_request(req)
     assert text == ("Stanley Rabkin, iMessage group\n\n“Check ur shared with me folder”\n\n"
-                    "Blatbot would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".")
+                    "Blatbot would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".\n\n"
+                    f"#{req.id} yes / no / edit: what to change")
     assert not BANNED.search(text)
 
 
@@ -161,8 +164,8 @@ def test_bare_yes_with_two_open_asks_is_asked_back_by_name_and_a_name_answers(tm
     asyncio.run(aaron(m, "yes"))
     question = sent[-1][1]
     assert question.startswith("Yes to which?\n\n")
-    assert "Sam Lee: “Check ur shared with me folder”" in question and "Pat Kim: “send me the deck”" in question
-    assert "#" not in question and m.executor.ran == []
+    assert f"#{sam.id} Sam Lee: “Check ur shared with me folder”" in question
+    assert f"#{pat.id} Pat Kim: “send me the deck”" in question and m.executor.ran == []
     asyncio.run(aaron(m, "Pat"))
     assert m.executor.ran == [pat.id] and m.store.get_request(sam.id).state == "pending"
 
@@ -190,7 +193,8 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == "Sam Lee, iMessage group\n\n“Check ur shared with me folder”\n\nWhich folder?"
+    assert ask == ("Sam Lee, iMessage group\n\n“Check ur shared with me folder”\n\nWhich folder?\n\n"
+                   f"#{req.id} and your answer")
     resumed = []
 
     async def execute(_req, **kw):
@@ -228,3 +232,31 @@ def test_telegram_meta_keeps_the_message_a_reply_is_on():
     assert G._telegram_meta(u)["reply_to_message_id"] == "tg:777:55"
     u["reply_to"] = {"message_id": "56", "is_bot": False}
     assert "reply_to_message_id" not in G._telegram_meta(u)
+
+
+def test_every_kind_of_ask_ends_with_its_number_line(tmp_path):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m)
+    asyncio.run(m.send_approval_text(req))
+    assert sent[-1][1].endswith(f"#{req.id} yes / no / edit: what to change")
+    assert m.ask_question_text(req, "Which folder?").endswith(f"#{req.id} and your answer")
+    assert gm.wording.hold_line("Send it?", req.id).endswith(f"#{req.id} yes / no")
+    assert ownertext.reply_handle(0) == ""
+
+
+def test_a_run_that_outran_the_live_budget_reads_still_working_not_could_not_finish(tmp_path):
+    m, _ = make_manager(tmp_path)
+    req = pending_ask(m, name="Aaron Blatnoy", sender="+15550100001", original="give a rundown of the project")
+    still = gm.wording.still_working_message()
+    own = m.result_notice(req, "give a rundown of the project", still, ok=False, own=True)
+    assert own.startswith("Still working, all good\n\nAsked: give a rundown of the project")
+    assert "Could not finish" not in own and "I'll text you" not in own
+    other = m.result_notice(pending_ask(m), "Check ur shared with me folder", still, ok=False)
+    assert other.startswith("Still working for Sam Lee, all good")
+    failed = m.result_notice(req, "x", "It broke.", ok=False, own=True)
+    assert failed.startswith("Could not finish")
+
+
+def test_a_stop_names_what_already_went_out_never_a_chat_id():
+    line = gm.wording.stopped_line(843, ["iMessage to 8a931c27-94bb-485e-8e8a-6b4fa08f32f6"])
+    assert line == "Stopped #843. Already sent before the stop: iMessage to someone."

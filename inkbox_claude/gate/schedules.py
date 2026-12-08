@@ -1031,7 +1031,8 @@ class ScheduleService:
         await self._notice(schedule, ownertext.compose(
             "held", f"{_title_for_sentence(schedule.title)} is waiting for your yes",
             facts=[("To", what), ("Since", when)],
-            body="It skipped a run while it waits."), kind="approval")
+            body="It skipped a run while it waits.", handle=ownertext.reply_handle(running.id)),
+            kind="approval")
         self.store.set_state(running.id, running.state, status={**status, "held_skip_notified": True})
 
     async def _run_fired(self, req: Request, *, raise_errors: bool = False) -> None:

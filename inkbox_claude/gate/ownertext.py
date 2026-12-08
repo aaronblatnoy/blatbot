@@ -176,10 +176,16 @@ def person(name: Optional[str], handle: Optional[str] = None) -> str:
 
 
 def reply_handle(req_id: object, *, edit: bool = False, answer: bool = False) -> str:
-    """Formerly the "#472 yes / no" line under every ask. Nothing now: an ask is answered
-    with a tapback or a reply on it, never by typing its number back (Aaron, 2026-12-04).
-    Kept so every caller drops the line in one place."""
-    return ""
+    """The "#472 yes / no" line under every ask (Aaron, 2026-12-07: "bring back the #N
+    yes/no", until Inkbox ships real polls). A tapback or an inline reply on the ask
+    still answers it too."""
+    if not req_id:
+        return ""
+    if answer:
+        return f"#{req_id} and your answer"
+    if edit:
+        return f"#{req_id} yes / no / edit: what to change"
+    return f"#{req_id} yes / no"
 
 
 # Any Inkbox routing marker, wherever it sits in a text (not only at its start), and the
@@ -209,16 +215,18 @@ def scrub(text: object, *, ids: bool = True) -> str:
 
 
 def ask(who: str, words: object, *, group: str = "", would: object = "", note: object = "",
-        revised: bool = False, limit: int = 400) -> str:
+        revised: bool = False, limit: int = 400, handle: str = "") -> str:
     """One ask, as clean as a poll (Aaron, 2026-12-04: "i'd like them to be cleaner"):
     who asked (and the group, when it came from one), their own words, and what would
-    happen, in one plain line. Nothing else: no ids, no "via", no reply instructions.
+    happen, in one plain line, then the "#N yes / no" handle. No other ids, no "via".
 
         Dana Whitfield, Book Club
 
         “any follow ups we need to send?”
 
         Blatbot would read the club's Drive and send email from its own account.
+
+        #472 yes / no
     """
     head = one_line(who) or "Someone"
     group = one_line(group)
@@ -236,6 +244,8 @@ def ask(who: str, words: object, *, group: str = "", would: object = "", note: o
     extra = clean(scrub(note))
     if extra:
         blocks.append(extra)
+    if handle:
+        blocks.append(handle.strip())
     return "\n\n".join(blocks)
 
 

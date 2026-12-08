@@ -133,7 +133,7 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
     text = approver_msgs[0][1]
     assert text.startswith("Cand Idate\n\n")
     assert "can we do tue 6pm?" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
-    assert not re.search(r"#\d+|yes / no|via |Where:", text)
+    assert not re.search(r"via |Where:", text) and text.endswith(f"#{pend[0].id} yes / no / edit: what to change")
     sender_msgs = [x for x in sent if x[2] == "email"]
     assert sender_msgs and "confirm that with Aaron" in sender_msgs[0][1]
     assert m.store.thread_state("c1") == "awaiting_aaron"
@@ -1635,7 +1635,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         waiting = m.store.get_request(req.id)
         assert waiting.state == "pending" and waiting.status["session_id"] == "saved-session"
         assert any(text.startswith("Person\n\n") and "Blatbot also needs to" in text and "Need public facts" in text
-                   and f"#{req.id}" not in text and (meta or {}).get("ask_request_id") == req.id
+                   and text.endswith(f"#{req.id} yes / no") and (meta or {}).get("ask_request_id") == req.id
                    for _, text, _, meta in sent)
         resumed = []
         async def execute(_req, **kw):
@@ -2516,10 +2516,11 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     m, _ = make_manager(tmp_path)
     req = _pretty_request(m)
     text = m.format_request(req)
-    # Aaron, 2026-12-04: who, their words, what would happen. No ids, no "Where:", no handle.
+    # Aaron, 2026-12-04: who, their words, what would happen; 2026-12-07: the "#N" line is back.
     assert text == ("Sarah Kim\n\n\u201chey can we push the meeting to 4\u201d\n\n"
-                    "Blatbot would " + gm.schedprop.short_labels(["stern_calendar"]) + ".")
-    assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender, "#", "Where"))
+                    "Blatbot would " + gm.schedprop.short_labels(["stern_calendar"]) + ".\n\n"
+                    f"#{req.id} yes / no / edit: what to change")
+    assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender, "Where"))
     _pretty_request(m)
     assert m.format_request(req) == text
 
@@ -2531,7 +2532,7 @@ def test_approval_text_optional_parts_and_unknown_mode(tmp_path):
                           prompt="Move it\n\n--- AARON'S INSTRUCTIONS ---\nAfter class")
     assert m.format_request(req, revised=True) == (
         "+15550100002, revised\n\n\u201cMove Thursday's TAMID meeting to 4pm\u201d\n\n"
-        "With your change: After class"
+        f"With your change: After class\n\n#{req.id} yes / no / edit: what to change"
     )
 
 

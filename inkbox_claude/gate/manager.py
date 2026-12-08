@@ -3096,7 +3096,10 @@ class GateSessionManager:
                 if result is _OUTBOX_HELD:
                     return None
         if running_for is not None and mode != "voice":
-            runguard.record_sent(f"{mode} to {target}", running_for)
+            # By name ("iMessage to Book Club"), never the chat id (2026-12-07: "Stopped #843.
+            # Already sent before the stop: imessage to 8a931c27-...").
+            runguard.record_sent(f"{ownertext.SURFACE.get(mode, mode)} to {self._recipient_label(target, meta or {})}",
+                                 running_for)
         if not record:
             return result      # the caller writes its own line, with the turn's reply_to and role
         for cid in self._threads_for(target, chat_id):
@@ -3801,6 +3804,17 @@ class GateSessionManager:
         the first line, what was asked and where on the label lines, then the result."""
         group, tagged_from, _ = ownertext.split_group_tag(req.original_message or "")
         who = "" if own else ownertext.person(req.sender_name or tagged_from, req.sender)
+        if not ok and not late and (message or "").strip() == wording.still_working_message():
+            # The run outran the live budget and is still going (executor
+            # _continue_after_timeout); the answer follows by text. "Could not finish" here
+            # was false (Aaron, 2026-12-07: "it ended up finishing. a 'work in progress, all
+            # is good' ... would be more beneficial").
+            head = "Still working" + (f" for {who}" if who else "") + ", all good"
+            facts = [("Asked", ownertext.scrub(ownertext.strip_group_tag(title)))]
+            if not own:
+                facts.append(("Where", ownertext.where(req.mode, group)))
+            return ownertext.compose("working", head, facts=facts,
+                                     body="Taking longer than usual. The answer follows when it finishes.")
         if same_limit:
             head = "Could not run"
             message = "Same usage limit as before."
@@ -3961,7 +3975,7 @@ class GateSessionManager:
         marker = "--- AARON'S INSTRUCTIONS ---"
         note = f"With your change: {req.prompt.split(marker, 1)[1].strip()}" if marker in req.prompt else ""
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
-                             would=would, note=note, revised=revised)
+                             would=would, note=note, revised=revised, handle=self._approval_reply_text(req))
 
     def resolve_task(self, session: GateSession, out: RouterOutput, message: str = "") -> Dict[str, Any]:
         """Decide which task a request belongs to. Always returns a task.
@@ -4193,7 +4207,7 @@ class GateSessionManager:
         if q and q[-1] not in ".?!":
             q += "."
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
-                             note=q, limit=200)
+                             note=q, limit=200, handle=ownertext.reply_handle(req.id, answer=True))
 
     async def handle_ask(self, req: Request, status: Dict[str, Any]) -> None:
         """A run asked Aaron something (ask_aaron, always deferred). Park the request with
@@ -4328,7 +4342,7 @@ class GateSessionManager:
                 would = f"{would}. {why}"
             await self.send_to_approver(ownertext.ask(
                 self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would,
-                note=wording.access_question(labels)),
+                note=wording.access_question(labels), handle=ownertext.reply_handle(req.id)),
                 kind="approval", ask=req.id)
             self._arm_reminder(req)
             if not _owner_request(self, req):
@@ -4662,16 +4676,16 @@ class GateSessionManager:
         return head + "\n\n" + self._which_lines(pending)
 
     def _which_lines(self, pending: List[Request]) -> str:
-        """Open asks, one per line, by who and their words. Never a number."""
+        """Open asks, one per line: its #N, who, and their words."""
         lines = []
         for p in sorted(pending, key=lambda r: r.id, reverse=True)[:6]:
             held = (p.status or {}).get("held_message") or {}
             if held:
-                lines.append(f"The message to {held.get('label') or 'someone'}")
+                lines.append(f"#{p.id} The message to {held.get('label') or 'someone'}")
                 continue
             who = self._ask_who(p)
             words = ownertext.one_line(self._ask_words(p), 70)
-            lines.append(f"{who}: “{words}”" if words else who)
+            lines.append(f"#{p.id} {who}: “{words}”" if words else f"#{p.id} {who}")
         return "\n".join(lines)
 
     # Tapbacks that answer an ask. Aaron, 2026-12-04: "is there a way for the imessages
@@ -6287,11 +6301,14 @@ class GateSessionManager:
         status = req.status or {}
         ask = status.get("ask") or {}
         question = " ".join(str(ask.get("question") or "").split())
+        answer = (((status.get("deferred") or {}).get("kind") == "ask" or bool(ask))
+                  and ask.get("kind") != "permission")
         waiting = max(0.0, time.time() - float(req.updated_at or req.created_at or time.time()))
         left = max(1, int(round((EXPIRE_SECONDS - waiting) / 3600)))
         body = ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=question, limit=200)
-        return f"Still waiting on you\n\n{body}\n\nExpires in about {left} hours."
+        handle = ownertext.reply_handle(req.id, answer=answer)
+        return f"Still waiting on you\n\n{body}\n\nExpires in about {left} hours.\n\n{handle}"
 
     async def _deliver_followup_text(self, row: Dict[str, Any], original: Request, message: str,
                                      *, kind: str = "reply") -> None:

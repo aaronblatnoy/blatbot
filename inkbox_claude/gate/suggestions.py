@@ -717,8 +717,9 @@ def _shared_task(store: Any) -> int:
 
 
 def message_for(sid: int, text: str) -> str:
-    # No "#id yes / no" line (Aaron, 2026-12-04): a tapback on it answers it.
-    return ownertext.compose("ask", "Something I can do for you", body=text)
+    # "#id yes / no" is back (Aaron, 2026-12-07); a tapback on it still answers it.
+    return ownertext.compose("ask", "Something I can do for you", body=text,
+                             handle=ownertext.reply_handle(sid))
 
 
 def screen(store: Any, items: List[Dict[str, Any]], blocks: Dict[str, List[str]], now: float,
