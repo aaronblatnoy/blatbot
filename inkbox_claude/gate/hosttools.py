@@ -296,6 +296,47 @@ CLAUDE_SESSION_SEND_SCHEMA = {"type": "object", "required": ["session", "message
     "machine": {"type": "string", "enum": ["all", "mac", "black-sky"], "description": "which machine to look on (default all)"}}}
 CLAUDE_SESSION_SEND_REFUSAL = "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions. Nothing was sent."
 
+MAC_FILES_DESCRIPTION = (
+    "READ FILES ON AARON'S MAC (his home folder: Desktop, Downloads, Documents, his project folders), live, over "
+    "the Mac's own link. action=list: a folder's contents (path, default ~; sort=recent for newest first). "
+    "action=find: files by name (query, by=name) or by the words inside them (by=content, Spotlight), optionally "
+    "under path. action=read: one file's text (path; PDFs, Word, PowerPoint, Excel, RTF, Pages and plain text are "
+    "turned into text; offset to page through a long one). Use it for 'read the file on my desktop', 'what's in my "
+    "downloads', 'find the deck I made last week', 'what does my notes file say'. Read-only: it never writes, moves "
+    "or deletes. It refuses secrets (keys, tokens, .env files, ~/Library, hidden folders in home) and anything "
+    "that may hold patient data (Orlando Derm, billing, RCM, faxes): say so plainly when it refuses. If the Mac is "
+    "asleep or offline it says so. Aaron only."
+)
+MAC_FILES_SCHEMA = {"type": "object", "properties": {
+    "action": {"type": "string", "enum": ["list", "find", "read"], "description": "list a folder, find files, or read one file"},
+    "path": {"type": "string", "description": "a path on the Mac: ~/Downloads, Desktop/notes.md, or a full path under his home"},
+    "query": {"type": "string", "description": "for find: part of a file name, or words inside files when by=content"},
+    "by": {"type": "string", "enum": ["name", "content"], "description": "for find: match file names (default) or file contents"},
+    "sort": {"type": "string", "enum": ["name", "recent"], "description": "for list: by name (default) or newest first"},
+    "offset": {"type": "integer", "description": "for read: start at this character, to page through a long file"},
+    "show_hidden": {"type": "boolean", "description": "for list: include hidden files inside a project folder"}}}
+MAC_FILES_REFUSAL = "Only Aaron, as the verified commander, can read files on his Mac."
+
+
+def mac_files_enabled() -> bool:
+    """Blatbot only: rides the same per-instance switch as his Claude sessions (off for Gondroid), unless
+    MAC_FILES_ENABLED=0 turns it off on its own."""
+    from . import ccsessions
+    return ccsessions.enabled() and str(os.environ.get("MAC_FILES_ENABLED", "1")).strip().lower() not in ("0", "false", "no", "off")
+
+
+async def mac_files(args: Dict[str, Any], is_commander: bool) -> str:
+    from . import macfiles
+    if not mac_files_enabled():
+        return "Reading Mac files is not switched on for this assistant."
+    if not is_commander:
+        return MAC_FILES_REFUSAL
+    try:
+        return await asyncio.to_thread(macfiles.report, args or {})
+    except Exception as exc:   # a failure is reported, never swallowed
+        logger.exception("[gate] mac_files failed")
+        return f"Could not read the Mac's files ({exc})."
+
 
 # ---------------------------------------------------------------------------
 # Connections (gate/connections.py): Aaron adds, lists, tests and removes this assistant's own
@@ -582,6 +623,11 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await claude_session_send(
             args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
+    @tool("mac_files", MAC_FILES_DESCRIPTION, MAC_FILES_SCHEMA)
+    async def _mac_files(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await mac_files(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
     @tool("set_followup", SET_FOLLOWUP_DESCRIPTION, SET_FOLLOWUP_SCHEMA)
     async def _set_followup(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": set_followup(args, manager, request)}]}
@@ -717,6 +763,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for Gondroid
         tools.append(_claude_sessions)
         tools.append(_claude_session_send)
+    if mac_files_enabled():    # Blatbot only, same switch
+        tools.append(_mac_files)
     from . import ledgerfiles
     if ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every file received (filestore.py)
         @tool("search_stored_files", ledgerfiles.SEARCH_DESCRIPTION, ledgerfiles.SEARCH_SCHEMA)

@@ -151,6 +151,9 @@ if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_
                                                    "schema": hosttools.CLAUDE_SESSIONS_SCHEMA}
     VIRTUAL_TOOLS["mcp__host__claude_session_send"] = {"description": hosttools.CLAUDE_SESSION_SEND_DESCRIPTION,
                                                        "schema": hosttools.CLAUDE_SESSION_SEND_SCHEMA}
+if hosttools.mac_files_enabled():   # Blatbot only (same per-instance switch), never Gondroid
+    VIRTUAL_TOOLS["mcp__host__mac_files"] = {"description": hosttools.MAC_FILES_DESCRIPTION,
+                                             "schema": hosttools.MAC_FILES_SCHEMA}
 
 
 class _SessionWorker:
@@ -387,6 +390,8 @@ class ToolBox:
             return await hosttools.claude_sessions(args, self._is_commander)
         if name == "mcp__host__claude_session_send":
             return await hosttools.claude_session_send(args, self._owner_asked())
+        if name == "mcp__host__mac_files":
+            return await hosttools.mac_files(args, self._is_commander)
         if name == "mcp__host__connections_list":
             return await hosttools.connections_list(args, self._owner_asked())
         if name == "mcp__host__connection_add":

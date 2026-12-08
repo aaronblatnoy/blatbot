@@ -87,6 +87,8 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         return "allow", "", ""
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
+    if name == "mcp__host__mac_files" and not (from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", hosttools.MAC_FILES_REFUSAL, "commander_only"
     if name in hosttools.CONNECTION_TOOLS and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified owner, can add, change or remove a connection.", "commander_only"
     if name.startswith("mcp__host__admin_") and not from_owner:

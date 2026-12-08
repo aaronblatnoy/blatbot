@@ -230,6 +230,10 @@ def _backend_up(need: str) -> bool:
     if need == "graphiti":
         from . import graphmem
         return graphmem.enabled()
+    if need == "mac_link":   # Aaron's Mac files: Blatbot only (hosttools.mac_files_enabled)
+        import os as _os
+        from . import ccsessions
+        return ccsessions.enabled() and str(_os.environ.get("MAC_FILES_ENABLED", "1")).strip().lower() not in ("0", "false", "no", "off")
     if need == "vault":
         from .vaultscopes import vault_dir
         root = vault_dir()
@@ -419,6 +423,7 @@ TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__render_image": "DRAW AN IMAGE AS SVG CODE AND RENDER IT TO PNG (logos, icons, diagrams, cards, contact sheets of variants), then look at it, fix it and send it with send_message images. No image model: you write the vector shapes.",
     "mcp__host__claude_sessions": "WHAT AARON'S CLAUDE CODE SESSIONS ARE UP TO, on his Mac and on black-sky: machine, folder, last activity, working or idle, his latest ask, a short gist. Use for 'what's claude doing', 'what are my sessions up to'. Pass session=<id> for one in detail. Only reads them (claude_session_send passes a message in), Aaron only.",
     "mcp__host__claude_session_send": "PASS AARON'S MESSAGE INTO ONE OF HIS LIVE CLAUDE CODE SESSIONS (Mac or black-sky) as its next message: 'tell the session that ...', 'tell that claude ...', 'pass this to the migreat session'. session = id prefix or words that pick out one open session; message = his words as given, nothing added. Says whether it was delivered and why not. Aaron only.",
+    "mcp__host__mac_files": "READ FILES ON AARON'S OWN MAC, live (Desktop, Downloads, Documents, project folders): list a folder, find files by name or content, read one file's text. Read-only; refuses secrets and possible patient data; Aaron only.",
     "mcp__host__code_list": "LIST AARON'S MIGREAT CODE: the repositories, or the files under a folder of one (frontend, backend, ui, legal, pomerado, website). Start here to find where something lives. Read-only.",
     "mcp__host__code_search": "SEARCH AARON'S MIGREAT CODE for lines containing a text (a component, function, class, error message); omit repo for every repository. Read-only.",
     "mcp__host__code_read": "READ ONE FILE OF AARON'S MIGREAT CODE by the path code_list or code_search printed, a range of lines at a time. Read-only.",

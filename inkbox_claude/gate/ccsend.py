@@ -373,7 +373,10 @@ def serve() -> int:
             if o.get("type") == "ping":
                 hb.touch()
             elif o.get("type") == "result" and re.fullmatch(r"[0-9a-f]{32}", str(o.get("id") or "")):
-                _write_json(_qdir("results") / f"{o['id']}.json", {"ok": bool(o.get("ok")), "reason": str(o.get("reason") or "")})
+                # The whole answer: a file request (macfiles.py) carries its text back too.
+                res = {k: v for k, v in o.items() if k not in ("type", "id")}
+                res["ok"], res["reason"] = bool(o.get("ok")), str(o.get("reason") or "")
+                _write_json(_qdir("results") / f"{o['id']}.json", res)
                 try:
                     (_qdir("claimed") / f"{o['id']}.json").unlink()
                 except OSError:
@@ -431,6 +434,20 @@ def client(host: str = "black-sky") -> int:
                 done.wait(PING_EVERY_S)
 
         def handle(req: Dict[str, Any]) -> None:
+            if req.get("kind") == "files":
+                # A read of the Mac's own files (macfiles.py): read-only, secrets and patient data refused there.
+                try:
+                    try:
+                        from . import macfiles   # type: ignore[attr-defined]
+                    except ImportError:
+                        import macfiles  # type: ignore[no-redef]
+                    res = macfiles.handle(req)
+                except Exception as exc:   # report, never swallow
+                    res = {"ok": False, "reason": f"The Mac could not read files ({exc})."}
+                print(f"{_now_iso()} {req.get('id')} files {req.get('op')} {str((req.get('args') or {}).get('path') or (req.get('args') or {}).get('query') or '')[:60]} "
+                      f"ok={res.get('ok')}", file=sys.stderr, flush=True)
+                say({"type": "result", "id": req.get("id"), **res})
+                return
             try:
                 res = deliver_local(str(req.get("session_id") or ""), str(req.get("message") or ""))
             except Exception as exc:   # report, never swallow
