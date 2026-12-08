@@ -2981,6 +2981,18 @@ class GateSessionManager:
         s = self.sessions.get(chat_id)
         if s is None:
             s = GateSession(chat_id, self)
+            # After a restart a thread's session starts empty ("email", no meta) until its
+            # next inbound. A reply sent before that (a restart notice, a retried run's
+            # answer) then went out as an email to a WhatsApp group id and failed, so the
+            # group heard nothing (2026-12-07, #846). Start from the thread's last route.
+            try:
+                route = self.store.thread_route(chat_id)
+            except Exception:
+                logger.debug("[gate] no stored route for %s", chat_id, exc_info=True)
+                route = None
+            if route and route.get("mode"):
+                s.mode = str(route["mode"])
+                s.reply_meta = dict(route.get("meta") or {})
             self.sessions[chat_id] = s
         return s
 
