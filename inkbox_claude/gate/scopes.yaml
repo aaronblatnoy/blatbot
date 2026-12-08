@@ -189,6 +189,16 @@ systems:
           ''tell that claude ...'', ''pass this to the migreat session'').'
         grants:
         - claude_sessions_write
+  mac_files:
+    description: 'Files on Aaron''s own Mac, live: his Desktop, Downloads, Documents and project folders (''read the
+      file on my desktop'', ''what''s in my downloads'', ''find the deck I made'', ''what does my notes file say'', ''can
+      you read my file system''). List a folder, find files by name or by the words in them, read one file''s text.
+      Read-only. Not the files people sent Blatbot (that is stored_files), not Drive, not the server, not his Claude
+      sessions.'
+    requires: mac_link
+    always:
+    - mac_files_read
+    leaves: {}
   stored_files:
     description: 'Every file people sent Blatbot (photos, screenshots, PDFs, documents, decks, sheets, voice notes)
       on iMessage, SMS, email, WhatsApp and Telegram, kept as the original with who sent it, where, when and its
@@ -1081,6 +1091,25 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__claude_session_send
+  mac_files_read:
+    description: 'read files on Aaron''s own Mac (his home folder: Desktop, Downloads, Documents, project folders):
+      list a folder, find files by name or content, read a file''s text (PDF, Word, PowerPoint, Excel, plain text).
+      Read-only: never writes, moves or deletes. Refuses secrets and anything that may hold patient data. Aaron only
+      (never granted to anyone else). Not the files people sent Blatbot, not Drive.'
+    label: 'read files on your Mac'
+    ask: 'read files on your Mac'
+    synonyms:
+    - my mac
+    - my file system
+    - my desktop
+    - my downloads
+    - my documents folder
+    - the file on my computer
+    read: true
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_files
   migreat_code_read:
     description: 'read Aaron''s own Migreat code (Definite Optimists repositories: frontend, backend, ui, legal,
       pomerado, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # One-time install on the Mac: the link that lets Blatbot pass Aaron's messages into his live Claude Code
-# sessions here. A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
+# sessions here, and read files on this Mac (read-only; secrets and patient data refused, see macfiles.py). A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
 # reaches in); requests arrive down it within a second or two and each result goes back up it.
 # Uses the same ssh key as the session snapshot push; no new secret.
 # Usage: bash deploy/mac/install_ccsend.sh   (from a checkout of this repo)
@@ -14,6 +14,7 @@ CLAUDE_BIN="$(command -v claude || echo /opt/homebrew/bin/claude)"
 mkdir -p "$DIR"
 cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
 cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
+cp "$HERE/../../inkbox_claude/gate/macfiles.py" "$DIR/macfiles.py"   # Blatbot reading this Mac's files (read-only)
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

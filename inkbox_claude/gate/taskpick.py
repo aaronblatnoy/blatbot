@@ -296,6 +296,8 @@ class TaskPicker:
                     "Aaron's own Claude Code sessions on his Mac and on the server: which are active, working or "
                     "idle, his latest ask in each, and what each last did; and pass a message from Aaron into one "
                     "of them as its next message (Aaron only).",
+                    "Files on Aaron's own Mac (Desktop, Downloads, Documents, his project folders): list a folder, "
+                    "find files by name or by the words in them, read a file's text (Aaron only; read-only).",
                     "Aaron's second brain (his Obsidian vault of notes): search notes, read a note, list notes.",
                     "TAMID's Instagram and LinkedIn: account, recent posts, insights, audience; stage and publish posts.",
                     "TAMID's Google Analytics property: dimensions, metrics, key events, streams, access; change them.",
