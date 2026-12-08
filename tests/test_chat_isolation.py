@@ -65,7 +65,7 @@ def test_a_group_reads_only_its_own_chat_and_titles_keep_only_the_persons_words(
         state="pending", task_id=chosen["id"])
     text = m.format_request(req)
     assert "\u201cWe want something near 310 genius dr\u201d" in text and "inkbox:" not in text
-    assert "policy" not in text and "#" not in text
+    assert "policy" not in text and text.endswith(f"#{req.id} yes / no / edit: what to change")
 
 
 def test_typo_handle_starts_nothing_web_is_free_and_a_group_is_answered_in_the_group(tmp_path):

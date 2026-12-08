@@ -308,9 +308,9 @@ def test_a_role_hold_for_memory_or_sending_waits_for_a_numbered_yes(tmp_path):
     m.store.set_role("interns", [], "")
     aaron(m, "let the interns role remember everything")
     ask = last_text(sent)
-    assert ask.startswith("Needs your yes\n\n") and "#" not in ask
-    assert "\n\nLet the interns role remember everything? That widens access" in ask
     handle = str(m.store.pending()[-1].id)
+    assert ask.startswith("Needs your yes\n\n") and ask.endswith(f"\n\n#{handle} yes / no")
+    assert "\n\nLet the interns role remember everything? That widens access" in ask
     assert role_scopes(m.store, "interns") == [], "nothing changes before his yes"
     aaron(m, "let the interns role remember everything")
     assert last_text(sent) == ask and str(m.store.pending()[-1].id) == handle, "the same ask is the same hold"
@@ -328,8 +328,8 @@ def test_a_no_leaves_the_role_alone(tmp_path):
     seed(m.store)
     m.store.set_role("interns", [], "")
     aaron(m, "delete the interns role")
-    assert last_text(sent) == 'Needs your yes\n\nDelete the interns role? Nobody holds it.'
     handle = str(m.store.pending()[-1].id)
+    assert last_text(sent) == f'Needs your yes\n\nDelete the interns role? Nobody holds it.\n\n#{handle} yes / no'
     aaron(m, f"#{handle} no")
     assert any(r["name"] == "interns" for r in m.store.roles())
     assert "Left alone" in last_text(sent)

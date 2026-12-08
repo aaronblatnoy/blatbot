@@ -66,7 +66,7 @@ def test_pass_sends_numbered_offers_to_aaron_only(tmp_path):
         texts = [t for _, t, _, _ in sent]
         assert len(texts) == 2
         for sid, text, (_, _, _, meta) in zip(out["sent"], texts, sent):
-            assert "#" not in text and meta.get("ask_request_id") == sid
+            assert text.endswith(f"#{sid} yes / no") and meta.get("ask_request_id") == sid
             assert "[" not in text and "STATUS" not in text
             assert m.store.get_request(sid).state == sg.SUGGESTED
         assert all(target == f"imessage:{APPROVER_CONV}" for target, _, _, _ in sent)

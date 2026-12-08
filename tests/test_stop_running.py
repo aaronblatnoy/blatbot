@@ -117,4 +117,4 @@ def test_send_attempted_after_cancel_is_refused(tmp_path):
             runguard.unbind(token)
     asyncio.run(go())
     assert [x[1] for x in sent] == ["first"]
-    assert runguard.sent(r.id) == ["whatsapp to whatsapp:group-1"]
+    assert runguard.sent(r.id) == ["WhatsApp to group-1"]  # by name, never the raw chat target

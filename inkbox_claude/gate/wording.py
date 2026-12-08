@@ -394,6 +394,7 @@ def addressed_to_assistant(body: str) -> bool:
 def steered_line(request_id: int, sent: List[str]) -> str:
     """He sent a new instruction while a request was running: that one is stopped and
     the new message is what gets done."""
+    sent = _sent_names(sent)
     if sent:
         return (f"Stopped #{request_id} and switching to this. Already sent before the stop: "
                 f"{'; '.join(sent)}.")
@@ -426,8 +427,16 @@ def parallel_progress_line(request_id: int, summary: str, progress: str) -> str:
     return progress
 
 
+def _sent_names(sent: List[str]) -> List[str]:
+    """What already went out, with any raw chat id left in it (a tool's own send records
+    its target as given) read as "someone"."""
+    uuid = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+    return [uuid.sub("someone", str(s)) for s in sent or []]
+
+
 def stopped_line(request_id: int, sent: List[str]) -> str:
     """The one line Aaron gets when a request is stopped."""
+    sent = _sent_names(sent)
     if sent:
         return f"Stopped #{request_id}. Already sent before the stop: {'; '.join(sent)}."
     return f"Stopped #{request_id}. Nothing had been sent."
@@ -1011,10 +1020,9 @@ def schedules_global_line(paused: bool, *, was: Optional[bool] = None) -> str:
 # ---------------------------------------------------------------------------
 
 def hold_line(ask: str, request_id: int) -> str:
-    """The question, waiting for his yes. No number (Aaron, 2026-12-04): a bare yes answers
-    it when it is the only thing open, and a typed "#<id> yes" still works unseen."""
+    """The question, waiting for his yes, with its "#<id> yes / no" line (back 2026-12-07)."""
     from . import ownertext
-    return ownertext.compose("ask", "Needs your yes", body=ask)
+    return ownertext.compose("ask", "Needs your yes", body=ask, handle=ownertext.reply_handle(request_id))
 
 
 def _names(names: List[str]) -> str:

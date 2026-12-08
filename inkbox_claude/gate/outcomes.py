@@ -658,7 +658,8 @@ def ask_text(req: Any, question: str, kind: str, owner: bool) -> str:
     who = "You" if owner else ownertext.person(getattr(req, "sender_name", "") or tagged_from,
                                                getattr(req, "sender", ""))
     words = ownertext.strip_group_tag(getattr(req, "summary", "") or "")
-    return ownertext.ask(who, words, group=group, note=q, limit=200)
+    return ownertext.ask(who, words, group=group, note=q, limit=200,
+                         handle=ownertext.reply_handle(getattr(req, "id", 0), answer=kind != "permission"))
 
 
 REACT_DESCRIPTION = (
