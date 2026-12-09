@@ -1,0 +1,515 @@
+"""Which class a tool call is in, decided by code from the call itself. A model never decides it.
+
+Three classes:
+
+- READ: the call only looks something up. Shown to be a read from the tool's name, the
+  registry's read scopes, or, for tools that run code or queries, from the content: an AWS
+  script whose every operation is a read, a single SELECT, a GET to the tool's own host.
+  Reads never ask, for anyone's request or for proactive work.
+- STEP: anything else that is not always held: a change on the way to a result (a draft, a
+  branch, a document, a note). In a task the owner started himself it runs without asking.
+  For proactive work and for other people's requests the existing holds still apply.
+- HELD: always held for the owner's yes, whoever asked and whatever was said before: it
+  reaches another person, merges to a default branch or deploys to production, changes
+  anyone's access, deletes or overwrites what cannot be restored, spends money or starts paid
+  compute, or changes account and security settings.
+
+Anything that cannot be shown to be a read is not a read. For proactive work and other
+people's requests an unclassifiable call stays held as before; in the owner's own task it is
+looked over for the signs of the held class and runs when none is present.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Iterable, List, Optional
+from urllib.parse import urlparse
+
+READ = "read"
+STEP = "step"
+HELD = "held"
+
+# The always-held kinds, in the words a card or a chat reply uses.
+HELD_KINDS = {
+    "reach": "reaches another person",
+    "release": "merges to a default branch or deploys to production",
+    "access": "changes someone's access",
+    "delete": "deletes or overwrites what cannot be restored",
+    "spend": "spends money or starts paid compute",
+    "account": "changes account or security settings",
+    "run": "runs, starts or changes something in a live system",
+}
+
+
+@dataclass(frozen=True)
+class Verdict:
+    cls: str
+    kind: str = ""          # a HELD_KINDS key for HELD; "own" or "write" for STEP; the classifier for READ
+    why: str = ""           # one plain line: what in the call decided it
+    sure: bool = True       # False when the content could not be read and signs were looked for instead
+
+    @property
+    def held(self) -> bool:
+        return self.cls == HELD
+
+    @property
+    def read(self) -> bool:
+        return self.cls == READ
+
+
+# ---------------------------------------------------------------------------------------------
+# names
+# ---------------------------------------------------------------------------------------------
+
+def short_name(tool: str) -> str:
+    """The tool's own name without the mcp__<server>__ prefix ("aws___run_script" keeps its
+    leading underscores folded: "run_script")."""
+    short = str(tool or "").split("__")[-1] if str(tool).startswith("mcp__") else str(tool or "")
+    return short.strip("_").lower()
+
+
+def server_of(tool: str) -> str:
+    parts = str(tool or "").split("__")
+    return parts[1].lower() if len(parts) >= 3 and parts[0] == "mcp" else ""
+
+
+def tokens(text: str) -> List[str]:
+    return [t for t in re.split(r"[^a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", str(text or "")).lower()) if t]
+
+
+READ_VERBS = {"get", "list", "read", "search", "fetch", "find", "check", "count", "lookup", "inspect", "describe",
+              "show", "view", "query", "snapshot", "whats", "my", "history", "recall", "preview", "diagnose",
+              "status", "info", "overview", "browse", "head", "explain", "estimate", "quote", "validate", "lint",
+              "audit", "screenshot", "resolve", "who", "whoami", "me", "today", "tabs",
+              "trace", "debug", "health", "catalog", "summary", "insights", "analytics", "report", "stats",
+              "recent", "unread", "fts", "search", "lookalikes", "similar", "relevant", "suggest"}
+CHANGE_VERBS = {"create", "update", "delete", "remove", "write", "send", "reply", "forward", "post", "publish",
+                "submit", "accept", "decline", "cancel", "manage", "execute", "run", "rerun", "set", "add", "save",
+                "upload", "mark", "modify", "sync", "install", "uninstall", "insert", "append", "import", "move",
+                "copy", "rename", "replace", "merge", "deploy", "redeploy", "restart", "stop", "start", "invoke",
+                "trash", "purge", "destroy", "drop", "archive", "unarchive", "grant", "revoke", "invite", "share",
+                "rotate", "mint", "approve", "reject", "complete", "fail", "dismiss", "pin", "unpin", "edit",
+                "revise", "build", "generate", "rent", "purchase", "buy", "order", "pay", "checkout", "connect",
+                "disconnect", "attach", "detach", "enable", "disable", "reset", "clear", "restore", "retry",
+                "assign", "take", "steer", "log", "capture", "remember", "ingest", "push", "fork", "rsvp",
+                "respond", "dial", "call", "schedule", "queue", "provision", "enroll", "join", "participate",
+                "click", "type", "fill", "press", "select", "drag", "drop", "navigate", "evaluate", "hover",
+                "login", "logout", "bump", "file", "link", "unlink", "record", "apply", "draft", "stage",
+                "transition", "close", "reopen", "lock", "unlock", "mute", "archive", "label", "unlabel",
+                "follow", "pause", "resume", "test", "exec", "rent", "batch", "bulk", "recolor", "refresh",
+                "rebuild", "transfer", "confirm", "propose", "decide", "dispatch"}
+
+# Words in a tool name that place a changing call in a held kind.
+_REACH = {"send", "reply", "forward", "post", "publish", "invite", "share", "submit", "rsvp", "respond",
+          "dial", "announce", "broadcast", "notify", "tweet", "comment"}
+_RELEASE = {"merge", "deploy", "redeploy", "release", "promote", "restart", "stop", "rollback"}
+_ACCESS = {"grant", "revoke", "permission", "permissions", "role", "roles", "access", "admin", "member",
+           "members", "collaborator", "collaborators", "sharing", "delegation", "user", "users", "seat",
+           "group", "groups", "sso"}
+_DELETE = {"delete", "remove", "trash", "purge", "destroy", "drop", "truncate", "wipe", "clear", "erase",
+           "overwrite", "cancel", "retire", "unpublish", "uninstall", "reset", "unlink", "disconnect", "detach",
+           "bulk"}
+_SPEND = {"rent", "purchase", "buy", "order", "pay", "payment", "checkout", "subscribe", "upgrade", "generate",
+          "upscale", "render", "invoke", "runsync", "pod", "pods", "endpoint", "cluster", "gpu", "instance",
+          "instances", "enrich", "credits", "train", "training", "outpaint", "reframe"}
+_ACCOUNT = {"token", "tokens", "password", "passwords", "secret", "secrets", "key", "keys", "mfa", "sso",
+            "signin", "sign", "auth", "oauth", "credential", "credentials", "privacy", "env", "logout",
+            "account", "settings", "webhook", "webhooks"}
+
+# Servers where any change spends money (compute, credits) or touches security configuration.
+_SPEND_SERVERS = {"runpod", "treg", "comfy-cloud"}
+_ACCOUNT_SERVERS = {"auth0"}
+
+
+def _verb(toks: List[str]) -> str:
+    """The first token that is a verb at all (a prefix like "bs" or "crm" is skipped)."""
+    for t in toks:
+        if t in READ_VERBS or t in CHANGE_VERBS:
+            return t
+    return ""
+
+
+# ---------------------------------------------------------------------------------------------
+# content classifiers for tools that run code, queries or HTTP
+# ---------------------------------------------------------------------------------------------
+
+AWS_SCRIPT_TOOLS = {"run_script"}
+# AWS operations that only read. Anything else (create, change, delete, start, stop, invoke, run,
+# send, publish, put, tag, attach ...) is not a read.
+_AWS_READ_PREFIX = re.compile(r"^(Describe|List|Get|Search|Lookup|Head|BatchGet|Scan|Query|Select|Filter|"
+                              r"Check|Validate|Simulate|Preview|Estimate|Download|Detect|Count|View|Explain|"
+                              r"Verify|Decode)(?=[A-Z]|$)")
+_AWS_NOT_READ = re.compile(r"(Invoke|Execute|Run|Start|Stop|Send|Publish|Put|Create|Delete|Update|Modify|"
+                           r"Terminate|Reboot|Attach|Detach|Associate|Disassociate|Tag|Untag|Restore|Reset|"
+                           r"Revoke|Authorize|Grant|Enable|Disable|Register|Deregister|Import|Copy|Upload|"
+                           r"Purchase|Accept|Reject|Cancel|Rotate|Set|Add|Remove|Replace|Promote|Apply|"
+                           r"Generate|Assume|Allocate|Release|Request|Respond|Rebuild|Resize|Retry|Signal)")
+_AWS_OP_KIND = [
+    (re.compile(r"^(Delete|Terminate|Remove|Purge|Drop|Disassociate|Deregister|Revoke|Detach|Cancel)"), "delete"),
+    (re.compile(r"(Policy|Permission|Role|User|Group|AccessKey|LoginProfile|Grant|Authorize|Acl)"), "access"),
+    (re.compile(r"(Password|Secret|Key|Token|Credential|Mfa|SAML|OIDC)"), "account"),
+    (re.compile(r"^(Invoke|Execute|Start(Execution|QueryExecution|Query|Build|Pipeline|Automation))"), "run"),
+    (re.compile(r"^(Run|Start|Purchase|Allocate|Request|Create.*(Instance|Cluster|Endpoint|Job))"), "spend"),
+    (re.compile(r"^(Send|Publish)"), "reach"),
+]
+
+
+def _aws_operations(code: str) -> tuple[List[str], bool]:
+    """Every AWS operation the script names, and whether every call's operation was a literal.
+
+    The sandbox reaches AWS only through call_boto3 (operation_name=...) and the aws_mcp helper
+    module; a helper call or an operation name built at run time cannot be read."""
+    ops: List[str] = []
+    readable = True
+    try:
+        tree = compile(code or "", "<script>", "exec", flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    except (SyntaxError, ValueError):
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            fname = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
+            owner = fn.value.id if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ""
+            if fname == "call_boto3":
+                op = next((k.value for k in node.keywords if k.arg == "operation_name"), None)
+                if isinstance(op, ast.Constant) and isinstance(op.value, str):
+                    ops.append(op.value[:1].upper() + op.value[1:])
+                else:
+                    readable = False
+            elif owner == "aws_mcp" and fname not in ("search_functions",):
+                readable = False
+            elif fname in ("exec", "eval", "__import__", "compile"):
+                readable = False
+        return ops, readable
+    # Not parseable as Python: read what can be read, and call it unreadable.
+    for m in re.finditer(r"operation_name\s*=\s*(['\"])([A-Za-z0-9_]+)\1", code or ""):
+        ops.append(m.group(2)[:1].upper() + m.group(2)[1:])
+    return ops, False
+
+
+def _snake_to_camel(op: str) -> str:
+    return "".join(p[:1].upper() + p[1:] for p in op.split("_")) if "_" in op else op
+
+
+def aws_op_kind(op: str) -> str:
+    op = _snake_to_camel(op)
+    for pattern, kind in _AWS_OP_KIND:
+        if pattern.search(op):
+            return kind
+    return "run"
+
+
+def is_aws_read_op(op: str) -> bool:
+    op = _snake_to_camel(op)
+    return bool(_AWS_READ_PREFIX.match(op)) and not (op.startswith(("GetAndDelete", "ExecuteStatement")))
+
+
+_SIGN_OP = re.compile(r"\b((?:" + _AWS_NOT_READ.pattern + r")[A-Z][A-Za-z]*|(?:invoke|execute|run|start|stop|send|"
+                      r"publish|put|create|delete|update|modify|terminate|reboot|attach|detach|tag|restore|"
+                      r"revoke|authorize|grant|enable|disable|register|deregister|purchase|rotate|remove|"
+                      r"replace)_[a-z_]+)\b")
+
+
+def classify_aws_script(code: str, *, owner_task: bool) -> Verdict:
+    ops, readable = _aws_operations(code)
+    writes = [op for op in ops if not is_aws_read_op(op)]
+    if writes:
+        op = writes[0]
+        return Verdict(HELD, aws_op_kind(op), f"the script calls {op}, which is not a read")
+    if readable:
+        if ops:
+            return Verdict(READ, "aws", "every AWS operation in the script reads: " + ", ".join(sorted(set(ops))[:6]))
+        return Verdict(READ, "aws", "the script calls no AWS operation")
+    # Part of it cannot be read. Look for the signs of a change in the text itself.
+    sign = _SIGN_OP.search(code or "")
+    if sign:
+        word = sign.group(1)
+        return Verdict(HELD, aws_op_kind(_snake_to_camel(word)), f"the script mentions {word}", sure=False)
+    if owner_task:
+        return Verdict(STEP, "write", "the script's operations could not all be read and show no sign of a change",
+                       sure=False)
+    return Verdict(STEP, "write", "the script's operations could not all be read", sure=False)
+
+
+_SQL_STRIP = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|--[^\n]*|/\*.*?\*/", re.S)
+_SQL_READ_START = re.compile(r"^\s*(select|with|show|explain|describe|desc|values|table)\b", re.I)
+_SQL_WRITE = re.compile(r"\b(insert|update|delete|merge|upsert|drop|alter|create|truncate|grant|revoke|copy|call|"
+                        r"do|lock|vacuum|refresh|reindex|cluster|comment|set|reset|into|analyze|execute|perform)\b",
+                        re.I)
+
+
+def classify_sql(sql: str) -> Verdict:
+    text = _SQL_STRIP.sub(" ", str(sql or ""))
+    body = text.strip().rstrip(";").strip()
+    if not body:
+        return Verdict(STEP, "write", "the query is empty", sure=False)
+    if ";" in body:
+        return Verdict(*_sql_write_kind(body), sure=True) if _SQL_WRITE.search(body) else \
+            Verdict(STEP, "write", "the query has more than one statement")
+    if re.search(r"\bfor\s+(update|share)\b", body, re.I):
+        locked = re.sub(r"\bfor\s+(update|share)\b", " ", body, flags=re.I)
+        if _SQL_READ_START.match(locked) and not _SQL_WRITE.search(locked):
+            return Verdict(STEP, "write", "a SELECT that locks rows")
+    if _SQL_READ_START.match(body) and not _SQL_WRITE.search(body):
+        return Verdict(READ, "sql", "a single SELECT")
+    if _SQL_WRITE.search(body):
+        return Verdict(*_sql_write_kind(body))
+    return Verdict(STEP, "write", "the query is not a plain SELECT", sure=False)
+
+
+def _sql_write_kind(body: str) -> tuple:
+    if re.search(r"\b(grant|revoke)\b|\b(create|alter|drop)\s+(role|user)\b", body, re.I):
+        return HELD, "access", "the query changes database access"
+    if re.search(r"\b(update|delete|merge|upsert|drop|truncate|alter)\b", body, re.I):
+        return HELD, "delete", "the query changes or removes stored rows"
+    return STEP, "write", "the query adds rows or objects"
+
+
+def classify_graphql(query: str) -> Verdict:
+    q = _SQL_STRIP.sub(" ", str(query or "")).strip()
+    if re.match(r"^(query\b|\{)", q, re.I) and not re.search(r"\bmutation\b", q, re.I):
+        return Verdict(READ, "graphql", "a GraphQL query with no mutation")
+    m = re.search(r"\bmutation\b[^{]*\{\s*([A-Za-z_]\w*)", q)
+    name = m.group(1) if m else ""
+    kind = _name_kind(tokens(name), "")
+    if kind:
+        return Verdict(HELD, kind, f"the mutation {name} {HELD_KINDS[kind]}")
+    return Verdict(STEP, "write", f"the mutation {name or '(unnamed)'}")
+
+
+_HTTP_READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def classify_http(args: Dict[str, Any], *, allowed_hosts: Iterable[str] = ()) -> Verdict:
+    method = str(args.get("method") or "GET").upper()
+    target = str(args.get("url") or args.get("path") or args.get("endpoint") or "")
+    host = urlparse(target).hostname or ""
+    if method in _HTTP_READ_METHODS:
+        if not host:
+            return Verdict(READ, "http", f"a {method} to the tool's own host")
+        if host.lower() in {h.lower() for h in allowed_hosts if h}:
+            return Verdict(READ, "http", f"a {method} to {host}, a host already allowed")
+        return Verdict(STEP, "write", f"a {method} to {host}, which is not an allowed host", sure=False)
+    if method == "DELETE":
+        return Verdict(HELD, "delete", "an HTTP DELETE")
+    words = tokens(target) + tokens(json.dumps(args.get("body") or args.get("json") or args.get("data") or "",
+                                              default=str))[:80]
+    kind = _name_kind(words, "")
+    if kind:
+        return Verdict(HELD, kind, f"an HTTP {method} that {HELD_KINDS[kind]}", sure=False)
+    return Verdict(STEP, "write", f"an HTTP {method}", sure=False)
+
+
+def _is_sql_tool(short: str, args: Dict[str, Any]) -> bool:
+    return ("sql" in tokens(short) or short in ("query", "execute_query", "run_query")) and \
+        isinstance(args.get("query") or args.get("sql"), str)
+
+
+def _is_graphql_tool(short: str, args: Dict[str, Any]) -> bool:
+    return "graphql" in tokens(short) and isinstance(args.get("query"), str)
+
+
+def _is_http_tool(short: str, args: Dict[str, Any]) -> bool:
+    t = tokens(short)
+    return (bool({"api", "http", "request", "fetch"} & set(t)) and
+            ("url" in args or "path" in args or "endpoint" in args) and
+            ("method" in args or "get" in t))
+
+
+# ---------------------------------------------------------------------------------------------
+# the held kinds from the name and arguments
+# ---------------------------------------------------------------------------------------------
+
+def _name_kind(toks: List[str], server: str) -> str:
+    """The held kind a changing tool name points at, or ""."""
+    if not toks:
+        return ""
+    verb = _verb(toks)
+    if verb in READ_VERBS and not (set(toks) & {"delete", "send", "merge", "deploy", "revoke", "grant"}):
+        return ""
+    s = set(toks)
+    if s & _DELETE and not (verb in ("create", "add", "save", "draft")):
+        return "delete"
+    if "merge" in s and s & {"records", "record", "duplicate", "duplicates", "contacts", "people"}:
+        return "delete"
+    if s & {"merge", "deploy", "redeploy", "release", "promote", "rollback"} or \
+            (s & {"restart", "stop"} and verb in ("restart", "stop", "control", "pod", "")):
+        return "release"
+    if s & _REACH and not (s & {"draft", "stage", "preview", "test"} and not s & {"send", "publish"}):
+        return "reach"
+    if verb in CHANGE_VERBS or not verb:
+        if s & _ACCESS:
+            return "access"
+        if s & _ACCOUNT:
+            return "account"
+        if s & _SPEND or server in _SPEND_SERVERS:
+            return "spend"
+        if server in _ACCOUNT_SERVERS:
+            return "account"
+    return ""
+
+
+_OWN_WORDS = {"draft", "drafts", "doc", "docs", "document", "file", "files", "folder", "sheet", "spreadsheet",
+              "table", "branch", "pull", "pr", "note", "notes", "task", "tasks", "memory", "remember", "capture",
+              "event", "calendar", "label", "labels", "page", "comment", "fact", "issue", "issues", "todo",
+              "deck", "slide", "slides", "brief"}
+
+
+def _attendees_reach(args: Dict[str, Any], owner_only: Callable[[List[str]], bool]) -> bool:
+    people = []
+    for key in ("attendees", "guests", "invitees", "add_attendees", "participants"):
+        v = args.get(key)
+        for item in (v if isinstance(v, (list, tuple)) else [v] if v else []):
+            if isinstance(item, dict):
+                item = item.get("email") or item.get("address") or ""
+            if str(item or "").strip():
+                people.append(str(item).strip())
+    return bool(people) and not owner_only(people)
+
+
+_DEFAULT_BRANCHES = {"main", "master", "trunk", "production", "prod", "release"}
+
+
+def _push_to_default(short: str, args: Dict[str, Any]) -> bool:
+    if short not in ("push_files", "create_or_update_file", "delete_file", "update_file"):
+        return False
+    branch = str(args.get("branch") or "").strip().lower()
+    return not branch or branch in _DEFAULT_BRANCHES
+
+
+_SIGNS = re.compile(r"\b(send|submit|post|publish|delete|remove|pay|purchase|buy|checkout|order|invite|share|"
+                    r"confirm|merge|deploy|grant|revoke|transfer|sign out|log out|unsubscribe|book|rsvp|accept|"
+                    r"decline|reply|forward|place order)\b", re.I)
+
+
+def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
+             owner_only: Optional[Callable[[List[str]], bool]] = None,
+             read_tools: Iterable[str] = (), read_scope_tools: Iterable[str] = (),
+             allowed_hosts: Iterable[str] = ()) -> Verdict:
+    """The class of one call. `owner_only(recipients)` says whether every recipient is the owner
+    himself; `read_tools` are tools known to only read (feeds); `read_scope_tools` the tools of
+    registry scopes that are read-only through and through."""
+    from .jevagent import is_destructive, is_outbound_message, recipients_of
+    args = dict(args or {})
+    owner_only = owner_only or (lambda _r: False)
+    short = short_name(tool)
+    server = server_of(tool)
+    toks = tokens(short)
+
+    # Tools that run code or queries: the content decides.
+    if server.startswith("aws") and short in AWS_SCRIPT_TOOLS:
+        return classify_aws_script(str(args.get("code") or ""), owner_task=owner_task)
+    if _is_graphql_tool(short, args):
+        return classify_graphql(args["query"])
+    if _is_sql_tool(short, args):
+        return classify_sql(args.get("query") or args.get("sql"))
+    if _is_http_tool(short, args):
+        return classify_http(args, allowed_hosts=allowed_hosts)
+
+    # Reaching another person: words put in front of someone, or guests on an event.
+    if is_outbound_message(tool, args):
+        recips = recipients_of(args)
+        if recips and owner_only(recips):
+            return Verdict(STEP, "own", "a message to the owner himself")
+        return Verdict(HELD, "reach", "it puts words in front of " + (", ".join(recips[:3]) or "someone"))
+    if _attendees_reach(args, owner_only):
+        return Verdict(HELD, "reach", "the event has other guests, who are sent an invitation")
+    if _push_to_default(short, args):
+        return Verdict(HELD, "release", "it writes to the default branch")
+
+    action = str(args.get("action") or args.get("operation") or args.get("method") or "").lower()
+    kind = _name_kind(toks + tokens(action), server)
+    if kind:
+        return Verdict(HELD, kind, f"{short} {HELD_KINDS[kind]}")
+    if is_destructive(tool, args) and short not in AWS_SCRIPT_TOOLS:
+        return Verdict(HELD, "delete", f"{short} deletes, cancels or replaces something")
+
+    # Reads.
+    if _is_read_name(tool, short, toks, action, args, read_tools, read_scope_tools):
+        return Verdict(READ, "name", f"{short} only looks something up")
+
+    # Browser steps: what is clicked or typed may submit something.
+    if server in ("playwright", "browser-use") or "browser" in toks:
+        text = json.dumps(args, default=str)
+        sign = _SIGNS.search(text)
+        if sign:
+            return Verdict(HELD, "reach", f"the browser step mentions \"{sign.group(1)}\"", sure=False)
+        return Verdict(STEP, "write", "a browser step with no sign of a send or payment", sure=False)
+
+    if set(toks) & _OWN_WORDS or verb_is(toks, {"save", "remember", "capture", "draft", "label", "pin"}):
+        return Verdict(STEP, "own", f"{short} changes something in the owner's own space")
+    return Verdict(STEP, "write", f"{short} changes something", sure=bool(_verb(toks)))
+
+
+def verb_is(toks: List[str], verbs: set) -> bool:
+    return _verb(toks) in verbs
+
+
+_STRONG_CHANGE = {"create", "update", "delete", "remove", "write", "send", "reply", "forward", "post", "publish",
+                  "submit", "set", "add", "save", "upload", "modify", "insert", "append", "move", "rename",
+                  "replace", "merge", "deploy", "trash", "purge", "destroy", "drop", "grant", "revoke", "invite",
+                  "share", "execute", "run", "start", "stop", "invoke", "download", "export", "mark", "manage",
+                  "cancel", "accept", "decline", "pay", "purchase", "rent", "generate", "install"}
+
+_PREFIXED_READ = re.compile(r"^(?:(?:bs|gh|inkbox|vault|code|browser|crm|iq|dol|qb|tg|li|ig|ga|fp|"
+                            r"crm_ibd|crm_people|crm_tasks|crm_meetings|crm_tm)_)*(?:get|list|read|search|fetch|"
+                            r"find|check|count|lookup|inspect|describe|snapshot|whats_due|my_grades|notifications|"
+                            r"history|recall|show|view|query|overview|status|whoami|me|today|diagnose|health|"
+                            r"overdue|unread|recent|trace)(?:_|$)")
+
+
+def _is_read_name(tool: str, short: str, toks: List[str], action: str, args: Dict[str, Any],
+                  read_tools: Iterable[str], read_scope_tools: Iterable[str]) -> bool:
+    if action and not re.match(r"^(get|list|read|search|fetch|find|check|count|describe|show|view|status|logs?|"
+                               r"query|inspect|info|overview|history)(?:_|$)", action):
+        return False
+    if any(args.get(k) for k in ("mark_as_read", "mark_read", "delete_after_read")):
+        return False
+    if set(toks) & _STRONG_CHANGE:
+        return False            # "get_or_create_event", "list_and_send": a change anywhere in the name
+    if action and _verb(toks) not in CHANGE_VERBS:
+        return True             # a resource tool asked for its read action ("application", action "get")
+    if set(toks) & (CHANGE_VERBS - {"download", "export", "test", "log", "file", "record", "trace", "batch"}) and \
+            _verb(toks) not in READ_VERBS:
+        return False
+    if tool in set(read_tools) or tool == "WebSearch" or short == "query_freebusy":
+        return True
+    if _PREFIXED_READ.match(short):
+        return True
+    if _verb(toks) in READ_VERBS and not set(toks) & (CHANGE_VERBS - READ_VERBS):
+        return True
+    return tool in set(read_scope_tools)
+
+
+_REGISTRY_READ: Optional[frozenset] = None
+
+
+def registry_read_tools() -> frozenset:
+    """Tools of registry scopes marked read whose tools cannot change anything, plus feed reads."""
+    global _REGISTRY_READ
+    if _REGISTRY_READ is None:
+        out: set = set()
+        try:
+            from .scopes import SCOPES
+            from .wording import truly_read_only
+            for scope, spec in SCOPES.items():
+                if truly_read_only(scope) and scope not in ("web", "image_make", "browser_read"):
+                    out.update(spec.get("tools") or [])
+        except Exception:
+            pass
+        try:
+            from .feeds import READ_TOOLS
+            out.update(READ_TOOLS)
+        except Exception:
+            pass
+        _REGISTRY_READ = frozenset(out)
+    return _REGISTRY_READ
+
+
+def describe_kind(kind: str) -> str:
+    return HELD_KINDS.get(kind, "")

@@ -465,6 +465,12 @@ def _handle(store: Any, cmd: Any, *, here: Tuple[str, str] = ("", "This chat")) 
         return show_setting(getattr(cmd, "setting", None) or "")
     if action == "set_setting":
         return set_setting(store, getattr(cmd, "setting", None) or "", getattr(cmd, "value", None))
+    if action == "always_list":
+        from . import alwaysrules
+        return alwaysrules.list_text(store)
+    if action == "always_remove":
+        from . import alwaysrules
+        return alwaysrules.remove_text(store, getattr(cmd, "target", None) or "")
     return wording.ABILITY_UNKNOWN
 
 
@@ -489,7 +495,18 @@ _ABILITY_VERB = (r"(?:read|see|look|use|manage|edit|change|check|access|send|pos
                  r"operate|act|write|update|search|book|schedule|text|email|message|control|run|pull)")
 
 # (action, regex). Earlier patterns win. Named groups: person, role, abilities, chat, mode.
+_ALWAYS = r"(?:always(?:[- ]allow(?:ed)?)?|always rules?|always allowed|without asking)"
 _PATTERNS: List[Tuple[str, re.Pattern]] = [(a, re.compile(p, re.I)) for a, p in [
+    # The steps he said to always allow (alwaysrules.py): list them, or take one back.
+    ("always_list", r"^(?:what|which)(?: steps| things| calls| tools)? (?:do you|will you|can you) (?:always (?:allow|do|run)|"
+                    r"do without asking(?: me)?|run without asking(?: me)?)\??$"),
+    ("always_list", r"^(?:show|list|what are|tell me)(?: me)?(?: all)?(?: of)?(?: the| my| your)? " + _ALWAYS
+                    + r"(?: rules| steps)?\??$"),
+    ("always_list", r"^what(?:'s| is) always allowed\??$"),
+    ("always_remove", r"^(?:stop always (?:allowing|doing|running)|forget (?:the )?always(?: rule)?(?: for)?|"
+                      r"remove (?:the )?always(?: rule)?(?: for)?|delete (?:the )?always(?: rule)?(?: for)?|"
+                      r"(?:always )?ask me (?:again )?(?:before|for|about)|don't always allow|do not always allow) "
+                      r"(?P<target>.+?)$"),
     ("show_person", r"^what (?:can|could|may) (?P<person>.+?) do(?: now| without asking(?: me)?)?\??$"),
     ("show_person", r"^what (?:access|permissions?|roles?|scopes) does (?P<person>.+?) have\??$"),
     ("show_person", r"^what(?:'s| is) (?P<person>.+?)'s (?:role|access|permissions?)(?: now)?\??$"),
@@ -612,7 +629,12 @@ def match(text: str, store: Any) -> Optional[Dict[str, Optional[str]]]:
             words = g.get("abilities") or g.get("role") or ""
             if resolve_role(store, words) is None and not resolve_abilities(words, strict=True):
                 continue
-        return {"action": action, "person": person, "role": g.get("role"),
+        if action == "always_remove":
+            from . import alwaysrules
+            if not alwaysrules.find(store, g.get("target") or ""):
+                if not re.search(r"\balways\b", t, re.I):
+                    continue
+        return {"action": action, "person": person, "role": g.get("role"), "target": g.get("target"),
                 "abilities": g.get("abilities"), "chat": g.get("chat"), "mode": g.get("mode"),
                 "setting": g.get("setting"), "value": g.get("value")}
     return None

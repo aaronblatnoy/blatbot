@@ -10,6 +10,7 @@ from .jevagent import is_destructive, is_outbound_message, recipients_of
 from .scopes import blocks_requester_send, scope_for_tool
 from . import hosttools
 from . import outcomes
+from . import alwaysrules, callclass
 
 
 # Claude Code's own bookkeeping, not an action on anything: ToolSearch only loads the
@@ -131,6 +132,10 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                 return ("deny", "This chat is on Aaron's own Telegram: reply as him with mcp__host__telegram_send "
                         f"chat=\"{chat}\". send_message would come from the assistant.", "prepare")
         elif prepare.is_read(name, args):
+            return "allow", "", ""
+        verdict = classify(name, args, owner_handle=owner_handle, protected=protected)
+        if not verdict.held and alwaysrules.covers(getattr(manager, "store", None), name, verdict):
+            # Aaron said "Always" for this tool and kind of call: it runs, and never for the held class.
             return "allow", "", ""
         if manager is None:
             return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
@@ -258,6 +263,31 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         # tools loaded; only what is left over goes to Aaron (manager.handle_access_ask).
         # Granting inside the run would hand over tools whose servers this run never loaded.
         return "defer", "Checking this access before continuing.", "access"
+    return decide_step(req, name, args, from_owner=from_owner, protected=protected, manager=manager,
+                       confirm_sends=confirm_sends, owner_handle=owner_handle)
+
+
+def classify(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = (),
+             owner_task: bool = False) -> "callclass.Verdict":
+    """The call's class (callclass.py), with who counts as the owner for recipients."""
+    def owner_only(recips: list) -> bool:
+        return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
+    return callclass.classify(name, args or {}, owner_task=owner_task, owner_only=owner_only,
+                              read_scope_tools=callclass.registry_read_tools())
+
+
+def owner_task(req: Any, manager: Any, from_owner: bool) -> bool:
+    """A task Aaron started himself, in his own words (what he means by agentic): not a schedule,
+    not a feed or prepared item, not someone else's request."""
+    status = getattr(req, "status", None) or {}
+    if getattr(req, "schedule_id", None) or status.get("feed_source") or "prepare" in status:
+        return False
+    return bool(from_owner) or hosttools.owner_asked_request(manager, req)
+
+
+def _legacy_step(req: Any, name: str, args: Dict[str, Any], *, protected: list, confirm_sends: bool,
+                 owner_handle: Any) -> tuple[str, str, str]:
+    """The rule before the three classes: sends held under the send settings, deletes held."""
     if is_outbound_message(name, args):
         recips = recipients_of(args)
         owner_only = bool(recips) and all(owner_handle(r, protected) for r in recips)
@@ -267,6 +297,39 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     if is_destructive(name, args):
         return "defer", "Ask Aaron before deleting, cancelling or replacing anything.", "destructive"
     return "allow", "", ""
+
+
+def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, protected: list, manager: Any,
+                confirm_sends: bool, owner_handle: Any) -> tuple[str, str, str]:
+    """An in-scope call that no earlier rule settled, by its class (callclass.py):
+
+    - a read runs, for anyone;
+    - the always-held class waits for Aaron, whoever asked;
+    - in a task Aaron started himself, every other step runs;
+    - for anyone else, the rule before the classes stands (no new freedom)."""
+    if name.startswith(("mcp__host__", "mcp__inkbox__")):
+        # The assistant's own tools carry their own checks above; their old rule stands.
+        return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
+                            owner_handle=owner_handle)
+    mine = owner_task(req, manager, from_owner)
+    verdict = classify(name, args, owner_handle=owner_handle, protected=protected, owner_task=mine)
+    refused = set((getattr(req, "status", None) or {}).get("refused_tools") or [])
+    if name in refused and not verdict.read:
+        # The hold stays on the real call: a no from Aaron is not routed around with another version of it.
+        return ("deny", f"Aaron said no to {callclass.short_name(name)} in this task. Do not try it again in "
+                "another form; finish with what you have and say what could not be done.", "refused")
+    if verdict.read:
+        return "allow", "", ""
+    if verdict.held:
+        kind = "send" if verdict.kind == "reach" and is_outbound_message(name, args) else "destructive"
+        if kind == "send":
+            who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
+            return "defer", f"Ask Aaron before sending to {who}.", "send"
+        return "defer", f"Ask Aaron first: this {callclass.describe_kind(verdict.kind)}.", "destructive"
+    if mine:
+        return "allow", "", ""
+    return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
+                        owner_handle=owner_handle)
 
 
 def hook_result(decision: str, reason: str) -> Dict[str, Any]:

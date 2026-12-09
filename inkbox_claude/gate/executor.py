@@ -286,6 +286,15 @@ EXECUTOR_SYSTEM = (
 # carries forward only what the next run needs, NEEDS (only with STATUS:
 # BLOCKED) says what would make the work possible, STATUS adds STOP (the
 # run's own request to end its schedule) and BLOCKED (see below) to OK/FAILED.
+# A task Aaron started himself: the steps on the way run without his yes (permhook.decide_step).
+OWNER_STEPS_GUIDANCE = (
+    "\nAaron started this task himself. Reads and the steps on the way to the result (drafts, branches, "
+    "pull requests, his own documents, notes, his calendar with no other guests) run without asking him. "
+    "Only a send to another person, a merge or deploy, an access change, a delete, spending money or an "
+    "account change waits for his yes. Never replace a real step with a placeholder. In your result, name "
+    "anything you created or changed along the way.\n"
+)
+
 SCHEDULE_EXECUTOR_SYSTEM = (
     f"You are running ONE scheduled, unattended run for {_ASSISTANT}, Executive Assistant to Aaron Blatnoy, inside "
     "an approved schedule. Do what the schedule's prompt calls for using only the tools you have, then stop. Do "
@@ -865,6 +874,8 @@ class Executor:
         from . import signature
         native_holds: Dict[str, str] = {}
         consumed_decisions: set[str] = set()
+        # Changes made without asking in a task Aaron started (callclass STEP), named in the result.
+        owner_steps: Optional[List[Dict[str, Any]]] = [] if not (prepare_run or feed_run or req.schedule_id) else None
 
         async def permission_hook(input_data: Dict[str, Any], tool_use_id: str, context: Any):
             nonlocal native_defer
@@ -884,7 +895,7 @@ class Executor:
                         and name == pending_record.get("name") and args == pending_record.get("input")):
                     consumed_decisions.add(tool_use_id)
                     decision = "allow" if decision_record.get("allow") else "deny"
-                    reason = "" if decision == "allow" else (
+                    reason = "" if decision == "allow" else (decision_record.get("reason") or
                         "Aaron said no to this. Finish with what you have, or say plainly what could not be done.")
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
@@ -899,12 +910,24 @@ class Executor:
                     + imagememory.attached_files((req.prompt or "").split("--- RECENT CONVERSATION", 1)[0])
                     # The record of work already done that this run is told to Read first.
                     + [os.path.join(self.cwd, "findings", f"request-{req.id}.txt")])
+                if decision == "defer" and native_holds:
+                    # One held step at a time: a second call held in the same turn would become a
+                    # second card that replaces the first.
+                    decision, reason, kind = ("deny", "Another step in this run is already waiting for Aaron. "
+                                              "Do not try a different call to get past it; stop here.", "one_hold")
+                    denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 if decision == "defer":
                     native_holds[tool_use_id] = kind
                 elif decision == "deny":
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 elif decision == "allow":
                     from .jevagent import is_outbound_message as _out, recipients_of as _recips
+                    if (owner_steps is not None and not name.startswith(("mcp__host__", "mcp__inkbox__"))
+                            and permhook.owner_task(req, self.manager, bool(from_owner))):
+                        verdict = permhook.classify(name, args, owner_handle=_is_owner_handle,
+                                                    protected=self.protected, owner_task=True)
+                        if verdict.cls == "step":
+                            owner_steps.append({"tool": name, "kind": verdict.kind, "why": verdict.why})
                     if _out(name, args):
                         runguard.record_sent(f"{name.split('__')[-1]} to {', '.join(_recips(args)) or 'unknown'}", req.id)
                 return signature.hook_result(permhook.hook_result(decision, reason), name, args)
@@ -941,6 +964,8 @@ class Executor:
             prompt_text = schedrun.build_prompt(req.prompt, started_at, timezone, note, delivery)
         else:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
+            if permhook.owner_task(req, self.manager, bool(from_owner)):
+                system_append += OWNER_STEPS_GUIDANCE
             prompt_text = continuation or req.prompt
         if code_offered:
             system_append += "\n" + codework.guidance(getattr(self.manager, "store", None))
@@ -1251,6 +1276,8 @@ class Executor:
                     out["outcome"] = "held"
                 if outcome_log.get("quiet"):
                     out["quiet_reason"] = outcome_log["quiet"]
+            if owner_steps:
+                out["own_steps"] = owner_steps[:20]
             pending = getattr(result, "deferred_tool_use", None) if native_defer else None
             if pending is not None:
                 kind = native_holds.get(pending.id, "")
