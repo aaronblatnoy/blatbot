@@ -537,3 +537,30 @@ def test_an_ask_that_quotes_the_persons_own_words_is_not_self_words(env):
                                             {"fact": handle(p, "failing the ui check"), "reason": "self_words"}]})
     out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
     assert out["applied"] == 0 and out["refused"] == 2
+
+
+def test_tonights_facts_come_before_the_backlog_under_the_cap(env, monkeypatch):
+    contaminated(env)                                   # an old backlog fact
+    env.graph.facts["f-bad"]["_ts"] = NOW - 40 * 86400
+    env.graph.episodes["ep-x"]["at"] = dreamgraph.iso(NOW - 40 * 86400)
+    ask = msg(env.store, "owner", "outbound", "A role name is one or two words. Try: create a role called orchardists",
+              role="answer")
+    env.graph.episode("ep-h", f"msg-{ask}", "Blatbot: A role name is one or two words. Try: create a role called orchardists")
+    env.graph.fact("f-h", "Robin Vale", "CREATED_ROLE", "Blatbot", "Robin Vale made a role called orchardists for Blatbot", ["ep-h"])
+    monkeypatch.setenv("DREAM_MAX_RETIRE", "1")
+    settings.invalidate()
+    call = model_from(lambda p: {"retire": [{"fact": handle(p, "created a role called gardeners"), "reason": "unsourced"},
+                                            {"fact": handle(p, "orchardists for Blatbot"), "reason": "self_words"}]})
+    out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
+    assert out["applied"] == 1
+    assert env.graph.facts["f-h"]["retired"] and not env.graph.facts["f-bad"]["retired"]
+
+
+def test_a_dream_left_running_by_a_restart_is_marked_at_start(env):
+    call = model_from(lambda p: {})
+    first = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
+    with env.store._lock:
+        env.store._db.execute("UPDATE dreams SET outcome='running' WHERE id=?", (first["id"],))
+        env.store._db.commit()
+    assert dream.running(env.store)
+    assert dream.recover(env.store, older_than=0) == 1 and not dream.running(env.store)

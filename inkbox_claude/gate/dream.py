@@ -332,11 +332,12 @@ def _finish(store: Any, dream_id: int, outcome: str, read: Dict[str, Any], error
            (time.time(), outcome, _j(read), _j(errors[:40]), note[:500], int(dream_id)))
 
 
-def recover(store: Any, now: Optional[float] = None) -> int:
-    """A dream cut off by a restart is marked interrupted; its night is not run again."""
+def recover(store: Any, now: Optional[float] = None, older_than: float = STALE_RUN_S) -> int:
+    """A dream cut off by a restart is marked interrupted; its night is not run again. At start
+    (older_than=0) every dream still marked running was cut off: this process has not begun one."""
     if not _ensure(store):
         return 0
-    cutoff = (time.time() if now is None else now) - STALE_RUN_S
+    cutoff = (time.time() if now is None else now) - older_than
     return _write(store, "UPDATE dreams SET outcome='interrupted', finished_at=? "
                          "WHERE outcome='running' AND started_at<?", (time.time(), cutoff))
 
@@ -356,7 +357,7 @@ async def loop(manager: Any) -> None:
     _ensure(store)
     bind(store)
     register(store)
-    recover(store)
+    recover(store, older_than=0)
     started = time.time()
     while True:
         await asyncio.sleep(60)
@@ -1188,7 +1189,12 @@ def plan(t: Dict[str, Any], handles: Dict[str, str], proposal: Dict[str, List[Di
         op["verdict"] = verdict
         ops.append(op)
 
-    for item in proposal.get("retire", []):
+    def rank(item: Dict[str, Any]) -> int:
+        """Tonight's own facts first, then the older ones beside them, the backlog last."""
+        f = t["facts"].get(handles.get(str(item.get("fact") or "").strip(), ""), {})
+        return 0 if f.get("window") else (2 if f.get("backlog") else 1)
+
+    for item in sorted(proposal.get("retire", []), key=rank):
         op, why = check_retire(t, handles, item)
         if op and op["target"] in seen_targets:
             op, why = None, "already listed"
