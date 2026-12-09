@@ -72,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     scopes_p.add_argument("scopes_command", choices=["list", "check", "sync"])
     scopes_p.add_argument("--host-only", action="store_true",
                           help="sync local host tools without contacting external servers")
+    conn_p = sub.add_parser("connections", help="this bot's own connection registry: list, import, check")
+    conn_p.add_argument("connections_command", choices=["list", "import", "check"])
+    conn_p.add_argument("names", nargs="*", help="import: only these servers")
+    conn_p.add_argument("--replace", action="store_true", help="import: refresh servers already in the registry")
+    conn_p.add_argument("--live", action="store_true", help="check: start each scoped server both ways")
+    conn_p.add_argument("--json", action="store_true", help="check: print the report as JSON")
     uninstall_parser = sub.add_parser("uninstall", help="remove the background service and launcher")
     uninstall_parser.add_argument(
         "--purge", action="store_true",
@@ -108,6 +114,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scopes":
         from .scopes_cli import run as scopes_run
         return scopes_run(args)
+    if args.command == "connections":
+        from .connections_cli import run as connections_run
+        return connections_run(args)
     if args.command == "instance":
         from . import instances
         return instances.cli(args)

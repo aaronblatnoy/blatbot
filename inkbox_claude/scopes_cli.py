@@ -40,7 +40,7 @@ async def _sync(servers: List[str]) -> Dict[str, Dict[str, str]]:
     async with ToolBox(None, cfg) as box:
         for name in servers:
             if name not in cfg:
-                print(f"FAIL {name}: not in ~/.claude.json mcpServers", file=sys.stderr)
+                print(f"FAIL {name}: not in this bot's connection registry (inkbox-claude connections import {name})", file=sys.stderr)
                 continue
             from .gate import mcphttp
             if not mcphttp.is_launchable(cfg[name]):

@@ -177,18 +177,16 @@ async def vision_answer(paths: List[str], *, question: str, context: str = "", m
 
 
 def _load_user_mcp_servers() -> Dict[str, Any]:
-    """Load Claude's user-level MCP registry once without making import fragile."""
-    path = "~/.claude.json"
+    """This bot's hand-set MCP servers, loaded once: its own connection registry
+    (gate/registry.py) given to Claude Code by the claude_code adapter, or Claude Code's
+    ~/.claude.json when the bot has no registry yet (or CONNECTION_REGISTRY=claude_json)."""
     try:
-        path = os.path.expanduser(path)
-        with open(path, encoding="utf-8") as fh:
-            config = json.load(fh)
-        servers = config.get("mcpServers", {})
-        if not isinstance(servers, dict):
-            raise ValueError("mcpServers is not an object")
+        from . import registry
+        servers = registry.harness_config("claude_code")
+        logger.info("[gate] %d hand-set MCP server(s) from %s", len(servers), registry.source())
         return servers
-    except Exception as exc:  # noqa: BLE001 - malformed user config must not break the gate
-        logger.warning("[gate] could not load user MCP servers from %s: %s", path, exc)
+    except Exception as exc:  # noqa: BLE001 - a damaged registry must not break the gate
+        logger.warning("[gate] could not load user MCP servers: %s", exc)
         return {}
 
 
@@ -568,7 +566,7 @@ class Executor:
             elif name in added:
                 servers[name] = added[name]
             elif name not in _WARNED_MISSING_MCP_SERVERS:
-                logger.warning("[gate] scoped MCP server %s is missing from ~/.claude.json", name)
+                logger.warning("[gate] scoped MCP server %s is not in this bot's connection registry", name)
                 _WARNED_MISSING_MCP_SERVERS.add(name)
         return servers
 

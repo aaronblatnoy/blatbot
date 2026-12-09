@@ -519,10 +519,12 @@ ToolBox._browser_search = _toolbox_browser_search  # type: ignore[attr-defined]
 
 
 def mcp_config_from_claude_json() -> Dict[str, Dict[str, Any]]:
-    """The same launch config Claude Code uses on this machine."""
+    """The same launch config Claude Code is given: this bot's connection registry
+    (gate/registry.py, claude_code adapter), or ~/.claude.json while it has none. The name is
+    kept for the callers that patch it."""
     try:
-        d = json.load(open(os.path.expanduser("~/.claude.json")))
-        out = dict(d.get("mcpServers") or {})
+        from . import registry
+        out = dict(registry.harness_config("claude_code"))
     except Exception:
         out = {}
     # Connections Aaron added himself (gate/connections.py), never shadowing a hand-set one.
