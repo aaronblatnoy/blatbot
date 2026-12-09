@@ -155,6 +155,11 @@ if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_
 if hosttools.mac_files_enabled():   # Blatbot only (same per-instance switch), never Gondroid
     VIRTUAL_TOOLS["mcp__host__mac_files"] = {"description": hosttools.MAC_FILES_DESCRIPTION,
                                              "schema": hosttools.MAC_FILES_SCHEMA}
+from . import workround as _workround
+if _workround.enabled():   # Blatbot only (his Claude sessions switch), never Gondroid
+    VIRTUAL_TOOLS[_workround.TOOL] = {"description": _workround.DESCRIPTION, "schema": _workround.SCHEMA}
+    VIRTUAL_TOOLS[_workround.GET_TOOL] = {"description": _workround.GET_DESCRIPTION, "schema": _workround.GET_SCHEMA}
+    VIRTUAL_TOOLS[_workround.READ_TOOL] = {"description": _workround.READ_DESCRIPTION, "schema": _workround.READ_SCHEMA}
 if hosttools.mac_messages_enabled():   # Blatbot only, MAC_MESSAGES_ENABLED=1; never Gondroid
     VIRTUAL_TOOLS["mcp__host__mac_messages"] = {"description": hosttools.MAC_MESSAGES_DESCRIPTION,
                                                 "schema": hosttools.MAC_MESSAGES_SCHEMA}
@@ -404,6 +409,16 @@ class ToolBox:
             return await hosttools.mac_files(args, self._is_commander)
         if name == "mcp__host__mac_messages":
             return await hosttools.mac_messages(args, self._is_commander)
+        if name == "mcp__host__change_mac_work":
+            from . import workround
+            return await workround.change_mac_work(args, self._owner_asked(), self._manager,
+                                                   self._request)
+        if name == "mcp__host__get_mac_work":
+            from . import workround
+            return await workround.get_mac_work(args, self._is_commander, self._request)
+        if name == "mcp__host__claude_session_read":
+            from . import workround
+            return await workround.claude_session_read(args, self._is_commander)
         if name == hosttools.IMESSAGE_SEND_TOOL:
             # Only the confirm path (perform) sets _confirmed: a run's own call never sends.
             return await hosttools.imessage_send(args, confirmed=getattr(self, "_confirmed", False) is True)
@@ -1616,7 +1631,7 @@ class JevAgent:
 
 
 
-_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file"
+_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file|change_mac_work"
                        r"|browser_click|browser_type|browser_fill_form|browser_select_option|browser_press_key|browser_drag|browser_drop|browser_file_upload|browser_handle_dialog)", re.I)
 
 

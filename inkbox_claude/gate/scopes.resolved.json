@@ -1990,6 +1990,8 @@
   "mcp__granola__update_summary": "Edit the AI summary of a Granola meeting the user owns, only when the user asks: fix a name, add or remove a point, or rewrite part or all of it. Read the summary first, and replace exact text from it; to rewrite the whole summary, replace it in full. Returns the updated summary. To start over from the transcript instead, use generate_summary. Max 5 concurrent calls across the account. Retry only "
  },
  "host": {
+  "mcp__host__change_mac_work": "Local host capability.",
+  "mcp__host__claude_session_read": "Local host capability.",
   "mcp__host__claude_session_send": "Local host capability.",
   "mcp__host__claude_sessions": "Local host capability.",
   "mcp__host__code_list": "Local host capability.",
@@ -2000,6 +2002,7 @@
   "mcp__host__connection_test": "Local host capability.",
   "mcp__host__connections_list": "Local host capability.",
   "mcp__host__disconnect_connection": "Local host capability.",
+  "mcp__host__get_mac_work": "Local host capability.",
   "mcp__host__host_status": "Local host capability.",
   "mcp__host__imessage_send": "Local host capability.",
   "mcp__host__mac_files": "Local host capability.",

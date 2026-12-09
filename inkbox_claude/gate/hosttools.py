@@ -736,6 +736,23 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await mac_files(
             args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
+    from . import workround
+
+    @tool("change_mac_work", workround.DESCRIPTION, workround.SCHEMA)
+    async def _change_mac_work(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await workround.change_mac_work(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander), manager, request)}]}
+
+    @tool("get_mac_work", workround.GET_DESCRIPTION, workround.GET_SCHEMA)
+    async def _get_mac_work(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await workround.get_mac_work(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander), request)}]}
+
+    @tool("claude_session_read", workround.READ_DESCRIPTION, workround.READ_SCHEMA)
+    async def _claude_session_read(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await workround.claude_session_read(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
     @tool("mac_messages", MAC_MESSAGES_DESCRIPTION, MAC_MESSAGES_SCHEMA)
     async def _mac_messages(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await mac_messages(
@@ -909,6 +926,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         tools.append(_mac_files)
     if mac_messages_enabled():   # Blatbot only, and only with MAC_MESSAGES_ENABLED=1
         tools += [_mac_messages, _imessage_send]
+    if workround.enabled():   # Blatbot only (his Claude sessions switch), MAC_WORK_ENABLED=0 turns it off
+        tools += [_change_mac_work, _get_mac_work, _claude_session_read]
     from . import ledgerfiles
     if ledgerfiles.registered():   # Gondroid: the ledger's files; Blatbot: every file received (filestore.py)
         @tool("search_stored_files", ledgerfiles.SEARCH_DESCRIPTION, ledgerfiles.SEARCH_SCHEMA)

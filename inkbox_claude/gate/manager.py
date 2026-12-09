@@ -3400,6 +3400,12 @@ class GateSessionManager:
         and offer to run it again. It is not retried on its own: a half-finished run may
         already have changed something, and doing it twice is worse than asking."""
         try:
+            from . import workround
+            if workround.enabled():
+                workround.resume_watches(self)   # sessions still changing his files: keep waiting on them
+        except Exception:
+            logger.exception("[gate] could not resume the watches on Claude sessions")
+        try:
             from . import workers
             workers.recover_interrupted()
             for approved in self.store.requests_in_state("approved"):
@@ -3605,7 +3611,7 @@ class GateSessionManager:
         meta = dict(meta or {})
         label = self._recipient_label(target, meta)
         files = []
-        for key in ("attachments", "media", "files", "media_paths", "attachment_paths"):
+        for key in ("attachments", "media", "files", "media_paths", "attachment_paths", "generated_files", "generated_images"):
             v = meta.get(key)
             for item in (v if isinstance(v, (list, tuple)) else [v] if v else []):
                 name = os.path.basename(str(item.get("name") or item.get("path") or item.get("url") or "")
@@ -3626,7 +3632,7 @@ class GateSessionManager:
             facts.append(("Attachments", ", ".join(files)))
         await self.send_to_approver(ownertext.compose(
             "held", "A message waiting for your yes", facts=facts,
-            body=f"Nothing has been sent. This is exactly what would go out:\n\n{text}"),
+            body=f"I would send this to {label}. Nothing has been sent yet:\n\n{text}"),
             kind="approval", ask=req.id)
         return req
 

@@ -17,6 +17,7 @@ mkdir -p "$DIR"
 cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
 cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
 cp "$HERE/../../inkbox_claude/gate/macfiles.py" "$DIR/macfiles.py"   # Blatbot reading this Mac's files (read-only)
+cp "$HERE/../../inkbox_claude/gate/ccwork.py" "$DIR/ccwork.py"   # a session's turns, a file it made (fetched with previews), continuing it
 cp "$HERE/../../inkbox_claude/gate/macmessages.py" "$DIR/macmessages.py"   # this Mac's Messages (reads; a send only after Aaron's yes)
 # Messages is off unless this install says MESSAGES=1: the switch file is the Mac's own consent, apart from the gateway's.
 if [ "${MESSAGES:-0}" = "1" ]; then touch "$DIR/messages.on"; else rm -f "$DIR/messages.on"; fi
