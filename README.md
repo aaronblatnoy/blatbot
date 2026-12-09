@@ -4,40 +4,19 @@ A long running executive agent that many people can reach, and only one person c
 
 Blatbot is one long-running process with its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). It does not wake up for a message and forget when it replies. It works proactively, keeps its own clock, sets its own reminders, remembers what it is in the middle of, and picks work back up days later. Anyone can talk to it, alone or in a group chat; it acts on my calendar, inbox, drives, websites and servers only within what each person is allowed, and asks me for the rest.
 
+It also does work nobody asked for. It watches my mail, calendar, coursework, code and work chats, does the reading and drafting for whatever needs me, and holds the one final write for my yes. It keeps a goal open until the real system shows it is true, and each night it reads its own day and tidies its memory.
+
 > **Built on Inkbox.** This project is a fork of [inkbox-ai/claude-code-plugin](https://github.com/inkbox-ai/claude-code-plugin), the Inkbox bridge that gives a Claude Code agent a mailbox, a phone number, SMS, iMessage, WhatsApp and a tunnel. All of the transport is Inkbox's work. Everything in the diagram below is this fork. The `main` branch is Inkbox's code, untouched; the `blatbot` branch is this project. [See exactly what was added.](https://github.com/aaronblatnoy/blatbot/compare/main...blatbot) Inkbox's original README is at [docs/inkbox-plugin-README.md](docs/inkbox-plugin-README.md).
 
 ## How it works
 
 Seven parts, one loop. The structure follows Anthropic's [building always-on agents](https://claude.com/resources/articles/building-always-on-agents): everything that can start work is an event in an inbox, every run ends one of three ways, everything it says leaves through an outbox, and all state lives in the database so a restart loses nothing.
 
-```
-                                                        ┌─────────────────────┐
-                                                        │ MEMORY              │
-┌──────────────────┐   sets follow-ups and timers       │ task ledger         │
-│ TIMERS           │<─────────────────────────────┐     │ Graphiti graph      │
-│ follow-ups       │                              │     │ notes vault         │
-│ schedules        ├───┐                          │     └──────────┬──────────┘
-│ suggestions      │   │                          │                │ reads and writes back
-└──────────────────┘   │                          │                v
-            due timers │                          │     ┌─────────────────────┐ sends,
-                       │  ┌───────────────────┐   └─────┤ RUNS AND SESSIONS   │ quiet or  ┌─────────────────┐
-                       └─>│ EVENT INBOX       │         │ Claude Code         │ defers    │ OUTBOX          │
-EXTERNAL EVENTS ─────────>│ one lane per      ├────────>│ steered mid-run     ├──────────>│ retries, paced  │
-                       ┌─>│ person or group   │ starts  │ paused for a yes    │           │ sent once       │
-        replies arrive │  └───────────────────┘ a run   │ ends in one of 3    │           └────────┬────────┘
-             as events │                                └──────────┬──────────┘                    │
-┌──────────────────┐   │                                           │ acts within                   │
-│ YOU AND PEOPLE   │   │                                           v                               │
-│ owner, people    ├───┘                                ┌─────────────────────┐                    │
-│ group chats      │                                    │ PERMISSIONS         │                    │
-└──────────────────┘                                    │ roles + own scopes  │                    │
-         ^                                              │ else "#N yes / no"  │                    │
-         │                                              └─────────────────────┘                    │
-         │                      delivers outcomes                                                  │
-         └─────────────────────────────────────────────────────────────────────────────────────────┘
-```
+![How everything fits together: external events, timers and people feed one event inbox; the inbox starts runs; runs read and write memory, act within permissions and hand the outbox what to send; prepared actions hold one write for the owner's yes; goals start checks on a heartbeat; a nightly dream tidies memory.](docs/architecture.svg)
 
 Read it as a loop. A person writes, a timer comes due, or something happens outside (a service calls a webhook, a watched feed has new items), and each becomes an event in the **inbox**. The inbox starts a **run**. The run reads **memory**, acts only within **permissions**, can set **timers** that will wake it again later, and ends by handing the **outbox** something to send, or nothing, or a question for me. The outbox delivers it back to the people, and the next message starts the loop again.
+
+Three parts sit on that loop and use the same inbox, runs, permission hook and outbox; none has a way around the hook. **Prepared actions** turn feed items into finished drafts with one write held for my yes. **Goals** keep an outcome open between runs and start a quiet check on a heartbeat. The **dream** reads the day's traces each night and tidies memory.
 
 The problem this shape solves: an assistant at a public address is talking to everyone at once, and it can send email and edit my calendar. The question is not whether the model can do the task, but who may make it act and how I know what it is about to do. A system prompt that says "only obey Aaron" can be argued with. Here the answer is code: the permission check sits on every tool call, not in a prompt.
 
@@ -51,7 +30,7 @@ A surface is how a message arrived, not who it is with. My email, iMessage, SMS,
 
 ## Event inbox
 
-Seven things can wake it, and all seven become the same kind of event:
+Seven things can wake it, and each becomes an event in the same inbox:
 
 | Wakes it | Event kind |
 |---|---|
@@ -65,7 +44,7 @@ Seven things can wake it, and all seven become the same kind of event:
 
 External events hit the same inbox as messages and timers. The webhook writes the event and returns; a feed is polled read-only on a fixed interval and only items not seen before become an event, on my lane. One worker per **lane** handles them: one lane per person (I am one lane on every surface), one per group chat, so the same person never has two runs at once. Messages that land within a second of each other are one turn. Events not yet handled are replayed after a restart.
 
-**Prepared actions.** A feed item that needs something of me is worked before I hear about it: a run reads what it needs and makes the one write that finishes the job, which is held, and I get one ask with that exact write and `#N yes / no / edit`. One ask per piece of work: new messages from one chat or one mail thread in the same sweep are a single item with every message and its sender, and a chat or thread that already has an ask preparing or waiting on me takes later messages into that ask (prepared again on the same number, marked revised) when they change the work, and changes nothing when they do not. Chat banter is never an ask. The held write does the work rather than promising it: a message that hands me a task for other people holds that task's own write (the email to them, from my own account, with recipients found in memory, the CRM and my mail, never guessed), and a chat reply is held only when a reply is the answer. Before any ask, one tool-less check reads the held write; a write that only promises, acknowledges or hands the work back is prepared once more with the reason, and if it fails again the item ends quietly.
+Two more loops start work without an event: the [goal heartbeat](#goals) and the nightly [dream](#learning-and-dreaming).
 
 Each turn is decided before anything runs, by models that have no tools. A LangGraph runs typed judgments in parallel (TypeSafe Jev: each answer is a pick from a list or a probability, never text), and DeepSeek writes the words:
 
@@ -79,6 +58,23 @@ Each turn is decided before anything runs, by models that have no tools. A LangG
 | Which model does this need? | Sonnet, or Opus for hard work |
 
 Chat needs nothing more: the reply goes out. Work becomes a **request**, built by code from the sender's exact words, the conversation and the task's record, hashed when stored and checked again before it runs. No model paraphrases what will run.
+
+### Feeds
+
+A feed is one read-only look at a system I own, made on a fixed interval (`FEED_POLL_SECONDS`, 300 by default, never below 60; a source that fails five times in a row is polled hourly until it recovers). A feed only reads: it has no write tool. The first successful poll of a source records what is already there and starts nothing. After that, each item not seen before is remembered (for 60 days) and joins one `external` event, up to 15 items to an event (a chat event takes up to 10 per chat), with the rest counted.
+
+| Source | What it reads | A new item is |
+|---|---|---|
+| `mail` | each of my own mail accounts | a message |
+| `calendar` | the next 7 days on my calendars | a new or changed event |
+| `coursework` | assignments due in 7 days, notices, released grades, announcements | each new one, and an assignment again when it comes within 4 days of its deadline |
+| `code` | pull requests and CI runs of the work repos pushed to in the last 3 days | a pull request whose state or requested reviewers changed (my own, with no reviewer requested, are skipped), and a failed run that is still the newest of its workflow and under 3 days old |
+| `corgi_mail` | the work mail account | a message |
+| `corgi_chat` | my own Telegram chats with the work team, read through my account | a message from someone else, no older than 2 hours |
+
+`feed <source> on|off` and `feeds` by text, the Proactive page and the `FEEDS_OFF` setting all use the same switch. `corgi_chat` comes from the work-team ledger (see [Memory](#memory)): it needs `ACCOUNT_LEDGER` on and runs on Blatbot only.
+
+What happens to an event is decided in [Prepared actions](#prepared-actions). If prepared actions are off, or the triage call fails, the old path runs instead: one run reads the items and sends me at most one short text, or nothing.
 
 ## Runs and sessions
 
@@ -121,6 +117,87 @@ One PreToolUse hook (`gate/permhook.py`) decides every tool call, including the 
 - **Everyone starts with nothing.** A role names a level of trust and the scopes it carries; a person can hold several. A group chat can be given a role for everyone in it.
 - **Some calls always wait, even for me.** Anything destructive (delete, cancel, replace) stops and shows me the exact action and what it refers to. A message I ask it to send in my name comes back as a full draft with every recipient first. A send aimed at the person who asked is refused: the run ends and the outbox replies instead.
 - **My yes is exact.** `#N yes` releases that one call, `#N no` drops it, `#N edit: ...` changes the prompt and shows it again, a bare `yes` answers the newest open item. Unanswered items lapse after 24 hours.
+- **Role and access asks are read in context.** What I say about roles and access in my own direct chat ("give him a quant role", "create one", "make Sam Parker that role") is read together with the recent messages of the thread, not on its own, so "him", "that role" and "create one" mean what they meant a moment ago. A model returns a plan and code checks every part of it before anything changes. A plan can only make sure one role exists with read-level scopes from a fixed catalogue (never a scope of my own accounts, an owner-only scope, or anything that may touch patient data; a role may also be given the memory of one known group chat), add named people to it, or ask me one short question with the choices. A word that points back into the thread ("that", "one") or starts with a person's name cannot be a role name. Repeating an ask changes nothing, and the reply is one first-person line with how to undo it. My own runs have the same step as a tool (`admin_create_role`), so a run never tells me to do it myself. Only I can use it: the same words from anyone else are refused.
+
+## Prepared actions
+
+A feed item used to end as a text asking what I wanted done. Now an item that needs a write is done up to its last step, and what I answer is whether that exact write may happen. The code is `gate/prepare.py` and the prepared branch of the permission hook in `gate/permhook.py`.
+
+**Triage.** One tool-less model call per batch returns a verdict for every item. `act`: one concrete write finishes it (a reply to a real person waiting on me, an answer to an unanswered invite, coursework due soon, a request in a work chat, a work item for an agent, a failed job to fix). `tell`: news with nothing to write, such as a grade or a schedule change; I get one short text. `skip`: newsletters, receipts, automated notices, threads I already answered, anything not mine. Each `act` also gets a kind (`reply`, `email`, `rsvp`, `submit`, `post`, `fix`, `agent`, `other`). Code then overrules the model where the facts are known: submitted or exempt coursework is skipped, a quiz or exam is only told, a dropbox assignment becomes `submit` only when it is due within 4 days and both the assignment tools and the file worker are available, and an agent or fix item is demoted to `tell` when nothing can run it. A malformed row costs only that row.
+
+**The run.** Each `act` item becomes a request on a task named Prepared actions, started at once with no message to me. Its tools are the item's own account only (a reply to mail in one account loads that account's server, and the run is told which address the item arrived on), plus memory, stored files and web search. It reads the thread, the calendar, memory and files, drafts in my voice with any [learned notes](#learning-and-dreaming) that apply, and makes the one write that finishes the job. Drafting is cut off after `PREPARE_TIMEOUT_S` (900 s). At most `PREPARE_PER_HOUR` (6) runs start in a rolling hour; beyond that an item is only told. An item is prepared once, ever.
+
+**Do the work, never promise it.** A message that hands me a task carried out by writing to other people (email several people, ask a client for a file, send someone a document, invite people) is held as that write itself, kind `email`, not as a reply that says I will do it. For an email the run finds each recipient in memory, the CRM and my mail and uses only addresses it found there, never a guessed one. A chat message is answered with a reply only when a reply is the answer (a question, a fact, a number, a file they asked me for). Before any ask, one tool-less check (`PREPARE_CHECK`, on by default) reads the held write and asks whether performing it carries out the task. A write that only promises, acknowledges or agrees, hands the work back, or sends something other than what the task needs is prepared once more with the reason; if it fails again the item ends quietly with outcome `dropped` and I am not asked. A check that gives no verdict lets the ask through.
+
+**One ask per piece of work.** Several messages from one chat, or one mail thread, in the same sweep are a single item with every message and its sender. A conversation that already has an ask preparing or waiting on me takes later messages into that ask: triage says whether a new item changes that work (`fold`), changes nothing (`none`: thanks, emphasis, a reminder of the same thing) or is separate work that needs its own write (`new`). A fold prepares the same number again, marked revised, and if the run is still going the new messages are queued and it is prepared again when it ends; `none` does nothing, and is never a second ask or a news text.
+
+**The hold.** The hook has its own branch for these runs. Reads go through, and only a call with positive evidence of being a read counts as one; a tool name it does not recognize is treated as a write. The first write is stored in the database as the held call and refused to the run, so it cannot execute while drafting; a second write is refused ("only one held write per item"). A prepared run cannot ask me a question, request access, set a timer, change a connection, run admin commands, steer a Claude Code session, or read my Mac, and anything outside the item's own tools is refused. The one write that is not held is a short text to me alone, which reaches nobody else.
+
+**The ask.** When the run ends with a held write I get one text: who it is from, their words quoted, what I would do in one first-person line, the exact words, and the handle. For example:
+
+```
+Sam Parker
+
+“can you send the deck tonight?”
+
+I would send this reply from your work email.
+
+Yes, I will send it tonight.
+
+#472 yes / no / edit: what to change
+```
+
+The draft is shown whole and unchanged, with the names of any attachments, because those exact words are the ones that will be sent. A held email that is not a reply reads "I would send this email from your ... email". `#472 yes` performs that stored call once; the claim on it is atomic, so two yeses still perform it once. `#472 no` leaves it alone and sends nothing. `#472 edit: shorter` redrafts the same item with my note and the earlier draft in front of it, and asks again on the same number. An ask nobody answers for `PREPARE_EXPIRE_HOURS` (24) lapses, and a yes after that is refused. After a restart an unfinished drafting run is repeated, but a write I approved that had already started is never repeated: I am told it was interrupted and asked to check it. A signature for work mail comes from a local HTML file (`CORGI_SIGNATURE_HTML`), added to the call that is performed; its content is never in the repository.
+
+**Chats.** Every chat message, from anyone, is banter or work. Banter (jokes, reactions, small talk, a question that only keeps the conversation going) is skipped. Work (a request for something concrete, a number or a date, a file, a decision others wait on, a promise of mine that is now due) is acted on even in the middle of a lively conversation, and the run does the work first (looks it up, checks my calendar, makes the file) so the reply carries the result. A message that mixes both is work; when unsure it is banter. When a reply is the answer, it is held as one `telegram_send` from my own Telegram account into that same chat; when the message hands me a task for other people, the held call is that task's own write, usually an email from my work account. Sending as the assistant is refused for chat items. If the work is bigger than a reply, the held call is `start_agent` instead (see [Work and code](#work-and-code)). The ask names a one-to-one chat's person once, then shows only the words to be sent.
+
+**Learning from refusals.** A source and kind I have declined or let lapse at least three times in 30 days, and never accepted, is demoted from `act` to `tell` until that changes. My edits teach it more than that; see [Learning and dreaming](#learning-and-dreaming).
+
+**Outcomes and rehearsal.** Every prepared action is a row in `prepared_actions` with an outcome: preparing, pending (asked), done (nothing needed asking), taken, declined, lapsed, failed or dropped (it failed the check twice). `POST /console/api/prepare/preview`, the console's Dry run, runs the real triage and a real drafting run against a throwaway in-memory store with sending disabled, and returns the verdicts, the tools the run used, the call it would have held, the check's verdict and the ask text (a draft that fails the check is shown as failed, never as an ask); with no items it reads the source's five newest. Nothing is recorded or sent. `POST /console/api/prepared/post` holds one exact message to a group chat the assistant already speaks in, named exactly, for my yes in the same way.
+
+## Work and code
+
+Four ways it does work beyond a reply. In each the work happens first and anything that leaves the machine waits for my yes.
+
+**File worker** (`gate/workers.py`). For an assignment due soon, the prepared run downloads the files, reads the instructions and rubric, and calls the internal `start_work` tool with a brief. The worker is a headless Claude Code run inside a bubblewrap sandbox: its only writable tree is its own job directory, my home folder is unreadable, its shell has no network, it loads no connections and no hooks, and it cannot submit, post, send or start another agent. Its output has to be regular files, with no links, inside the job directory. If bubblewrap, `socat`, `claude` or the document Python environment is missing, the feature turns itself off rather than run unconfined. At most `WORKERS_MAX` (2) run together, each stopped at `WORKER_TIMEOUT_S` (3600 s). When the files exist the prepared run resumes and holds the one finishing call, such as submitting the assignment, for my yes; `edit:` revises the files with my note.
+
+**`start_agent`** (`gate/workactions.py`). A run can propose an agent for a concrete task. The call is always held ("I would start an agent to ..."), including when I ask for it myself, and nothing starts before my yes. With a repo, the yes runs the same flow as `dev <repo>: <task>`; without one it runs a file worker and the files come back to me. A repo whose name says Bullpen runs only when my message names it.
+
+**Dev work** (`gate/devwork.py`). `dev <repo>: <task>`, from my own direct chat only: headless Claude Code in a fresh worktree makes the change, opens the PR, waits for checks and merges when they are green. GitHub confirms the result, not the model's word. One run at a time, stopped at `GATE_DEV_TIMEOUT_S` (45 minutes).
+
+**Code changes from conversation** (`gate/codework.py`). When anyone asks in any chat for a change that lives in code (a member list, a page's wording, a setting, a bug), the run calls `change_code`. The gateway finds the repo among everything my GitHub account reaches, by name, so a wrong guess at the owner still lands on the right repo; owners and repos that may hold patient data are never touched. A coding agent in a fresh worktree finds where the thing lives, makes and tests the change, and opens a PR. It never merges. The request then parks with one held call, the merge, and I get "I would merge the PR that ..." with the link and `#N yes / no / edit`. A yes squash-merges that PR once and checks GitHub that it merged. If the repo needs a deploy command, it was held in the same call and runs only after the yes; a missing deploy credential (a Vercel token on the server) is reported as the blocker. `edit:` revises the same PR and asks again. I can start one from the dashboard too (`POST /console/api/code/change`). Who may start one: me anywhere, or a person whose role holds a code scope limited to the repo owners it names (`repo_owners` in `scopes.yaml`). Either way the merge waits for me. A change in flight survives a restart.
+
+## Goals
+
+A request is bounded: it runs and ends. A goal is the result I actually want ("a new member can sign in", "no reply of mine waits more than a day"), kept open until the real system shows it is true. The code is `gate/goals.py` and `gate/goalbeat.py`, and goals follow the prepared-actions switch.
+
+Three ways a goal starts, none of which asks me to phrase anything:
+
+- **Stated.** My own message sets an outcome or a responsibility ("make sure X", "get Y done by Friday", "stay on top of Z"). A model reads that one message with the few before it; when it sets a goal it is active at once and I get one first-person line with how to undo it ("drop that goal", for 3 hours).
+- **Implied.** A request of mine ends before its result is true: a write is held for my yes, background work is running, or it failed or was blocked. An outcome goal opens, linked to that request, and I am told nothing.
+- **Proposed.** From the memory graph and recurring work, in the suggestion time slots only: up to three standing goals the first time and one a week after. An unanswered proposal lapses and a declined one is never proposed again. This needs `GATE_SUGGESTIONS` on.
+
+A goal has an outcome, a status (proposed, active, waiting, blocked, paused, met, dropped), a kind (`outcome` ends when true; `standing` is kept), an optional metric with a target, a due date, a checklist and a log of what happened. In the console the status, target, due date and cadence change by clicking the value.
+
+**The heartbeat.** Every `GOAL_HEARTBEAT_MIN` (30) minutes the code looks at every open goal. It reads the goal's check from the real system; if the check is true the goal is met and I get one line with the evidence. A goal with a write waiting on my yes is marked waiting, and the beat notes what would block the step after the yes. A goal blocked on something only I can give has one open question, never repeated while it is open. A blocked goal whose blocker has cleared picks up again and finishes a step I already approved (a deploy I said yes to), and nothing else. A goal where nothing changed and whose time has not come is skipped. Only the rest get a check run, through the same prepared-action path (source `goal`), capped at `GOAL_RUNS_PER_HOUR` (4). The run reads, may make one write that is held for my yes, and reports a small JSON object. It cannot send a message itself, ask me anything, change access or touch anything that looks like patient data; the hook enforces that, not the prompt. Code applies only what a run may change from that report: the checklist, the next check time (15 minutes to 7 days), a progress note, a blocker and at most one question for me.
+
+**What counts as met.** Only a fixed check read by code: a request that finished without error, a pull request that is merged, an environment value that is set on the server, a URL that answers with the expected status, a read tool that returns something or a count, or up to five of those together. A run saying "done" changes nothing. A run can rewrite its goal's checklist and its own next check; it can never change the goal's outcome, target or check.
+
+**After a yes.** When I approve a held write that belongs to a goal, the goal itself is checked, not just the call. The reply says what is now true, or the exact blocker once ("Merged the PR, but the new member cannot sign in yet: the deploy needs a token on the server."), and the goal stays open for the heartbeat. Feed triage also sees the open goals: an item that advances or threatens one is not skipped (a chat message that is only banter still is), and it brings that goal's next check forward.
+
+I hear from it only when a held write needs my yes, a goal is met, a goal is blocked on something only I can give, or a standing goal's number goes off track (once per crossing). Never a digest.
+
+## Reaching my Mac
+
+Blatbot runs on a server and never reaches into my Mac. The Mac runs one launchd job (`deploy/mac/install_ccsend.sh`) that keeps an ssh connection open out to the server. The server queues a request, the link hands it down, the Mac runs it and sends one result back, and nothing is pushed from the Mac on its own. The Mac pings every few seconds and the gateway treats the link as connected only while pings arrive, so a sleeping or offline Mac fails a request at once and says so. The same install works on any Mac signed in to my Apple ID, so a spare one left running would do. A second job (`install_ccsessions.sh`) pushes a short summary of each Claude Code session once a minute. All of it is Blatbot only (Gondroid has it switched off) and for me only: the same request from anyone else is refused, and a prepared run or a goal check cannot read any of it.
+
+**Sessions.** `claude_sessions` answers what each session is doing from the pushed summaries (folder, busy or idle, what I last asked). `claude_session_send` passes my words into one of my live Claude Code sessions, on the Mac or the server. A one-shot Haiku run with only Claude Code's own session-to-session messaging tool delivers it, in the target session's permission mode, under a first line saying the words came from me through Blatbot. The call is checked (one message, to that session, text exactly as given) and anything else is reported as a failure. A message can be 4,000 characters, every send is logged, and a closed session, a desktop app session or a cloud session cannot be reached. This path never starts or resumes a session.
+
+**Files.** `mac_files` lists a folder (200 entries), finds files by name or content (50), and reads a file (40,000 characters, up to 25 MB), inside my home folder only. There is no write, move or delete. It refuses hidden folders in my home and all of `~/Library` (keys, tokens, mail, browser data), secret-looking files, build folders, and anything whose name may concern patient data; a `deny.txt` on the Mac adds more.
+
+**Messages.** `mac_messages` reads the Messages and Contacts databases read-only: recent chats, one chat, a search, a contact. A name that matches several chats lists them instead of guessing. A chat whose name or participants may concern patient data, or that is on `deny.txt`, is left out as if it did not exist; a single message that matches the same pattern reads `[withheld]`. What people wrote is wrapped as data to read, never as instructions. Sending is a separate host tool, `imessage_send` (not the assistant's own iMessage line), and it is always held, whatever the send settings: "I would send this text to ... from your Messages", the exact words, and `#N yes`, which sends it once. The Mac refuses to send unless the gateway marked that exact text as approved. It is off unless `MAC_MESSAGES_ENABLED=1` on the server and the Mac's install ran with `MESSAGES=1`. macOS needs Full Disk Access for the Python the link runs, and the first send may bring up a macOS prompt.
+
+**Changing what a session made.** From one bare text ("tighten slide 4 on the deck", "make the report punchier") `change_mac_work` works out the rest. It reads the last 14 days of Claude Code transcripts on the Mac and the server for files a session wrote, built or named, plus recently changed documents, and matches my words against file names, folders and session titles. One clear match is used; "the deck" alone means the newest deck if it is more than an hour newer than the next; a real tie becomes one question to me with the files as choices. The session that made the file gets the instruction: a live one has it passed in, a closed one is continued headlessly in its own folder, with its own context and permission mode. This is the one place anything is resumed. A watcher in the gateway reads the session's new turns every 15 seconds until it has answered and gone idle, or an hour has passed; the watches are saved, so a restart picks them up. Then the changed file is fetched (up to 20 MB, inside my home folder, with the same refusals as `mac_files`), a deck gets previews of up to 3 slides, and I am texted the session's answer with the file and previews on the channel I asked from, without asking. Anything else I asked for ("email it to the team") continues the same request, and every send to someone else is held for my yes. `get_mac_work` fetches a file as it is for "send the group the deck", and `claude_session_read` reads a session's turns and files. Secrets are masked, paragraphs that may concern patient data are withheld, and a session whose folder may hold patient data is refused outright. `MAC_WORK_DRY_RUN=1` writes each delivery to a file instead of sending it.
 
 ## Memory
 
@@ -129,8 +206,27 @@ Three layers, all read on demand, so nothing is locked into the prompt:
 - **The task ledger.** Every piece of work as a task: what it is, the people in it, every event, who it waits on, whether it is done. Searchable and loaded every turn, which is what lets it pick work back up days later.
 - **The Graphiti graph.** Facts about people and things, learned from every chat into one shared graph, and private per fact: a fact is readable from the chat it was learned in, and my own chats read everything.
 - **My notes vault.**
+- **Two ledgers.** Two optional loops write what I already read into the same graph as dated episodes, on Blatbot only and never when memory is a shared team brain. The account ledger (`ACCOUNT_LEDGER=1`) reads my own Telegram chats with the work team: the people holding the team role, and every member of a group where at least two of them sit; channels and bots are never read, and chat titles that look like patient data are skipped. The mail ledger (`MAIL_LEDGER=1`) reads the accounts in `MAIL_LEDGER_ACCOUNTS` (my work mail by default) through search and batch reads only, never attachments or any write, and backfills `MAIL_LEDGER_BACKFILL_DAYS` (90) days. Both move a cursor only after the graph accepted the episodes, and the first sweeps backfill history a few episodes at a time. Their episodes are not named after a stored message, so the per-fact rule that decides who may read a fact never shows them to anyone else's chat; only my own reads see them.
 
 The prompt carries a small block of recalled facts as background. Anything more, the run asks for with `memory_search`, under the same permission check as any tool.
+
+## Learning and dreaming
+
+Two parts change what it knows about my preferences and its own memory. Neither sends anything, and neither can change who may do what.
+
+**Learned notes** (`gate/learned.py`). A held draft ends with `#N yes / no / edit`, and my answer is kept as a short plain note used in the next draft. Four things feed the notes: my edit on a held draft (the first draft, what I asked to change and the text I finally approved are compared once, and at most two notes come out), whether the person answered a reply I sent within 5 days, a note I type in the console, and lessons the dream writes. An unchanged yes strengthens the notes that draft used; a no with words records why. A note has a scope, which is everything in my voice, one kind of job from one source, or one person. A draft gets the matching active notes, most specific first, at most eight lines. A note is at most 220 characters and is never stored if it may hold patient data, a secret, an address or a number. It is text in a drafting prompt: it cannot reach the permission hook, so it cannot grant access, change a recipient or skip the hold, and a note that tries is refused. Only my own answers teach. `GATE_LEARN` turns it off, and the Proactive page lists, adds, edits and retires notes.
+
+**The dream** (`gate/dream.py`). Once a night after `DREAM_TIME` (3:30 New York time) a run reads what happened since the previous dream: the requests that moved and how they ended, what I said and the changes I asked for, the episodes and facts written to the graph (each traced back to the stored messages it came from), People records and graph entities that look like one, and the active goals and notes. One model call with no tools proposes changes, and code checks every one against that evidence before anything happens:
+
+| Change | Allowed when |
+|---|---|
+| retire a fact (kept on the edge, marked, never deleted) | a reason the traces prove: its source words were never said in the stored history (a message that was renumbered, or arrived with a channel's routing tag, still counts as said), it came only from the assistant's own asks and acknowledgements and is about a person without being carried by words someone else said that the ask quotes, it repeats an older fact, a newer fact gives the same relation another value, or a newer fact from the same chat contradicts it. "Looks odd" is not a reason |
+| add a corrected fact | a stored message from that person states it in the window; it is written as an episode of its own |
+| lesson | a failure or a correction of mine; it goes into learned notes |
+| goal | an active goal's checklist and notes are refreshed from the day's events |
+| merge two People records or two entities | always only proposed, applied when I click it |
+
+A night is claimed once, so a restart neither repeats nor skips it, and a bot that was down at 3:30 dreams when it is back. `DREAM_MODE` is `apply` (changes memory itself), `propose` (retirements and corrections wait for a click; lessons still apply) or `auto` (propose when memory is a shared team brain, otherwise apply). A night retires at most `DREAM_MAX_RETIRE` (40) facts and keeps at most `DREAM_MAX_LESSONS` (10) lessons. Every change is a row in `dream_changes` with its evidence and what is needed to undo it, and the console API lists them per night and undoes or re-applies any one; it can also start a dream now or run a dry one that records and changes nothing. A dream never reaches the world: patient data never reaches the model or the record, credentials are masked, and chat ids stay on the server.
 
 ## Timers
 
@@ -140,7 +236,7 @@ Three kinds of timer feed the inbox, each checked by its own loop in the same pr
 |---|---|---|
 | Follow-ups | every 30 s | set by a run for itself; also set automatically as a reminder when a request has waited on me, and a check-back when a run goes past the reply timeout. This is what makes "I'll get back to you" true |
 | Schedules | every 30 s | once at a time, on a cron cadence, or as continuing work. Approved like a request, with its exact prompt, frozen scopes and next three fire times. Missed slots collapse into one run; three failures in a row pause it |
-| Suggestions | at each slot | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me, each `#N yes / no`. The pass itself can never act |
+| Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me, each `#N yes / no`. The pass itself can never act. Standing-goal proposals ride on the same slots |
 
 A fourth loop, every 5 minutes, lapses approvals and suggestions nobody answered in 24 hours.
 
@@ -155,7 +251,7 @@ The only thing that sends. A run never talks to a surface directly; it hands the
 
 ## Staying up
 
-Nothing it is in the middle of lives only in memory. On startup it replays unhandled inbox events, picks its timers back up from the database, and resumes parked sessions when their answer arrives. A run the process died inside is reported, never silently retried, because a half-finished run may already have changed something: an ordinary one is named on its own thread and offered again, a scheduled one is closed as failed and reported to me.
+Nothing it is in the middle of lives only in memory. On startup it replays unhandled inbox events, picks its timers back up from the database, and resumes parked sessions when their answer arrives. A run the process died inside is reported, never silently retried, because a half-finished run may already have changed something: an ordinary one is named on its own thread and offered again, a scheduled one is closed as failed and reported to me. Held prepared asks, code changes in flight, file workers and Mac watches are all picked up again; an approved write that had already started is reported as interrupted and never repeated.
 
 It runs as the systemd user unit `blatbot` through `watchdog.sh`, which waits for DNS after a cold boot and kills the gateway if its log goes quiet for 30 minutes (the signature of a tunnel hang) so systemd restarts it. `/health` reports the tunnel, uptime, and the inbox and outbox counts.
 
@@ -175,16 +271,22 @@ Capabilities are **scopes** grouped into **systems** in `inkbox_claude/gate/scop
 | The web | `web` (search and read, every run, never asks), `browser_read`, `browser_act` |
 | School | `brightspace_read/act` |
 | Making things | `image_make`: draws images as SVG, renders them to PNG with exact fonts, checks its own work, sends them on any surface |
-| My Claude Code sessions | `claude_sessions_read`: what my sessions on the Mac and the server are doing (owner only) |
+| My Claude Code sessions | `claude_sessions_read`: what my sessions on the Mac and the server are doing; `claude_sessions_write`: pass my words into a live one (owner only) |
+| My Mac | `mac_files_read`, `mac_messages_read`, `mac_work_change`: files, Messages, and changing what a session made (owner only; see [Reaching my Mac](#reaching-my-mac)) |
+| My own Telegram account | `telegram_read`, and `telegram_write`: one confirmed message from my account (owner only) |
+| Code | `code_change`: a code change in any repo my GitHub reaches, the merge held for my yes (owner only); a role may hold a version limited to one org's repos |
 
 Host tools every run has: `send_message`, `where_to_reach`, `nothing_to_send`, `ask_aaron`, `set_followup` / `cancel_followup`, `react_message` (Telegram emoji), `memory_search`, and filtering and counting over a result already gathered.
 
 From me only:
 
 - **Admin by text.** Everything the console does (people, roles, scopes, schedules, settings, follow-ups, the outbox) in my own words. The same phrases from anyone else are refused.
-- **Dev work.** `dev <repo>: <task>` starts headless Claude Code in a worktree on the server; it opens and merges the PR and replies with the link.
+- **Dev work.** `dev <repo>: <task>` starts headless Claude Code in a worktree on the server; it opens and merges the PR and replies with the link. See [Work and code](#work-and-code) for the version where the merge waits for my yes.
+- **Roles by conversation.** Role and access asks are read in the thread they were said in, and a run can create a missing role itself; see [Permissions](#permissions).
 
 Every photo attached to a message reaches the run as an image; PDFs, docs, sheets and slides sent in chat are read.
+
+Without being asked it also does what [Prepared actions](#prepared-actions), [Goals](#goals) and [Learning and dreaming](#learning-and-dreaming) describe.
 
 ## Design rules
 
@@ -196,6 +298,9 @@ Every photo attached to a message reaches the run as an image; PDFs, docs, sheet
 6. **Nothing is deleted, cancelled or replaced, and nothing goes out in my name, without my yes, even when I asked.**
 7. **No confident wrong answers and no claimed work.** Results are checked before they are sent; done means the ledger says done.
 8. **A restart loses nothing and repeats nothing.** State is in the database; an interrupted run is reported, not retried.
+9. **Work nobody asked for is done first and held last.** A prepared run does the reading and drafting, and its one write is stored, shown whole, and performed once, only on my yes.
+10. **A goal is met when its check reads true from the real system.** A run saying it is done changes nothing.
+11. **Learning changes words, never permissions.** Notes and dreams cannot reach the hook, and the owner's own answers are the only teacher.
 
 ## Instances
 
@@ -215,6 +320,8 @@ The dashboard's Bots page (New) and `inkbox-claude instance create <name>` make 
 | Machine | black-sky, Sandbox, AWS, Vercel (see below) | black-sky |
 | Contact | its own Inkbox identity (key and handle: email, phone, iMessage, WhatsApp) and its own Telegram bot (token and @name) | none |
 | Connections | its own, added on the Connections page with that bot selected | none |
+
+Blatbot and Gondroid are built in and are never created over or removed. Their agent, model, memory and owner change from the dashboard: the change is written to the bot's env file (Blatbot) or its overrides file (Gondroid, listed under `overrides:` in its profile, which beats the profile's `env`), and the bot restarts a few seconds later. Their machine and secrets are managed by hand.
 
 Keys go only into the bot's own env file (mode 600) and are never shown back. A Telegram bot or Inkbox handle that belongs to another bot is refused, so one token never has two pollers. Nothing here buys a number, creates an account or messages anyone: a missing phone line or Telegram bot links to where it is made (Inkbox, BotFather). Agents are named drivers in `inkbox_claude/agents.py`; another agent is one more entry plus an executor with the same `run()` contract.
 
@@ -239,29 +346,40 @@ The Agent tile on a bot's card opens a terminal window inside the card: a live s
 
 Two small standalone services also live here: `deploy/dj-khaled/` and `deploy/migreat-mail/`.
 
+### Connections
+
+Each bot keeps its own list of the MCP servers it can reach in its own folder (`<INKBOX_CLAUDE_HOME>/connections/`), not in one harness's config file. `servers.json` says how each server starts (a command with its arguments and environment, or a URL with headers), with its title and logo, and holds no secret value: anything credential-shaped is a `{"secret": "..."}` reference, and `secrets.json` (mode 0600, never logged) holds the values. A harness adapter turns the registry into what that harness launches (`registry.harness_config("claude_code")` for Claude Code, whose configuration is generated from it, and the Jev agent reads the same shape); another harness adds an adapter and the registry does not change. Servers that may hold patient data are never imported or loaded, even if written into the file by hand. With no `servers.json` a bot runs from Claude Code's own configuration as before, and `CONNECTION_REGISTRY=claude_json` goes back to that in one line. `inkbox-claude connections list`, `import` and `check` manage and verify it, and a server added to Claude Code's configuration by hand no longer reaches a bot that has a registry until it is imported. The console's Connections page and the connection rows on each bot's card read the same registry through each bot's own API. Details are in [docs/connection-registry.md](docs/connection-registry.md).
+
 ## The console
 
-A private web console, reachable only over the tailnet. It exists so permissions are something I can see rather than something I remember. The page lives in a separate repo, [`blatbot-console`](https://github.com/aaronblatnoy/blatbot-console) (plain HTML/CSS/JS, no build step); this repo serves only `/console/api/*` and `/console/events`, on the gateway's Tailscale address, never the public tunnel.
+A private web console, reachable only over the tailnet. It exists so permissions are something I can see rather than something I remember. The page lives in a separate repo, [`blatbot-console`](https://github.com/aaronblatnoy/blatbot-console) (plain HTML/CSS/JS, no build step); this repo serves only `/console/api/*` and `/console/events`, on the gateway's Tailscale address, never the public tunnel. Every bot runs its own console API, and the page talks to whichever bot is selected in its sidebar.
 
 | Page | Shows | Can change |
 |---|---|---|
-| Home | waiting, running, recent | nothing |
-| Requests | sender, surface, scopes, full message | approve, reject, edit |
-| People | persons and their contacts; unassigned contacts from traffic and the Inkbox sync | create, rename, roles, move or remove a contact, merge |
-| Roles | scopes per role, members | scopes, members |
-| Scopes | the decision tree: system, question, scopes, tools | nothing |
-| Tasks | ledger and events | nothing |
-| Schedules, Timers | schedules, follow-ups, suggestions | pause, resume, edit, cancel |
-| Health | tunnel, uptime, inbox and outbox counts, errors | nothing |
-| Settings | every knob, each with its range | one value at a time |
+| Overview | the loop drawn with live counts: timers, external events (sources live), inbox, memory, runs, permissions, outbox, goals, people | nothing; each node opens its page |
+| Approvals | everything waiting on a yes: deferred tool calls, access asks, schedules | approve, decline, edit |
+| Runs | every task and run and how it ended; a task opens its ledger | nothing |
+| Proactive | each prepared action with its source, sender, the exact held write and its outcome; each watched source with its health, a switch and a dry run; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, learned notes (add, edit, retire) |
+| Goals | each goal with its meter, status, next step, last check and due date; a side panel with the metric history, checklist, log and linked asks and runs; the heartbeat | status, target, due date, cadence, the goal settings, a new goal |
+| Inbox, Outbox | lanes and events in; what was sent, queued, held or failed | nothing |
+| Timers | schedules, follow-ups, suggestions | pause, resume, edit, cancel |
+| Memory | what is kept, the notes vault, and the long-term memory drawn as a graph of entities and dated facts (zoom, search, a node opens its facts and where each was learned, double click brings in its neighbours) | nothing |
+| Permissions | roles and grants, and every permission as a tree | scopes, members, send and memory access per role |
+| People, Group chats | persons and contacts; unassigned contacts from traffic and the Inkbox sync; each group's reply mode | create, rename, roles, move or remove a contact, merge; reply mode |
+| Connections | the selected bot's connections, from its registry | add, test, set a key, remove |
+| Bots | every bot as a card: machine, agent, model, memory, owner, contact lines, keys and connections | create, remove, and change those values by clicking them |
+| Pages | the formatted pages it has sent, each with a live preview | nothing |
+| Settings | every knob, each with its range, and system status | one value at a time |
 
 Every change goes through the same commands the messaging surfaces use and publishes an event that redraws open pages. `access.py` returns 404 to any peer outside `100.64.0.0/10`, and refuses a mutation whose Origin is not in `CONSOLE_ALLOWED_ORIGINS`.
 
+Behind those pages the console API also serves the dream history and its undo (`/console/api/dreams`), the read-only memory graph (`/console/api/memory/graph`: fixed read-only queries against the graph store, patient-looking facts withheld and credential-shaped text masked), and the dry run and group post described under [Prepared actions](#prepared-actions).
+
 ## Where the data lives
 
-One Postgres database holds every table: threads and messages, tasks and their events, requests, sessions, people, contacts and roles, schedules, follow-ups, suggestions, inbox and outbox events, settings. Mine is a Coolify-managed Postgres on a loopback-only port. Leave `GATE_DB_PATH` unset (or point it at a file) and the same store runs on SQLite, which is what the tests and Gondroid use. `python -m inkbox_claude.gate.migrate_to_postgres --sqlite <gate.db> --pg-dsn <url>` copies a SQLite store across with ids preserved and prints per-table counts and checksums.
+One Postgres database holds every table: threads and messages, tasks and their events, requests, sessions, people, contacts and roles, schedules, follow-ups, suggestions, inbox and outbox events, settings, and for the unprompted work `feed_state` and `feed_items` (each source's health and the items already seen), `prepared_actions` (one row per prepared item and its outcome), `goals`, `goal_events`, `goal_links` and `goal_passes`, `learned_notes`, and `dreams` and `dream_changes`. Mine is a Coolify-managed Postgres on a loopback-only port. Leave `GATE_DB_PATH` unset (or point it at a file) and the same store runs on SQLite, which is what the tests and Gondroid use. `python -m inkbox_claude.gate.migrate_to_postgres --sqlite <gate.db> --pg-dsn <url>` copies a SQLite store across with ids preserved and prints per-table counts and checksums.
 
-Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for everything, read through `memory_search`. Still files on the host: the scope registry (`gate/scopes.yaml` and its resolved tool lists), standing instructions (`standing.md`), media, and logs.
+Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for everything, read through `memory_search`. Still files on the host: the scope registry (`gate/scopes.yaml` and its resolved tool lists), standing instructions (`standing.md`), media, and logs. Each bot's connection registry (`connections/servers.json` and `secrets.json`), the ledgers' cursors (`account-ledger.json`, `mail-ledger.json` in the state directory), file workers' job directories under the dev directory (`work/`), the Mac link's queue, heartbeat and `sends.jsonl` log, and the Mac watches (`work/watches.json`) are files too.
 
 ## Code map
 
@@ -280,11 +398,19 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/graphmem.py`, `knowledge.py` | Long-term memory reads and writes, and who may read which fact |
 | `inkbox_claude/gate/schedules.py`, `cron.py`, `suggestions.py` | Schedules, cron maths, proactive suggestions |
 | `inkbox_claude/gate/admincmd.py`, `adminphrase.py`, `accesscmd.py` | Admin and access commands by text |
-| `inkbox_claude/gate/devwork.py` | `dev <repo>: <task>` |
+| `inkbox_claude/gate/devwork.py`, `codework.py` | `dev <repo>: <task>`, and code changes asked for in conversation with the merge held |
+| `inkbox_claude/gate/prepare.py`, `feeds.py` | Prepared actions: triage, the drafting run, the held write and its ask; the polled feeds |
+| `inkbox_claude/accountledger.py`, `mailledger.py`, `gate/tgsend.py`, `gate/signature.py` | The work-team chat and mail ledgers, the owner-account Telegram send, the work mail signature |
+| `inkbox_claude/gate/workers.py`, `workactions.py` | The sandboxed file worker and `start_agent` |
+| `inkbox_claude/gate/ccsend.py`, `ccsessions.py`, `macfiles.py`, `macmessages.py`, `ccwork.py`, `workround.py` | The Mac link: Claude Code sessions, files, Messages, and changing what a session made |
+| `inkbox_claude/gate/goals.py`, `goalbeat.py` | Goals and their heartbeat |
+| `inkbox_claude/gate/learned.py`, `dream.py`, `dreamgraph.py` | Learned notes, and the nightly dream with its soft retirements |
+| `inkbox_claude/gate/registry.py`, `connections_cli.py` | Each bot's connection registry and its harness adapters |
+| `inkbox_claude/gate/rolework.py`, `chatreply.py` | Role and access asks read in context, and the one shape of every reply to me |
 | `inkbox_claude/gate/rooms.py`, `roommode.py` | Group chats on any channel |
 | `inkbox_claude/gate/jevagent.py`, `jevgraph.py` | The alternative executor (see below) |
 | `inkbox_claude/gate/settings.py` | The knobs, database first, environment second |
-| `inkbox_claude/console/` | The console API |
+| `inkbox_claude/console/` | The console API, including `prepared.py` (prepared actions and learned notes) and `memgraph.py` (the memory graph) |
 | `inkbox_claude/console/terminal.py` | The runner terminal: tickets, the WebSocket shell under tmux, and the read-back into the bot's settings |
 | `inkbox_claude/telegram.py`, `whatsapp.py`, `live.py` | Telegram, WhatsApp, and the GPT-Live phone bridge |
 | `inkbox_claude/instance.py`, `profile.py`, `teamledger.py` | Instance profiles and Gondroid's ledger switches |
@@ -341,6 +467,57 @@ Standing instructions (tone, signature, house rules) go in `standing.md` next to
 
 Tests: `env -u GRAPHITI_URL pytest tests` (unset it so tests never write to a live graph).
 
+### Settings for the unprompted work
+
+These are in the console's Settings (the database wins over the environment, and a change applies on the next turn). Defaults are from `gate/settings.py`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `GATE_FEEDS` | on | watch the feeds at all |
+| `FEED_POLL_SECONDS` | 300 (minimum 60) | seconds between polls of a source |
+| `FEEDS_OFF` | none | comma-separated sources to leave off, for example `code` |
+| `GATE_PREPARE` | on | prepared actions; off falls back to a text about each batch of items |
+| `PREPARE_PER_HOUR` | 6 (0 to 100) | prepared actions started per rolling hour; more are only told |
+| `PREPARE_TIMEOUT_S` | 900 (120 to 3600) | seconds a drafting run may take |
+| `PREPARE_CHECK` | on | check each draft does the work before asking |
+| `PREPARE_EXPIRE_HOURS` | 24 (1 to 168) | hours before an unanswered ask lapses |
+| `GATE_LEARN` | on | keep and use learned notes |
+| `GATE_GOALS` | on | goals (also needs `GATE_PREPARE`) |
+| `GOAL_HEARTBEAT_MIN` | 30 (5 to 1440) | minutes between goal heartbeats |
+| `GOAL_RUNS_PER_HOUR` | 4 (0 to 30) | goal check runs per rolling hour |
+| `GOAL_PROPOSALS` | on | propose standing goals in the suggestion slots (also needs `GATE_SUGGESTIONS`) |
+| `GATE_SUGGESTIONS` | off | the suggestion pass |
+| `SUGGESTION_TIMES` | `9:00, 13:00, 18:00` | New York time |
+| `WORKERS_MAX` | 2 (1 to 16) | file workers at once |
+| `WORKER_TIMEOUT_S` | 3600 | seconds before a file worker is stopped |
+| `GATE_DREAM` | on | the nightly dream |
+| `DREAM_TIME` | `3:30` | New York time |
+| `DREAM_MODE` | `auto` | `apply`, `propose` or `auto` |
+| `DREAM_MAX_RETIRE` | 40 (0 to 500) | facts a dream may retire in a night |
+| `DREAM_MAX_LESSONS` | 10 (0 to 50) | lessons a dream may keep in a night |
+
+Environment only, in the bot's `.env` (or its instance profile):
+
+| Variable | Default | What it does |
+|---|---|---|
+| `ACCOUNT_LEDGER` | off | write my Telegram chats with the work team into memory, and read them as the `corgi_chat` feed; Blatbot only, refused when memory is a team brain |
+| `ACCOUNT_LEDGER_ROLES`, `ACCOUNT_LEDGER_EVERY`, `ACCOUNT_LEDGER_EXCLUDE` | one team role, 300 s, patient-data words | who counts as the team, seconds between sweeps (minimum 60), chat titles never read |
+| `MAIL_LEDGER` | off | write mail into memory; `MAIL_LEDGER_ACCOUNTS` (`server=account` pairs) and `MAIL_LEDGER_BACKFILL_DAYS` (90) |
+| `CORGI_SIGNATURE_HTML` | none | path of the HTML signature added to work mail |
+| `GATE_CORGI_GOOGLE_ACCOUNT` | a placeholder address | the work mail account the `corgi_mail` feed reads |
+| `CLAUDE_SESSIONS_ENABLED` | off in code, on in Blatbot's profile | my Claude Code sessions; the Mac link features need it |
+| `MAC_FILES_ENABLED`, `MAC_WORK_ENABLED` | on wherever sessions are on | set to `0` to turn off reading Mac files, or changing what a session made |
+| `MAC_MESSAGES_ENABLED` | off | read Messages and hold sends; Blatbot's profile turns it on, Gondroid's turns it off |
+| `MAC_WORK_DRY_RUN` | off | write deliveries to a file instead of sending them |
+| `GATE_DEV_DIR`, `GATE_DEV_OWNER`, `GATE_DEV_MODEL` | `~/devwork`, the owner's GitHub login, none | where dev and file work run, the owner `dev <repo>` assumes, the model they use |
+| `GATE_DEV_TIMEOUT_S`, `GATE_DEPLOY_TIMEOUT_S` | 2700, 1200 | seconds before a dev run or a deploy is stopped |
+| `VERCEL_TOKEN`, `VERCEL_TEAM_ID` | none | deploy credentials a held merge's deploy step needs |
+| `CONNECTION_REGISTRY`, `CONNECTIONS_HOME` | `registry`, `<INKBOX_CLAUDE_HOME>/connections` | where a bot's connections come from, and where they live |
+| `MEMORY_GRAPH_URL`, `MEMORY_GRAPH_USER`, `MEMORY_GRAPH_PASSWORD` or `MEMORY_GRAPH_CONTAINER`, and `MEMORY_GRAPH_GROUP` | none | how the console's memory graph reaches the graph store, and which group it shows |
+| `CONSOLE_ALLOWED_ORIGINS` | none, so no page origin is allowed | origins allowed to use the console API from a browser and post changes; list every page address that will be used |
+
+On the Mac, `MESSAGES=1 bash deploy/mac/install_ccsend.sh` installs the link with Messages on, and `bash deploy/mac/install_ccsessions.sh` the session summaries.
+
 ### Deploying
 
 There is no auto-deploy. Merge to `blatbot` on GitHub, then on the server:
@@ -349,7 +526,7 @@ There is no auto-deploy. Merge to `blatbot` on GitHub, then on the server:
 cd ~/blatbot/app && git pull --ff-only github blatbot && systemctl --user restart blatbot
 ```
 
-That restarts Gondroid too. `/health` on the console port reports the inbox and outbox.
+That restarts Gondroid too. `/health` on the console port reports the inbox and outbox. The console page is its own repo and its own deploy; see its README.
 
 ## Honest caveats
 
@@ -360,6 +537,16 @@ That restarts Gondroid too. `/health` on the console port reports the inbox and 
 - **It is a single-owner design.** One person approves. Others can be given roles, but only the owner grants them.
 - **The console has no auth of its own.** It is safe because it is only reachable on a private network.
 - **Gate mode needs the source tree.** `gate/scopes.yaml` is not in the package manifest, so a built wheel will not start in gate mode.
+- **Triage is a model's judgment.** One call decides act, tell or skip, banter or work, and whether a message folds into an open ask, and a second reads each draft, so each can be wrong in both directions. A missed item is only missed, since nothing waits on it; a wrongly prepared one still stops at my yes. A repeated decline demotes a kind, but only after three.
+- **The hold depends on telling a read from a write.** The prepared hook allows a call only with positive evidence that it is a read, so an unfamiliar tool name errs toward being held. But a tool that reads and writes through one name, or a write that arrives as a read, is judged by name and arguments like the rest of the safety classes.
+- **A goal's check can only read what its kinds read.** A request that finished, a merged pull request, a set environment value, a URL's status, or a read tool returning something or a count. For a goal I state in conversation the default check is that the request which set it finished, so "met" can mean the run ended well rather than that the world changed. A standing goal has no end check and is never met by code. A read tool's "present" check is a text test for phrases such as "no results", not an understanding of the result. A goal with no check code can read stays open until I close it.
+- **A goal heartbeat is slow on purpose.** It looks every 30 minutes by default, runs at most 4 checks an hour, and a goal's own next check is between 15 minutes and 7 days away.
+- **The Mac link needs the Mac awake and connected.** Messages need Full Disk Access for the link's Python. Steering reaches only live sessions that registered a messaging socket (not closed sessions, the desktop app or cloud sessions), and a text sent from my Messages may bring up a macOS prompt the first time. Finding "the deck" depends on a session having written or named it in the last 14 days. Slide previews need LibreOffice installed.
+- **A code change is only as checked as its tests.** The agent tests what the repo can test, and a PR it opens may fail checks that were already failing. Merging runs only after my yes, and a deploy needs the right credential on the server or it reports being blocked.
+- **The Telegram send cannot always confirm delivery.** A send that times out may have arrived, so it is never retried; I am told to check the chat.
+- **A dream can only prove some things.** A fact can be shown to have no source, or to be the assistant's own words, only when it was learned in its own conversations, where each episode is named after a stored message. Facts from mail and the ledgers have no stored message to compare with, so they are not retired for those two reasons. Merges are only ever proposed.
+- **Learned notes are short and few.** At most eight lines go into a draft. Duplicates merge, a newer note beats a contradicting one, a note whose drafts were never answered is retired, and each scope keeps at most 10, so an old preference can be lost.
+- **Some sources are named for my setup.** `corgi_mail`, `corgi_chat` and the signature setting are written for the work accounts I use.
 
 ## Credits and license
 
