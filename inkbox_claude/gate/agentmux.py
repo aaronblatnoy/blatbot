@@ -249,7 +249,8 @@ def _script(meta: Dict[str, Any], env: Dict[str, str], model: str) -> str:
     from . import devwork
     argv = [devwork._bin("claude"), "--session-id", meta["session_id"], "--settings", str(folder / "settings.json"),
             # Only the connections this task needs (profilehold.connections_for); none of the others load.
-            "--strict-mcp-config", "--mcp-config", str(folder / "mcp.json")]
+            # --mcp-config takes several values: the flag after it ends the list, so the prompt stays a prompt.
+            "--mcp-config", str(folder / "mcp.json"), "--strict-mcp-config"]
     if model:
         argv += ["--model", model]
     return ("#!/bin/sh\n"
