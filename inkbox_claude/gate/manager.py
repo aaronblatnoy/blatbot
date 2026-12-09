@@ -1046,7 +1046,10 @@ class GateSession:
                 logger.info("[gate %s] scopes granted (owner, everything): %s", self.chat_id, standing)
                 return
             probs = res.get("probabilities") or {}
-            chosen = list(dict.fromkeys(chosen + [k for k, v in probs.items() if v >= 0.5]))
+            # Blatbot's own roles, people's access and settings are always the owner's to
+            # change from any of his runs: the tree only judges tool systems, so it never
+            # picks this and a run would otherwise decide his role ask "isn't scoped".
+            chosen = list(dict.fromkeys(chosen + [k for k, v in probs.items() if v >= 0.5] + [BLATBOT_ADMIN_SCOPE]))
             out.request.scopes = chosen
             logger.info("[gate %s] scopes granted (owner, tree): %s", self.chat_id, chosen)
             return
@@ -2063,6 +2066,25 @@ class GateSession:
         target = next((r for r in candidates if r.id == verdict.get("steer_id")), None)
         return {"target": target, "verdict": verdict}
 
+    async def _role_ask_in_context(self, body: str, *, force: bool = False) -> str:
+        """Aaron's role/access ask read with the recent thread (rolework.py); "" when it
+        is not one, or the model is unavailable. Owner's own DM only (callers check)."""
+        from . import rolework
+        try:
+            history = self.m.store.history(self.record_id, limit=12)
+            if not force and not rolework.relevant(body, history[:-1]):
+                return ""
+            plan = await rolework.plan(body, history[:-1], self.m.store,
+                                       model_call=getattr(self.m.router, "_chat", None))
+            said = " ".join([body] + [str(h.get("text") or "") for h in reversed(history[:-1])])
+            reply = rolework.apply(self.m.store, plan, said=said, message=body)
+            if reply:
+                logger.info("[gate %s] role ask settled in context", self.chat_id)
+            return reply
+        except Exception:  # noqa: BLE001 -- never lose his message to this path
+            logger.exception("[gate %s] role ask in context failed", self.chat_id)
+            return ""
+
     async def _route_and_act(self, body: str, system_note: Optional[str] = None) -> bool:
         approver = self.is_approver()
         if not system_note:
@@ -2095,6 +2117,12 @@ class GateSession:
                 reply = accesscmd.handle(self.m.store, SimpleNamespace(**access), here=self._here())
                 return await self.send_to_sender(chatreply.finish(reply), role="answer")
             if not self.in_group():
+                # A role or access ask the fixed phrasings could not settle on their own
+                # ("give him a tamid quant role", "create one", "make Teo that role"):
+                # read with the thread, checked by code, done, one line back.
+                reply = await self._role_ask_in_context(body)
+                if reply:
+                    return await self.send_to_sender(chatreply.finish(reply), role="answer")
                 from . import adminphrase
                 if adminphrase.relevant(body):
                     from types import SimpleNamespace
@@ -2398,7 +2426,11 @@ class GateSession:
                 return await self.send_to_sender("Only Aaron can change who can do what.", role="answer")
             if self.in_group() and getattr(out.access_command, "action", "") not in ("set_mode", "show_mode"):
                 return await self.send_to_sender(chatreply.GROUP_REFUSAL, role="answer")
-            reply = accesscmd.handle(self.m.store, out.access_command, here=self._here())
+            reply = None
+            if not self.in_group() and getattr(out.access_command, "action", "") in (
+                    "add_role", "remove_role", "set_role", "grant", "revoke"):
+                reply = await self._role_ask_in_context(body, force=True)
+            reply = reply or accesscmd.handle(self.m.store, out.access_command, here=self._here())
             return await self.send_to_sender(chatreply.finish(reply), role="answer")
         if out.request is None:
             if out.reply:

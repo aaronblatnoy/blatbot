@@ -158,7 +158,7 @@ def test_a_setting_change_states_old_and_new_and_how_to_undo(tmp_path):
     store = make_store(tmp_path)
     reply = say(store, "set the bar for speaking in a group unprompted to 0.7")
     assert reply == ("Bar for speaking in a group unprompted: 0.7 (was 0.45).\n"
-                     "To undo, say: set the bar for speaking in a group unprompted to 0.45")
+                     "To undo: set the bar for speaking in a group unprompted to 0.45")
     assert gate_settings.get("GATE_GROUP_REPLY_MIN") == 0.7
     again = say(store, "set the bar for speaking in a group unprompted to 0.7")
     assert again == "Bar for speaking in a group unprompted: 0.7.", "asking twice changes nothing and adds no undo"
@@ -171,7 +171,7 @@ def test_a_switch_change_undoes_with_the_opposite_switch(tmp_path):
     store = make_store(tmp_path)
     reply = say(store, "turn off show me anything it would send")
     assert reply == ("Show me anything it would send: off (was on).\n"
-                     "To undo, say: turn on show me anything it would send")
+                     "To undo: turn on show me anything it would send")
     say(store, "turn on show me anything it would send")
     assert gate_settings.get("GATE_CONFIRM_SENDS") is True
 
@@ -179,20 +179,18 @@ def test_a_switch_change_undoes_with_the_opposite_switch(tmp_path):
 def test_an_invalid_value_says_what_is_allowed_and_what_to_type(tmp_path):
     store = make_store(tmp_path)
     too_high = say(store, "set the bar for speaking in a group unprompted to 7")
-    assert too_high == ("Bar for speaking in a group unprompted takes a number from 0 to 1. "
-                        "Try: set the bar for speaking in a group unprompted to 0.5")
+    assert too_high == "Bar for speaking in a group unprompted takes a number from 0 to 1."
     words = say(store, "set the bar for speaking in a group unprompted to loud")
     assert words.startswith("Bar for speaking in a group unprompted takes a number from 0 to 1.")
     choice = say(store, "set the model for hard requests to gpt")
-    assert choice == ("Model for hard requests takes one of opus, sonnet, or haiku. "
-                      "Try: set the model for hard requests to sonnet")
+    assert choice == "Model for hard requests takes one of opus, sonnet, or haiku."
     assert gate_settings.get("GATE_GROUP_REPLY_MIN") == 0.45, "nothing changed"
 
 
 def test_an_unknown_setting_points_back_to_the_guide(tmp_path):
     store = make_store(tmp_path)
     reply = accesscmd.set_setting(store, "the flux capacitor", "9")
-    assert reply == "I don't have a setting called the flux capacitor. Say settings and I will list what I have."
+    assert reply == "I don't have a setting called the flux capacitor."
 
 
 def test_show_all_settings_still_lists_every_setting_one_per_line(tmp_path):
@@ -211,7 +209,7 @@ def test_create_a_role_applies_once_and_says_how_to_undo(tmp_path):
     seed(store)
     reply = say(store, "create a role called interns")
     assert reply == ("interns: asks you before doing anything; nobody holds it (new role).\n"
-                     "To undo, say: delete the interns role")
+                     "To undo: delete the interns role")
     assert any(r["name"] == "interns" for r in store.roles())
     again = say(store, "create a role called interns")
     assert again == "interns: asks you before doing anything; nobody holds it."
@@ -221,9 +219,9 @@ def test_create_a_role_applies_once_and_says_how_to_undo(tmp_path):
 def test_create_a_role_refuses_bad_names(tmp_path):
     store = make_store(tmp_path)
     assert say(store, "create a role called commander") == wording.COMMANDER_NOT_FROM_CHAT
-    long_name = say(store, "create a role called one two three four five")
-    assert long_name == wording.role_name_invalid("one two three four five")
-    assert "Try: create a role called interns" in long_name
+    long_name = say(store, "create a role called alpha beta gamma delta epsilon")
+    assert long_name == wording.role_name_invalid("alpha beta gamma delta epsilon")
+    assert "Try" not in long_name and "say" not in long_name.lower()
 
 
 def test_role_show_and_list_use_labels_not_ids(tmp_path):
@@ -258,9 +256,9 @@ def test_pause_and_resume_every_schedule_are_one_message_each(tmp_path):
     asyncio.run(s.handle_inbound("resume every schedule", "imessage", approver_meta()))
     texts = [t for _, t, *_ in sent]
     assert texts == [
-        "Every schedule is paused (was running).\nTo undo, say: resume every schedule",
+        "Every schedule is paused (was running).\nTo undo: resume every schedule",
         "Every schedule is paused.",
-        "Every schedule is running (was paused).\nTo undo, say: pause every schedule",
+        "Every schedule is running (was paused).\nTo undo: pause every schedule",
     ]
 
 
@@ -292,7 +290,7 @@ def test_a_role_gains_and_loses_an_ability_and_says_how_to_undo(tmp_path):
     reply = say(store, "let the interns role read the TAMID calendar")
     assert reply.startswith("interns: can look up")
     assert "(was: asks you before doing anything)" in reply
-    assert reply.splitlines()[-1] == "To undo, say: take read the TAMID calendar away from the interns role"
+    assert reply.splitlines()[-1] == "To undo: take read the TAMID calendar away from the interns role"
     assert role_scopes(store, "interns") == ["calendar"]
     assert say(store, "let the interns role read the TAMID calendar") == (
         "interns: can look up and manage the TAMID calendar; nobody holds it.")
@@ -345,7 +343,7 @@ def test_delete_a_role_after_yes_and_the_undo_phrase_recreates_it(tmp_path):
     assert not any(r["name"] == "corgi teammate" for r in m.store.roles())
     assert last_text(sent).startswith("The corgi teammate role is deleted; Sean Parnell keeps their other roles") or \
         last_text(sent).startswith("The corgi teammate role is deleted; Sean Parnell keep their other roles")
-    assert "To undo, say: create a role called corgi teammate" in last_text(sent)
+    assert "To undo: create a role called corgi teammate" in last_text(sent)
     before = len(sent)
     aaron(m, "delete the corgi teammate role")
     assert m.store.pending() == [], "a role that is already gone opens no second hold"
@@ -365,7 +363,7 @@ def test_rename_a_role(tmp_path):
     store.set_role("interns", [], "")
     reply = say(store, "rename the interns role to volunteers")
     assert reply.startswith("volunteers: asks you before doing anything; nobody holds it (was called interns).")
-    assert reply.endswith("To undo, say: rename the volunteers role to interns")
+    assert reply.endswith("To undo: rename the volunteers role to interns")
     assert any(r["name"] == "volunteers" for r in store.roles()) and not any(r["name"] == "interns" for r in store.roles())
     assert say(store, "rename the volunteers role to general") == wording.role_name_taken("general")
 
@@ -376,7 +374,7 @@ def test_role_level_and_send_use_the_consoles_own_functions(tmp_path):
     store.set_role("interns", [], "")
     reply = say(store, "set the interns role TAMID calendar to change")
     assert reply.startswith("interns: can ") and "TAMID calendar" in reply
-    assert "To undo, say: set the interns role's tamid calendar to none" in reply
+    assert "To undo: set the interns role's tamid calendar to none" in reply
     assert role_scopes(store, "interns")
     off = say(store, "set the interns role TAMID calendar to none")
     assert off.startswith("interns: asks you before doing anything")
@@ -392,7 +390,7 @@ def test_create_a_person_rename_note_and_contacts(tmp_path):
     assert len([p for p in store.list_people() if p["display"] == "Jordan Lee"]) == 1
     added = say(store, "add the email jordan@example.com to Jordan Lee")
     assert added.startswith("Jordan Lee: reachable on email jordan@example.com.")
-    assert "To undo, say: remove the email jordan@example.com from Jordan Lee" in added
+    assert "To undo: remove the email jordan@example.com from Jordan Lee" in added
     again = say(store, "add the email jordan@example.com to Jordan Lee")
     assert again.startswith("Jordan Lee: reachable on email jordan@example.com.")
     person = next(p for p in store.list_people() if p["display"] == "Jordan Lee")
@@ -639,7 +637,7 @@ def test_change_a_contacts_value_says_old_and_new_and_how_to_undo(tmp_path):
     say(store, "add the email dana@old.com to Dana Scully")
     reply = say(store, "change Dana Scully's email from dana@old.com to dana@new.com")
     assert "dana@new.com" in reply and "(was dana@old.com)" in reply
-    assert reply.endswith("To undo, say: change Dana Scully's email from dana@new.com to dana@old.com")
+    assert reply.endswith("To undo: change Dana Scully's email from dana@new.com to dana@old.com")
     person = accesscmd._one_person(store, "Dana Scully")[0]
     assert [c["value"] for c in person["contacts"]] == ["dana@new.com"]
     again = say(store, "change Dana Scully's email from dana@old.com to dana@new.com")
@@ -654,10 +652,10 @@ def test_rename_a_schedule_and_its_reporting_and_fix_by_name(tmp_path):
     aaron(m, "rename the Corgi NYC digest schedule to morning digest")
     assert m.store.get_schedule(schedule.id).title == "morning digest"
     assert last_text(sent) == ("The schedule is called morning digest (was Corgi NYC digest).\n"
-                               "To undo, say: rename the morning digest schedule to Corgi NYC digest")
+                               "To undo: rename the morning digest schedule to Corgi NYC digest")
     aaron(m, "report every time for the morning digest schedule")
     assert m.store.get_schedule(schedule.id).report_every_time is True
-    assert last_text(sent).endswith("To undo, say: only report changes for the morning digest schedule")
+    assert last_text(sent).endswith("To undo: only report changes for the morning digest schedule")
     assert admincmd.match("fix the morning digest schedule", m.store)["sact"] == "repair"
     assert admincmd.match("rename the music schedule to x", m.store) is None
 
@@ -774,7 +772,9 @@ def test_adminphrase_dispatch_joins_and_drops_unmatched(tmp_path):
         return '["create a role called interns", "not a command", "create a role called advisors"]'
     m.router._chat = model
     aaron(m, "can we set up roles for interns plus advisors")
-    assert len(calls) == 1 and not m.router.calls
+    # The role reading (rolework.py) looks first and finds no one to put in a role.
+    translator = [c for c in calls if "Rewrite Aaron's current message" in c[0][0]["content"]]
+    assert len(translator) == 1 and not m.router.calls
     assert "interns:" in last_text(sent) and "\n\nadvisors:" in last_text(sent)
     assert {"interns", "advisors"} <= {r["name"] for r in m.store.roles()}
 

@@ -489,6 +489,9 @@ def match(text: str, store: Any) -> Optional[Dict[str, Optional[str]]]:
             # contextual translator), never to the single-person path.
             if re.search(r"\beveryone\b", person or "", re.I):
                 continue
+            role_words = re.sub(r"\s+role$", "", _norm(g.get("role")))
+            if role_words in ("that", "this", "one", "it", "the same", "that one", "this one", "them"):
+                continue        # points back into the thread: rolework.py reads it there
             if resolve_role(store, g.get("role") or "") is None:
                 continue
         elif action in ("grant", "revoke"):
