@@ -532,6 +532,80 @@ async def get_memory_graph_facts(request: web.Request) -> web.StreamResponse:
     return await _graph_call(memgraph.facts, request.query.get("id", ""), _limit(request, memgraph.MAX_FACTS, 400))
 
 
+# ---- dreams (gate/dream.py): the nightly memory review, its changes, undo and start ----------------
+def _int_field(body: Dict[str, Any], name: str) -> int:
+    try:
+        return int(body.get(name))
+    except (TypeError, ValueError):
+        raise api.ValidationError(f"{name} must be an integer") from None
+
+
+def _days(body: Dict[str, Any]) -> Any:
+    if body.get("days") in (None, ""):
+        return None
+    try:
+        days = float(body["days"])
+    except (TypeError, ValueError):
+        raise api.ValidationError("days must be a number") from None
+    if not 0 < days <= 30:
+        raise api.ValidationError("days must be between 0 and 30")
+    return days
+
+
+async def get_dreams(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    return web.json_response(dream.console_view(_manager(request).store, _limit(request, 30, 200)))
+
+
+async def get_dream_changes(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    try:
+        did = int(request.query.get("id", ""))
+    except ValueError:
+        raise api.ValidationError("id must be an integer") from None
+    try:
+        return web.json_response(dream.console_changes(_manager(request).store, did))
+    except KeyError:
+        return web.json_response({"error": "no such dream"}, status=404)
+
+
+async def _dream_change(request: web.Request, fn) -> web.StreamResponse:
+    import asyncio
+    body = await _payload(request)
+    out = await asyncio.to_thread(fn, _manager(request).store, _int_field(body, "change"))
+    return web.json_response(out, status=200 if out.get("ok") else 409)
+
+
+async def post_dream_undo(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    return await _dream_change(request, dream.undo_change)
+
+
+async def post_dream_apply(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    return await _dream_change(request, dream.apply_change)
+
+
+async def post_dream_dismiss(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    return await _dream_change(request, dream.dismiss_change)
+
+
+async def post_dream_start(request: web.Request) -> web.StreamResponse:
+    from ..gate import dream
+    body = await _payload(request)
+    out = await dream.start_now(_manager(request), days=_days(body))
+    return web.json_response(out, status=200 if out.get("ok") else 409)
+
+
+async def post_dream_dry(request: web.Request) -> web.StreamResponse:
+    """What a dream would do now: read, think and check, nothing recorded, nothing changed."""
+    from ..gate import dream
+    body = await _payload(request)
+    out = await dream.run(_manager(request), trigger="manual", dry=True, days=_days(body))
+    return web.json_response(out, status=200 if out.get("ok") else 503)
+
+
 async def get_pages(request: web.Request) -> web.StreamResponse:
     return _json(api.pages_view(_limit(request, 200, 1000)))
 
@@ -648,6 +722,13 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/learned/edit", _endpoint(post_learned_edit, mutation=True))
     app.router.add_post("/console/api/learned/retire", _endpoint(post_learned_retire, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
+    app.router.add_get("/console/api/dreams", _endpoint(get_dreams))
+    app.router.add_get("/console/api/dreams/changes", _endpoint(get_dream_changes))
+    app.router.add_post("/console/api/dreams/undo", _endpoint(post_dream_undo, mutation=True))
+    app.router.add_post("/console/api/dreams/apply", _endpoint(post_dream_apply, mutation=True))
+    app.router.add_post("/console/api/dreams/dismiss", _endpoint(post_dream_dismiss, mutation=True))
+    app.router.add_post("/console/api/dreams/start", _endpoint(post_dream_start, mutation=True))
+    app.router.add_post("/console/api/dreams/dry", _endpoint(post_dream_dry, mutation=True))
     app.router.add_get("/console/api/pages", _endpoint(get_pages))
     app.router.add_get("/console/api/settings", _endpoint(get_settings))
     app.router.add_post("/console/api/settings", _endpoint(post_settings, mutation=True))
@@ -692,6 +773,8 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview",
+        "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",
+        "/console/api/dreams/dismiss", "/console/api/dreams/start", "/console/api/dreams/dry",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)

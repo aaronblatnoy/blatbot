@@ -47,7 +47,7 @@ Q_TOP = ("MATCH (n:Entity {group_id: $g})-[r:RELATES_TO]-() "
 Q_NODES = ("MATCH (n:Entity {group_id: $g})-[r:RELATES_TO]-() WHERE n.uuid IN $ids "
            "RETURN n.uuid AS id, n.name AS name, count(r) AS d, max(coalesce(r.valid_at, r.created_at)) AS seen")
 Q_LINKS = ("MATCH (a:Entity {group_id: $g})-[r:RELATES_TO]->(b:Entity {group_id: $g}) "
-           "WHERE a.uuid IN $ids AND b.uuid IN $ids "
+           "WHERE a.uuid IN $ids AND b.uuid IN $ids AND r.dream_retired IS NULL "
            "RETURN a.uuid AS s, b.uuid AS t, count(r) AS c, collect(r.name)[0..3] AS rels, "
            "sum(CASE WHEN r.invalid_at IS NULL THEN 1 ELSE 0 END) AS live, "
            "max(coalesce(r.valid_at, r.created_at)) AS seen")
@@ -58,7 +58,7 @@ Q_SEARCH = ("MATCH (n:Entity {group_id: $g}) WHERE toLower(n.name) CONTAINS $q W
             "RETURN n.uuid AS id, n.name AS name, d")
 Q_NEIGHBOURS = ("MATCH (c:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(m:Entity {group_id: $g}) "
                 "WHERE m.uuid <> $id WITH m, count(r) AS c ORDER BY c DESC LIMIT $limit RETURN m.uuid AS id")
-Q_FACTS = ("MATCH (n:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(m:Entity) "
+Q_FACTS = ("MATCH (n:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(m:Entity) WHERE r.dream_retired IS NULL "
            "RETURN r.uuid AS id, r.name AS rel, r.fact AS fact, r.valid_at AS valid, r.invalid_at AS invalid, "
            "r.created_at AS created, r.episodes AS eps, startNode(r) = n AS out, m.uuid AS other_id, "
            "m.name AS other ORDER BY coalesce(r.valid_at, r.created_at) DESC LIMIT $limit")
