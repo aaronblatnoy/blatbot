@@ -218,10 +218,11 @@ def test_an_ask_goes_to_one_channel(tmp_path, monkeypatch, setting, tg_chat, exp
         else:
             assert target == 'imessage:conv-owner' and text.endswith(f'#{req.id} yes / no')
             assert 'telegram_buttons' not in meta
-        # Anything that is not an ask keeps going where it always went.
+        # Anything that is not an ask goes where updates go (UPDATES_CHANNEL, Telegram by default
+        # when the bot has a chat with him), whatever ASKS_CHANNEL says (tests/test_owner_channel.py).
         m.send.reset_mock()
         asyncio.run(m.send_to_approver('Done with the notes.'))
-        assert _sent(m)[0][2] == 'imessage'
+        assert _sent(m)[0][2] == ('telegram' if tg_chat else 'imessage')
     finally:
         settings.bind(None)
         settings.invalidate()

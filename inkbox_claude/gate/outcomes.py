@@ -196,9 +196,16 @@ def _to_owner(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, Any]:
             raise ValueError(f"Aaron has no {SURFACE_WORDS[surface]} on record. "
                              f"He can be reached on: {_words(options)}.")
         return options[surface]
-    # The conversation he is in right now, when this run is answering him.
-    if req is not None and _owner_request(manager, req) and req.mode in options and not req.schedule_id:
+    # The conversation he is in right now, when this run is answering something he wrote.
+    from . import ownerroute
+    if (req is not None and _owner_request(manager, req) and req.mode in options and not req.schedule_id
+            and not ownerroute.is_automatic(req)):
         return options[req.mode]
+    # Anything it sends him on its own (a feed notice, a goal or schedule report, a run nobody
+    # asked for in a message): his updates chat, or the chat he is talking in right now.
+    picked = ownerroute.pick(manager)
+    if picked in options:
+        return options[picked]
     recent = _owner_recent(manager)
     if recent in options:
         return options[recent]
@@ -249,6 +256,13 @@ def _to_requester(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, A
         raise ValueError("This run has no one who asked; name who the message is for.")
     if req.schedule_id:
         origin = _schedule_origin(manager, req)
+        from . import ownerroute
+        if origin is not None and surface is None and ownerroute.is_owner_dm(manager, origin["target"]):
+            # A schedule's report to him in his own chat is something it sends on its own: his
+            # updates chat (ownerroute), not necessarily the one he set the schedule up in.
+            dest = _to_owner(manager, req, None)
+            dest["requester"] = True
+            return dest
         if origin is not None and (surface is None or surface == origin["mode"]):
             return origin
         dest = _to_owner(manager, req, surface)

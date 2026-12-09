@@ -86,26 +86,12 @@ _SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "Wh
 # ---------------------------------------------------------------------------------------------
 
 def channel(manager: Any) -> str:
-    """Where an ask goes: one place, never both. ASKS_CHANNEL picks it (Telegram by default);
-    Telegram is used only when the bot has a Telegram chat with the owner, and an instance with
-    no iMessage line (Gondroid) always uses Telegram."""
-    tid = str(getattr(manager, "approver_telegram_id", "") or "")
-    conv = str(getattr(manager, "approver_conv", "") or "")
-    if not tid:
-        return "imessage"
-    if not conv:
-        return "telegram"
-    from . import settings
-    if str(settings.get("ASKS_CHANNEL") or "telegram") != "telegram":
-        return "imessage"
-    from .. import telegram
-    if not telegram.enabled():
-        return "imessage"
-    try:
-        has_chat = manager.store.thread_route(f"tg:{tid}") is not None
-    except Exception:
-        has_chat = False
-    return "telegram" if has_chat else "imessage"
+    """Where an ask goes: one place, never both. ASKS_CHANNEL picks it, and when that is "same"
+    it follows UPDATES_CHANNEL (Telegram by default); Telegram is used only when the bot has a
+    Telegram chat with the owner, and an instance with no iMessage line (Gondroid) always uses
+    Telegram (ownerroute.asks_channel)."""
+    from . import ownerroute
+    return ownerroute.asks_channel(manager) or "imessage"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -666,7 +652,19 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     """One button tap. Counts only from the verified owner, in his own one-to-one chat with the bot,
     on the newest card of an ask that is still open and still holds exactly what the card shows;
-    then it is the same decision as "#N yes" / "#N no", once."""
+    then it is the same decision as "#N yes" / "#N no", once. What the decision says back to him
+    is a reply to the tap, so it comes on Telegram (ownerroute)."""
+    from . import ownerroute
+    owner_tap = (str(t.get("from_id") or "") == str(getattr(manager, "approver_telegram_id", "") or "").strip()
+                 and t.get("chat_type") == "private")
+    token = ownerroute.begin_turn("telegram" if owner_tap else None)
+    try:
+        return await _tap(manager, t)
+    finally:
+        ownerroute.end_turn(token)
+
+
+async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     from .. import telegram
 
     async def say(text: str) -> None:

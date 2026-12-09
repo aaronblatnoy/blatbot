@@ -90,11 +90,18 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Prepare actions from feeds", "help": "Do the reading and drafting first; hold the final write for your yes."},
     {"name": "GATE_LEARN", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Learn from my corrections", "help": "Keep short notes on how I want drafts worded, from my edits and answers, and use them in the next draft. Notes change wording only; every send still waits for my yes."},
-    {"name": "ASKS_CHANNEL", "kind": "choice", "default": "telegram", "choices": ["telegram", "imessage"],
+    {"name": "UPDATES_CHANNEL", "kind": "choice", "default": "telegram", "choices": ["telegram", "imessage"],
+     "group": "Speaking", "label": "Where updates arrive",
+     "help": "What it sends you on its own (feed notices, how work it started went, schedule and "
+             "follow-up reports, restart and failure notices) arrives in one place: Telegram (your chat "
+             "with the bot) or iMessage. A reply to something you just said always comes back on the "
+             "channel you said it on, and a call's follow-up stays on iMessage. Telegram is used only "
+             "when the bot has a chat with you; a message Telegram refuses goes once on iMessage."},
+    {"name": "ASKS_CHANNEL", "kind": "choice", "default": "same", "choices": ["same", "telegram", "imessage"],
      "group": "Speaking", "label": "Where asks arrive",
      "help": "Asks for your yes arrive in one place: Telegram (a card with Approve and Reject, in your "
              "chat with the bot) or iMessage (the same card, answered with #N yes / no or a tapback). "
-             "Telegram is used only when the bot has a chat with you."},
+             "Same follows where updates arrive. Telegram is used only when the bot has a chat with you."},
     {"name": "PREPARE_MAX_HOLDS", "kind": "number", "default": 3, "min": 1, "max": 3, "step": 1,
      "group": "Speaking", "label": "Writes one prepared item may hold",
      "help": "When one piece of work needs several writes (the confirming email and the calendar invite), "
@@ -114,7 +121,7 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "MEETING_LINKS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Meeting links",
      "help": "Before each of my meetings with a way to join online, send me its join link, only to me, "
-             "where my asks arrive. Timed meetings I have not declined; once per meeting."},
+             "where my updates arrive. Timed meetings I have not declined; once per meeting."},
     {"name": "MEETING_LINK_LEAD_MIN", "kind": "number", "default": 5, "min": 1, "max": 60, "step": 1,
      "group": "Speaking", "label": "Minutes before a meeting its link arrives",
      "help": "How long before the start the join link is sent."},

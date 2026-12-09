@@ -23,8 +23,8 @@ How it works
   never claimed twice; a copy on another calendar with the same start and link finds the row and is
   skipped. A crash between the claim and the send loses that one reminder rather than repeating it.
 
-The message goes to the owner only, where his asks go (askcard.channel: his Telegram chat with the
-bot, with one button that opens the link, or iMessage). Two lines: the title and the start time in
+The message goes to the owner only, where his updates go (ownerroute.updates_channel, UPDATES_CHANNEL:
+his Telegram chat with the bot, with one button that opens the link, or iMessage). Two lines: the title and the start time in
 his timezone, then the raw link. MEETING_LINKS turns it off; an instance with no calendars of its
 own (Gondroid) never reads anything.
 """
@@ -547,11 +547,11 @@ class MeetLinks:
         store = self.manager.store
         if not _ensure(store) or not claim(store, m, now):
             return False
-        from . import askcard
-        where = askcard.channel(self.manager)
+        from . import ownerroute
+        where = ownerroute.updates_channel(self.manager) or "imessage"
         text, buttons = render(m, where, now)
         try:
-            await self.manager.send_to_approver(text, exact=True, buttons=buttons)
+            await self.manager.send_to_approver(text, exact=True, buttons=buttons, channel=where)
         except Exception as exc:
             mark(store, m, "failed", now)
             logger.warning("[meetlinks] reminder could not be sent (%s)", type(exc).__name__)
@@ -597,11 +597,11 @@ class MeetLinks:
 async def dry_run(manager: Any, days: float = 7, reader: Any = None) -> Dict[str, Any]:
     """Read only: how many upcoming meetings will get a reminder, and the exact message for the next
     one as it would go out now (where, text, buttons). Records and sends nothing."""
-    from . import askcard
+    from . import ownerroute
     ml = MeetLinks(manager, reader=reader)
     now = time.time()
     found = await ml.upcoming(days, now)
-    where = askcard.channel(manager)
+    where = ownerroute.updates_channel(manager) or "imessage"
     nxt = found[0] if found else None
     text, buttons = render(nxt, where, nxt.start - lead_s()) if nxt else ("", None)
     return {"count": len(found), "where": where, "lead_min": lead_s() / 60,

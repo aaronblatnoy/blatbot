@@ -900,7 +900,13 @@ def setting_value_text(value: Any, kind: str = "") -> str:
             return str(value)
         return str(int(f)) if f == int(f) else f"{f:g}"
     text = " ".join(str(value if value is not None else "").split())
+    if kind == "choice" and text in _CHOICE_WORDS:
+        return _CHOICE_WORDS[text]
     return text or "blank"
+
+
+# A channel choice the way it is said ("Where updates arrive: Telegram (was iMessage).").
+_CHOICE_WORDS = {"telegram": "Telegram", "imessage": "iMessage", "same": "same as updates"}
 
 
 def setting_line(label: str, value: Any, kind: str = "", *, old_value: Any = None, changed: bool = False,

@@ -1750,15 +1750,23 @@ class Store:
 
     # -- messages --------------------------------------------------------
     def add_outbox(self, chat_id: str, target: str, mode: str, text: str,
-                   meta: Dict[str, Any], kind: str) -> int:
-        """Keep a send on disk before asking a channel to deliver it."""
+                   meta: Dict[str, Any], kind: str, *, status: str = "queued") -> int:
+        """Keep a send on disk before asking a channel to deliver it. status="sending" is for a
+        send its caller delivers itself at once (a fallback), so the dispatcher never picks it up."""
         with self._lock:
             cur = self._db.execute(
-                "INSERT INTO outbox(chat_id,target,mode,text,meta_json,kind,created_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (chat_id, target, mode, text, json.dumps(meta), kind, time.time()))
+                "INSERT INTO outbox(chat_id,target,mode,text,meta_json,kind,created_at,status,attempts) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (chat_id, target, mode, text, json.dumps(meta), kind, time.time(), status,
+                 1 if status == "sending" else 0))
             self._db.commit()
             return int(cur.lastrowid)
+
+    def set_outbox_text(self, row_id: int, text: str) -> None:
+        """A sent message whose words were replaced in place on its channel (an edit)."""
+        with self._lock:
+            self._db.execute("UPDATE outbox SET text=? WHERE id=?", (text, int(row_id)))
+            self._db.commit()
 
     def get_outbox(self, row_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:

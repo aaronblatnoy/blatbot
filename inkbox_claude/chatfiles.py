@@ -714,7 +714,14 @@ def _why(exc: BaseException) -> str:
         "timed out" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__)
 
 
-def _store_lines(store: Any, chat_key: str, since: float, before: float) -> List[str]:
+_CHANNEL_WORDS = {"telegram": "Telegram", "imessage": "iMessage", "sms": "text", "email": "email",
+                  "whatsapp": "WhatsApp", "voice": "phone"}
+
+
+def _store_lines(store: Any, chat_key: str, since: float, before: float, *,
+                 channels: bool = False) -> List[str]:
+    """`channels`: the record spans several chats (the owner's Telegram and iMessage are one
+    conversation), so each line says which one it was said on."""
     lines: List[str] = []
     bot = os.getenv("TELEGRAM_BOT_NAME") or "Blatbot"
     rows = [r for r in store.history(chat_key, WINDOW_MESSAGES + 10)
@@ -734,12 +741,15 @@ def _store_lines(store: Any, chat_key: str, since: float, before: float) -> List
             text = f"{who}: {rest.strip()}" if who else rest.strip()
         if row.get("kind") == "outbound":
             text = f"{bot}: {text}"
+        if channels and text and row.get("mode") in _CHANNEL_WORDS:
+            text = f"[{_CHANNEL_WORDS[row['mode']]}] {text}"
         if text:
             lines.append(f"{when(at)} {text}" if at else text)
     return lines[-WINDOW_MESSAGES:]
 
 
-async def recent_chat(chat_id: str, *, is_group: bool, store: Any, before: float = 0.0) -> str:
+async def recent_chat(chat_id: str, *, is_group: bool, store: Any, before: float = 0.0,
+                      record: str = "") -> str:
     """The last ~40 messages or ~6 hours of THIS chat (whichever is smaller, but never fewer
     than the last 20 however old), oldest first,
     with names, times and files as read. Before `before` (the message being answered,
@@ -783,7 +793,9 @@ async def recent_chat(chat_id: str, *, is_group: bool, store: Any, before: float
             lines = []
     if not lines and store is not None:
         try:
-            lines = _store_lines(store, f"tg:{chat_id}", since, before)
+            # `record`: the owner's own chat is read from his one record, so a card or notice
+            # that went to his other chat is in view here too.
+            lines = _store_lines(store, record or f"tg:{chat_id}", since, before, channels=bool(record))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[files] could not read the stored chat: %s", exc)
     if not lines:

@@ -477,6 +477,13 @@ _LEAD_RE = re.compile(r"^(?:@\w+[\s,:]*|(?:hey|ok|okay|so)\s+|blatbot[\s,:]+)+",
 _TAIL_RE = re.compile(r"[\s.!]*(?:,?\s*please)?[\s.!]*$", re.I)
 _MODES = r"(?P<mode>natural|normal|mentions?[- ]only|mentions?|silent|quiet|muted)"
 _NAMED = r"(?:mentioned|named|tagged|asked|addressed)"
+# Where what it sends him arrives (ownerroute): "send updates to telegram", "asks on imessage".
+_FEEDS_WORDS = (r"(?:updates|notifications|notices|alerts|pings|reports|automatic (?:messages|updates|texts|stuff)|"
+                r"auto(?:matic)? messages|proactive (?:messages|updates|texts)|things you send (?:me )?on your own)")
+_ASK_WORDS = r"(?:asks|approvals|approval (?:requests|asks|cards)|ask cards|cards)"
+_CHANNEL = r"(?P<value>telegram|tg|imessage|i message|imsg|imessages|text messages|texts?)"
+_WHAT = r"(?P<what>" + _FEEDS_WORDS + "|" + _ASK_WORDS + r")"
+_ASK_RE = re.compile(r"^" + _ASK_WORDS + r"$", re.I)
 _SPEAK = r"(?:talk|reply|respond|speak|answer|chime in)"
 _ABILITY_VERB = (r"(?:read|see|look|use|manage|edit|change|check|access|send|post|query|deploy|view|open|"
                  r"operate|act|write|update|search|book|schedule|text|email|message|control|run|pull)")
@@ -528,6 +535,12 @@ _PATTERNS: List[Tuple[str, re.Pattern]] = [(a, re.compile(p, re.I)) for a, p in 
                        r"(?:you(?:'re| are) )?" + _NAMED + r"(?P<fix_mention>)$"),
     ("set_mode_known", r"^" + _SPEAK + r" (?:freely|naturally|normally) (?:in|on) (?P<chat>.+?)(?P<fix_natural>)$"),
     ("set_mode_known", r"^(?P<chat>.+?)[:,]? " + _MODES + r"(?: mode)?$"),
+    ("set_setting", r"^(?:send|put|move|deliver|route|give|switch)(?: me)?(?: all)?(?: (?:my|your|the))? " + _WHAT
+                    + r" (?:to|on|in|over|through|via) " + _CHANNEL + r"(?: instead| from now on| now)*$"),
+    ("set_setting", r"^(?:my |your |the )?" + _WHAT + r" (?:should )?(?:go |come |arrive )?(?:to|on|in|over|via) "
+                    + _CHANNEL + r"(?: instead| from now on| now)*$"),
+    ("set_setting", r"^use " + _CHANNEL + r" for (?:my |your |the )?" + _WHAT + r"(?: instead| from now on| now)*$"),
+    ("show_setting", r"^where do (?:my |your |the )?" + _WHAT + r" (?:go|arrive|come|land)(?: now)?\??$"),
     ("show_settings", r"^(?:show|list|what are|tell me)(?: me)? (?:your|blatbot's|the|all|all your|all of your) "
                       r"settings\??$"),
     ("show_settings", r"^(?:show|list)(?: me)?(?: all)?(?: of)?(?: my| your)? settings(?: please)?$"),
@@ -569,6 +582,11 @@ def match(text: str, store: Any) -> Optional[Dict[str, Optional[str]]]:
         for fixed in ("silent", "mention", "natural"):
             if g.get("fix_" + fixed) is not None:
                 g["mode"] = fixed
+        if g.get("what"):
+            # Which of the two channel settings, and its value in the setting's own words.
+            g["setting"] = "ASKS_CHANNEL" if _ASK_RE.match(_norm(g["what"])) else "UPDATES_CHANNEL"
+            if g.get("value"):
+                g["value"] = "telegram" if _norm(g["value"]) in ("telegram", "tg") else "imessage"
         if pattern in _KNOWN_CHAT_ONLY and not _chat_known(store, g.get("chat")):
             continue
         person = g.get("person")

@@ -81,6 +81,8 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 # Only messages nobody asked for are paced. A notice or a late result answers a request
 # someone made, so it always goes at once.
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
+# Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
+_TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -1331,6 +1333,19 @@ class GateSession:
     # -- gateway interface ---------------------------------------------------
     async def handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
                              *, raise_errors: bool = False) -> None:
+        # Whether this turn is the owner's own, and on which channel: a text to him that this
+        # turn (or anything it starts) sends is a reply and goes back where he wrote
+        # (ownerroute.pick). Cleared again when the turn ends, so it never leaks into the next.
+        from . import ownerroute
+        token = ownerroute.begin_turn(None)
+        try:
+            await self._handle_inbound(text, mode, meta, raise_errors=raise_errors)
+        finally:
+            ownerroute.end_turn(token)
+
+    async def _handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
+                              *, raise_errors: bool = False) -> None:
+        from . import ownerroute
         async with self._lock:
             self.__dict__.pop("_ledger_memory", None)
             self.__dict__.pop("_ledger_candidates", None)
@@ -1341,6 +1356,7 @@ class GateSession:
             if self.is_approver():
                 # Remembered on disk: notices have to land here even when no session is loaded.
                 self.m.store.mark_owner_thread(self.chat_id, mode)
+                ownerroute.begin_turn(mode)
             body = _strip_quoted(text) if mode == "email" else text.strip()
             # A key Aaron pastes right after asking for a connection is taken here, before the
             # message is kept, logged or seen by any model, and only a note of it is kept.
@@ -1401,9 +1417,16 @@ class GateSession:
             return
         try:
             from .. import chatfiles
+            # His own chat with the bot is read from his one record (both of his chats).
+            record = ""
+            if not spec.get("is_group"):
+                try:
+                    record = OWNER_THREAD if self.record_id == OWNER_THREAD else ""
+                except Exception:
+                    record = ""
             self.chat_context = await asyncio.wait_for(chatfiles.recent_chat(
                 str(spec["chat_id"]), is_group=bool(spec.get("is_group")), store=self.m.store,
-                before=float(spec.get("before") or 0)), CHAT_CONTEXT_TIMEOUT_S)
+                before=float(spec.get("before") or 0), record=record), CHAT_CONTEXT_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 - context is help, never a reason to fail the turn
             why = (f"timed out after {CHAT_CONTEXT_TIMEOUT_S:g} s" if isinstance(exc, asyncio.TimeoutError)
                    else (f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__))
@@ -1612,7 +1635,7 @@ class GateSession:
             if not already:
                 failure_text = wording.failure_message(wording.plain_title(self.m.store, failed), failed.status or {})
                 if self.is_aaron_on_phone():
-                    await self.m.send_to_approver(failure_text)
+                    await self.m.send_to_approver(failure_text, channel="imessage")   # a call's follow-up
                 else:
                     num = self._sender()
                     await self.m.send(f"sms:{num}", failure_text, "sms", {"to": num, "sender": num}, record=False)
@@ -1853,7 +1876,7 @@ class GateSession:
         # whichever channel it actually went out on, then a third explicit add_message
         # duplicated (or mislabeled) that same row again.
         if aaron_call:
-            await self.m.send_to_approver(text)
+            await self.m.send_to_approver(text, channel="imessage")   # a call's follow-up stays on iMessage
         else:
             await self.m.send(f"sms:{caller}", text, "sms", {"to": caller, "sender": caller},
                               chat_id=rid)
@@ -2589,7 +2612,7 @@ class GateSession:
             # recording a second one below under mode "voice" (never spoken) was the
             # voice+imessage double-row bug.
             if self.is_aaron_on_phone():
-                await self.m.send_to_approver(text, kind=getattr(self, "_outbox_kind", "reply"))
+                await self.m.send_to_approver(text, kind=getattr(self, "_outbox_kind", "reply"), channel="imessage")
             else:
                 num = self._sender()
                 await self.m.send(f"sms:{num}", text, "sms", {"to": num, "sender": num},
@@ -3174,6 +3197,8 @@ class GateSessionManager:
                                  running_for)
         if not record:
             return result      # the caller writes its own line, with the turn's reply_to and role
+        if isinstance(result, dict) and result.get("_fell_back"):
+            mode = str(result["_fell_back"])     # Telegram refused it; it went out on iMessage
         for cid in self._threads_for(target, chat_id):
             try:
                 self.store.add_message(cid, "outbound", text, mode, reply_to=reply_to, role=role)
@@ -3227,7 +3252,10 @@ class GateSessionManager:
             # question he never received.
             if row["kind"] not in ("reply", "approval"):
                 try:
-                    recent = self.store.recent_outbox_sends(row["target"], time.time() - 600, row["mode"])
+                    # His two chats count as one: a notice already delivered on one of them is
+                    # not repeated on the other (ownerroute.recent_texts).
+                    from . import ownerroute
+                    recent = ownerroute.recent_texts(self, row["target"], row["mode"], time.time() - 600)
                 except Exception as exc:
                     logger.warning("[gate] outbox duplicate check unavailable: %s", exc)
                     recent = []
@@ -3249,6 +3277,10 @@ class GateSessionManager:
                                             error=str(exc), not_before=time.time() + delay)
             except Exception as store_exc:
                 logger.warning("[gate] outbox could not record send failure: %s", store_exc)
+            if not transient:
+                done = await self._outbox_fallback([row], exc)
+                if done is not None:
+                    return done
             raise
         else:
             provider_id = None
@@ -3259,6 +3291,51 @@ class GateSessionManager:
             except Exception as exc:
                 logger.warning("[gate] outbox could not record sent message: %s", exc)
             return result
+
+    async def _outbox_fallback(self, rows: List[Dict[str, Any]], exc: Exception) -> Any:
+        """A message to the owner that Telegram refused for good goes out once on his iMessage
+        chat instead (send_to_approver put the iMessage form on the row as `_fallback`). Its
+        own row is written as "sending" so the dispatcher never sends it a second time, and it
+        carries no fallback of its own. Returns the channel's result, or None when there was
+        no fallback or it failed too."""
+        plans = []
+        for row in rows:
+            try:
+                fb = json.loads(row.get("meta_json") or "{}").get("_fallback")
+            except (TypeError, ValueError):
+                fb = None
+            if isinstance(fb, dict) and fb.get("target") and fb.get("text"):
+                plans.append((row, fb))
+        if not plans:
+            return None
+        first = plans[0][1]
+        text = "\n\n".join(str(fb["text"]) for _, fb in plans)
+        meta = dict(first.get("meta") or {})
+        try:
+            new_id = self.store.add_outbox(OWNER_THREAD, str(first["target"]), str(first.get("mode") or "imessage"),
+                                           text, meta, str(plans[0][0].get("kind") or "reply"), status="sending")
+        except Exception as store_exc:
+            logger.warning("[gate] could not record the iMessage fallback: %s", store_exc)
+            return None
+        try:
+            result = await self.send_fn(str(first["target"]), text, str(first.get("mode") or "imessage"), meta)
+        except Exception as fb_exc:
+            self.store.set_outbox_state(new_id, "failed", error=str(fb_exc))
+            logger.warning("[gate] the iMessage fallback failed too: %s", fb_exc)
+            return None
+        provider_id = (result.get("message_id") or result.get("id")) if isinstance(result, dict) else None
+        self.store.set_outbox_state(new_id, "sent", provider_message_id=str(provider_id) if provider_id else None)
+        for row, _ in plans:
+            try:
+                self.store.set_outbox_state(int(row["id"]), "failed",
+                                            error=f"{exc}; sent on iMessage instead (outbox #{new_id})")
+            except Exception:
+                pass
+        logger.warning("[gate] Telegram refused a message to the owner (%s); sent it once on iMessage instead",
+                       type(exc).__name__)
+        out = dict(result) if isinstance(result, dict) else {}
+        out["_fell_back"] = "imessage"
+        return out
 
     async def _outbox_loop(self) -> None:
         while True:
@@ -3398,7 +3475,8 @@ class GateSessionManager:
                 row["kind"] in OUTBOX_PROACTIVE_KINDS and row["last_error"] != "duplicate suppressed"
                 for row in recent) >= self._proactive_limit():
             return False
-        sent_texts = {row["text"] for row in self.store.recent_outbox_sends(target, time.time() - 600, mode)
+        from . import ownerroute
+        sent_texts = {row["text"] for row in ownerroute.recent_texts(self, target, mode, time.time() - 600)
                       if row["last_error"] != "duplicate suppressed"}
         held = self.store.held_outbox(target, mode)
         if any(row["not_before"] > time.time() for row in held):
@@ -3424,12 +3502,17 @@ class GateSessionManager:
         try:
             result = await self.send_fn(target, text, mode, json.loads(claimed[0]["meta_json"] or "{}"))
         except Exception as exc:
+            failed = []
             for row in claimed:
                 attempts = int(row["attempts"]) + 1
                 transient = self._outbox_transient(exc) and attempts < 4
                 delay = OUTBOX_BACKOFF[min(attempts - 1, 2)] if transient else 0
                 self.store.set_outbox_state(row["id"], "held" if transient else "failed",
                                             error=str(exc), not_before=time.time() + delay)
+                if not transient:
+                    failed.append(row)
+            if failed and await self._outbox_fallback(failed, exc) is not None:
+                return True
             raise
         else:
             provider_id = (result.get("message_id") or result.get("id")) if isinstance(result, dict) else None
@@ -3444,7 +3527,15 @@ class GateSessionManager:
         if chat_id:
             return [chat_id]
         conv = str(self.approver_conv or "")
-        return [OWNER_THREAD] if (conv and conv in target) else [target]
+        if conv and conv in target:
+            return [OWNER_THREAD]
+        # His Telegram chat with the bot is the same conversation as his iMessage one: a card or
+        # notice sent there is written to his one record, so the next turn sees it whichever
+        # chat he answers in (2026-12-09: a card kept only under the Telegram chat was missed).
+        from . import ownerroute
+        if ownerroute.is_owner_dm(self, target):
+            return [OWNER_THREAD]
+        return [target]
 
     async def recover_interrupted(self) -> None:
         """A run that was in flight when the process died leaves the sender watching a
@@ -3548,12 +3639,20 @@ class GateSessionManager:
 
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
-                               buttons: Optional[list] = None) -> None:
-        """A text to Aaron. `ask` is the request this text asks him about: it is kept on
-        the outbox row, so a tapback or an inline reply on this very message answers that
-        request (ask_pointed_at), with no number shown or typed. `buttons` (Telegram inline
-        keyboard rows, e.g. a URL button) send the text where his asks go (askcard.channel),
-        with the buttons when that is Telegram."""
+                               buttons: Optional[list] = None, channel: str = "", update_key: str = "",
+                               quiet: Optional[bool] = None) -> None:
+        """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
+        channel, a reply to what he just said on the channel he said it on, anything else on
+        the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
+        updates channel a meeting link was rendered for). `ask` is the request this text asks
+        him about: it is kept on the outbox row, so a tapback or an inline reply on this very
+        message answers that request (ask_pointed_at), with no number shown or typed.
+        `buttons` (Telegram inline keyboard rows, e.g. a URL button) go with the text when it
+        goes to Telegram. On Telegram, `update_key` replaces the newest message with that key
+        in place when it is still the newest thing in the chat, and a quiet message (by default
+        a "notice") arrives without a sound. A Telegram send that fails for good goes out once
+        on iMessage instead, never on both."""
+        from . import ownerroute
         extra = {"ask_request_id": int(ask)} if ask else {}
         if exact:
             extra["_prepared_exact"] = True
@@ -3563,19 +3662,17 @@ class GateSessionManager:
             extra["generated_files"] = attach
             if named:
                 text += "\n\nFiles above the attachment cap: " + ", ".join(named)
-        where = ""
-        if buttons and not ask:
-            from . import askcard
-            where = askcard.channel(self)
-            if where == "telegram":
-                extra["telegram_buttons"] = buttons
+        where = ownerroute.pick(self, ask=bool(ask), channel=channel)
+        plain_text = text           # the iMessage form, for a fallback
+        if buttons and not ask and where == "telegram":
+            extra["telegram_buttons"] = buttons
         if ask:
             # An ask goes to one place, never both (askcard.channel): on Telegram as a card with
             # Approve and Reject, on iMessage ending with its "#N yes / no" line.
             from . import askcard
-            where = askcard.channel(self)
             req = self.store.get_request(int(ask))
             held = bool(req is not None and ((req.status or {}).get("confirm") or {}).get("tool"))
+            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held)
             text, markup = askcard.deliverable(text, int(ask), where, edit=held)
             if markup:
                 older = self.store.newest_card(int(ask))
@@ -3588,21 +3685,62 @@ class GateSessionManager:
                 extra["card_for"] = f"#{int(ask)}"
                 if req is not None:
                     extra["card_hash"] = askcard.card_hash(req)
-        conv = self.approver_conv
-        if where == "telegram" or (not conv and self.approver_telegram_id):
-            # An instance with no iMessage line (Gondroid: Telegram only) reaches Aaron in his
-            # Telegram DM with the bot. GATE_OWNER_NOTICES=0 keeps the "how someone else's
-            # request went" notices out of it (Aaron reads the answer in the chat it went to).
+        chats = ownerroute.targets(self)
+        if where == "telegram" and "telegram" in chats:
+            # GATE_OWNER_NOTICES=0 keeps the "how someone else's request went" notices out of
+            # his Telegram DM (Gondroid: Aaron reads the answer in the chat it went to).
             if kind == "notice" and (os.getenv("GATE_OWNER_NOTICES") or "1").strip().lower() in ("0", "false", "no", "off"):
                 logger.info("[gate] owner notice not sent (GATE_OWNER_NOTICES=0)")
                 return
-            tid = str(self.approver_telegram_id)
-            await self.send(f"tg:{tid}", text, "telegram",
-                            {"telegram_chat_id": tid, "telegram_user_id": tid, "sender": f"telegram:{tid}", **extra},
-                            kind=kind, hold_exempt=True)
+            target, meta = chats["telegram"]
+            meta = {**meta, **extra}
+            if update_key:
+                meta["update_key"] = str(update_key)
+                if await self._edit_owner_message(target, str(update_key), text, kind=kind):
+                    return
+            if (kind in ownerroute.QUIET_KINDS) if quiet is None else quiet:
+                meta["telegram_silent"] = True
+            if "imessage" in chats:
+                # Delivered once: if Telegram refuses this for good, the outbox sends it on
+                # iMessage instead (OutboxFallback), never both.
+                im_target, im_meta = chats["imessage"]
+                fb_meta = {**im_meta, **{k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}}
+                meta["_fallback"] = {"target": im_target, "mode": "imessage", "text": plain_text,
+                                     "meta": fb_meta}
+            await self.send(target, text, "telegram", meta, kind=kind, hold_exempt=True)
             return
-        await self.send(f"imessage:{conv}", text, "imessage", {"conversation_id": conv, **extra}, kind=kind,
-                        hold_exempt=True)
+        if "imessage" not in chats:
+            logger.warning("[gate] no chat with the owner to send to; dropped a %s", kind)
+            return
+        target, meta = chats["imessage"]
+        extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
+        await self.send(target, text, "imessage", {**meta, **extra}, kind=kind, hold_exempt=True)
+
+    async def _edit_owner_message(self, target: str, key: str, text: str, *, kind: str) -> bool:
+        """Replace the newest message in his Telegram chat in place when it carries the same
+        update_key (a progress note that moved on). False when there is nothing to replace
+        or the edit fails, and the caller sends a new message."""
+        from . import ownerroute
+        row = ownerroute.edit_row(self, target, key)
+        if row is None:
+            return False
+        m = re.match(r"^tg:(-?\d+):(\d+)$", str(row.get("provider_message_id") or ""))
+        if not m:
+            return False
+        from .. import telegram
+        clean = chatreply.ORNAMENT_RE.sub("", wording.plain_dashes(text)).replace(" \n", "\n")
+        try:
+            await telegram.edit_message(m.group(1), m.group(2), clean)
+        except Exception as exc:
+            logger.warning("[gate] could not update the %s in place (%s); sending it new", kind, type(exc).__name__)
+            return False
+        try:
+            self.store.set_outbox_text(int(row["id"]), clean)
+        except Exception:
+            logger.debug("[gate] could not keep the updated text on the outbox row", exc_info=True)
+        self.store.add_message(OWNER_THREAD, "outbound", clean, "telegram")
+        logger.info("[gate] updated %s in place on Telegram (%s)", kind, key)
+        return True
 
     def _is_owner_target(self, target: str, meta: Optional[Dict[str, Any]]) -> bool:
         """Whether a send reaches Aaron and nobody else. A group never counts as him."""
@@ -3804,6 +3942,15 @@ class GateSessionManager:
                 meta = dict(parsed.get("meta") or {})
             except Exception:
                 target = raw
+        from . import ownerroute
+        if target and ownerroute.is_owner_dm(self, target) and meta.get("conversation_kind") != "group":
+            # Set up in his own chat: a proposal answered now goes back where he is talking, a
+            # report it sends later on its own goes to his updates chat (ownerroute.pick).
+            chats = ownerroute.targets(self)
+            where = ownerroute.pick(self)
+            if where in chats and where != mode:
+                target, base = chats[where]
+                mode, meta = where, dict(base)
         # Kept on the outbox row so a tapback or inline reply on this very message answers
         # it: a held call's request, or the schedule's own proposal.
         stamp: Dict[str, Any] = {"ask_schedule_id": int(getattr(schedule, "id", 0) or 0)}
@@ -4485,7 +4632,7 @@ class GateSessionManager:
                 said = "\n".join(f"Sent to {s.get('to')} on {outcomes.SURFACE_WORDS.get(s.get('surface'), s.get('surface'))}: "
                                  f"{s.get('text') or ''}" for s in status.get("sends") or [])
                 await self.send_to_approver(self.result_notice(req, title, said or message, ok=ok),
-                                            kind="notice")
+                                            kind="notice", update_key=f"result:{req.id}")
         finally:
             session.typing_stop()
         return True
@@ -5108,14 +5255,12 @@ class GateSessionManager:
         hours: his next text answers it, as in any conversation. A run's question (any
         text is its answer; never a yes/no ask), or with suggestion=True an offer from
         the suggestion pass (only a bare yes or no answers that)."""
-        target = (f"imessage:{self.approver_conv}" if self.approver_conv else
-                  f"tg:{self.approver_telegram_id}" if self.approver_telegram_id else "")
-        if not target or session.in_group():
+        if session.in_group():
             return None
-        try:
-            row = self.store.last_sent_outbox(target)
-        except Exception:
-            return None
+        # His Telegram and iMessage chats are one conversation: the last thing said to him on
+        # either is what his next words answer.
+        from . import ownerroute
+        row = ownerroute.last_sent(self)
         if (not row or row.get("kind") not in (("proactive",) if suggestion else ("approval", "proactive"))
                 or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
             return None
@@ -5142,14 +5287,12 @@ class GateSessionManager:
         request): his next yes or no answers it, however he words it ("Yes, do this."). A
         run's open question is not one of these (any text answers that; see
         _question_just_asked), and a group never counts."""
-        target = (f"imessage:{self.approver_conv}" if self.approver_conv else
-                  f"tg:{self.approver_telegram_id}" if self.approver_telegram_id else "")
-        if not target or session.in_group():
+        if session.in_group():
             return None
-        try:
-            row = self.store.last_sent_outbox(target)
-        except Exception:
-            return None
+        # His Telegram and iMessage chats are one conversation: the last thing said to him on
+        # either is what his next words answer.
+        from . import ownerroute
+        row = ownerroute.last_sent(self)
         if (not row or row.get("kind") != "approval"
                 or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
             return None
@@ -6093,9 +6236,11 @@ class GateSessionManager:
             else:
                 delivered = await session.notify_failure(message, note, inbound_id=req.inbound_id)
             if not delivered:
-                await self.send_to_approver(self.result_notice(req, title, message, ok=ok, late=True,
-                                                               own=self._is_owner_request(req)),
-                                            kind="late_result")
+                own = self._is_owner_request(req)
+                # Someone else's late result replaces its "Still working" notice in place on
+                # Telegram when that is still the newest message there.
+                await self.send_to_approver(self.result_notice(req, title, message, ok=ok, late=True, own=own),
+                                            kind="late_result", update_key="" if own else f"result:{req.id}")
         except Exception:
             logger.exception("[gate] #%s late delivery failed", req.id)
         finally:
@@ -6469,7 +6614,7 @@ class GateSessionManager:
             already = req.inbound_id and "answer" in self.store.responses_to(req.inbound_id)
             if not already:
                 text_out = wording.same_limit_message(status) if (told_already and not ok) else message
-                await self.send_to_approver(text_out)
+                await self.send_to_approver(text_out, channel="imessage")   # a call's follow-up
                 if req.inbound_id:
                     self.store.add_message(record_id, "outbound", text_out, "imessage",
                                            reply_to=req.inbound_id, role="answer")
@@ -6530,11 +6675,12 @@ class GateSessionManager:
                 same_limit = wording.same_limit_message(status)
                 if not in_room:
                     await self.send_to_approver(self.result_notice(req, title, "", ok=False, same_limit=True),
-                                                kind="notice")
+                                                kind="notice", update_key=f"result:{req.id}")
                 await session.notify_failure(same_limit, note, inbound_id=req.inbound_id)
             else:
                 if not in_room:
-                    await self.send_to_approver(self.result_notice(req, title, message, ok=False), kind="notice")
+                    await self.send_to_approver(self.result_notice(req, title, message, ok=False), kind="notice",
+                                                update_key=f"result:{req.id}")
                 await session.notify_failure(message, note, inbound_id=req.inbound_id)
             if meanwhile:
                 # Someone was told "I will pick that up when this finishes". It has
@@ -6550,7 +6696,8 @@ class GateSessionManager:
             return ""
         try:
             if not in_room:
-                await self.send_to_approver(self.result_notice(req, title, message, ok=ok), kind="notice")
+                await self.send_to_approver(self.result_notice(req, title, message, ok=ok), kind="notice",
+                                            update_key=f"result:{req.id}")
             await session.notify_after_request(note, inbound_id=req.inbound_id)
         finally:
             session.typing_stop()
@@ -6760,7 +6907,9 @@ class GateSessionManager:
             number = row["requester"]
             await self.send(f"sms:{number}", message, "sms", {"to": number, "sender": number},
                             chat_id=row["chat_id"], kind=kind)
-        elif mode == "voice" or not route:
+        elif mode == "voice":
+            await self.send_to_approver(message, kind=kind, channel="imessage")   # a call's follow-up
+        elif not route:
             await self.send_to_approver(message, kind=kind)
         else:
             await self.send(row["chat_id"], message, mode, route["meta"], chat_id=row["chat_id"], kind=kind)
