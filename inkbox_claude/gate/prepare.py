@@ -394,6 +394,9 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
     if confirm["tool"] == "mcp__host__start_agent":
         from .workactions import agent_line
         would, draft = agent_line(args), ""
+    elif confirm["tool"] == "mcp__host__imessage_send":
+        would = f"I would send this text to {args.get('chat') or 'them'} from your Messages"
+        draft = str(args.get("text") or "")
     elif confirm["kind"] == "send":
         if req.status["feed_source"] in MAIL_SOURCES:
             server = str(item["key"]).split(":", 1)[0]

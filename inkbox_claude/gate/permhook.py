@@ -94,7 +94,8 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
             if name != outcomes.QUIET_TOOL and not prepare.is_read(name, args):
                 return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__set_followup",
-                   "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files"}
+                   "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files",
+                   "mcp__host__mac_messages"}
         if name in blocked or name in hosttools.CONNECTION_TOOLS or name.startswith("mcp__host__admin_"):
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
         if name not in allowed_set:
@@ -126,6 +127,10 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         return "deny", "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
     if name == "mcp__host__mac_files" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", hosttools.MAC_FILES_REFUSAL, "commander_only"
+    if name == "mcp__host__mac_messages" and not (from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", hosttools.MAC_MESSAGES_REFUSAL, "commander_only"
+    if name == hosttools.IMESSAGE_SEND_TOOL and not (from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", hosttools.IMESSAGE_SEND_REFUSAL, "commander_only"
     if name in hosttools.CONNECTION_TOOLS and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified owner, can add, change or remove a connection.", "commander_only"
     if name.startswith("mcp__host__admin_") and not from_owner:
@@ -143,6 +148,10 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     from . import workactions
     if name == workactions.START_WORK:
         return "deny", "Internal prepared work is unavailable for this run.", "prepare"
+    if name == hosttools.IMESSAGE_SEND_TOOL:
+        # A text sent as Aaron from his own Messages: always held, whatever the send settings, the
+        # schedule or the chat. He sees the exact words and who gets them; "#N yes" sends it once.
+        return "defer", f"Ask Aaron before texting {args.get('chat') or '(no chat in the call)'}.", "send"
     if name == workactions.START_AGENT:
         # Every ordinary launch is held, including owner and scheduled calls.
         # A native deferred/resumed SDK call must never become a launch route.

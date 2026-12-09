@@ -4235,7 +4235,14 @@ class GateSessionManager:
         if req.schedule_id:
             sch = self.store.get_schedule(req.schedule_id)
             schedule_title = str(getattr(sch, "title", "") or "") if sch is not None else ""
-        if c.get("kind") == "send":
+        if c.get("tool") == "mcp__host__imessage_send":
+            # A text as Aaron from his own Messages: who gets it, then the exact words, in the first person.
+            full_text = ownertext.compose(
+                "held", "A text waiting for your yes",
+                facts=[("Schedule", schedule_title)],
+                body=(f"I would send this text to {shown.get('chat') or '(no chat named)'} from your Messages. "
+                      f"Nothing has been sent.\n\n{shown.get('text') or ''}"))
+        elif c.get("kind") == "send":
             # Not a summary of a message: the message. He approves the words that will go out.
             full_text = ownertext.compose(
                 "held", "A message waiting for your yes",

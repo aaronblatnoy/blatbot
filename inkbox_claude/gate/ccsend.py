@@ -373,7 +373,7 @@ def serve() -> int:
             if o.get("type") == "ping":
                 hb.touch()
             elif o.get("type") == "result" and re.fullmatch(r"[0-9a-f]{32}", str(o.get("id") or "")):
-                # The whole answer: a file request (macfiles.py) carries its text back too.
+                # The whole answer: a file or Messages request (macfiles.py, macmessages.py) carries its text back too.
                 res = {k: v for k, v in o.items() if k not in ("type", "id")}
                 res["ok"], res["reason"] = bool(o.get("ok")), str(o.get("reason") or "")
                 _write_json(_qdir("results") / f"{o['id']}.json", res)
@@ -446,6 +446,21 @@ def client(host: str = "black-sky") -> int:
                     res = {"ok": False, "reason": f"The Mac could not read files ({exc})."}
                 print(f"{_now_iso()} {req.get('id')} files {req.get('op')} {str((req.get('args') or {}).get('path') or (req.get('args') or {}).get('query') or '')[:60]} "
                       f"ok={res.get('ok')}", file=sys.stderr, flush=True)
+                say({"type": "result", "id": req.get("id"), **res})
+                return
+            if req.get("kind") == "apple":
+                # Messages on this Mac (macmessages.py): read-only reads, and one send only with confirmed=True.
+                # Logged by operation and outcome only: never a chat, a name or any words.
+                try:
+                    try:
+                        from . import macmessages   # type: ignore[attr-defined]
+                    except ImportError:
+                        import macmessages  # type: ignore[no-redef]
+                    res = macmessages.handle(req)
+                except Exception as exc:   # report, never swallow
+                    res = {"ok": False, "reason": f"The Mac could not reach Messages ({type(exc).__name__})."}
+                print(f"{_now_iso()} {req.get('id')} apple {str(req.get('op') or '')[:12]} ok={res.get('ok')}",
+                      file=sys.stderr, flush=True)
                 say({"type": "result", "id": req.get("id"), **res})
                 return
             try:

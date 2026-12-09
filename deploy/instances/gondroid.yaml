@@ -21,6 +21,8 @@ secret_files:
 env:
   # Aaron's Claude Code sessions are Blatbot's alone: the tool is not registered here.
   CLAUDE_SESSIONS_ENABLED: "0"
+  # Aaron's Messages on his Mac are Blatbot's alone: never registered here.
+  MAC_MESSAGES_ENABLED: "0"
   # Aaron's own Telegram chats are Blatbot's memory alone; never ledgered here (the code
   # also refuses whenever MEMORY_BACKEND=do_brain).
   ACCOUNT_LEDGER: "0"

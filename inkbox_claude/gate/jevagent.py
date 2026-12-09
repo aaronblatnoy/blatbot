@@ -155,6 +155,11 @@ if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_
 if hosttools.mac_files_enabled():   # Blatbot only (same per-instance switch), never Gondroid
     VIRTUAL_TOOLS["mcp__host__mac_files"] = {"description": hosttools.MAC_FILES_DESCRIPTION,
                                              "schema": hosttools.MAC_FILES_SCHEMA}
+if hosttools.mac_messages_enabled():   # Blatbot only, MAC_MESSAGES_ENABLED=1; never Gondroid
+    VIRTUAL_TOOLS["mcp__host__mac_messages"] = {"description": hosttools.MAC_MESSAGES_DESCRIPTION,
+                                                "schema": hosttools.MAC_MESSAGES_SCHEMA}
+    VIRTUAL_TOOLS[hosttools.IMESSAGE_SEND_TOOL] = {"description": hosttools.IMESSAGE_SEND_DESCRIPTION,
+                                                   "schema": hosttools.IMESSAGE_SEND_SCHEMA}
 
 
 class _SessionWorker:
@@ -397,6 +402,11 @@ class ToolBox:
             return await hosttools.claude_session_send(args, self._owner_asked())
         if name == "mcp__host__mac_files":
             return await hosttools.mac_files(args, self._is_commander)
+        if name == "mcp__host__mac_messages":
+            return await hosttools.mac_messages(args, self._is_commander)
+        if name == hosttools.IMESSAGE_SEND_TOOL:
+            # Only the confirm path (perform) sets _confirmed: a run's own call never sends.
+            return await hosttools.imessage_send(args, confirmed=getattr(self, "_confirmed", False) is True)
         if name == "mcp__host__connections_list":
             return await hosttools.connections_list(args, self._owner_asked())
         if name == "mcp__host__connection_add":
@@ -1092,7 +1102,8 @@ class JevAgent:
                         # The gateway delivers the answer; a send to the requester would duplicate it.
                         logger.info("jev agent: refusing %s to the requester; finishing with findings", choice)
                         break
-                    if is_outbound_message(choice, args) and _holds_send(req, args, self.protected):
+                    if is_outbound_message(choice, args) and (choice == hosttools.IMESSAGE_SEND_TOOL
+                                                              or _holds_send(req, args, self.protected)):
                         # Words to anyone but Aaron are shown to him exactly, and wait for his yes.
                         who = ", ".join(recipients_of(args)) or "(no recipient named in the call)"
                         st = self._status(False, "confirmation required", steps, judge, prose, started)
@@ -1638,9 +1649,10 @@ _SEND_RE = re.compile(r"(send|reply|forward|publish_post|publish|post_message|dm
 # Reading about messages, counting them, staging one for a person to look at, or deleting
 # one already out there: none of those puts new words in front of anyone.
 _NOT_SEND = re.compile(r"(draft|stage|schedule_send|list|get|read|search|check|insight|limit|recent|"
-                       r"delete|remove|modify|settings|history|count|claude_session_send)", re.I)
+                       r"delete|remove|modify|settings|history|count|claude_session_send|mac_messages)", re.I)
 # claude_session_send puts Aaron's own words into his own Claude Code session: nobody else reads
 # it, so it is not held like a message to a person (it is still a write: never retried).
+# mac_messages only reads Aaron's texts on his Mac; sending one is imessage_send, always held.
 
 
 def _holds_send(req: Any, args: Dict[str, Any], protected: List[str]) -> bool:
