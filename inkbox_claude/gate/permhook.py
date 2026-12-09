@@ -86,13 +86,23 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
     if "prepare" in (req.status or {}):
-        from . import prepare
+        from . import prepare, workactions
+        fresh = manager.store.get_request(req.id) if manager is not None else None
+        prepared = ((fresh or req).status or {}).get("prepare") or {}
+        work = prepared.get("work") or {}
+        if work.get("state") in ("pending", "running", "done") and not work.get("continued"):
+            if name != outcomes.QUIET_TOOL and not prepare.is_read(name, args):
+                return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__set_followup",
                    "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files"}
         if name in blocked or name in hosttools.CONNECTION_TOOLS or name.startswith("mcp__host__admin_"):
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
         if name not in allowed_set:
             return "deny", "That tool is outside this prepared task's scope. End with nothing_to_send.", "scope"
+        if name == workactions.START_WORK:
+            if workactions.START_WORK not in workactions.offered_tools(req):
+                return "deny", "Work is unavailable for this prepared task. End with nothing_to_send.", "prepare"
+            return "allow", "", ""
         if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where"):
             return "allow", "", ""
         if name == outcomes.SEND_TOOL:
@@ -130,6 +140,13 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    from . import workactions
+    if name == workactions.START_WORK:
+        return "deny", "Internal prepared work is unavailable for this run.", "prepare"
+    if name == workactions.START_AGENT:
+        # Every ordinary launch is held, including owner and scheduled calls.
+        # A native deferred/resumed SDK call must never become a launch route.
+        return "deny", workactions.hold_agent(manager, req, args), "agent"
     if (req.status or {}).get("feed_source"):
         if name == outcomes.SEND_TOOL:
             try:

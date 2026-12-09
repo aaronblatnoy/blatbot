@@ -97,6 +97,12 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "PREPARE_EXPIRE_HOURS", "kind": "number", "default": 24, "min": 1, "max": 168,
      "step": 1, "group": "Speaking", "label": "Hours before a prepared ask lapses",
      "help": "Unanswered prepared asks expire quietly without reminders."},
+    {"name": "WORKER_TIMEOUT_S", "kind": "number", "default": 3600, "min": 1, "max": 86400,
+     "step": 1, "group": "Safety", "label": "File worker time limit in seconds",
+     "help": "Stop a file worker at this limit and report the failure."},
+    {"name": "WORKERS_MAX", "kind": "number", "default": 2, "min": 1, "max": 16,
+     "step": 1, "group": "Safety", "label": "Concurrent file workers",
+     "help": "Extra file workers wait in a queue."},
     {"name": "GATE_SUGGESTIONS", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Send me suggestions",
      "help": "A few times a day, look at what I have been doing with you and text me at most two "

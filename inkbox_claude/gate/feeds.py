@@ -191,7 +191,16 @@ async def coursework(now: float) -> list[dict]:
         if not at:
             continue
         key = [it.get('course_id'), it.get('source'), it.get('item_id') or it.get('id') or it.get('name'), at]
-        out.append(item('due:' + digest(key), it.get('name', ''), at, it.get('course_name', '')))
+        signal = item('due:' + digest(key), it.get('name', ''), at, it.get('course_name', ''))
+        # Keep provider identity: the feed key changes with the deadline, but an
+        # assignment must only ever reserve one prepared submission.
+        for field in ('course_id', 'source', 'item_id', 'id', 'assignment_id', 'course_name',
+                      'due_date', 'submission_count', 'submissions', 'submitted', 'is_live', 'taken_live'):
+            if field in it:
+                signal[field] = it[field]
+        if str(it.get('source') or '').lower() in ('dropbox', 'assignment', 'assignments', 'assignment_folder'):
+            signal['assignment_id'] = it.get('assignment_id') or it.get('item_id') or it.get('id')
+        out.append(signal)
     notices = rows(await call('mcp__brightspace__bs_notifications', {}), 'notifications', 'alerts')
     for it in notices:
         key = [it.get('course_id'), it.get('alert_id') or it.get('id') or it.get('identifier'), it.get('alert_date_time')]

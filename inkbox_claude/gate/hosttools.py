@@ -584,7 +584,7 @@ async def telegram_read_chat(args: Dict[str, Any]) -> str:
 def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = None,
                is_commander: bool = False, memory_groups: Optional[List[str]] = [],
                request: Any = None, outcome_log: Optional[Dict[str, Any]] = None,
-               owner_asked: Optional[bool] = None) -> Any:  # noqa: B006
+               owner_asked: Optional[bool] = None, read_dirs: Optional[List[str]] = None) -> Any:  # noqa: B006
     """The same tool as an in-process MCP server for the Claude Code executor.
 
     vault_prefixes bounds vault_search/vault_read/vault_list to the vault-relative
@@ -782,6 +782,22 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
             return {"content": [{"type": "text", "text": await asyncio.to_thread(fn, args or {})}]}
         return _run_code
     tools += [_code_tool(n) for n in coderead.TOOLS]
+    from . import workactions
+    offered_work = set(workactions.offered_tools(request))
+    if workactions.START_WORK in offered_work:
+        @tool("start_work", workactions.START_WORK_DESCRIPTION, workactions.START_WORK_SCHEMA)
+        async def _start_work(args: Dict[str, Any]) -> Dict[str, Any]:
+            return {"content": [{"type": "text", "text": await workactions.start_work(
+                args, manager, request, read_dirs=read_dirs or ())}]}
+        tools.append(_start_work)
+    if workactions.START_AGENT in offered_work:
+        @tool("start_agent", workactions.START_AGENT_DESCRIPTION, workactions.START_AGENT_SCHEMA)
+        async def _start_agent(args: Dict[str, Any]) -> Dict[str, Any]:
+            # The manager alone performs an exact confirmed call. SDK invocation is
+            # never itself evidence of owner confirmation, including resumed calls.
+            return {"content": [{"type": "text", "text": await workactions.unconfirmed_agent(
+                args, manager, request)}]}
+        tools.append(_start_agent)
     from . import ccsessions
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for Gondroid
         tools.append(_claude_sessions)

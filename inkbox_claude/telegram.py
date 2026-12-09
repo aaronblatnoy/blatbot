@@ -197,6 +197,22 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
             raise RuntimeError(f"telegram sendPhoto failed: {str(r.json())[:200]}")
 
 
+async def send_document(chat_id: str, path: str) -> None:
+    """Send a finished file as a document, preserving its filename and bytes."""
+    from pathlib import Path
+    p = Path(path)
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("Document must be a regular file at most 10 MB")
+    if _intercept("sendDocument", {"chat_id": str(chat_id), "path": str(path)}) is not None:
+        return
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.post(f"{API}/bot{token()}/sendDocument", data={"chat_id": str(chat_id)},
+                              files={"document": (p.name, p.read_bytes())})
+        r.raise_for_status()
+        if not r.json().get("ok"):
+            raise RuntimeError("Telegram could not send the document")
+
+
 # ---- emoji reactions -------------------------------------------------------------------------
 # Telegram lets a bot react with these (the free set). Compared without the emoji variation selector.
 REACTIONS = set(
