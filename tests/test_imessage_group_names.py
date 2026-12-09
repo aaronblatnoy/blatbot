@@ -19,8 +19,8 @@ OWNER = "+12125550101"        # the Mac's owner
 ANN, BEN, CAL = "+16465550102", "+16465550103", "+16465550104"
 
 
-def g(name, handles, me="", last=0.0):
-    return {"name": name, "handles": handles, "me": me, "last": last}
+def g(name, handles, me="", last=0.0, bodies=()):
+    return {"name": name, "handles": handles, "me": me, "last": last, "bodies": list(bodies)}
 
 
 # ---------------------------------------------------------------------------
@@ -184,3 +184,77 @@ def test_off_where_the_mac_link_is_off(tmp_path, monkeypatch):
     assert gw._imessage_group_names() is None
     assert asyncio.run(gw._imessage_group_title("imessage:c1", "c1", [ANN, OWNER], {})) == ""
     assert asyncio.run(gw._imessage_group_title("imessage:c1", "c1", [ANN, OWNER], {"group_name": "From Inkbox"})) == "From Inkbox"
+
+
+# ---------------------------------------------------------------------------
+# the two seats: owner handles, short Mac member lists, matching on messages
+# ---------------------------------------------------------------------------
+
+DAN = "+16465550105"
+
+
+def test_mac_adds_writers_owner_handles_and_message_fingerprints(mac, tmp_path):  # noqa: F811
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "chat.db")
+    db.execute("ALTER TABLE chat ADD COLUMN last_addressed_handle TEXT")
+    db.execute("ALTER TABLE chat ADD COLUMN account_login TEXT")
+    db.execute("UPDATE chat SET last_addressed_handle = ?, account_login = 'E:owner@example.com' WHERE ROWID = 3", (OWNER,))
+    # someone missing from the chat's member list who wrote in it
+    db.execute("INSERT INTO message(ROWID, guid, text, handle_id, service, date, is_from_me, cache_has_attachments, "
+               "associated_message_type) VALUES (99, 'm99', 'running late', 6, 'iMessage', 1, 0, 0, 0)")
+    db.execute("INSERT INTO chat_message_join VALUES (3, 99, 1)")
+    db.commit()
+    db.close()
+    out = run("groups", member="+12125550142")
+    grp = out["groups"][0]
+    assert "+19175550101" in grp["handles"]                              # the writer is counted as a member
+    assert grp["me"] == OWNER
+    assert set(out["owner"]) == {OWNER, "owner@example.com"}
+    assert macmessages.body_hash("Who is bringing  snacks\nfor dinner?") in grp["bodies"]
+    assert "Who is bringing" not in str(out["groups"])                      # fingerprints only, no words
+
+
+def test_owner_handles_are_removed_from_both_sides():
+    groups = [g("Book Club", [ANN, BEN, CAL, OWN])]                           # no handle recorded for the owner
+    assert groupnames.match([ANN, BEN, CAL, OWNER], OWN, groups, owner=[OWNER, "owner@example.com"])["name"] == "Book Club"
+    assert groupnames.match([ANN, BEN, OWNER], OWN, groups, owner=[OWNER]) is None
+
+
+def test_a_short_mac_member_list_matches_on_the_newest_messages():
+    h = [macmessages.body_hash(t) for t in ("see you at 7", "who has the slides", "running late")]
+    groups = [g("Book Club", [ANN, BEN, OWN], bodies=h), g("Other", [ANN, CAL, OWN], bodies=["x"])]
+    want = [ANN, BEN, CAL, DAN, OWNER]                                        # two members missing on the Mac
+    assert groupnames.match(want, OWN, groups, owner=[OWNER]) is None
+    assert groupnames.match(want, OWN, groups, owner=[OWNER], bodies=set(h[:2]))["name"] == "Book Club"
+    assert groupnames.match(want, OWN, groups, owner=[OWNER], bodies={h[0]}) is None   # one message is not enough
+
+
+def test_messages_settle_two_chats_one_member_short():
+    h = [macmessages.body_hash(t) for t in ("a", "b")]
+    groups = [g("Right", [ANN, BEN, OWN], bodies=h), g("Wrong", [ANN, CAL, OWN])]
+    want = [ANN, BEN, CAL, OWNER]
+    assert groupnames.match(want, OWN, groups, owner=[OWNER]) is None         # ambiguous on members
+    assert groupnames.match(want, OWN, groups, owner=[OWNER], bodies=set(h))["name"] == "Right"
+
+
+def test_stored_bodies_strip_the_group_prompt(tmp_path):
+    store = make_store(tmp_path)
+    store.set_thread("imessage:c1", "idle", "imessage", {"conversation_kind": "group"})
+    store.add_message("imessage:c1", "inbound",
+                      f"[inkbox:group_imessage conversation_id=c1 from={ANN} reply_mode=conversation_id]\n"
+                      "Group iMessage response policy: ...\nIf no visible reply is warranted, return exactly [SILENT].\n"
+                      "see you   at 7", "imessage")
+    store.add_message("imessage:c1", "outbound", "not counted", "imessage")
+    assert groupnames.stored_bodies(store, "imessage:c1") == {macmessages.body_hash("see you at 7")}
+
+
+def test_arriving_message_matches_on_its_own_words(tmp_path):
+    store = make_store(tmp_path)
+    store.set_thread("imessage:c1", "idle", "imessage", {"conversation_kind": "group"})
+    store.add_message("imessage:c1", "inbound", "[SILENT].\nwho has the slides", "imessage")
+    h = [macmessages.body_hash(t) for t in ("who has the slides", "running late")]
+    names = groupnames.GroupNames(own_line=lambda: OWN,
+                                  fetch=lambda m, w: {"groups": [g("Book Club", [ANN, OWN], bodies=h)], "owner": [OWNER]})
+    gw = _gateway(store, names)
+    title = asyncio.run(gw._imessage_group_title("imessage:c1", "c1", [ANN, BEN, CAL, OWNER], {}, text="running late"))
+    assert title == "Book Club" and store.group_title("imessage:c1") == "Book Club"

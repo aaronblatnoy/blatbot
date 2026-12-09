@@ -3304,7 +3304,7 @@ class InkboxGateway:
         return self._string_list_field(conv, "participants")
 
     async def _imessage_group_title(self, chat_id: str, conversation_id: str, participants: List[str],
-                                    *sources: Any) -> str:
+                                    *sources: Any, text: str = "") -> str:
         """A group iMessage's name: a name Inkbox sends (none today), else the Mac's Messages, else the one already
         stored. A group the Mac shows unnamed keeps no title, so its member-based fallback stays."""
         for src in sources:
@@ -3317,7 +3317,11 @@ class InkboxGateway:
         if names is None:
             return stored
         try:
-            found = await names.for_message(participants)
+            from .gate import groupnames, macmessages
+            bodies = groupnames.stored_bodies(store, chat_id) if store is not None else set()
+            if text and text.strip():
+                bodies.add(macmessages.body_hash(text))
+            found = await names.for_message(participants, bodies)
         except Exception:
             logger.debug("[groupnames] lookup failed for %s", conversation_id[:8], exc_info=True)
             found = None
@@ -3672,7 +3676,7 @@ class InkboxGateway:
             "conversation_kind": "group" if is_group else "direct",
         }
         group_title = (await self._imessage_group_title(chat_id, conversation_id, participants,
-                                                        message, conversation_summary)) if is_group else ""
+                                                        message, conversation_summary, text=text)) if is_group else ""
         if group_title:
             meta["group_title"] = group_title
         reply_to = str(message.get("reply_to_message_id") or "").strip()
