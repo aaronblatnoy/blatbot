@@ -2522,7 +2522,7 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     text = m.format_request(req)
     # Aaron, 2026-12-04: who, their words, what would happen; 2026-12-07: the "#N" line is back.
     assert text == ("Sarah Kim\n\n\u201chey can we push the meeting to 4\u201d\n\n"
-                    "Blatbot would " + gm.schedprop.short_labels(["stern_calendar"]) + ".\n\n"
+                    "I would " + gm.schedprop.short_labels(["stern_calendar"]) + ".\n\n"
                     f"#{req.id} yes / no / edit: what to change")
     assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender, "Where"))
     _pretty_request(m)

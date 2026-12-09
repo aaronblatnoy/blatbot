@@ -4018,7 +4018,7 @@ class GateSessionManager:
 
     def format_request(self, req: Request, revised: bool = False) -> str:
         # Scope labels are already verb phrases ("look up and manage your Stern calendar").
-        would = f"{_ASSISTANT} would {schedprop.short_labels(req.scopes)}" if req.scopes else ""
+        would = f"I would {schedprop.short_labels(req.scopes)}" if req.scopes else ""
         marker = "--- AARON'S INSTRUCTIONS ---"
         note = f"With your change: {req.prompt.split(marker, 1)[1].strip()}" if marker in req.prompt else ""
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),

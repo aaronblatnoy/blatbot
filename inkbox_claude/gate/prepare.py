@@ -9,7 +9,6 @@ import time
 from email.utils import parseaddr
 from typing import Any
 
-from inkbox_claude.instance import ASSISTANT
 from . import outcomes, ownertext, settings, suggestions
 
 KINDS = {"reply", "rsvp", "submit", "post", "fix", "agent", "other"}
@@ -401,15 +400,15 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
             account = server.removesuffix("-drive").removesuffix("-google").replace("-", " ").title()
             if account == "Tamid":
                 account = "TAMID"
-            would = f"{ASSISTANT} would send this reply from your {account} email"
+            would = f"I would send this reply from your {account} email"
         else:
-            would = f"{ASSISTANT} would send this reply to {item_who(item, req.status['feed_source'])}"
+            would = f"I would send this reply to {item_who(item, req.status['feed_source'])}"
         draft = _draft_text(args)
     else:
         short = confirm["tool"].rsplit("__", 1)[-1]
         would = await manager._phrase_confirmation(req, short, args, confirm.get("about") or [])
         would = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", would).strip()
-        would = f"{ASSISTANT} would " + would[0].lower() + would[1:] if would else p["task"]
+        would = "I would " + would[0].lower() + would[1:] if would else p["task"]
         draft = ""
     group = str(item.get("detail") or "").split("\n", 1)[0] if req.status["feed_source"] in CHAT_SOURCES else ""
     text = ownertext.ask(item_who(item, req.status["feed_source"]), item_words(item, req.status["feed_source"]),

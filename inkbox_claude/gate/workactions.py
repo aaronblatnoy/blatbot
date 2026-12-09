@@ -9,7 +9,6 @@ import re
 import shutil
 from typing import Any
 
-from inkbox_claude.instance import ASSISTANT
 from . import devwork, runguard
 
 START_WORK = "mcp__host__start_work"
@@ -55,7 +54,7 @@ def offered_tools(req: Any) -> list[str]:
 def agent_line(args: dict) -> str:
     brief = " ".join(str(args.get("brief") or "").split())
     repo = str(args.get("repo") or "").strip()
-    return f"{ASSISTANT} would start an agent to {brief}" + (f" in {repo}" if repo else "")
+    return f"I would start an agent to {brief}" + (f" in {repo}" if repo else "")
 
 
 def hold_agent(manager: Any, req: Any, args: dict) -> str:
