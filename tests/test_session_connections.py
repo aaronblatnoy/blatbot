@@ -85,6 +85,8 @@ def test_session_starts_with_only_its_connections(tmp_path, monkeypatch):
     assert stat.S_IMODE(os.stat(tmp_path / "s" / "mcp.json").st_mode) == 0o600
     run = (tmp_path / "s" / "run.sh").read_text()
     assert "--strict-mcp-config" in run and "mcp.json" in run
+    # --mcp-config is variadic: a flag must follow its path, or the prompt is read as another config.
+    assert run.index("mcp.json") < run.index("--strict-mcp-config")
     assert "_connections" not in meta
 
 
