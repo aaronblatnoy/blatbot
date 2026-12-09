@@ -1797,7 +1797,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         await s.handle_inbound("cancel sam rivera's quant interview", "imessage", approver_meta())
         await asyncio.sleep(0.15)
         assert performed == []                                                   # nothing changed yet
-        ask = [t for _, t, *_ in sent if "Before I do this" in t]
+        ask = [t for _, t, *_ in sent if t.startswith("calendar → cancel")]
         assert len(ask) == 1 and "Sam Rivera and TAMID at NYU (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
@@ -2574,10 +2574,9 @@ def test_confirmation_fallback_is_plain(tmp_path):
                          "about": ['"Sam Rivera and TAMID at NYU (Quant)" Fri 10/2 3:00 PM']}}
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
-    assert "Before I do this" in text and "Sam Rivera" in text
-    assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #"))
-    assert text.startswith("Before I do this, I need your yes\n\n")
-    assert text.endswith("Nothing has happened yet.") and f"#{req.id}" not in text
+    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\nWhy: Sarah Kim asked: ")
+    assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
+    assert text.endswith(f"#{req.id} yes / no")
     assert sent[-1][3].get("ask_request_id") == req.id
     assert asyncio.run(m._phrase_confirmation(req, "manage_event", {}, [])) == (
         "Before I do this, I need your yes. I don't have more detail on what this affects."
@@ -2592,11 +2591,13 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    plain = "Nothing has been sent. This is what would go out:\n\nTo: Sarah Kim\nSubject: Meeting\n\n4pm works."
-    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain
+    head = "email → Sarah Kim\nMeeting\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
+    tail = f"\n\n4pm works.\n\n#{req.id} yes / no / edit: what to change"
+    assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
+    assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
     asyncio.run(m.ask_confirmation(req, status))
-    assert sent[-1][1] == "A message waiting for your yes\n\n" + plain
+    assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert gm._draft_text({"internal_option": True}) == (
         "There's a message to send, but I couldn't lay out its parts plainly."
     )

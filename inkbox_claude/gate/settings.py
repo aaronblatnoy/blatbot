@@ -90,6 +90,11 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Prepare actions from feeds", "help": "Do the reading and drafting first; hold the final write for your yes."},
     {"name": "GATE_LEARN", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Learn from my corrections", "help": "Keep short notes on how I want drafts worded, from my edits and answers, and use them in the next draft. Notes change wording only; every send still waits for my yes."},
+    {"name": "ASKS_CHANNEL", "kind": "choice", "default": "telegram", "choices": ["telegram", "imessage"],
+     "group": "Speaking", "label": "Where asks arrive",
+     "help": "Asks for your yes arrive in one place: Telegram (a card with Approve and Reject, in your "
+             "chat with the bot) or iMessage (the same card, answered with #N yes / no or a tapback). "
+             "Telegram is used only when the bot has a chat with you."},
     {"name": "PREPARE_PER_HOUR", "kind": "number", "default": 6, "min": 0, "max": 100,
      "step": 1, "group": "Speaking", "label": "Prepared actions per rolling hour",
      "help": "Extra actionable items become read-only updates."},

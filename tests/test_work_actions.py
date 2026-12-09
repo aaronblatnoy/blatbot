@@ -164,7 +164,7 @@ def test_unconfirmed_agent_body_never_starts_and_yes_is_once(manager, monkeypatc
         await workactions.unconfirmed_agent(args, manager, req)
         perform.assert_not_called()
         await park(manager, req, workactions.START_AGENT, args)
-        assert 'would start an agent to Research five fictional companies.' in manager.send_to_approver.call_args.args[0]
+        assert manager.send_to_approver.call_args.args[0].startswith('agent → Research five fictional companies.\n')
         assert (await manager.decide_request(req.id, 'yes'))['ok']
         await asyncio.sleep(0)
         await manager.perform_confirmed(manager.store.get_request(req.id))
@@ -186,7 +186,9 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     asyncio.run(manager._execute(req, notify=False))
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
-    assert manager.send_to_approver.call_args.args[0].startswith('I would start an agent to Build the export. in fictional-owner/project')
+    said = manager.send_to_approver.call_args.args[0]
+    assert said.startswith('agent → Build the export.\nrepo fictional-owner/project\nWhy: ')
+    assert 'Nobody asked for this' not in said and said.endswith(f'#{req.id} yes / no')
     manager.caller.perform.assert_not_called()
 
 

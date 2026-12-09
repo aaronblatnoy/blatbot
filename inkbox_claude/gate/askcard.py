@@ -1,0 +1,641 @@
+"""Ask cards: one card per outgoing action, answered with one tap.
+
+Aaron, 2026-12-09, on a colleague's assistant asking for approval on Telegram: "the way sean has
+it is awesome". Every ask that waits on his yes is laid out the same way:
+
+    email → dana@example.org
+    Re: Thursday deck
+    cc team@example.org
+    same thread
+    Why: Dana asked for the deck tonight (her email, Tue 12/8 9:14 PM). I found the final
+    deck in Drive and attached it.
+
+    Hi Dana,
+
+    Here it is.
+
+    #912
+
+* The first line is the kind of action and who it reaches, in plain words from the held call.
+* Then the action's own fields (subject, cc, same thread; or title, attendees, time, meeting link).
+* "Why:" is the evidence and reasoning the run that prepared it gave (state_why), or, when it gave
+  none, what triggered it and what the run read.
+* Then the exact content that will go out, unchanged.
+* "#N" is the only id. On Telegram the card carries two buttons, Approve and Reject; on iMessage
+  (no buttons) the card ends with "#N yes / no / edit: what to change" and tapbacks answer it.
+
+A tap is the same decision as a typed "#N yes" / "#N no" (manager.decide_request). It counts only
+from the owner's own Telegram account, in his own chat, on the newest card for an ask that is still
+open, and exactly once; the callback data carries only the ask id and the choice. Group chats never
+get buttons. After a decision the card is edited in place to show the outcome and loses its buttons.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import time
+from datetime import datetime, timezone
+from email.utils import parseaddr
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from . import ownertext
+
+logger = logging.getLogger(__name__)
+
+TZ = ZoneInfo("America/New_York")
+CHANNELS = ("telegram", "imessage")
+
+# The prepare run states its evidence for a write right before it makes the call (prepare.py's
+# prompt says so); the next held call carries it as the card's Why.
+WHY_TOOL = "mcp__host__state_why"
+WHY_DESCRIPTION = (
+    "STATE WHY: right before each write that will be held for Aaron's yes, say in one to three plain "
+    "sentences why: what triggered it and when (who wrote, on which channel, the date), what you checked "
+    "(calendar, the thread, memory), any caveat, and how it relates to another write you make for the "
+    "same job. It is shown to Aaron as the Why on the card. It sends nothing.")
+WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
+    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"}}}
+_HANDLE_RE = re.compile(r"\n*#(\d+) yes / no(?: / edit: what to change)?\s*$")
+_ANSWER_RE = re.compile(r"#\d+ and your answer\s*$")
+_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no)$")
+_SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "WhatsApp",
+            "telegram": "Telegram", "voice": "call"}
+
+
+# ---------------------------------------------------------------------------------------------
+# where asks go
+# ---------------------------------------------------------------------------------------------
+
+def channel(manager: Any) -> str:
+    """Where an ask goes: one place, never both. ASKS_CHANNEL picks it (Telegram by default);
+    Telegram is used only when the bot has a Telegram chat with the owner, and an instance with
+    no iMessage line (Gondroid) always uses Telegram."""
+    tid = str(getattr(manager, "approver_telegram_id", "") or "")
+    conv = str(getattr(manager, "approver_conv", "") or "")
+    if not tid:
+        return "imessage"
+    if not conv:
+        return "telegram"
+    from . import settings
+    if str(settings.get("ASKS_CHANNEL") or "telegram") != "telegram":
+        return "imessage"
+    from .. import telegram
+    if not telegram.enabled():
+        return "imessage"
+    try:
+        has_chat = manager.store.thread_route(f"tg:{tid}") is not None
+    except Exception:
+        has_chat = False
+    return "telegram" if has_chat else "imessage"
+
+
+# ---------------------------------------------------------------------------------------------
+# the card's text
+# ---------------------------------------------------------------------------------------------
+
+def held_hash(tool: str, args: Any) -> str:
+    raw = json.dumps({"tool": str(tool or ""), "args": args or {}}, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:20]
+
+
+def card_hash(req: Any) -> str:
+    """What a card shows, fingerprinted: a tap counts only while the ask still holds exactly this."""
+    confirm = (req.status or {}).get("confirm") or {}
+    if confirm.get("tool"):
+        return held_hash(confirm["tool"], confirm.get("args"))
+    return held_hash("", {"prompt": str(getattr(req, "prompt", "") or ""),
+                          "access": (req.status or {}).get("access_request") or {}})
+
+
+def when_text(value: Any) -> str:
+    """A moment as Aaron reads it: "Tue 12/8 9:14 PM" in New York time."""
+    try:
+        if isinstance(value, (int, float)):
+            dt = datetime.fromtimestamp(float(value), timezone.utc)
+        else:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(TZ)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return f"{dt:%a} {dt.month}/{dt.day} {dt.strftime('%I:%M %p').lstrip('0')}"
+
+
+def _span(start: Any, end: Any) -> str:
+    """An event's time: "Thu 12/10 10:30 AM → 11:00 AM ET" (the date once when it is one day)."""
+    def parse(v: Any) -> Optional[datetime]:
+        try:
+            dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        return (dt if dt.tzinfo else dt.replace(tzinfo=TZ)).astimezone(TZ)
+    a, b = parse(start), parse(end)
+    if a is None:
+        return " → ".join(str(x) for x in (start, end) if x)
+    first = f"{a:%a} {a.month}/{a.day} {a.strftime('%I:%M %p').lstrip('0')}"
+    if b is None:
+        return first + " ET"
+    same = (a.date() == b.date())
+    second = (b.strftime('%I:%M %p').lstrip('0') if same
+              else f"{b:%a} {b.month}/{b.day} {b.strftime('%I:%M %p').lstrip('0')}")
+    return f"{first} → {second} ET"
+
+
+def _names(value: Any, limit: int = 4) -> str:
+    """People from an address list (strings, "Name <addr>", or {"email": ...}), by name or address."""
+    if isinstance(value, str):
+        value = [v for v in re.split(r"[,;]\s*", value) if v.strip()]
+    out = []
+    for v in value or []:
+        optional = False
+        if isinstance(v, dict):
+            optional = bool(v.get("optional"))
+            v = v.get("email") or v.get("name") or v.get("displayName") or ""
+        name, addr = parseaddr(str(v))
+        shown = addr if "@" in addr else (name or str(v).strip())
+        if shown and shown not in out:
+            out.append(("optional:" if optional else "") + shown)
+    if len(out) > limit:
+        return ", ".join(out[:limit]) + f" and {len(out) - limit} more"
+    return ", ".join(out)
+
+
+def _system(tool: str) -> str:
+    """The system a tool belongs to, in words: "mcp__corgi-google__x" -> "Corgi Google"."""
+    parts = str(tool or "").split("__")
+    server = parts[1] if len(parts) >= 3 else ""
+    return " ".join(w.capitalize() for w in re.split(r"[-_]", server) if w) or "a connected system"
+
+
+def _is_chat_id(value: str) -> bool:
+    return bool(re.fullmatch(r"-?\d+", str(value or "").strip()))
+
+
+def _chat_title(item: Dict[str, Any], source: str) -> str:
+    from . import prepare
+    group = ownertext.one_line(str(item.get("detail") or "").split("\n", 1)[0], 60)
+    return group or prepare.item_who(item, source)
+
+
+def _item_person(item: Dict[str, Any], source: str) -> str:
+    """Who an item is from, by name; an invite's organizer is in its detail like a mail sender."""
+    from . import prepare
+    who = prepare.item_who(item, source)
+    if who == "An update" and source not in prepare.MAIL_SOURCES:
+        who = prepare.item_who(item, "mail")
+    return who
+
+
+def _mail_account(item: Dict[str, Any]) -> str:
+    server = str(item.get("key") or "").split(":", 1)[0]
+    if not server or server.isdigit():
+        return ""
+    account = server.removesuffix("-drive").removesuffix("-google").replace("-", " ").title()
+    return "TAMID" if account == "Tamid" else account
+
+
+def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
+             about: Any = None) -> Optional[Dict[str, Any]]:
+    """The card's head for one held call: {"kind", "who", "fields", "content"}, or None when the
+    call is not one this knows (the caller then phrases it). Never shows a raw id."""
+    from . import outcomes, prepare
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    p = status.get("prepare") or {}
+    item = p.get("item") or {}
+    source = str(status.get("feed_source") or "")
+    short = str(tool or "").rsplit("__", 1)[-1]
+    args = args or {}
+    fields: List[str] = []
+
+    def text_of(*keys: str) -> str:
+        for k in keys:
+            v = args.get(k)
+            if isinstance(v, str) and v.strip():
+                return v
+        return ""
+
+    # --- merges and agents ---------------------------------------------------------------
+    from . import codework
+    if tool == codework.MERGE_TOOL:
+        url = str(args.get("pr") or "")
+        num = re.search(r"/pull/(\d+)", url)
+        who = str(args.get("repo") or "the repo") + (f", PR #{num.group(1)}" if num else "")
+        summary = ownertext.one_line(args.get("summary"), 160)
+        if summary:
+            fields.append(summary)
+        if args.get("deploy"):
+            fields.append("then deploy")
+        return {"kind": "merge", "who": who, "fields": fields, "content": url}
+    if tool == "mcp__host__start_agent":
+        brief = str(args.get("brief") or "").strip()
+        first = ownertext.one_line(re.split(r"(?<=[.!?])\s", brief, 1)[0], 90) or "a task"
+        if args.get("repo"):
+            fields.append(f"repo {args['repo']}")
+        return {"kind": "agent", "who": first, "fields": fields, "content": brief}
+
+    # --- messages --------------------------------------------------------------------------
+    if tool == "mcp__host__telegram_send":
+        chat = str(args.get("chat") or "")
+        who = _chat_title(item, source) if (item and (not chat or _is_chat_id(chat))) else (
+            "a Telegram chat" if _is_chat_id(chat) else chat)
+        fields.append("from your Telegram")
+        if args.get("reply_to"):
+            fields.append("reply to their message")
+        return {"kind": "Telegram", "who": who, "fields": fields, "content": str(args.get("text") or "")}
+    if tool == "mcp__host__imessage_send":
+        fields.append("from your Messages")
+        return {"kind": "text", "who": str(args.get("chat") or "them"), "fields": fields,
+                "content": str(args.get("text") or "")}
+    if tool == outcomes.SEND_TOOL:
+        to = str(args.get("to") or "")
+        if to.lower() == "requester":
+            to = str(getattr(req, "sender_name", "") or "") or "the person who asked"
+        elif to.lower() in ("owner", "aaron"):
+            to = "you"
+        elif not to and item:
+            to = prepare.item_who(item, source)
+        kind = _SURFACE.get(str(args.get("surface") or "").lower(), "message")
+        if args.get("images"):
+            fields.append("with " + ", ".join(prepare.attachment_names({"images": args["images"]})))
+        return {"kind": kind, "who": to or "someone", "fields": fields, "content": text_of("text", "message")}
+    if short in ("inkbox_send_whatsapp", "send_whatsapp"):
+        return {"kind": "WhatsApp", "who": _names(args.get("to")) or "the chat", "fields": fields,
+                "content": text_of("text", "message")}
+    if short in ("inkbox_send_sms", "send_sms", "send_text"):
+        return {"kind": "text", "who": _names(args.get("to")) or "them", "fields": fields,
+                "content": text_of("text", "message")}
+
+    # --- email -----------------------------------------------------------------------------
+    if ("gmail" in short and ("send" in short or "reply" in short)) or short in (
+            "inkbox_send_email", "send_email", "crm_send_email", "reply_email", "send_mail", "reply_to_email"):
+        who = _names(args.get("to") or args.get("recipients") or args.get("to_email"))
+        if not who and item:
+            who = prepare.item_who(item, source)
+        subject = ownertext.one_line(text_of("subject"), 140)
+        if subject:
+            fields.append(subject)
+        for label in ("cc", "bcc"):
+            names = _names(args.get(label))
+            if names:
+                fields.append(f"{label} {names}")
+        if any(args.get(k) for k in ("thread_id", "in_reply_to", "reply_to_message_id", "references", "message_id")) \
+                or "reply" in short:
+            fields.append("same thread")
+        account = (_mail_account(item) if source in prepare.MAIL_SOURCES else
+                   _mail_account({"key": str(tool).split("__")[1] + ":"}) if "gmail" in short and str(tool).count("__") >= 2
+                   else "")
+        if account:
+            fields.append(f"from your {account} email")
+        return {"kind": "email", "who": who or "someone", "fields": fields,
+                "content": text_of("body", "message", "text", "content", "html_body")}
+
+    # --- calendar --------------------------------------------------------------------------
+    if "event" in short or "rsvp" in short:
+        action = str(args.get("action") or ("respond" if "respond" in short else "create")).lower()
+        known = re.sub(r"\s*\bID:\s*\S+", "", str((about or [""])[0] or "")).strip()
+        quoted = re.match(r'^"([^"]+)"\s*(.*)$', known)
+        known_when = ""
+        if quoted:
+            known, known_when = quoted.group(1), quoted.group(2)
+        title = ownertext.one_line(text_of("summary", "title") or (item.get("title") if item else "") or known, 120)
+        if action in ("respond", "rsvp", "accept", "decline", "tentative") or args.get("response"):
+            answer = str(args.get("response") or args.get("status") or
+                         (action if action in ("accept", "decline", "tentative") else "accepted")).lower()
+            word = {"accepted": "accept", "declined": "decline", "tentative": "maybe"}.get(answer, answer)
+            who = _item_person(item, source) if item else "the organizer"
+            if title:
+                fields.append(title)
+            fields.append(f"answer: {word}")
+            return {"kind": "calendar", "who": who, "fields": fields, "content": ""}
+        if action in ("delete", "cancel"):
+            if known_when:
+                fields.append(ownertext.one_line(known_when, 80))
+            return {"kind": "calendar", "who": "cancel " + (title or "the event"), "fields": fields, "content": ""}
+        who = _names(args.get("attendees") or args.get("attendee_emails"), limit=5) or "your calendar"
+        if title:
+            fields.append(title)
+        span = _span(args.get("start_time") or args.get("start"), args.get("end_time") or args.get("end"))
+        if span:
+            fields.append(span)
+        if args.get("location"):
+            fields.append(ownertext.one_line(args["location"], 100))
+        meet = args.get("add_google_meet") or args.get("conference") or args.get("meet") or args.get("add_meet")
+        if meet is not None:
+            fields.append("Meet: " + ("yes" if meet else "no"))
+        if action == "update":
+            fields.append("changes the existing event")
+        return {"kind": "calendar", "who": who, "fields": fields, "content": text_of("description")}
+
+    # --- coursework ------------------------------------------------------------------------
+    if short == "bs_submit_assignment":
+        course = item.get("course_name") or args.get("course_name") or "the course"
+        name = item.get("title") or args.get("assignment_name") or "the assignment"
+        files = prepare.attachment_names(args)
+        if files:
+            fields.append("files: " + ", ".join(files))
+        return {"kind": "submit", "who": ownertext.one_line(f"{course}, {name}", 140), "fields": fields,
+                "content": text_of("comment", "text")}
+    if short == "bs_post_discussion" or short == "bs_reply_discussion":
+        course = item.get("course_name") or "the course"
+        topic = ownertext.one_line(item.get("title") or "", 100)
+        if topic:
+            fields.append(topic)
+        return {"kind": "post", "who": f"{course} discussion", "fields": fields,
+                "content": text_of("body", "message", "text", "content")}
+    if short == "react_message":
+        return {"kind": "reaction", "who": _names(args.get("to")) or "their message", "fields": fields,
+                "content": str(args.get("emoji") or "")}
+    return None
+
+
+def _reads_line(tool_calls: Any) -> str:
+    """What the run read, by system: "I read Corgi Google and your memory first." """
+    from . import prepare
+    seen: List[str] = []
+    for name in tool_calls or []:
+        name = str(name)
+        if not name.startswith("mcp__") or not prepare.is_read(name, {}):
+            continue
+        if name.startswith("mcp__host__"):
+            short = name.rsplit("__", 1)[-1]
+            label = ("your memory" if "memory" in short or short.startswith("vault") else
+                     "your Telegram" if short.startswith("telegram") else "")
+        else:
+            label = _system(name)
+        if label and label not in seen:
+            seen.append(label)
+    if not seen:
+        return ""
+    names = seen[:4]
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"I read {joined} first."
+
+
+def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> str:
+    """A Why built from the item and the run's reads, for a run that gave none."""
+    from . import prepare
+    status = getattr(req, "status", None) or {}
+    p = status.get("prepare") or {}
+    item = p.get("item") or {}
+    source = str(status.get("feed_source") or "")
+    parts: List[str] = []
+    if item:
+        who = _item_person(item, source)
+        words = (ownertext.one_line(item.get("title") or "", 160) if source == "calendar"
+                 else prepare.item_words(item, source))
+        where = {"mail": "their email", "corgi_mail": "their email", "corgi_chat": "Telegram",
+                 "calendar": "the invite", "coursework": "Brightspace", "code": "GitHub",
+                 "goal": "a goal check"}.get(source, source.replace("_", " "))
+        stamp = when_text(item.get("when")) if item.get("when") else ""
+        where = ", ".join(x for x in (where, stamp) if x)
+        if source == prepare.GOAL_SOURCE:
+            parts.append(ownertext.one_line(f"Goal: {item.get('title') or p.get('task') or ''}", 200) + ".")
+        elif words and source == "calendar":
+            parts.append(f"{who} invited you to “{words}” ({where}).")
+        elif words:
+            parts.append(f"{who} wrote “{ownertext.one_line(words, 160)}” ({where}).")
+        else:
+            parts.append(ownertext.one_line(p.get("task") or "", 200))
+    else:
+        said = str(getattr(req, "original_message", "") or "")
+        if "prepare" in status or said.startswith("Nobody asked for this."):
+            said = str(getattr(req, "summary", "") or "")      # a prepared run's prompt is not anyone's words
+        words = ownertext.one_line(ownertext.scrub(said), 160)
+        stamp = when_text(getattr(req, "created_at", 0) or 0)
+        own, asker, group = True, "", ""
+        if manager is not None:
+            try:
+                own = bool(manager._asked_by_owner(req))
+                if not own:
+                    asker = manager._ask_who(req)
+                    group = manager._ask_group(req)
+                    words = ownertext.one_line(manager._ask_words(req), 160) or words
+            except Exception:
+                own = True
+        if not own and not asker:
+            asker = ownertext.person(getattr(req, "sender_name", ""), getattr(req, "sender", ""))
+        where = ", ".join(x for x in (ownertext.one_line(group, 60), stamp) if x)
+        if words:
+            parts.append(f"{'You' if own else asker} asked: “{words}”" + (f" ({where})." if where else "."))
+    reads = _reads_line(tool_calls if tool_calls is not None else status.get("tool_calls"))
+    if reads:
+        parts.append(reads)
+    return " ".join(x for x in parts if x).strip()
+
+
+def why_for(req: Any, held: Dict[str, Any], manager: Any = None) -> str:
+    """The Why on a card: the run's own words when it gave them, otherwise built from the item."""
+    own = ownertext.one_line(ownertext.scrub(held.get("why") or ""), 600)
+    if own:
+        return own if own[-1] in ".!?…" else own + "."
+    return fallback_why(req, manager=manager)
+
+
+async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "") -> str:
+    """One held write as a card, without its reply line (deliverable() adds that per channel)."""
+    from . import prepare
+    tool, args = confirm["tool"], confirm.get("args") or {}
+    p = (getattr(req, "status", None) or {}).get("prepare") or {}
+    d = describe(req, tool, args, manager=manager, about=confirm.get("about"))
+    if d is None:
+        short = tool.rsplit("__", 1)[-1]
+        phrase = ""
+        if manager is not None and hasattr(manager, "_phrase_confirmation"):
+            try:
+                phrase = await manager._phrase_confirmation(req, short, {k: v for k, v in args.items()
+                                                                        if k != "user_google_email"},
+                                                            confirm.get("about") or [])
+            except Exception as exc:
+                logger.warning("[cards] #%s could not phrase %s: %s", getattr(req, "id", 0), short, exc)
+        phrase = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", phrase or "").strip()
+        if phrase and not phrase.lower().startswith("i would"):
+            phrase = "I would " + phrase[0].lower() + phrase[1:]
+        d = {"kind": _system(tool), "who": short.replace("_", " "), "fields": [], "content": phrase}
+    head = f"{d['kind']} → {ownertext.one_line(ownertext.scrub(d['who']), 160)}"
+    if p.get("revised"):
+        head += ", revised"
+    lines = [head] + [ownertext.one_line(ownertext.scrub(f, ids=False), 200) for f in d["fields"] if f]
+    why = why_for(req, confirm, manager)
+    if extra_why:
+        why = (why + " " + extra_why).strip()
+    if why:
+        lines.append("Why: " + why)
+    blocks = ["\n".join(lines)]
+    # The exact content that goes out: never cleaned, scrubbed, shortened or rephrased.
+    content = str(d.get("content") or "")
+    if content.strip():
+        blocks.append(content.strip("\n"))
+    attachments = prepare.attachment_names(args)
+    if attachments and not any("files:" in f or f.startswith("with ") for f in d["fields"]):
+        blocks.append("Attachments: " + ", ".join(attachments))
+    return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------------------------------------
+# delivery: the reply line per channel, and the buttons
+# ---------------------------------------------------------------------------------------------
+
+def buttons(rid: int) -> list:
+    return [[{"text": "Approve", "callback_data": f"ask:{int(rid)}:yes"},
+             {"text": "Reject", "callback_data": f"ask:{int(rid)}:no"}]]
+
+
+def parse_data(data: str) -> Tuple[Optional[int], str]:
+    m = _DATA_RE.match(str(data or ""))
+    return (int(m.group(1)), m.group(2)) if m else (None, "")
+
+
+def deliverable(text: str, rid: int, where: str, *, edit: bool = True) -> Tuple[str, Optional[list]]:
+    """The ask as it goes out on `where`: on Telegram its "#N yes / no" line becomes "#N" and two
+    buttons; an ask that needs his words ("#N and your answer") keeps its line and gets no buttons;
+    on iMessage it goes exactly as written (its "#N yes / no / edit" line, or a tapback)."""
+    body = str(text or "").rstrip()
+    if _ANSWER_RE.search(body):
+        return body, None
+    m = _HANDLE_RE.search(body)
+    if m and int(m.group(1)) != int(rid):
+        return body, None          # a line for another ask: left exactly as it is
+    core = body[:m.start()].rstrip() if m else body
+    if where == "telegram":
+        return f"{core}\n\n#{int(rid)}", buttons(rid)
+    return body, None
+
+
+# ---------------------------------------------------------------------------------------------
+# outcome on the card, and the tap
+# ---------------------------------------------------------------------------------------------
+
+def _card_row(manager: Any, rid: int) -> Optional[Dict[str, Any]]:
+    try:
+        return manager.store.newest_card(int(rid))
+    except Exception as exc:
+        logger.debug("[cards] no card lookup for #%s: %s", rid, exc)
+        return None
+
+
+def _base_text(row: Dict[str, Any]) -> str:
+    from .. import telegram
+    parts = telegram.chunks(str(row.get("text") or ""))
+    return parts[-1] if parts else ""
+
+
+async def settle(manager: Any, rid: int, line: str) -> bool:
+    """Show an ask's outcome on its newest Telegram card and drop the buttons. True when the card
+    was there and now shows it (the caller then sends no separate text)."""
+    row = _card_row(manager, rid)
+    if not row or not row.get("provider_message_id"):
+        return False
+    m = re.match(r"^tg:(-?\d+):(\d+)$", str(row["provider_message_id"]))
+    if not m:
+        return False
+    from .. import telegram
+    try:
+        await telegram.edit_message(m.group(1), m.group(2), _base_text(row) + "\n\n" + ownertext.one_line(line, 600))
+    except Exception as exc:
+        logger.warning("[cards] #%s card could not be updated: %s", rid, exc)
+        return False
+    settled = getattr(manager, "_cards_settled", None)
+    if settled is None:
+        settled = manager._cards_settled = {}
+    settled[int(rid)] = time.time()
+    return True
+
+
+async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
+    """One button tap. Counts only from the verified owner, in his own one-to-one chat with the bot,
+    on the newest card of an ask that is still open and still holds exactly what the card shows;
+    then it is the same decision as "#N yes" / "#N no", once."""
+    from .. import telegram
+
+    async def say(text: str) -> None:
+        try:
+            await telegram.answer_tap(t["id"], text)
+        except Exception as exc:
+            logger.warning("[cards] could not acknowledge a tap: %s", exc)
+
+    owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
+    if not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
+        logger.warning("[cards] refused a tap from a non-owner account on message %s", t.get("message_id"))
+        await say("Only the owner can answer this.")
+        return {"result": "refused"}
+    if t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
+        await say("Asks are answered only in your own chat.")
+        return {"result": "refused"}
+    rid, choice = parse_data(t.get("data") or "")
+    if rid is None:
+        await say("That button is not an ask.")
+        return {"result": "unknown"}
+    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
+    try:
+        meta = json.loads((row or {}).get("meta_json") or "{}")
+    except ValueError:
+        meta = {}
+    if not row or int(meta.get("ask_request_id") or 0) != rid:
+        await say("This is not an open ask.")
+        return {"result": "unknown"}
+    req = manager.store.get_request(rid)
+    if req is None:
+        await say("This ask no longer exists.")
+        return {"result": "unknown"}
+    newest = _card_row(manager, rid)
+    stale = (newest is not None and int(newest.get("id") or 0) != int(row.get("id") or 0)) or (
+        req.state == "pending" and meta.get("card_hash") and meta["card_hash"] != card_hash(req))
+    if stale:
+        await say("A newer card replaced this one. Nothing was done.")
+        await _edit_tapped(t, "Replaced by a newer card. Nothing was done.")
+        return {"result": "stale"}
+    started = time.time()
+    if (req.status or {}).get("suggestion_id"):
+        from . import suggestions
+        out = await suggestions.decide(manager, rid, choice)
+    else:
+        out = await manager.decide_request(rid, choice, actor="Aaron", source="telegram card")
+    if out.get("ok"):
+        line = "Approved" if choice == "yes" else "Rejected"
+        await say(line)
+        if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
+            await _edit_tapped(t, line + ("." if choice == "yes" else ". Nothing was done."))
+        return {"result": "approved" if choice == "yes" else "rejected"}
+    fresh = manager.store.get_request(rid) or req
+    said = str(out.get("error") or out.get("reply") or manager.already_text(fresh))
+    await say(ownertext.one_line(said, 180))
+    await _edit_tapped(t, said)
+    return {"result": "already"}
+
+
+async def _edit_tapped(t: Dict[str, Any], line: str) -> None:
+    from .. import telegram
+    base = _strip_outcome(t.get("text") or "")
+    try:
+        await telegram.edit_message(t["chat_id"], t["message_id"], base + "\n\n" + ownertext.one_line(line, 600))
+    except Exception as exc:
+        logger.warning("[cards] could not update the tapped card: %s", exc)
+
+
+def _strip_outcome(text: str) -> str:
+    """A card's text up to and including its "#N" line (an earlier outcome is dropped)."""
+    m = list(re.finditer(r"(?m)^#\d+$", text or ""))
+    return (text or "")[:m[-1].end()] if m else (text or "").rstrip()
+
+
+async def dry_render(manager: Any, rid: int) -> Dict[str, Any]:
+    """How an open ask looks as a card on each channel, without sending anything."""
+    req = manager.store.get_request(int(rid))
+    if req is None:
+        return {"error": "no such ask"}
+    confirm = (req.status or {}).get("confirm") or {}
+    if not confirm.get("tool"):
+        return {"error": "not a held write"}
+    if confirm.get("prepared"):
+        from . import prepare
+        text = await prepare.ask_text(manager, req, confirm)
+    else:
+        text = await held_card(manager, req, confirm)
+    tg, markup = deliverable(text, req.id, "telegram")
+    im, _ = deliverable(text, req.id, "imessage")
+    return {"telegram": tg, "buttons": markup, "imessage": im}

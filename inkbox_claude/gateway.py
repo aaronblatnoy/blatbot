@@ -2416,6 +2416,15 @@ class InkboxGateway:
             if _cf.extra_media_of(update["message"]):
                 # Voice notes, audio and video are not read for an answer, but they are kept.
                 asyncio.create_task(_cf.keep_extra_media(update), name="telegram-keep-media")
+        tap = telegram.parse_tap(update if isinstance(update, dict) else {})
+        if tap is not None:
+            # A button on an ask card. Decided in the gate (askcard.tap), which checks it is the
+            # owner's own account, in his own chat, on a card that is still open, exactly once.
+            if self.sessions is None:
+                return web.json_response({"ok": True, "no_sessions": True})
+            from .gate import askcard
+            out = await askcard.tap(self.sessions, tap)
+            return web.json_response({"ok": True, "tap": out.get("result", "")})
         joined = telegram.parse_new_members(update if isinstance(update, dict) else {})
         if joined is not None:
             self._index_telegram_members(joined)
@@ -5040,7 +5049,9 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
-            message_id = await telegram.send_message(tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content))
+            message_id = await telegram.send_message(
+                tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content),
+                buttons=meta.get("telegram_buttons") or None)
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             for path in meta.get("generated_files") or []:

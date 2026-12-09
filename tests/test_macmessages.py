@@ -430,7 +430,7 @@ def test_the_ask_is_in_the_first_person_with_the_exact_words():
                           "kind": "send", "about": ["Dana Whitfield"]}}
     asyncio.run(m.ask_confirmation(req, status))
     said = m.send_to_approver.await_args.args[0]
-    assert "I would send this text to Dana Whitfield" in said and "Running late, 10 min." in said
+    assert said.startswith("text → Dana Whitfield\nfrom your Messages\n") and "\n\nRunning late, 10 min.\n\n" in said
 
 
 def test_scopes_resolve_owner_only_explicit_and_never_automatic():

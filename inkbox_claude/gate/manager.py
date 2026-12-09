@@ -3091,7 +3091,10 @@ class GateSessionManager:
             text = strip_signoff(text)
         if not exact and self._is_owner_target(target, meta):
             # Aaron, 2026-11-18: no decorative symbols in anything Blatbot sends him.
-            text = chatreply.ORNAMENT_RE.sub("", text).replace(" \n", "\n")
+            # An ask card keeps its "kind → who" arrow (askcard.py); every other ornament goes.
+            keep = "→" if meta.get("ask_request_id") else ""
+            text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) == keep else "",
+                                             text).replace(" \n", "\n")
         running_for = runguard.current()
         if running_for is not None and runguard.is_cancelled(running_for):
             # A send made on behalf of a request Aaron has stopped: refused, right here,
@@ -3539,8 +3542,28 @@ class GateSessionManager:
             extra["generated_files"] = attach
             if named:
                 text += "\n\nFiles above the attachment cap: " + ", ".join(named)
+        where = ""
+        if ask:
+            # An ask goes to one place, never both (askcard.channel): on Telegram as a card with
+            # Approve and Reject, on iMessage ending with its "#N yes / no" line.
+            from . import askcard
+            where = askcard.channel(self)
+            req = self.store.get_request(int(ask))
+            held = bool(req is not None and ((req.status or {}).get("confirm") or {}).get("tool"))
+            text, markup = askcard.deliverable(text, int(ask), where, edit=held)
+            if markup:
+                older = self.store.newest_card(int(ask))
+                if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
+                        older.get("sent_at") or 0):
+                    # The same ask asked again (revised, or new messages folded in): the older card
+                    # loses its buttons, so only the newest one can be tapped.
+                    await askcard.settle(self, int(ask), "Replaced by the newer card below.")
+                extra["telegram_buttons"] = markup
+                extra["card_for"] = f"#{int(ask)}"
+                if req is not None:
+                    extra["card_hash"] = askcard.card_hash(req)
         conv = self.approver_conv
-        if not conv and self.approver_telegram_id:
+        if where == "telegram" or (not conv and self.approver_telegram_id):
             # An instance with no iMessage line (Gondroid: Telegram only) reaches Aaron in his
             # Telegram DM with the bot. GATE_OWNER_NOTICES=0 keeps the "how someone else's
             # request went" notices out of it (Aaron reads the answer in the chat it went to).
@@ -4262,13 +4285,17 @@ class GateSessionManager:
             req.status = status
             self.task_note(req, "request", "Waiting on Aaron to merge " + str(c["args"].get("pr") or ""),
                            state="waiting_aaron")
-            await self.send_to_approver(codework.ask_text(self, req, c), kind="approval", ask=req.id, exact=True)
+            from . import askcard
+            await self.send_to_approver(await askcard.held_card(self, req, c) + "\n\n"
+                                        + ownertext.reply_handle(req.id, edit=True),
+                                        kind="approval", ask=req.id, exact=True)
             return
         if c.get("tool") == "mcp__host__start_agent" and not c.get("prepared"):
-            from .workactions import agent_line
+            from . import askcard
             self.store.set_state(req.id, "pending", status=status)
             self.store.set_thread(req.chat_id, "awaiting_aaron")
-            await self.send_to_approver(agent_line(c["args"]) + "\n\n" + ownertext.reply_handle(req.id),
+            req.status = {**(req.status or {}), **status}
+            await self.send_to_approver(await askcard.held_card(self, req, c) + "\n\n" + ownertext.reply_handle(req.id),
                                         kind="approval", ask=req.id, exact=True)
             return
         if c.get("prepared"):
@@ -4293,28 +4320,17 @@ class GateSessionManager:
         if req.schedule_id:
             sch = self.store.get_schedule(req.schedule_id)
             schedule_title = str(getattr(sch, "title", "") or "") if sch is not None else ""
-        if c.get("tool") == "mcp__host__imessage_send":
-            # A text as Aaron from his own Messages: who gets it, then the exact words, in the first person.
-            full_text = ownertext.compose(
-                "held", "A text waiting for your yes",
-                facts=[("Schedule", schedule_title)],
-                body=(f"I would send this text to {shown.get('chat') or '(no chat named)'} from your Messages. "
-                      f"Nothing has been sent.\n\n{shown.get('text') or ''}"))
-        elif c.get("kind") == "send":
-            # Not a summary of a message: the message. He approves the words that will go out.
-            full_text = ownertext.compose(
-                "held", "A message waiting for your yes",
-                facts=[("Schedule", schedule_title)],
-                body=f"Nothing has been sent. This is what would go out:\n\n{_draft_text(shown)}")
-        else:
-            plain = await self._phrase_confirmation(req, short, shown, c.get("about") or [])
-            plain = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", plain).strip()
-            if plain:
-                plain = plain[0].upper() + plain[1:]
-            full_text = ownertext.compose(
-                "ask", "Before I do this, I need your yes",
-                facts=[("Schedule", schedule_title)], body=plain,
-                tail="Nothing has happened yet.")
+        # One card: kind and who, the call's fields, Why, the exact content (askcard.py).
+        from . import askcard
+        try:
+            req.status = {**(getattr(req, "status", None) or {}), **status}
+        except AttributeError:
+            pass
+        card = await askcard.held_card(self, req, {**c, "args": shown})
+        if schedule_title:
+            card = card.replace("\nWhy: ", f"\nschedule {schedule_title}\nWhy: ", 1) if "\nWhy: " in card \
+                else card + f"\n\nschedule {schedule_title}"
+        full_text = card + "\n\n" + ownertext.reply_handle(req.id, edit=c.get("kind") == "send")
         schedule = self.store.get_schedule(req.schedule_id) if req.schedule_id else None
         if schedule is not None:
             # A held call that belongs to a scheduled run asks on that
@@ -4324,6 +4340,19 @@ class GateSessionManager:
         else:
             await self.send_to_approver(full_text, kind="approval", ask=req.id)
             self._arm_reminder(req)
+
+    async def card_outcome(self, rid: int, line: str, *, text_if_no_card: str = "") -> bool:
+        """Show an ask's outcome on its Telegram card (which loses its buttons). With no card (an
+        iMessage ask), `text_if_no_card` goes as a text instead. True when the card shows it."""
+        from . import askcard
+        try:
+            shown = await askcard.settle(self, int(rid), line)
+        except Exception as exc:
+            logger.warning("[gate] #%s card outcome failed: %s", rid, exc)
+            shown = False
+        if not shown and text_if_no_card:
+            await self.send_to_approver(text_if_no_card)
+        return shown
 
     def already_text(self, req: Request) -> str:
         """What an answer to an ask that is no longer open says: the state it is in, the
@@ -4574,6 +4603,7 @@ class GateSessionManager:
                        state="open" if req.schedule_id else ("done" if ok else "failed"))
         if agent:
             from .workactions import send_files
+            await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
             await send_files(self, result if ok else (result or "The agent could not finish."),
                              status.get("files") or [])
             return
@@ -4581,7 +4611,7 @@ class GateSessionManager:
             from . import goalbeat
             line = await goalbeat.after_yes(self, req, status, ok,
                                             result or ("Merged." if ok else "The merge did not go through."))
-            await self.send_to_approver(line)
+            await self.card_outcome(req.id, line, text_if_no_card=line)
             if ok and not self._asked_by_owner(req):
                 await self.get(req.chat_id).notify_after_request(
                     f"Task #{req.id} done: {req.summary}\nResult:\n{result}", inbound_id=req.inbound_id)
@@ -4591,9 +4621,11 @@ class GateSessionManager:
             who = item_who(req.status["prepare"]["item"], req.status["feed_source"])
             line = (f"Sent your reply to {who}." if c.get("kind") == "send" else "Made the change you approved.")
             from . import goalbeat
-            await self.send_to_approver(await goalbeat.after_yes(
-                self, req, status, ok, line if ok else "The approved action could not finish."))
+            line = await goalbeat.after_yes(self, req, status, ok, line if ok else "The approved action could not finish.")
+            await self.card_outcome(req.id, line, text_if_no_card=line)
             return
+        if c:
+            await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
         if req.schedule_id:
             # A held call's resolution is the whole of what this run needed to do; it was
             # already excluded from the three-strikes count and already got its one notice
@@ -4643,11 +4675,13 @@ class GateSessionManager:
             if time.time() - req.updated_at >= float(_settings.get("PREPARE_EXPIRE_HOURS")) * 3600:
                 self.store.set_state(req.id, "expired")
                 prepare.record(self.store, req.id, "lapsed")
+                await self.card_outcome(req.id, "Expired. Nothing was sent.")
                 return {"ok": False, "state": "expired", "error": "That prepared ask expired."}
             if d in _YES or d in ("approve", "run", "go"):
                 if not (req.status.get("confirm") or {}).get("prepared") or not self.store.claim_confirmation(req.id):
                     return {"ok": False, "state": req.state, "error": "That prepared ask was already answered."}
                 prepare.record(self.store, req.id, "taken")
+                await self.card_outcome(req.id, "Approved.")
                 asyncio.create_task(self.perform_confirmed(req))
                 learned.spawn(self, req.id, req.status, "yes", actor)
                 return {"ok": True, "state": "running", "error": ""}
@@ -4657,7 +4691,8 @@ class GateSessionManager:
                 self.store.set_state(req.id, "rejected")
                 self.store.set_thread(req.chat_id, "idle")
                 prepare.record(self.store, req.id, "declined")
-                await self.send_to_approver("Left alone. Nothing was sent.")
+                await self.card_outcome(req.id, "Rejected. Nothing was sent.",
+                                        text_if_no_card="Left alone. Nothing was sent.")
                 learned.spawn(self, req.id, req.status, "no", actor, note)
                 return {"ok": True, "state": "rejected", "error": ""}
             if d == "edit":
@@ -4675,6 +4710,7 @@ class GateSessionManager:
                     p["work_edit"] = note.strip()
                 status["prepare"] = p
                 status.pop("confirm", None)
+                await self.card_outcome(req.id, "Revised. The new card follows.")
                 if str(actor).strip().lower() == "aaron":
                     learned.stash_edit(status, previous, note)       # his words, kept for when he approves
                 notes = learned.select(self.store, status["feed_source"], p["kind"], prepare.item_who(p["item"], status["feed_source"]))
@@ -4803,6 +4839,7 @@ class GateSessionManager:
             if not self.store.claim_confirmation(req.id):
                 return {"ok": False, "state": req.state, "error": self.already_text(req)}
             self.task_note(req, "approved", f"{actor} asked for a revision: {note.strip()}", state="running")
+            await self.card_outcome(req.id, "Revising the PR. A new card follows.")
             await codework.revise(self, self.store.get_request(req.id) or req, note.strip())
             return {"ok": True, "state": "approved", "error": ""}
         if d in ("yes", "y", "ok", "approve", "run", "go"):
@@ -4812,6 +4849,7 @@ class GateSessionManager:
                 self.store.add_message(OWNER_THREAD, "system",
                                        f"Confirmed the held call on request #{req.id} ({source}).")
                 self.task_note(req, "approved", f"{actor} confirmed the change: {req.summary}", state="running")
+                await self.card_outcome(req.id, "Approved.")
                 asyncio.create_task(self.perform_confirmed(req))
                 learned.spawn(self, req.id, req.status, "yes", actor)
                 return {"ok": True, "state": "running", "error": ""}
@@ -4830,7 +4868,8 @@ class GateSessionManager:
                 if req.schedule_id:
                     await self.schedules.held_ended(req, "declined")
                 else:
-                    await self.send_to_approver("Left alone. Nothing was changed.")
+                    await self.card_outcome(req.id, "Rejected. Nothing was done.",
+                                            text_if_no_card="Left alone. Nothing was changed.")
             else:
                 await self.send_to_approver(f"Dropped {self.ask_label(req)}. Nothing was done.")
                 asyncio.create_task(self.get(req.chat_id).notify_after_request(
@@ -4850,6 +4889,7 @@ class GateSessionManager:
             if (req.status or {}).get("confirm") and str(actor).strip().lower() == "aaron":
                 # A held send he asked for: keep his change, so approving it can teach.
                 self.store.set_state(req.id, "pending", status=learned.stash_edit(dict(req.status), req.status["confirm"], note))
+            await self.card_outcome(req.id, "Revised. The new card follows.")
             base = req.prompt.split("\n\n--- AARON'S INSTRUCTIONS ---")[0]
             new_req = self.store.revise_prompt(req.id, f"{base}\n\n--- AARON'S INSTRUCTIONS ---\n{note.strip()}")
             await self.send_approval_text(new_req, revised=True)
@@ -5263,6 +5303,16 @@ class GateSessionManager:
             if em:
                 await self.decide_request(req.id, "edit", actor="Aaron",
                                           source=session.mode or "imessage", note=em.group(1).strip())
+                return True
+            if (pointed.get("request") == req.id and rest
+                    and (((req.status or {}).get("confirm") or {}).get("tool") or "prepare" in (req.status or {}))):
+                # Words written as a reply to the card itself: his yes or no in other words, or
+                # else what to change about it ("edit:" for that card).
+                answer = wording.yes_or_no(rest)
+                out = await self.decide_request(req.id, answer or "edit", actor="Aaron",
+                                                source=session.mode or "imessage", note="" if answer else rest)
+                if not out.get("ok") and out.get("error"):
+                    await self.send_to_approver(out["error"])
                 return True
             return False
         # No pending request on his plate claims this reply (that precedence is
@@ -6438,6 +6488,7 @@ class GateSessionManager:
         await self.schedules.expire_stale_proposals(EXPIRE_SECONDS)
         for req in self.store.expire_older_than(EXPIRE_SECONDS):
             self._cancel_auto_followups(req.id, ["remind"])
+            await self.card_outcome(req.id, "Expired. Nothing was done.")
             self.store.set_thread(req.chat_id, "idle")
             if "prepare" in (req.status or {}):
                 from . import prepare

@@ -155,7 +155,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     assert fresh.state == 'pending'
     assert fresh.status['confirm']['tool'] == codework.MERGE_TOOL
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('I would merge the PR adding Dana Lee to the member list in club-org/tail-api.')
+    assert text.startswith('merge → club-org/tail-api, PR #9\nadding Dana Lee to the member list\nWhy: You asked: “')
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert text.endswith(f'#{req.id} yes / no / edit: what to change')
     assert manager.send_to_approver.call_args.kwargs['ask'] == req.id
@@ -189,8 +189,8 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
         text = manager.send_to_approver.call_args.args[0]
-        assert text.startswith('Dana Lee, Club Quant') and ASK in text
-        assert 'I would merge the PR adding Dana Lee to the member list in club-org/tail-web.' in text
+        assert text.startswith('merge → club-org/tail-web, PR #3\nadding Dana Lee to the member list\n')
+        assert f'Why: Dana Lee asked: “{ASK}” (Club Quant, ' in text
         assert (await manager.decide_request(req.id, 'no'))['ok']
     asyncio.run(scenario())
     assert manager.store.get_request(req.id).state == 'rejected'
@@ -264,7 +264,7 @@ def test_deploy_command_comes_from_the_repo_docs_and_runs_only_after_the_yes(man
         await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
-        assert 'in club-org/tail-api and deploy it.' in manager.send_to_approver.call_args.args[0]
+        assert '\nthen deploy\n' in manager.send_to_approver.call_args.args[0]
         deployed.assert_not_called()
         assert manager.store.get_request(req.id).status['code']['branch'] == 'blatbot/dev-9'
         assert (await manager.decide_request(req.id, 'yes'))['ok']
