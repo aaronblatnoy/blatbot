@@ -499,3 +499,28 @@ async def test_a_meeting_link_goes_where_updates_go_not_where_asks_go(tmp_path, 
     assert mode == expect and "https://example.zoom.us/j/12345678901" in text
     assert bool(meta.get("telegram_buttons")) == (expect == "telegram")
     await m.close_all()
+
+
+# --- follow-ups he set in his own chat report to the updates channel -----------------------------
+
+@pytest.mark.asyncio
+async def test_a_follow_up_in_his_own_chat_reports_to_the_updates_channel(tmp_path, monkeypatch):
+    m, channel = build(tmp_path, monkeypatch)
+    m.store.set_thread(APPROVER_CONV, "idle", mode="imessage", meta=approver_meta())
+    m.store.set_thread("tg:-100777", "idle", mode="telegram", meta={
+        "telegram_chat_id": "-100777", "conversation_kind": "group", "group_title": "Book Club"})
+    original = pending_request(m)
+    await m._deliver_followup_text({"chat_id": APPROVER_CONV, "requester": "Aaron"}, original,
+                                   "Still working on that one: the CRM export.", kind="proactive")
+    await m._deliver_followup_text({"chat_id": "tg:-100777", "requester": "Aaron"}, original,
+                                   "Checking back: the reading list.", kind="proactive")
+    assert where(channel) == [(TG, "telegram"), ("tg:-100777", "telegram")]
+    # A follow-up run's report to "requester" goes there too.
+    tid = m.store.create_task("Follow-up", [])["id"]
+    fup = m.store.create_request(chat_id=APPROVER_CONV, sender="Aaron", sender_name="Aaron", mode="imessage",
+                                 subject="", original_message="check back", summary="Follow-up", scopes=[],
+                                 prompt="p", state="approved", task_id=tid)
+    m.store.set_state(fup.id, "approved", status={"followup_id": 3})
+    monkeypatch.setattr(m, "_is_owner_request", lambda r: True)
+    assert outcomes._to_requester(m, m.store.get_request(fup.id), None)["target"] == TG
+    await m.close_all()

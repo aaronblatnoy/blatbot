@@ -284,8 +284,11 @@ def _to_requester(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, A
         pass
     group = _is_group(meta)
     from .manager import OWNER_THREAD
+    from . import ownerroute
     if owner and not group and (mode not in SURFACE_ORDER or (surface and surface != mode)
-                                or req.chat_id == OWNER_THREAD):
+                                or req.chat_id == OWNER_THREAD or ownerroute.is_automatic(req)):
+        # Also a run nobody asked for in a message (a follow-up firing): its report to him is
+        # something it sends on its own, so it goes to his updates chat (ownerroute).
         # Aaron asked on a call, or wants it somewhere else: his own surfaces.
         dest = _to_owner(manager, req, surface)
         dest["requester"] = True
@@ -560,6 +563,14 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
             meta["subject"] = f"A message from {_ASSISTANT}"
     kind = ("schedule" if request.schedule_id else
             "proactive" if (feed_run or (request.status or {}).get("followup_id")) else "reply")
+    if dest["owner"] and dest["mode"] == "telegram":
+        # To him on Telegram: if Telegram refuses it for good, it goes once on his iMessage instead
+        # (manager._outbox_fallback), never both.
+        from . import ownerroute
+        im = ownerroute.targets(manager).get("imessage")
+        if im is not None:
+            keep = {k: v for k, v in meta.items() if k in ("generated_images", "generated_files", "_prepared_exact")}
+            meta["_fallback"] = {"target": im[0], "mode": "imessage", "text": text, "meta": {**im[1], **keep}}
     try:
         result = await manager.send(dest["target"], text, dest["mode"], meta, chat_id=dest["record"],
                                     record=False, kind=kind, **({"hold_exempt": True} if confirmed else {}))
@@ -589,8 +600,9 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     answered = bool(request.inbound_id) and "answer" in manager.store.responses_to(request.inbound_id)
     role = "answer" if (dest["requester"] and request.inbound_id and not answered
                         and not request.schedule_id) else "notice"
+    went = "imessage" if isinstance(result, dict) and result.get("_fell_back") else dest["mode"]
     try:
-        manager.store.add_message(dest["record"], "outbound", text, dest["mode"],
+        manager.store.add_message(dest["record"], "outbound", text, went,
                                   reply_to=request.inbound_id if dest["requester"] else None, role=role)
         tid = _task_id(manager, request)
         if tid:

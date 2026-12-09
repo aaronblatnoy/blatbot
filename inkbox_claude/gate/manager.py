@@ -6911,8 +6911,17 @@ class GateSessionManager:
             await self.send_to_approver(message, kind=kind, channel="imessage")   # a call's follow-up
         elif not route:
             await self.send_to_approver(message, kind=kind)
+        elif self._followup_to_owner_dm(row["chat_id"], route):
+            # A follow-up in his own chat is something it sends on its own: his updates chat.
+            await self.send_to_approver(message, kind=kind)
         else:
             await self.send(row["chat_id"], message, mode, route["meta"], chat_id=row["chat_id"], kind=kind)
+
+    def _followup_to_owner_dm(self, chat_id: str, route: Optional[Dict[str, Any]]) -> bool:
+        from . import ownerroute
+        meta = (route or {}).get("meta") or {}
+        return (ownerroute.is_owner_dm(self, chat_id) and meta.get("conversation_kind") != "group"
+                and not meta.get("group_title"))
 
     async def _run_auto_followup(self, row: Dict[str, Any]) -> None:
         req = self.store.get_request(int(row["request_id"]))
