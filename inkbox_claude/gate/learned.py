@@ -570,7 +570,7 @@ def on_feed_items(store: Any, source: str, items: List[Dict[str, Any]], now: Opt
             for it in items:
                 if str(it.get("key")) == str(prepared_item.get("key")) or _when(it.get("when"), now) <= sent:
                     continue
-                if source == "corgi_chat":
+                if source in ("corgi_chat", "telegram"):
                     same = str(it.get("key") or "").rsplit(":", 1)[0] == str(prepared_item.get("key") or "").rsplit(":", 1)[0]
                 else:
                     them = _addr(prepared_item.get("from") or prepared_item.get("sender") or prepared_item.get("detail"))

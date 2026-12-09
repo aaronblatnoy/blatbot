@@ -73,6 +73,16 @@ def roles() -> Set[str]:
     return {r.strip().lower() for r in raw.split(",") if r.strip()}
 
 
+def exclude_pattern() -> str:
+    """The chat-title pattern never read; the default when the configured one is not valid."""
+    pat = os.getenv("ACCOUNT_LEDGER_EXCLUDE") or DEFAULT_EXCLUDE
+    try:
+        re.compile(pat)
+        return pat
+    except re.error:
+        return DEFAULT_EXCLUDE
+
+
 def excluded(title: str) -> bool:
     pat = os.getenv("ACCOUNT_LEDGER_EXCLUDE") or DEFAULT_EXCLUDE
     try:
@@ -274,6 +284,68 @@ asyncio.run(main())
 """
 
 
+# Every direct chat and group active since a time, with its newest messages, in one session
+# (the "telegram" feed, gate/feedspecs.py). Read-only: lists dialogs and reads messages; never
+# marks anything read. Bots, channels, Saved Messages, archived chats, the chats in "skip" and
+# titles matching "exclude" are never opened.
+_RECENT_SCRIPT = r"""
+import sys, json, asyncio, re
+import server
+
+def _media(m):
+    if not m.media:
+        return ""
+    if m.photo:
+        return "photo"
+    f = m.file
+    name = (getattr(f, "name", None) or "") if f else ""
+    if m.voice:
+        return "voice note"
+    if m.video:
+        return "video" + (": " + name if name else "")
+    if m.document:
+        return "file" + (": " + name if name else "")
+    return "attachment"
+
+async def main():
+    args = json.loads(sys.argv[1])
+    since = float(args.get("since") or 0)
+    skip = set(str(x) for x in args.get("skip") or [])
+    pat = args.get("exclude") or ""
+    per = int(args.get("per_chat") or 12)
+    c = await server.client()
+    me = await c.get_me()
+    out = []
+    async for d in c.iter_dialogs(limit=int(args.get("limit") or 150), archived=False):
+        kind = server._kind(d)
+        if kind not in ("dm", "group") or str(d.id) in skip or d.id == me.id:
+            continue
+        if not d.date or d.date.timestamp() < since:
+            continue
+        title = d.name or ""
+        if pat and re.search(pat, title, re.I):
+            continue
+        msgs = []
+        async for m in c.iter_messages(d.entity, limit=per):
+            if getattr(m, "action", None) is not None:
+                continue
+            s = m.sender
+            if s is None:
+                try:
+                    s = await m.get_sender()
+                except Exception:
+                    s = None
+            name = " ".join(x for x in [getattr(s, "first_name", None), getattr(s, "last_name", None)] if x) \
+                or getattr(s, "title", None) or getattr(s, "username", None) or "someone"
+            msgs.append({"id": m.id, "at": m.date.timestamp(), "sender_name": name,
+                         "text": m.message or "", "media": _media(m), "out": bool(m.out)})
+        out.append({"id": d.id, "title": title, "kind": kind, "messages": msgs})
+    print(json.dumps({"chats": out}))
+
+asyncio.run(main())
+"""
+
+
 class Reader:
     """What a sweep needs from Aaron's account. Read-only by construction: listing dialogs and
     their members, and reading messages after an id. Tests substitute a fake."""
@@ -315,6 +387,12 @@ class SubprocessReader(Reader):
         data = await self._transport()._run(_READ_SCRIPT, {"chat": chat, "after": after, "limit": limit},
                                             timeout=SUBPROCESS_TIMEOUT)
         return list(data.get("messages") or [])
+
+    async def recent_chats(self, since: float, skip: List[str], exclude: str,
+                           limit: int = 150, per_chat: int = 12) -> Dict[str, Any]:
+        return await self._transport()._run(_RECENT_SCRIPT, {
+            "since": since, "skip": list(skip), "exclude": exclude, "limit": limit, "per_chat": per_chat},
+            timeout=SUBPROCESS_TIMEOUT)
 
     async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
         data = await self._transport()._run(_READ_SCRIPT,

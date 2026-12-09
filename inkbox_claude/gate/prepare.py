@@ -230,6 +230,7 @@ _SOURCE_SYSTEMS = {
     "code": ["corgi_github"],
     "corgi_mail": ["corgi_google", "corgi_crm"],
     "corgi_chat": ["telegram_account", "corgi_google", "corgi_crm"],
+    "telegram": ["telegram_account"],
 }
 _ALWAYS_SCOPES = ("memory_read", "stored_files", "web")
 
@@ -238,7 +239,8 @@ def scopes_for(source: str, item: dict) -> list[str]:
     """The item's own account (read and write; the hook holds every write) plus memory,
     stored files and web search. Unknown sources fall back to the standing set."""
     from .scopes import SCOPES, SCOPE_SYSTEM
-    systems = list(_SOURCE_SYSTEMS.get(source, []))
+    from .feedspecs import systems_for
+    systems = list(_SOURCE_SYSTEMS.get(source, []) or systems_for(source))
     server = str(item.get("key") or "").split(":", 1)[0]
     systems += _SERVER_SYSTEMS.get(server, [])
     if not systems:
@@ -407,7 +409,7 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "\nThis chat is on Aaron's own Telegram account. Every message listed under messages is "
             "part of this one piece of work; read them together. Do the work, do not promise it. "
             "First decide what finishes it:\n"
-            "- When the messages hand Aaron a task carried out by writing to OTHER people (email the "
+            + ("- When the messages hand Aaron a task carried out by writing to OTHER people (email the "
             "MDs, ask a client for something, send someone a file, invite people), the ONE held call "
             "is that write itself. For an email: mcp__corgi-google__send_gmail_message from his Corgi "
             f"account, user_google_email=\"{corgi_account()}\", with to, cc, subject and a complete body "
@@ -420,6 +422,10 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "on to. Cc the person "
             "who asked when the email is how they will know it is done (their address from the CRM or "
             "his mail). Do not also reply in the chat.\n"
+               if source == "corgi_chat" else
+               "- When the messages hand Aaron a task carried out by writing to OTHER people, or one "
+               "that needs research, files or code first, the one held call is start_agent naming that "
+               "work. Do not also reply in the chat.\n") +
             "- When the messages are answered by a reply (a question, a fact, a number, a file they "
             "asked HIM for), do that work with read tools first, then the ONE held call is "
             f"mcp__host__telegram_send with chat=\"{chat}\" and text=his reply carrying the result. "
@@ -473,7 +479,8 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
 
 MAIL_SOURCES = ("mail", "corgi_mail")
 GOAL_SOURCE = "goal"   # a goal heartbeat's check run (goalbeat.py)
-CHAT_SOURCES = ("corgi_chat",)
+# Chats: banter is skipped, a run of messages is one item, a reply goes from his own account.
+CHAT_SOURCES = ("corgi_chat", "telegram")
 
 
 # --- one ask per piece of work --------------------------------------------------------------

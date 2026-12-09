@@ -5087,6 +5087,8 @@ class InkboxGateway:
         lines.append(f"Claude: {_claude_health()}")
         if getattr(self.sessions, "feeds", None) is not None:
             for feed in self.sessions.feeds.report():
+                if not feed.get("available", True):
+                    continue      # a source this bot has no connection for is not a status line
                 age = feed["last_poll_age"]
                 checked = f"checked {int(age)}s ago" if age is not None else "never checked"
                 lines.append(f"Feed {feed['source']}: {'on' if feed['on'] else 'off'}, {checked}")
