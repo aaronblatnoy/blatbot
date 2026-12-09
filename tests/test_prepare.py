@@ -719,3 +719,61 @@ def test_asks_name_the_sender_not_a_placeholder():
     chat = {"key": "c:1", "title": "Dana Whitfield: can you send the deck tonight?", "detail": "Deal Team"}
     assert _prepare.item_who(chat, "corgi_chat") == "Dana Whitfield"
     assert _prepare.item_words(chat, "corgi_chat") == "can you send the deck tonight?"
+
+
+GROUP_TEXT = "TAMID Quant build update\n1. The lab is rebranded: https://example.org\n2. Predictors are in the backtest form."
+
+
+def _wa_group(m, title="TAMID QUANT", conv="abc-123"):
+    m.store.set_response_mode(f"whatsapp:{conv}", "mention")
+    with m.store._lock:
+        m.store._db.execute("UPDATE threads SET mode=?, meta_json=? WHERE chat_id=?",
+                            ("whatsapp", json.dumps({"conversation_kind": "group", "group_title": title,
+                                                     "conversation_id": conv}), f"whatsapp:{conv}"))
+        m.store._db.commit()
+
+
+def test_owner_post_dry_run_shows_the_exact_words_and_records_nothing(manager):
+    from inkbox_claude.console import prepared
+    _wa_group(manager)
+    out = asyncio.run(prepared.queue_post(manager, {"to": "tamid quant", "text": GROUP_TEXT, "dry_run": True}))
+    assert out["dry_run"] and out["chat_id"] == "whatsapp:abc-123"
+    assert out["held"]["tool"] == outcomes.SEND_TOOL and out["held"]["args"]["text"] == GROUP_TEXT
+    assert GROUP_TEXT in out["ask"] and out["ask"].rstrip().endswith("#N yes / no / edit: what to change")
+    assert suggestions._rows(manager.store, "SELECT * FROM prepared_actions") == []
+    manager.send_to_approver.assert_not_called()
+
+
+def test_owner_post_needs_one_exact_known_group(manager):
+    from inkbox_claude.console import api, prepared
+    _wa_group(manager)
+    for bad in ("TAMID", "Some other group", ""):
+        with pytest.raises(api.ValidationError):
+            asyncio.run(prepared.queue_post(manager, {"to": bad, "text": GROUP_TEXT}))
+    with pytest.raises(api.ValidationError):
+        asyncio.run(prepared.queue_post(manager, {"to": "TAMID QUANT", "text": "  "}))
+    assert suggestions._rows(manager.store, "SELECT * FROM prepared_actions") == []
+
+
+def test_owner_post_asks_first_and_posts_only_after_yes(manager):
+    from inkbox_claude.console import prepared
+    _wa_group(manager)
+    out = asyncio.run(prepared.queue_post(manager, {"to": "TAMID QUANT", "text": GROUP_TEXT}))
+    rid = out["request_id"]
+    manager.send.assert_not_called()
+    asked = manager.send_to_approver.await_args.args[0]
+    assert GROUP_TEXT in asked and asked.rstrip().endswith(f"#{rid} yes / no / edit: what to change")
+    assert manager.store.get_request(rid).state == "pending"
+    result = asyncio.run(manager.decide_request(rid, "yes"))
+    assert result["ok"]
+
+    async def settle():
+        for _ in range(100):
+            if manager.store.get_request(rid).state in ("done", "failed"):
+                return
+            await asyncio.sleep(0.05)
+    asyncio.run(settle())
+    assert manager.store.get_request(rid).state == "done"
+    sent = manager.send.await_args
+    assert sent.args[0] == "whatsapp:abc-123" and sent.args[1] == GROUP_TEXT and sent.args[2] == "whatsapp"
+    assert sent.args[3].get("_prepared_exact") is True
