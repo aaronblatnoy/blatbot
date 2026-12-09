@@ -30,7 +30,8 @@ FAILED_REPLIES = ("only cover", "no write access", "someone with repo", "do it y
 
 
 @pytest.fixture(autouse=True)
-def fake_github(monkeypatch):
+def fake_github(monkeypatch, tmp_path):
+    monkeypatch.setenv('GATE_DEV_DIR', str(tmp_path / 'devwork'))
     codework._cache.clear()
     codework._tasks.clear()
     monkeypatch.setattr(workactions, 'dev_available', lambda: True)
@@ -281,3 +282,39 @@ def test_a_vercel_deploy_needs_its_own_token_and_never_creates_a_project(monkeyp
     assert env == {} and 'VERCEL_TOKEN' in why
     assert asyncio.run(devwork._deploy_env(ask, 'make deploy', tmp_path)) == ({}, '')
     assert 'VERCEL_TOKEN' not in devwork._env()   # the coding agent never gets a deploy credential
+
+
+def test_a_restart_mid_change_picks_it_up_again(manager, monkeypatch, tmp_path):
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    started = asyncio.Event()
+
+    async def slow(*a, **k):
+        started.set()
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(devwork, 'run', slow)
+
+    async def first_process():
+        await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
+        manager.store.set_state(req.id, 'done')
+        await started.wait()
+        codework._tasks[req.id].cancel()   # the service restarts mid-run
+        try:
+            await codework._tasks[req.id]
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(first_process())
+    assert codework._active_file(req.id).exists()
+
+    run = AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
+    monkeypatch.setattr(devwork, 'run', run)
+
+    async def second_process():
+        assert codework.resume(manager) == 1
+        await codework._tasks[req.id]
+    asyncio.run(second_process())
+    assert run.await_count == 1 and run.call_args.args[0].slug == 'club-org/tail-api'
+    assert manager.store.get_request(req.id).state == 'pending'
+    assert not codework._active_file(req.id).exists()
+    assert codework.resume(manager) == 0
