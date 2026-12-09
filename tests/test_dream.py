@@ -378,7 +378,7 @@ def test_merges_are_only_ever_proposed_and_a_click_applies_and_undoes_them(env):
     keep = env.store.create_person(display="Dana Whitfield")
     other = env.store.create_person(display="Dana")
     env.store.add_contact(other["id"], "email", "dana.w@example.org")
-    call = model_from(lambda p: {"merges": [{"pair": "p1", "keep": "a" if "a=Dana Whitfield" in p else "b",
+    call = model_from(lambda p: {"merges": [{"pair": "pair1", "keep": "a" if "a=Dana Whitfield" in p else "b",
                                              "why": "same person"}]})
     out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
     [c] = dream.console_changes(env.store, out["id"])["changes"]

@@ -856,7 +856,7 @@ only, exactly this shape (every list may be empty):
               "scope": "everything|motion|person", "source": "", "kind": "", "person": "",
               "requests": [123], "messages": ["m123"], "why": "..."}],
  "goals": [{"goal": 4, "checklist": ["short step"], "note": "one sentence", "requests": [123], "messages": []}],
- "merges": [{"pair": "p1", "keep": "a|b", "why": "..."}]}
+ "merges": [{"pair": "pair1", "keep": "a|b", "why": "..."}]}
 Rules:
 - Retire a fact only for a reason the data shows. A fact marked [flags: ...] already has that
   reason proven; retire it with that reason unless it is plainly true from another source.
@@ -867,8 +867,10 @@ Rules:
   did (sent, set, created) is true and is not "self_words".
 - Add a fact only when one of the listed messages states it plainly, and cite that message.
 - Lessons come from failed, declined, lapsed, stuck or edited requests and from the owner's own
-  corrections. One short sentence each, about how to do the work next time, never containing
-  addresses, numbers, ids or secrets, and not repeating an existing note. scope "motion" names
+  corrections. One short sentence each, about wording or judgment in how to do the work next
+  time. The notes store refuses any note about asking, sending, holding, approving, confirming,
+  access, permissions, recipients or the owner, and any address, number, link, id or secret;
+  write around those words, and do not repeat an existing note. scope "motion" names
   the source and kind (for example source corgi_mail, kind reply); "person" names the person.
 - Goal updates only rewrite the checklist and note of a listed goal from the listed events.
 - Merges only for listed pairs that are clearly one person or one thing.
@@ -968,16 +970,15 @@ def _prompt(t: Dict[str, Any], max_facts: int) -> Tuple[str, Dict[str, str]]:
         lines.append(f"{f['handle']}{where}: {_clean(f['src'], 60)} -{f.get('rel')}-> {_clean(f['dst'], 60)}: "
                      f"{_clean(f.get('fact'), 240)} ({dates}) <- {'; '.join(srcs) or 'no sources'}"
                      + (f" [{'; '.join(extra)}]" if extra else ""))
-    if t["people"]:
-        lines.append("\nPEOPLE RECORDS THAT MAY BE ONE PERSON")
-        for i, p in enumerate(t["people"], 1):
-            p["handle"] = f"p{i}"
-            lines.append(f"p{i}: a={p['a_name']} | b={p['b_name']}")
-    if t["entities"]:
-        lines.append("\nGRAPH ENTITIES THAT MAY BE ONE THING")
-        for i, e in enumerate(t["entities"], 1):
-            e["handle"] = f"e{i}"
-            lines.append(f"e{i}: a={e['a_name']} ({e['a_facts']} facts) | b={e['b_name']} ({e['b_facts']} facts)")
+    pairs = [("person", p) for p in t["people"]] + [("entity", e) for e in t["entities"]]
+    if pairs:
+        lines.append("\nPAIRS THAT MAY BE ONE PERSON OR THING (pair handle, kind: a | b)")
+        for i, (what, p) in enumerate(pairs, 1):
+            p["handle"] = f"pair{i}"
+            if what == "person":
+                lines.append(f"pair{i}, People record: a={p['a_name']} | b={p['b_name']}")
+            else:
+                lines.append(f"pair{i}, graph entity: a={p['a_name']} ({p['a_facts']} facts) | b={p['b_name']} ({p['b_facts']} facts)")
     if t["goals"]:
         lines.append("\nACTIVE GOALS")
         for g in t["goals"]:
