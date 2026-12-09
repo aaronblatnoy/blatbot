@@ -1543,6 +1543,42 @@ class Store:
             })
         return out
 
+    def set_group_title(self, chat_id: str, title: str) -> bool:
+        """Set (or, with "", clear) a known group thread's `group_title`, leaving every other meta field, the
+        mode and the response mode as they are. Only an existing thread is touched. True when it changed."""
+        title = " ".join(str(title or "").split())
+        if not chat_id:
+            return False
+        with self._lock:
+            r = self._db.execute("SELECT meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()
+            if not r:
+                return False
+            try:
+                meta = json.loads(r["meta_json"] or "{}")
+            except Exception:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            if " ".join(str(meta.get("group_title") or "").split()) == title:
+                return False
+            if title:
+                meta["group_title"] = title
+            else:
+                meta.pop("group_title", None)
+            self._db.execute("UPDATE threads SET meta_json=? WHERE chat_id=?", (json.dumps(meta), chat_id))
+            self._db.commit()
+        return True
+
+    def group_title(self, chat_id: str) -> str:
+        """The stored `group_title` of a thread, or ""."""
+        with self._lock:
+            r = self._db.execute("SELECT meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()
+        try:
+            meta = json.loads((r["meta_json"] if r else None) or "{}")
+        except Exception:
+            meta = {}
+        return " ".join(str((meta or {}).get("group_title") or "").split()) if isinstance(meta, dict) else ""
+
     def find_group_chat_by_name(self, name: str) -> Optional[Dict[str, Any]]:
         """A known group chat by display title, for the "blatbot mode <chat name>
         <mode>" command sent from a DM. Exact match (case-insensitive) wins; failing

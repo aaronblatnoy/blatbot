@@ -634,7 +634,41 @@ def op_send(args: Dict[str, Any], confirmed: bool) -> Dict[str, Any]:
     return {"ok": True, "text": f"Sent to {label}.", "chat": label}
 
 
+GROUPS_MAX = 500
+
+
+def op_groups(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Every group chat that has `member` (a handle) in it, with its name as set in Messages ("" when it has none),
+    its other members' handles and the handle this Mac's owner uses in it, most recent first. The gateway matches
+    these to its own iMessage group conversations by their members, to show each group under its real name.
+    Not offered to the model as a tool operation: only the gateway's group naming asks for it."""
+    member = handle_key(str(args.get("member") or ""))
+    if not member:
+        raise ValueError("Which handle's groups? Give member=<the assistant's own number>.")
+    contacts = Contacts()
+    db = _connect(messages_db())
+    try:
+        cols = {str(r[1]) for r in db.execute("PRAGMA table_info(chat)")}
+        mine: Dict[int, str] = {}
+        if "last_addressed_handle" in cols:
+            for rowid, me in db.execute("SELECT ROWID, last_addressed_handle FROM chat WHERE style = 43"):
+                if me:
+                    mine[int(rowid)] = str(me)
+        out = []
+        for c in load_conversations(db, contacts):
+            if not c.group or member not in {handle_key(h) for h in c.handles}:
+                continue
+            out.append({"name": c.display_name, "handles": list(c.handles),
+                        "me": next((mine[i] for i in c.chat_ids if i in mine), ""), "last": c.last})
+            if len(out) >= GROUPS_MAX:
+                break
+        return {"ok": True, "text": f"{len(out)} group chat(s)", "groups": out}
+    finally:
+        db.close()
+
+
 OPS = {"chats": op_chats, "read": op_read, "search": op_search, "contact": op_contact}
+INTERNAL_OPS = {"groups": op_groups}
 
 
 def handle(req: Dict[str, Any]) -> Dict[str, Any]:
@@ -647,6 +681,8 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
             res = op_send(dict(req.get("args") or {}), req.get("confirmed") is True)
         elif op in OPS:
             res = OPS[op](dict(req.get("args") or {}))
+        elif op in INTERNAL_OPS:
+            res = INTERNAL_OPS[op](dict(req.get("args") or {}))
         else:
             res = {"ok": False, "reason": f"Unknown Messages operation {op!r}."}
     except Blocked as exc:
