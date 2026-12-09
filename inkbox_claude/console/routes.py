@@ -386,6 +386,17 @@ async def post_prepare_preview(request: web.Request) -> web.StreamResponse:
         raise web.HTTPBadRequest(text=str(exc)) from exc
 
 
+async def get_prepared(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    manager = _manager(request)
+    return _json(prepared.listing(manager.store, manager, _limit(request, prepared.MAX_ROWS, 300)))
+
+
+async def post_prepared_feed(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    return _json(prepared.set_feed(_manager(request).store, await _payload(request)))
+
+
 async def get_followups(request: web.Request) -> web.StreamResponse:
     return _json(api.followups_view(_manager(request).store, _limit(request, 100, 1000)))
 
@@ -491,6 +502,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/suggestions", _endpoint(get_suggestions))
     app.router.add_post("/console/api/suggestions/preview", _endpoint(post_suggestions_preview, mutation=True))
     app.router.add_post("/console/api/prepare/preview", _endpoint(post_prepare_preview, mutation=True))
+    app.router.add_get("/console/api/prepared", _endpoint(get_prepared))
+    app.router.add_post("/console/api/prepared/feed", _endpoint(post_prepared_feed, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
     app.router.add_get("/console/api/pages", _endpoint(get_pages))
     app.router.add_get("/console/api/settings", _endpoint(get_settings))
@@ -533,7 +546,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/memory", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/memory", "/console/api/pages",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
