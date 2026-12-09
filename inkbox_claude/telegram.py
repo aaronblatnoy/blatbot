@@ -246,11 +246,13 @@ def chunks(text: str) -> list:
     return out
 
 
-async def send_message(chat_id: str, text: str, buttons: Optional[list] = None) -> Optional[str]:
+async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
+                       silent: bool = False) -> Optional[str]:
     """One message to a chat, split at Telegram's length cap on line breaks. Returns the
     message id of its first part (kept on the outbox row, so a reply to it can be traced).
     With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
-    that part's id is returned instead: it is the card a tap and an edit refer to."""
+    that part's id is returned instead: it is the card a tap and an edit refer to. A silent
+    message arrives without a sound (a low-importance notice)."""
     parts = chunks(text)
     if not parts:
         return None
@@ -259,6 +261,8 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None) 
     for n, part in enumerate(parts):
         part, ents = render(part)
         payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+        if silent:
+            payload["disable_notification"] = True
         if ents:
             payload["entities"] = ents
         if buttons and n == len(parts) - 1:

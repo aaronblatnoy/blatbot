@@ -144,7 +144,10 @@ def newest_cards(manager: Any, target: str) -> List[int]:
     if not target:
         return []
     try:
-        rows = manager.store.recent_sent_outbox(target, RECENT_CARDS)
+        # His Telegram and iMessage chats are one conversation (ownerroute): a card that went
+        # to one is the newest thing said when he answers in the other.
+        from . import ownerroute
+        rows = ownerroute.recent_sent(manager, target, RECENT_CARDS)
     except Exception as exc:
         logger.debug("[referent] could not read the chat's outbox: %s", exc)
         return []
@@ -549,7 +552,8 @@ def _choice_answer(manager: Any, session: Any, text: str) -> Optional[Tuple[Any,
     choice = getattr(manager, "_referent_choice", None)
     if not choice or time.time() - float(choice.get("at") or 0) > CHOICE_TTL_S:
         return None
-    if choice.get("chat") != chat_target(manager, session):
+    from . import ownerroute
+    if chat_target(manager, session) not in ownerroute.twins(manager, str(choice.get("chat") or "")):
         return None
     reqs = [r for r in (manager.store.get_request(i) for i in choice["ids"]) if r is not None]
     t = (text or "").strip().lower()

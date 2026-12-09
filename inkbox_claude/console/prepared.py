@@ -14,8 +14,8 @@ from typing import Any, Dict, List
 from ..gate import askcard, feeds, learned, settings, suggestions
 
 # The knobs the view changes in place (the Settings view lists the same ones).
-SETTING_NAMES = ("GATE_PREPARE", "GATE_LEARN", "ASKS_CHANNEL", "PREPARE_PER_HOUR", "PREPARE_EXPIRE_HOURS",
-                 "PREPARE_TIMEOUT_S", "MEETING_LINKS", "MEETING_LINK_LEAD_MIN")
+SETTING_NAMES = ("GATE_PREPARE", "GATE_LEARN", "UPDATES_CHANNEL", "ASKS_CHANNEL", "PREPARE_PER_HOUR",
+                 "PREPARE_EXPIRE_HOURS", "PREPARE_TIMEOUT_S", "MEETING_LINKS", "MEETING_LINK_LEAD_MIN")
 
 # Each polled source: its name on screen and the organization whose logo marks it. The
 # logo is fetched by domain from the console's own /connections/logo/<domain> route.
