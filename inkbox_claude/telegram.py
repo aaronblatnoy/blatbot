@@ -159,9 +159,82 @@ def file_entities(text: str) -> list:
     return out
 
 
+# ---- a quoted block on a card ----------------------------------------------------------------
+# An ask card can carry one quoted block (the email that triggered it, askcard.py), marked in the
+# text by QUOTE_START ... QUOTE_END. On Telegram it goes out as an expandable quote: a message
+# entity over plain text, so nothing inside it is parsed as formatting and no character in it can
+# change the card. The markers are characters from the Unicode private use area; any other copy of
+# them is removed before sending.
+QUOTE_START = "\ue000"
+QUOTE_END = "\ue001"
+_QUOTE_RE = re.compile("\ue000([^\ue000\ue001]*)\ue001")
+_MIN_QUOTE = 80          # a quote cut shorter than this is left out instead
+
+
+def _u16(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def visible(text: str) -> str:
+    """The text as it reads, without the quote markers."""
+    return str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+
+
+def cut_words(text: str, units: int) -> str:
+    """`text` cut to at most `units` UTF-16 units at a word boundary, ending with an ellipsis."""
+    if _u16(text) <= units:
+        return text
+    room = max(0, units - 1)
+    out = text[:room]
+    while out and _u16(out) > room:
+        out = out[:-1]
+    head = re.split(r"\s+(?=\S*$)", out.rstrip(), maxsplit=1)[0]
+    if len(head) >= len(out) // 2:
+        out = head
+    return out.rstrip(" \n,;:-") + "…"
+
+
+def fit(text: str, limit: int = MAX_LENGTH) -> str:
+    """The text with at most one quoted block, cut (or left out) so the whole fits in one message.
+    Text without a quoted block comes back unchanged; stray markers are removed."""
+    text = str(text or "")
+    m = _QUOTE_RE.search(text)
+    if not m:
+        return visible(text)
+    before, quote, after = visible(text[:m.start()]), m.group(1), visible(text[m.end():])
+    over = _u16(before + quote + after) - limit
+    if over > 0:
+        keep = _u16(quote) - over
+        if keep < _MIN_QUOTE:
+            before, after = before.rstrip("\n"), after.lstrip("\n")
+            return before + ("\n\n" + after if before and after else after)
+        quote = cut_words(quote, keep)
+    return before + QUOTE_START + quote + QUOTE_END + after
+
+
+def render(text: str) -> Tuple[str, list]:
+    """(plain text, entities) for a text with a quoted block: the block becomes an expandable quote
+    entity (UTF-16 offsets). File names outside it keep their "code" entities."""
+    text = str(text or "")
+    m = _QUOTE_RE.search(text)
+    if not m:
+        clean = visible(text)
+        return clean, file_entities(clean)
+    before, quote, after = visible(text[:m.start()]), m.group(1), visible(text[m.end():])
+    clean = before + quote + after
+    start, length = _u16(before), _u16(quote.rstrip())
+    ents = [e for e in file_entities(clean) if e["offset"] + e["length"] <= start or e["offset"] >= start + length]
+    if length:
+        ents.append({"type": "expandable_blockquote", "offset": start, "length": length})
+    return clean, sorted(ents, key=lambda e: e["offset"])
+
+
 def chunks(text: str) -> list:
-    """A text cut at Telegram's length cap on line breaks, as send_message sends it."""
-    text = (text or "").strip()
+    """A text cut at Telegram's length cap on line breaks, as send_message sends it. A text with a
+    quoted block is fitted to one message first (its quote cut or left out)."""
+    text = fit((text or "").strip())
+    if _QUOTE_RE.search(text):
+        return [text]
     out = []
     while len(text) > MAX_LENGTH:
         cut = text.rfind("\n", 0, MAX_LENGTH)
@@ -184,8 +257,8 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None) 
     first: Optional[str] = None
     last: Optional[str] = None
     for n, part in enumerate(parts):
+        part, ents = render(part)
         payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
-        ents = file_entities(part)
         if ents:
             payload["entities"] = ents
         if buttons and n == len(parts) - 1:
@@ -199,10 +272,13 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None) 
 
 
 async def edit_message(chat_id: str, message_id: str, text: str) -> None:
-    """Replace one message's text and drop its buttons (a card that has been answered)."""
-    payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": text[:MAX_LENGTH],
+    """Replace one message's text and drop its buttons (a card that has been answered). A quoted
+    block in it stays an expandable quote, cut further if the outcome line needs the room."""
+    clean, ents = render(fit(text))
+    if len(clean) > MAX_LENGTH:
+        clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])
+    payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": clean,
                "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": []}}
-    ents = file_entities(text[:MAX_LENGTH])
     if ents:
         payload["entities"] = ents
     try:

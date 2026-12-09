@@ -11,7 +11,7 @@ import time
 from email.utils import parseaddr
 from typing import Any, Dict, List
 
-from ..gate import feeds, learned, settings, suggestions
+from ..gate import askcard, feeds, learned, settings, suggestions
 
 # The knobs the view changes in place (the Settings view lists the same ones).
 SETTING_NAMES = ("GATE_PREPARE", "GATE_LEARN", "ASKS_CHANNEL", "PREPARE_PER_HOUR", "PREPARE_EXPIRE_HOURS",
@@ -292,7 +292,7 @@ async def queue_post(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
             shown = copy.copy(manager)
             shown.store = store
             return {"dry_run": True, "group": group["title"], "chat_id": group["chat_id"], "held": held,
-                    "ask": await prepare.ask_text(shown, req, prepare.confirm_for(held, item))}
+                    "ask": askcard.plain_quote(await prepare.ask_text(shown, req, prepare.confirm_for(held, item)))}
         await prepare.finish(manager, req, {"ok": True})
         return {"queued": True, "request_id": req.id, "group": group["title"], "chat_id": group["chat_id"],
                 "handle": f"#{req.id} yes / no / edit: what to change"}
