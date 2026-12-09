@@ -318,6 +318,9 @@ class TaskPicker:
                     "meeting notes, Corgi Bullpen and its operator console, CorgiIQ, Auth0, AWS, RunPod, Apollo, "
                     "Linear, the ANOS Dropbox, his GitHub, treg, the Fair Play QuickBooks, and Migreat's USCIS "
                     "reference and legal sources: look things up, and create or change things there.",
+                    "Code in any GitHub repo Aaron's account reaches (his repos and every org he belongs to): a "
+                    "coding agent makes the change and opens a PR, and Aaron merges it with a yes ('add Dana to the "
+                    "app's member list', 'fix the typo on the site', 'make the dashboard show v3').",
                     "Its own connections (Aaron only): add a new service or MCP server ('connect notion', 'add "
                     "the linear mcp', 'hook up X'), list, test or remove one.",
                 ] + _connection_lines(),

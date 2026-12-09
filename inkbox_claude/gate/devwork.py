@@ -73,6 +73,8 @@ class DevResult:
     summary: str = ""
     error: str = ""
     seconds: float = 0.0
+    deploy: str = ""
+    branch: str = ""
 
     def line(self) -> str:
         if self.ok:
@@ -149,10 +151,11 @@ def _env() -> Dict[str, str]:
     return keep
 
 
-async def _run(cmd: list, cwd: Optional[str] = None, timeout: float = 300.0) -> tuple:
+async def _run(cmd: list, cwd: Optional[str] = None, timeout: float = 300.0,
+               extra_env: Optional[Dict[str, str]] = None) -> tuple:
     proc = await asyncio.create_subprocess_exec(
-        *cmd, cwd=cwd, env=_env(), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        start_new_session=True)
+        *cmd, cwd=cwd, env={**_env(), **(extra_env or {})}, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, start_new_session=True)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
@@ -171,6 +174,42 @@ def _kill(proc: Any) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+PRIVACY_RULE = (
+    "If the repository is public, never commit a person's email address, phone number or other private "
+    "contact detail in plain text: keep it out of the repo (a hash, an environment setting or the app's own "
+    "database) and say in the PR how it gets there. Names and GitHub handles already in the repo's history are fine.")
+
+
+def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False) -> str:
+    """The coding agent makes and tests the change and opens a PR. It never merges: the merge
+    (and with it any deploy) is the one write held for Aaron's yes."""
+    step = (f"You are revising the open PR on branch {branch}. Apply the note below on top of what is there."
+            if revising else f"Work only in this git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}).")
+    return f"""You are making one code change for Aaron's assistant. {step}
+Do not touch any other directory, repo or branch.
+
+The change, with every detail you were given:
+{ask.task}
+
+Do all of this yourself, without asking anything (nobody can answer):
+1. Read the repo's CLAUDE.md / README first if present. Find where the thing lives yourself
+   (grep the code, read the config, the docs and the git history); never stop to ask where it is.
+2. Make the change, keeping it to what was asked. {PRIVACY_RULE}
+3. Run the repo's quick checks (tests, lint, type check) if there are any and fix what you broke.
+4. Commit on {branch} with a clear message and `git push -u origin {branch}`.
+5. {"The PR already exists; pushing updates it." if revising else f"Open a ready (not draft) PR into {default_branch} with `gh pr create`; its body says what changed and how it was checked."}
+6. Wait for the PR's checks (`gh pr checks --watch`, skip if the repo has none). If one fails, read why,
+   fix it and push again.
+7. NEVER merge the PR, never enable auto-merge, never deploy, never restart services, never push to
+   {default_branch}, never send email, SMS or chat messages. Merging is Aaron's decision.
+
+End your output with these two lines (or the FAILED line alone):
+DEPLOY: <the exact shell command, from this repo's own README/docs, that deploys {default_branch} once the PR is merged, run from a clean checkout of {default_branch}; or "none" if merging deploys by itself or the repo is not deployed>
+RESULT: <pr url> | <what merging it does, as a phrase starting with an -ing verb, e.g. "adding Dana Lee to the member list">
+FAILED: <one-line reason>
+"""
 
 
 def _prompt(ask: DevAsk, branch: str, default_branch: str) -> str:
@@ -208,8 +247,9 @@ async def _default_branch(mirror: Path) -> str:
     return out.strip().split("/", 1)[1] if code == 0 and "/" in out else "main"
 
 
-async def _prepare(ask: DevAsk, run_id: str) -> tuple:
-    """Mirror clone (kept between runs) + a fresh worktree on a new branch."""
+async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
+    """Mirror clone (kept between runs) + a fresh worktree on a new branch (or on `existing`, an
+    open PR's branch being revised)."""
     root = base_dir()
     (root / "repos").mkdir(parents=True, exist_ok=True)
     (root / "wt").mkdir(parents=True, exist_ok=True)
@@ -222,10 +262,16 @@ async def _prepare(ask: DevAsk, run_id: str) -> tuple:
     if code != 0:
         raise RuntimeError(f"could not fetch {ask.slug}: {err.strip()[:200]}")
     default = await _default_branch(mirror)
-    branch = f"blatbot/dev-{run_id}"
     wt = root / "wt" / run_id
-    code, _, err = await _run(["git", "worktree", "add", "-q", "-b", branch, str(wt), f"origin/{default}"],
-                              cwd=str(mirror))
+    if existing:
+        branch = existing
+        await _run(["git", "branch", "-D", branch], cwd=str(mirror))
+        code, _, err = await _run(["git", "worktree", "add", "-q", "-B", branch, str(wt), f"origin/{branch}"],
+                                  cwd=str(mirror))
+    else:
+        branch = f"blatbot/dev-{run_id}"
+        code, _, err = await _run(["git", "worktree", "add", "-q", "-b", branch, str(wt), f"origin/{default}"],
+                                  cwd=str(mirror))
     if code != 0:
         raise RuntimeError(f"could not make a worktree: {err.strip()[:200]}")
     return mirror, wt, branch, default
@@ -255,8 +301,12 @@ async def _pr_state(ask: DevAsk, branch: str) -> Dict[str, Any]:
     return rows[0] if rows else {}
 
 
-async def run(ask: DevAsk, *, run_id: Optional[str] = None) -> DevResult:
-    """Run one dev task end to end. Never raises; a failure comes back as DevResult."""
+async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "") -> DevResult:
+    """Run one dev task end to end. Never raises; a failure comes back as DevResult.
+
+    mode "merge": the chat "dev <repo>: ..." command, merged when green (Aaron typed it himself).
+    mode "pr": a code change asked for in conversation; the agent opens a PR and stops, ok means an
+    OPEN PR, and the merge is held for Aaron's yes (codework.py). `branch` revises that PR's branch."""
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
     started = time.time()
     async with _lock:
@@ -264,12 +314,15 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None) -> DevResult:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{run_id}.log"
         try:
-            mirror, wt, branch, default = await _prepare(ask, run_id)
+            revise = branch
+            mirror, wt, branch, default = await _prepare(ask, run_id, branch)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[dev %s] prepare failed: %s", run_id, exc)
             return DevResult(ok=False, error=str(exc), seconds=time.time() - started)
         logger.info("[dev %s] %s on %s (from %s), worktree %s", run_id, ask.slug, branch, default, wt)
-        cmd = [_bin("claude"), "-p", _prompt(ask, branch, default), "--output-format", "json"]
+        prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
+                  if mode == "pr" else _prompt(ask, branch, default))
+        cmd = [_bin("claude"), "-p", prompt, "--output-format", "json"]
         model = (os.getenv("GATE_DEV_MODEL") or "").strip()
         if model:
             cmd += ["--model", model]
@@ -302,7 +355,16 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None) -> DevResult:
         summary = ""
         if last.upper().startswith("RESULT:"):
             summary = last.split("|", 1)[1].strip() if "|" in last else ""
-        if pr.get("state") == "MERGED":
+        if mode == "pr":
+            if pr.get("state") == "OPEN" and not last.upper().startswith("FAILED:"):
+                logger.info("[dev %s] PR ready %s in %ds", run_id, pr.get("url"), seconds)
+                return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
+                                 seconds=seconds, deploy=deploy_line(final), branch=branch)
+            if pr.get("state") == "MERGED":
+                # The agent was told never to merge; report it plainly rather than as success.
+                return DevResult(ok=False, pr_url=pr.get("url", ""), error="the agent merged the PR itself",
+                                 seconds=seconds)
+        elif pr.get("state") == "MERGED":
             logger.info("[dev %s] merged %s in %ds", run_id, pr.get("url"), seconds)
             return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
                              seconds=seconds)
@@ -316,6 +378,83 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None) -> DevResult:
             err = f"Claude Code ended without a PR (exit {proc.returncode}); log {log_path}"
         logger.warning("[dev %s] not merged: %s", run_id, err)
         return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds)
+
+
+def deploy_line(text: str) -> str:
+    """The DEPLOY: command the agent read from the repo's docs, or "" (none, or not safe to run)."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip().strip("`")
+        if line.upper().startswith("DEPLOY:"):
+            cmd = line.split(":", 1)[1].strip().strip("`").strip()
+            if (not cmd or cmd.lower() in ("none", "n/a", "-") or len(cmd) > 300 or "\n" in cmd
+                    or re.search(r"\brm\s+-|\bsudo\b|curl[^|]*\|\s*(?:ba)?sh|git\s+push|>\s*/", cmd)):
+                return ""
+            return cmd
+    return ""
+
+
+async def _deploy_env(ask: DevAsk, command: str, wt: Path) -> tuple:
+    """Only the deploy step gets a deploy credential (never the coding agent). A Vercel deploy from a
+    clean checkout is pointed at the existing project named like the repo, so it can never create a
+    new one: VERCEL_TOKEN from Blatbot's env, the team from the command's --scope."""
+    if "vercel" not in command:
+        return {}, ""
+    token = (os.getenv("VERCEL_TOKEN") or "").strip()
+    if not token:
+        return {}, "no Vercel token on this server (VERCEL_TOKEN in ~/blatbot/.env), so it was not deployed"
+    env = {"VERCEL_TOKEN": token}
+    if (wt / ".vercel" / "project.json").exists():
+        return env, ""
+    scope = re.search(r"--scope[= ]+(\S+)", command)
+    team = scope.group(1) if scope else (os.getenv("VERCEL_TEAM_ID") or "")
+    import urllib.request
+    url = f"https://api.vercel.com/v9/projects/{ask.name}" + (f"?teamId={team}" if team else "")
+    try:
+        def fetch() -> Dict[str, Any]:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())
+        project = await asyncio.to_thread(fetch)
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"no Vercel project named {ask.name} could be read ({type(exc).__name__}), so it was not deployed"
+    env.update(VERCEL_PROJECT_ID=str(project.get("id") or ""), VERCEL_ORG_ID=str(project.get("accountId") or team))
+    if not env["VERCEL_PROJECT_ID"]:
+        return {}, f"no Vercel project named {ask.name}, so it was not deployed"
+    return env, ""
+
+
+async def deploy(ask: DevAsk, command: str, *, run_id: Optional[str] = None) -> tuple:
+    """Run the approved deploy command from a clean checkout of the default branch. (ok, tail)."""
+    run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-deploy"
+    async with _lock:
+        root = base_dir()
+        mirror = root / "repos" / f"{ask.owner}__{ask.name}"
+        try:
+            if not (mirror / ".git").exists():
+                code, _, err = await _run(["git", "clone", "-q", f"git@github.com:{ask.slug}.git", str(mirror)], timeout=600)
+                if code != 0:
+                    return False, f"could not clone: {err.strip()[:200]}"
+            await _run(["git", "fetch", "-q", "--prune", "origin"], cwd=str(mirror), timeout=300)
+            default = await _default_branch(mirror)
+            wt = root / "wt" / run_id
+            code, _, err = await _run(["git", "worktree", "add", "-q", "--detach", str(wt), f"origin/{default}"],
+                                      cwd=str(mirror))
+            if code != 0:
+                return False, f"could not check out {default}: {err.strip()[:200]}"
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+        try:
+            env, why = await _deploy_env(ask, command, wt)
+            if why:
+                return False, why
+            code, out, err = await _run(["bash", "-lc", command], cwd=str(wt),
+                                        timeout=_timeout("GATE_DEPLOY_TIMEOUT_S", 20 * 60), extra_env=env)
+            (root / "logs").mkdir(parents=True, exist_ok=True)
+            (root / "logs" / f"{run_id}.log").write_text(f"$ {command}\n{out}\n{err}")
+            tail = " ".join((out + " " + err).split())[-240:]
+            return code == 0, tail
+        finally:
+            await _cleanup(mirror, wt)
 
 
 def started_line(ask: DevAsk) -> str:

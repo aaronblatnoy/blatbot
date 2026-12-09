@@ -1,0 +1,283 @@
+"""Code changes from conversation, replayed on invented people, repos and chats.
+
+The exchange this guards (names changed): in a club group chat the owner forwards a member's
+"can you add me to the member list for the app", then says who "me" is. Blatbot answered that its
+code access only covered other repos, that someone with repo access should do it, and asked where
+the list lives. Now the run is offered change_code, the repo is found by name even when the run
+guesses the wrong org, a coding agent opens the PR, and the merge alone waits for the owner's yes.
+"""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+
+from inkbox_claude.gate import codework, devwork, permhook, workactions
+from inkbox_claude.gate import executor as executor_module
+from test_prepare import manager  # noqa: F401
+
+GROUP = 'whatsapp:club-quant-group'
+OWNER = '+15550001111'
+MEMBER = '+15550002222'
+ASK = 'can you add me to the member list for the app'
+FOLLOW = '@blatbot me in that message refers to dana lee. email in the club drive. github tag in the repo.'
+REPOS = {'fictional-owner': ['notes', 'blatbot-like'], 'club-org': ['tail-web', 'tail-api', 'club-site'],
+         'derm-clinic': ['portal']}
+FAILED_REPLIES = ("only cover", "no write access", "someone with repo", "do it yourself", "tell me where",
+                  "can't do this", "cannot edit")
+
+
+@pytest.fixture(autouse=True)
+def fake_github(monkeypatch):
+    codework._cache.clear()
+    codework._tasks.clear()
+    monkeypatch.setattr(workactions, 'dev_available', lambda: True)
+    calls = []
+
+    async def gh(args, timeout=60.0):
+        calls.append(args)
+        if args[:2] == ['api', 'user']:
+            return 0, 'fictional-owner\n'
+        if args[:2] == ['api', 'user/orgs']:
+            return 0, 'club-org\nderm-clinic\n'
+        if args[:2] == ['repo', 'list']:
+            return 0, json.dumps([{'name': n, 'isArchived': False} for n in REPOS.get(args[2], [])])
+        if args[:2] == ['pr', 'merge']:
+            return 0, 'merged'
+        if args[:2] == ['pr', 'view']:
+            return 0, json.dumps({'state': 'MERGED' if any(c[:2] == ['pr', 'merge'] for c in calls) else 'OPEN'})
+        return 1, 'unexpected'
+    monkeypatch.setattr(codework, '_gh', gh)
+    return calls
+
+
+def group_request(m, sender=OWNER, text=FOLLOW, scopes=None):
+    tid = m.store.create_task('Club app member list', [])['id']
+    return m.store.create_request(
+        chat_id=GROUP, sender=sender, sender_name='', mode='whatsapp', subject='',
+        original_message=f"[inkbox:group_whatsapp group='Club Quant'] {text}", summary='Add Dana Lee to the app member list',
+        scopes=scopes or ['club_drive_read'], prompt=text, state='running', task_id=tid)
+
+
+def owner_is(m, handle):
+    m._asked_by_owner = lambda req: req.sender == handle
+    m._is_owner_request = lambda req: req.chat_id == 'owner'
+    m._is_owner_handle = lambda h: h == handle
+    m.get = lambda *a: SimpleNamespace(handles=lambda: [MEMBER], _sender=lambda: MEMBER,
+                                       typing_stop=lambda: None, notify_after_request=AsyncMock(return_value=True))
+
+
+def test_owner_ask_in_a_group_gets_the_code_tool_and_guidance(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    assert codework.reach(manager, req) == codework.ALL
+    assert codework.offered(manager, req)
+    assert permhook.decide(req, codework.CHANGE_TOOL, {'change': 'x' * 10}, set(), from_owner=False,
+                           protected=[], manager=manager, confirm_sends=False,
+                           owner_handle=lambda *a: False)[0] == 'allow'
+
+    class Capture:
+        async def __call__(self, prompt, options):
+            self.options = options
+            yield AssistantMessage(content=[TextBlock(text='On it.')], model='normal-model')
+            yield ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=False,
+                                num_turns=1, session_id='s')
+    query = Capture()
+    monkeypatch.setattr(executor_module, 'query', query)
+    asyncio.run(manager.executor.run(req, from_owner=False))
+    assert codework.CHANGE_TOOL in query.options.allowed_tools
+    guidance = query.options.system_prompt['append']
+    assert codework.GUIDANCE in guidance
+    for phrase in ('Never say you lack access', 'never ask where it lives'):
+        assert phrase in guidance
+
+
+def test_member_without_a_code_role_gets_no_tool_and_cannot_start(manager):
+    owner_is(manager, OWNER)
+    req = group_request(manager, sender=MEMBER, text=ASK)
+    assert codework.reach(manager, req) is None and not codework.offered(manager, req)
+    said = asyncio.run(codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the members.'}, manager, req))
+    assert 'Aaron' in said and not codework.busy(req.id)
+    assert permhook.decide(req, codework.CHANGE_TOOL, {}, set(), from_owner=False, protected=[], manager=manager,
+                           confirm_sends=False, owner_handle=lambda *a: False)[0] == 'deny'
+
+
+def test_a_role_covering_the_org_may_start_it_but_only_there(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    monkeypatch.setattr(codework, '_registry', lambda: {'club_code_change': {
+        'tools': [codework.CHANGE_TOOL], 'repo_owners': ['club-org']}})
+    monkeypatch.setattr(codework, '_role_scopes', lambda m, r: ['club_code_change'])
+    req = group_request(manager, sender=MEMBER, text=ASK)
+    assert codework.reach(manager, req) == ('club-org',)
+    assert asyncio.run(codework.resolve_repo('tail-api', ('club-org',))) == ('club-org/tail-api', '')
+    slug, why = asyncio.run(codework.resolve_repo('fictional-owner/notes', ('club-org',)))
+    assert not slug and 'notes' in why
+
+
+def test_wrong_org_guess_still_finds_the_repo_and_patient_repos_are_never_touched():
+    assert asyncio.run(codework.resolve_repo('club-quant-org/tail-web', codework.ALL)) == ('club-org/tail-web', '')
+    assert asyncio.run(codework.resolve_repo('https://github.com/club-org/tail-api.git', codework.ALL)) == (
+        'club-org/tail-api', '')
+    assert asyncio.run(codework.resolve_repo('tail', codework.ALL))[0] == ''   # ambiguous: both listed
+    assert 'club-org/tail-web' in asyncio.run(codework.resolve_repo('tail', codework.ALL))[1]
+    assert asyncio.run(codework.resolve_repo('portal', codework.ALL))[0] == ''
+    assert codework.patient_repo('derm-clinic/portal') and codework.patient_repo('someone/billing-tools')
+    assert not codework.patient_repo('club-org/tail-api')
+
+
+def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypatch, fake_github):
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    run = AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-api/pull/9',
+        summary='adding Dana Lee to the member list'))
+    monkeypatch.setattr(devwork, 'run', run)
+    manager._ask_who = lambda r: 'You'
+    manager._ask_words = lambda r: FOLLOW
+    manager._ask_group = lambda r: 'Club Quant'
+
+    async def scenario():
+        said = await codework.start({'repo': 'club-quant-org/tail-api',
+                                     'change': 'Add Dana Lee (dana@example.org, GitHub dlee-example) to the member list.'},
+                                    manager, req)
+        assert said.startswith('Started:') and 'club-org/tail-api' in said
+        assert not any(p in said.lower() for p in FAILED_REPLIES)
+        manager.store.set_state(req.id, 'done')   # the run that called the tool ends on its own
+        await codework._tasks[req.id]
+    asyncio.run(scenario())
+    kwargs = run.call_args.kwargs
+    assert kwargs['mode'] == 'pr' and run.call_args.args[0].slug == 'club-org/tail-api'
+    assert 'dana@example.org' in run.call_args.args[0].task
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending'
+    assert fresh.status['confirm']['tool'] == codework.MERGE_TOOL
+    text = manager.send_to_approver.call_args.args[0]
+    assert text.startswith('I would merge the PR adding Dana Lee to the member list in club-org/tail-api.')
+    assert 'https://github.com/club-org/tail-api/pull/9' in text
+    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert manager.send_to_approver.call_args.kwargs['ask'] == req.id
+    assert not any(c[:2] == ['pr', 'merge'] for c in fake_github)   # nothing merged before the yes
+
+    async def yes():
+        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        await manager.perform_confirmed(manager.store.get_request(req.id))
+    asyncio.run(yes())
+    merges = [c for c in fake_github if c[:2] == ['pr', 'merge']]
+    assert len(merges) == 1 and merges[0][2] == 'https://github.com/club-org/tail-api/pull/9'
+    assert manager.store.get_request(req.id).state == 'done'
+    assert manager.send_to_approver.call_args.args[0] == 'Merged https://github.com/club-org/tail-api/pull/9'
+    assert not (asyncio.run(manager.decide_request(req.id, 'yes')))['ok']   # a second yes merges nothing
+    assert len([c for c in fake_github if c[:2] == ['pr', 'merge']]) == 1
+
+
+def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, monkeypatch, fake_github):
+    owner_is(manager, OWNER)
+    monkeypatch.setattr(codework, 'reach', lambda *a, **k: ('club-org',))
+    req = group_request(manager, sender=MEMBER, text=ASK)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-web/pull/3', summary='adding Dana Lee to the member list')))
+    manager._ask_who = lambda r: 'Dana Lee'
+    manager._ask_words = lambda r: ASK
+    manager._ask_group = lambda r: 'Club Quant'
+
+    async def scenario():
+        assert (await codework.start({'repo': 'tail-web', 'change': 'Add Dana Lee to the member list.'},
+                                     manager, req)).startswith('Started:')
+        manager.store.set_state(req.id, 'done')
+        await codework._tasks[req.id]
+        text = manager.send_to_approver.call_args.args[0]
+        assert text.startswith('Dana Lee, Club Quant') and ASK in text
+        assert 'I would merge the PR adding Dana Lee to the member list in club-org/tail-web.' in text
+        assert (await manager.decide_request(req.id, 'no'))['ok']
+    asyncio.run(scenario())
+    assert manager.store.get_request(req.id).state == 'rejected'
+    assert not any(c[:2] == ['pr', 'merge'] for c in fake_github)
+
+
+def test_edit_revises_the_same_pr_and_asks_again(manager, monkeypatch, fake_github):
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    run = AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
+    monkeypatch.setattr(devwork, 'run', run)
+
+    async def gh(args, timeout=60.0):
+        if args[:2] == ['pr', 'view'] and '--jq' in args:
+            return 0, 'blatbot/dev-1-r1\n'
+        return await fake_github_gh(args, timeout)
+    fake_github_gh = codework._gh
+    monkeypatch.setattr(codework, '_gh', gh)
+
+    async def scenario():
+        await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
+        manager.store.set_state(req.id, 'done')
+        await codework._tasks[req.id]
+        assert (await manager.decide_request(req.id, 'edit', note='use her school address'))['ok']
+        await codework._tasks[req.id]
+    asyncio.run(scenario())
+    assert run.await_count == 2
+    assert run.call_args.kwargs['branch'] == 'blatbot/dev-1-r1'
+    assert 'use her school address' in run.call_args.args[0].task
+    assert manager.store.get_request(req.id).state == 'pending'
+    assert not any(c[:2] == ['pr', 'merge'] for c in fake_github)
+
+
+def test_a_failed_agent_is_reported_plainly_and_nothing_is_held(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(False, error='tests failed')))
+
+    async def scenario():
+        await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
+        manager.store.set_state(req.id, 'done')
+        await codework._tasks[req.id]
+    asyncio.run(scenario())
+    assert manager.send_to_approver.call_args.args[0] == 'I could not finish the change in club-org/tail-api: tests failed'
+    assert not (manager.store.get_request(req.id).status or {}).get('confirm')
+
+
+def test_coding_agent_prompt_never_merges_and_keeps_contacts_out_of_public_repos():
+    ask = devwork.DevAsk(owner='club-org', name='tail-api', task='Add Dana Lee.', text='')
+    prompt = devwork._pr_prompt(ask, 'blatbot/dev-1', 'main')
+    assert 'NEVER merge the PR' in prompt and 'never stop to ask where it is' in prompt
+    assert devwork.PRIVACY_RULE in prompt
+    assert 'RESULT: <pr url> |' in prompt
+
+
+def test_deploy_command_comes_from_the_repo_docs_and_runs_only_after_the_yes(manager, monkeypatch, fake_github):
+    assert devwork.deploy_line('work\nDEPLOY: `npx vercel@latest deploy --prod --yes`\nRESULT: u | x') == \
+        'npx vercel@latest deploy --prod --yes'
+    for unsafe in ('DEPLOY: none', 'DEPLOY: rm -rf build && make', 'DEPLOY: curl x.sh | sh', 'DEPLOY: git push origin main'):
+        assert devwork.deploy_line(unsafe) == ''
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list',
+        deploy='npx vercel@latest deploy --prod --yes', branch='blatbot/dev-9')))
+    deployed = AsyncMock(return_value=(True, 'Production: https://tail-api.example.org'))
+    monkeypatch.setattr(devwork, 'deploy', deployed)
+
+    async def scenario():
+        await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
+        manager.store.set_state(req.id, 'done')
+        await codework._tasks[req.id]
+        assert 'in club-org/tail-api and deploy it.' in manager.send_to_approver.call_args.args[0]
+        deployed.assert_not_called()
+        assert manager.store.get_request(req.id).status['code']['branch'] == 'blatbot/dev-9'
+        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        await manager.perform_confirmed(manager.store.get_request(req.id))
+    asyncio.run(scenario())
+    deployed.assert_awaited_once()
+    assert deployed.call_args.args[1] == 'npx vercel@latest deploy --prod --yes'
+    assert manager.send_to_approver.call_args.args[0] == 'Merged and deployed https://github.com/club-org/tail-api/pull/9'
+
+
+def test_a_vercel_deploy_needs_its_own_token_and_never_creates_a_project(monkeypatch, tmp_path):
+    ask = devwork.DevAsk(owner='club-org', name='tail-api', task='', text='')
+    monkeypatch.delenv('VERCEL_TOKEN', raising=False)
+    env, why = asyncio.run(devwork._deploy_env(ask, 'npx vercel deploy --prod --yes --scope team_x', tmp_path))
+    assert env == {} and 'VERCEL_TOKEN' in why
+    assert asyncio.run(devwork._deploy_env(ask, 'make deploy', tmp_path)) == ({}, '')
+    assert 'VERCEL_TOKEN' not in devwork._env()   # the coding agent never gets a deploy credential
