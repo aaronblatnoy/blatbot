@@ -512,3 +512,28 @@ def test_a_goal_with_no_events_and_no_cited_trace_is_left_alone(env, monkeypatch
     call = model_from(lambda p: {"goals": [{"goal": 4, "checklist": ["Start over"]}]})
     out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
     assert out["applied"] == 0 and goals.goal["checklist"][0]["text"] == "Ask three venues"
+
+
+def test_a_renumbered_or_channel_tagged_episode_is_not_unsourced(env):
+    said = msg(env.store, "owner", "inbound", "the club moved the meeting to the library")
+    env.graph.episode("ep-r1", "msg-999", "Robin Vale: the club moved the meeting to the library")
+    env.graph.fact("f-r1", "book club", "MEETS_AT", "library", "The book club meets at the library", ["ep-r1"])
+    env.graph.episode("ep-r2", "msg-998", "a member: [telegram group: Garden Club | from: Dana] the beds open in May")
+    env.graph.fact("f-r2", "beds", "OPEN_IN", "May", "The garden beds open in May", ["ep-r2"])
+    assert said
+    call = model_from(lambda p: {"retire": [{"fact": handle(p, "meets at the library"), "reason": "unsourced"},
+                                            {"fact": handle(p, "open in May"), "reason": "unsourced"}]})
+    out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
+    assert out["applied"] == 0 and out["refused"] == 2
+
+
+def test_an_ask_that_quotes_the_persons_own_words_is_not_self_words(env):
+    ask = msg(env.store, "owner", "outbound", "Robin Vale needs your yes (#5)\\n\\nWants: remind us in ten years about "
+              "the chess bet with Sam\\n\\n#5 yes / no", role="notice")
+    env.graph.episode("ep-q", f"msg-{ask}", "Blatbot: Robin Vale needs your yes (#5) Wants: remind us in ten years about the chess bet with Sam #5 yes / no")
+    env.graph.fact("f-q", "Robin Vale", "WANTS_REMINDER", "Sam", "Robin Vale wants a reminder in ten years about the chess bet with Sam", ["ep-q"])
+    env.graph.fact("f-ci", "main branch", "FAILING", "ui check", "The main branch has been failing the ui check", ["ep-q"])
+    call = model_from(lambda p: {"retire": [{"fact": handle(p, "chess bet"), "reason": "self_words"},
+                                            {"fact": handle(p, "failing the ui check"), "reason": "self_words"}]})
+    out = asyncio.run(dream.run(env.manager, night="2026-12-10", now=NOW, model=call))
+    assert out["applied"] == 0 and out["refused"] == 2
