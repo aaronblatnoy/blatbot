@@ -794,17 +794,38 @@ def make_chat_request(m, item):
     return req
 
 
-def test_chat_he_is_already_in_is_skipped():
+def test_chat_banter_is_skipped_and_work_is_kept_from_anyone():
     caps = {'assignment': False, 'file_worker': False, 'devwork': False}
-    when = '2026-12-09T05:39:58+00:00'
-    at = prepare.datetime.fromisoformat(when).timestamp()
-    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.'}
-    prepare.safeguard('corgi_chat', {**CHAT_ITEM, 'owner_last_at': at - 60}, row, caps)
+    # Banter the model wrongly marked act: not work, so it never becomes a prepared action.
+    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.', 'work': False}
+    prepare.safeguard('corgi_chat', CHAT_ITEM, row, caps)
     assert row['verdict'] == 'skip'
+    # A row with no work flag is treated as conversation.
     row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.'}
-    prepare.safeguard('corgi_chat', {**CHAT_ITEM, 'owner_last_at': at - 3 * 3600}, row, caps)
+    prepare.safeguard('corgi_chat', CHAT_ITEM, row, caps)
+    assert row['verdict'] == 'skip'
+    # Real work stays a prepared action even when he wrote in the chat a minute ago.
+    work = {**CHAT_ITEM, 'title': 'Robin Vale: can you send me the list of firms we emailed last week',
+            'owner_last_at': 1.0}
+    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Find the list and send it.', 'work': True}
+    prepare.safeguard('corgi_chat', work, row, caps)
     assert row['verdict'] == 'act'
-    assert 'casual conversation' in prepare.SYSTEM and 'banter' in prepare.SYSTEM
+    assert 'either banter or work' in prepare.SYSTEM and 'from anyone' in prepare.SYSTEM
+
+
+def test_triage_carries_the_work_flag_for_chat_rows(monkeypatch):
+    items = [{'key': 'c:1', 'title': 'Robin Vale: lol that was wild', 'when': '', 'detail': 'Robin Vale'},
+             {'key': 'c:2', 'title': 'Robin Vale: send me the deck from Tuesday?', 'when': '', 'detail': 'Robin Vale'}]
+    raw = json.dumps({'items': [
+        {'key': 'c:1', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.', 'work': False},
+        {'key': 'c:2', 'verdict': 'act', 'kind': 'reply', 'task': 'Find the deck and send it.', 'work': True}]})
+    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
+    monkeypatch.setattr(prepare, 'avoided', lambda store: set())
+    manager = SimpleNamespace(store=SimpleNamespace())
+    monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])
+    rows = {r['key']: r for r in asyncio.run(prepare.triage(manager, 'corgi_chat', items))}
+    assert rows['c:1']['verdict'] == 'skip'
+    assert rows['c:2']['verdict'] == 'act' and rows['c:2']['work'] is True
 
 
 def test_chat_reply_goes_from_his_telegram_not_the_assistant(manager, monkeypatch):
