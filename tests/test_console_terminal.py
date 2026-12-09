@@ -112,6 +112,15 @@ async def _ticket(c):
     return (await r.json())["ticket"]
 
 
+async def _ready(ws):
+    while True:
+        msg = await ws.receive(timeout=10)
+        if msg.type == WSMsgType.TEXT and json.loads(msg.data).get("type") == "ready":
+            return True
+        if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED):
+            return False
+
+
 async def _closed_with(ws):
     msg = await ws.receive(timeout=5)
     while msg.type not in (WSMsgType.CLOSE, WSMsgType.CLOSED):
@@ -160,8 +169,7 @@ def test_one_session_per_bot_and_no_terminal_text_in_logs(bot, caplog):
             t = await _ticket(c)
             ws = await c.ws_connect("/console/api/terminal/ws", headers=_hdr())
             await ws.send_str(json.dumps({"ticket": t, "cols": 100, "rows": 30}))
-            ready = await ws.receive(timeout=10)
-            assert json.loads(ready.data)["type"] == "ready"
+            assert await _ready(ws)
             # a second page for the same bot is refused while the first is open
             t2 = await _ticket(c)
             ws2 = await c.ws_connect("/console/api/terminal/ws", headers=_hdr())
@@ -186,7 +194,7 @@ def test_one_session_per_bot_and_no_terminal_text_in_logs(bot, caplog):
             t3 = await _ticket(c)
             ws3 = await c.ws_connect("/console/api/terminal/ws", headers=_hdr())
             await ws3.send_str(json.dumps({"ticket": t3}))
-            assert json.loads((await ws3.receive(timeout=10)).data)["type"] == "ready"
+            assert await _ready(ws3)
             await ws3.close()
             await asyncio.sleep(0.3)
 
