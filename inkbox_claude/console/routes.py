@@ -482,6 +482,20 @@ async def post_goals_heartbeat(request: web.Request) -> web.StreamResponse:
     return web.json_response(await goalbeat.beat(_manager(request), only=only, force=bool(data.get("force"))))
 
 
+async def get_meeting_links(request: web.Request) -> web.StreamResponse:
+    """The meeting-link reminders the running loop has scheduled (times and providers only)."""
+    return web.json_response(_manager(request).meetlinks.report())
+
+
+async def post_meeting_links_preview(request: web.Request) -> web.StreamResponse:
+    """A dry run of the meeting-link reminders: reads his calendars now and returns how many upcoming
+    meetings will get a link and the exact message for the next one. Records and sends nothing."""
+    from ..gate import meetlinks
+    data = await _payload(request)
+    days = float(data.get("days") or 7)
+    return web.json_response(await meetlinks.dry_run(_manager(request), days=max(0.1, min(days, 30))))
+
+
 async def post_code_change(request: web.Request) -> web.StreamResponse:
     """Aaron starts a code change from the dashboard: the coding agent opens a PR and the
     merge comes to him as an ordinary "#N yes" ask (gate/codework.py)."""
@@ -712,6 +726,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/goals/settings", _endpoint(post_goals_settings, mutation=True))
     app.router.add_post("/console/api/goals/heartbeat", _endpoint(post_goals_heartbeat, mutation=True))
     app.router.add_post("/console/api/goals/proposals/preview", _endpoint(post_goals_proposals_preview, mutation=True))
+    app.router.add_get("/console/api/meeting-links", _endpoint(get_meeting_links))
+    app.router.add_post("/console/api/meeting-links/preview", _endpoint(post_meeting_links_preview, mutation=True))
     app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
     app.router.add_get("/console/api/memory/graph/search", _endpoint(get_memory_graph_search))
     app.router.add_get("/console/api/memory/graph/facts", _endpoint(get_memory_graph_facts))
@@ -772,7 +788,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
-        "/console/api/goals/proposals/preview",
+        "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",
         "/console/api/dreams/dismiss", "/console/api/dreams/start", "/console/api/dreams/dry",
     ):

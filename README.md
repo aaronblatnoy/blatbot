@@ -101,6 +101,18 @@ The `telegram` source counts as a chat like `corgi_chat`: banter is skipped, sev
 
 `feed <source> on|off` and `feeds` by text, the Proactive page and the `FEEDS_OFF` setting all use the same switch. Every source is on by default. `corgi_chat` comes from the work-team ledger (see [Memory](#memory)), and `telegram` reads through the same reader: both need `ACCOUNT_LEDGER` on and run on Blatbot only.
 
+### Meeting links
+
+A few minutes before each of my meetings starts (5 by default), I get its join link, and nobody else does. This is code with no model in it (`gate/meetlinks.py`); it needs no yes because the message only reaches me.
+
+- **Which meetings.** Every timed event on my calendars (the same accounts and read tools as the `calendar` feed) that I accepted, tentatively accepted, have not answered or organised, and that has a way to join online. All-day events, cancelled events, events I declined, out-of-office, focus time and working-location blocks, and events on a shared calendar I am not invited to are left out. A meeting on two of my calendars is one reminder: the copies share the event id, or, failing that, the start and the link.
+- **The link.** The event's own video link first (the calendar's conference entry point or Meet link), then a join link found in the location, then in the description. Only joinable shapes count (Zoom, Microsoft Teams, Google Meet, Webex, Whereby, GoTo, Jitsi, Chime, BlueJeans, Around, Skype), so a meeting-chat, dial-in, help or "join instructions" page is never picked. No link, no message.
+- **When.** The calendars are read every 2 minutes; due reminders are looked at every 15 seconds. Right before sending, the event is read again from its own calendar: a cancelled or declined meeting is dropped, a moved one waits for its new time, and one moved or created to start inside the lead is sent on the read that first sees it. After a restart the first read runs at once, and a reminder whose mark passed while the gateway was down still goes out if the meeting started at most 3 minutes ago.
+- **Once.** Each reminder is claimed in the `meeting_reminders` table (event id and start) before it is sent, so it can never go twice, across restarts or calendars; each occurrence of a recurring meeting is its own reminder. A crash between the claim and the send loses that one reminder rather than repeating it.
+- **The message.** Where my asks arrive (`ASKS_CHANNEL`): on Telegram, `<title> at <time>` and the raw link on the next line, with one button that opens the link; on iMessage the same two lines. Times are New York time, with the day added when it is not today.
+- **Settings.** `MEETING_LINKS` (on) and `MEETING_LINK_LEAD_MIN` (5, 1 to 60), changeable by asking in chat or in the console's Proactive settings. An instance with no calendars of its own (Gondroid) reads nothing.
+- **Checking it.** `GET /console/api/meeting-links` lists what the running loop has scheduled (times and providers only), and `POST /console/api/meeting-links/preview` (`{"days": 7}`) reads the calendars now and returns how many upcoming meetings will get a link and the exact message for the next one, recording and sending nothing.
+
 What happens to an event is decided in [Prepared actions](#prepared-actions). If prepared actions are off, or the triage call fails, the old path runs instead: one run reads the items and sends me at most one short text, or nothing.
 
 ## Runs and sessions
@@ -292,6 +304,8 @@ Three kinds of timer feed the inbox, each checked by its own loop in the same pr
 | Schedules | every 30 s | once at a time, on a cron cadence, or as continuing work. Approved like a request, with its exact prompt, frozen scopes and next three fire times. Missed slots collapse into one run; three failures in a row pause it |
 | Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me, each `#N yes / no`. The pass itself can never act. Standing-goal proposals ride on the same slots |
 
+Meeting links have their own loop (calendars read every 2 minutes, due reminders checked every 15 seconds); see [Meeting links](#meeting-links).
+
 A fourth loop, every 5 minutes, lapses approvals and suggestions nobody answered in 24 hours.
 
 ## Outbox
@@ -413,7 +427,7 @@ A private web console, reachable only over the tailnet. It exists so permissions
 | Overview | the loop drawn with live counts: timers, external events (sources live), inbox, memory, runs, permissions, outbox, goals, people | nothing; each node opens its page |
 | Approvals | everything waiting on a yes: deferred tool calls, access asks, schedules | approve, decline, edit |
 | Runs | every task and run and how it ended; a task opens its ledger | nothing |
-| Proactive | each prepared action with its source, sender, the exact held write and its outcome; every watched source, grouped (mail, calendar, chats, work, school, code, ...), with its state (live, off, failing, not set up), a switch and a dry run, and the connections that are not sources with the reason behind a click; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, learned notes (add, edit, retire) |
+| Proactive | each prepared action with its source, sender, the exact held write and its outcome; every watched source, grouped (mail, calendar, chats, work, school, code, ...), with its state (live, off, failing, not set up), a switch and a dry run, and the connections that are not sources with the reason behind a click; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, meeting links and their lead time, learned notes (add, edit, retire) |
 | Goals | each goal with its meter, status, next step, last check and due date; a side panel with the metric history, checklist, log and linked asks and runs; the heartbeat | status, target, due date, cadence, the goal settings, a new goal |
 | Inbox, Outbox | lanes and events in; what was sent, queued, held or failed | nothing |
 | Timers | schedules, follow-ups, suggestions | pause, resume, edit, cancel |
@@ -460,6 +474,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/workers.py`, `workactions.py` | The sandboxed file worker and `start_agent` |
 | `inkbox_claude/gate/ccsend.py`, `ccsessions.py`, `macfiles.py`, `macmessages.py`, `groupnames.py`, `ccwork.py`, `workround.py` | The Mac link: Claude Code sessions, files, Messages, iMessage group names, and changing what a session made |
 | `inkbox_claude/gate/goals.py`, `goalbeat.py` | Goals and their heartbeat |
+| `inkbox_claude/gate/meetlinks.py` | Meeting links: each meeting's join link to me before it starts |
 | `inkbox_claude/gate/learned.py`, `dream.py`, `dreamgraph.py` | Learned notes, and the nightly dream with its soft retirements |
 | `inkbox_claude/gate/registry.py`, `connections_cli.py` | Each bot's connection registry and its harness adapters |
 | `inkbox_claude/gate/rolework.py`, `chatreply.py` | Role and access asks read in context, and the one shape of every reply to me |
@@ -538,6 +553,8 @@ These are in the console's Settings (the database wins over the environment, and
 | `PREPARE_CHECK` | on | check each draft does the work before asking |
 | `PREPARE_EXPIRE_HOURS` | 24 (1 to 168) | hours before an unanswered ask lapses |
 | `GATE_LEARN` | on | keep and use learned notes |
+| `MEETING_LINKS` | on | send me each meeting's join link before it starts |
+| `MEETING_LINK_LEAD_MIN` | 5 (1 to 60) | minutes before the start the link arrives |
 | `GATE_GOALS` | on | goals (also needs `GATE_PREPARE`) |
 | `GOAL_HEARTBEAT_MIN` | 30 (5 to 1440) | minutes between goal heartbeats |
 | `GOAL_RUNS_PER_HOUR` | 4 (0 to 30) | goal check runs per rolling hour |

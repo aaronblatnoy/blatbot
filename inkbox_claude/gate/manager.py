@@ -2979,6 +2979,8 @@ class GateSessionManager:
         self._followup_task: Optional[asyncio.Task] = None
         from .feeds import Feeds
         self.feeds = Feeds(self)
+        from .meetlinks import MeetLinks
+        self.meetlinks = MeetLinks(self)
         self._feeds_task: Optional[asyncio.Task] = None
         self._suggest_task: Optional[asyncio.Task] = None
         self._outbox_task: Optional[asyncio.Task] = None
@@ -3008,6 +3010,7 @@ class GateSessionManager:
             self._suggest_task = asyncio.get_running_loop().create_task(_suggestions.loop(self))
             from . import goalbeat as _goalbeat
             self._goal_task = asyncio.get_running_loop().create_task(_goalbeat.loop(self))
+            self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
             from . import dream as _dream
             self._dream_task = asyncio.get_running_loop().create_task(_dream.loop(self))
             if self._outbox_enabled():
@@ -3544,10 +3547,13 @@ class GateSessionManager:
                 logger.exception("[gate] could not report interrupted request #%s", req.id)
 
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
-                               exact: bool = False, files: Optional[List[str]] = None) -> None:
+                               exact: bool = False, files: Optional[List[str]] = None,
+                               buttons: Optional[list] = None) -> None:
         """A text to Aaron. `ask` is the request this text asks him about: it is kept on
         the outbox row, so a tapback or an inline reply on this very message answers that
-        request (ask_pointed_at), with no number shown or typed."""
+        request (ask_pointed_at), with no number shown or typed. `buttons` (Telegram inline
+        keyboard rows, e.g. a URL button) send the text where his asks go (askcard.channel),
+        with the buttons when that is Telegram."""
         extra = {"ask_request_id": int(ask)} if ask else {}
         if exact:
             extra["_prepared_exact"] = True
@@ -3558,6 +3564,11 @@ class GateSessionManager:
             if named:
                 text += "\n\nFiles above the attachment cap: " + ", ".join(named)
         where = ""
+        if buttons and not ask:
+            from . import askcard
+            where = askcard.channel(self)
+            if where == "telegram":
+                extra["telegram_buttons"] = buttons
         if ask:
             # An ask goes to one place, never both (askcard.channel): on Telegram as a card with
             # Approve and Reject, on iMessage ending with its "#N yes / no" line.
