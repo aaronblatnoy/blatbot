@@ -217,10 +217,13 @@ systems:
     leaves: {}
   telegram_account:
     description: 'Aaron''s own Telegram account (his personal account, not Blatbot''s bot): his groups, channels
-      and DMs. Read-only here: finding a chat, listing chats, reading messages.'
+      and DMs. Find and read chats; sending requires a separate explicit owner grant.'
     always:
     - telegram_read
-    leaves: {}
+    leaves:
+      telegram_send_leaf:
+        question: send one message from your Telegram account
+        grants: [telegram_write]
   tamid_social:
     description: 'TAMID''s Instagram or LinkedIn accounts: what was posted, how posts performed, followers, drafting
       or publishing a post.'
@@ -1130,6 +1133,17 @@ scopes:
     - mcp__host__code_search
     - mcp__host__code_read
     - mcp__host__code_log
+  telegram_write:
+    description: 'Send one message from the owner Telegram account, with confirmation of the exact text.'
+    label: send from your Telegram account
+    automatic: false
+    ask: send from your Telegram account
+    synonyms: ['send from my telegram', 'reply from my telegram']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__telegram_send
   telegram_read:
     description: 'read Aaron''s own Telegram account (his personal account, not Blatbot''s bot): find a chat,
       list chats, read messages in a chat. Read-only: no send, edit, delete or mark-read.'

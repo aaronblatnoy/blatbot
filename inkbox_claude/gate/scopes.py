@@ -132,6 +132,12 @@ EXPLICIT_ONLY_SCOPES: set = {
     if spec.get("explicit_only")
 }
 
+# Capabilities that require a task-specific choice, including after a refusal.
+NO_AUTOMATIC_SCOPES: set = {
+    name for name, spec in (_REGISTRY.get("scopes") or {}).items()
+    if spec.get("automatic") is False
+}
+
 # Scopes a registry entry marks `owner_only: true`: only the verified owner's own request may hold
 # one. Never in a role, never granted by a blanket yes, never asked of him for anyone else's request
 # (gate/manager.py handle_access_ask, gate/hosttools.py request_access).

@@ -100,6 +100,7 @@ def split_tool(name: str) -> Tuple[str, str]:
 SEARCH_URL = os.getenv("GATE_SEARCH_URL") or "http://127.0.0.1:8888/search"
 
 VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
+    "mcp__host__telegram_send": {"description": hosttools.TELEGRAM_SEND_DESCRIPTION, "schema": hosttools.TELEGRAM_SEND_SCHEMA},
     "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.", "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
@@ -376,6 +377,10 @@ class ToolBox:
             # Backstop under the engines' own holds: nothing reaches another person from
             # here without Aaron's yes on the exact message (perform() carries no request).
             raise RuntimeError("Held: a message to someone other than Aaron needs his yes first.")
+        from . import signature
+        args = signature.apply(name, args)
+        if name == "mcp__host__telegram_send":
+            return await hosttools.telegram_send(args, self._owner_asked() or getattr(self, '_confirmed', False))
         if name == "mcp__host__request_access":
             return hosttools.request_access(args, self._manager, self._request)
         if name == "mcp__host__set_followup":
@@ -1487,11 +1492,14 @@ class JevAgent:
     async def perform(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Run one confirmed call and nothing else."""
         try:
+            from . import signature
+            args = signature.apply(tool, args)
             # A connection may have appeared since the manager started. Use the same
             # launch configs as the scoped executor before performing the held call.
             from .executor import _USER_MCP_SERVERS
             config = {**self.mcp_config, **mcp_config_from_claude_json(), **_USER_MCP_SERVERS}
             async with ToolBox(self.inkbox_server, config, manager=self.manager) as box:
+                box._confirmed = True
                 result = await box.call(tool, args)
             if _looks_like_error(result):
                 return {"ok": False, "error": _text(result), "summary": _text(result), "raw": _text(result), "tool_calls": [tool], "wrote": False, "engine": "jev"}
@@ -1667,7 +1675,7 @@ def recipients_of(args: Dict[str, Any]) -> List[str]:
     """Everyone a call would reach, from whichever fields the tool happens to use."""
     out: List[str] = []
     for key in ("to", "recipient", "recipients", "cc", "bcc", "chat_id", "conversation_id",
-                "phone", "number", "to_email", "email", "addresses"):
+                "phone", "number", "to_email", "email", "addresses", "chat"):
         v = args.get(key)
         for item in (v if isinstance(v, (list, tuple)) else [v]):
             item = str(item or "").strip()

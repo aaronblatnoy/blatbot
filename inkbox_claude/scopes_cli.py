@@ -56,14 +56,18 @@ async def _sync(servers: List[str]) -> Dict[str, Dict[str, str]]:
     return resolved
 
 
-def _do_sync() -> int:
+def _do_sync(host_only: bool = False) -> int:
     from .gate import scopes as sc
     reg = sc.load_registry()
     servers = sorted({str(v["server"]) for v in (reg.get("scopes") or {}).values() if v.get("server") and not v.get("tools")}
                      | {t.split("__")[1] for v in (reg.get("scopes") or {}).values() for t in (v.get("tools") or [])
                         if t.startswith("mcp__") and t.split("__")[1] not in ("inkbox", "host")})
     print("resolving", ", ".join(servers))
-    fresh = asyncio.run(_sync(servers))
+    fresh = {} if host_only else asyncio.run(_sync(servers))
+    from .gate.jevagent import VIRTUAL_TOOLS
+    fresh['host'] = {name: 'Local host capability.' for spec in (reg.get('scopes') or {}).values()
+                     for name in spec.get('tools') or [] if name.startswith('mcp__host__')}
+    fresh['host']['mcp__host__telegram_send'] = VIRTUAL_TOOLS['mcp__host__telegram_send']['description']
     resolved: Dict[str, Any] = dict(sc._load_resolved_raw())
     resolved.update(fresh)
     with open(sc.RESOLVED_PATH, "w", encoding="utf-8") as fh:
@@ -94,5 +98,5 @@ def run(args: Any) -> int:
     if args.scopes_command == "check":
         return _print_check()
     if args.scopes_command == "sync":
-        return _do_sync()
+        return _do_sync(host_only=getattr(args, "host_only", False))
     return 2
