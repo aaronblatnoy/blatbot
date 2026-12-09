@@ -147,6 +147,12 @@ _PATTERNS: List[Any] = [(a, re.compile(p, re.I)) for a, p in [
     ("roles_list", r"^what roles (?:are there|do (?:we|you|i) have|exist)\??$"),
     ("role_show", r"^what (?:can|does|do) (?:the |a )?(?P<role>.+?) role (?:do|have|allow)\??$"),
     ("role_show", r"^(?:show|what is|what's|describe) (?:the )?(?P<role>.+?) role\??$"),
+    # The coding agents' tmux sessions (agentmux.py), live and recently finished.
+    ("sessions_show", r"^(?:what|which) (?:agent |agents' |coding |code |claude |claude code |tmux )?sessions? "
+                      r"(?:are |is )?(?:running|open|live|up|going|there)(?: now| right now)?$"),
+    ("sessions_show", r"^(?:show|list)(?: me)?(?: the| my| your| all)?(?: of)?(?: the| your)? "
+                      r"(?:agent |coding |code |claude |claude code |tmux )sessions$"),
+    ("sessions_show", r"^(?:tmux ls|tmux sessions|agent sessions|coding sessions|claude sessions)$"),
     ("person_show", r"^(?:show|show me|look up|pull up|who is|who's) (?P<person>[A-Za-z][A-Za-z'.\- ]{1,40})$"),
 ]]
 
@@ -918,6 +924,11 @@ async def people_sync(ctx: Any) -> str:
 # groups, requests, schedules by name, health
 # ---------------------------------------------------------------------------
 
+def _sessions_show() -> str:
+    from . import agentmux
+    return agentmux.list_text()
+
+
 def groups_list(store: Any) -> str:
     groups = store.known_group_chats()
     if not groups:
@@ -1043,6 +1054,7 @@ async def handle(ctx: Any, cmd: Dict[str, Any]) -> str:
         "contact_remove": lambda: contact_remove(store, cmd.get("person") or "", cmd.get("kind") or "", cmd.get("value") or ""),
         "contact_move": lambda: contact_move(store, cmd.get("person") or "", cmd.get("to") or "", cmd.get("kind") or "", cmd.get("value") or ""),
         "groups_list": lambda: groups_list(store),
+        "sessions_show": lambda: _sessions_show(),
         "requests_list": lambda: requests_list(store, cmd.get("which") or "pending"),
         "health": lambda: health(ctx),
         "outbox_list": lambda: outbox_list(store),

@@ -14,13 +14,15 @@ What happens, by code, never by a model's choice:
 * Only the verified approver (is_approver(): his iMessage conversation id or his
   Telegram user id) may start it, and only in a direct chat. Anyone else typing the
   phrase gets one refusal line and nothing runs.
-* Blatbot answers with one "started" line, then runs Claude Code headless
-  (`claude -p`) in a fresh git worktree under ~/devwork/wt/<id>, on a new branch
-  cut from the repo's default branch. Claude Code runs with the user's normal
-  Claude Code settings on black-sky (network and gh allowed), and is told to make
+* Blatbot answers with one "started" line naming the agent's tmux session, then runs
+  Claude Code inside that session (agentmux.py; never headless, never without tmux) in
+  a fresh git worktree under ~/devwork/wt/<id>, on a new branch cut from the repo's
+  default branch. Claude Code runs with the user's normal Claude Code settings on
+  black-sky (network and gh allowed) plus agentmux's guard hook, and is told to make
   the change, push, open a ready PR, wait for checks and squash-merge when green.
+  Aaron can attach with `tmux attach -t <name>` and type into it.
 * The run has a hard time limit (GATE_DEV_TIMEOUT_S, default 45 minutes); at the
-  limit the process group is killed and the run reports a failure.
+  limit the agent is stopped and the run reports a failure.
 * The result is checked against GitHub (gh pr view on the branch), not taken from
   the model's word: Blatbot sends the PR link and a one-line summary, or the failure.
 * Repos whose name says "bullpen" run only when his message for that task names
@@ -75,6 +77,7 @@ class DevResult:
     seconds: float = 0.0
     deploy: str = ""
     branch: str = ""
+    session: str = ""
 
     def line(self) -> str:
         if self.ok:
@@ -301,83 +304,99 @@ async def _pr_state(ask: DevAsk, branch: str) -> Dict[str, Any]:
     return rows[0] if rows else {}
 
 
-async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "") -> DevResult:
-    """Run one dev task end to end. Never raises; a failure comes back as DevResult.
+async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "",
+              session: str = "", req_id: Optional[int] = None) -> DevResult:
+    """Run one dev task end to end. Never raises (except a shutdown's CancelledError); a failure
+    comes back as DevResult.
 
     mode "merge": the chat "dev <repo>: ..." command, merged when green (Aaron typed it himself).
     mode "pr": a code change asked for in conversation; the agent opens a PR and stops, ok means an
-    OPEN PR, and the merge is held for Aaron's yes (codework.py). `branch` revises that PR's branch."""
+    OPEN PR, and the merge is held for Aaron's yes (codework.py). `branch` revises that PR's branch.
+
+    The agent always runs inside its own tmux session (agentmux.py), never as a hidden process:
+    `session` is a name from agentmux.reserve() (one is reserved here when none is given). When that
+    session already ran and a gateway restart cut the wait short, the wait picks it up again."""
+    from . import agentmux
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
     started = time.time()
     async with _lock:
         log_dir = base_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{run_id}.log"
-        try:
-            revise = branch
-            mirror, wt, branch, default = await _prepare(ask, run_id, branch)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[dev %s] prepare failed: %s", run_id, exc)
-            return DevResult(ok=False, error=str(exc), seconds=time.time() - started)
-        logger.info("[dev %s] %s on %s (from %s), worktree %s", run_id, ask.slug, branch, default, wt)
-        prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
-                  if mode == "pr" else _prompt(ask, branch, default))
-        cmd = [_bin("claude"), "-p", prompt, "--output-format", "json"]
-        model = (os.getenv("GATE_DEV_MODEL") or "").strip()
-        if model:
-            cmd += ["--model", model]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=str(wt), env=_env(), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-        timed_out = False
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=_timeout())
-        except asyncio.TimeoutError:
-            timed_out = True
-            _kill(proc)
-            out, _ = await proc.communicate()
-        except asyncio.CancelledError:
-            _kill(proc)
-            await proc.wait()
-            await _cleanup(mirror, wt)
-            raise
-        text = (out or b"").decode(errors="replace")
-        log_path.write_text(text)
-        final = text
-        try:
-            final = str(json.loads(text).get("result") or "")
-        except ValueError:
-            pass
+        meta = agentmux.load(session) if session else None
+        if meta and agentmux.resumable(meta):
+            mirror, wt = Path(meta["mirror"]), Path(meta["wt"])
+            branch, default = str(meta["branch"]), str(meta["default"])
+            mode = str(meta.get("mode") or mode)
+            logger.info("[dev %s] picking up tmux session %s again", run_id, session)
+        else:
+            if meta is not None or not session:
+                session = agentmux.reserve("code" if mode == "pr" else "dev", req_id if req_id else run_id)
+            try:
+                revise = branch
+                mirror, wt, branch, default = await _prepare(ask, run_id, branch)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[dev %s] prepare failed: %s", run_id, exc)
+                return DevResult(ok=False, error=str(exc), seconds=time.time() - started, session=session)
+            logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s", run_id, ask.slug, branch, default, wt,
+                        session)
+            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
+                      if mode == "pr" else _prompt(ask, branch, default))
+            try:
+                meta = await agentmux.start(
+                    name=session, cwd=str(wt), prompt=prompt, env=_env(), model=(os.getenv("GATE_DEV_MODEL") or "").strip(),
+                    mode=mode, default=default,
+                    info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
+                          "mirror": str(mirror), "wt": str(wt), "branch": branch})
+            except agentmux.AgentMuxError as exc:
+                logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
+                await _cleanup(mirror, wt)
+                return DevResult(ok=False, error=f"the coding agent's tmux session did not start ({exc}), so nothing ran",
+                                 seconds=time.time() - started, session=session)
+        # A shutdown cancels this wait; the session and its worktree stay for the next start.
+        outcome = await agentmux.wait(meta, timeout=_timeout())
+        final = outcome["final"]
+        timed_out = outcome["timed_out"]
+        log_path.write_text(f"tmux session {session} ({outcome['how']})\n\n{final}\n\n--- screen ---\n"
+                            f"{agentmux.capture(session, 200)}")
         last = _last_line(final)
         pr = await _pr_state(ask, branch)
-        await _cleanup(mirror, wt)
         seconds = time.time() - started
-        summary = ""
-        if last.upper().startswith("RESULT:"):
-            summary = last.split("|", 1)[1].strip() if "|" in last else ""
-        if mode == "pr":
-            if pr.get("state") == "OPEN" and not last.upper().startswith("FAILED:"):
-                logger.info("[dev %s] PR ready %s in %ds", run_id, pr.get("url"), seconds)
-                return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
-                                 seconds=seconds, deploy=deploy_line(final), branch=branch)
-            if pr.get("state") == "MERGED":
-                # The agent was told never to merge; report it plainly rather than as success.
-                return DevResult(ok=False, pr_url=pr.get("url", ""), error="the agent merged the PR itself",
-                                 seconds=seconds)
-        elif pr.get("state") == "MERGED":
-            logger.info("[dev %s] merged %s in %ds", run_id, pr.get("url"), seconds)
+        result = _conclude(ask, mode, final, last, pr, timed_out, seconds, branch, log_path)
+        result.session = session
+        await agentmux.finish(meta, result.line())
+        await _cleanup(mirror, wt)
+        return result
+
+
+def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any], timed_out: bool, seconds: float,
+              branch: str, log_path: Path) -> DevResult:
+    summary = ""
+    if last.upper().startswith("RESULT:"):
+        summary = last.split("|", 1)[1].strip() if "|" in last else ""
+    if mode == "pr":
+        if pr.get("state") == "OPEN" and not last.upper().startswith("FAILED:"):
+            logger.info("[dev] PR ready %s in %ds", pr.get("url"), seconds)
             return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
+                             seconds=seconds, deploy=deploy_line(final), branch=branch)
+        if pr.get("state") == "MERGED":
+            # The agent was told never to merge; report it plainly rather than as success.
+            return DevResult(ok=False, pr_url=pr.get("url", ""), error="the agent merged the PR itself",
                              seconds=seconds)
-        if timed_out:
-            err = f"stopped at the {int(_timeout() // 60)} minute limit"
-        elif last.upper().startswith("FAILED:"):
-            err = last.split(":", 1)[1].strip()
-        elif pr:
-            err = f"the PR is {str(pr.get('state', '')).lower()}, not merged"
-        else:
-            err = f"Claude Code ended without a PR (exit {proc.returncode}); log {log_path}"
-        logger.warning("[dev %s] not merged: %s", run_id, err)
-        return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds)
+    elif pr.get("state") == "MERGED":
+        logger.info("[dev] merged %s in %ds", pr.get("url"), seconds)
+        return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
+                         seconds=seconds)
+    if timed_out:
+        err = f"stopped at the {int(_timeout() // 60)} minute limit"
+    elif last.upper().startswith("FAILED:"):
+        err = last.split(":", 1)[1].strip()
+    elif pr:
+        err = f"the PR is {str(pr.get('state', '')).lower()}, not merged"
+    else:
+        err = f"Claude Code ended without a PR; log {log_path}"
+    logger.warning("[dev] not merged: %s", err)
+    return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds)
 
 
 def deploy_line(text: str) -> str:
@@ -457,8 +476,9 @@ async def deploy(ask: DevAsk, command: str, *, run_id: Optional[str] = None) -> 
             await _cleanup(mirror, wt)
 
 
-def started_line(ask: DevAsk) -> str:
-    return f"Started dev work on {ask.slug}. I will send the PR link when it is merged."
+def started_line(ask: DevAsk, session: str = "") -> str:
+    line = f"Started dev work on {ask.slug}. I will send the PR link when it is merged."
+    return f"{line}\ntmux attach -t {session}" if session else line
 
 
 def _cli() -> None:

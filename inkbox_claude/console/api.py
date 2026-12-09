@@ -124,7 +124,17 @@ def _request_model(request: Request) -> Dict[str, Any]:
         "updated_at": request.updated_at,
         "revision": request.revision,
         "outcome": run_outcome(request),
+        "tmux": _tmux_session(request),
     }
+
+
+def _tmux_session(request: Request) -> str:
+    """The tmux session a coding agent for this run is in (or finished in, while it is kept)."""
+    try:
+        from inkbox_claude.gate import agentmux
+        return agentmux.for_requests().get(int(request.id), "")
+    except Exception:  # noqa: BLE001 - the Runs page never fails over this
+        return ""
 
 
 _SURFACE_WORDS = {"telegram": "Telegram", "imessage": "iMessage", "sms": "text", "text": "text",
