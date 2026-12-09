@@ -271,7 +271,19 @@ async def code(now: float) -> list[dict]:
             runs = rows(await call('mcp__github-corgi__gh_list_workflow_runs', {'repo': name}), 'workflow_runs', 'runs')
         except ValueError:
             runs = []
-        for run in runs:
+        # A failed run is news only while it is recent and still the newest run of its
+        # workflow on its branch: a push to a quiet repo must not replay weeks-old
+        # failures, and a failure a later run already replaced is not news.
+        cutoff = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 3 * 86400))
+        lanes = set()
+        for run in sorted(runs, key=lambda r: str(r.get('created_at') or r.get('updated_at') or ''), reverse=True):
+            lane = (run.get('workflow_id') or run.get('name'), run.get('head_branch'))
+            if lane in lanes:
+                continue
+            lanes.add(lane)
+            when = str(run.get('updated_at') or run.get('created_at') or '')
+            if when and when < cutoff:
+                continue
             if run.get('conclusion') in ('failure', 'timed_out', 'action_required'):
                 out.append(item(f'ci:{name}:{run["id"]}:{run.get("run_attempt", 1)}',
                                 run.get('name', 'CI failed'), run.get('updated_at'),
