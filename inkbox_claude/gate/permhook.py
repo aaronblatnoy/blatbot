@@ -115,7 +115,7 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
             if workactions.START_WORK not in workactions.offered_tools(req):
                 return "deny", "Work is unavailable for this prepared task. End with nothing_to_send.", "prepare"
             return "allow", "", ""
-        if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where"):
+        if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where", "mcp__host__state_why"):
             return "allow", "", ""
         if name == outcomes.SEND_TOOL:
             try:

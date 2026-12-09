@@ -116,7 +116,9 @@ One PreToolUse hook (`gate/permhook.py`) decides every tool call, including the 
 - **Chat is free; tools and memory are gated.** A plain reply goes to anyone, with no hold and no notice to me. I am looped in only when a run needs a tool or a memory lookup the sender does not hold. Reading the public web is granted to everyone.
 - **Everyone starts with nothing.** A role names a level of trust and the scopes it carries; a person can hold several. A group chat can be given a role for everyone in it.
 - **Some calls always wait, even for me.** Anything destructive (delete, cancel, replace) stops and shows me the exact action and what it refers to. A message I ask it to send in my name comes back as a full draft with every recipient first. A send aimed at the person who asked is refused: the run ends and the outbox replies instead.
-- **My yes is exact.** `#N yes` releases that one call, `#N no` drops it, `#N edit: ...` changes the prompt and shows it again, a bare `yes` answers the newest open item. Unanswered items lapse after 24 hours.
+- **Every ask is a card.** One card per outgoing action: its first line is the kind of action and who it reaches (`email → dana@example.org`, `calendar → the attendees`, `Telegram → the chat`, `merge → repo, PR #9`), then the action's own fields (subject, cc, same thread; or title, time, meeting link), then `Why:` with the evidence the run that prepared it gave (what triggered it and when, what it checked, any caveat), then the exact words that would go out. `#N` is the only id.
+- **One tap, one place.** Asks arrive in one place, set by `ASKS_CHANNEL` (Telegram by default when the bot has a chat with me, changeable from the console's Proactive settings). On Telegram a card has Approve and Reject buttons; a tap counts only from my own account, in my own chat with the bot, on the newest card of an ask still open, and only once, and then the card is edited to show the outcome. Replying to a card with words is `edit:` for that card. On iMessage the same card ends with `#N yes / no / edit: what to change` and tapbacks answer it.
+- **My yes is exact.** `#N yes` releases that one call, `#N no` drops it, `#N edit: ...` changes the prompt and shows it again, a bare `yes` answers the newest open item. A tap is the same decision as the typed one. Unanswered items lapse after 24 hours.
 - **Role and access asks are read in context.** What I say about roles and access in my own direct chat ("give him a quant role", "create one", "make Sam Parker that role") is read together with the recent messages of the thread, not on its own, so "him", "that role" and "create one" mean what they meant a moment ago. A model returns a plan and code checks every part of it before anything changes. A plan can only make sure one role exists with read-level scopes from a fixed catalogue (never a scope of my own accounts, an owner-only scope, or anything that may touch patient data; a role may also be given the memory of one known group chat), add named people to it, or ask me one short question with the choices. A word that points back into the thread ("that", "one") or starts with a person's name cannot be a role name. Repeating an ask changes nothing, and the reply is one first-person line with how to undo it. My own runs have the same step as a tool (`admin_create_role`), so a run never tells me to do it myself. Only I can use it: the same words from anyone else are refused.
 
 ## Prepared actions
@@ -133,21 +135,24 @@ A feed item used to end as a text asking what I wanted done. Now an item that ne
 
 **The hold.** The hook has its own branch for these runs. Reads go through, and only a call with positive evidence of being a read counts as one; a tool name it does not recognize is treated as a write. The first write is stored in the database as the held call and refused to the run, so it cannot execute while drafting; a second write is refused ("only one held write per item"). A prepared run cannot ask me a question, request access, set a timer, change a connection, run admin commands, steer a Claude Code session, or read my Mac, and anything outside the item's own tools is refused. The one write that is not held is a short text to me alone, which reaches nobody else.
 
-**The ask.** When the run ends with a held write I get one text: who it is from, their words quoted, what I would do in one first-person line, the exact words, and the handle. For example:
+**The ask.** When the run ends with a held write I get one card: the kind of action and who it reaches, the call's own fields, `Why:` with the evidence the run gave when it made the call (the `state_why` tool; when a run gives none, what triggered it and what it read), and the exact words. For example:
 
 ```
-Sam Parker
+email → sam@example.org
+Re: Thursday deck
+same thread
+from your work email
+Why: Sam asked for the deck tonight (their email, Tue 12/8 9:14 PM). I found the final deck in Drive and attached it.
 
-“can you send the deck tonight?”
+Yes, here it is.
 
-I would send this reply from your work email.
+Attachments: deck.pdf
 
-Yes, I will send it tonight.
-
-#472 yes / no / edit: what to change
+#472
+[ Approve ]  [ Reject ]
 ```
 
-The draft is shown whole and unchanged, with the names of any attachments, because those exact words are the ones that will be sent. A held email that is not a reply reads "I would send this email from your ... email". `#472 yes` performs that stored call once; the claim on it is atomic, so two yeses still perform it once. `#472 no` leaves it alone and sends nothing. `#472 edit: shorter` redrafts the same item with my note and the earlier draft in front of it, and asks again on the same number. An ask nobody answers for `PREPARE_EXPIRE_HOURS` (24) lapses, and a yes after that is refused. After a restart an unfinished drafting run is repeated, but a write I approved that had already started is never repeated: I am told it was interrupted and asked to check it. A signature for work mail comes from a local HTML file (`CORGI_SIGNATURE_HTML`), added to the call that is performed; its content is never in the repository.
+On iMessage the buttons are replaced by `#472 yes / no / edit: what to change`. The draft is shown whole and unchanged, with the names of any attachments, because those exact words are the ones that will be sent. A held email that is not a reply has no `same thread` line. A tap on Approve, `#472 yes` or a thumbs-up tapback performs that stored call once; the claim on it is atomic, so two yeses still perform it once. `#472 no` leaves it alone and sends nothing. `#472 edit: shorter` redrafts the same item with my note and the earlier draft in front of it, and asks again on the same number. An ask nobody answers for `PREPARE_EXPIRE_HOURS` (24) lapses, and a yes after that is refused. After a restart an unfinished drafting run is repeated, but a write I approved that had already started is never repeated: I am told it was interrupted and asked to check it. A signature for work mail comes from a local HTML file (`CORGI_SIGNATURE_HTML`), added to the call that is performed; its content is never in the repository.
 
 **Chats.** Every chat message, from anyone, is banter or work. Banter (jokes, reactions, small talk, a question that only keeps the conversation going) is skipped. Work (a request for something concrete, a number or a date, a file, a decision others wait on, a promise of mine that is now due) is acted on even in the middle of a lively conversation, and the run does the work first (looks it up, checks my calendar, makes the file) so the reply carries the result. A message that mixes both is work; when unsure it is banter. When a reply is the answer, it is held as one `telegram_send` from my own Telegram account into that same chat; when the message hands me a task for other people, the held call is that task's own write, usually an email from my work account. Sending as the assistant is refused for chat items. If the work is bigger than a reply, the held call is `start_agent` instead (see [Work and code](#work-and-code)). The ask names a one-to-one chat's person once, then shows only the words to be sent.
 

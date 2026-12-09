@@ -64,7 +64,7 @@ def test_listing_rows_carry_outcome_held_write_and_draft(store):
     assert rows[c]['held'] is None and rows[c]['outcome'] == 'done'
     assert data['totals'] == {'pending': 1, 'taken': 1, 'done': 1}
     assert [s['name'] for s in data['settings']] == [
-        'GATE_PREPARE', 'GATE_LEARN', 'PREPARE_PER_HOUR', 'PREPARE_TIMEOUT_S', 'PREPARE_EXPIRE_HOURS']
+        'GATE_PREPARE', 'GATE_LEARN', 'ASKS_CHANNEL', 'PREPARE_PER_HOUR', 'PREPARE_TIMEOUT_S', 'PREPARE_EXPIRE_HOURS']
     assert [f['source'] for f in data['feeds']] == list(prepared.feeds.SOURCES)
     assert data['feeds'][0]['prepared'] == 1 and data['feeds'][1]['available'] is False
 

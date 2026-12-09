@@ -1833,6 +1833,15 @@ class Store:
                 "ORDER BY id DESC LIMIT 1", (str(provider_message_id).strip(),)).fetchone()
             return dict(row) if row else None
 
+    def newest_card(self, request_id: int) -> Optional[Dict[str, Any]]:
+        """The newest Telegram ask card delivered for a request (askcard.py), or None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id,provider_message_id,text,meta_json,sent_at FROM outbox WHERE mode='telegram' "
+                "AND provider_message_id IS NOT NULL AND meta_json LIKE ? ORDER BY id DESC LIMIT 1",
+                (f'%"card_for": "#{int(request_id)}"%',)).fetchone()
+            return dict(row) if row else None
+
     def last_sent_outbox(self, target: str) -> Optional[Dict[str, Any]]:
         """The most recent message that went out to this target."""
         with self._lock:
@@ -3380,6 +3389,31 @@ class Store:
                     self._db.commit()
                     return False
                 prepared["held"] = {"tool": tool, "args": args}
+                why = prepared.pop("why_next", None)
+                if why:
+                    prepared["held"]["why"] = why
+                self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
+                self._db.commit()
+                return True
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def note_prepared_why(self, rid: int, why: str) -> bool:
+        """Keep the run's own evidence for the write it is about to make (state_why); the next
+        held call takes it (hold_prepared_call)."""
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
+                status = json.loads(row["status_json"] or "{}") if row else {}
+                prepared = status.get("prepare")
+                if not prepared or row["state"] not in ("approved", "running"):
+                    self._db.commit()
+                    return False
+                prepared["why_next"] = str(why or "")[:1200]
                 self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
                 self._db.commit()
                 return True

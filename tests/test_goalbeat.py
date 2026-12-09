@@ -126,7 +126,8 @@ def test_due_goal_runs_through_prepared_path_and_its_write_is_held(manager):
     req = manager.store.get_request(rid)
     assert req.state == 'pending'
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('Dana signs in\n\nI would send this') and ARGS['body'] in text
+    assert text.startswith('email → dana@example.org\n') and 'Why: Goal: Dana signs in.' in text
+    assert ARGS['body'] in text
     g = goals.get(manager.store, g['id'])
     assert g['status'] == 'waiting' and g['ask_request_id'] == rid
     # While that ask is open the next beat starts no run and sends nothing new.

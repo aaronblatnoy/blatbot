@@ -709,6 +709,16 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _nothing_to_send(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": outcomes.nothing_to_send(args, manager, request, outcome_log)}]}
 
+    from . import askcard as _askcard
+
+    @tool("state_why", _askcard.WHY_DESCRIPTION, _askcard.WHY_SCHEMA)
+    async def _state_why(args: Dict[str, Any]) -> Dict[str, Any]:
+        why = " ".join(str((args or {}).get("why") or "").split())
+        if not why or "prepare" not in (getattr(request, "status", None) or {}):
+            return {"content": [{"type": "text", "text": "Nothing to note here."}]}
+        manager.store.note_prepared_why(request.id, why)
+        return {"content": [{"type": "text", "text": "Noted. Now make the call; Aaron sees this as its Why."}]}
+
     @tool("where_to_reach", outcomes.WHERE_TO_REACH_DESCRIPTION, outcomes.WHERE_TO_REACH_SCHEMA)
     async def _where_to_reach(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": outcomes.where_to_reach(args, manager, request)}]}
@@ -890,7 +900,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
-             _send_message, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron,
+             _send_message, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron, _state_why,
              _vault_search, _vault_read, _vault_list, _memory_search,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,

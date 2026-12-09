@@ -95,7 +95,8 @@ class SendRefused(RuntimeError):
 
 def check_send(chat_id: str, method: str) -> None:
     """Raise SendRefused when the guard does not allow this chat."""
-    if _send_guard is not None and method not in ("deleteWebhook", "setWebhook") and not _send_guard(str(chat_id)):
+    if (_send_guard is not None and method not in ("deleteWebhook", "setWebhook", "answerCallbackQuery")
+            and not _send_guard(str(chat_id))):
         logger.warning("[telegram] %s to chat %s refused: not an allowed chat for this instance", method, chat_id)
         raise SendRefused(f"telegram {method} to chat {chat_id} refused for this instance")
 
@@ -153,29 +154,62 @@ def file_entities(text: str) -> list:
     return out
 
 
-async def send_message(chat_id: str, text: str) -> Optional[str]:
-    """One message to a chat, split at Telegram's length cap on line breaks. Returns the
-    message id of its first part (kept on the outbox row, so a reply to it can be traced)."""
+def chunks(text: str) -> list:
+    """A text cut at Telegram's length cap on line breaks, as send_message sends it."""
     text = (text or "").strip()
-    if not text:
-        return None
-    chunks = []
+    out = []
     while len(text) > MAX_LENGTH:
         cut = text.rfind("\n", 0, MAX_LENGTH)
         cut = cut if cut > MAX_LENGTH // 2 else MAX_LENGTH
-        chunks.append(text[:cut])
+        out.append(text[:cut])
         text = text[cut:].lstrip()
-    chunks.append(text)
+    if text:
+        out.append(text)
+    return out
+
+
+async def send_message(chat_id: str, text: str, buttons: Optional[list] = None) -> Optional[str]:
+    """One message to a chat, split at Telegram's length cap on line breaks. Returns the
+    message id of its first part (kept on the outbox row, so a reply to it can be traced).
+    With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
+    that part's id is returned instead: it is the card a tap and an edit refer to."""
+    parts = chunks(text)
+    if not parts:
+        return None
     first: Optional[str] = None
-    for part in chunks:
+    last: Optional[str] = None
+    for n, part in enumerate(parts):
         payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
         ents = file_entities(part)
         if ents:
             payload["entities"] = ents
+        if buttons and n == len(parts) - 1:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
         result = await _call("sendMessage", payload)
-        if first is None and isinstance(result, dict) and result.get("message_id"):
-            first = str(result["message_id"])
-    return first
+        if isinstance(result, dict) and result.get("message_id"):
+            last = str(result["message_id"])
+            if first is None:
+                first = last
+    return last if buttons else first
+
+
+async def edit_message(chat_id: str, message_id: str, text: str) -> None:
+    """Replace one message's text and drop its buttons (a card that has been answered)."""
+    payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": text[:MAX_LENGTH],
+               "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": []}}
+    ents = file_entities(text[:MAX_LENGTH])
+    if ents:
+        payload["entities"] = ents
+    try:
+        await _call("editMessageText", payload)
+    except RuntimeError as exc:
+        if "message is not modified" not in str(exc):
+            raise
+
+
+async def answer_tap(callback_id: str, text: str = "") -> None:
+    """Acknowledge a button tap (Telegram shows `text` as a short notice on the owner's screen)."""
+    await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
 
 
 async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
@@ -269,7 +303,7 @@ async def set_webhook(public_url: str) -> Dict[str, Any]:
     """Point Telegram at this gateway. Called at startup once the tunnel is up."""
     url = public_url.rstrip("/") + WEBHOOK_PATH
     await _call("setWebhook", {"url": url, "secret_token": webhook_secret(),
-                               "allowed_updates": ["message", "edited_message"],
+                               "allowed_updates": ["message", "edited_message", "callback_query"],
                                "drop_pending_updates": False})
     me = await _call("getMe", {})
     await remember_username(me)
@@ -295,7 +329,7 @@ async def get_updates(offset: int, timeout_s: int = 50) -> list:
     async with httpx.AsyncClient(timeout=timeout_s + 20) as client:
         r = await client.post(f"{API}/bot{token()}/getUpdates",
                               json={"offset": offset, "timeout": timeout_s,
-                                    "allowed_updates": ["message", "edited_message"]})
+                                    "allowed_updates": ["message", "edited_message", "callback_query"]})
         data = r.json()
     if not data.get("ok"):
         raise RuntimeError(f"telegram getUpdates failed: {str(data.get('description'))[:200]}")
@@ -462,3 +496,18 @@ def parse_new_members(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "username": str(m.get("username") or ""), "is_bot": bool(m.get("is_bot"))})
     return {"chat_id": str(chat["id"]), "group_title": str(chat.get("title") or ""),
             "members": members}
+
+
+def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A tap on an inline button (a callback_query update), or None when this update is not one.
+    Who tapped is Telegram's own record of the account (`from`), never anything in the data."""
+    cq = update.get("callback_query") if isinstance(update, dict) else None
+    if not isinstance(cq, dict) or not cq.get("id"):
+        return None
+    msg = cq.get("message") or {}
+    chat = msg.get("chat") or {}
+    frm = cq.get("from") or {}
+    return {"id": str(cq["id"]), "from_id": str(frm.get("id") or ""), "is_bot": bool(frm.get("is_bot")),
+            "chat_id": str(chat.get("id") or ""), "chat_type": str(chat.get("type") or ""),
+            "message_id": str(msg.get("message_id") or ""), "text": str(msg.get("text") or ""),
+            "data": str(cq.get("data") or "")}
