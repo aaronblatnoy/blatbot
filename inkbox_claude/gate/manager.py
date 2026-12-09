@@ -33,6 +33,7 @@ from . import wording
 from . import peopleindex
 from . import accesscmd, admincmd, chatreply
 from . import graphmem
+from . import learned
 from . import knowledge
 from . import outcomes
 from . import ownertext
@@ -4639,6 +4640,7 @@ class GateSessionManager:
                     return {"ok": False, "state": req.state, "error": "That prepared ask was already answered."}
                 prepare.record(self.store, req.id, "taken")
                 asyncio.create_task(self.perform_confirmed(req))
+                learned.spawn(self, req.id, req.status, "yes", actor)
                 return {"ok": True, "state": "running", "error": ""}
             if d in _NO or d in ("stop", "decline"):
                 if not self.store.claim_confirmation(req.id):
@@ -4647,6 +4649,7 @@ class GateSessionManager:
                 self.store.set_thread(req.chat_id, "idle")
                 prepare.record(self.store, req.id, "declined")
                 await self.send_to_approver("Left alone. Nothing was sent.")
+                learned.spawn(self, req.id, req.status, "no", actor, note)
                 return {"ok": True, "state": "rejected", "error": ""}
             if d == "edit":
                 if not note.strip():
@@ -4663,9 +4666,14 @@ class GateSessionManager:
                     p["work_edit"] = note.strip()
                 status["prepare"] = p
                 status.pop("confirm", None)
-                prompt = prepare.prompt_for(status["feed_source"], p["item"], p["task"], previous, note.strip(), kind=p["kind"])
+                if str(actor).strip().lower() == "aaron":
+                    learned.stash_edit(status, previous, note)       # his words, kept for when he approves
+                notes = learned.select(self.store, status["feed_source"], p["kind"], prepare.item_who(p["item"], status["feed_source"]))
+                prompt = prepare.prompt_for(status["feed_source"], p["item"], p["task"], previous, note.strip(),
+                                            kind=p["kind"], learned=notes)
                 self.store.revise_prompt(req.id, prompt)
                 self.store.set_state(req.id, "approved", status=status)
+                learned.attach(self.store, req.id, notes)
                 if p.get("work", {}).get("files"):
                     from .workactions import revise_work
                     await revise_work(self, self.store.get_request(req.id), note.strip())
@@ -4796,6 +4804,7 @@ class GateSessionManager:
                                        f"Confirmed the held call on request #{req.id} ({source}).")
                 self.task_note(req, "approved", f"{actor} confirmed the change: {req.summary}", state="running")
                 asyncio.create_task(self.perform_confirmed(req))
+                learned.spawn(self, req.id, req.status, "yes", actor)
                 return {"ok": True, "state": "running", "error": ""}
             self.store.set_state(req.id, "approved")
             self.store.add_message(OWNER_THREAD, "system", f"Approved request #{req.id} ({source}).")
@@ -4808,6 +4817,7 @@ class GateSessionManager:
             kind = "rejected" if confirm else "declined"
             self.task_note(req, "rejected", f"{actor} {kind}: {req.summary}", state="open")
             if confirm:
+                learned.spawn(self, req.id, req.status, "no", actor, note)
                 if req.schedule_id:
                     await self.schedules.held_ended(req, "declined")
                 else:
@@ -4828,6 +4838,9 @@ class GateSessionManager:
                 clean.pop("deferred_decision", None)
                 clean.pop("confirm", None)
                 self.store.set_state(req.id, "pending", status=clean)
+            if (req.status or {}).get("confirm") and str(actor).strip().lower() == "aaron":
+                # A held send he asked for: keep his change, so approving it can teach.
+                self.store.set_state(req.id, "pending", status=learned.stash_edit(dict(req.status), req.status["confirm"], note))
             base = req.prompt.split("\n\n--- AARON'S INSTRUCTIONS ---")[0]
             new_req = self.store.revise_prompt(req.id, f"{base}\n\n--- AARON'S INSTRUCTIONS ---\n{note.strip()}")
             await self.send_approval_text(new_req, revised=True)
@@ -5223,6 +5236,14 @@ class GateSessionManager:
             if low in _YES or low in _NO:
                 out = await self.decide_request(req.id, "yes" if low in _YES else "no",
                                                 actor="Aaron", source=session.mode or "imessage")
+                if not out.get("ok") and out.get("error"):
+                    await self.send_to_approver(out["error"])
+                return True
+            nm = re.match(r"^(?:no|nope|n)\s*[:,;]\s*(.+)$", rest, re.S | re.I)
+            if nm and (("prepare" in (req.status or {})) or (req.status or {}).get("confirm")):
+                # A decline with his reason: the same "no", and the reason is kept as what it teaches.
+                out = await self.decide_request(req.id, "no", actor="Aaron", source=session.mode or "imessage",
+                                                note=nm.group(1).strip())
                 if not out.get("ok") and out.get("error"):
                     await self.send_to_approver(out["error"])
                 return True

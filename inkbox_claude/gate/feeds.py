@@ -338,6 +338,8 @@ async def submit(manager: Any, source: str, items: list[dict], *,
             'SELECT item_key FROM feed_items WHERE source=?', (source,)).fetchall()}
     fresh = [it for it in items if it['key'] not in seen]
     if fresh and not seed:
+        from . import learned
+        learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
         shown = fresh[:15]
         if source == 'corgi_chat':
             per_chat: dict[str, int] = {}

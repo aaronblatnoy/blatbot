@@ -88,6 +88,8 @@ KNOBS: List[Dict[str, Any]] = [
              "waits for a yes by text. Turn this on to act on calls from your number directly."},
     {"name": "GATE_PREPARE", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Prepare actions from feeds", "help": "Do the reading and drafting first; hold the final write for your yes."},
+    {"name": "GATE_LEARN", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Learn from my corrections", "help": "Keep short notes on how I want drafts worded, from my edits and answers, and use them in the next draft. Notes change wording only; every send still waits for my yes."},
     {"name": "PREPARE_PER_HOUR", "kind": "number", "default": 6, "min": 0, "max": 100,
      "step": 1, "group": "Speaking", "label": "Prepared actions per rolling hour",
      "help": "Extra actionable items become read-only updates."},
