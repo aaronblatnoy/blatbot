@@ -329,6 +329,7 @@ async def _events(manager: Any, reader: Reader, state: Dict[str, Any],
         return
     cursors = state.setdefault('event_cursors', {})
     contexts = state.setdefault('event_context', {})
+    last_out = state.setdefault('event_last_out', {})
     pending = []
     updates = {}
     for chat in chosen:
@@ -341,12 +342,16 @@ async def _events(manager: Any, reader: Reader, state: Dict[str, Any],
             context = list(contexts.get(key) or [])
             for m in msgs:
                 at = float(m['at'])
+                if m.get('out') is True:
+                    last_out[key] = max(float(last_out.get(key) or 0), at)
                 if (state['events_started_at'] < at <= now and now - at <= 7200
                         and m.get('out') is False):
                     it = feeds.item(f"{key}:{m['id']}",
                                     f"{m.get('sender_name') or 'someone'}: {m.get('text') or m.get('media') or ''}",
                                     datetime.fromtimestamp(at, timezone.utc).isoformat())
                     it['detail'] = str(chat.get('title') or '') + ('\n' + '\n'.join(context[-5:]) if context else '')
+                    if last_out.get(key):
+                        it['owner_last_at'] = float(last_out[key])
                     pending.append(it)
                 line = _line(m)
                 if line:
