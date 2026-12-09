@@ -317,3 +317,42 @@ def test_executor_enforces_read_ceiling_and_does_not_reuse_owner_session(monkeyp
     assert 'mcp__stern-drive__manage_event' not in allowed
     assert not status.get('deferred') and not status.get('confirm')
     assert OWNER_THREAD not in ex._sessions
+
+
+def test_corgi_mail_registry_account_and_query(monkeypatch):
+    from inkbox_claude.gate import scopes
+    monkeypatch.setenv('GATE_CORGI_GOOGLE_ACCOUNT', 'owner@corgi.example')
+    monkeypatch.setattr(scopes, 'available_systems', lambda: ['corgi_google'])
+    calls = []
+    async def call(tool, args):
+        calls.append((tool, args))
+        return json.dumps({'messages': [{'id': 'mail-a', 'subject': 'Review', 'from': 'dana@example.org'}]})
+    monkeypatch.setattr(feeds, 'call', call)
+    assert [s.name for s in feeds.registry()] == ['corgi_mail']
+    result = asyncio.run(feeds.corgi_mail(100))
+    assert result[0]['key'] == 'corgi-google:mail-a'
+    tool, args = calls[0]
+    assert tool in feeds.READ_TOOLS
+    assert args['user_google_email'] == 'owner@corgi.example'
+    for exclusion in ('-from:me', '-category:promotions', '-category:social', '-category:updates', '-category:forums'):
+        assert exclusion in args['query']
+    assert 'is:unread' not in args['query']
+    monkeypatch.setattr(scopes, 'SCOPES', {})
+    assert feeds.registry() == []
+
+
+def test_submit_dedup_retry_burst_caps_and_commands(setup):
+    f, store, events, manager = setup
+    items = [feeds.item(f'101:{i}', f'Dana: message {i}') for i in range(12)]
+    items += [feeds.item('102:1', 'Another chat')]
+    async def run():
+        assert await feeds.submit(manager, 'corgi_chat', items) == 13
+        assert await feeds.submit(manager, 'corgi_chat', items) == 0
+        assert await f.command('feed corgi_chat off')
+        assert await feeds.submit(manager, 'corgi_chat', [feeds.item('101:13', 'off')]) == 0
+        assert await f.command('feed corgi_mail off')
+    asyncio.run(run())
+    meta = events[0][0][5]
+    assert len(events) == 1 and len(meta['items']) == 11 and meta['more_count'] == 2
+    assert store._db.execute('SELECT count(*) FROM feed_items').fetchone()[0] == 13
+    assert set(feeds.SOURCES) == {r['source'] for r in f.report()}

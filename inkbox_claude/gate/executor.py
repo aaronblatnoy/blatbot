@@ -813,6 +813,7 @@ class Executor:
                 runguard.record_sent(f"{tool_name.split('__')[-1]} to {', '.join(recipients_of(input_data or {})) or 'unknown'}", req.id)
             return PermissionResultAllow()
 
+        from . import signature
         native_holds: Dict[str, str] = {}
         consumed_decisions: set[str] = set()
 
@@ -836,7 +837,7 @@ class Executor:
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
                                              "denied": "Aaron refused"})
-                    return permhook.hook_result(decision, reason)
+                    return signature.hook_result(permhook.hook_result(decision, reason), name, args)
                 decision, reason, kind = permhook.decide(
                     req, name, args, allowed_set, from_owner=from_owner,
                     protected=self.protected, manager=self.manager,
@@ -854,7 +855,7 @@ class Executor:
                     from .jevagent import is_outbound_message as _out, recipients_of as _recips
                     if _out(name, args):
                         runguard.record_sent(f"{name.split('__')[-1]} to {', '.join(_recips(args)) or 'unknown'}", req.id)
-                return permhook.hook_result(decision, reason)
+                return signature.hook_result(permhook.hook_result(decision, reason), name, args)
             except Exception as exc:
                 logger.warning("[gate] #%s permission hook failed: %s", req.id, exc)
                 if prepare_run:

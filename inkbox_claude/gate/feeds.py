@@ -17,6 +17,11 @@ from . import lookahead, settings
 logger = logging.getLogger(__name__)
 TIMEOUT = 45
 RETENTION = 60 * 86400
+SOURCES = ('mail', 'calendar', 'coursework', 'code', 'corgi_mail', 'corgi_chat')
+
+
+def corgi_account() -> str:
+    return os.getenv('GATE_CORGI_GOOGLE_ACCOUNT') or 'owner@corgi.example'
 
 
 def digest(value: Any) -> str:
@@ -53,6 +58,8 @@ def rows(text: str, *keys: str) -> list[dict]:
 
 
 READ_TOOLS = frozenset({
+    'mcp__corgi-google__search_gmail_messages',
+    'mcp__corgi-google__get_gmail_messages_content_batch',
     *(f'mcp__{server}__{tool}' for server in ('stern-drive', 'tamid-drive', 'migreat-google')
       for tool in ('search_gmail_messages', 'list_calendars', 'get_events')),
     'mcp__brightspace__bs_whats_due', 'mcp__brightspace__bs_notifications',
@@ -92,9 +99,9 @@ def accounts(calendar: bool = False) -> list[tuple[str, str]]:
             if system in systems and f'mcp__{s}__{required}' in tools]
 
 
-async def mail(now: float) -> list[dict]:
+async def _mail(account_list: list[tuple[str, str]]) -> list[dict]:
     out = []
-    for server, account in accounts():
+    for server, account in account_list:
         text = await call(f'mcp__{server}__search_gmail_messages', {
             'user_google_email': account, 'query': lookahead.MAIL_QUERY.replace('is:unread ', ''),
             'page_size': 100, 'include_headers': True})
@@ -119,6 +126,14 @@ async def mail(now: float) -> list[dict]:
             out.append(item(f'{server}:{key}', msg.get('subject', ''), msg.get('date'),
                             msg.get('from', msg.get('sender', ''))))
     return out
+
+
+async def mail(now: float) -> list[dict]:
+    return await _mail(accounts())
+
+
+async def corgi_mail(now: float) -> list[dict]:
+    return await _mail([('corgi-google', corgi_account())])
 
 
 def calendar_ids(text: str) -> list[str]:
@@ -254,6 +269,8 @@ def registry() -> list[Source]:
     systems = set(available_systems())
     tools = {tool for scope in SCOPES.values() for tool in scope.get('tools', [])}
     sources = []
+    if 'corgi_google' in systems and 'mcp__corgi-google__search_gmail_messages' in tools:
+        sources.append(Source('corgi_mail', corgi_mail))
     if systems & {'aaron_stern', 'tamid_workspace', 'migreat_google'}:
         sources.append(Source('mail', mail))
     if systems & {'aaron_stern', 'tamid_calendar', 'migreat_google'}:
@@ -267,6 +284,50 @@ def registry() -> list[Source]:
 
 def disabled() -> set[str]:
     return {s.strip().lower() for s in str(settings.get('FEEDS_OFF') or '').split(',') if s.strip()}
+
+
+async def submit(manager: Any, source: str, items: list[dict], *,
+                 now: float | None = None, seed: bool = False) -> int:
+    """Submit once before recording keys; a failed inbox submission consumes nothing.
+
+    This contains no await between dedupe and recording, so callers in the gateway's
+    event loop cannot race. Inbox dedupe also covers a crash before the SQL commit.
+    """
+    if not settings.get('GATE_FEEDS') or source in disabled():
+        return 0
+    from .manager import OWNER_THREAD
+    now = time.time() if now is None else now
+    store = manager.store
+    items = list({it['key']: it for it in items}.values())
+    with store._lock:
+        seen = {r['item_key'] for r in store._db.execute(
+            'SELECT item_key FROM feed_items WHERE source=?', (source,)).fetchall()}
+    fresh = [it for it in items if it['key'] not in seen]
+    if fresh and not seed:
+        shown = fresh[:15]
+        if source == 'corgi_chat':
+            per_chat: dict[str, int] = {}
+            shown = []
+            for it in fresh:
+                chat = it['key'].rsplit(':', 1)[0]
+                per_chat[chat] = per_chat.get(chat, 0) + 1
+                if per_chat[chat] <= 10:
+                    shown.append(it)
+        meta = {'event_type': 'feed', 'source': source, 'items': shown,
+                'more_count': len(fresh) - len(shown)}
+        gateway = getattr(manager.send_fn, '__self__', None)
+        if gateway is None:
+            raise RuntimeError('feed inbox unavailable')
+        gateway._ensure_inbox().submit(OWNER_THREAD, 'feeds',
+            f'feed:{source}:{digest(sorted(it["key"] for it in fresh))}',
+            'external', f'New {source} items', meta, kind='external')
+    with store._lock:
+        for it in fresh:
+            store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
+                'ON CONFLICT(source,item_key) DO NOTHING', (source, it['key'], now, it['title']))
+        store._db.execute('DELETE FROM feed_items WHERE first_seen<?', (now - RETENTION,))
+        store._db.commit()
+    return len(fresh)
 
 
 class Feeds:
@@ -301,32 +362,11 @@ class Feeds:
             self.save(source.name, last_poll=now)
             try:
                 items = await asyncio.wait_for(source.fetch(now), TIMEOUT)
-                items = list({it['key']: it for it in items}.values())
-                with self.store._lock:
-                    seen = {r['item_key'] for r in self.store._db.execute(
-                        'SELECT item_key FROM feed_items WHERE source=?', (source.name,)).fetchall()}
-                fresh = [it for it in items if it['key'] not in seen]
-                if previous.get('last_ok') is not None and fresh:
-                    from .manager import OWNER_THREAD
-                    meta = {'event_type': 'feed', 'source': source.name, 'items': fresh[:15],
-                            'more_count': max(0, len(fresh) - 15)}
-                    gateway = getattr(self.manager.send_fn, '__self__', None)
-                    if gateway is None:
-                        raise RuntimeError('feed inbox unavailable')
-                    # Submit before recording keys. On a crash the inbox dedup key
-                    # absorbs a retry; a failed submit never loses the items.
-                    gateway._ensure_inbox().submit(OWNER_THREAD, 'feeds',
-                        f'feed:{source.name}:{digest(sorted(it["key"] for it in fresh))}',
-                        'external', f'New {source.name} items', meta, kind='external')
-                with self.store._lock:
-                    for it in fresh:
-                        self.store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
-                            'ON CONFLICT(source,item_key) DO NOTHING', (source.name, it['key'], now, it['title']))
-                    self.store._db.execute('DELETE FROM feed_items WHERE first_seen<?', (now - RETENTION,))
-                    self.store._db.commit()
+                fresh_count = await submit(self.manager, source.name, items, now=now,
+                                           seed=previous.get('last_ok') is None)
                 self.save(source.name, last_ok=now, last_error='', failures=0,
-                          last_new_at=now if fresh and previous.get('last_ok') is not None else previous.get('last_new_at'))
-                logger.info('[feeds] %s: %d items, %d new', source.name, len(items), len(fresh))
+                          last_new_at=now if fresh_count and previous.get('last_ok') is not None else previous.get('last_new_at'))
+                logger.info('[feeds] %s: %d items, %d new', source.name, len(items), fresh_count)
             except Exception as exc:
                 # Provider exceptions can contain entire HTTP responses or credentials.
                 self.save(source.name, last_error=type(exc).__name__, failures=previous.get('failures', 0) + 1)
@@ -343,8 +383,11 @@ class Feeds:
     def report(self) -> list[dict]:
         now = time.time()
         available = {s.name for s in registry()}
+        from .. import accountledger
+        if accountledger.enabled():
+            available.add('corgi_chat')
         out = []
-        for name in ('mail', 'calendar', 'coursework', 'code'):
+        for name in SOURCES:
             state = self.state(name)
             out.append({'source': name, **state, 'available': name in available,
                         'on': bool(settings.get('GATE_FEEDS')) and name not in disabled() and name in available,
@@ -356,8 +399,8 @@ class Feeds:
         match = re.fullmatch(r'feed\s+(\w+)\s+(on|off)', text)
         if match:
             name, action = match.groups()
-            if name not in ('mail', 'calendar', 'coursework', 'code'):
-                await self.manager.send_to_approver('Unknown feed. Use mail, calendar, coursework or code.')
+            if name not in SOURCES:
+                await self.manager.send_to_approver('Unknown feed. Use ' + ', '.join(SOURCES) + '.')
                 return True
             off = disabled()
             off.add(name) if action == 'off' else off.discard(name)

@@ -70,6 +70,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="show whether the background gateway is running")
     scopes_p = sub.add_parser("scopes", help="list, check or sync the capability registry (gate/scopes.yaml)")
     scopes_p.add_argument("scopes_command", choices=["list", "check", "sync"])
+    scopes_p.add_argument("--host-only", action="store_true",
+                          help="sync local host tools without contacting external servers")
     uninstall_parser = sub.add_parser("uninstall", help="remove the background service and launcher")
     uninstall_parser.add_argument(
         "--purge", action="store_true",

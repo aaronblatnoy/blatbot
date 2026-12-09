@@ -24,7 +24,7 @@ from . import settings as _settings
 from .jevagent import JevAgent, enabled as jev_agent_enabled
 from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
-from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
+from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, NO_AUTOMATIC_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
 from .scopes import DEFAULT_SCOPES, needs_asking
 from .store import Person, Request, Store, TaskRequired, task_key
 from .schedules import ScheduleService, starts_unasked
@@ -1013,7 +1013,8 @@ class GateSession:
         tools) -- which is never a key in SCOPES at all, so no role can ever pick it
         up: this line is the only place it is ever granted."""
         if self.is_approver():
-            return [sc for sc in SCOPES if not sc.startswith("vault:")] + [BLATBOT_ADMIN_SCOPE]
+            return [sc for sc in SCOPES if not sc.startswith("vault:")
+                    and sc not in NO_AUTOMATIC_SCOPES] + [BLATBOT_ADMIN_SCOPE]
         try:
             role_scopes = list(self.trust().get("scopes") or [])
         except Exception:
@@ -5280,9 +5281,9 @@ class GateSessionManager:
         "permission for everything" must not open it, folder by folder, as a side
         effect of a run that never asked for it (gate/knowledge.py)."""
         denied = set(wording.denied_scopes(status))
-        granted = [sc for sc in SCOPES if sc in denied or
+        granted = [sc for sc in SCOPES if sc not in NO_AUTOMATIC_SCOPES and (sc in denied or
                   (wording.truly_read_only(sc) and not knowledge.blanket_excluded(sc)
-                   and sc not in EXPLICIT_ONLY_SCOPES)]
+                   and sc not in EXPLICIT_ONLY_SCOPES))]
         return [sc for sc in granted if sc not in (req.scopes or [])]
 
     async def _grant_blanket_and_retry(self, session: "GateSession", req: Request) -> None:

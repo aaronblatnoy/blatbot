@@ -1,0 +1,238 @@
+"""Owner-only mail episodes, with durable paginated backfill and graph acknowledgements.
+
+Off unless MAIL_LEDGER=1; never runs against the team brain. Mail content is read
+only through search and batch-content tools, never attachments or mailbox writes.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Any
+
+from . import accountledger
+from .config import env_flag, state_dir
+from .gate import feeds, graphmem
+
+logger = logging.getLogger(__name__)
+EVERY = 300
+MAX_EPISODES = 40
+QUERY = '-in:spam -in:trash -in:drafts -category:promotions -category:social'
+
+
+def enabled() -> bool:
+    return env_flag('MAIL_LEDGER') and graphmem.backend() != 'do_brain' and graphmem.enabled()
+
+
+def accounts() -> list[tuple[str, str]]:
+    raw = os.getenv('MAIL_LEDGER_ACCOUNTS')
+    if raw is None:
+        return [('corgi-google', feeds.corgi_account())]
+    out = []
+    for pair in raw.split(','):
+        server, sep, account = pair.strip().partition('=')
+        if not sep or not re.fullmatch(r'[a-zA-Z0-9_-]+', server) or not account.strip():
+            raise ValueError('MAIL_LEDGER_ACCOUNTS requires server=account pairs')
+        if accountledger.excluded(pair):
+            continue
+        out.append((server, account.strip()))
+    return list(dict.fromkeys(out))
+
+
+def state_path() -> Path:
+    return state_dir() / 'mail-ledger.json'
+
+
+def load_state() -> dict:
+    try:
+        data = json.loads(state_path().read_text(encoding='utf-8'))
+        if isinstance(data, dict) and isinstance(data.get('accounts'), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {'accounts': {}}
+
+
+def save_state(state: dict) -> None:
+    accountledger.save_state(state, state_path())
+
+
+def account_key(server: str, account: str) -> str:
+    return hashlib.sha256(f'{server}={account.lower()}'.encode()).hexdigest()[:16]
+
+
+def search_page(text: str) -> tuple[list[str], str | None]:
+    if text.lstrip().startswith(('{', '[')):
+        data = json.loads(text)
+        messages = feeds.rows(text, 'messages')
+        token = (data.get('nextPageToken') or data.get('next_page_token')) if isinstance(data, dict) else None
+        ids = [str(m.get('id') or m.get('message_id') or '') for m in messages]
+        if any(not mid for mid in ids):
+            raise ValueError('mail search has no identifier')
+        return list(dict.fromkeys(ids)), token
+    if re.search(r'(?:No messages found|Found 0 messages)', text, re.I):
+        return [], None
+    ids = re.findall(r'(?m)^\s*(?:\d+\.\s*)?Message ID:\s*(\S+)', text)
+    if not ids:
+        raise ValueError('unrecognized mail search')
+    token = re.search(r"page_token=['\"]([^'\"]+)['\"]", text)
+    if 'PAGINATION:' in text and token is None:
+        raise ValueError('unrecognized mail pagination')
+    return list(dict.fromkeys(ids)), token.group(1) if token else None
+
+
+def content_rows(text: str) -> list[dict]:
+    if text.lstrip().startswith(('{', '[')):
+        return feeds.rows(text, 'messages')
+    # The installed workspace provider renders headers, body, and attachment names.
+    out = []
+    text = re.sub(r'^Retrieved \d+ messages:\s*', '', text)
+    for block in re.split(r'(?m)(?:\A|^---\n\n)Message ID:\s*', text)[1:]:
+        mid, _, rest = block.partition('\n')
+        headers, marker, body = rest.partition('--- BODY ---\n')
+        if not marker:
+            raise ValueError('mail content missing body')
+        body, _, attachments = body.partition('\n--- ATTACHMENTS ---\n')
+        # The renderer separates messages with a standalone --- line.
+        body = re.sub(r'\n---\s*$', '', body).rstrip()
+        row = {'id': mid.strip(), 'body': body, 'attachments': re.findall(
+            r'(?m)^\d+\. (.*) \([^\n]*\)(?: \[in attached message\])?$', attachments)}
+        for field in ('date', 'from', 'to', 'cc', 'subject'):
+            match = re.search(rf'(?im)^{field}:[ \t]*([^\n]*)', headers)
+            row[field] = match.group(1) if match else ''
+        out.append(row)
+    if not out:
+        raise ValueError('unrecognized mail content')
+    return out
+
+
+def episode(server: str, account: str, msg: dict) -> dict | None:
+    fields = {f: str(msg.get(f) or '') for f in ('date', 'from', 'to', 'cc', 'subject', 'body')}
+    attachments = [str(a.get('filename') or a.get('name') or '') if isinstance(a, dict) else str(a)
+                   for a in msg.get('attachments') or []]
+    if accountledger.excluded('\n'.join([*fields.values(), *attachments])):
+        return None
+    # The batch tool is asked for plain text, including HTML-to-text fallback.
+    body = fields.pop('body')[:6000]
+    stamp = fields['date']
+    try:
+        at = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+    except ValueError:
+        at = parsedate_to_datetime(stamp)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    mid = str(msg.get('id') or msg.get('message_id') or '')
+    if not mid:
+        raise ValueError('mail content missing identifier')
+    content = '\n'.join(f'{k.title()}: {v}' for k, v in fields.items())
+    content += '\nAttachments: ' + ', '.join(attachments) + '\n\n' + body
+    return {'group_id': graphmem.SHARED_GROUP, 'messages': [{
+        'name': f'gmail-{account_key(server, account)}-{mid}', 'content': content,
+        'timestamp': at.astimezone(timezone.utc).isoformat(), 'role_type': 'user',
+        'role': 'Owner mail', 'source_description': 'Owner mail account',
+    }]}
+
+
+class Reader:
+    async def call(self, tool: str, args: dict) -> str:
+        short = tool.split('__')[-1]
+        if short not in {'search_gmail_messages', 'get_gmail_messages_content_batch'}:
+            raise ValueError('not a mail ledger read tool')
+        from .gate import jevagent
+        from .gate.executor import _USER_MCP_SERVERS
+        async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
+            return str(await asyncio.wait_for(box.call(tool, args), feeds.TIMEOUT))
+
+
+async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
+                now: float | None = None, checkpoint=None) -> dict:
+    now = time.time() if now is None else now
+    counts = {'episodes': 0, 'excluded': 0, 'errors': 0, 'at': now}
+    state['last'] = counts
+    if graphmem.backend() == 'do_brain':
+        return state
+    try:
+        days = max(0, int(os.getenv('MAIL_LEDGER_BACKFILL_DAYS') or 90))
+    except ValueError:
+        days = 90
+    budget = MAX_EPISODES
+    for server, account in accounts():
+        if budget <= 0:
+            break
+        progress = state.setdefault('accounts', {}).setdefault(account_key(server, account), {})
+        try:
+            window = progress.setdefault('window', {'after': int(progress.get('cursor', now - days * 86400)),
+                                                     'before': int(now) + 1, 'done': []})
+            # Freeze the search interval while paging, so new arrivals cannot shift pages.
+            while budget > 0:
+                query = f"{QUERY} after:{max(0, window['after'] - 1)} before:{window['before']}"
+                args = {'user_google_email': account, 'query': query, 'page_size': 40}
+                if window.get('page_token'):
+                    args['page_token'] = window['page_token']
+                ids, token = search_page(await reader.call(f'mcp__{server}__search_gmail_messages', args))
+                seen = set(window['done']) | set(progress.get('recent') or [])
+                pending = [mid for mid in ids if mid not in seen]
+                while pending and budget > 0:
+                    batch = pending[:min(25, budget)]
+                    rows = content_rows(await reader.call(f'mcp__{server}__get_gmail_messages_content_batch',
+                        {'user_google_email': account, 'message_ids': batch, 'format': 'full', 'body_format': 'text'}))
+                    by_id = {str(m.get('id') or m.get('message_id')): m for m in rows}
+                    for mid in batch:
+                        if mid not in by_id or by_id[mid].get('error'):
+                            raise ValueError('mail content batch incomplete')
+                        ep = episode(server, account, by_id[mid])
+                        if ep is not None:
+                            if not await asyncio.to_thread(post, ep):
+                                raise RuntimeError('graph rejected mail episode')
+                            counts['episodes'] += 1
+                        else:
+                            counts['excluded'] += 1
+                        window['done'].append(mid)
+                        budget -= 1
+                        if checkpoint:
+                            checkpoint(state)
+                    pending = pending[len(batch):]
+                if pending:
+                    break
+                if token:
+                    if token == window.get('page_token'):
+                        raise ValueError('mail pagination did not advance')
+                    window['page_token'] = token
+                    if checkpoint:
+                        checkpoint(state)
+                else:
+                    # Queries overlap by one second to avoid losing boundary arrivals.
+                    # Carry the previous window's accepted ids across that overlap.
+                    progress['recent'] = window['done']
+                    progress['cursor'] = window['before'] - 1
+                    del progress['window']
+                    if checkpoint:
+                        checkpoint(state)
+                    break
+        except Exception as exc:
+            counts['errors'] += 1
+            logger.warning('[mail-ledger] sweep failed (%s)', type(exc).__name__)
+    return state
+
+
+async def run(reader: Reader | None = None) -> None:
+    reader = reader or Reader()
+    await asyncio.sleep(accountledger.FIRST_DELAY)
+    while True:
+        try:
+            if enabled():
+                state = load_state()
+                await sweep(state, reader, checkpoint=save_state)
+                save_state(state)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning('[mail-ledger] sweep failed (%s)', type(exc).__name__)
+        await asyncio.sleep(EVERY)

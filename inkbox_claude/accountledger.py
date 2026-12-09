@@ -14,7 +14,7 @@ edits, deletes or marks anything read) and writes them to the graph as dated tra
                             Gondroid), so team content can never reach that brain from here.
   ACCOUNT_LEDGER_ROLES      comma-separated role names whose people are the team
                             (default "corgi teammate"); their Telegram contacts are the anchors.
-  ACCOUNT_LEDGER_EVERY      seconds between sweeps (default 600).
+  ACCOUNT_LEDGER_EVERY      seconds between sweeps (default 300).
   ACCOUNT_LEDGER_EXCLUDE    regex of chat titles never read (default: patient-data words).
 
 Who counts: the people holding one of the roles, plus every member of a group in which at least
@@ -50,7 +50,7 @@ from .gate import graphmem
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROLES = "corgi teammate"
-DEFAULT_EVERY = 600.0
+DEFAULT_EVERY = 300.0
 FIRST_DELAY = 60.0
 DEFAULT_EXCLUDE = r"orlando|derm|advancedmd|availity|patient|clinic|medical|\bphi\b"
 MEMBERS_TTL = 6 * 3600          # a group's member list is re-read at most every six hours
@@ -249,7 +249,13 @@ async def main():
     ent = await server._entity(c, args["chat"])
     after = int(args.get("after") or 0)
     msgs = []
-    async for m in c.iter_messages(ent, min_id=after, reverse=True, limit=int(args.get("limit") or 400)):
+    past = 0
+    async for m in c.iter_messages(ent, min_id=after, reverse=not args.get("live", False),
+                                   limit=None if args.get("live") else int(args.get("limit") or 400)):
+        if args.get('live') and m.date.timestamp() <= float(args.get('since') or 0):
+            past += 1
+            if past > 5:
+                break
         if getattr(m, "action", None) is not None:
             continue
         s = m.sender
@@ -261,7 +267,7 @@ async def main():
         name = " ".join(x for x in [getattr(s, "first_name", None), getattr(s, "last_name", None)] if x) \
             or getattr(s, "title", None) or getattr(s, "username", None) or "someone"
         msgs.append({"id": m.id, "at": m.date.timestamp(), "sender_id": m.sender_id,
-                     "sender_name": name, "text": m.message or "", "media": _media(m)})
+                     "sender_name": name, "text": m.message or "", "media": _media(m), "out": bool(m.out)})
     print(json.dumps({"messages": msgs}))
 
 asyncio.run(main())
@@ -277,6 +283,17 @@ class Reader:
 
     async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
         raise NotImplementedError
+
+    async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
+        # Fakes and alternative readers can page using the ordinary ascending reader.
+        messages = []
+        while True:
+            page = await self.read(chat, after, limit)
+            page = [m for m in page if int(m['id']) > after]
+            messages.extend(page)
+            if len(page) < limit:
+                return messages
+            after = max(int(m['id']) for m in page)
 
 
 class SubprocessReader(Reader):
@@ -299,6 +316,51 @@ class SubprocessReader(Reader):
                                             timeout=SUBPROCESS_TIMEOUT)
         return list(data.get("messages") or [])
 
+    async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
+        data = await self._transport()._run(_READ_SCRIPT,
+            {"chat": chat, "after": after, "limit": limit, "live": True, "since": since}, timeout=SUBPROCESS_TIMEOUT)
+        return list(data.get("messages") or [])
+
+
+async def _events(manager: Any, reader: Reader, state: Dict[str, Any],
+                  chosen: List[Dict[str, Any]], now: float) -> None:
+    from .gate import feeds
+    if not feeds.settings.get('GATE_FEEDS') or 'corgi_chat' in feeds.disabled():
+        return
+    cursors = state.setdefault('event_cursors', {})
+    contexts = state.setdefault('event_context', {})
+    pending = []
+    updates = {}
+    for chat in chosen:
+        key = str(chat['id'])
+        after = int(cursors.get(key) or 0)
+        try:
+            msgs = sorted((m for m in await reader.live(chat['id'], after, READ_LIMIT,
+                                                       max(state['events_started_at'], now - 7200))
+                           if int(m['id']) > after), key=lambda m: int(m['id']))
+            context = list(contexts.get(key) or [])
+            for m in msgs:
+                at = float(m['at'])
+                if (state['events_started_at'] < at <= now and now - at <= 7200
+                        and m.get('out') is False):
+                    it = feeds.item(f"{key}:{m['id']}",
+                                    f"{m.get('sender_name') or 'someone'}: {m.get('text') or m.get('media') or ''}",
+                                    datetime.fromtimestamp(at, timezone.utc).isoformat())
+                    it['detail'] = str(chat.get('title') or '') + ('\n' + '\n'.join(context[-5:]) if context else '')
+                    pending.append(it)
+                line = _line(m)
+                if line:
+                    context = (context + [line[:1000]])[-5:]
+            updates[key] = (max([after] + [int(m['id']) for m in msgs]), context)
+        except Exception as exc:
+            state['last']['errors'] += 1
+            logger.warning('[account-ledger] event read failed (%s)', type(exc).__name__)
+    # Graph cursors never govern delivery. A failed inbox leaves only event cursors unchanged.
+    await feeds.submit(manager, 'corgi_chat', pending, now=now)
+    for key, (cursor, context) in updates.items():
+        cursors[key] = cursor
+        contexts[key] = context
+
 
 # --- one sweep --------------------------------------------------------------------------------
 
@@ -307,10 +369,15 @@ def _post(payload: Dict[str, Any]) -> bool:
 
 
 async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, Any],
-                post: Callable[[Dict[str, Any]], bool] = _post, now: Optional[float] = None) -> Dict[str, Any]:
+                post: Callable[[Dict[str, Any]], bool] = _post, now: Optional[float] = None,
+                manager: Any = None) -> Dict[str, Any]:
     """Read what is new in every team chat and write it. Mutates and returns `state`; the
     returned dict also carries this sweep's counts under "last"."""
     now = time.time() if now is None else now
+    if graphmem.backend() == 'do_brain':
+        return state
+    if manager is not None:
+        state.setdefault('events_started_at', now)
     anchors = role_telegram_ids(people, roles())
     counts = {"chats": 0, "episodes": 0, "messages": 0, "errors": 0, "at": now}
     state["last"] = counts
@@ -325,6 +392,12 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
     members = {k: v.get("ids") or [] for k, v in state["members"].items() if isinstance(v, dict)}
     dialogs = list(listing.get("dialogs") or [])
     _team, chosen = select(dialogs, members, anchors)
+    if manager is not None:
+        try:
+            await _events(manager, reader, state, chosen, now)
+        except Exception as exc:
+            counts['errors'] += 1
+            logger.warning('[account-ledger] inbox failed (%s)', type(exc).__name__)
     budget = MAX_EPISODES_PER_SWEEP
     for d in chosen:
         if budget <= 0:
@@ -352,7 +425,10 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
                 break
             ep = episode(d, run)
             if ep is not None:
-                ok = await asyncio.to_thread(post, ep)
+                try:
+                    ok = await asyncio.to_thread(post, ep)
+                except Exception:
+                    ok = False
                 if not ok:
                     counts["errors"] += 1
                     break       # the cursor stays before this run; the next sweep retries it
@@ -364,7 +440,7 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
     return state
 
 
-async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None) -> None:
+async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None, manager: Any = None) -> None:
     """The background loop the gateway starts; never raises."""
     reader = reader or SubprocessReader()
     every = DEFAULT_EVERY
@@ -379,7 +455,10 @@ async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None) -> N
             if store is not None and enabled():
                 people = await asyncio.to_thread(store.list_people)
                 state = load_state()
-                await sweep(people, reader, state)
+                if manager is not None and 'events_started_at' not in state:
+                    state['events_started_at'] = time.time()
+                    save_state(state)
+                await sweep(people, reader, state, manager=manager)
                 save_state(state)
                 c = state.get("last") or {}
                 logger.info("[account-ledger] sweep: %d chat(s) with news, %d episode(s), %d message(s), %d error(s)",

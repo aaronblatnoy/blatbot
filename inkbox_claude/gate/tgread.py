@@ -290,8 +290,12 @@ class SubprocessTransport(Transport):
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout or DEFAULT_TIMEOUT_SECONDS)
-            except asyncio.TimeoutError:
-                proc.kill()
+            except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+                if proc.returncode is None:
+                    proc.kill()
+                await proc.communicate()
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise ReaderError("the Telegram reader timed out")
         if proc.returncode != 0:
             msg = err.decode("utf-8", "replace").strip()[:200] or "unknown error"

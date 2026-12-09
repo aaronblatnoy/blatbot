@@ -980,7 +980,11 @@ class InkboxGateway:
         if _acct.enabled():
             # Aaron's own Telegram chats with the team, into this instance's memory graph.
             self._acct_ledger = asyncio.create_task(
-                _acct.run(lambda: getattr(self.sessions, "store", None)), name="account-ledger")
+                _acct.run(lambda: getattr(self.sessions, "store", None), manager=self.sessions), name="account-ledger")
+
+        from . import mailledger as _mail
+        if _mail.enabled():
+            self._mail_ledger = asyncio.create_task(_mail.run(), name="mail-ledger")
 
         logger.info(
             "[bridge] ready — %s / %s / %s → Claude Code in %s",
@@ -1765,6 +1769,9 @@ class InkboxGateway:
         ledger = getattr(self, "_acct_ledger", None)
         if ledger is not None:
             ledger.cancel()
+        mail_ledger = getattr(self, "_mail_ledger", None)
+        if mail_ledger is not None:
+            mail_ledger.cancel()
         if self.inbox is not None:
             await self.inbox.close()
         jobs = list(self._hosted_call_jobs.values())
