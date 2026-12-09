@@ -63,3 +63,29 @@ def test_pages_view_lists_live_pages_newest_first(tmp_path, monkeypatch):
     assert [p["title"] for p in view["pages"]] == ["bbb", "aaa"]
     assert view["pages"][0]["url"].endswith(f"/p/{good_new}")
     assert view["pages"][0]["bytes"] > 0
+
+
+def test_page_preview_serves_the_document_sandboxed_and_only_for_live_tokens(tmp_path, monkeypatch):
+    import asyncio
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from inkbox_claude.console import routes
+
+    monkeypatch.setenv("GATE_PAGES_DIR", str(tmp_path))
+    now = time.time()
+    live, gone = "d" * 43, "e" * 43
+    (tmp_path / f"{live}.html").write_text("<h1>Hello</h1>", "utf-8")
+    (tmp_path / f"{live}.json").write_text(json.dumps({"title": "t", "created": now, "expires": now + 100}), "utf-8")
+    assert api.pages_view()["pages"][0]["token"] == live
+
+    async def run():
+        app = web.Application()
+        app.router.add_get("/console/api/pages/preview/{token}", routes.get_page_preview)
+        async with TestClient(TestServer(app)) as client:
+            ok = await client.get(f"/console/api/pages/preview/{live}")
+            assert ok.status == 200 and "Hello" in await ok.text()
+            assert "sandbox" in ok.headers["Content-Security-Policy"]
+            assert (await client.get(f"/console/api/pages/preview/{gone}")).status == 404
+            assert (await client.get("/console/api/pages/preview/..%2fetc")).status == 404
+
+    asyncio.run(run())

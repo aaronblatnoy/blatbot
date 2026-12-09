@@ -146,6 +146,18 @@ async def get_avatar(request: web.Request) -> web.StreamResponse:
                         headers={"Cache-Control": "private, max-age=3600"})
 
 
+async def get_page_preview(request: web.Request) -> web.StreamResponse:
+    """One published page's own document, for the small preview the console draws beside it.
+    It is shown in a sandboxed frame: no script, no network, no images, only the page's own style."""
+    from ..gate import pages as pages_mod
+    doc = pages_mod.load_page(request.match_info.get("token", ""))
+    if doc is None:
+        raise web.HTTPNotFound()
+    return web.Response(text=doc, content_type="text/html", charset="utf-8", headers={
+        "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"})
+
+
 # -- person directory endpoints ---------------------------------------------
 async def get_people_directory(request: web.Request) -> web.StreamResponse:
     return _json(api.people_directory(_manager(request).store))
@@ -443,6 +455,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/overview", _endpoint(get_overview))
     app.router.add_get("/console/api/home", _endpoint(get_home))
     app.router.add_get("/console/api/avatar", _endpoint(get_avatar))
+    app.router.add_get("/console/api/pages/preview/{token}", _endpoint(get_page_preview))
     app.router.add_get("/console/api/people", _endpoint(get_people))
     app.router.add_post("/console/api/people", _endpoint(post_people, mutation=True))
     app.router.add_post("/console/api/people/delete", _endpoint(post_people_delete, mutation=True))
