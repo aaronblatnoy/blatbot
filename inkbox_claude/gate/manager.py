@@ -3671,9 +3671,13 @@ class GateSessionManager:
             # Approve and Reject, on iMessage ending with its "#N yes / no" line.
             from . import askcard
             req = self.store.get_request(int(ask))
-            held = bool(req is not None and ((req.status or {}).get("confirm") or {}).get("tool"))
+            held_call = ((req.status or {}).get("confirm") or {}) if req is not None else {}
+            held = bool(held_call.get("tool"))
+            from . import alwaysrules
+            always = held and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
+                held_call["tool"], held_call.get("args") or {})
             plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held)
-            text, markup = askcard.deliverable(text, int(ask), where, edit=held)
+            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always)
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -4502,6 +4506,9 @@ class GateSessionManager:
         except AttributeError:
             pass
         card = await askcard.held_card(self, req, {**c, "args": shown})
+        pointless = askcard.pointless(card)
+        if pointless and await self._refuse_pointless(req, status, pointless):
+            return
         if schedule_title:
             card = card.replace("\nWhy: ", f"\nschedule {schedule_title}\nWhy: ", 1) if "\nWhy: " in card \
                 else card + f"\n\nschedule {schedule_title}"
@@ -4515,6 +4522,25 @@ class GateSessionManager:
         else:
             await self.send_to_approver(full_text, kind="approval", ask=req.id)
             self._arm_reminder(req)
+
+    async def _refuse_pointless(self, req: Request, status: Dict[str, Any], said: str) -> bool:
+        """A held call whose own card says it does not serve the task is not shown to Aaron: the
+        run is told no with that reason and goes on. True when handled (no card is sent)."""
+        deferred = status.get("deferred") or {}
+        if not deferred.get("id"):
+            return False
+        saved = dict(status)
+        saved["deferred_decision"] = {"id": deferred["id"], "allow": False, "reason": (
+            "Refused without asking Aaron: this call does not serve the task (" + said + "). Do the real "
+            "step, or finish with what you have and say plainly what could not be done.")}
+        saved["refused_pointless"] = list(saved.get("refused_pointless") or []) + [
+            {"tool": deferred.get("name"), "said": said[:300], "at": time.time()}]
+        self.store.set_state(req.id, "approved", status=saved)
+        logger.info("[gate] #%s held call refused back to the run, no card: %s", req.id, said[:160])
+        fresh = self.store.get_request(req.id) or req
+        asyncio.create_task(self.execute(fresh, continuation="continue",
+                                         resume_session=deferred.get("session_id") or ""))
+        return True
 
     def _waits_on(self, req: Request) -> tuple:
         """The cards a prepared write needs to go out first: (still open ids, ended ids)."""
@@ -5000,6 +5026,9 @@ class GateSessionManager:
             allowed = d in ("yes", "y", "ok", "approve", "run", "go")
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": allowed}
+            if not allowed and deferred.get("name") and deferred.get("kind") in ("send", "destructive"):
+                # The no stays on the real call: the run may not swap in another version of it.
+                status["refused_tools"] = sorted(set(status.get("refused_tools") or []) | {deferred["name"]})
             if deferred.get("kind") == "access":
                 ask = status.pop("access_request", {}) or {}
                 names = list(ask.get("uncovered") or ask.get("scopes") or [])

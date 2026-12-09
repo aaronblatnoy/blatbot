@@ -80,6 +80,12 @@ def is_read(tool: str, args: dict) -> bool:
     short = tool.rsplit("__", 1)[-1].lower()
     if short in ("start_agent", "start_work"):
         return False
+    from . import callclass
+    verdict = callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
+    if verdict.held:
+        return False
+    if verdict.read:
+        return True
     if is_destructive(tool, args) or is_outbound_message(tool, args):
         return False
     action = str(args.get("action") or args.get("operation") or "").lower()

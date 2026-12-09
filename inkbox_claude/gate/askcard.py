@@ -69,7 +69,10 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
         "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
 _HANDLE_RE = re.compile(r"\n*#(\d+) yes / no(?: / edit: what to change)?\s*$")
 _ANSWER_RE = re.compile(r"#\d+ and your answer\s*$")
-_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no)$")
+_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|always)$")
+# A card whose own words say its call does nothing for the task (a placeholder, a no-op).
+_POINTLESS_RE = re.compile(r"\b(placeholder|no-op|does nothing|do(?:es)? not (?:help|serve|advance|move|check|"
+                           r"answer|contribute)|nothing toward|unrelated to (?:the|your) (?:task|ask|request))\b", re.I)
 # The email on a card: at most this much of it, less when the draft is long, so the card, its "#N"
 # line and an outcome line added after a tap always fit in one Telegram message (4096).
 QUOTE_BUDGET = 1500
@@ -591,9 +594,23 @@ def text_of_subject(args: Dict[str, Any]) -> str:
 # delivery: the reply line per channel, and the buttons
 # ---------------------------------------------------------------------------------------------
 
-def buttons(rid: int) -> list:
-    return [[{"text": "Approve", "callback_data": f"ask:{int(rid)}:yes"},
-             {"text": "Reject", "callback_data": f"ask:{int(rid)}:no"}]]
+def buttons(rid: int, always: bool = False) -> list:
+    row = [{"text": "Approve", "callback_data": f"ask:{int(rid)}:yes"},
+           {"text": "Reject", "callback_data": f"ask:{int(rid)}:no"}]
+    if always:
+        # Remembers this tool and kind of call (alwaysrules.py); never offered for the held class.
+        row.append({"text": "Always", "callback_data": f"ask:{int(rid)}:always"})
+    return [row]
+
+
+def pointless(card: str) -> str:
+    """The card's own line saying its call does not serve the task, or ""."""
+    for line in str(card or "").splitlines():
+        if line.startswith("Why:"):
+            continue
+        if _POINTLESS_RE.search(line):
+            return ownertext.one_line(line.strip(), 300)
+    return ""
 
 
 def parse_data(data: str) -> Tuple[Optional[int], str]:
@@ -601,7 +618,8 @@ def parse_data(data: str) -> Tuple[Optional[int], str]:
     return (int(m.group(1)), m.group(2)) if m else (None, "")
 
 
-def deliverable(text: str, rid: int, where: str, *, edit: bool = True) -> Tuple[str, Optional[list]]:
+def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
+                always: bool = False) -> Tuple[str, Optional[list]]:
     """The ask as it goes out on `where`: on Telegram its "#N yes / no" line becomes "#N" and two
     buttons; an ask that needs his words ("#N and your answer") keeps its line and gets no buttons;
     on iMessage it goes exactly as written (its "#N yes / no / edit" line, or a tapback)."""
@@ -615,7 +633,7 @@ def deliverable(text: str, rid: int, where: str, *, edit: bool = True) -> Tuple[
         return body, None          # a line for another ask: left exactly as it is
     core = body[:m.start()].rstrip() if m else body
     if where == "telegram":
-        return f"{core}\n\n#{int(rid)}", buttons(rid)
+        return f"{core}\n\n#{int(rid)}", buttons(rid, always)
     return body, None
 
 
@@ -717,6 +735,16 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await _edit_tapped(t, "Replaced by a newer card. Nothing was done.")
         return {"result": "stale"}
     started = time.time()
+    remembered = None
+    if choice == "always":
+        from . import alwaysrules
+        held = (req.status or {}).get("confirm") or {}
+        remembered = alwaysrules.add(manager.store, str(held.get("tool") or ""), held.get("args") or {},
+                                     by=f"card #{rid}") if held.get("tool") else None
+        if remembered is None:
+            await say("This one is asked every time. Nothing was remembered.")
+            return {"result": "refused"}
+        choice = "yes"
     if (req.status or {}).get("suggestion_id"):
         from . import suggestions
         out = await suggestions.decide(manager, rid, choice)
@@ -724,7 +752,9 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         out = await manager.decide_request(rid, choice, actor="Aaron", source="telegram card")
     if out.get("ok"):
         line = "Approved" if choice == "yes" else "Rejected"
-        await say(line)
+        if remembered is not None:
+            line = "Approved, and always from now on: " + remembered["label"]
+        await say(ownertext.one_line(line, 180))
         if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
             await _edit_tapped(t, line + ("." if choice == "yes" else ". Nothing was done."))
         return {"result": "approved" if choice == "yes" else "rejected"}

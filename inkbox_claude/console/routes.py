@@ -482,6 +482,26 @@ async def post_goals_heartbeat(request: web.Request) -> web.StreamResponse:
     return web.json_response(await goalbeat.beat(_manager(request), only=only, force=bool(data.get("force"))))
 
 
+async def get_always_rules(request: web.Request) -> web.StreamResponse:
+    """The steps Aaron said to always allow (alwaysrules.py), newest last."""
+    from ..gate import alwaysrules
+    return web.json_response({"rules": alwaysrules.rules(_manager(request).store)})
+
+
+async def post_always_rules_remove(request: web.Request) -> web.StreamResponse:
+    """Take one Always rule back: that step is asked about again."""
+    from ..gate import alwaysrules
+    data = await _payload(request)
+    try:
+        rid = int(data.get("id"))
+    except (TypeError, ValueError):
+        raise api.ValidationError("id is required")
+    gone = alwaysrules.remove(_manager(request).store, rid)
+    if gone is None:
+        raise api.ValidationError("no such rule")
+    return web.json_response({"removed": gone, "rules": alwaysrules.rules(_manager(request).store)})
+
+
 async def get_meeting_links(request: web.Request) -> web.StreamResponse:
     """The meeting-link reminders the running loop has scheduled (times and providers only)."""
     return web.json_response(_manager(request).meetlinks.report())
@@ -766,6 +786,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/goals/settings", _endpoint(post_goals_settings, mutation=True))
     app.router.add_post("/console/api/goals/heartbeat", _endpoint(post_goals_heartbeat, mutation=True))
     app.router.add_post("/console/api/goals/proposals/preview", _endpoint(post_goals_proposals_preview, mutation=True))
+    app.router.add_get("/console/api/always-rules", _endpoint(get_always_rules))
+    app.router.add_post("/console/api/always-rules/remove", _endpoint(post_always_rules_remove, mutation=True))
     app.router.add_get("/console/api/meeting-links", _endpoint(get_meeting_links))
     app.router.add_post("/console/api/meeting-links/preview", _endpoint(post_meeting_links_preview, mutation=True))
     app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
@@ -829,6 +851,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
+        "/console/api/always-rules", "/console/api/always-rules/remove",
         "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",
         "/console/api/dreams/dismiss", "/console/api/dreams/start", "/console/api/dreams/dry",
     ):
