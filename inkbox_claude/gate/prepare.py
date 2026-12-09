@@ -6,7 +6,6 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Any
 
@@ -237,15 +236,12 @@ def safeguard(source: str, item: dict, row: dict, capabilities: dict) -> None:
             row.update(verdict="tell", kind="other")
             return
         if kind == "assignment":
-            try:
-                due = datetime.fromisoformat(str(item.get("due_date") or item.get("when") or "").replace("Z", "+00:00"))
-                due_at = due.replace(tzinfo=due.tzinfo or timezone.utc).timestamp()
-            except (ValueError, TypeError, OverflowError):
-                due_at = 0
+            from .feeds import DUE_SOON, due_epoch
+            due_at = due_epoch(item.get("due_date") or item.get("when"))
             now = time.time()
             identity = bool(str(item.get("course_id") or "").strip()) and any(
                 str(item.get(field) or "").strip() for field in ("assignment_id", "item_id", "id"))
-            if identity and now <= due_at <= now + 4 * 86400 and capabilities["assignment"] and capabilities["file_worker"]:
+            if identity and now <= due_at <= now + DUE_SOON and capabilities["assignment"] and capabilities["file_worker"]:
                 row.update(verdict="act", kind="submit", task="Complete the assignment and prepare its submission.")
             elif row["verdict"] == "act":
                 row.update(verdict="tell")

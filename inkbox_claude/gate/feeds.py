@@ -17,6 +17,8 @@ from . import lookahead, settings
 logger = logging.getLogger(__name__)
 TIMEOUT = 45
 RETENTION = 60 * 86400
+# An assignment due this soon gets worked; crossing into the window is a new feed item.
+DUE_SOON = 4 * 86400
 SOURCES = ('mail', 'calendar', 'coursework', 'code', 'corgi_mail', 'corgi_chat')
 
 
@@ -181,6 +183,14 @@ async def calendar(now: float) -> list[dict]:
     return out
 
 
+def due_epoch(at: Any) -> float:
+    try:
+        due = datetime.fromisoformat(str(at or '').replace('Z', '+00:00'))
+        return due.replace(tzinfo=due.tzinfo or timezone.utc).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+
+
 async def coursework(now: float) -> list[dict]:
     out = []
     due = rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': 7, 'limit': 100}))
@@ -191,6 +201,9 @@ async def coursework(now: float) -> list[dict]:
         if not at:
             continue
         key = [it.get('course_id'), it.get('source'), it.get('item_id') or it.get('id') or it.get('name'), at]
+        if 0 <= due_epoch(at) - now <= DUE_SOON:
+            # First seen a week out, the item must come back once it is close enough to work.
+            key.append('soon')
         signal = item('due:' + digest(key), it.get('name', ''), at, it.get('course_name', ''))
         # Keep provider identity: the feed key changes with the deadline, but an
         # assignment must only ever reserve one prepared submission.

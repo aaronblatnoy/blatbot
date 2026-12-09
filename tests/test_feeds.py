@@ -356,3 +356,19 @@ def test_submit_dedup_retry_burst_caps_and_commands(setup):
     assert len(events) == 1 and len(meta['items']) == 11 and meta['more_count'] == 2
     assert store._db.execute('SELECT count(*) FROM feed_items').fetchone()[0] == 13
     assert set(feeds.SOURCES) == {r['source'] for r in f.report()}
+
+
+def test_coursework_due_item_returns_when_work_window_opens(monkeypatch):
+    due = '2026-12-14T23:59:00Z'
+    data = {'bs_whats_due': {'items': [{'course_id': 42, 'item_id': 7, 'name': 'Essay', 'due_date': due}]},
+            'bs_notifications': {'items': []}, 'bs_list_courses': [], }
+    async def call(tool, args): return json.dumps({'ok': True, 'data': data[tool.split('__')[-1]]})
+    monkeypatch.setattr(feeds, 'call', call)
+    at = feeds.due_epoch(due)
+    week_out = asyncio.run(feeds.coursework(at - 6 * 86400))[0]['key']
+    still_out = asyncio.run(feeds.coursework(at - 5 * 86400))[0]['key']
+    close = asyncio.run(feeds.coursework(at - 3 * 86400))[0]['key']
+    closer = asyncio.run(feeds.coursework(at - 86400))[0]['key']
+    assert week_out == still_out
+    assert close != week_out and close == closer
+    assert feeds.due_epoch('not a date') == 0.0
