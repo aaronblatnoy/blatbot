@@ -1603,6 +1603,7 @@ scopes:
     - mcp__corgi-crm__crm_list_sign_ins
     - mcp__corgi-crm__crm_list_targets
     - mcp__corgi-crm__crm_list_users
+    - mcp__corgi-crm__crm_ibd_lanes
     - mcp__corgi-crm__crm_outreach_due
     - mcp__corgi-crm__crm_outreach_funds
     - mcp__corgi-crm__crm_outreach_options

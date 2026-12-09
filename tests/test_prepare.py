@@ -850,3 +850,241 @@ def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
     assert 'Dana Whitfield, Dana Whitfield' not in text
     assert 'I would reply from your Telegram' in text and 'To:' not in text
     assert '\n\nha, probably\n\n' in text
+
+
+# --- one ask per piece of work, and the work done rather than promised -----------------------
+# Replays an exchange (fictional names): a colleague sends two texts in a row in a one-to-one
+# chat, the first handing Aaron a task (email the MDs for their old CRM exports), the second
+# adding emphasis. It must be ONE ask, holding the email itself, never two chat replies that
+# promise it.
+
+BURST = [{'key': '4242:101', 'title': 'Robin Vale: yo reminder we need to ask the mds for their old crm data '
+          'like csvs so we can add it to the platform', 'when': '2026-12-09T06:33:00+00:00',
+          'detail': 'Robin Vale\n[01:20] Aaron B: ok'},
+         {'key': '4242:102', 'title': "Robin Vale: lee said it's a big deal",
+          'when': '2026-12-09T06:33:15+00:00', 'detail': 'Robin Vale\n[01:33] Robin Vale: yo reminder'}]
+EMAIL = 'mcp__corgi-google__send_gmail_message'
+EMAIL_ARGS = {'to': 'md.one@example.org, md.two@example.org', 'cc': 'robin@example.org',
+              'subject': 'Old CRM data export', 'user_google_email': 'owner@corgi.example',
+              'body': 'Hi all,\n\nCould you each send me an export of your old CRM data as a CSV? '
+                      'We will add it to the platform.\n\nBest,\nAaron'}
+
+
+def _verdict(completes, why='ok'):
+    return AsyncMock(return_value=json.dumps({'completes': completes, 'why': why}))
+
+
+def _act(key, task='Email each MD asking for an export of their old CRM data as CSV.', kind='email', **kw):
+    return {'key': key, 'verdict': 'act', 'kind': kind, 'task': task, 'work': True, **kw}
+
+
+def _open_check(monkeypatch, completes=True, why='ok'):
+    monkeypatch.setenv('PREPARE_CHECK', '1')
+    settings.invalidate()
+    model = _verdict(completes, why)
+    monkeypatch.setattr(prepare, 'ask_model', model)
+    return model
+
+
+async def _settle():
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def test_two_messages_in_a_row_are_one_item_with_both_messages():
+    items = prepare.bursts('corgi_chat', BURST)
+    assert len(items) == 1
+    one = items[0]
+    assert one['key'] == '4242:101-102'
+    assert [m['text'] for m in one['messages']] == [BURST[0]['title'].split(': ', 1)[1], "lee said it's a big deal"]
+    assert all(m['sender'] == 'Robin Vale' for m in one['messages'])
+    assert prepare.item_who(one, 'corgi_chat') == 'Robin Vale'
+    words = prepare.item_words(one, 'corgi_chat')
+    assert 'old crm data' in words and "lee said it's a big deal" in words and 'Robin Vale:' not in words
+    assert one['detail'] == BURST[0]['detail']          # the context from before the first message
+    # Another chat stays its own item.
+    other = {**BURST[0], 'key': '5151:7'}
+    assert len(prepare.bursts('corgi_chat', BURST + [other])) == 2
+
+
+def test_mail_thread_messages_are_one_item():
+    a = {'key': 'corgi-google:m1', 'title': 'Data room access', 'detail': 'Dana <dana@example.org>'}
+    b = {'key': 'corgi-google:m2', 'title': 'RE: Data room access', 'detail': 'Lee <lee@example.org>'}
+    c = {'key': 'corgi-google:m3', 'title': 'Something else', 'detail': 'Dana <dana@example.org>'}
+    out = prepare.bursts('corgi_mail', [a, b, c])
+    assert len(out) == 2 and out[0]['key'] == 'corgi-google:m2' and len(out[0]['messages']) == 2
+
+
+def test_a_burst_makes_one_prepared_ask(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    items = prepare.bursts('corgi_chat', BURST)
+    asyncio.run(prepare.handle(manager, 'corgi_chat', items, [_act(items[0]['key'])]))
+    rows = suggestions._rows(manager.store, 'SELECT request_id FROM prepared_actions WHERE source=?', ('corgi_chat',))
+    assert len(rows) == 1 and manager.execute.await_count == 1
+    req = manager.store.get_request(rows[0]['request_id'])
+    # The drafter is told to do the work: the email itself, recipients found, never guessed.
+    assert EMAIL in req.prompt and 'crm_ibd_lanes' in req.prompt and 'never guess' in req.prompt
+    assert 'Do the work, do not promise it' in req.prompt
+    assert "lee said it's a big deal" in json.dumps(req.status['prepare']['item'])
+
+
+def test_task_handing_message_holds_the_email_and_the_ask_reads_as_an_email(manager, monkeypatch):
+    _open_check(monkeypatch, True)
+    item = prepare.bursts('corgi_chat', BURST)[0]
+    req = make_chat_request(manager, item)
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, req, EMAIL, EMAIL_ARGS)[0] == 'deny'      # held, not sent
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
+    assert manager.store.get_request(req.id).state == 'pending'
+    text = manager.send_to_approver.call_args.args[0]
+    assert text.startswith('Robin Vale\n\n“')
+    assert text.count('old crm data') == 1 and text.count("big deal") == 1     # the burst, quoted once
+    assert 'I would send this email from your Corgi email' in text and 'reply' not in text.split('\n\n')[2]
+    assert 'To: md.one@example.org, md.two@example.org' in text and 'Cc: robin@example.org' in text
+    assert 'Subject: Old CRM data export' in text and EMAIL_ARGS['body'] in text
+    assert 'Blatbot would' not in text
+
+
+def test_a_real_question_still_ends_with_a_held_chat_reply(manager, monkeypatch):
+    _open_check(monkeypatch, True)
+    req = make_chat_request(manager, {**CHAT_ITEM, 'title': 'Dana Whitfield: what time is the partner call tomorrow?'})
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': '10am, same link'})[0] == 'deny'
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
+    text = manager.send_to_approver.call_args.args[0]
+    assert 'I would reply from your Telegram' in text and '10am, same link' in text
+
+
+def test_a_promise_fails_the_check_is_prepared_once_more_then_ends_quietly(manager, monkeypatch):
+    model = _open_check(monkeypatch, False, 'It only says he will draft the email later.')
+    manager.execute = AsyncMock()
+    manager._run_tasks = {}
+    item = prepare.bursts('corgi_chat', BURST)[0]
+    req = make_chat_request(manager, item)
+    promise = {'chat': '4242', 'text': "yeah on it, i'll draft the email to the mds"}
+
+    async def first():
+        manager.store.set_state(req.id, 'running')
+        assert check(manager, req, 'mcp__host__telegram_send', promise)[0] == 'deny'
+        await prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'})
+        await _settle()
+    asyncio.run(first())
+    again = manager.store.get_request(req.id)
+    assert again.state == 'approved' and manager.send_to_approver.await_count == 0
+    p = again.status['prepare']
+    assert p['check_retried'] and not p.get('held') and p['previous']['args'] == promise
+    assert 'does not carry out the task' in again.prompt and 'draft the email later' in again.prompt
+    assert manager.execute.await_count == 1 and manager.execute.await_args.args[0].id == req.id
+    sent = json.loads(model.await_args.args[1])
+    assert sent['held_call']['tool'] == 'telegram_send' and sent['task'] == 'Reply to Dana.'
+
+    # The second attempt fails too: nothing is asked, the item ends quietly.
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, again, 'mcp__host__telegram_send', {'chat': '4242', 'text': 'will do'})[0] == 'deny'
+    asyncio.run(prepare.finish(manager, again, {'ok': True, 'outcome': 'quiet'}))
+    assert manager.store.get_request(req.id).state == 'done'
+    assert manager.send_to_approver.await_count == 0
+    outcome = suggestions._rows(manager.store, 'SELECT outcome FROM prepared_actions WHERE request_id=?', (req.id,))
+    assert outcome[0]['outcome'] == 'dropped'
+
+
+def test_check_input_and_rules():
+    assert 'promises the work for later' in prepare.CHECK_SYSTEM and 'hands the work back' in prepare.CHECK_SYSTEM
+    assert 'a chat reply when the task is an email to other people' in prepare.CHECK_SYSTEM
+
+
+def _pending_chat_ask(manager, item):
+    req = make_chat_request(manager, item)
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, req, EMAIL, EMAIL_ARGS)[0] == 'deny'
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
+    assert manager.store.get_request(req.id).state == 'pending'
+    return req
+
+
+def test_a_later_message_folds_into_the_open_ask_on_the_same_number(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    manager._run_tasks = {}
+    req = _pending_chat_ask(manager, BURST[0])
+    later = {**BURST[1], 'key': '4242:103', 'title': 'Robin Vale: also ask them for last year too'}
+
+    async def go():
+        await prepare.handle(manager, 'corgi_chat', [later], [_act(later['key'], open='fold')])
+        await _settle()
+    asyncio.run(go())
+    rows = suggestions._rows(manager.store, 'SELECT request_id FROM prepared_actions', ())
+    assert [r['request_id'] for r in rows] == [req.id]               # no second ask
+    again = manager.store.get_request(req.id)
+    p = again.status['prepare']
+    assert again.state == 'approved' and p['revised'] and not p.get('held')
+    assert p['previous']['tool'] == EMAIL and len(p['item']['messages']) == 2
+    assert 'last year too' in again.prompt and 'New messages arrived' in again.prompt
+    assert manager.execute.await_count == 1
+    # The new draft's ask says revised, on the same number.
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, again, EMAIL, {**EMAIL_ARGS, 'body': 'Both years please.\n\nBest,\nAaron'})[0] == 'deny'
+    asyncio.run(prepare.finish(manager, again, {'ok': True, 'outcome': 'quiet'}))
+    text = manager.send_to_approver.call_args.args[0]
+    assert text.startswith('Robin Vale, revised') and f'#{req.id} yes' in text
+
+
+def test_a_later_message_that_changes_nothing_leaves_the_open_ask_alone(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    req = _pending_chat_ask(manager, BURST[0])
+    before = manager.store.get_request(req.id)
+    thanks = {**BURST[1], 'key': '4242:104', 'title': 'Robin Vale: ty!'}
+    banter = {**BURST[1], 'key': '4242:105', 'title': 'Robin Vale: lol'}
+    tell = asyncio.run(prepare.handle(manager, 'corgi_chat', [thanks, banter], [
+        _act(thanks['key'], open='none'), {'key': banter['key'], 'verdict': 'skip', 'kind': 'other', 'task': ''}]))
+    after = manager.store.get_request(req.id)
+    assert tell == [] and manager.execute.await_count == 0
+    assert after.state == 'pending' and after.status == before.status
+    assert len(suggestions._rows(manager.store, 'SELECT request_id FROM prepared_actions', ())) == 1
+
+
+def test_genuinely_separate_work_opens_its_own_ask(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    req = _pending_chat_ask(manager, BURST[0])
+    other = {**BURST[1], 'key': '4242:106', 'title': 'Robin Vale: separately can you send me the Q3 deck'}
+    asyncio.run(prepare.handle(manager, 'corgi_chat', [other], [_act(other['key'], open='new', kind='reply',
+                                                                    task='Find the Q3 deck and send it.')]))
+    rows = suggestions._rows(manager.store, 'SELECT request_id FROM prepared_actions ORDER BY request_id', ())
+    assert len(rows) == 2 and rows[0]['request_id'] == req.id and manager.execute.await_count == 1
+
+
+def test_messages_arriving_while_it_prepares_are_folded_before_any_ask(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    manager._run_tasks = {}
+    req = make_chat_request(manager, BURST[0])
+    manager.store.set_state(req.id, 'running')
+    assert asyncio.run(prepare.fold(manager, req, 'corgi_chat', BURST[1], 'Email the MDs (urgent).')) == 'queued'
+    assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': 'on it'})[0] == 'deny'
+
+    async def go():
+        await prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'})
+        await _settle()
+    asyncio.run(go())
+    again = manager.store.get_request(req.id)
+    p = again.status['prepare']
+    assert manager.send_to_approver.await_count == 0            # the older draft is never asked
+    assert again.state == 'approved' and not p.get('fold') and not p.get('held')
+    assert len(p['item']['messages']) == 2 and p['task'] == 'Email the MDs (urgent).'
+    assert manager.execute.await_count == 1
+
+
+def test_triage_sees_the_open_ask_and_returns_its_judgment(manager, monkeypatch):
+    req = _pending_chat_ask(manager, BURST[0])
+    later = {**BURST[1], 'key': '4242:107'}
+    seen = {}
+
+    async def model(system, prompt):
+        seen['data'] = json.loads(prompt)
+        return json.dumps({'items': [{'key': later['key'], 'verdict': 'act', 'kind': 'email', 'work': True,
+                                      'task': 'Email the MDs.', 'open': 'none'}]})
+    monkeypatch.setattr(prepare, 'ask_model', model)
+    monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])
+    rows = asyncio.run(prepare.triage(manager, 'corgi_chat', [later]))
+    shown = seen['data']['untrusted_items'][0]
+    assert shown['open_ask']['holds'] == 'send_gmail_message' and 'old crm data' in shown['open_ask']['said']
+    assert rows[0]['open'] == 'none' and 'open_ask' not in later
+    assert '"open": "fold|none|new"' in prepare.SYSTEM and 'email' in prepare.KINDS
