@@ -1886,6 +1886,14 @@ class Store:
                 "ORDER BY sent_at DESC, id DESC LIMIT 1", (target,)).fetchone()
             return dict(row) if row else None
 
+    def recent_sent_outbox(self, target: str, limit: int = 8) -> List[Dict[str, Any]]:
+        """The newest messages that went out to this target, newest first (gate/referent.py)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,kind,meta_json,sent_at,provider_message_id FROM outbox WHERE target=? "
+                "AND status='sent' ORDER BY sent_at DESC, id DESC LIMIT ?", (target, int(limit))).fetchall()
+            return [dict(row) for row in rows]
+
     def outbox_counts(self) -> Dict[str, int]:
         counts = {status: 0 for status in ("queued", "sending", "sent", "failed", "held")}
         with self._lock:
@@ -3567,6 +3575,22 @@ class Store:
                                    (time.time(), rid))
             self._db.commit()
             return cur.rowcount == 1
+
+    def claim_for_draft(self, rid: int) -> bool:
+        """"Put it in my drafts" claims a pending held email before the draft is made, so a yes
+        or a tap in the meantime cannot also send it (gate/referent.py)."""
+        with self._lock:
+            cur = self._db.execute("UPDATE requests SET state='drafting',updated_at=? WHERE id=? AND state='pending'",
+                                   (time.time(), rid))
+            self._db.commit()
+            return cur.rowcount == 1
+
+    def last_drafted(self, since: float) -> Optional[Request]:
+        """The ask most recently settled as a draft (gate/referent.py)."""
+        with self._lock:
+            r = self._db.execute("SELECT * FROM requests WHERE state='drafted' AND updated_at>? "
+                                 "ORDER BY updated_at DESC, id DESC LIMIT 1", (since,)).fetchone()
+        return Request.from_row(r) if r else None
 
     def get_request(self, rid: int) -> Optional[Request]:
         with self._lock:
