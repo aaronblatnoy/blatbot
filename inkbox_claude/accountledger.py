@@ -286,8 +286,9 @@ asyncio.run(main())
 
 # Every direct chat and group active since a time, with its newest messages, in one session
 # (the "telegram" feed, gate/feedspecs.py). Read-only: lists dialogs and reads messages; never
-# marks anything read. Bots, channels, Saved Messages, archived chats, the chats in "skip" and
-# titles matching "exclude" are never opened.
+# marks anything read. Bots, channels, Saved Messages, archived chats, the chats in "skip",
+# titles matching "exclude", and groups the assistant's own bot is a member of (it already hears
+# those itself) are never read; a message a bot sent is marked so the caller can leave it out.
 _RECENT_SCRIPT = r"""
 import sys, json, asyncio, re
 import server
@@ -307,10 +308,21 @@ def _media(m):
         return "file" + (": " + name if name else "")
     return "attachment"
 
+async def has_member(c, d, uid):
+    try:
+        if getattr(d.entity, "megagroup", False):
+            from telethon.tl.functions.channels import GetParticipantRequest
+            await c(GetParticipantRequest(d.entity, await c.get_input_entity(uid)))
+            return True
+        return any(p.id == uid for p in await c.get_participants(d.entity, limit=300))
+    except Exception:
+        return False
+
 async def main():
     args = json.loads(sys.argv[1])
     since = float(args.get("since") or 0)
     skip = set(str(x) for x in args.get("skip") or [])
+    bots = [int(x) for x in args.get("bots") or []]
     pat = args.get("exclude") or ""
     per = int(args.get("per_chat") or 12)
     c = await server.client()
@@ -325,6 +337,13 @@ async def main():
         title = d.name or ""
         if pat and re.search(pat, title, re.I):
             continue
+        member = False
+        for b in bots if kind == "group" else []:
+            if await has_member(c, d, b):
+                member = True
+                break
+        if member:
+            continue
         msgs = []
         async for m in c.iter_messages(d.entity, limit=per):
             if getattr(m, "action", None) is not None:
@@ -338,7 +357,8 @@ async def main():
             name = " ".join(x for x in [getattr(s, "first_name", None), getattr(s, "last_name", None)] if x) \
                 or getattr(s, "title", None) or getattr(s, "username", None) or "someone"
             msgs.append({"id": m.id, "at": m.date.timestamp(), "sender_name": name,
-                         "text": m.message or "", "media": _media(m), "out": bool(m.out)})
+                         "text": m.message or "", "media": _media(m), "out": bool(m.out),
+                         "bot": bool(getattr(s, "bot", False)) or (m.sender_id in bots)})
         out.append({"id": d.id, "title": title, "kind": kind, "messages": msgs})
     print(json.dumps({"chats": out}))
 
@@ -388,11 +408,11 @@ class SubprocessReader(Reader):
                                             timeout=SUBPROCESS_TIMEOUT)
         return list(data.get("messages") or [])
 
-    async def recent_chats(self, since: float, skip: List[str], exclude: str,
+    async def recent_chats(self, since: float, skip: List[str], exclude: str, bots: Iterable[int] = (),
                            limit: int = 150, per_chat: int = 12) -> Dict[str, Any]:
         return await self._transport()._run(_RECENT_SCRIPT, {
-            "since": since, "skip": list(skip), "exclude": exclude, "limit": limit, "per_chat": per_chat},
-            timeout=SUBPROCESS_TIMEOUT)
+            "since": since, "skip": list(skip), "exclude": exclude, "bots": [int(b) for b in bots],
+            "limit": limit, "per_chat": per_chat}, timeout=SUBPROCESS_TIMEOUT)
 
     async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
         data = await self._transport()._run(_READ_SCRIPT,
