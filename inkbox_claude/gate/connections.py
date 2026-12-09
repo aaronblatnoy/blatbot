@@ -792,7 +792,10 @@ def listing() -> Dict[str, Any]:
     catalog = [{"key": k, "title": c["title"], "logo": c.get("logo", ""), "auth": c["auth"],
                 "secret_label": c.get("secret_label", ""), "connected": k in taken}
                for k, c in CATALOG.items()]
-    return {"added": added, "builtin": builtin, "catalog": catalog}
+    # The bot's whole connection registry (gate/registry.py): every server it has, scoped or
+    # not, with where it is defined. Added beside the older keys, which keep their shape.
+    from . import registry
+    return {"added": added, "builtin": builtin, "catalog": catalog, "registry": registry.listing()}
 
 
 # ---------------------------------------------------------------------------
