@@ -1988,7 +1988,8 @@ class Store:
         # Long-term memory (gate/graphmem.py): queued, never blocks, never raises.
         if graphmem.enabled():
             graphmem.record(chat_id, kind, text, mode, message_id=message_id,
-                            speaker=self.memory_speaker(chat_id) if kind == "inbound" else "")
+                            speaker=self.memory_speaker(chat_id) if kind == "inbound" else "",
+                            role=role or "")
         return message_id
 
     def memory_speaker(self, chat_id: str) -> str:

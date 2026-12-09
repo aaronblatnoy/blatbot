@@ -111,6 +111,8 @@ def _do_brain() -> bool:
 
 
 def _brain_request(path: str, payload: Optional[Dict[str, Any]], timeout: float) -> Any:
+    if _under_tests():
+        raise RuntimeError("no live memory service during tests")
     base = (os.getenv("DO_BRAIN_API_URL") or DO_BRAIN_DEFAULT_URL).strip().rstrip("/")
     headers = {"Authorization": "Bearer " + (os.getenv("DO_BRAIN_KEY") or "").strip(),
                "User-Agent": (os.getenv("INSTANCE_NAME") or "gateway"), "Content-Type": "application/json"}
@@ -238,7 +240,18 @@ def groups_for_request(store: Any, req: Any, from_owner: bool) -> Optional[List[
         return own
 
 
+def _under_tests() -> bool:
+    """True inside a pytest run. A test's store numbers its messages from 1, and with the
+    live service's address in the environment (a suite run with the bot's .env loaded) every
+    fixture message became an episode of the real graph: fictional people and lines such as
+    "create a role called interns" were remembered as things the owner said. A test that
+    needs the network sets GRAPHMEM_TESTS_MAY_CONNECT=1; the suite's tests stub _post."""
+    return bool(os.getenv("PYTEST_CURRENT_TEST")) and (os.getenv("GRAPHMEM_TESTS_MAY_CONNECT") or "") != "1"
+
+
 def _post(path: str, payload: Dict[str, Any], timeout: float) -> Any:
+    if _under_tests():
+        raise RuntimeError("no live memory service during tests")
     req = urllib.request.Request(base_url() + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -320,10 +333,35 @@ def _ensure_worker() -> None:
             _worker.start()
 
 
+# The assistant's own chatter: lines that are about the conversation, not about the world.
+# A phrasing hint ("Try: create a role called interns"), an approval ask ("#12 yes / no",
+# "I would send this reply to ...") or a progress ack states nothing that happened, yet the
+# graph's extractor read them as facts, some about the person being talked to. They are kept
+# in the history (the window and the ledger still show them) but never become memory.
+CHATTER_ROLES = ("ack",)
+_CHATTER_RE = re.compile(
+    r"#\d+\s*(?:yes|no)\b"                        # an approval handle: "#12 yes / no"
+    r"|^\s*needs your yes\b"                       # "Needs your yes (#3)"
+    r"|^\s*before i do this, i need your yes\b"
+    r"|\btry:\s"                                   # a phrasing hint
+    r"|^\s*i would\s"                              # a held ask in the first person
+    r"|\byes\s*/\s*no\b", re.I | re.M)
+
+
+def is_chatter(text: Any, role: Any = "") -> bool:
+    """True for the assistant's own asks, hints and acks (see CHATTER_ROLES / _CHATTER_RE)."""
+    if str(role or "").strip().lower() in CHATTER_ROLES:
+        return True
+    return bool(_CHATTER_RE.search(str(text or "")))
+
+
 def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optional[float] = None,
-           message_id: Optional[int] = None, speaker: str = "") -> None:
-    """Hand one stored message to the graph. Returns at once; never raises."""
+           message_id: Optional[int] = None, speaker: str = "", role: str = "") -> None:
+    """Hand one stored message to the graph. Returns at once; never raises. The assistant's
+    own asks, hints and acks are not remembered (is_chatter)."""
     if _do_brain() or not enabled() or not str(text or "").strip():
+        return
+    if kind == "outbound" and is_chatter(text, role):
         return
     if _local():
         try:
@@ -354,6 +392,32 @@ def write_now(payload: Dict[str, Any]) -> bool:
     except Exception as exc:  # noqa: BLE001
         _log_error("write", exc)
         return False
+
+
+_retired_lookup: Optional[Callable[[], Any]] = None
+_retired_cache: Dict[str, Any] = {"at": 0.0, "ids": frozenset()}
+RETIRED_CACHE_S = 60.0
+
+
+def set_retired_lookup(fn: Optional[Callable[[], Any]]) -> None:
+    """Where the facts a dream retired are listed (gate/dream.py registers it). A retired
+    fact is also marked in the graph itself; this keeps it out of a recall at once."""
+    global _retired_lookup
+    _retired_lookup = fn
+    _retired_cache["at"] = 0.0
+
+
+def retired_ids() -> frozenset:
+    if _retired_lookup is None:
+        return frozenset()
+    now = time.monotonic()
+    if now - float(_retired_cache["at"]) > RETIRED_CACHE_S:
+        try:
+            _retired_cache["ids"] = frozenset(str(x) for x in (_retired_lookup() or ()))
+        except Exception as exc:  # noqa: BLE001 - a missing list never blocks a recall
+            _log_error("retired lookup", exc)
+        _retired_cache["at"] = now
+    return _retired_cache["ids"]
 
 
 _chat_lookup: Optional[Callable[[List[int]], Dict[int, str]]] = None
@@ -432,6 +496,9 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
         res = _post("/search", {"query": q, "max_facts": fetch, "group_ids": [SHARED_GROUP]}, timeout)
         facts = [f for f in ((res or {}).get("facts") or [])
                  if isinstance(f, dict) and str(f.get("fact") or "").strip()]
+        retired = retired_ids()
+        if retired:
+            facts = [f for f in facts if str(f.get("uuid") or "") not in retired]
         if groups is None:
             return facts[:max_facts]
         # Provenance check: the search covers every chat, so each fact is kept only when a

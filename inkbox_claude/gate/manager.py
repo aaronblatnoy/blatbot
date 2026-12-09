@@ -3004,6 +3004,8 @@ class GateSessionManager:
             self._suggest_task = asyncio.get_running_loop().create_task(_suggestions.loop(self))
             from . import goalbeat as _goalbeat
             self._goal_task = asyncio.get_running_loop().create_task(_goalbeat.loop(self))
+            from . import dream as _dream
+            self._dream_task = asyncio.get_running_loop().create_task(_dream.loop(self))
             if self._outbox_enabled():
                 self._outbox_task = asyncio.get_running_loop().create_task(self._outbox_loop())
         except RuntimeError:

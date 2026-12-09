@@ -32,6 +32,10 @@ from typing import Any, Dict, List, Optional, Sequence
 os.environ.setdefault("GATE_HOLD_SENDS_TO_OTHERS", "0")
 # Background polling must never contact external systems in the unit suite.
 os.environ["GATE_FEEDS"] = "0"
+# Nor the live memory graph: a suite run with the bot's own .env loaded once wrote every
+# fixture message into the real graph (gate/graphmem.py also refuses under pytest).
+for _name in ("GRAPHITI_URL", "DO_BRAIN_KEY", "MEMORY_GRAPH_URL", "MEMORY_GRAPH_CONTAINER"):
+    os.environ.pop(_name, None)
 # The FYI copy is off by default since 2026-11-18; the old tests still exercise that path.
 os.environ.setdefault("GATE_FYI_INBOUND", "1")
 # The file store (inkbox_claude/filestore.py) is on by default; in the suite it writes only to a

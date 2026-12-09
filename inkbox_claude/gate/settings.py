@@ -126,6 +126,21 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "SUGGESTION_TIMES", "kind": "text", "default": "9:00, 13:00, 18:00", "group": "Speaking",
      "label": "When to suggest (New York time)",
      "help": "Times of day for the suggestion pass, separated by commas, for example 9:00, 13:00, 18:00."},
+    # -- dreaming (gate/dream.py) ---------------------------------------------
+    {"name": "GATE_DREAM", "kind": "bool", "default": True, "group": "Memory",
+     "label": "Dream each night",
+     "help": "Once a night, read the day's requests, corrections and new memory, retire facts the "
+             "traces show are wrong, keep short lessons, and refresh goal checklists. Sends nothing."},
+    {"name": "DREAM_TIME", "kind": "text", "default": "3:30", "group": "Memory",
+     "label": "When to dream (New York time)", "help": "One time of day, for example 3:30."},
+    {"name": "DREAM_MODE", "kind": "choice", "default": "auto", "choices": ["auto", "apply", "propose"],
+     "group": "Memory", "label": "What a dream may change on its own",
+     "help": "apply changes memory itself; propose lists retirements and corrections for a click "
+             "(lessons still apply); auto proposes when the memory is a shared team brain."},
+    {"name": "DREAM_MAX_RETIRE", "kind": "number", "default": 40, "min": 0, "max": 500, "step": 1,
+     "group": "Memory", "label": "Facts a dream may retire in one night", "help": "It stops at this many."},
+    {"name": "DREAM_MAX_LESSONS", "kind": "number", "default": 10, "min": 0, "max": 50, "step": 1,
+     "group": "Memory", "label": "Lessons a dream may keep in one night", "help": "It stops at this many."},
     {"name": "GATE_SCHEDULES_PAUSED", "kind": "bool", "default": False, "group": "Safety",
      "label": "Pause every schedule",
      "help": "Stops new scheduled runs from starting. Existing runs keep going."},
