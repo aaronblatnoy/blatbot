@@ -716,7 +716,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         why = " ".join(str((args or {}).get("why") or "").split())
         if not why or "prepare" not in (getattr(request, "status", None) or {}):
             return {"content": [{"type": "text", "text": "Nothing to note here."}]}
-        manager.store.note_prepared_why(request.id, why)
+        manager.store.note_prepared_why(request.id, why, bool((args or {}).get("needs_previous")))
         return {"content": [{"type": "text", "text": "Noted. Now make the call; Aaron sees this as its Why."}]}
 
     @tool("where_to_reach", outcomes.WHERE_TO_REACH_DESCRIPTION, outcomes.WHERE_TO_REACH_SCHEMA)

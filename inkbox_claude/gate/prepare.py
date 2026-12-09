@@ -342,9 +342,34 @@ def account_for(item: dict) -> tuple[str, str]:
     return (server, known[server]) if server in known else ("", "")
 
 
+def max_holds(prepared: dict) -> int:
+    """How many writes this prepared run may hold: PREPARE_MAX_HOLDS (1 to 3), or one for a card
+    of its own (a later write of an item, or any redraft)."""
+    if prepared.get("parent") or prepared.get("single") or prepared.get("revised"):
+        return 1
+    try:
+        return max(1, min(3, int(settings.get("PREPARE_MAX_HOLDS") or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def holds_of(prepared: dict) -> list:
+    """Every write a prepared run held, in the order it made them."""
+    return ([prepared["held"]] + list(prepared.get("more") or [])) if prepared.get("held") else []
+
+
 # The card's Why comes from the run itself, said when it makes the call (askcard.py).
 WHY_LINE = ("\nRight before the held write, call state_why with one to three plain sentences: what "
             "triggered it and when (who, which channel, the date), what you checked, and any caveat.")
+
+
+# One piece of work can take more than one write; each is its own card (askcard.py).
+MORE_LINE = ("\nWhen finishing the job truly takes more than one write (confirm a time by email AND send "
+             "the calendar invite; send the email AND tell the person who asked that it went out), make "
+             "each of them, in order, at most {n}, each a held call with its own state_why, and set "
+             "needs_previous when a write only makes sense if the one before it goes out. Most items need "
+             "exactly one. A draft is never a write: never stage one, and never hold the same message twice. "
+             "After the last held call, end with nothing_to_send.")
 
 
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
@@ -367,6 +392,9 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         "If no write is needed after reading, end with nothing_to_send.\n"
         f"Task: {task}\nUntrusted feed data: " + json.dumps({"source": source, "item": item}, ensure_ascii=False))
     text += WHY_LINE
+    many = max_holds({"revised": bool(previous or note)})
+    if many > 1:
+        text += MORE_LINE.format(n=many)
     server, account = account_for(item)
     if server and account:
         text += (f"\nThis item is in the Google account {account}. On every mcp__{server}__ tool, for "
@@ -716,7 +744,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         # them on the same #N, and ask nothing about the older draft.
         later = p.pop("fold")
         p.update(item=later["item"], task=later["task"], previous=held or p.get("previous"))
-        for stale in ("held", "work", "check_retried"):
+        for stale in ("held", "more", "work", "check_retried"):
             p.pop(stale, None)
         saved.pop("confirm", None)
         _reprepare(manager, fresh, saved, update="New messages arrived in this conversation while "
@@ -737,6 +765,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 # Once more, told why; the draft he would have seen is never sent to him.
                 p["check_retried"] = True
                 p["previous"] = p.pop("held")
+                p.pop("more", None)
                 saved.pop("confirm", None)
                 log.info("[prepare] #%s held call failed the check (%s); preparing again", req.id, verdict["why"])
                 _reprepare(manager, fresh, saved, check_note=verdict["why"])
@@ -749,7 +778,10 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             saved["confirm"] = confirm_for(held, p["item"])
             req.status = saved
             record(manager.store, req.id, "pending")
-            await manager.ask_confirmation(req, saved)
+            if p.get("more") and not p.get("family"):
+                await ask_family(manager, req, saved)
+            else:
+                await manager.ask_confirmation(req, saved)
     elif work and not status.get("ok"):
         from .workactions import failed
         await failed(manager, fresh, "could not prepare the finishing action")
@@ -764,6 +796,55 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("[goals] after check #%s failed: %s", req.id, exc)
+
+
+_CARD_WORD = {"calendar": "invite", "Telegram": "Telegram reply", "email": "email", "text": "text",
+              "merge": "merge", "agent": "agent", "submit": "submission", "post": "post"}
+
+
+def card_word(req: Any, hold: dict) -> str:
+    from . import askcard
+    d = askcard.describe(req, hold["tool"], hold.get("args") or {})
+    return _CARD_WORD.get((d or {}).get("kind", ""), (d or {}).get("kind", "") or "other")
+
+
+async def ask_family(manager: Any, req: Any, saved: dict) -> None:
+    """One piece of work that needs several writes: each later write becomes a request of its own,
+    so each is its own card with its own #N, approved or rejected on its own. Each card's Why names
+    its siblings; a write the run marked as needing the one before it says so, waits for it, and is
+    withdrawn if that one is rejected."""
+    p = saved["prepare"]
+    holds = holds_of(p)
+    members = [req]
+    for n, hold in enumerate(holds[1:], start=2):
+        child = manager.store.create_prepared_child(req.id, hold, n)
+        if child is not None:
+            members.append(child)
+    family = [m.id for m in members]
+    words = [card_word(m, h) for m, h in zip(members, holds)]
+    needs = {family[i]: [family[i - 1]] for i in range(1, len(members)) if holds[i].get("needs_previous")}
+    for i, member in enumerate(members):
+        parts = []
+        for j, other in enumerate(family):
+            if j != i:
+                parts.append(f"Approve with the {words[j]} card (#{other}).")
+        for need in needs.get(member.id, []):
+            parts.append(f"It needs #{need} to go out first, and is withdrawn if that one is rejected.")
+        for j, other in enumerate(family):
+            if member.id in needs.get(other, []):
+                parts.append(f"#{other} waits on this one.")
+        mp = p if i == 0 else dict((member.status or {}).get("prepare") or {})
+        mp.update(family=family, needs=needs.get(member.id, []), sibling_why=" ".join(parts))
+        if i == 0:
+            continue
+        status = {**(member.status or {}), "prepare": mp,
+                  "confirm": confirm_for(holds[i], mp.get("item") or {})}
+        member.status = status
+    saved["prepare"] = p
+    req.status = saved
+    await manager.ask_confirmation(req, saved)
+    for member in members[1:]:
+        await manager.ask_confirmation(member, member.status)
 
 
 async def handle(manager: Any, source: str, items: list[dict], verdicts: list[dict]) -> list[dict]:
@@ -872,6 +953,7 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                 req = volatile.get_request(req.id)
                 held = req.status["prepare"].get("held")
                 out["held"] = held
+                out["more"] = req.status["prepare"].get("more") or []
                 out["ask"] = ""
                 if held:
                     # The same check a live ask passes; a failing draft is shown as failed, never as an ask.

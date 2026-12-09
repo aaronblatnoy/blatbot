@@ -4186,7 +4186,9 @@ class GateSessionManager:
         t = (text or "").strip()
         if t.lower() == "prepared":
             pending = [r for r in self.store.pending() if "prepare" in (r.status or {})]
-            await self.send_to_approver(self._which_lines(pending) if pending else "No prepared asks waiting.")
+            from . import askcard
+            lines = [askcard.head_line(r) for r in sorted(pending, key=lambda r: r.id, reverse=True)[:12]]
+            await self.send_to_approver("\n".join(lines) if pending else "No prepared asks waiting.")
             return True
         if await self.feeds.command(t):
             return True
@@ -4340,6 +4342,40 @@ class GateSessionManager:
         else:
             await self.send_to_approver(full_text, kind="approval", ask=req.id)
             self._arm_reminder(req)
+
+    def _waits_on(self, req: Request) -> tuple:
+        """The cards a prepared write needs to go out first: (still open ids, ended ids)."""
+        open_, ended = [], []
+        for need in ((req.status or {}).get("prepare") or {}).get("needs") or []:
+            other = self.store.get_request(int(need))
+            if other is None or other.state in ("rejected", "expired", "failed", "cancelled", "stopped"):
+                ended.append(int(need))
+            elif other.state != "done":
+                open_.append(int(need))
+        return open_, ended
+
+    async def _withdraw(self, member: Request, need: int, why: str) -> None:
+        if not self.store.withdraw_request(member.id):
+            return
+        from . import prepare
+        prepare.record(self.store, member.id, "withdrawn")
+        line = f"Withdrawn: it needed #{need}, which {why}. Nothing was sent."
+        await self.card_outcome(member.id, line, text_if_no_card=f"#{member.id} {line[0].lower() + line[1:]}")
+
+    async def family_moved(self, req: Request, ok: bool, why: str = "") -> None:
+        """A card of a several-write job ended: a card that needed it goes out now (when approved and
+        nothing else holds it), or is withdrawn when this one will not go out."""
+        p = (req.status or {}).get("prepare") or {}
+        for rid in p.get("family") or []:
+            if int(rid) == req.id:
+                continue
+            member = self.store.get_request(int(rid))
+            if member is None or req.id not in (((member.status or {}).get("prepare") or {}).get("needs") or []):
+                continue
+            if not ok:
+                await self._withdraw(member, req.id, why or "did not go out")
+            elif member.state == "approved":
+                asyncio.create_task(self.perform_confirmed(member))
 
     async def card_outcome(self, rid: int, line: str, *, text_if_no_card: str = "") -> bool:
         """Show an ask's outcome on its Telegram card (which loses its buttons). With no card (an
@@ -4555,6 +4591,15 @@ class GateSessionManager:
         agent = c.get("tool") == "mcp__host__start_agent"
         from . import codework
         merge = c.get("tool") == codework.MERGE_TOOL
+        if prepared:
+            waiting, ended = self._waits_on(req)
+            if ended:
+                await self._withdraw(req, ended[0], "did not go out")
+                return
+            if waiting:
+                # Approved, and it goes out the moment the card it needs does (family_moved).
+                await self.card_outcome(req.id, f"Approved. It goes out after #{waiting[0]}.")
+                return
         if prepared or agent or merge:   # one persisted claim: a merge never runs twice
             from . import prepare
             if not self.store.begin_prepared_call(req.id):
@@ -4623,6 +4668,7 @@ class GateSessionManager:
             from . import goalbeat
             line = await goalbeat.after_yes(self, req, status, ok, line if ok else "The approved action could not finish.")
             await self.card_outcome(req.id, line, text_if_no_card=line)
+            await self.family_moved(req, ok, "could not finish")
             return
         if c:
             await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
@@ -4676,6 +4722,7 @@ class GateSessionManager:
                 self.store.set_state(req.id, "expired")
                 prepare.record(self.store, req.id, "lapsed")
                 await self.card_outcome(req.id, "Expired. Nothing was sent.")
+                await self.family_moved(req, False, "expired")
                 return {"ok": False, "state": "expired", "error": "That prepared ask expired."}
             if d in _YES or d in ("approve", "run", "go"):
                 if not (req.status.get("confirm") or {}).get("prepared") or not self.store.claim_confirmation(req.id):
@@ -4693,6 +4740,7 @@ class GateSessionManager:
                 prepare.record(self.store, req.id, "declined")
                 await self.card_outcome(req.id, "Rejected. Nothing was sent.",
                                         text_if_no_card="Left alone. Nothing was sent.")
+                await self.family_moved(req, False, "you rejected")
                 learned.spawn(self, req.id, req.status, "no", actor, note)
                 return {"ok": True, "state": "rejected", "error": ""}
             if d == "edit":
@@ -6493,6 +6541,7 @@ class GateSessionManager:
             if "prepare" in (req.status or {}):
                 from . import prepare
                 prepare.record(self.store, req.id, "lapsed")
+                await self.family_moved(req, False, "expired")
                 continue
             if self.schedules.is_proposal_request(req):
                 self.schedules.proposal_expired(req)

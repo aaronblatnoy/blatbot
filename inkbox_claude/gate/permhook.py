@@ -134,8 +134,15 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
             return "allow", "", ""
         if manager is None:
             return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
-        if not manager.store.hold_prepared_call(req.id, name, args):
-            return "deny", "Only one held write per item. End now with nothing_to_send.", "prepare"
+        limit = prepare.max_holds(prepared)
+        if not manager.store.hold_prepared_call(req.id, name, args, limit=limit):
+            return "deny", (f"This item already holds {limit} write{'s' if limit > 1 else ''}, the most it may. "
+                            "End now with nothing_to_send."), "prepare"
+        if limit > 1:
+            return ("deny", "Held for Aaron's yes. If he says yes it runs exactly as written. Do not retry it. "
+                    "If finishing the job needs another write too (the calendar invite after the confirming "
+                    "email, or telling the person who asked), make it now with its own state_why; otherwise "
+                    "end now with nothing_to_send.", "prepare")
         return ("deny", "Held for Aaron's yes. If he says yes it runs exactly as written. "
                 "Do not retry it or try another route. End now with nothing_to_send.", "prepare")
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):

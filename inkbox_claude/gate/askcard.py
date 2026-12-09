@@ -1,6 +1,6 @@
 """Ask cards: one card per outgoing action, answered with one tap.
 
-Aaron, 2026-12-09, on a colleague's assistant asking for approval on Telegram: "the way sean has
+Aaron, 2026-12-09, on a colleague's assistant asking for approval on Telegram: "the way [he] has
 it is awesome". Every ask that waits on his yes is laid out the same way:
 
     email → dana@example.org
@@ -58,7 +58,10 @@ WHY_DESCRIPTION = (
     "(calendar, the thread, memory), any caveat, and how it relates to another write you make for the "
     "same job. It is shown to Aaron as the Why on the card. It sends nothing.")
 WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
-    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"}}}
+    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"},
+    "needs_previous": {"type": "boolean", "description": (
+        "true when this write only makes sense if the write you held just before it goes out "
+        "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
 _HANDLE_RE = re.compile(r"\n*#(\d+) yes / no(?: / edit: what to change)?\s*$")
 _ANSWER_RE = re.compile(r"#\d+ and your answer\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no)$")
@@ -351,6 +354,15 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return {"kind": "reaction", "who": _names(args.get("to")) or "their message", "fields": fields,
                 "content": str(args.get("emoji") or "")}
     return None
+
+
+def head_line(req: Any) -> str:
+    """One line per open card: "#913 email → dana@example.org" (the "prepared" list)."""
+    confirm = (getattr(req, "status", None) or {}).get("confirm") or {}
+    d = describe(req, confirm.get("tool") or "", confirm.get("args") or {}) if confirm.get("tool") else None
+    if d is None:
+        return f"#{req.id} " + ownertext.one_line(getattr(req, "summary", "") or "an ask", 80)
+    return f"#{req.id} {d['kind']} → " + ownertext.one_line(ownertext.scrub(d["who"]), 80)
 
 
 def _reads_line(tool_calls: Any) -> str:
