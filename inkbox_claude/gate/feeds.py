@@ -85,8 +85,21 @@ async def call(tool: str, args: dict) -> str:
         raise ValueError('not a feed read tool')
     from . import jevagent
     from .executor import _USER_MCP_SERVERS
-    async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
-        result = str(await box.call(tool, args))
+    from . import profilehold
+    server = tool.split('__')[1] if tool.count('__') >= 2 else ''
+    for attempt in range(3):
+        if server in profilehold.profile_servers(_USER_MCP_SERVERS):
+            held = await profilehold.wait_free([server], defs=_USER_MCP_SERVERS)
+            if held:
+                raise ValueError('profile_in_use: ' + profilehold.holder_text(held))
+        async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
+            result = str(await box.call(tool, args))
+        if profilehold.PROFILE_IN_USE not in result or attempt == 2:
+            break
+        await asyncio.sleep(10)
+    if profilehold.PROFILE_IN_USE in result:
+        held = profilehold.held_by([server], _USER_MCP_SERVERS)
+        raise ValueError('profile_in_use: ' + (profilehold.holder_text(held) or 'held by another process'))
     if re.match(r'\s*(error\b|failed\b)', result, re.I):
         raise ValueError('source reported an error')
     return result
