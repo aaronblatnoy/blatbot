@@ -24,7 +24,7 @@ def manager(tmp_path, monkeypatch):
     settings.bind(store)
     settings.invalidate()
     for k, v in (('GATE_PREPARE', '1'), ('GATE_GOALS', '1'), ('PREPARE_PER_HOUR', '6'),
-                 ('GOAL_RUNS_PER_HOUR', '4'), ('PREPARE_EXPIRE_HOURS', '24')):
+                 ('GOAL_RUNS_PER_HOUR', '4'), ('PREPARE_EXPIRE_HOURS', '24'), ('GOAL_NOTICE_BATCH_S', '0')):
         monkeypatch.setenv(k, v)
     monkeypatch.setenv('INKBOX_CLAUDE_ENV_FILE', str(tmp_path / '.env'))
     monkeypatch.delenv('VERCEL_TOKEN', raising=False)
@@ -168,7 +168,8 @@ def test_met_only_when_the_check_reads_true(manager):
     out = beat(manager)
     assert out['goals'][0]['result'] == 'met'
     line = manager.send_to_approver.call_args.args[0]
-    assert line.startswith('Dana Whitfield can sign in to the club app now (') and 'Merged and deployed' in line
+    assert line == f'Dana Whitfield can sign in to the club app now. I checked: #{req.id} finished.'
+    assert 'Merged and deployed' not in line                # the run's own words are never pasted
     assert goals.get(manager.store, g['id'])['status'] == 'met'
 
 

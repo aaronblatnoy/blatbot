@@ -10,6 +10,11 @@ for anything sent to him, decided here by code and nowhere else:
 * A reply to something he just said goes back on the channel he said it on, whatever the setting
   (he texts on iMessage, the answer comes on iMessage). "Just said" is the turn his message started
   and anything that turn set going, for up to REPLY_WINDOW_S (OWNER_TURN, a context variable).
+  Only a message in one of his own private chats starts such a turn: what he says in a group is
+  answered in the group, so anything sent to his own chat about it is an update, not a reply
+  (2026-12-09: goal notices about group requests landed on iMessage).
+* A message the sender marks unprompted (goal notices, a code-change outcome for a request that
+  did not come from his own chat) goes to UPDATES_CHANNEL even inside a turn of his.
 * Everything else the assistant sends him on its own (feed notices, outcomes of work it started,
   schedule and follow-up reports, failure and restart notices, people notices) goes to
   UPDATES_CHANNEL: Telegram by default, iMessage as the other value.
@@ -164,12 +169,16 @@ def asks_channel(manager: Any) -> str:
     return _usable(manager, want)
 
 
-def pick(manager: Any, *, ask: bool = False, channel: str = "") -> str:
-    """The one channel a message to him goes to (see the module notes for the order)."""
+def pick(manager: Any, *, ask: bool = False, channel: str = "", unprompted: bool = False) -> str:
+    """The one channel a message to him goes to (see the module notes for the order). Every
+    message to the owner is routed here (manager.send_to_approver); tests/test_goal_channel.py
+    fails on any new code that addresses his chats some other way."""
     if channel in CHANNELS:
         return _usable(manager, channel)
     if ask:
         return asks_channel(manager)
+    if unprompted:
+        return updates_channel(manager)
     reply = reply_channel()
     if reply:
         return _usable(manager, reply)
@@ -187,6 +196,17 @@ def is_automatic(req: Any) -> bool:
     if any(status.get(k) for k in ("prepare", "feed_source", "goal_ask", "suggestion_id", "followup_id")):
         return True
     return not getattr(req, "inbound_id", None)
+
+
+def unprompted(manager: Any, req: Any) -> bool:
+    """Whether a message about this request is something sent on its own rather than a reply to
+    what he wrote in his own chat: an automatic request, or one that came from a group or from
+    someone else (its answer went there; what he hears about it is an update)."""
+    if req is None or is_automatic(req):
+        return True
+    from .manager import OWNER_THREAD
+    chat = str(getattr(req, "chat_id", "") or "")
+    return not (chat == OWNER_THREAD or is_owner_dm(manager, chat))
 
 
 # --- one conversation across both ------------------------------------------------------------

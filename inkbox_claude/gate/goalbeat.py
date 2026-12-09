@@ -86,8 +86,9 @@ async def observe(manager: Any, g: Dict[str, Any]) -> Dict[str, Any]:
     """Everything the beat reads for one goal, from the real system. Read only."""
     store = manager.store
     obs: Dict[str, Any] = {"done": None, "metric": None, "clear": None, "held": None, "asked": None, "linked": []}
-    if g.get("done_when"):
-        obs["done"] = await goals.run_check(manager, g["done_when"])
+    done_when = goals.met_check(store, g)
+    if done_when:
+        obs["done"] = await goals.run_check(manager, done_when)
     read = (g.get("metric") or {}).get("read")
     if read:
         obs["metric"] = await goals.run_check(manager, read)
@@ -117,10 +118,13 @@ def _fingerprint(obs: Dict[str, Any]) -> str:
                     sorted((x["id"], x["state"]) for x in obs["linked"])])
 
 
-def _now_true(g: Dict[str, Any], evidence: str) -> str:
+def _now_true(g: Dict[str, Any], evidence: str = "", store: Any = None) -> str:
+    """One or two plain sentences: what is now true, and how it was read. Never the run's raw
+    output (2026-12-09: "#939 done: Sent to the group: ... STATUS: OK" was pasted to him)."""
     outcome = ownertext.one_line(g["outcome"], 300).rstrip(".")
-    ev = ownertext.one_line(evidence, 200)
-    return f"{outcome} now" + (f" ({ev})." if ev else ".")
+    check = goals.met_check(store, g) if store is not None else (g.get("done_when") or {})
+    how = goals.plain_check(check) if check else ""
+    return f"{outcome} now." + (f" I checked: {how}." if how else "")
 
 
 async def met(manager: Any, g: Dict[str, Any], evidence: str, *, say: bool = True) -> None:
@@ -129,7 +133,7 @@ async def met(manager: Any, g: Dict[str, Any], evidence: str, *, say: bool = Tru
                ask_request_id=None, last_check_at=now)
     goals.add_event(manager.store, g["id"], "met", evidence, value=1.0)
     if say:
-        await manager.send_to_approver(_now_true(g, evidence))
+        await goals.tell(manager, _now_true(g, evidence, manager.store))
 
 
 async def check_goal(manager: Any, g: Dict[str, Any], now: float, *, force: bool = False,
@@ -163,7 +167,7 @@ async def check_goal(manager: Any, g: Dict[str, Any], now: float, *, force: bool
             mm = g["metric"]
             unit = f" {mm['unit']}" if mm.get("unit") else ""
             goals.add_event(store, g["id"], "off_track", f"{mm['name']} {mm['current']:g}{unit}, target {mm['target']:g}")
-            await manager.send_to_approver(
+            await goals.tell(manager,
                 f"{g['title']} is off track: {mm['name']} is {mm['current']:g}{unit} (target "
                 f"{'at most' if mm.get('direction') == 'at_most' else 'at least'} {mm['target']:g}{unit}).")
         elif not off and g.get("off_track"):
@@ -367,8 +371,9 @@ async def after_run(manager: Any, req: Any, status: Dict[str, Any]) -> None:
         goals.add_event(store, g["id"], "step", str(report["step"]), request_id=req.id)
     g = goals.get(store, g["id"]) or g
     # Met only when its check reads true now, whatever the run said.
-    if g["kind"] == "outcome" and g.get("done_when"):
-        d = await goals.run_check(manager, g["done_when"])
+    done_when = goals.met_check(store, g)
+    if g["kind"] == "outcome" and done_when:
+        d = await goals.run_check(manager, done_when)
         if d.get("ok") is True:
             await met(manager, g, d["evidence"])
             return
@@ -460,11 +465,12 @@ async def after_yes(manager: Any, req: Any, status: Dict[str, Any], ok: bool, de
                last_check_at=now, next_check_at=now + goals.MIN_CHECK_S)
     goals.add_event(store, g["id"], "step", f"#{req.id} after your yes: {done}", request_id=req.id)
     g = goals.get(store, g["id"]) or g
-    if g.get("done_when"):
-        d = await goals.run_check(manager, g["done_when"])
+    done_when = goals.met_check(store, g)
+    if done_when:
+        d = await goals.run_check(manager, done_when)
         if d.get("ok") is True:
             await met(manager, g, d["evidence"], say=False)
-            return f"{done}. {_now_true(g, '')}"
+            return f"{done}. {ownertext.one_line(g['outcome'], 300).rstrip('.')} now."
     from . import codework
     blocker, clears, resume_step = codework.blocker_of(req, status)
     not_yet = ownertext.one_line(g.get("not_yet") or "", 300).rstrip(".") or (

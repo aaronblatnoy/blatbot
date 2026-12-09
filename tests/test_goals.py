@@ -20,6 +20,7 @@ def manager(tmp_path, monkeypatch):
     settings.invalidate()
     monkeypatch.setenv('GATE_PREPARE', '1')
     monkeypatch.setenv('GATE_GOALS', '1')
+    monkeypatch.setenv('GOAL_NOTICE_BATCH_S', '0')
     m = object.__new__(GateSessionManager)
     m.store = store
     m.send_to_approver = AsyncMock()
@@ -72,13 +73,15 @@ def test_store_create_update_events_and_links(manager):
 
 def test_stated_goal_from_owner_message_is_active_with_one_line_and_undo(manager):
     req = request(manager, 'make sure the club newsletter goes out every Friday')
-    ask = model({'goal': True, 'kind': 'standing', 'title': 'Friday newsletter',
+    ask = model({'goal': True, 'kind': 'standing', 'title': 'Friday newsletter', 'many_runs': True,
+                 'over_time': True, 'aim': True,
                  'outcome': 'The club newsletter goes out every Friday', 'cadence_hours': 24})
     g = asyncio.run(goals.consider_stated(manager, req, model=ask))
     assert g and g['status'] == 'active' and g['set_by'] == 'stated' and g['kind'] == 'standing'
     line = manager.send_to_approver.call_args.args[0]
-    assert line.startswith("I'm taking this on as a goal: The club newsletter goes out every Friday.")
-    assert 'To undo' in line and '#' not in line
+    assert line.startswith("I'm keeping this as a goal: The club newsletter goes out every Friday.")
+    assert line.endswith('Undo: drop that goal.') and '#' not in line
+    assert manager.send_to_approver.call_args.kwargs['unprompted'] is True
     # Only the message itself was given to the model, as data.
     assert 'newsletter' in ask.calls[0][1]
     session = SimpleNamespace()
@@ -109,7 +112,8 @@ def test_feed_and_prepared_requests_never_set_goals(manager):
     assert asyncio.run(goals.consider_stated(manager, req, model=ask)) is None
 
 
-def test_implied_goal_from_unfinished_request(manager):
+def test_implied_goal_from_unfinished_request(manager, monkeypatch):
+    monkeypatch.setenv('GOAL_IMPLIED', '1')         # off by default: an unfinished request is a task
     pr = 'https://github.com/example-org/example-api/pull/7'
     req = request(manager, 'let Dana sign in to the club app', state='pending',
                   status={'code': {'repo': 'example-org/example-api', 'pr': pr, 'state': 'ready'},

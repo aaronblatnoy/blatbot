@@ -103,6 +103,54 @@ def one_line(text: object, limit: int = 0) -> str:
     return out
 
 
+# A sentence ends at . ! or ? followed by a space and a capital, a digit, a quote or a bracket,
+# never inside "e.g." or a version number ("v1.2") or a file name ("auth.py").
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[\"'(\[A-Z0-9#])")
+# A sentence that says what is needed next, or what it waits on: never dropped to fit.
+_NEEDS_RE = re.compile(r"\b(needs?|needed|requires?|waiting on|waits on|blocked on|only you|your (yes|answer|call|"
+                       r"decision)|once you|after you|until you|next step)\b", re.I)
+
+
+def sentences(text: object) -> list:
+    """The text as its sentences, on one line each."""
+    flat = _SPACES_RE.sub(" ", " ".join(clean(text).split()))
+    return [s.strip() for s in _SENTENCE_END_RE.split(flat) if s.strip()] if flat else []
+
+
+def fit_sentences(text: object, limit: int) -> str:
+    """Shorten to about `limit` characters by dropping whole sentences from the end, never cutting
+    a word or a sentence: an owner message always ends on a whole sentence. A sentence saying what
+    is needed next (or what it waits on) is never the one dropped. The first sentence always stays;
+    only when it alone is far past the limit is it cut at a word with an ellipsis."""
+    parts = sentences(text)
+    if not parts:
+        return ""
+    out = " ".join(parts)
+    if not limit or len(out) <= limit:
+        return _end_whole(out)
+    keep = list(range(len(parts)))
+    for i in reversed(range(1, len(parts))):
+        if len(" ".join(parts[j] for j in keep)) <= limit:
+            break
+        if not _NEEDS_RE.search(parts[i]):
+            keep.remove(i)
+    out = " ".join(parts[j] for j in keep)
+    if len(out) > 3 * limit:
+        return one_line(parts[0], limit)
+    return _end_whole(out)
+
+
+def _end_whole(text: str) -> str:
+    """A cut-off tail ("... added out") is not a sentence: drop it when whole sentences come before
+    it, else close the one sentence there is."""
+    if text[-1:] in ".!?…)\"'":
+        return text
+    parts = sentences(text)
+    if len(parts) > 1 and not _NEEDS_RE.search(parts[-1]):
+        return " ".join(parts[:-1])
+    return text.rstrip(",;: ") + "."
+
+
 def split_group_tag(text: object) -> Tuple[str, str, str]:
     """A group message as stored for a run starts with a routing note:
     "[telegram group: <title> | from: <name> | your reply goes to ...]". That note is
