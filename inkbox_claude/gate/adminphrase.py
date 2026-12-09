@@ -43,6 +43,7 @@ CATALOGUE = {
     "person_note": "set <person>'s note to <note>", "person_create": "add <new person> to people",
     "schedule_rename": "rename the <schedule> schedule to <new title>",
     "person_rename": "rename person <person> to <new name>", "groups_list": "list group chats",
+    "sessions_show": "what sessions are running",
     "requests_list": "show pending requests", "request_retry": "retry request #<id>",
     "outbox_retry": "retry outbox #<id>", "outbox_list": "outbox", "health": "health",
     "schedule_do": "pause the <schedule> schedule", "roles_list": "list roles",

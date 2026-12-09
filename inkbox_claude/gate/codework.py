@@ -6,7 +6,8 @@ a setting, a bug. The run calls change_code with the change and (if it knows it)
 * The gateway finds the repo among everything Aaron's GitHub account reaches (his own repos and every
   org he belongs to), by name, so a wrong owner guess still lands on the right repo. Patient-data
   orgs and repos are never touched.
-* A coding agent (devwork.run in "pr" mode: Claude Code headless in a fresh worktree on black-sky)
+* A coding agent (devwork.run in "pr" mode: Claude Code in a fresh worktree on black-sky, inside
+  its own tmux session named for the request, e.g. blatbot-code-931, that Aaron can attach to)
   finds where the thing lives, makes and tests the change, pushes a branch and opens a PR. It never
   merges.
 * When the PR is open, the request is parked with exactly one held call, the merge, and Aaron gets
@@ -239,16 +240,19 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
     owner, name = slug.split("/", 1)
     if "bullpen" in name.lower() and "bullpen" not in (request.original_message or "").lower():
         return "Bullpen repos are changed only when the message names Bullpen."
-    launch(manager, request.id, slug, change)
-    return (f"Started: a coding agent is making this change in {slug} now and will open a PR. When it is ready "
-            "Aaron gets one ask to merge it. Reply with one short line that you are on it in "
-            f"{name} and Aaron will get the PR to merge; ask nobody anything. Then end.")
+    from . import agentmux
+    session = agentmux.reserve("code", request.id)
+    launch(manager, request.id, slug, change, session=session)
+    return (f"Started: a coding agent is making this change in {slug} now, in tmux session {session}, and will open "
+            "a PR. When it is ready Aaron gets one ask to merge it. Reply with one short line that you are on it in "
+            f"{name} and Aaron will get the PR to merge; ask nobody anything. If you are replying to Aaron himself, "
+            f"add this second line exactly: tmux attach -t {session}\nThen end.")
 
 
 def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-           previous: str = "") -> None:
+           previous: str = "", session: str = "") -> None:
     task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
-                                          previous=previous),
+                                          previous=previous, session=session),
                                name=f"code-change-{req_id}")
     _tasks[int(req_id)] = task
     task.add_done_callback(lambda done: _tasks.pop(int(req_id), None) if _tasks.get(int(req_id)) is done else None)
@@ -306,32 +310,38 @@ def resume(manager: Any) -> int:
         fresh = manager.store.get_request(req_id)
         if fresh is None or fresh.state in ("pending", "rejected", "cancelled", "stopped") or busy(req_id):
             continue
-        logger.info("[code] #%s resuming the interrupted change in %s", req_id, entry.get("slug"))
+        logger.info("[code] #%s resuming the interrupted change in %s (tmux %s)", req_id, entry.get("slug"),
+                    entry.get("session") or "-")
         launch(manager, req_id, str(entry["slug"]), str(entry["change"]), branch=str(entry.get("branch") or ""),
-               note=str(entry.get("note") or ""), previous=str(entry.get("run_id") or ""))
+               note=str(entry.get("note") or ""), previous=str(entry.get("run_id") or ""),
+               session=str(entry.get("session") or ""))
         count += 1
     return count
 
 
 async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-                     previous: str = "") -> None:
+                     previous: str = "", session: str = "") -> None:
+    from . import agentmux
     owner, name = slug.split("/", 1)
+    picked_up = agentmux.resumable(agentmux.load(session)) if session else False
+    if not session:
+        session = agentmux.reserve("code", req_id)
     # The run that called change_code writes its own result when it ends; wait for it first so the
     # two never overwrite each other.
-    fresh = await _run_finished(manager, req_id) if not branch else manager.store.get_request(req_id)
+    fresh = (await _run_finished(manager, req_id)) if not branch and not picked_up else manager.store.get_request(req_id)
     if fresh is None:
         return
     task = change if not note else f"{change}\n\nRevise the open PR with this note from Aaron:\n{note}"
     ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""))
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
-                       "run_id": run_id})
-    already = (await _open_pr(slug, f"blatbot/dev-{previous}")) if previous and not branch else {}
+                       "run_id": run_id, "session": session})
+    already = (await _open_pr(slug, f"blatbot/dev-{previous}")) if previous and not branch and not picked_up else {}
     if already:
         result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=f"blatbot/dev-{previous}")
     else:
         try:
-            result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch)
+            result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch, session=session, req_id=req_id)
         except asyncio.CancelledError:
             raise   # a shutdown: the active file stays, so the next start picks it up
         except Exception as exc:   # devwork.run never raises; this is the last guard
@@ -353,7 +363,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     summary = " ".join((result.summary or "").split()).rstrip(".")
     status = {**(fresh.status or {}),
               "code": {"repo": slug, "change": change, "pr": result.pr_url, "branch": result.branch or branch,
-                       "summary": summary, "state": "ready"},
+                       "summary": summary, "state": "ready", "tmux": result.session or session},
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
                                    **({"deploy": result.deploy} if result.deploy else {})}}}
@@ -427,8 +437,12 @@ async def revise(manager: Any, req: Any, note: str) -> None:
     status.pop("confirm", None)
     status["code"] = {**code, "branch": branch, "state": "revising"}
     manager.store.set_state(req.id, "approved", status=status)
-    launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch, note=note)
-    await manager.send_to_approver(f"Revising the PR in {slug}. You will get it again to merge.")
+    from . import agentmux
+    session = agentmux.reserve("code", req.id)
+    launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch, note=note,
+           session=session)
+    await manager.send_to_approver(f"Revising the PR in {slug}. You will get it again to merge.\n"
+                                   f"tmux attach -t {session}")
 
 
 async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, Any]:
@@ -449,8 +463,10 @@ async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, An
         chat_id=OWNER_THREAD, sender="owner", sender_name="", mode="console", subject="",
         original_message=change, summary=summary, scopes=[], prompt=change, state="done",
         task_id=int(task["id"]), bypass_dedupe=True)
-    launch(manager, req.id, slug, change)
-    return {"ok": True, "request": req.id, "repo": slug}
+    from . import agentmux
+    session = agentmux.reserve("code", req.id)
+    launch(manager, req.id, slug, change, session=session)
+    return {"ok": True, "request": req.id, "repo": slug, "tmux": session}
 
 
 def deploy_blocker(command: str) -> str:

@@ -1920,13 +1920,15 @@ class GateSession:
         if devwork.busy():
             return await self.send_to_sender("Dev work is already running. Ask again when it finishes.", role="answer")
         logger.info("[gate %s] dev work: %s", self.chat_id, dev.slug)
-        await self.send_to_sender(devwork.started_line(dev), role="ack")
+        from . import agentmux
+        session = agentmux.reserve("dev", time.strftime("%m%d-%H%M%S"))
+        await self.send_to_sender(devwork.started_line(dev, session), role="ack")
         chat_id, mode, meta, record_id = self.chat_id, self.mode, dict(self.reply_meta or {}), self.record_id
         inbound_id = self.inbound_id
 
         async def finish() -> None:
             try:
-                result = await devwork.run(dev)
+                result = await devwork.run(dev, session=session)
                 line = result.line()
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[gate %s] dev work crashed", chat_id)
@@ -3449,9 +3451,15 @@ class GateSessionManager:
             logger.exception("[gate] could not resume the watches on Claude sessions")
         try:
             from . import codework
-            codework.resume(self)   # code changes a restart cut off run again; none is lost
+            codework.resume(self)   # code changes a restart cut off: their tmux sessions are picked up again
         except Exception:
             logger.exception("[gate] could not resume interrupted code changes")
+        try:
+            from . import agentmux
+            if not getattr(self, "_agentmux_sweeper", None):
+                self._agentmux_sweeper = asyncio.create_task(agentmux.sweeper(), name="agentmux-sweeper")
+        except Exception:
+            logger.exception("[gate] could not start the agent session clean-up")
         try:
             from . import workers
             workers.recover_interrupted()
