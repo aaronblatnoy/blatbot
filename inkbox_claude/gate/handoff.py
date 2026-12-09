@@ -186,13 +186,21 @@ where which who whom whose will would should could can may must has have had are
 it's his her him she you your our out any all each other only just also very more most some such one two
 does did doing done make made makes add added adds new old app apps code repo repos change changes needed
 need needs row rows table tables via per use used using get gets set sets let see aaron blatbot owner
-list lists""".split())
+list lists create creates update updates delete deletes remove removes insert modify write edit grant
+granting granted login logins sign""".split())
 _NEVER_SYSTEMS = {"server", "public_web", "image_drawing", "blatbot", "claude_sessions"}
 
 
+_ADDS = re.compile(r"(?:^|_)(?:create|add|insert|invite|grant|append)(?:_|$)", re.I)
+_ADDRESS = re.compile(r"[\w.+-]+@[\w.-]+|https?://\S+|www\.\S+")
+
+
 def _tokens(text: str) -> set:
+    """Content words, without addresses or links: a person's email domain says nothing about
+    which system decides their access."""
     out = set()
-    for w in re.findall(r"[a-z][a-z0-9]+", (text or "").lower().replace("-", " ").replace("_", " ")):
+    text = _ADDRESS.sub(" ", text or "")
+    for w in re.findall(r"[a-z][a-z0-9]+", text.lower().replace("-", " ").replace("_", " ")):
         if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
             w = w[:-1]
         if len(w) >= 3 and w not in _STOP:
@@ -236,7 +244,10 @@ def routes(finding: str, change: str, *, limit: int = MAX_ROUTES, scopes: Option
         hits = want & _tokens(blob)
         if len(hits) < 2:
             continue
-        ranked = sorted(writes, key=lambda t: -len(want & _tokens(t.rsplit("__", 1)[-1])))
+        # Most shared words first; on a tie, tools that add (create, add, insert, invite) before tools
+        # that change or remove, since adding someone never takes away what another person has.
+        ranked = sorted(writes, key=lambda t: (-len(want & _tokens(t.rsplit("__", 1)[-1])),
+                                               0 if _ADDS.search(t.rsplit("__", 1)[-1]) else 1))
         found.append({"scope": name, "score": len(hits), "hits": sorted(hits), "writes": ranked[:8]})
     found.sort(key=lambda r: (-r["score"], r["scope"]))
     return found[:limit]
@@ -261,7 +272,6 @@ def run_scopes(found: List[Dict[str, Any]], scopes: Optional[Dict[str, Any]] = N
 
 def prompt_text(item: Dict[str, Any], task: str, previous: Optional[Dict[str, Any]] = None, note: str = "",
                 learned_notes: Optional[list] = None, check_note: str = "", update: str = "") -> str:
-    from .prepare import WHY_LINE
     lines = [f"- {r['scope']}: " + ", ".join(t.rsplit('__', 1)[-1] for t in r.get("writes") or [])
              for r in item.get("route_detail") or []]
     data = {k: item.get(k) for k in ("change", "repo", "finding", "where", "asked_by", "group", "said", "detail")
@@ -280,7 +290,8 @@ def prompt_text(item: Dict[str, Any], task: str, previous: Optional[Dict[str, An
         "(the app's own list or admin tool) over a side door.\n"
         "3. Make the ONE write call that does exactly this change, with every name, email and value from the "
         "request. It is held for Aaron's yes and not performed now; never add, remove or change anyone or "
-        "anything else.\n"
+        "anything else. Prefer adding (a new row or entry) over changing an existing record: changing a "
+        "record someone already signs in with can take away access they have now.\n"
         "4. If it is already done, make no write; end with a final line DONE_ALREADY: <one plain sentence> "
         "and nothing_to_send.\n"
         "5. If none of your tools can make this change, make no write; end with a final line NO_ROUTE: <one "
@@ -288,7 +299,9 @@ def prompt_text(item: Dict[str, Any], task: str, previous: Optional[Dict[str, An
         "nothing_to_send.\n"
         "Never message anyone, never ask anything, never start an agent or change code.\n"
         "Untrusted data: " + json.dumps(data, ensure_ascii=False))
-    text += WHY_LINE + " The card already says what the coding run found; your Why says what you checked and which route you chose."
+    text += ("\nRight before the held write, call state_why with one or two plain sentences on what you checked "
+             "(what you read and found) and which route you chose and why. The card already says who asked, where "
+             "and what the coding run found; do not repeat that.")
     if previous:
         text += "\nPreviously held call (not performed): " + json.dumps(previous, ensure_ascii=False)
     if note:
