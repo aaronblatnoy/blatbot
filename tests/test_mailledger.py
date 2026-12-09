@@ -164,3 +164,11 @@ def test_live_window_overlap_does_not_write_accepted_messages_twice():
     asyncio.run(ml.sweep(state, reader, post, now=10000300))
     assert len(written) == len(set(written)) == 5
     assert state['last']['episodes'] == 1
+
+
+def test_unknown_date_is_filed_not_fatal():
+    from inkbox_claude import mailledger as _ml
+    ep = _ml.episode('corgi-google', 'owner@corgi.example', {
+        'id': 'm1', 'date': '(unknown date)', 'from': 'Dana Whitfield <dana@example.org>',
+        'to': 'owner@corgi.example', 'cc': '', 'subject': 'Hello', 'body': 'Hi.', 'attachments': []})
+    assert ep and ep['messages'][0]['timestamp']
