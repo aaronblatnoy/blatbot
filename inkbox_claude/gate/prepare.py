@@ -775,6 +775,13 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             record(manager.store, req.id, "dropped")
             manager.store.set_thread(req.chat_id, "idle")
         else:
+            # The email that triggered it goes on the card; read once, now, and kept on the ask.
+            from . import mailquote
+            try:
+                await mailquote.attach(p, source)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("[prepare] #%s email for the card: %s", req.id, type(exc).__name__)
             saved["confirm"] = confirm_for(held, p["item"])
             req.status = saved
             record(manager.store, req.id, "pending")
@@ -959,7 +966,12 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                     # The same check a live ask passes; a failing draft is shown as failed, never as an ask.
                     out["check"] = await check(source, req.status["prepare"], held)
                     if out["check"]["ok"]:
-                        out["ask"] = await ask_text(dry, req, confirm_for(held, item))
+                        from . import askcard, mailquote
+                        from .. import telegram
+                        await mailquote.attach(req.status["prepare"], source)
+                        card = await ask_text(dry, req, confirm_for(held, item))
+                        out["ask"] = askcard.plain_quote(card)
+                        out["card"], out["card_entities"] = telegram.render(telegram.fit(card))
             result.append(out)
     finally:
         volatile._db.close()

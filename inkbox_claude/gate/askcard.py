@@ -20,6 +20,11 @@ it is awesome". Every ask that waits on his yes is laid out the same way:
 * Then the action's own fields (subject, cc, same thread; or title, attendees, time, meeting link).
 * "Why:" is the evidence and reasoning the run that prepared it gave (state_why), or, when it gave
   none, what triggered it and what the run read.
+* A card for an ask that came from an email shows that email between the Why and the draft: who
+  wrote it and when, its subject when it differs from the card's, and its body without the quoted
+  earlier replies or a long signature (mailquote.py). On Telegram it is an expandable quote, so the
+  card stays short until he taps it; on iMessage it is a short quoted block. Only the first card of
+  a several-write job carries it.
 * Then the exact content that will go out, unchanged.
 * "#N" is the only id. On Telegram the card carries two buttons, Approve and Reject; on iMessage
   (no buttons) the card ends with "#N yes / no / edit: what to change" and tapbacks answer it.
@@ -38,7 +43,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -65,6 +70,13 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
 _HANDLE_RE = re.compile(r"\n*#(\d+) yes / no(?: / edit: what to change)?\s*$")
 _ANSWER_RE = re.compile(r"#\d+ and your answer\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no)$")
+# The email on a card: at most this much of it, less when the draft is long, so the card, its "#N"
+# line and an outcome line added after a tap always fit in one Telegram message (4096).
+QUOTE_BUDGET = 1500
+QUOTE_MIN = 120
+QUOTE_RESERVE = 260
+QUOTE_PLAIN = 500    # the short quoted block on iMessage
+_SUBJECT_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
 _SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "WhatsApp",
             "telegram": "Telegram", "voice": "call"}
 
@@ -448,6 +460,83 @@ def why_for(req: Any, held: Dict[str, Any], manager: Any = None) -> str:
     return fallback_why(req, manager=manager)
 
 
+def card_email(req: Any) -> Optional[Dict[str, Any]]:
+    """The email that triggered this ask, when it came from one and this is its first card."""
+    from . import prepare
+    status = getattr(req, "status", None) or {}
+    p = status.get("prepare") or {}
+    email = p.get("email") or {}
+    if (str(status.get("feed_source") or "") not in prepare.MAIL_SOURCES or p.get("parent")
+            or not email or str(email.get("key") or "") != str((p.get("item") or {}).get("key") or "")):
+        return None
+    return email
+
+
+def _unmark(text: Any) -> str:
+    from .. import telegram
+    return telegram.visible(str(text or ""))
+
+
+def _mail_when(value: Any) -> str:
+    shown = when_text(value)
+    if shown or not value:
+        return shown
+    try:
+        return when_text(parsedate_to_datetime(str(value)).timestamp())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return ""
+
+
+def _same_subject(a: str, b: str) -> bool:
+    norm = lambda s: " ".join(_SUBJECT_RE.sub("", s or "").split()).casefold()
+    return norm(a) == norm(b)
+
+
+def email_quote(email: Dict[str, Any], card_subject: str, budget: int) -> str:
+    """The email as a quoted block (between telegram.QUOTE_START and QUOTE_END), at most `budget`
+    characters, cut at a word boundary with "…"; empty when there is not room for a useful part."""
+    from .. import telegram
+    if budget < QUOTE_MIN:
+        return ""
+    name, addr = parseaddr(_unmark(email.get("from")))
+    who = ownertext.one_line(name or addr or _unmark(email.get("from")), 80)
+    when = _mail_when(email.get("when"))
+    head = [", ".join(x for x in (who, when) if x)]
+    subject = ownertext.one_line(_unmark(email.get("subject")), 140)
+    if subject and not _same_subject(subject, card_subject):
+        head.append(subject)
+    head = [h for h in head if h]
+    body = _unmark(email.get("body")).strip()
+    inner = "\n".join(head) + ("\n\n" + body if body else "")
+    if not inner.strip():
+        return ""
+    inner = telegram.cut_words(inner, budget)
+    return telegram.QUOTE_START + inner + telegram.QUOTE_END
+
+
+def plain_quote(text: str) -> str:
+    """A card's quoted block as text for a channel with no expandable quote (iMessage, the console):
+    a short block, each line starting with "> "."""
+    from .. import telegram
+    m = telegram._QUOTE_RE.search(text or "")
+    if not m:
+        return telegram.visible(text or "")
+    inner = telegram.cut_words(m.group(1).strip(), QUOTE_PLAIN)
+    lines = [ln.rstrip() for ln in inner.split("\n")]
+    out, blank = [], False
+    for ln in lines:
+        if not ln.strip():
+            if not blank and out:
+                out.append(">")
+            blank = True
+            continue
+        blank = False
+        out.append("> " + ln)
+    while out and out[-1] == ">":
+        out.pop()
+    return telegram.visible(text[:m.start()]) + "\n".join(out) + telegram.visible(text[m.end():])
+
+
 async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "") -> str:
     """One held write as a card, without its reply line (deliverable() adds that per channel)."""
     from . import prepare
@@ -477,15 +566,29 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         why = (why + " " + extra_why).strip()
     if why:
         lines.append("Why: " + why)
-    blocks = ["\n".join(lines)]
-    # The exact content that goes out: never cleaned, scrubbed, shortened or rephrased.
-    content = str(d.get("content") or "")
+    blocks = [_unmark("\n".join(lines))]
+    # The exact content that goes out: never cleaned, scrubbed, shortened or rephrased (only the
+    # two private-use characters that mark a quoted block are kept out of it).
+    content = _unmark(d.get("content") or "")
+    tail = []
     if content.strip():
-        blocks.append(content.strip("\n"))
+        tail.append(content.strip("\n"))
     attachments = prepare.attachment_names(args)
     if attachments and not any("files:" in f or f.startswith("with ") for f in d["fields"]):
-        blocks.append("Attachments: " + ", ".join(attachments))
-    return "\n\n".join(blocks)
+        tail.append(_unmark("Attachments: " + ", ".join(attachments)))
+    email = card_email(req)
+    if email:
+        # The email that triggered it, between the Why and the draft; the draft is never cut for it.
+        used = len("\n\n".join(blocks + tail)) + QUOTE_RESERVE
+        quote = email_quote(email, text_of_subject(args), min(QUOTE_BUDGET, 4096 - used))
+        if quote:
+            blocks.append(quote)
+    return "\n\n".join(blocks + tail)
+
+
+def text_of_subject(args: Dict[str, Any]) -> str:
+    value = (args or {}).get("subject")
+    return value if isinstance(value, str) else ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -507,6 +610,8 @@ def deliverable(text: str, rid: int, where: str, *, edit: bool = True) -> Tuple[
     buttons; an ask that needs his words ("#N and your answer") keeps its line and gets no buttons;
     on iMessage it goes exactly as written (its "#N yes / no / edit" line, or a tapback)."""
     body = str(text or "").rstrip()
+    if where != "telegram":
+        body = plain_quote(body)
     if _ANSWER_RE.search(body):
         return body, None
     m = _HANDLE_RE.search(body)
@@ -597,6 +702,8 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     newest = _card_row(manager, rid)
     stale = (newest is not None and int(newest.get("id") or 0) != int(row.get("id") or 0)) or (
         req.state == "pending" and meta.get("card_hash") and meta["card_hash"] != card_hash(req))
+    # The card as it was sent (its quoted email included), not Telegram's plain copy of it.
+    t = {**t, "text": str(row.get("text") or "") or t.get("text") or ""}
     if stale:
         await say("A newer card replaced this one. Nothing was done.")
         await _edit_tapped(t, "Replaced by a newer card. Nothing was done.")
@@ -635,8 +742,11 @@ def _strip_outcome(text: str) -> str:
     return (text or "")[:m[-1].end()] if m else (text or "").rstrip()
 
 
-async def dry_render(manager: Any, rid: int) -> Dict[str, Any]:
-    """How an open ask looks as a card on each channel, without sending anything."""
+async def dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str, Any]:
+    """How an open ask looks as a card on each channel, without sending or saving anything. An ask
+    from an email made before its email was kept on it reads the email for this render only."""
+    import copy
+    from .. import telegram
     req = manager.store.get_request(int(rid))
     if req is None:
         return {"error": "no such ask"}
@@ -644,10 +754,15 @@ async def dry_render(manager: Any, rid: int) -> Dict[str, Any]:
     if not confirm.get("tool"):
         return {"error": "not a held write"}
     if confirm.get("prepared"):
-        from . import prepare
+        from . import mailquote, prepare
+        req = copy.copy(req)
+        req.status = copy.deepcopy(req.status)
+        await mailquote.attach(req.status.get("prepare") or {}, str(req.status.get("feed_source") or ""),
+                               reader=reader)
         text = await prepare.ask_text(manager, req, confirm)
     else:
         text = await held_card(manager, req, confirm) + "\n\n" + ownertext.reply_handle(req.id, edit=True)
     tg, markup = deliverable(text, req.id, "telegram")
+    shown, entities = telegram.render(telegram.fit(tg))
     im, _ = deliverable(text, req.id, "imessage")
-    return {"telegram": tg, "buttons": markup, "imessage": im}
+    return {"telegram": shown, "entities": entities, "buttons": markup, "imessage": im}
