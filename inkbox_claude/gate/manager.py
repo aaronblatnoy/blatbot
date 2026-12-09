@@ -819,6 +819,7 @@ class GateSession:
             + f"A message arrived over {self.mode} from {who} ({addr}).\n"
             + (f"Subject: {subject}\n" if subject else "")
             + f"\n--- THEIR MESSAGE (verbatim) ---\n{body.strip()}\n"
+            + (f"\n{self.referent_note}" if getattr(self, "referent_note", "") else "")
             + _what_it_answers(body, history)
             + _what_it_supplies(body, _last_failed_run(self.m.store, task, only_chat=self.history_chat()))
             + "\n"
@@ -1356,6 +1357,7 @@ class GateSession:
             imagememory.schedule(self.m.store, self.record_id, body, mode)   # background, never waits
             self._index_sender()
             self.deferred_ack = None
+            self.referent_note = ""      # the ask card his words are about, set by referent.handle
             self.typing_start()
             await self._read_chat_context(meta)
             if self.thread_key():
@@ -4395,7 +4397,8 @@ class GateSessionManager:
         same sentence however often he asks (idempotent)."""
         said = {"approved": "is already running", "running": "is already running", "done": "already ran",
                 "rejected": "was already dropped", "expired": "expired with no answer",
-                "failed": "already ran and could not finish", "waiting": "is already running"}
+                "failed": "already ran and could not finish", "waiting": "is already running",
+                "drafted": "is in your drafts, not sent", "drafting": "is being saved to your drafts"}
         label = self.ask_label(req)
         return f"{label[0].upper() + label[1:]} {said.get(req.state, 'is already ' + str(req.state))}."
 
@@ -5171,6 +5174,11 @@ class GateSessionManager:
             if not pointed or not decision:
                 return False      # an ordinary tapback: it goes on as before
             return await self._answer_pointed(pointed, decision)
+        # What "that email" / "it" / "the draft" means is decided here, by code: the card he
+        # replied to, or the newest card in his chat (gate/referent.py).
+        from . import referent
+        if await referent.handle(self, session, schedprop.strip_group_tag(text)):
+            return True
         own = schedprop.strip_group_tag(text).strip()
         if pointed and not re.match(r"^\s*#\d+", own):
             if pointed.get("request"):
