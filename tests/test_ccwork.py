@@ -205,6 +205,9 @@ def test_resume_runs_claude_detached_with_the_sessions_own_mode(home, monkeypatc
     class P:
         pid = 424242
 
+        def wait(self):
+            return 0
+
     def popen(cmd, **kw):
         seen["cmd"], seen["cwd"], seen["env"] = cmd, kw["cwd"], kw["env"]
         return P()
@@ -217,6 +220,16 @@ def test_resume_runs_claude_detached_with_the_sessions_own_mode(home, monkeypatc
     assert "--resume" in seen["cmd"] and sid(7) in seen["cmd"] and "acceptEdits" in seen["cmd"]
     assert seen["cwd"] == str(proj) and seen["env"]["JEV_NO_DISPATCH"] == "1"
     assert json.loads((tmp_path / "jobs" / f"{sid(7)}.json").read_text())["pid"] == 424242
+
+
+def test_a_finished_headless_job_is_done_even_if_its_process_lingers(home, monkeypatch, tmp_path):
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    (jobs / f"{sid(12)}.json").write_text(json.dumps({"pid": os.getpid()}))   # a pid that answers kill(pid, 0)
+    (jobs / f"{sid(12)}.out").write_text('{"type":"system"}\n')
+    assert ccwork._job_alive(sid(12))
+    (jobs / f"{sid(12)}.out").write_text('{"type":"system"}\n{"type":"result","result":"done"}\n')
+    assert not ccwork._job_alive(sid(12))
 
 
 def _fake_link(monkeypatch, turns_seq, deck_bytes=b"newdeck"):

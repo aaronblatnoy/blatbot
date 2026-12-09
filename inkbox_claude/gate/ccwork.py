@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -353,10 +354,20 @@ def _job_file(sid: str) -> Path:
 
 
 def _job_alive(sid: str) -> bool:
+    """Whether a headless continuation is still running. Its final result line in the job's output says it is
+    done even while its process lingers unreaped (a zombie still answers kill(pid, 0))."""
     try:
         job = json.loads(_job_file(sid).read_text())
     except (OSError, ValueError):
         return False
+    try:
+        with open(_job_file(sid).with_suffix(".out"), "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 65536))
+            if b'"type":"result"' in fh.read():
+                return False
+    except OSError:
+        pass
     return ccsessions._pid_alive(job.get("pid"))
 
 
@@ -497,6 +508,7 @@ def op_resume(args: Dict[str, Any]) -> Dict[str, Any]:
     except OSError as exc:
         return {"ok": False, "reason": f"Could not start Claude Code there ({type(exc).__name__})."}
     _job_file(sid).write_text(json.dumps({"pid": proc.pid, "started": time.time(), "new": new}))
+    threading.Thread(target=proc.wait, daemon=True).start()   # reap it, so no zombie outlives the job
     return {"ok": True, "session_id": sid, "reason": ("Started a new session in that folder." if new else
                                                       "Continuing that session with its own context.")}
 
