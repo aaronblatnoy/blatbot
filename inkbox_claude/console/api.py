@@ -1520,7 +1520,7 @@ def pages_view(limit: int = 200) -> Dict[str, Any]:
         except OSError:
             continue
         path = f"{pages_mod.PAGE_PATH_PREFIX}{token}"
-        rows.append({"title": str(info.get("title") or "Untitled page"), "created_at": info.get("created"),
+        rows.append({"token": token, "title": str(info.get("title") or "Untitled page"), "created_at": info.get("created"),
                      "expires_at": info.get("expires"), "bytes": size,
                      "url": f"{base}{path}" if base else path})
     rows.sort(key=lambda r: -(float(r["created_at"] or 0)))
