@@ -943,7 +943,7 @@ class Executor:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
             prompt_text = continuation or req.prompt
         if code_offered:
-            system_append += "\n" + codework.GUIDANCE
+            system_append += "\n" + codework.guidance(getattr(self.manager, "store", None))
         if pages_ok:
             system_append += "\n" + pages.PAGE_GUIDANCE
         if "mcp__host__render_image" in scoped_allowed:

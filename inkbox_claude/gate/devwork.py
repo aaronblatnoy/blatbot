@@ -78,6 +78,14 @@ class DevResult:
     deploy: str = ""
     branch: str = ""
     session: str = ""
+    # What the coding agent found when the change was not a code change in this repo: the data or
+    # settings change that does it and where that lives (NOT_CODE), or the repo it belongs in
+    # (ELSEWHERE). codework hands either on as the next step of the same work (handoff.py).
+    not_code: str = ""
+    where: str = ""
+    elsewhere: str = ""
+    finding: str = ""
+    detail: str = ""     # the end of the agent's own report, for whoever carries a finding on
 
     def line(self) -> str:
         if self.ok:
@@ -207,10 +215,17 @@ Do all of this yourself, without asking anything (nobody can answer):
    fix it and push again.
 7. NEVER merge the PR, never enable auto-merge, never deploy, never restart services, never push to
    {default_branch}, never send email, SMS or chat messages. Merging is Aaron's decision.
+8. If, once you have looked, the change is not a code change at all (it is data: a row in a database
+   table, an entry in a member, access or allow list, a role, a value set in a service's dashboard or
+   settings), commit nothing and end with the NOT_CODE line alone. If it is code but belongs in a
+   different repo (for example the API that the web app calls), commit nothing here and end with the
+   ELSEWHERE line alone. Someone else carries it on from your line, so make it exact.
 
-End your output with these two lines (or the FAILED line alone):
+End your output with these two lines (or the FAILED, NOT_CODE or ELSEWHERE line alone):
 DEPLOY: <the exact shell command, from this repo's own README/docs, that deploys {default_branch} once the PR is merged, run from a clean checkout of {default_branch}; or "none" if merging deploys by itself or the repo is not deployed>
 RESULT: <pr url> | <what merging it does, as a phrase starting with an -ing verb, e.g. "adding Dana Lee to the member list">
+NOT_CODE: <the exact data change that does it, with every value, e.g. "add Dana Lee (her email) to the app's access list"> | <where that is decided: the repo, table, list or setting, e.g. "the access_list table of owner/app-api, read by its sign-in">
+ELSEWHERE: <owner/repo where the change belongs> | <one-line reason>
 FAILED: <one-line reason>
 """
 
@@ -364,9 +379,33 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         seconds = time.time() - started
         result = _conclude(ask, mode, final, last, pr, timed_out, seconds, branch, log_path)
         result.session = session
+        if mode == "pr" and not result.ok:
+            result.detail = (final or "").strip()[-1500:]
         await agentmux.finish(meta, result.line())
         await _cleanup(mirror, wt)
         return result
+
+
+_SLUG = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b")
+
+
+def finding_line(text: str) -> Dict[str, str]:
+    """The agent's NOT_CODE or ELSEWHERE line, as {"not_code", "where"} or {"elsewhere", "why"}; {}
+    when it wrote neither. The last such line counts."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip().strip("`*").strip()
+        head, _, rest = line.partition(":")
+        key = head.strip().upper().replace(" ", "_")
+        if key not in ("NOT_CODE", "ELSEWHERE") or not rest.strip():
+            continue
+        first, _, second = rest.partition("|")
+        first, second = " ".join(first.split()).strip(" .`"), " ".join(second.split()).strip(" `")
+        if key == "NOT_CODE":
+            return {"not_code": first, "where": second.rstrip(".")}
+        slug = _SLUG.search(first)
+        if slug:
+            return {"elsewhere": slug.group(1).rstrip("."), "why": second.rstrip(".")}
+    return {}
 
 
 def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any], timed_out: bool, seconds: float,
@@ -387,6 +426,18 @@ def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any],
         logger.info("[dev] merged %s in %ds", pr.get("url"), seconds)
         return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
                          seconds=seconds)
+    found = finding_line(final) if mode == "pr" and not timed_out and pr.get("state") != "OPEN" else {}
+    if found.get("not_code"):
+        what, where = found["not_code"], found.get("where", "")
+        logger.info("[dev] not a code change in %s: %s (%s)", ask.slug, what, where)
+        return DevResult(ok=False, pr_url=pr.get("url", ""), seconds=seconds, not_code=what, where=where,
+                         finding=f"{what} ({where})" if where else what,
+                         error=f"not a code change in {ask.slug}: {what}" + (f" ({where})" if where else ""))
+    if found.get("elsewhere") and found["elsewhere"].lower() != ask.slug.lower():
+        logger.info("[dev] %s belongs in %s: %s", ask.slug, found["elsewhere"], found.get("why"))
+        return DevResult(ok=False, pr_url=pr.get("url", ""), seconds=seconds, elsewhere=found["elsewhere"],
+                         finding=found.get("why", ""),
+                         error=f"the change belongs in {found['elsewhere']}, not {ask.slug}")
     if timed_out:
         err = f"stopped at the {int(_timeout() // 60)} minute limit"
     elif last.upper().startswith("FAILED:"):

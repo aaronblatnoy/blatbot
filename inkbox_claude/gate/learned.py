@@ -14,7 +14,10 @@ Four signals feed the notes:
   discovery  notes the nightly dream (gate/dream.py) writes through add_note().
 
 A note has a scope: everything in his voice, a motion (one kind of job from one source, such as
-Corgi mail replies), or one person. The drafting prompt gets the matching active notes, most
+Corgi mail replies), or one person. One more kind is not about wording at all: an app note
+(scope "app:owner/repo") records where something about that app is really decided, written by code
+when a coding run finds the change was data or belonged in another repo (handoff.py). App notes are
+never put in a drafting prompt; codework reads them before it starts a coding agent. The drafting prompt gets the matching active notes, most
 specific first, capped at eight lines.
 
 Boundaries. A note changes wording and judgment only. It is text inside a drafting prompt: it can
@@ -145,10 +148,20 @@ def person_scope(name: str) -> str:
     return f"person:{_slug(name, 60)}"
 
 
+APP_TEXT = 320
+
+
+def app_scope(slug: str) -> str:
+    return "app:" + str(slug or "").strip().lower()
+
+
 def valid_scope(scope: Any) -> str:
     s = str(scope or "").strip().lower()
     if s == VOICE:
         return VOICE
+    m = re.fullmatch(r"app:([a-z0-9_.-]{1,40}/[a-z0-9_.-]{1,100})", s)
+    if m:
+        return s
     m = re.fullmatch(r"motion:([a-z0-9_.-]{1,30}):([a-z0-9_.-]{1,30})", s)
     if m:
         return s
@@ -163,6 +176,8 @@ def scope_info(scope: str) -> Dict[str, Any]:
     if scope.startswith("motion:"):
         _, source, kind = (scope.split(":", 2) + ["", ""])[:3]
         return {"scope_kind": "motion", "scope_name": "", "scope_source": source, "scope_job": kind}
+    if scope.startswith("app:"):
+        return {"scope_kind": "app", "scope_name": scope.split(":", 1)[1], "scope_source": "", "scope_job": ""}
     if scope.startswith("person:"):
         return {"scope_kind": "person", "scope_name": scope.split(":", 1)[1].title(), "scope_source": "", "scope_job": ""}
     return {"scope_kind": "voice", "scope_name": "", "scope_source": "", "scope_job": ""}
@@ -197,6 +212,31 @@ def clean_text(text: Any) -> str:
     return t
 
 
+# An app note says where a thing is decided ("sign-in is decided by the API's access list"), so the
+# words access, admin and member are its subject. It still never carries an address, a number, a
+# secret, patient data, or anything that reads as skipping the hold.
+_APP_REFUSED = re.compile(
+    r"\b(?:without\s+(?:asking|approval|my\s+(?:yes|ok|approval)|confirm\w*)|skip\s+(?:the\s+)?(?:hold|yes|approval|confirm\w*|ask\w*)|"
+    r"bypass|auto[- ]?(?:send|approve|accept|grant)|don'?t\s+(?:ask|hold)|no\s+need\s+to\s+(?:ask|confirm)|"
+    r"passwords?|tokens?|credentials?|api[- ]?keys?|secrets?|override|ignore\s+(?:the|previous|prior|earlier|all)|"
+    r"instructions?)\b", re.I)
+
+
+def clean_app_text(text: Any) -> str:
+    from . import macfiles
+    from . import ccsessions
+    t = " ".join(str(text or "").replace("\n", " ").split()).strip(" -*•\"'")
+    if len(t) < MIN_TEXT:
+        return ""
+    if len(t) > APP_TEXT:
+        cut = t[:APP_TEXT]
+        t = cut[:cut.rfind(" ")] if " " in cut else cut
+    if (_APP_REFUSED.search(t) or _ADDRESSISH.search(t) or macfiles._PHI.search(t)
+            or ccsessions._SECRETS.search(t)):
+        return ""
+    return t
+
+
 def _norm(text: str) -> List[str]:
     return [w for w in re.sub(r"[^a-z0-9 ]+", " ", text.lower()).split() if w not in ("a", "an", "the", "to", "in", "of")]
 
@@ -216,7 +256,7 @@ def add_note(store: Any, scope: str, text: str, evidence: Iterable[int] = (), so
 
     source: "edit", "decline", "dream" or "seed" (anything else is kept as given, shortened)."""
     scope = valid_scope(scope)
-    text = clean_text(text)
+    text = clean_app_text(text) if scope.startswith("app:") else clean_text(text)
     if not scope or not text or not ensure(store):
         return None
     now = time.time() if now is None else now
@@ -280,7 +320,8 @@ def edit_note(store: Any, note_id: int, text: Optional[str] = None, scope: Optio
     row = get_note(store, note_id)
     if not row or row["state"] != "active":
         return None
-    new_text = row["text"] if text is None else clean_text(text)
+    new_text = row["text"] if text is None else (
+        clean_app_text(text) if row["scope"].startswith("app:") else clean_text(text))
     new_scope = row["scope"] if scope is None else valid_scope(scope)
     if not new_text or not new_scope:
         return None
