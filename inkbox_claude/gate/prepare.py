@@ -133,6 +133,38 @@ async def triage(manager: Any, source: str, items: list[dict]) -> list[dict]:
     return result
 
 
+# Which systems a prepared run needs, by feed source. Loading every standing scope
+# started ~30 tool servers per run and spent the whole time budget before any draft.
+_SERVER_SYSTEMS = {
+    "stern-drive": ["aaron_stern"],
+    "tamid-drive": ["tamid_workspace", "tamid_calendar"],
+    "migreat-google": ["migreat_google"],
+    "corgi-google": ["corgi_google", "corgi_crm"],
+}
+_SOURCE_SYSTEMS = {
+    "coursework": ["nyu_brightspace", "aaron_stern"],
+    "code": ["corgi_github"],
+    "corgi_mail": ["corgi_google", "corgi_crm"],
+    "corgi_chat": ["telegram_account", "corgi_google", "corgi_crm"],
+}
+_ALWAYS_SCOPES = ("memory_read", "stored_files", "web")
+
+
+def scopes_for(source: str, item: dict) -> list[str]:
+    """The item's own account (read and write; the hook holds every write) plus memory,
+    stored files and web search. Unknown sources fall back to the standing set."""
+    from .scopes import SCOPES, SCOPE_SYSTEM
+    systems = list(_SOURCE_SYSTEMS.get(source, []))
+    server = str(item.get("key") or "").split(":", 1)[0]
+    systems += _SERVER_SYSTEMS.get(server, [])
+    if not systems:
+        return standing_scopes()
+    wanted = set(systems)
+    chosen = [s for s, sysname in SCOPE_SYSTEM.items() if sysname in wanted and s in SCOPES]
+    chosen += [s for s in _ALWAYS_SCOPES if s in SCOPES]
+    return list(dict.fromkeys(chosen)) or standing_scopes()
+
+
 def standing_scopes() -> list[str]:
     # The same standing set used when an owner accepts a suggestion. The hook still
     # decides every call, including host tools and writes in mixed read scopes.
@@ -265,7 +297,7 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
         elif row["verdict"] == "act":
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
-                prompt=prompt_for(source, item, row["task"]), scopes=standing_scopes(),
+                prompt=prompt_for(source, item, row["task"]), scopes=scopes_for(source, item),
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")))
             if result == "overflow":
                 tell.append(item)
@@ -308,7 +340,7 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                 item = by_key[row["key"]]
                 req, _ = volatile.create_prepared_request(
                     source=source, item=item, task=row["task"], kind=row["kind"],
-                    prompt=prompt_for(source, item, row["task"]), scopes=standing_scopes(), task_id=tid,
+                    prompt=prompt_for(source, item, row["task"]), scopes=scopes_for(source, item), task_id=tid,
                     limit=len(items))
                 # Negative transient ids cannot collide with production cancellation,
                 # steering, or complexity state. They are never shown as live handles.

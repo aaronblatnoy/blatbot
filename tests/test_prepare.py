@@ -685,3 +685,15 @@ def test_triage_keeps_good_rows_when_the_model_gets_some_wrong(monkeypatch):
     assert rows["c"]["verdict"] == "skip"
     assert rows["d"]["verdict"] == "tell"
     assert set(rows) == {"a", "b", "c", "d"}
+
+
+def test_prepared_runs_load_only_the_items_own_account():
+    from inkbox_claude.gate import prepare as _prepare
+    from inkbox_claude.gate.scopes import SCOPE_SYSTEM
+    mail = _prepare.scopes_for("corgi_mail", {"key": "corgi-google:abc"})
+    assert mail and all(SCOPE_SYSTEM.get(s) in {"corgi_google", "corgi_crm", None} or s in ("memory_read", "stored_files", "web")
+                        for s in mail)
+    assert len(mail) < len(_prepare.standing_scopes())
+    stern = _prepare.scopes_for("mail", {"key": "stern-drive:xyz"})
+    assert {SCOPE_SYSTEM.get(s) for s in stern} - {None} <= {"aaron_stern", "long_term_memory", "stored_files", "public_web"}
+    assert _prepare.scopes_for("unknown_source", {"key": "x"}) == _prepare.standing_scopes()
