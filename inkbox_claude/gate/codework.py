@@ -1,0 +1,389 @@
+"""Code changes asked for in conversation: the work is done first, only the merge waits for Aaron.
+
+Someone asks, in any chat, for a change that lives in code: an app's member list, a page's wording,
+a setting, a bug. The run calls change_code with the change and (if it knows it) the repo:
+
+* The gateway finds the repo among everything Aaron's GitHub account reaches (his own repos and every
+  org he belongs to), by name, so a wrong owner guess still lands on the right repo. Patient-data
+  orgs and repos are never touched.
+* A coding agent (devwork.run in "pr" mode: Claude Code headless in a fresh worktree on black-sky)
+  finds where the thing lives, makes and tests the change, pushes a branch and opens a PR. It never
+  merges.
+* When the PR is open, the request is parked with exactly one held call, the merge, and Aaron gets
+  one first-person ask in his own thread: "I would merge the PR adding ... in owner/repo." with the
+  link and "#N yes / no / edit: what to change". His yes merges it once (which is also the deploy
+  for repos that deploy from their default branch); "edit: ..." revises the same PR and asks again.
+
+Who may start one: Aaron himself, anywhere; or someone whose role holds a code scope whose
+`repo_owners` (scopes.yaml) cover the repo's owner. Either way the merge waits for Aaron.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import devwork
+
+logger = logging.getLogger(__name__)
+
+CHANGE_TOOL = "mcp__host__change_code"
+MERGE_TOOL = "mcp__host__merge_pr"
+ALL = ("*",)
+
+CHANGE_DESCRIPTION = (
+    "Make a change that lives in code, in any GitHub repo Aaron's account reaches (his own repos and every "
+    "org he belongs to): an app's member or allow list, a page's text, a setting, a bug fix, a feature. A "
+    "coding agent clones the repo, finds where the thing lives, makes and tests the change and opens a PR; "
+    "the merge is held for Aaron's yes. Use it whenever someone asks for such a change (or Aaron confirms "
+    "someone's ask); never answer that you lack access or that someone else should do it. Give the repo "
+    "as owner/name or just its name if you know it, and the change with every detail from the "
+    "conversation (names, emails, handles, exact wording).")
+CHANGE_SCHEMA = {"type": "object", "required": ["change"], "properties": {
+    "repo": {"type": "string", "description": "owner/name, or just the repo or app name; the gateway finds it"},
+    "change": {"type": "string", "description": "the complete change with every detail from the conversation"}},
+    "additionalProperties": False}
+
+GUIDANCE = (
+    "CODE CHANGES: you can change code in any repo Aaron's GitHub reaches with change_code. When someone asks "
+    "for something that lives in an app, a website, a repo, a member or allow list, a config or a bug, gather "
+    "the details from the conversation and your other tools (a person's email, their GitHub handle, the exact "
+    "wording), then call change_code once. Never say you lack access to a repo or org, never tell anyone to do "
+    "it themselves or that someone with repo access should, and never ask where it lives: the coding agent "
+    "finds that in the repo. After change_code, end with one short line that it is being made and Aaron will "
+    "get the PR to merge.")
+
+# Patient-data owners and repo names are never cloned, changed or merged.
+_PATIENT_OWNERS = {"orlando-derm", "dermatology-billing-associates"}
+_PHI_NAME = re.compile(r"derm|orlando|\bodc\b|rcm|billing|advancedmd|availity|\bfax|patient|claims|insurance|eligib",
+                       re.I)
+
+_REPO_CACHE_S = 600.0
+_cache: Dict[str, Tuple[float, Any]] = {}
+_tasks: Dict[int, "asyncio.Task[Any]"] = {}
+
+
+# ---------------------------------------------------------------------------
+# who may start one
+# ---------------------------------------------------------------------------
+
+def _registry() -> Dict[str, Dict[str, Any]]:
+    from .scopes import _load_registry_scopes
+    return _load_registry_scopes()
+
+
+def _role_scopes(manager: Any, req: Any) -> List[str]:
+    try:
+        session = manager.get(req.chat_id)
+        handles = session.handles() if session._sender() == req.sender else [req.sender]
+    except Exception:
+        handles = [req.sender]
+    try:
+        return list(manager.store.trust_for(handles).get("scopes") or [])
+    except Exception:
+        return []
+
+
+def reach(manager: Any, req: Any, from_owner: bool = False) -> Optional[Tuple[str, ...]]:
+    """ALL for Aaron's own ask; the repo owners a role's code scope covers for anyone else; None
+    when this request may not start a code change at all."""
+    if req is None:
+        return None
+    status = req.status or {}
+    if "prepare" in status or status.get("feed_source") or getattr(req, "schedule_id", None):
+        return None
+    if from_owner:
+        return ALL
+    from . import hosttools
+    if manager is not None and hosttools.owner_asked_request(manager, req):
+        return ALL
+    if manager is None:
+        return None
+    reg = _registry()
+    owners: set = set()
+    for name in set(req.scopes or []) | set(_role_scopes(manager, req)):
+        spec = reg.get(name) or {}
+        if CHANGE_TOOL in (spec.get("tools") or []) and not spec.get("owner_only"):
+            owners |= {str(o).lower() for o in spec.get("repo_owners") or []}
+    return tuple(sorted(owners)) or None
+
+
+def offered(manager: Any, req: Any, from_owner: bool = False) -> bool:
+    from . import workactions
+    try:
+        return workactions.dev_available() and reach(manager, req, from_owner) is not None
+    except Exception:
+        logger.warning("[code] could not decide whether to offer change_code", exc_info=True)
+        return False
+
+
+def patient_repo(slug: str) -> bool:
+    owner, _, name = slug.partition("/")
+    return owner.lower() in _PATIENT_OWNERS or bool(_PHI_NAME.search(name)) or bool(_PHI_NAME.search(owner))
+
+
+# ---------------------------------------------------------------------------
+# finding the repo
+# ---------------------------------------------------------------------------
+
+async def _gh(args: List[str], timeout: float = 60.0) -> Tuple[int, str]:
+    code, out, err = await devwork._run([devwork._bin("gh"), *args], timeout=timeout)
+    return code, (out if code == 0 else err)
+
+
+async def _cached(key: str, fetch: Any) -> Any:
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < _REPO_CACHE_S:
+        return hit[1]
+    value = await fetch()
+    if value:
+        _cache[key] = (time.time(), value)
+    return value
+
+
+async def account_owners() -> List[str]:
+    """Aaron's login, then every org his token belongs to."""
+    async def fetch() -> List[str]:
+        code, login = await _gh(["api", "user", "--jq", ".login"])
+        code2, orgs = await _gh(["api", "user/orgs", "--paginate", "--jq", ".[].login"])
+        out = [login.strip()] if code == 0 and login.strip() else []
+        out += [o.strip() for o in (orgs.splitlines() if code2 == 0 else []) if o.strip()]
+        return out
+    return list(await _cached("owners", fetch) or [])
+
+
+async def owner_repos(owner: str) -> List[str]:
+    async def fetch() -> List[str]:
+        code, out = await _gh(["repo", "list", owner, "--limit", "500", "--json", "name,isArchived"], timeout=90)
+        try:
+            return [r["name"] for r in json.loads(out or "[]") if not r.get("isArchived")] if code == 0 else []
+        except (ValueError, KeyError, TypeError):
+            return []
+    return list(await _cached(f"repos:{owner.lower()}", fetch) or [])
+
+
+def _clean_hint(hint: str) -> str:
+    hint = (hint or "").strip().strip("`'\" ")
+    hint = re.sub(r"^(?:https?://)?(?:www\.)?github\.com/", "", hint, flags=re.I)
+    hint = re.sub(r"\.git$|/+$", "", hint)
+    parts = [p for p in hint.split("/") if p]
+    return "/".join(parts[:2])
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+async def resolve_repo(hint: str, allowed: Tuple[str, ...]) -> Tuple[str, str]:
+    """(owner/name, "") or ("", the reason). Searches only owners this request may touch."""
+    hint = _clean_hint(hint)
+    if not hint:
+        return "", "Name the repo (owner/name, or just its name) in repo."
+    owners = [o for o in await account_owners() if o.lower() not in _PATIENT_OWNERS]
+    if allowed != ALL:
+        owners = [o for o in owners if o.lower() in allowed]
+    if not owners:
+        return "", "No GitHub account or org this request may change could be read right now."
+    want_owner, _, want_name = hint.rpartition("/")
+    by_owner = {o: await owner_repos(o) for o in owners}
+    exact = [f"{o}/{n}" for o, names in by_owner.items() for n in names if n.lower() == want_name.lower()]
+    if want_owner:
+        same = [s for s in exact if s.split("/")[0].lower() == want_owner.lower()]
+        exact = same or exact
+    if not exact:
+        key = _norm(want_name)
+        exact = [f"{o}/{n}" for o, names in by_owner.items() for n in names
+                 if key and (key in _norm(n) or _norm(n) in key and len(_norm(n)) >= 4)]
+    exact = [s for s in exact if not patient_repo(s)]
+    if len(exact) == 1:
+        return exact[0], ""
+    if not exact:
+        return "", (f"No repo named {want_name} under {', '.join(owners)}. Check the name in the conversation "
+                    "or the app's own links and call change_code again with the right one.")
+    return "", "More than one repo matches: " + ", ".join(exact[:8]) + ". Call change_code again with one of them."
+
+
+# ---------------------------------------------------------------------------
+# the tool, the background run, the held merge
+# ---------------------------------------------------------------------------
+
+def busy(req_id: int) -> bool:
+    task = _tasks.get(int(req_id))
+    return bool(task and not task.done())
+
+
+async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner: bool = False) -> str:
+    """The change_code tool body: check, find the repo, start the coding agent, return at once."""
+    from . import workactions
+    if manager is None or request is None:
+        return "Code changes are unavailable in this run."
+    allowed = reach(manager, request, from_owner)
+    if allowed is None:
+        return ("A code change needs Aaron, or a role that covers this project. Say plainly that you will ask "
+                "Aaron, and end.")
+    if not workactions.dev_available():
+        return "The coding agent is not installed on this server, so nothing started."
+    change = str(args.get("change") or "").strip()
+    if len(change) < 5:
+        return "Describe the change, with every detail from the conversation, in change."
+    if busy(request.id):
+        return "This request already has a code change under way. End now; Aaron gets the PR to merge."
+    slug, why = await resolve_repo(str(args.get("repo") or ""), allowed)
+    if not slug:
+        return why
+    if patient_repo(slug):
+        return "That repository may hold patient data and is never changed from here."
+    owner, name = slug.split("/", 1)
+    if "bullpen" in name.lower() and "bullpen" not in (request.original_message or "").lower():
+        return "Bullpen repos are changed only when the message names Bullpen."
+    launch(manager, request.id, slug, change)
+    return (f"Started: a coding agent is making this change in {slug} now and will open a PR. When it is ready "
+            "Aaron gets one ask to merge it. Reply with one short line that you are on it in "
+            f"{name} and Aaron will get the PR to merge; ask nobody anything. Then end.")
+
+
+def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "") -> None:
+    task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note),
+                               name=f"code-change-{req_id}")
+    _tasks[int(req_id)] = task
+    task.add_done_callback(lambda done: _tasks.pop(int(req_id), None) if _tasks.get(int(req_id)) is done else None)
+
+
+async def _run_finished(manager: Any, req_id: int, limit_s: float = 900.0) -> Any:
+    """The run that called change_code writes its own result when it ends; the ask is parked only
+    after that, so the two never overwrite each other."""
+    deadline = time.time() + limit_s
+    fresh = manager.store.get_request(req_id)
+    while fresh is not None and fresh.state == "running" and time.time() < deadline:
+        await asyncio.sleep(2)
+        fresh = manager.store.get_request(req_id)
+    return fresh
+
+
+async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "") -> None:
+    owner, name = slug.split("/", 1)
+    fresh = manager.store.get_request(req_id)
+    task = change if not note else f"{change}\n\nRevise the open PR with this note from Aaron:\n{note}"
+    ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message if fresh else "") or "")
+    run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
+    try:
+        result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch)
+    except Exception as exc:   # devwork.run never raises; this is the last guard
+        result = devwork.DevResult(ok=False, error=f"the coding agent failed ({type(exc).__name__})")
+    fresh = await _run_finished(manager, req_id) if not branch else manager.store.get_request(req_id)
+    if fresh is None:
+        return
+    from . import runguard
+    if runguard.is_cancelled(req_id) or fresh.state in ("rejected", "cancelled", "stopped"):
+        return
+    if not result.ok:
+        logger.warning("[code] #%s %s: %s", req_id, slug, result.error)
+        manager.task_note(fresh, "failed", f"Code change in {slug} did not reach a PR: {result.error}")
+        tail = f" {result.pr_url}" if result.pr_url else ""
+        await manager.send_to_approver(f"I could not finish the change in {slug}: "
+                                       f"{' '.join(result.error.split())[:220]}{tail}")
+        return
+    summary = " ".join((result.summary or "").split()).rstrip(".")
+    status = {**(fresh.status or {}),
+              "code": {"repo": slug, "change": change, "pr": result.pr_url, "branch": result.branch or branch,
+                       "summary": summary, "state": "ready"},
+              "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
+                          "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
+                                   **({"deploy": result.deploy} if result.deploy else {})}}}
+    await manager.ask_confirmation(fresh, status)
+
+
+def would_line(args: Dict[str, Any]) -> str:
+    slug = str(args.get("repo") or "")
+    summary = " ".join(str(args.get("summary") or "").split()).rstrip(".")
+    then = " and deploy it" if args.get("deploy") else ""
+    if summary:
+        return f"I would merge the PR {summary} in {slug}{then}."
+    return f"I would merge the PR in {slug}{then}."
+
+
+def ask_text(manager: Any, req: Any, confirm: Dict[str, Any]) -> str:
+    from . import ownertext
+    args = confirm.get("args") or {}
+    handle = ownertext.reply_handle(req.id, edit=True)
+    would = would_line(args)
+    url = str(args.get("pr") or "")
+    own = False
+    try:
+        own = bool(manager._asked_by_owner(req))
+    except Exception:
+        own = False
+    if own:
+        return "\n\n".join(x for x in (would, url, handle) if x)
+    return ownertext.ask(manager._ask_who(req), manager._ask_words(req), group=manager._ask_group(req),
+                         would=would, note=url, handle=handle)
+
+
+async def perform_merge(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[str, Any]:
+    """Called only after Aaron's yes was claimed: merge exactly that PR, once, and check GitHub."""
+    url = str(args.get("pr") or "")
+    if not re.match(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$", url) or patient_repo(str(args.get("repo") or "")):
+        return {"ok": False, "error": "No mergeable PR on record.", "tool_calls": [MERGE_TOOL]}
+    code, out = await _gh(["pr", "merge", url, "--squash", "--delete-branch"], timeout=180)
+    vcode, view = await _gh(["pr", "view", url, "--json", "state,mergedAt"])
+    try:
+        state = json.loads(view or "{}").get("state") if vcode == 0 else ""
+    except ValueError:
+        state = ""
+    if state == "MERGED":
+        command = str(args.get("deploy") or "")
+        if not command:
+            return {"ok": True, "summary": f"Merged {url}", "raw": out, "tool_calls": [MERGE_TOOL]}
+        owner, _, name = str(args.get("repo") or "").partition("/")
+        deployed, tail = await devwork.deploy(devwork.DevAsk(owner=owner, name=name, task="", text=""), command)
+        if deployed:
+            return {"ok": True, "summary": f"Merged and deployed {url}", "raw": tail, "tool_calls": [MERGE_TOOL]}
+        return {"ok": False, "error": f"Merged {url}, but the deploy failed: {tail}", "raw": tail,
+                "tool_calls": [MERGE_TOOL]}
+    reason = " ".join((out or "").split())[:240] or f"the PR is {str(state).lower() or 'not merged'}"
+    return {"ok": False, "error": f"Not merged: {reason} {url}", "raw": out, "tool_calls": [MERGE_TOOL]}
+
+
+async def revise(manager: Any, req: Any, note: str) -> None:
+    """'#N edit: ...' on a held merge: the same PR is revised with his note, then asked again."""
+    code = (req.status or {}).get("code") or {}
+    args = ((req.status or {}).get("confirm") or {}).get("args") or {}
+    slug = str(code.get("repo") or args.get("repo") or "")
+    branch = str(code.get("branch") or "")
+    if not branch:
+        _, out = await _gh(["pr", "view", str(args.get("pr") or ""), "--json", "headRefName", "--jq", ".headRefName"])
+        branch = (out or "").strip()
+    if not slug or not branch:
+        await manager.send_to_approver("I could not find that PR's branch to revise it.")
+        return
+    status = dict(req.status or {})
+    status.pop("confirm", None)
+    status["code"] = {**code, "branch": branch, "state": "revising"}
+    manager.store.set_state(req.id, "approved", status=status)
+    launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch, note=note)
+    await manager.send_to_approver(f"Revising the PR in {slug}. You will get it again to merge.")
+
+
+async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, Any]:
+    """Aaron starts a code change himself (the dashboard's API): a request in his own thread, the
+    same coding agent and the same held merge as a change asked for in chat."""
+    from .manager import OWNER_THREAD
+    change = str(change or "").strip()
+    if len(change) < 5:
+        return {"ok": False, "error": "describe the change"}
+    slug, why = await resolve_repo(repo, ALL)
+    if not slug:
+        return {"ok": False, "error": why}
+    if patient_repo(slug):
+        return {"ok": False, "error": "that repository may hold patient data"}
+    summary = " ".join(change.split())[:150]
+    task = manager.store.create_task(f"Code change in {slug}: {summary}", [])
+    req, _ = manager.store.create_request_once(
+        chat_id=OWNER_THREAD, sender="owner", sender_name="", mode="console", subject="",
+        original_message=change, summary=summary, scopes=[], prompt=change, state="done",
+        task_id=int(task["id"]), bypass_dedupe=True)
+    launch(manager, req.id, slug, change)
+    return {"ok": True, "request": req.id, "repo": slug}

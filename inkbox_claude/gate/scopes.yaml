@@ -41,7 +41,7 @@ where_things_live:
   and other service providers: the pension filings database (public Department of Labor data). Not the public web.'
 - "The Definite Optimists startup's shared team memory (what the team and its agents have written down about the company, its plans, people, decisions and how things were set up): the Definite Optimists brain. Not Blatbot's own long-term memory of conversations, not Aaron's vault, not the public web."
 - 'Aaron''s meetings at Corgi/ANOS (what was said, decided, assigned): Granola. Not Blatbot''s memory, not the DO brain.'
-- 'Aaron''s own GitHub (his repos, every org his token reaches, issues and PRs, write access): github_personal. Corgi-NYC status reads: corgi_github. Reading Migreat code: migreat_code.'
+- 'Changing code in a GitHub repo (a coding agent opens a PR; the merge waits for Aaron): change_code, offered by itself to Aaron''s own asks. Aaron''s own GitHub (his repos, every org his token reaches, issues and PRs, write access): github_personal. Corgi-NYC status reads: corgi_github. Reading Migreat code: migreat_code.'
 - 'Files in the ANOS Advisors team Dropbox: dropbox. Files in a Google Drive: the matching Google account. Files sent to Blatbot: stored files.'
 - 'Corgi Bullpen (deals, the firm CRM, decks, models inside a firm): corgi_bullpen (signed in as the demo firm user Julian Price) or corgi_bullpen_anos (signed in as ANOS Dev). The firms themselves (create, roles, sign-in): corgi_operators. The pension-fund CRM is Corgi Command.'
 - 'Immigration law questions for Migreat: migreat_uscis for USCIS rules, forms, processing times and BIA decisions; migreat_legal for raw statute and regulation text and the draft O-1A rules. Both need an attorney''s review before advice.'
@@ -607,6 +607,20 @@ systems:
         question: 'Create, change, send or remove something in Aaron''s own GitHub account.'
         grants:
         - github_personal_write
+  code_changes:
+    description: 'Changing code in a GitHub repo (an app, a website, a member or allow list kept in code, a setting,
+      a bug): a coding agent makes and tests the change and opens a PR; the merge waits for Aaron''s yes. Not
+      reading GitHub (that is github_personal).'
+    always: []
+    leaves:
+      code_change_leaf:
+        question: 'Make a change in the code of one of Aaron''s repos or orgs.'
+        grants:
+        - code_change
+      tamid_code_change_leaf:
+        question: 'Make a change in the code of a TAMID repo (the TAMID Quant app or its API, the TAMID site).'
+        grants:
+        - tamid_code_change
   connections:
     description: 'This assistant''s own connections, managed by Aaron: add a new service or MCP server to it (''connect
       notion'', ''add the linear mcp'', ''hook up X'', ''give yourself access to Y''), list what it is connected to,
@@ -2155,6 +2169,29 @@ scopes:
     server: github
     include: ['*']
     exclude: ['get_*', 'list_*', 'search_*', 'issue_read', 'pull_request_read', 'ui_get']
+  code_change:
+    description: 'change code in any repo Aaron''s GitHub reaches (his repos and every org he belongs to): a coding
+      agent makes and tests the change and opens a PR; the merge waits for Aaron''s yes. Aaron''s own asks get it
+      automatically; never granted to anyone else.'
+    label: 'change code in your repos'
+    ask: 'change code in your repos'
+    synonyms: ['change the code', 'fix the app', 'update the repo', 'add to the member list']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__change_code
+  tamid_code_change:
+    description: 'ask for a code change in the TAMID repos (the tamid-nyu GitHub org: the TAMID Quant app, its API
+      and the TAMID site): a coding agent makes and tests it and opens a PR, and the merge waits for Aaron''s yes.
+      Not any other org, not merging.'
+    label: 'change code in the TAMID repos (merge waits for Aaron)'
+    ask: 'change code in the TAMID repos'
+    synonyms: ['tamid quant app', 'kalshi tail web', 'tamid quant api']
+    read: false
+    repo_owners: ['tamid-nyu']
+    tools:
+    - mcp__host__change_code
   tamid_analytics_reports:
     description: 'run Google Analytics reports on the TAMID Group at NYU property: traffic, realtime, funnels,
       conversions, key events, custom dimensions, Google Ads links. Read-only.'

@@ -654,6 +654,10 @@ class Executor:
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
         offered_work = workactions.offered_tools(req)
+        from . import codework
+        code_offered = codework.offered(self.manager, req, bool(from_owner))
+        if code_offered:
+            offered_work = list(offered_work) + [codework.CHANGE_TOOL]
         scoped_allowed += [t for t in offered_work if t not in scoped_allowed]
         native_defer = prepare_run or feed_run or bool(_setting("GATE_NATIVE_DEFER"))
         if not _setting("GATE_ACCESS_ASKS"):
@@ -931,6 +935,8 @@ class Executor:
         else:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
             prompt_text = continuation or req.prompt
+        if code_offered:
+            system_append += "\n" + codework.GUIDANCE
         if pages_ok:
             system_append += "\n" + pages.PAGE_GUIDANCE
         if "mcp__host__render_image" in scoped_allowed:

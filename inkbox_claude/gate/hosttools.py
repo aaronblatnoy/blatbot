@@ -914,6 +914,14 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
             return {"content": [{"type": "text", "text": await workactions.start_work(
                 args, manager, request, read_dirs=read_dirs or ())}]}
         tools.append(_start_work)
+    from . import codework
+    code_owner = bool(is_commander) or bool(owner_asked)
+    if codework.offered(manager, request, code_owner):
+        @tool("change_code", codework.CHANGE_DESCRIPTION, codework.CHANGE_SCHEMA)
+        async def _change_code(args: Dict[str, Any]) -> Dict[str, Any]:
+            return {"content": [{"type": "text", "text": await codework.start(
+                args or {}, manager, request, from_owner=code_owner)}]}
+        tools.append(_change_code)
     if workactions.START_AGENT in offered_work:
         @tool("start_agent", workactions.START_AGENT_DESCRIPTION, workactions.START_AGENT_SCHEMA)
         async def _start_agent(args: Dict[str, Any]) -> Dict[str, Any]:

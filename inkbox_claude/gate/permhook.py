@@ -93,7 +93,7 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         if work.get("state") in ("pending", "running", "done") and not work.get("continued"):
             if name != outcomes.QUIET_TOOL and not prepare.is_read(name, args):
                 return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
-        blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__set_followup",
+        blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__change_code", "mcp__host__set_followup",
                    "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files",
                    "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages"}
@@ -135,6 +135,12 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         return "deny", hosttools.MAC_MESSAGES_REFUSAL, "commander_only"
     if name == hosttools.IMESSAGE_SEND_TOOL and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", hosttools.IMESSAGE_SEND_REFUSAL, "commander_only"
+    from . import codework
+    if name == codework.CHANGE_TOOL:
+        # The tool body re-checks who asked and which repo; the merge it leads to is always held.
+        if codework.reach(manager, req, bool(from_owner)) is None:
+            return "deny", "A code change needs Aaron, or a role that covers this project.", "code"
+        return "allow", "", ""
     if name in hosttools.CONNECTION_TOOLS and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified owner, can add, change or remove a connection.", "commander_only"
     if name.startswith("mcp__host__admin_") and not from_owner:

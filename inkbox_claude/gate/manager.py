@@ -4244,6 +4244,16 @@ class GateSessionManager:
         """A destructive call is waiting. Park the request as pending with the exact call
         stored, and text the owner what it is. '#N yes' performs that one call."""
         c = status["confirm"]
+        from . import codework
+        if c.get("tool") == codework.MERGE_TOOL:
+            # The coding agent's PR is open; the merge is the one write, asked in the first person.
+            self.store.set_state(req.id, "pending", status=status)
+            self.store.set_thread(req.chat_id, "awaiting_aaron")
+            req.status = status
+            self.task_note(req, "request", "Waiting on Aaron to merge " + str(c["args"].get("pr") or ""),
+                           state="waiting_aaron")
+            await self.send_to_approver(codework.ask_text(self, req, c), kind="approval", ask=req.id, exact=True)
+            return
         if c.get("tool") == "mcp__host__start_agent" and not c.get("prepared"):
             from .workactions import agent_line
             self.store.set_state(req.id, "pending", status=status)
@@ -4504,7 +4514,9 @@ class GateSessionManager:
             return
         prepared = bool(c.get("prepared"))
         agent = c.get("tool") == "mcp__host__start_agent"
-        if prepared or agent:
+        from . import codework
+        merge = c.get("tool") == codework.MERGE_TOOL
+        if prepared or agent or merge:   # one persisted claim: a merge never runs twice
             from . import prepare
             if not self.store.begin_prepared_call(req.id):
                 return
@@ -4527,6 +4539,11 @@ class GateSessionManager:
                 finally:
                     if self._work_tasks.get(req.id) is task:
                         self._work_tasks.pop(req.id, None)
+            elif merge:
+                try:
+                    status = await codework.perform_merge(self, req, c["args"])
+                except Exception as exc:
+                    status = {"ok": False, "error": f"The merge failed ({type(exc).__name__})."}
             elif c["tool"] == outcomes.SEND_TOOL:
                 said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
                 sent = said.startswith(("Sent to", "Queued for"))
@@ -4549,6 +4566,12 @@ class GateSessionManager:
             from .workactions import send_files
             await send_files(self, result if ok else (result or "The agent could not finish."),
                              status.get("files") or [])
+            return
+        if merge:
+            await self.send_to_approver(result or ("Merged." if ok else "The merge did not go through."))
+            if ok and not self._asked_by_owner(req):
+                await self.get(req.chat_id).notify_after_request(
+                    f"Task #{req.id} done: {req.summary}\nResult:\n{result}", inbound_id=req.inbound_id)
             return
         if prepared:
             from .prepare import item_who
@@ -4750,6 +4773,16 @@ class GateSessionManager:
                 logger.warning("[gate] #%s could not decide access: %s", req.id, exc)
                 return {"ok": False, "state": req.state, "error": f"I could not decide access for {self.ask_label(req)} right now."}
         confirm = (req.status or {}).get("confirm") or {}
+        from . import codework
+        if confirm.get("tool") == codework.MERGE_TOOL and d == "edit":
+            # A held merge is revised on the same PR and asked again; nothing merges.
+            if not note.strip():
+                return {"ok": False, "error": "an edit needs instructions", "state": req.state}
+            if not self.store.claim_confirmation(req.id):
+                return {"ok": False, "state": req.state, "error": self.already_text(req)}
+            self.task_note(req, "approved", f"{actor} asked for a revision: {note.strip()}", state="running")
+            await codework.revise(self, self.store.get_request(req.id) or req, note.strip())
+            return {"ok": True, "state": "approved", "error": ""}
         if d in ("yes", "y", "ok", "approve", "run", "go"):
             if confirm:
                 if not self.store.claim_confirmation(req.id):
