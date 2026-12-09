@@ -536,6 +536,10 @@ _PATTERNS: List[Tuple[str, re.Pattern]] = [(a, re.compile(p, re.I)) for a, p in 
     ("set_setting", r"^turn (?:the |your )?(?P<setting>.+?) (?P<value>on|off)$"),
     ("show_setting", r"^what(?:'s| is) (?:the |your )?(?P<setting>.+?)(?: set to| at| now)?\??$"),
 ]]
+# The looser mode phrasings are the same action as the strict ones; they differ only in
+# counting solely for a chat the store knows.
+_KNOWN_CHAT_ONLY = {p for a, p in _PATTERNS if a == "set_mode_known"}
+_PATTERNS = [("set_mode" if a == "set_mode_known" else a, p) for a, p in _PATTERNS]
 
 
 def clean(text: str) -> str:
@@ -565,10 +569,8 @@ def match(text: str, store: Any) -> Optional[Dict[str, Optional[str]]]:
         for fixed in ("silent", "mention", "natural"):
             if g.get("fix_" + fixed) is not None:
                 g["mode"] = fixed
-        if action == "set_mode_known":
-            if not _chat_known(store, g.get("chat")):
-                continue
-            action = "set_mode"
+        if pattern in _KNOWN_CHAT_ONLY and not _chat_known(store, g.get("chat")):
+            continue
         person = g.get("person")
         if person is not None and (_norm(person) in _PRONOUNS or not person):
             continue
