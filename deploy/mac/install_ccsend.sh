@@ -41,5 +41,7 @@ cat > "$PLIST" <<PL
 </dict></plist>
 PL
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+# bootout returns before the job is fully gone; a bootstrap right after it can fail (error 5). Retry briefly.
+for i in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null && break; sleep 2; done
+launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || { echo "could not load $LABEL" >&2; exit 1; }
 echo "loaded $LABEL; log: $DIR/link.log"
