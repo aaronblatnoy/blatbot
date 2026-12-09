@@ -635,12 +635,34 @@ def op_send(args: Dict[str, Any], confirmed: bool) -> Dict[str, Any]:
 
 
 GROUPS_MAX = 500
+GROUP_BODIES = 40
+
+
+def body_hash(text: str) -> str:
+    """A short one-way fingerprint of a message's words (whitespace folded), so the gateway can tell which Mac chat
+    holds the messages it already has without any words leaving the Mac."""
+    import hashlib
+    return hashlib.sha256(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:16]
+
+
+def _owner_handles(db: sqlite3.Connection, cols: set) -> List[str]:
+    """Every handle this Mac's owner uses (his number, his Apple ID email), as Messages recorded them."""
+    out: List[str] = []
+    for col in ("last_addressed_handle", "account_login"):
+        if col not in cols:
+            continue
+        for (v,) in db.execute(f"SELECT DISTINCT {col} FROM chat WHERE COALESCE({col}, '') <> ''"):
+            v = re.sub(r"^[EP]:", "", str(v or "").strip())
+            if v and v not in out:
+                out.append(v)
+    return out
 
 
 def op_groups(args: Dict[str, Any]) -> Dict[str, Any]:
     """Every group chat that has `member` (a handle) in it, with its name as set in Messages ("" when it has none),
-    its other members' handles and the handle this Mac's owner uses in it, most recent first. The gateway matches
-    these to its own iMessage group conversations by their members, to show each group under its real name.
+    its members' handles (the chat's member list plus everyone who wrote in it: the member list alone can miss
+    people), the handles this Mac's owner uses, and fingerprints of its newest messages (body_hash), most recent
+    first. The gateway matches these to its own iMessage group conversations, to show each under its real name.
     Not offered to the model as a tool operation: only the gateway's group naming asks for it."""
     member = handle_key(str(args.get("member") or ""))
     if not member:
@@ -654,15 +676,37 @@ def op_groups(args: Dict[str, Any]) -> Dict[str, Any]:
             for rowid, me in db.execute("SELECT ROWID, last_addressed_handle FROM chat WHERE style = 43"):
                 if me:
                     mine[int(rowid)] = str(me)
+        senders: Dict[int, List[str]] = {}
+        for chat_id, hid in db.execute(
+                "SELECT DISTINCT cmj.chat_id, h.id FROM chat_message_join cmj JOIN message m ON m.ROWID = cmj.message_id "
+                "JOIN handle h ON h.ROWID = m.handle_id JOIN chat c ON c.ROWID = cmj.chat_id WHERE c.style = 43"):
+            if hid:
+                senders.setdefault(int(chat_id), []).append(str(hid))
         out = []
         for c in load_conversations(db, contacts):
-            if not c.group or member not in {handle_key(h) for h in c.handles}:
+            if not c.group:
                 continue
-            out.append({"name": c.display_name, "handles": list(c.handles),
-                        "me": next((mine[i] for i in c.chat_ids if i in mine), ""), "last": c.last})
+            handles = list(c.handles)
+            for i in c.chat_ids:
+                for h in senders.get(i, []):
+                    if handle_key(h) not in {handle_key(x) for x in handles}:
+                        handles.append(h)
+            if member not in {handle_key(h) for h in handles}:
+                continue
+            marks = ",".join("?" * len(c.chat_ids))
+            bodies = []
+            for text, body in db.execute(
+                    f"SELECT m.text, m.attributedBody FROM chat_message_join cmj JOIN message m ON m.ROWID = cmj.message_id "
+                    f"WHERE cmj.chat_id IN ({marks}) AND m.associated_message_type = 0 ORDER BY m.date DESC LIMIT ?",
+                    [*c.chat_ids, GROUP_BODIES]):
+                t = _message_text(text, body)
+                if t and t.strip():
+                    bodies.append(body_hash(t))
+            out.append({"name": c.display_name, "handles": handles,
+                        "me": next((mine[i] for i in c.chat_ids if i in mine), ""), "last": c.last, "bodies": bodies})
             if len(out) >= GROUPS_MAX:
                 break
-        return {"ok": True, "text": f"{len(out)} group chat(s)", "groups": out}
+        return {"ok": True, "text": f"{len(out)} group chat(s)", "groups": out, "owner": _owner_handles(db, cols)}
     finally:
         db.close()
 
