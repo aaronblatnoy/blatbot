@@ -216,7 +216,7 @@ Two parts change what it knows about my preferences and its own memory. Neither 
 
 | Change | Allowed when |
 |---|---|
-| retire a fact (kept on the edge, marked, never deleted) | a reason the traces prove: its source messages do not exist, it came only from the assistant's own words, it repeats an older fact, a newer fact gives the same relation another value, or a newer fact from the same chat contradicts it. "Looks odd" is not a reason |
+| retire a fact (kept on the edge, marked, never deleted) | a reason the traces prove: its source words were never said in the stored history (a message that was renumbered, or arrived with a channel's routing tag, still counts as said), it came only from the assistant's own asks and acknowledgements and is about a person without being carried by words someone else said that the ask quotes, it repeats an older fact, a newer fact gives the same relation another value, or a newer fact from the same chat contradicts it. "Looks odd" is not a reason |
 | add a corrected fact | a stored message from that person states it in the window; it is written as an episode of its own |
 | lesson | a failure or a correction of mine; it goes into learned notes |
 | goal | an active goal's checklist and notes are refreshed from the day's events |
@@ -539,7 +539,7 @@ That restarts Gondroid too. `/health` on the console port reports the inbox and 
 - **The Mac link needs the Mac awake and connected.** Messages need Full Disk Access for the link's Python. Steering reaches only live sessions that registered a messaging socket (not closed sessions, the desktop app or cloud sessions), and a text sent from my Messages may bring up a macOS prompt the first time. Finding "the deck" depends on a session having written or named it in the last 14 days. Slide previews need LibreOffice installed.
 - **A code change is only as checked as its tests.** The agent tests what the repo can test, and a PR it opens may fail checks that were already failing. Merging runs only after my yes, and a deploy needs the right credential on the server or it reports being blocked.
 - **The Telegram send cannot always confirm delivery.** A send that times out may have arrived, so it is never retried; I am told to check the chat.
-- **A dream can only prove a fact wrong from stored chat messages.** Facts that came from mail, the ledgers or elsewhere have no stored message to compare with and are left alone unless a newer fact replaces them. Merges are only ever proposed.
+- **A dream can only prove some things.** A fact can be shown to have no source, or to be the assistant's own words, only when it was learned in its own conversations, where each episode is named after a stored message. Facts from mail and the ledgers have no stored message to compare with, so they are not retired for those two reasons. Merges are only ever proposed.
 - **Learned notes are short and few.** At most eight lines go into a draft. Duplicates merge, a newer note beats a contradicting one, a note whose drafts were never answered is retired, and each scope keeps at most 10, so an old preference can be lost.
 - **Some sources are named for my setup.** `corgi_mail`, `corgi_chat` and the signature setting are written for the work accounts I use.
 
