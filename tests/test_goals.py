@@ -237,3 +237,7 @@ def test_goals_follow_the_prepare_switch(manager, monkeypatch):
     assert goals.enabled() is False
     req = request(manager, 'make sure the club newsletter goes out every Friday')
     assert asyncio.run(goals.consider_stated(manager, req, model=model({'goal': True, 'outcome': 'x'}))) is None
+
+
+def test_metric_names_read_as_words():
+    assert goals._norm_metric({'name': 'overdue_assignments', 'target': 0})['name'] == 'overdue assignments'
