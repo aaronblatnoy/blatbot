@@ -549,7 +549,7 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
     try:
         await telegram.edit_message(m.group(1), m.group(2), _base_text(row) + "\n\n" + ownertext.one_line(line, 600))
     except Exception as exc:
-        logger.warning("[cards] #%s card could not be updated: %s", rid, exc)
+        logger.warning("[cards] #%s card could not be updated: %s", rid, type(exc).__name__)
         return False
     settled = getattr(manager, "_cards_settled", None)
     if settled is None:
@@ -568,7 +568,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         try:
             await telegram.answer_tap(t["id"], text)
         except Exception as exc:
-            logger.warning("[cards] could not acknowledge a tap: %s", exc)
+            logger.warning("[cards] could not acknowledge a tap: %s", type(exc).__name__)
 
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     if not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
@@ -626,7 +626,7 @@ async def _edit_tapped(t: Dict[str, Any], line: str) -> None:
     try:
         await telegram.edit_message(t["chat_id"], t["message_id"], base + "\n\n" + ownertext.one_line(line, 600))
     except Exception as exc:
-        logger.warning("[cards] could not update the tapped card: %s", exc)
+        logger.warning("[cards] could not update the tapped card: %s", type(exc).__name__)
 
 
 def _strip_outcome(text: str) -> str:
@@ -647,7 +647,7 @@ async def dry_render(manager: Any, rid: int) -> Dict[str, Any]:
         from . import prepare
         text = await prepare.ask_text(manager, req, confirm)
     else:
-        text = await held_card(manager, req, confirm)
+        text = await held_card(manager, req, confirm) + "\n\n" + ownertext.reply_handle(req.id, edit=True)
     tg, markup = deliverable(text, req.id, "telegram")
     im, _ = deliverable(text, req.id, "imessage")
     return {"telegram": tg, "buttons": markup, "imessage": im}
