@@ -2233,6 +2233,42 @@ class InkboxGateway:
         except Exception as exc:
             logger.warning("[bridge] could not record overheard %s group message: %s", channel, exc)
 
+    async def _imessage_reaction_in_group(self, reaction: Dict[str, Any], conversation_id: str,
+                                          thread_key: Optional[str]) -> bool:
+        """Is this tapback in a group conversation? The tapback event carries no group
+        flag of its own, so: the event's own fields when present, then what the store
+        already knows about the conversation, then the same conversation lookup a
+        group message uses."""
+        if bool(self._field(reaction, "isGroup", "is_group")) or len(
+                self._string_list_field(reaction, "participants")) > 1:
+            return True
+        store = getattr(self.sessions, "store", None) if self.sessions else None
+        if store is not None and thread_key:
+            from .gate import knowledge
+            if knowledge.chat_is_group(store, thread_key):
+                return True
+        if not conversation_id:
+            return False
+        summary = await self._lookup_imessage_conversation_summary(conversation_id)
+        return (self._conversation_summary_is_group(summary)
+                or len(self._string_list_field(summary, "participants")) > 1)
+
+    def _group_tapback_blocked(self, chat_id: str, target_message_id: str) -> bool:
+        """True when a tapback in this group must not reach Jev or the model. A tapback
+        never names Blatbot, so a silent or mention room (the default) never passes one
+        on. A natural room passes on only a tapback placed on a message Blatbot itself
+        sent there; one on anybody else's message is not Blatbot's to answer."""
+        store = getattr(self.sessions, "store", None) if self.sessions else None
+        if store is None:
+            return False     # no configured mode to read; same fail-open as _group_mode_blocks_reply
+        if roommode.effective_mode(store.get_response_mode(chat_id)) != "natural":
+            return True
+        try:
+            return store.outbox_by_provider_id(target_message_id) is None
+        except Exception as exc:
+            logger.warning("[bridge] could not look up the message a group tapback is on: %s", exc)
+            return True
+
     async def _maybe_handle_mode_command(self, text: str, *, channel: str, is_commander: bool,
                                           self_chat_id: str, self_label: str,
                                           reply: "Callable[[str], Awaitable[None]]") -> bool:
@@ -2533,9 +2569,14 @@ class InkboxGateway:
             return web.json_response({"ok": True, "mode_command": True})
         if u["is_group"] and not u["addressed"] and not u.get("for_other_bot"):
             # The same person following up within two minutes on Blatbot's own answer about
-            # an image is still talking to Blatbot, named or not.
+            # an image is still talking to Blatbot, named or not -- in a natural room. A
+            # mention or silent room is never opened by an unnamed message, so there it
+            # stays unaddressed and the mode check below keeps it from the agent.
             last = self._tg_answered.get(chat_id)
-            if (last and last[2] and last[1] == str(from_id)
+            store = getattr(self.sessions, "store", None) if self.sessions else None
+            natural = (roommode.effective_mode(store.get_response_mode(f"tg:{chat_id}")) == "natural"
+                       if store else True)
+            if (natural and last and last[2] and last[1] == str(from_id)
                     and time.time() - last[0] <= 120.0):
                 u["addressed"] = True
         if u["is_group"] and u.get("for_other_bot"):
@@ -3333,6 +3374,7 @@ class InkboxGateway:
         reaction_label: str,
         contact: Optional[Dict[str, Any]] = None,
         agent_identity: Optional[Dict[str, Any]] = None,
+        in_group: bool = False,
     ) -> str:
         conversation_part = f" conversation_id={conversation_id}" if conversation_id else ""
         target_part = f" target_message_id={target_message_id}" if target_message_id else ""
@@ -3348,7 +3390,10 @@ class InkboxGateway:
             "invite one, while 'love'/'like'/'laugh'/'dislike' are usually just "
             "acknowledgements that need no response.",
             "If no visible reply is warranted, return exactly [SILENT].",
-        ])
+        ] + ([
+            "This is a group conversation: any reply goes to everyone in it, so stay "
+            "silent unless the tapback clearly asks you for something.",
+        ] if in_group else []))
         return f"{marker}\n{policy}"
 
     async def _on_text_received(self, envelope: Dict[str, Any]) -> "web.Response":
@@ -3606,49 +3651,69 @@ class InkboxGateway:
                         if reaction_type == "custom" and custom_emoji
                         else reaction_type
                     ) or "unknown"
-                    contact = await self._resolve_contact_full(kind="phone", value=sender)
-                    memories = self._webhook_contact_memories(
-                        data,
-                        resolved_contact_id=(contact or {}).get("id", ""),
-                        allow_sole_fallback=True,
-                    ) if self.cfg.contact_memories_enabled else []
-                    # An address-book contact always wins over an agent identity.
-                    agent_identity = (
-                        None
-                        if contact
-                        else self._single_agent_identity(
-                            self._webhook_list(
-                                data, "agent_identities", "agentIdentities", "identity_agents"
+                    thread_key = self._thread_key("imessage", conversation_id)
+                    in_group = await self._imessage_reaction_in_group(reaction, conversation_id, thread_key)
+                    if in_group and self._group_tapback_blocked(thread_key or "", target_message_id):
+                        # Every tapback in a group arrives here, including one a member put
+                        # on another member's message. The room's mode decides, exactly as it
+                        # does for a message, before a contact lookup, Jev or the model runs.
+                        logger.info("[bridge] imessage group tapback (%s) in %s kept from the agent: room mode",
+                                    reaction_label, thread_key)
+                        response = web.json_response({"ok": True, "mode": "blocked"})
+                    else:
+                        contact = await self._resolve_contact_full(kind="phone", value=sender)
+                        memories = self._webhook_contact_memories(
+                            data,
+                            resolved_contact_id=(contact or {}).get("id", ""),
+                            allow_sole_fallback=True,
+                        ) if self.cfg.contact_memories_enabled else []
+                        # An address-book contact always wins over an agent identity.
+                        agent_identity = (
+                            None
+                            if (contact or in_group)
+                            else self._single_agent_identity(
+                                self._webhook_list(
+                                    data, "agent_identities", "agentIdentities", "identity_agents"
+                                )
                             )
                         )
-                    )
-                    body = self._imessage_reaction_prompt(
-                        sender=sender,
-                        conversation_id=conversation_id,
-                        target_message_id=target_message_id,
-                        reaction_label=reaction_label,
-                        contact=contact,
-                        agent_identity=agent_identity,
-                    )
-                    chat_id = self._chat_key(
-                        data,
-                        sender,
-                        self._thread_key("imessage", conversation_id),
-                        contact=contact,
-                        allow_webhook_contact=False,
-                    )
-                    meta = {
-                        "conversation_id": conversation_id or None,
-                        "sender": sender,
-                        "message_id": reaction_id or target_message_id,
-                        "reply_to_id": target_message_id or reaction_id,
-                        "reaction": reaction_label,
-                        "typing": reaction_label == "question",
-                        "contact": contact,
-                        "contact_memories": memories,
-                    }
-                    await self.sessions.get(chat_id).handle_inbound(body, "imessage", meta)
-                    response = web.json_response({"ok": True})
+                        body = self._imessage_reaction_prompt(
+                            sender=sender,
+                            conversation_id=conversation_id,
+                            target_message_id=target_message_id,
+                            reaction_label=reaction_label,
+                            contact=contact,
+                            agent_identity=agent_identity,
+                            in_group=in_group,
+                        )
+                        # A group is one shared context, so the conversation is the chat (as
+                        # for a group message). Keying a group tapback by the person who
+                        # tapped ran it as a direct chat whose reply landed in the room.
+                        chat_id = (
+                            thread_key
+                            if (in_group and thread_key)
+                            else self._chat_key(
+                                data,
+                                sender,
+                                thread_key,
+                                contact=contact,
+                                allow_webhook_contact=False,
+                            )
+                        )
+                        meta = {
+                            "conversation_id": conversation_id or None,
+                            "sender": sender,
+                            "message_id": reaction_id or target_message_id,
+                            "reply_to_id": target_message_id or reaction_id,
+                            "reaction": reaction_label,
+                            "typing": reaction_label == "question",
+                            "contact": contact,
+                            "contact_memories": memories,
+                        }
+                        if in_group:
+                            meta["conversation_kind"] = "group"
+                        await self.sessions.get(chat_id).handle_inbound(body, "imessage", meta)
+                        response = web.json_response({"ok": True})
         except Exception:
             self._dedup_rollback(event_key)
             raise
