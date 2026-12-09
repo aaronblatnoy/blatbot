@@ -18,14 +18,14 @@ from tests.test_prepare import check, make_request, manager, park  # noqa: F401
 SEND = 'mcp__example-google__send_gmail_message'
 DRAFT = 'mcp__example-google__draft_gmail_message'
 HELD = {'user_google_email': 'owner@example.com', 'thread_id': 'thread-ex-1',
-        'to': 'rob@example.com',
-        'cc': 'pat@example.com, dana@example.com, mark@example.com, sean@example.com, '
-              'jo@example.com, pete@example.com',
+        'to': 'dale@example.com',
+        'cc': 'ash@example.com, dana@example.com, lee@example.com, kim@example.com, '
+              'ari@example.com, val@example.com',
         'subject': 'Re: Quick ask: exporting your old CRM data',
-        'body': 'Hey Rob,\n\nThat makes sense, no need to chase that down. The CSVs would be great, '
+        'body': 'Hey Dale,\n\nThat makes sense, no need to chase that down. The CSVs would be great, '
                 'please send those over whenever you get a chance.\n\nThanks,\nAaron'}
-OLDER = {'user_google_email': 'owner@example.com', 'to': 'dana@example.com, pat@example.com',
-         'cc': 'sean@example.com', 'subject': 'Export of your old CRM data',
+OLDER = {'user_google_email': 'owner@example.com', 'to': 'dana@example.com, ash@example.com',
+         'cc': 'kim@example.com', 'subject': 'Export of your old CRM data',
          'body': 'All,\n\nCould each of you export your old CRM data?\n\nBest,\nAaron'}
 
 
@@ -116,7 +116,7 @@ def test_put_that_email_in_my_drafts_drafts_the_card_under_it_not_an_older_ask(o
     assert info['draft_id'] == 'r-ex-1' and info['verified'] and info['message_id'] == 'msg-ex-1'
     line = said(s)[-1]
     assert line.startswith(f'I put #{req.id} in your Example email drafts: the reply on “{HELD["subject"]}”')
-    assert 'to rob@example.com' in line and 'cc 6 more' in line and '\n' not in line
+    assert 'to dale@example.com' in line and 'cc 6 more' in line and '\n' not in line
     assert OLDER['subject'] not in line
     assert owner.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
 
@@ -141,7 +141,7 @@ def test_where_is_the_draft_answers_from_the_stored_draft(owner):
     assert run(owner, s, 'where is the draft???')
     line = said(s)[-1]
     assert line.startswith('It is in your Example email drafts: the reply on “Re: Quick ask')
-    assert 'rob@example.com' in line and 'I saved it' in line
+    assert 'dale@example.com' in line and 'I saved it' in line
     assert len(owner.mail.made) == 1                          # no second draft
 
 
@@ -188,10 +188,10 @@ def test_two_equally_recent_cards_ask_which_then_his_answer_picks(owner):
     assert run(owner, s, 'put it in my drafts')
     assert owner.mail.made == []
     q = said(s)[-1]
-    assert q.startswith('Which one: ') and f'#{b.id} email to amy@example.com' in q and f'#{a.id} email to rob@example.com' in q
+    assert q.startswith('Which one: ') and f'#{b.id} email to amy@example.com' in q and f'#{a.id} email to dale@example.com' in q
     assert '\n' not in q
     s2 = owner_session(owner)
-    assert run(owner, s2, 'the rob one')
+    assert run(owner, s2, 'the dale one')
     assert owner.mail.made == [(DRAFT, HELD)]
     assert owner.store.get_request(a.id).state == 'drafted' and owner.store.get_request(b.id).state == 'pending'
 
@@ -229,12 +229,12 @@ def test_a_held_write_that_is_not_an_email_has_no_draft(owner):
 
 
 def test_a_draft_that_does_not_match_is_never_called_done(owner):
-    owner.referent_mail = FakeMail(change={'cc': 'sean@example.com'})
+    owner.referent_mail = FakeMail(change={'cc': 'kim@example.com'})
     req = gmail_card(owner)
     s = owner_session(owner)
     assert run(owner, s, 'put that email in my drafts')
     line = said(s)[-1]
-    assert 'does not match the card' in line and 'cc is sean@example.com' in line and 'Done' not in line
+    assert 'does not match the card' in line and 'cc is kim@example.com' in line and 'Done' not in line
     fresh = owner.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['draft_attempts'][0]['draft_id'] == 'r-ex-1'
 
@@ -268,7 +268,7 @@ def test_anything_else_about_it_goes_to_the_run_with_the_held_call(owner):
     assert not run(owner, s, 'what do you think of that email?')
     note = s.referent_note
     assert note.startswith('--- THE ASK HE IS TALKING ABOUT') and f'#{req.id}' in note
-    for value in (HELD['to'], HELD['thread_id'], HELD['subject'], 'jo@example.com'):
+    for value in (HELD['to'], HELD['thread_id'], HELD['subject'], 'ari@example.com'):
         assert value in note
     assert 'Never use another ask' in note
 
@@ -296,7 +296,7 @@ def test_compare_names_each_difference():
     good = (f'Subject: {HELD["subject"]}\nTo: {HELD["to"]}\nCc: {HELD["cc"]}\n\n--- BODY ---\n'
             + HELD['body'].replace('\n', '<br>'))
     assert referent.compare(HELD, good, 'thread-ex-1') == []
-    bad = good.replace('rob@example.com', 'amy@example.com').replace('CSVs', 'files')
+    bad = good.replace('dale@example.com', 'amy@example.com').replace('CSVs', 'files')
     diffs = referent.compare(HELD, bad, 'thread-ex-9')
     assert any(d.startswith('to is amy@example.com') for d in diffs)
     assert 'it is on another thread' in diffs and 'the body is different' in diffs
@@ -311,7 +311,7 @@ def test_the_runs_prompt_carries_the_held_call_right_under_his_words(tmp_path):
     s.referent_note = referent.prompt_section([req])
     prompt = s.build_task_prompt('what do you think of that email?', [], task)
     assert prompt.index('THEIR MESSAGE') < prompt.index('THE ASK HE IS TALKING ABOUT') < prompt.index('RECENT CONVERSATION')
-    assert HELD['thread_id'] in prompt and 'pete@example.com' in prompt
+    assert HELD['thread_id'] in prompt and 'val@example.com' in prompt
     s.referent_note = ''
     assert 'THE ASK HE IS TALKING ABOUT' not in s.build_task_prompt('hello', [], task)
 
@@ -327,7 +327,7 @@ def test_where_after_a_newer_card_still_answers_the_draft_already_made(owner):
     owner.store._db.commit()
     s = owner_session(owner)
     assert run(owner, s, 'where is the draft?')
-    assert len(owner.mail.made) == 1 and 'rob@example.com' in said(s)[-1]
+    assert len(owner.mail.made) == 1 and 'dale@example.com' in said(s)[-1]
 
 
 def test_a_bare_yes_with_several_cards_keeps_the_newest_rule(owner):
