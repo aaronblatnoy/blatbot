@@ -659,3 +659,29 @@ def test_actual_gateway_transport_preserves_prepared_ask(manager, monkeypatch):
     monkeypatch.setattr(module.telegram, 'send_message', AsyncMock(return_value='fictional-message'))
     asyncio.run(gateway.send_to_contact('tg:fictional-owner', text, 'telegram', {'_prepared_exact': True}))
     assert module.telegram.send_message.call_args.args[1] == text
+
+
+def test_triage_keeps_good_rows_when_the_model_gets_some_wrong(monkeypatch):
+    import asyncio as _asyncio
+    from inkbox_claude.gate import prepare as _prepare
+    items = [{"key": "a", "title": "Lunch on Friday?"}, {"key": "b", "title": "Weekly digest"},
+             {"key": "c", "title": "Receipt"}, {"key": "d", "title": "Grades posted"}]
+    raw = ('{"items": [{"key": "a", "verdict": "act", "kind": "reply", "task": "Reply to Dana about Friday."},'
+           '{"key": "b", "verdict": "skip", "kind": "none", "task": ""},'
+           '{"key": "a", "verdict": "skip", "kind": "other"},'
+           '{"key": "zzz", "verdict": "act", "kind": "reply", "task": "x"},'
+           '{"key": "d", "verdict": "act", "kind": "other", "task": ""}]}')
+
+    async def fake(system, prompt):
+        return raw
+    monkeypatch.setattr(_prepare, "ask_model", fake)
+    monkeypatch.setattr(_prepare, "avoided", lambda store: set())
+
+    class M:
+        store = None
+    rows = {r["key"]: r for r in _asyncio.run(_prepare.triage(M(), "mail", items))}
+    assert rows["a"]["verdict"] == "act" and rows["a"]["kind"] == "reply"
+    assert rows["b"] == {"key": "b", "verdict": "skip", "kind": "other", "task": ""}
+    assert rows["c"]["verdict"] == "skip"
+    assert rows["d"]["verdict"] == "tell"
+    assert set(rows) == {"a", "b", "c", "d"}
