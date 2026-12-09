@@ -708,3 +708,13 @@ def test_prompt_names_the_items_own_google_account(monkeypatch):
     text = _prepare.prompt_for("mail", {"key": "stern-drive:xyz", "title": "Hi"}, "Reply.")
     assert 'user_google_email="owner@example.edu"' in text
     assert "user_google_email" not in _prepare.prompt_for("code", {"key": "pr:1"}, "Look.")
+
+
+def test_asks_name_the_sender_not_a_placeholder():
+    from inkbox_claude.gate import prepare as _prepare
+    mail = {"key": "corgi-google:1", "title": "Re: Thursday at 2:30", "detail": "Dana Whitfield <dana@example.org>"}
+    assert _prepare.item_who(mail, "corgi_mail") == "Dana Whitfield"
+    assert _prepare.item_words(mail, "corgi_mail") == "Re: Thursday at 2:30"
+    chat = {"key": "c:1", "title": "Dana Whitfield: can you send the deck tonight?", "detail": "Deal Team"}
+    assert _prepare.item_who(chat, "corgi_chat") == "Dana Whitfield"
+    assert _prepare.item_words(chat, "corgi_chat") == "can you send the deck tonight?"

@@ -337,14 +337,31 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
     return text
 
 
-def item_words(item: dict) -> str:
-    return ownertext.one_line(ownertext.scrub(". ".join(str(item.get(k) or "") for k in
-                             ("subject", "title", "gist", "detail") if item.get(k))), 280)
+MAIL_SOURCES = ("mail", "corgi_mail")
+CHAT_SOURCES = ("corgi_chat",)
+
+
+def item_words(item: dict, source: str = "") -> str:
+    if source in MAIL_SOURCES:
+        # Feed mail items carry the subject as title and the sender as detail.
+        keys = ("subject", "title", "gist")
+    elif source in CHAT_SOURCES:
+        title = str(item.get("title") or "")
+        said = title.split(":", 1)[1] if ":" in title else title
+        return ownertext.one_line(ownertext.scrub(said.strip()), 280)
+    else:
+        keys = ("subject", "title", "gist", "detail")
+    return ownertext.one_line(ownertext.scrub(". ".join(str(item.get(k) or "") for k in keys
+                                                         if item.get(k))), 280)
 
 
 def item_who(item: dict, source: str = "") -> str:
+    chat_sender = ""
+    if source in CHAT_SOURCES and ":" in str(item.get("title") or ""):
+        chat_sender = str(item["title"]).split(":", 1)[0]
     name = str(item.get("sender_name") or item.get("course_name") or item.get("from") or
-               item.get("sender") or (item.get("detail") if source in ("mail", "coursework") else "") or "")
+               item.get("sender") or chat_sender or
+               (item.get("detail") if source in MAIL_SOURCES + ("coursework",) else "") or "")
     parsed, address = parseaddr(name)
     if parsed:
         name = parsed
@@ -383,9 +400,11 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
         from .workactions import agent_line
         would, draft = agent_line(args), ""
     elif confirm["kind"] == "send":
-        if req.status["feed_source"] == "mail":
+        if req.status["feed_source"] in MAIL_SOURCES:
             server = str(item["key"]).split(":", 1)[0]
             account = server.removesuffix("-drive").removesuffix("-google").replace("-", " ").title()
+            if account == "Tamid":
+                account = "TAMID"
             would = f"{ASSISTANT} would send this reply from your {account} email"
         else:
             would = f"{ASSISTANT} would send this reply to {item_who(item, req.status['feed_source'])}"
@@ -396,7 +415,9 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
         would = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", would).strip()
         would = f"{ASSISTANT} would " + would[0].lower() + would[1:] if would else p["task"]
         draft = ""
-    text = ownertext.ask(item_who(item, req.status["feed_source"]), item_words(item),
+    group = str(item.get("detail") or "").split("\n", 1)[0] if req.status["feed_source"] in CHAT_SOURCES else ""
+    text = ownertext.ask(item_who(item, req.status["feed_source"]), item_words(item, req.status["feed_source"]),
+                         group=ownertext.one_line(group, 60),
                          would=would, revised=bool(p.get("revised")))
     # Do not clean, scrub, shorten, or rephrase the draft: these exact words are approved.
     if draft:

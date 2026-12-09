@@ -3995,7 +3995,7 @@ class GateSessionManager:
         status = req.status or {}
         if "prepare" in status:
             from .prepare import item_words
-            return item_words(status["prepare"]["item"])
+            return item_words(status["prepare"]["item"], status.get("feed_source", ""))
         if (status.get("admin_hold") or {}).get("ask"):
             return ownertext.scrub(status["admin_hold"]["ask"])
         _, _, original = ownertext.split_group_tag(req.original_message or "")
