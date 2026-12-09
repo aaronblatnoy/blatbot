@@ -40,6 +40,7 @@ from . import pages
 from . import schedrun
 from . import wording
 from . import permhook
+from . import workactions
 from .. import imagememory
 from .store import Request, sha256
 
@@ -648,9 +649,11 @@ class Executor:
         prepare_run = "prepare" in (req.status or {})
         feed_run = prepare_run or bool((req.status or {}).get("feed_source"))
         # Every unsolicited call is checked, including SDK-preapproved tools.
-        native_defer = prepare_run or feed_run or bool(_setting("GATE_NATIVE_DEFER"))
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
+        offered_work = workactions.offered_tools(req)
+        scoped_allowed += [t for t in offered_work if t not in scoped_allowed]
+        native_defer = prepare_run or feed_run or bool(_setting("GATE_NATIVE_DEFER"))
         if not _setting("GATE_ACCESS_ASKS"):
             scoped_allowed = [t for t in scoped_allowed if t != "mcp__host__request_access"]
         if req.schedule_id:
@@ -691,6 +694,9 @@ class Executor:
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
         tool_results: List[Dict[str, Any]] = []
+        # Shared with the host server: only output roots observed for this run and
+        # exact download paths returned by its tools may be copied into work.
+        run_output_dirs: List[str] = []
         parked_rejections: List[str] = []
         texts: List[str] = []
         denied_steps: List[Dict[str, Any]] = []
@@ -737,6 +743,17 @@ class Executor:
                 return PermissionResultDeny(message=runguard.refusal(req.id), interrupt=True)
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
+            if tool_name in (workactions.START_WORK, workactions.START_AGENT):
+                try:
+                    decision, reason, kind = permhook.decide(
+                        req, tool_name, input_data or {}, allowed_set, from_owner=from_owner,
+                        protected=self.protected, manager=self.manager, confirm_sends=confirm_sends,
+                        owner_handle=_is_owner_handle, read_dirs=run_output_dirs + workactions.read_dirs(req))
+                except Exception:
+                    return PermissionResultDeny(message="The work permission check failed. Nothing was started.")
+                if decision != "allow":
+                    denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": kind})
+                return PermissionResultAllow() if decision == "allow" else PermissionResultDeny(message=reason)
             if feed_run:
                 decision, reason, _kind = permhook.decide(
                     req, tool_name, input_data or {}, allowed_set, from_owner=True,
@@ -826,9 +843,12 @@ class Executor:
                 denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": "stopped"})
                 return permhook.hook_result("deny", runguard.refusal(req.id))
             try:
+                for path in permhook.run_read_dirs(input_data, allowed_set):
+                    if path not in run_output_dirs:
+                        run_output_dirs.append(path)
                 decision_record = {} if prepare_run else (req.status or {}).get("deferred_decision") or {}
                 pending_record = (req.status or {}).get("deferred") or {}
-                if (tool_use_id == decision_record.get("id") and tool_use_id not in consumed_decisions
+                if (name != workactions.START_AGENT and tool_use_id == decision_record.get("id") and tool_use_id not in consumed_decisions
                         and name == pending_record.get("name") and args == pending_record.get("input")):
                     consumed_decisions.add(tool_use_id)
                     decision = "allow" if decision_record.get("allow") else "deny"
@@ -842,7 +862,7 @@ class Executor:
                     req, name, args, allowed_set, from_owner=from_owner,
                     protected=self.protected, manager=self.manager,
                     confirm_sends=confirm_sends, owner_handle=_is_owner_handle,
-                    read_dirs=permhook.run_read_dirs(input_data, allowed_set)
+                    read_dirs=run_output_dirs + workactions.read_dirs(req)
                     # The files attached to the message this run answers, and only those.
                     + imagememory.attached_files((req.prompt or "").split("--- RECENT CONVERSATION", 1)[0])
                     # The record of work already done that this run is told to Read first.
@@ -858,7 +878,7 @@ class Executor:
                 return signature.hook_result(permhook.hook_result(decision, reason), name, args)
             except Exception as exc:
                 logger.warning("[gate] #%s permission hook failed: %s", req.id, exc)
-                if prepare_run:
+                if prepare_run or name in (workactions.START_WORK, workactions.START_AGENT):
                     return permhook.hook_result("deny", "Prepared tool check failed. End with nothing_to_send.")
                 # The old permission check still covers this one call.
                 native_defer = False
@@ -920,7 +940,8 @@ class Executor:
         memory_groups = graphmem.groups_for_request(getattr(self.manager, "store", None), req, bool(from_owner))
         host_server = hosttools.sdk_server(vault_prefixes=vault_prefixes, manager=self.manager,
                                            is_commander=bool(from_owner), memory_groups=memory_groups,
-                                           request=req, outcome_log=outcome_log, owner_asked=owner_asked)
+                                           request=req, outcome_log=outcome_log, owner_asked=owner_asked,
+                                           read_dirs=run_output_dirs)
         mcp_servers = self._mcp_servers_for(scoped_allowed, host_server)
         logger.info("[gate] #%s mcp servers: %s", req.id, sorted(mcp_servers.keys()))
         saved_session = resume_session
@@ -980,7 +1001,9 @@ class Executor:
             # Scheduled and feed runs start fresh and do not save a session key.
             resume=saved_session,
             can_use_tool=can_use,
-            hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[permission_hook])]} if native_defer else None,
+            hooks=({"PreToolUse": [HookMatcher(matcher=None, hooks=[permission_hook])]} if native_defer else
+                   {"PreToolUse": [HookMatcher(matcher="mcp__host__start_agent", hooks=[permission_hook])]}
+                   if workactions.START_AGENT in offered_work else None),
             max_turns=30,
             # The SDK's default is 1 MB per message from the CLI; one large tool result
             # (a page snapshot, a slide deck, a long listing) is bigger than that and
@@ -1047,6 +1070,11 @@ class Executor:
                                     parked_rejections.append(name)
                                 if name == "mcp__host__make_page" and not block.is_error:
                                     page_urls.extend(pages.urls_in(block.content))
+                                if not block.is_error:
+                                    workactions.note_download(req, name, block.content, self.manager)
+                                    for path in workactions.read_dirs(req):
+                                        if path not in run_output_dirs:
+                                            run_output_dirs.append(path)
                 elif isinstance(msg, ResultMessage):
                     sid = getattr(msg, "session_id", None)
                     if sid:
@@ -1080,13 +1108,29 @@ class Executor:
                         self._close_steer_queue(req.id)
             return final
 
+        def _with_agent_hold(out: Dict[str, Any]) -> Dict[str, Any]:
+            # The hook persists before returning its denial. Read that durable
+            # decision even when the SDK failed, or req is an older snapshot.
+            if not prepare_run:
+                fresh = req
+                get_request = getattr(getattr(self.manager, "store", None), "get_request", None)
+                if callable(get_request):
+                    try:
+                        fresh = get_request(req.id)
+                    except Exception:
+                        logger.warning("[gate] #%s could not reload a held agent confirmation", req.id)
+                confirm = ((fresh.status or {}).get("confirm") or {}) if fresh is not None else {}
+                if confirm.get("kind") == "agent" and confirm.get("tool") == workactions.START_AGENT:
+                    out.update(confirm=dict(confirm), held=True, ok=False, outcome="held")
+            return out
+
         def _finalize_exception(exc: Exception) -> Dict[str, Any]:
             if resume_session and (req.status or {}).get("deferred_decision") and not tool_calls:
                 logger.warning("[gate] #%s saved approval session could not resume: %s", req.id, exc)
-                return {"resume_failed": True, "error": str(exc), "ok": False}
+                return _with_agent_hold({"resume_failed": True, "error": str(exc), "ok": False})
             if continuation and resume_session and not tool_calls:
                 logger.warning("[gate] #%s saved session could not resume: %s", req.id, exc)
-                return {"resume_failed": True, "error": str(exc), "ok": False}
+                return _with_agent_hold({"resume_failed": True, "error": str(exc), "ok": False})
             logger.exception("executor failed for request %s", req.id)
             finished_at = time.time()
             error = str(exc)
@@ -1095,12 +1139,12 @@ class Executor:
             if quota_error:
                 self._quota_until = finished_at + QUOTA_COOLDOWN_SECONDS
                 self._quota_reset_text = reset_time
-            return {"ok": False, "error": error, "tool_calls": tool_calls, "raw": "\n".join(texts),
+            return _with_agent_hold({"ok": False, "error": error, "tool_calls": tool_calls, "raw": "\n".join(texts),
                     "stop": False, "result_line": "", "final_status": "", "note": "",
                     "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
                     "held": bool(held_send or held_destructive), "tool_results": tool_results,
                     "started_at": started_at, "finished_at": finished_at, "cost_usd": None,
-                    **({"quota_error": True, "reset_time": reset_time} if quota_error else {})}
+                    **({"quota_error": True, "reset_time": reset_time} if quota_error else {})})
 
         def _finalize(result: Any) -> Dict[str, Any]:
             finished_at = time.time()
@@ -1196,7 +1240,7 @@ class Executor:
                     elif kind == "access":
                         out["access_request"] = {"scopes": pending.input.get("access") or [],
                                                  "why": pending.input.get("why") or ""}
-                    return out
+                    return _with_agent_hold(out)
             ask = (req.status or {}).get("access_request")
             if ask:
                 out["access_request"] = ask
@@ -1212,7 +1256,7 @@ class Executor:
                 out["confirm"] = {"tool": held_destructive["tool"], "args": held_destructive["args"],
                                   "about": [raw or req.original_message], "kind": "destructive"}
                 out["ok"] = False
-            return out
+            return _with_agent_hold(out)
 
         eff_timeout_s = self.voice_timeout_s if req.mode == "voice" else self.timeout_s
         if prepare_run:

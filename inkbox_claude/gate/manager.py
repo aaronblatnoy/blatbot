@@ -2998,6 +2998,11 @@ class GateSessionManager:
         return s
 
     async def close_all(self) -> None:
+        work_tasks = list(getattr(self, "_work_tasks", {}).values())
+        for task in work_tasks:
+            task.cancel()
+        if work_tasks:
+            await asyncio.gather(*work_tasks, return_exceptions=True)
         if self._expiry_task:
             self._expiry_task.cancel()
         if self._schedule_task:
@@ -3395,6 +3400,12 @@ class GateSessionManager:
         and offer to run it again. It is not retried on its own: a half-finished run may
         already have changed something, and doing it twice is worse than asking."""
         try:
+            from . import workers
+            workers.recover_interrupted()
+            for approved in self.store.requests_in_state("approved"):
+                if ("prepare" not in (approved.status or {}) and
+                        (approved.status or {}).get("confirm", {}).get("tool") == "mcp__host__start_agent"):
+                    asyncio.create_task(self.perform_confirmed(approved))
             # "running" is a crash while the executor was mid-call. An "approved" row
             # stuck in that state is only ever a schedule request (an ordinary request
             # goes pending -> approved -> running in one call, with no gap a crash can
@@ -3467,13 +3478,19 @@ class GateSessionManager:
                 logger.exception("[gate] could not report interrupted request #%s", req.id)
 
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
-                               exact: bool = False) -> None:
+                               exact: bool = False, files: Optional[List[str]] = None) -> None:
         """A text to Aaron. `ask` is the request this text asks him about: it is kept on
         the outbox row, so a tapback or an inline reply on this very message answers that
         request (ask_pointed_at), with no number shown or typed."""
         extra = {"ask_request_id": int(ask)} if ask else {}
         if exact:
             extra["_prepared_exact"] = True
+        if files:
+            from .workactions import attachment_info
+            attach, named = attachment_info(files)
+            extra["generated_files"] = attach
+            if named:
+                text += "\n\nFiles above the attachment cap: " + ", ".join(named)
         conv = self.approver_conv
         if not conv and self.approver_telegram_id:
             # An instance with no iMessage line (Gondroid: Telegram only) reaches Aaron in his
@@ -4189,12 +4206,22 @@ class GateSessionManager:
         """A destructive call is waiting. Park the request as pending with the exact call
         stored, and text the owner what it is. '#N yes' performs that one call."""
         c = status["confirm"]
+        if c.get("tool") == "mcp__host__start_agent" and not c.get("prepared"):
+            from .workactions import agent_line
+            self.store.set_state(req.id, "pending", status=status)
+            self.store.set_thread(req.chat_id, "awaiting_aaron")
+            await self.send_to_approver(agent_line(c["args"]) + "\n\n" + ownertext.reply_handle(req.id),
+                                        kind="approval", ask=req.id, exact=True)
+            return
         if c.get("prepared"):
             from . import prepare
             self.store.set_state(req.id, "pending", status=status)
             self.store.set_thread(req.chat_id, "awaiting_aaron")
             req.status = status
-            await self.send_to_approver(await prepare.ask_text(self, req, c), kind="approval", ask=req.id, exact=True)
+            from .workactions import send_files
+            await send_files(self, await prepare.ask_text(self, req, c),
+                             status["prepare"].get("work", {}).get("files") or [],
+                             kind="approval", ask=req.id, exact=True)
             return
         self.store.set_state(req.id, "pending", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "awaiting_aaron")
@@ -4431,7 +4458,8 @@ class GateSessionManager:
             logger.info("[gate] #%s was stopped by Aaron; not performing its held call", req.id)
             return
         prepared = bool(c.get("prepared"))
-        if prepared:
+        agent = c.get("tool") == "mcp__host__start_agent"
+        if prepared or agent:
             from . import prepare
             if not self.store.begin_prepared_call(req.id):
                 return
@@ -4441,7 +4469,20 @@ class GateSessionManager:
             status = {"ok": False, "error": "no confirmed call on record", "summary": "no confirmed call on record", "raw": "", "tool_calls": []}
         else:
             # He has read it and said yes. That exact call runs, once, and nothing else.
-            if c["tool"] == outcomes.SEND_TOOL:
+            if agent:
+                from .workactions import perform_agent
+                if not hasattr(self, "_work_tasks"):
+                    self._work_tasks = {}
+                task = asyncio.current_task()
+                self._work_tasks[req.id] = task
+                try:
+                    status = await perform_agent(self, req, c["args"])
+                except Exception as exc:
+                    status = {"ok": False, "error": f"Agent failed ({type(exc).__name__})."}
+                finally:
+                    if self._work_tasks.get(req.id) is task:
+                        self._work_tasks.pop(req.id, None)
+            elif c["tool"] == outcomes.SEND_TOOL:
                 said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
                 sent = said.startswith(("Sent to", "Queued for"))
                 status = {"ok": sent, "summary": said, "raw": said, "tool_calls": [c["tool"]],
@@ -4452,11 +4493,18 @@ class GateSessionManager:
         ok = bool(status.get("ok"))
         if prepared:
             status = {**(req.status or {}), **status}
+            if not ok:
+                prepare.record(self.store, req.id, "failed")
         self.store.set_state(req.id, "done" if ok else "failed", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
         result = _clean_result(status.get("summary") or status.get("error") or "")
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
                        state="open" if req.schedule_id else ("done" if ok else "failed"))
+        if agent:
+            from .workactions import send_files
+            await send_files(self, result if ok else (result or "The agent could not finish."),
+                             status.get("files") or [])
+            return
         if prepared:
             from .prepare import item_who
             who = item_who(req.status["prepare"]["item"], req.status["feed_source"])
@@ -4538,12 +4586,18 @@ class GateSessionManager:
                 p["revised"] = True
                 p["change"] = note.strip()
                 p["previous"] = previous
+                if p.get("work", {}).get("files"):
+                    p["work_edit"] = note.strip()
                 status["prepare"] = p
                 status.pop("confirm", None)
-                prompt = prepare.prompt_for(status["feed_source"], p["item"], p["task"], previous, note.strip())
+                prompt = prepare.prompt_for(status["feed_source"], p["item"], p["task"], previous, note.strip(), kind=p["kind"])
                 self.store.revise_prompt(req.id, prompt)
                 self.store.set_state(req.id, "approved", status=status)
-                asyncio.create_task(self.execute(self.store.get_request(req.id), notify=False))
+                if p.get("work", {}).get("files"):
+                    from .workactions import revise_work
+                    await revise_work(self, self.store.get_request(req.id), note.strip())
+                else:
+                    asyncio.create_task(self.execute(self.store.get_request(req.id), notify=False))
                 return {"ok": True, "state": "approved", "error": ""}
             return {"ok": False, "state": req.state, "error": "That prepared ask needs yes, no, or edit."}
         if (req.status or {}).get("held_message"):
@@ -5419,7 +5473,7 @@ class GateSessionManager:
         if (req.status or {}).get("feed_source"):
             # No scope escalation, quota fallback, or approval path for unsolicited reads.
             return await self.executor.run(req, context=context, model=await self._pick_model(req),
-                                           from_owner=True, resume_session="")
+                                           from_owner=True, resume_session="", continuation=continuation)
         if (continuation or not self.jev_agent or req.schedule_id or (req.status or {}).get("followup_id")
                 or _chatfiles.image_paths(req.prompt or "")):
             model = await self._pick_model(req)
@@ -5715,6 +5769,9 @@ class GateSessionManager:
         if the fast timeout path already told the person something in the meantime."""
         fresh = self.store.get_request(req.id)
         req = fresh or req
+        held_agent = (req.status or {}).get("confirm") or {}
+        if held_agent.get("tool") == "mcp__host__start_agent":
+            status = {**(req.status or {}), **status, "confirm": held_agent}
         self._cancel_auto_followups(req.id, ["checkback"])
         if status.get("deferred") and status["deferred"].get("kind") == "ask":
             try:
@@ -5901,6 +5958,9 @@ class GateSessionManager:
         self.store.cancel_request(req.id, by=by)
         self.store.set_thread(req.chat_id, "idle")
         task = self._run_tasks.pop(req.id, None)
+        work_task = getattr(self, "_work_tasks", {}).get(req.id)
+        if work_task is not None and work_task is not asyncio.current_task():
+            work_task.cancel()
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
         try:
@@ -5988,6 +6048,10 @@ class GateSessionManager:
                 status = {"ok": False, "error": "could not continue the saved call", "tool_calls": []}
             if status is None:
                 return ""
+        fresh_work = self.store.get_request(req.id)
+        held_agent = ((fresh_work.status if fresh_work else {}) or {}).get("confirm") or {}
+        if held_agent.get("tool") == "mcp__host__start_agent":
+            status = {**(fresh_work.status or {}), **status, "confirm": held_agent}
         if "prepare" in (req.status or {}):
             from . import prepare
             await prepare.finish(self, req, status)

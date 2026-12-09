@@ -115,11 +115,13 @@ def base_dir() -> Path:
     return Path(os.getenv("GATE_DEV_DIR") or (Path.home() / "devwork"))
 
 
-def _timeout() -> float:
+def _timeout(env_var: str = "GATE_DEV_TIMEOUT_S", default: float = 45 * 60, *, value: Any = None) -> float:
     try:
-        return float(os.getenv("GATE_DEV_TIMEOUT_S") or 45 * 60)
-    except ValueError:
-        return 45 * 60.0
+        import math
+        seconds = float(value if value is not None else os.getenv(env_var) or default)
+        return seconds if math.isfinite(seconds) and seconds > 0 else float(default)
+    except (ValueError, TypeError):
+        return float(default)
 
 
 def _bin(name: str) -> str:
@@ -157,6 +159,10 @@ async def _run(cmd: list, cwd: Optional[str] = None, timeout: float = 300.0) -> 
         _kill(proc)
         await proc.wait()
         return 124, "", f"timed out after {int(timeout)}s"
+    except asyncio.CancelledError:
+        _kill(proc)
+        await proc.wait()
+        raise
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
@@ -277,6 +283,11 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None) -> DevResult:
             timed_out = True
             _kill(proc)
             out, _ = await proc.communicate()
+        except asyncio.CancelledError:
+            _kill(proc)
+            await proc.wait()
+            await _cleanup(mirror, wt)
+            raise
         text = (out or b"").decode(errors="replace")
         log_path.write_text(text)
         final = text

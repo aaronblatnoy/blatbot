@@ -3319,6 +3319,14 @@ class Store:
         """Reserve the item forever and the rolling-hour budget with its request, atomically."""
         from .manager import OWNER_THREAD
         now = time.time()
+        item_key = item["key"]
+        assignment_id = item.get("assignment_id") or None
+        if assignment_id is None and str(item.get("source") or "").lower() in (
+                "dropbox", "assignment", "assignments", "assignment_folder"):
+            assignment_id = item.get("item_id") if item.get("item_id") is not None else item.get("id")
+        if (source == "coursework" and kind == "submit" and str(item.get("course_id") or "").strip()
+                and str(assignment_id or "").strip()):
+            item_key = "assignment:" + json.dumps([str(item["course_id"]), str(assignment_id)], separators=(",", ":"))
         with self._lock:
             try:
                 if self._is_pg:
@@ -3327,7 +3335,7 @@ class Store:
                 else:
                     self._db.execute("BEGIN IMMEDIATE")
                 old = self._db.execute("SELECT request_id FROM prepared_actions WHERE source=? AND item_key=?",
-                                       (source, item["key"])).fetchone()
+                                       (source, item_key)).fetchone()
                 if old:
                     self._db.commit()
                     return None, "duplicate"
@@ -3347,7 +3355,7 @@ class Store:
                      json.dumps(scopes), prompt, sha256(prompt), "approved", now, now, task_id, json.dumps(status)))
                 rid = cur.lastrowid
                 self._db.execute("INSERT INTO prepared_actions(source,item_key,request_id,kind,created_at) "
-                                 "VALUES(?,?,?,?,?)", (source, item["key"], rid, kind, now))
+                                 "VALUES(?,?,?,?,?)", (source, item_key, rid, kind, now))
                 self._db.commit()
             except Exception:
                 self._db.rollback()
