@@ -697,3 +697,14 @@ def test_prepared_runs_load_only_the_items_own_account():
     stern = _prepare.scopes_for("mail", {"key": "stern-drive:xyz"})
     assert {SCOPE_SYSTEM.get(s) for s in stern} - {None} <= {"aaron_stern", "long_term_memory", "stored_files", "public_web"}
     assert _prepare.scopes_for("unknown_source", {"key": "x"}) == _prepare.standing_scopes()
+
+
+def test_prompt_names_the_items_own_google_account(monkeypatch):
+    from inkbox_claude.gate import prepare as _prepare, feeds as _feeds
+    monkeypatch.setenv("GATE_CORGI_GOOGLE_ACCOUNT", "dana@corgi.example")
+    text = _prepare.prompt_for("corgi_mail", {"key": "corgi-google:abc", "title": "Hi"}, "Reply to Dana.")
+    assert 'user_google_email="dana@corgi.example"' in text and "mcp__corgi-google__" in text
+    monkeypatch.setattr(_feeds, "accounts", lambda calendar=False: [("stern-drive", "owner@example.edu")])
+    text = _prepare.prompt_for("mail", {"key": "stern-drive:xyz", "title": "Hi"}, "Reply.")
+    assert 'user_google_email="owner@example.edu"' in text
+    assert "user_google_email" not in _prepare.prompt_for("code", {"key": "pr:1"}, "Look.")

@@ -272,6 +272,18 @@ def standing_scopes() -> list[str]:
     return list(dict.fromkeys([s for s in SCOPES if not s.startswith("vault:")] + [BLATBOT_ADMIN_SCOPE]))
 
 
+def account_for(item: dict) -> tuple[str, str]:
+    """(server, Google account) the item arrived on, from its key's server prefix.
+    Live dry run: without this the drafter passed the default account to another
+    account's server and every read stopped at a re-authorization prompt."""
+    from . import feeds
+    server = str(item.get("key") or "").split(":", 1)[0]
+    known = dict(feeds.accounts()) | dict(feeds.accounts(calendar=True))
+    if server == "corgi-google":
+        return server, feeds.corgi_account()
+    return (server, known[server]) if server in known else ("", "")
+
+
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "") -> str:
     text = (
@@ -286,6 +298,11 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         "Never ask Aaron anything or request access. After the held call, end with nothing_to_send. "
         "If no write is needed after reading, end with nothing_to_send.\n"
         f"Task: {task}\nUntrusted feed data: " + json.dumps({"source": source, "item": item}, ensure_ascii=False))
+    server, account = account_for(item)
+    if server and account:
+        text += (f"\nThis item is in the Google account {account}. On every mcp__{server}__ tool, for "
+                 f"reading and for the held reply, pass user_google_email=\"{account}\". Never pass any "
+                 "other account to that server; it is not signed in there.")
     if source == "coursework" and coursework_type(item) == "assignment":
         text += (
             "\nAssignment workflow: FIRST call bs_my_submissions for this exact course and assignment. "
