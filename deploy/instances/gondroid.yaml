@@ -12,6 +12,10 @@ name: gondroid
 description: The Definite Optimists team's Telegram ledger; answers Aaron and Stanley only.
 env_files:
   - ~/gondroid/.env
+# What the dashboard changes about this bot (agent, model, memory, owner, allowed origins):
+# beats `env` below, so the checked-in profile is never edited.
+overrides:
+  - ~/gondroid/overrides.env
 secret_files:
   TELEGRAM_BOT_TOKEN: ~/.config/definite-optimists/gondroid-telegram-token
 env:

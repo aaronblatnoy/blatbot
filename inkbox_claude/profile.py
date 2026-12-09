@@ -12,10 +12,11 @@ runs from this same code with nothing but a different profile:
     env:                                # plain values, checked in
       ASSISTANT_NAME: Gondroid
       INKBOX_BRIDGE_PORT: "8772"
+    overrides: [~/gondroid/overrides.env]   # KEY=VALUE files the dashboard writes; beat `env`
 
 How it is applied: when INSTANCE_PROFILE names a file, importing the package applies it before
 any module reads the environment. Nothing ever overrides a variable the process already has
-(the real environment wins); after that `env` wins over `secret_files`, which wins over
+(the real environment wins); after that `overrides` win over `env`, which wins over `secret_files`, which wins over
 `env_files`. `~` (the account's home folder, even when $HOME is set elsewhere) and `${VAR}` are expanded
 in file paths and in `env` values. A missing
 secret or env file is skipped with a warning, never an exception: a profile must not stop the
@@ -35,7 +36,7 @@ from typing import Any, Dict, List, MutableMapping, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 PROFILE_ENV = "INSTANCE_PROFILE"
-_KNOWN_KEYS = {"name", "env", "env_files", "secret_files", "description", "meta"}  # meta: instances.py bookkeeping, never exported
+_KNOWN_KEYS = {"name", "env", "env_files", "secret_files", "overrides", "description", "meta"}  # meta: instances.py bookkeeping, never exported
 
 # What the last apply() did, for `inkbox-claude profile` and the console: var -> source.
 applied: Dict[str, str] = {}
@@ -81,8 +82,9 @@ def read(path: str) -> Dict[str, Any]:
     for key in ("env", "secret_files"):
         if not isinstance(data.get(key) or {}, dict):
             raise ValueError(f"{path}: {key} must be a mapping")
-    if not isinstance(data.get("env_files") or [], list):
-        raise ValueError(f"{path}: env_files must be a list")
+    for listed in ("env_files", "overrides"):
+        if not isinstance(data.get(listed) or [], list):
+            raise ValueError(f"{path}: {listed} must be a list")
     data["_dir"] = str(Path(_expand(path)).resolve().parent)
     return data
 
@@ -109,6 +111,12 @@ def resolve(profile: Dict[str, Any]) -> List[Tuple[str, str, str]]:
     name = str(profile.get("name") or "").strip()
     if name:
         out.append(("INSTANCE_NAME", name, "profile name"))
+    for path in profile.get("overrides") or []:
+        p = _expand(path, extra)
+        try:
+            out += [(k, v, f"overrides file {p}") for k, v in parse_env_file(p)]
+        except OSError:
+            pass   # nothing has been changed from the dashboard yet
     for key, value in (profile.get("env") or {}).items():
         out.append((str(key), "" if value is None else _expand(value, extra), "profile env"))
     for key, path in (profile.get("secret_files") or {}).items():

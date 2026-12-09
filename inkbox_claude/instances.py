@@ -198,8 +198,12 @@ def _agent_env(agent: str, model: str) -> "tuple[str, str, Dict[str, Optional[st
 def options() -> Dict[str, Any]:
     """The choices the dashboard offers, each with whether it works on this server."""
     from . import agents
-    return {"memory": [{"key": k, **v, "available": k != "graph" or bool(graph_url()), "default": k == DEFAULT_MEMORY}
-                       for k, v in MEMORY.items()],
+    memory = [{"key": k, **v, "available": k != "graph" or bool(graph_url()), "default": k == DEFAULT_MEMORY}
+              for k, v in MEMORY.items()]
+    # The team brain is Gondroid's own memory service: offered to it alone, never to a new bot.
+    memory.append({"key": "brain", "title": "Team brain", "logo": "", "stamp": "memory", "only": "gondroid",
+                   "available": True, "default": False})
+    return {"memory": memory,
             "agent": agents.options(), "machine": __import__("inkbox_claude.machines", fromlist=["options"]).options()}
 
 
@@ -469,8 +473,26 @@ def slugify(name: str) -> str:
     return s[:24].strip("-")
 
 
+def builtin_env_path(slug: str) -> Path:
+    """Where the dashboard writes what it changes about a built-in bot: the env file Blatbot's
+    unit loads, and the overrides file Gondroid's profile lists (profile.py `overrides`)."""
+    return user_home() / slug / (".env" if slug == "blatbot" else "overrides.env")
+
+
+def _memory_choice(backend: str, graph_url_set: bool) -> str:
+    backend = (backend or "").strip().lower()
+    if backend == "do_brain":
+        return "brain"
+    if backend == "local":
+        return "local"
+    if backend in ("", "graphiti"):
+        return "graph" if graph_url_set else "none"
+    return "none"
+
+
 def builtins() -> List[Dict[str, Any]]:
-    """Blatbot and Gondroid, from their checked-in profiles. Never created over or removed."""
+    """Blatbot and Gondroid, from their checked-in profiles and what the dashboard changed
+    (builtin_env_path). Never created over or removed."""
     benv = user_home() / "blatbot" / ".env"
 
     def bval(key: str, default: str) -> str:
@@ -485,9 +507,10 @@ def builtins() -> List[Dict[str, Any]]:
             return default
     from . import agents as _agents
     bexec = bval("GATE_EXECUTOR", "claude")
+    owner = bval("OWNER_NAME", "Aaron Blatnoy")
     out = [{"slug": "blatbot", "title": "Blatbot", "unit": "blatbot", "port": int(os.getenv("BLATBOT_PORT") or 8771),
-            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": "Aaron Blatnoy",
-            "memory": "graph" if bval("GRAPHITI_URL", "") and bval("MEMORY_BACKEND", "graphiti") == "graphiti" else "none",
+            "folder": str(user_home() / "blatbot"), "builtin": True, "owner": owner,
+            "memory": _memory_choice(bval("MEMORY_BACKEND", "graphiti"), bool(bval("GRAPHITI_URL", ""))),
             "agent": "jev" if bexec == "jev" else "claude_code",
             "model": bval("DEEPSEEK_MODEL", "deepseek-chat") if bexec == "jev" else bval("CLAUDE_MODEL", "sonnet"),
             "machine": "black-sky"}]
@@ -496,12 +519,19 @@ def builtins() -> List[Dict[str, Any]]:
         try:
             from .profile import read
             env = read(str(gondroid)).get("env") or {}
+            over = builtin_env_path("gondroid")
+
+            def gval(key: str) -> str:
+                return _env_value(over, key) or str(env.get(key) or "")
+            gexec = gval("GATE_EXECUTOR") or "claude"
             out.append({"slug": "gondroid", "title": str(env.get("ASSISTANT_NAME") or "Gondroid"), "unit": "gondroid",
                         "port": int(env.get("INKBOX_BRIDGE_PORT") or 8772), "folder": str(user_home() / "gondroid"),
-                        "builtin": True, "owner": str(env.get("OWNER_NAME") or ""),
-                        "memory": "brain" if str(env.get("MEMORY_BACKEND") or "") == "do_brain" else "graph",
-                        "agent": "jev" if str(env.get("GATE_EXECUTOR") or "claude") == "jev" else "claude_code",
-                        "model": str(env.get("CLAUDE_MODEL") or "sonnet"), "machine": "black-sky"})
+                        "builtin": True, "owner": gval("OWNER_NAME"),
+                        "memory": "brain" if gval("MEMORY_BACKEND") == "do_brain" else
+                                  _memory_choice(gval("MEMORY_BACKEND"), bool(graph_url())),
+                        "agent": "jev" if gexec == "jev" else "claude_code",
+                        "model": (gval("DEEPSEEK_MODEL") or "deepseek-chat") if gexec == "jev" else (gval("CLAUDE_MODEL") or "sonnet"),
+                        "machine": "black-sky"})
         except Exception:  # noqa: BLE001
             pass
     return out
@@ -979,12 +1009,76 @@ def driver_of(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Any:
 
 # -- change a bot later ------------------------------------------------------------------------
 
-def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", machine: str = "",
+def _builtin_updates(inst: Dict[str, Any], memory: str, agent: str, model: str, owner: str) -> Dict[str, Optional[str]]:
+    """The env changes for a built-in bot's new memory, agent, model or owner. None drops a key,
+    so the checked-in default shows through again."""
+    out: Dict[str, Optional[str]] = {}
+    slug = inst["slug"]
+    memory = (memory or "").strip().lower()
+    if memory and memory != inst.get("memory"):
+        if memory == "brain":
+            if slug != "gondroid":
+                raise InstanceError("The team brain is Gondroid's own memory.")
+            out.update({"MEMORY_BACKEND": "do_brain", "GRAPHITI_GROUP": None, "MEMORY_LOCAL_PATH": None})
+        elif memory == "graph":
+            if not graph_url():
+                raise InstanceError("No graph service on this server.")
+            out.update({"MEMORY_BACKEND": "graphiti", "MEMORY_LOCAL_PATH": None,
+                        "GRAPHITI_GROUP": None if slug == "blatbot" else graph_group(slug)})
+            if slug != "blatbot":
+                out["GRAPHITI_URL"] = graph_url()
+        elif memory == "local":
+            out.update({"MEMORY_BACKEND": "local", "MEMORY_LOCAL_PATH": f"{inst['folder']}/memory.db", "GRAPHITI_GROUP": None})
+        elif memory == "none":
+            out.update({"MEMORY_BACKEND": "none", "MEMORY_LOCAL_PATH": None, "GRAPHITI_GROUP": None})
+        else:
+            raise InstanceError("No such memory choice.")
+    agent = (agent or "").strip().lower()
+    model = (model or "").strip()
+    if agent or model:
+        new_agent = agent or str(inst.get("agent") or "claude_code")
+        new_model = model or (str(inst.get("model") or "") if new_agent == inst.get("agent") else "")
+        new_agent, new_model, a_env = _agent_env(new_agent, new_model)
+        if (new_agent, new_model) != (inst.get("agent"), inst.get("model")):
+            out.update(a_env)
+    owner = " ".join(str(owner or "").split())
+    if owner and owner != inst.get("owner"):
+        if not NAME_RE.match(owner):
+            raise InstanceError("That does not look like a name.")
+        out.update({"OWNER_NAME": owner, "OWNER_FIRST_NAME": owner.split()[0]})
+    return out
+
+
+def _restart_soon(inst: Dict[str, Any], runner: Runner, delay: int = 3) -> None:
+    """Restart a built-in bot a moment from now, from outside its own process: the request
+    that asked for it (served by the bot itself, for Blatbot) is answered first."""
+    res = runner(["systemd-run", "--user", "--collect", f"--unit=reload-{inst['slug']}-{int(time.time())}",
+                  f"--on-active={delay}", "systemctl", "--user", "restart", inst["unit"]])
+    if res.returncode != 0:
+        raise InstanceError(f"The restart could not be scheduled: {(res.stderr or res.stdout).strip()[:200]}")
+
+
+def _configure_builtin(inst: Dict[str, Any], memory: str, agent: str, model: str, owner: str,
+                       runner: Runner) -> Dict[str, Any]:
+    updates = _builtin_updates(inst, memory, agent, model, owner)
+    if not updates:
+        return status(inst, runner)
+    path = builtin_env_path(inst["slug"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _set_env_lines(path, updates)
+    _restart_soon(inst, runner)
+    row = status(find(inst["slug"]) or inst, runner)
+    row["restarting"] = True
+    return row
+
+
+def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", machine: str = "", owner: str = "",
               runner: Optional[Runner] = None, wait_s: float = 60.0,
               health_fn: Optional[Callable[[int], bool]] = None) -> Dict[str, Any]:
-    """Change a created bot's choices and restart it on them. Built-in bots are never changed
-    here. A memory change starts the new memory empty; the old one is kept until removal. A
-    machine change moves the whole bot (move)."""
+    """Change a bot's choices and restart it on them. A memory change starts the new memory
+    empty; the old one is kept until removal. A machine change moves the whole bot (move); a
+    built-in bot stays on its own machine. Built-in bots keep their changes beside their own
+    env file (builtin_env_path) and restart a moment after the answer."""
     runner = runner or _run
     health_fn = health_fn or health
     if machine:
@@ -995,7 +1089,7 @@ def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", 
     if inst is None:
         raise InstanceError("No such instance.")
     if inst.get("builtin"):
-        raise InstanceError(f"{inst['title']} is built in and cannot be changed here.")
+        return _configure_builtin(inst, memory, agent, model, owner, runner)
     import yaml
     path = Path(inst["profile"])
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -1030,6 +1124,13 @@ def configure(slug: str, *, memory: str = "", agent: str = "", model: str = "", 
                     env[k] = v
             meta["agent"], meta["model"] = new_agent, new_model
             changed = True
+    owner = " ".join(str(owner or "").split())
+    if owner and owner != meta.get("owner"):
+        if not NAME_RE.match(owner):
+            raise InstanceError("That does not look like a name.")
+        meta["owner"] = owner
+        env["OWNER_NAME"], env["OWNER_FIRST_NAME"] = owner, owner.split()[0]
+        changed = True
     if not changed:
         return status(find(inst["slug"]) or inst, runner)
     drv_c = driver_of(inst)

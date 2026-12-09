@@ -12,6 +12,8 @@ import yaml
 
 from inkbox_claude import instances, profile
 
+ROOT_APP = Path(__file__).resolve().parent.parent
+
 
 @pytest.fixture()
 def root(tmp_path, monkeypatch):
@@ -257,7 +259,48 @@ def test_configure_changes_memory_and_restarts(root):
     assert stat.S_IMODE((root / "changer" / ".env").stat().st_mode) == 0o600
     assert instances.find("changer")["graph_used"] is True
     with pytest.raises(instances.InstanceError):
-        instances.configure("blatbot", memory="none", runner=sd)
+        instances.configure("blatbot", machine="sandbox", runner=sd)   # a built-in bot stays where it runs
+
+
+def test_builtin_bot_settings_are_changed_beside_its_env_and_restart_later(root, monkeypatch):
+    monkeypatch.setattr(instances, "app_dir", lambda: ROOT_APP)
+    (root / "gondroid").mkdir()
+    with open(root / "blatbot" / ".env", "a") as fh:
+        fh.write("GRAPHITI_URL=http://127.0.0.1:8009\n")
+    sd = FakeSystemd()
+    row = instances.configure("blatbot", model="opus", owner="Pat Example", memory="none", runner=sd)
+    assert row["restarting"] is True
+    env = dict(profile.parse_env_file(str(root / "blatbot" / ".env")))
+    assert env["CLAUDE_MODEL"] == "opus" and env["OWNER_NAME"] == "Pat Example" and env["OWNER_FIRST_NAME"] == "Pat"
+    assert env["MEMORY_BACKEND"] == "none" and env["CLAUDE_CODE_OAUTH_TOKEN"] == "x"      # other lines untouched
+    assert any(c[:3] == ["systemd-run", "--user", "--collect"] and c[-1] == "blatbot" for c in sd.calls)
+    assert not any(c[:3] == ["systemctl", "--user", "restart"] for c in sd.calls)         # never from its own process
+    blat = instances.find("blatbot")
+    assert (blat["model"], blat["owner"], blat["memory"]) == ("opus", "Pat Example", "none")
+    # Gondroid keeps its changes in its overrides file, which its profile lists; the profile is untouched.
+    row = instances.configure("gondroid", agent="jev", runner=sd)
+    over = dict(profile.parse_env_file(str(root / "gondroid" / "overrides.env")))
+    assert over["GATE_EXECUTOR"] == "jev" and over["DEEPSEEK_MODEL"] == "deepseek-chat"
+    assert instances.find("gondroid")["agent"] == "jev"
+    instances.configure("gondroid", memory="local", runner=sd)
+    assert instances.find("gondroid")["memory"] == "local"
+    instances.configure("gondroid", memory="brain", runner=sd)
+    assert instances.find("gondroid")["memory"] == "brain"
+    with pytest.raises(instances.InstanceError):
+        instances.configure("blatbot", memory="brain", runner=sd)
+    with pytest.raises(instances.InstanceError):
+        instances.configure("blatbot", model="not-a-model", runner=sd)
+    assert instances.configure("blatbot", model="opus", runner=sd).get("restarting") is None   # no change, no restart
+
+
+def test_owner_of_a_created_bot_is_changed(root):
+    sd = FakeSystemd()
+    instances.create("Holder", runner=sd, wait_s=1)
+    row = instances.configure("holder", owner="Sam Example", runner=sd, wait_s=1)
+    assert row["owner"] == "Sam Example"
+    assert _env(root, "holder")["OWNER_NAME"] == "Sam Example"
+    with pytest.raises(instances.InstanceError):
+        instances.configure("holder", owner="x;rm -rf", runner=sd, wait_s=1)
 
 
 def test_remove_purges_only_a_bot_group(root):
