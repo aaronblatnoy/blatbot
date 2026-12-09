@@ -529,6 +529,7 @@ BLATBOT_ADMIN_TOOLS: List[str] = [
     "mcp__host__admin_set_setting",
     "mcp__host__admin_list_roles",
     "mcp__host__admin_set_role_scopes",
+    "mcp__host__admin_create_role",
     "mcp__host__admin_set_person_role",
     "mcp__host__admin_schedule",
     "mcp__host__admin_set_chat_mode",

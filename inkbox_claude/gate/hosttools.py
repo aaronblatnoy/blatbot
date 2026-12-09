@@ -833,6 +833,10 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _admin_set_role_scopes(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await admin_set_role_scopes(args, manager, is_commander)}]}
 
+    @tool("admin_create_role", ADMIN_CREATE_ROLE_DESCRIPTION, ADMIN_CREATE_ROLE_SCHEMA)
+    async def _admin_create_role(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await admin_create_role(args, manager, is_commander)}]}
+
     @tool("admin_set_person_role", ADMIN_SET_PERSON_ROLE_DESCRIPTION, ADMIN_SET_PERSON_ROLE_SCHEMA)
     async def _admin_set_person_role(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await admin_set_person_role(args, manager, is_commander)}]}
@@ -890,7 +894,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _vault_search, _vault_read, _vault_list, _memory_search,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
-             _admin_list_roles, _admin_set_role_scopes, _admin_set_person_role,
+             _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access]
     from . import coderead
 
@@ -1303,6 +1307,21 @@ ADMIN_SET_ROLE_SCOPES_SCHEMA = {"type": "object", "required": ["role", "scopes"]
     "scopes": {"type": "array", "items": {"type": "string"},
                "description": "the complete scope list this role should hold after the change"}}}
 
+ADMIN_CREATE_ROLE_DESCRIPTION = (
+    f"CREATE A {_ASSISTANT_UPPER} ROLE (console Roles page), or add access to one that already exists, and "
+    "optionally put people in it: use this whenever Aaron asks to give someone a role that does not exist yet "
+    "('give him a tamid quant role'). Asking again changes nothing. scopes: the narrowest read-level scopes that "
+    "fit the role, or memory:chat:<group chat id> so its holders can ask about what was said in that group; "
+    "never one of Aaron's own accounts, never an owner-only or patient-data scope (refused). Commander-only."
+)
+ADMIN_CREATE_ROLE_SCHEMA = {"type": "object", "required": ["role"], "properties": {
+    "role": {"type": "string", "description": "the new role's name, one to four words, e.g. tamid quant"},
+    "scopes": {"type": "array", "items": {"type": "string"},
+               "description": "scope names (or memory:chat:<chat id>) the role holds; added to any it already has"},
+    "people": {"type": "array", "items": {"type": "string"},
+               "description": "people to add to the role, by display name or a contact value"},
+    "note": {"type": "string", "description": "what the role is for, shown on the console"}}}
+
 ADMIN_SET_PERSON_ROLE_DESCRIPTION = (
     "SET ONE PERSON'S ROLE (console People page) by their display name or a contact value (email, phone, "
     "Telegram id). Refused if it would add or remove the commander role, or if the name matches more than "
@@ -1462,6 +1481,35 @@ def _match_people(manager: Any, text: str) -> List[Dict[str, Any]]:
         if want in hay:
             out.append(p)
     return out
+
+
+async def admin_create_role(args: Dict[str, Any], manager: Any, is_commander: bool = False) -> str:
+    refusal = _commander_only(is_commander)
+    if refusal:
+        return refusal
+    from . import rolework
+    role = " ".join(str(args.get("role") or "").lower().split())
+    scopes = [str(s) for s in (args.get("scopes") or []) if str(s).strip()]
+    try:
+        rolework.ensure_role(manager.store, role, scopes, note=str(args.get("note") or "")[:200])
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    lines = []
+    for ref in (args.get("people") or [])[:10]:
+        person, names = rolework.resolve_person(manager.store, str(ref))
+        if person is None:
+            lines.append(f"ERROR: {ref!r} matches {', '.join(names) if names else 'nobody in People'}")
+            continue
+        from .store import role_names as _role_names
+        if role not in _role_names(person.get("role")):
+            rolework._assign_by_id(manager.store, person, role)
+        lines.append(rolework.confirm_line(manager.store, person_name=person.get("display") or str(ref),
+                                           role=role, said=str(args.get("role") or ""), changed=True))
+    if not lines:
+        row = next(r for r in manager.store.roles() if r["name"] == role)
+        what = rolework.scope_words(manager.store, list(row.get("scopes") or []))
+        lines.append(f"{role}: " + (f"its holders can ask about {what}." if what else "holds no access yet."))
+    return "\n".join(lines)
 
 
 async def admin_set_person_role(args: Dict[str, Any], manager: Any, is_commander: bool = False) -> str:

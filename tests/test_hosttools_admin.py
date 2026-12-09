@@ -226,7 +226,7 @@ def test_admin_set_person_role_refuses_ambiguous_match(tmp_path):
     p2 = m.store.create_person(display="Alex Kim")
     m.store.add_contact(p2["id"], "email", "alex.kim@example.com")
     out = run(hosttools.admin_set_person_role({"person": "alex", "role": "general"}, m, True))
-    assert out == "alex could be Alex Kim or Alex Lee. Say the full name."
+    assert out == "Which alex: Alex Kim or Alex Lee?"
 
 
 def test_admin_set_person_role_refuses_unknown_person(tmp_path):

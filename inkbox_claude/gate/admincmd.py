@@ -102,7 +102,7 @@ _PATTERNS: List[Any] = [(a, re.compile(p, re.I)) for a, p in [
     ("group_role", r"^make everyone in (?P<group>.+?) (?:an?|the) (?P<role>.+?)(?: role)?$"),
     ("group_role", r"^give everyone in (?P<group>.+?) (?:the|an?) (?P<role>.+?) role$"),
     ("role_create", r"^(?:create|make|add|start) (?:me )?(?:a |an |a new |an new |the )?(?:new )?role (?:called|named|for) " + _NAME_RE + r"$"),
-    ("role_create", r"^(?:create|make|add) (?:a |an )?(?:new )?" + _NAME_RE + r" role$"),
+    ("role_create", r"^(?:create|add) (?:a |an )?(?:new )?" + _NAME_RE + r" role$"),
     ("role_create", r"^new role[: ] ?" + _NAME_RE + r"$"),
     ("schedules_pause_all", r"^pause (?:all|every|all of|all of my|all of your) (?:my |your )?schedules?$"),
     ("schedules_resume_all", r"^(?:resume|unpause|restart|turn back on) (?:all|every|all of|all of my|all of your) (?:my |your )?schedules?$"),
@@ -225,6 +225,9 @@ def match(text: str, store: Any) -> Optional[Dict[str, Any]]:
             name = (g.get("name") or "").strip()
             if not name or name.lower() in ("new", "a", "an", "the") or " role" in name.lower():
                 continue
+            from . import rolework
+            if rolework.points_into_thread(name, store) and accesscmd.resolve_role(store, name) is None:
+                continue        # "marcos that", "one": settled with the thread instead
         return {"action": action, **g}
     return None
 

@@ -767,8 +767,7 @@ def truly_read_only(scope: str) -> bool:
 NO_ROLE = "no role"
 ASKS_FIRST = "asks you before doing anything"
 COMMANDER_NOT_FROM_CHAT = "Commander stays with you alone; that does not change from chat."
-ABILITY_UNKNOWN = ('I can\'t tell which access that is. Say it in plain words, like "read the TAMID '
-                   'calendar" or "Corgi access".')
+ABILITY_UNKNOWN = "I can't tell which access that is."
 MODE_UNKNOWN = "The modes are natural, mention and silent."
 
 MODE_MEANING = {
@@ -831,11 +830,12 @@ def commander_fixed(name: str) -> str:
 
 
 def person_not_found(text: str) -> str:
-    return f"No one called {' '.join(str(text or '').split())} is in People yet."
+    name = ' '.join(str(text or '').split())
+    return f"No one called {name} is in People yet." if name else "Who is that for?"
 
 
 def person_ambiguous(text: str, names: List[str]) -> str:
-    return f"{' '.join(str(text or '').split())} could be {_and_list(sorted(names), 'or')}. Say the full name."
+    return f"Which {' '.join(str(text or '').split())}: {_and_list(sorted(names), 'or')}?"
 
 
 def role_unknown(text: str, roles: List[str]) -> str:
@@ -952,7 +952,7 @@ def guide_overview(examples: List[str]) -> str:
 
 
 def undo_line(phrase: str) -> str:
-    return f'To undo, say: {phrase}'
+    return f'To undo: {phrase}'
 
 
 def setting_allowed_text(row: Dict[str, Any]) -> str:
@@ -973,12 +973,11 @@ def setting_allowed_text(row: Dict[str, Any]) -> str:
 
 def setting_invalid(label: str, row: Dict[str, Any], example: str) -> str:
     """A value the setting does not accept: what it takes, and the phrase to type."""
-    return f"{label} takes {setting_allowed_text(row)}. Try: {example}"
+    return f"{label} takes {setting_allowed_text(row)}."
 
 
 def setting_unknown_guided(text: str) -> str:
-    return (f"I don't have a setting called {' '.join(str(text or '').split())}. "
-            f"Say settings and I will list what I have.")
+    return f"I don't have a setting called {' '.join(str(text or '').split())}."
 
 
 def role_line(name: str, scopes: Any, members: int, *, created: bool = False, old_scopes: Any = None) -> str:
@@ -996,8 +995,7 @@ def role_line(name: str, scopes: Any, members: int, *, created: bool = False, ol
 
 
 def role_name_invalid(text: str) -> str:
-    return ("A role name is one to four words, like interns or board advisors. "
-            'Try: create a role called interns')
+    return "What should the role be called?"
 
 
 def role_name_taken(name: str) -> str:
