@@ -18,6 +18,8 @@ from inkbox_claude.gate import codework, devwork, handoff, learned, permhook, pr
 from test_codework import OWNER, fake_github, group_request, owner_is  # noqa: F401
 from test_prepare import manager  # noqa: F401
 
+REAL_CHECK = prepare.check     # the autouse fixture below replaces it for the flow tests
+
 FINDING = ("sign-in is gated by the tail-api database (`access_list`) and the club site member list, not by "
            "anything in tail-web, so there is no code change to make here; granting access needs a database row "
            "added outside this worktree, or an entry in the club site member list for the current semester")
@@ -278,3 +280,22 @@ def test_nothing_in_this_path_makes_a_goal(manager, monkeypatch, fake_github):
     except Exception:
         rows = 0
     assert rows == 0
+
+
+def test_the_check_before_the_card_sees_what_the_coding_run_found(manager, monkeypatch):
+    seen = {}
+
+    async def model(system, prompt):
+        seen["system"], seen["data"] = system, json.loads(prompt)
+        return '{"completes": true, "why": "adds her to the member list"}'
+    monkeypatch.setattr(prepare, "ask_model", model)
+    monkeypatch.setattr(prepare.settings, "get", lambda k: True if k == "PREPARE_CHECK" else None)
+    p = {"task": "Grant this as a data change: a login", "kind": handoff.KIND,
+         "item": {"finding": FINDING, "where": "the member list", "change": CHANGE}}
+    out = asyncio.run(handoff_check(p))
+    assert out["ok"] and seen["data"]["coding_run_found"]["finding"] == FINDING
+    assert "coding_run_found" in seen["system"]
+
+
+async def handoff_check(p):
+    return await REAL_CHECK(handoff.SOURCE, p, {"tool": WRITE, "args": ARGS})
