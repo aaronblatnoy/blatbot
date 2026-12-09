@@ -191,6 +191,25 @@ def test_code_state_and_failed_checks(monkeypatch):
     assert len(result) == 2 and 'merged' in result[0]['detail']
 
 
+def test_code_skips_old_and_superseded_failures(monkeypatch):
+    now = 1796800000  # 2026-12-09
+    def run(i, wf, branch, conclusion, when):
+        return {'id': i, 'workflow_id': wf, 'name': f'wf{wf}', 'head_branch': branch,
+                'conclusion': conclusion, 'created_at': when, 'updated_at': when}
+    data = {'gh_list_repos': [{'name': 'app'}],
+            'gh_list_pull_requests': [],
+            'gh_list_workflow_runs': {'workflow_runs': [
+                run(1, 1, 'main', 'failure', '2026-10-29T20:00:32Z'),   # weeks old
+                run(2, 2, 'main', 'success', '2026-12-09T01:00:00Z'),   # newest on its lane
+                run(3, 2, 'main', 'failure', '2026-12-08T23:00:00Z'),   # replaced by run 2
+                run(4, 3, 'main', 'failure', '2026-12-09T02:00:00Z'),   # recent and newest
+            ]}}
+    async def call(tool, args): return json.dumps(data[tool.split('__')[-1]])
+    monkeypatch.setattr(feeds, 'call', call)
+    result = asyncio.run(feeds.code(now))
+    assert [i['key'] for i in result] == ['ci:app:4:1']
+
+
 def test_handler_read_only_quiet(setup, monkeypatch):
     monkeypatch.setenv('GATE_PREPARE', '0')  # The legacy notification path remains available.
     _, store, _, _ = setup
