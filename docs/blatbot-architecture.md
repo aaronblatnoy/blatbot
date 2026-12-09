@@ -314,7 +314,8 @@ loop. Each step is one TypeSafe request:
 
 Code owns the loop, the schemas (read live from each MCP server), and every call.
 Inkbox tools are called in-process; Google and site-admin servers are started
-once per request from the same `~/.claude.json` config Claude Code uses. Rules:
+once per request from the same config Claude Code is given: the bot's own connection
+registry (`gate/registry.py`, `<CONNECTIONS_HOME>/servers.json`, claude_code adapter). Rules:
 read before write; a step that would repeat identically means the work is done;
 a tool failing twice, an unfillable required argument, or a give-up ends the run
 as FAILED. With `GATE_EXECUTOR_FALLBACK=claude` (default) a failed run that made

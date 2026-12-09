@@ -25,7 +25,7 @@ Hard rules (enforced here, whatever surface asked):
   - A connection's scopes are explicit_only and belong to no role, so adding one widens
     nothing for anyone else. Its write tools are a write scope (read: false), so the existing
     pause-for-yes rules (jevagent.is_destructive, permhook) apply to them unchanged.
-  - An existing connection (anything in ~/.claude.json or scopes.yaml) is never changed or
+  - An existing connection (the bot's registry, gate/registry.py, or scopes.yaml) is never changed or
     removed here.
 """
 
@@ -192,10 +192,11 @@ def secret_var(name: str) -> str:
 
 
 def existing_servers() -> Dict[str, Dict[str, Any]]:
-    """Servers this instance already had before any connection was added (~/.claude.json)."""
+    """Servers this instance already had before any connection was added: its connection
+    registry (gate/registry.py), or ~/.claude.json while it has none."""
     try:
-        with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as fh:
-            return dict((json.load(fh) or {}).get("mcpServers") or {})
+        from . import registry
+        return dict(registry.harness_config("claude_code"))
     except Exception:  # noqa: BLE001
         return {}
 
@@ -907,7 +908,7 @@ async def report_back(manager: Any, rec: Dict[str, Any], res: Dict[str, Any]) ->
                        record=True, kind="reply", hold_exempt=True)
 
 
-# Names and logo domains for the connections set up by hand (~/.claude.json + scopes.yaml).
+# Names and logo domains for the connections set up by hand (gate/registry.py + scopes.yaml).
 BUILTIN_META: Dict[str, Dict[str, str]] = {
     "tamid-drive": {"title": "TAMID Google", "logo": "google.com"},
     "stern-drive": {"title": "Stern Google", "logo": "google.com"},
