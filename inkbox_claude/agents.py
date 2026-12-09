@@ -9,6 +9,9 @@ the agent is the part that does the work of an approved request. Each driver say
   keys                 the secrets it needs in the bot's own env file (entered on the dashboard)
   signin               how a person signs it in: "claude" (the CLI's own sign-in, per bot HOME)
                        or "keys" (the keys above)
+  holds_writes         True: the agent runs every write through the gateway's permission hook, so
+                       a write can be held for Aaron's yes. Only such an agent may run a bot; an
+                       agent CLI without it (installable in the runner terminal) is never offered.
 
 A bot's profile carries GATE_AGENT (the driver key) plus whatever the driver's env() sets. The
 gateway reads GATE_EXECUTOR as before, so Blatbot and Gondroid (which set no GATE_AGENT) run
@@ -28,13 +31,13 @@ from typing import Any, Dict, List, Optional
 DRIVERS: Dict[str, Dict[str, Any]] = {
     "claude_code": {
         "title": "Claude Code", "logo": "claude.ai", "executor": "claude",
-        "model_var": "CLAUDE_MODEL", "models": ["sonnet", "opus", "haiku"], "default_model": "sonnet",
-        "keys": [], "signin": "claude",
+        "model_var": "CLAUDE_MODEL", "models": ["sonnet", "opus", "haiku", "fable"], "default_model": "sonnet",
+        "keys": [], "signin": "claude", "holds_writes": True,
     },
     "jev": {
         "title": "Jev", "logo": "typesafe.ai", "executor": "jev",
         "model_var": "DEEPSEEK_MODEL", "models": ["deepseek-chat", "deepseek-reasoner"], "default_model": "deepseek-chat",
-        "keys": ["TYPESAFE_API_KEY", "DEEPSEEK_API_KEY"], "signin": "keys",
+        "keys": ["TYPESAFE_API_KEY", "DEEPSEEK_API_KEY"], "signin": "keys", "holds_writes": True,
     },
 }
 DEFAULT = "claude_code"
@@ -43,7 +46,8 @@ KEY_LOGOS = {"TYPESAFE_API_KEY": "typesafe.ai", "DEEPSEEK_API_KEY": "deepseek.co
 
 
 def get(key: str) -> Optional[Dict[str, Any]]:
-    return DRIVERS.get(str(key or "").strip().lower())
+    d = DRIVERS.get(str(key or "").strip().lower())
+    return d if d and d.get("holds_writes") else None
 
 
 def env(key: str, model: str = "") -> Dict[str, Optional[str]]:
@@ -77,7 +81,7 @@ def options() -> List[Dict[str, Any]]:
     return [{"key": k, "title": d["title"], "logo": d["logo"], "models": list(d["models"]),
              "default_model": d["default_model"], "signin": d["signin"],
              "keys": [{"name": k, "title": KEY_TITLES.get(k, k), "logo": KEY_LOGOS.get(k, "")} for k in d["keys"]],
-             "available": True, "default": k == DEFAULT} for k, d in DRIVERS.items()]
+             "available": True, "default": k == DEFAULT} for k, d in DRIVERS.items() if d.get("holds_writes")]
 
 
 def running() -> str:

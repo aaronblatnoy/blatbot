@@ -337,7 +337,14 @@ def save(defs: Dict[str, Dict[str, Any]], secrets: Dict[str, str]) -> None:
 def import_claude_json(names: Optional[List[str]] = None, *, replace: bool = False) -> Dict[str, Any]:
     """Copy servers from Claude Code's config into this bot's registry. Existing definitions are
     kept unless `replace`. Never imports a patient-data server or an in-process name."""
-    source_servers = claude_json_servers()
+    return import_servers(claude_json_servers(), names, replace=replace)
+
+
+def import_servers(source_servers: Dict[str, Any], names: Optional[List[str]] = None, *,
+                   replace: bool = False) -> Dict[str, Any]:
+    """Copy Claude Code-shaped server entries (name -> entry, from any of its config scopes) into
+    this bot's registry, by the same rules as import_claude_json."""
+    source_servers = dict(source_servers or {})
     defs = definitions() or {}
     secrets = _secrets()
     summary: Dict[str, Any] = {"imported": [], "kept": [], "refused": [], "skipped": [], "unknown": []}

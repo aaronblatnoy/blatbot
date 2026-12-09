@@ -630,7 +630,9 @@ def signed_in(inst: Dict[str, Any], runner: Optional[Runner] = None) -> bool:
     elif {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} & set(env_names(inst)):
         return True
     if inst.get("builtin"):
-        return (user_home() / ".claude" / ".credentials.json").exists() if inst["slug"] == "blatbot" else False
+        # The CLI's own sign-in in the bot's HOME (the runner terminal can make one).
+        home = user_home() if inst["slug"] == "blatbot" else folder / "home"
+        return (home / ".claude" / ".credentials.json").exists()
     from . import agents
     driver = agents.get(str(inst.get("agent") or agents.DEFAULT)) or {}
     if driver.get("signin") == "keys":
@@ -699,6 +701,7 @@ def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, A
                 "signin": driver.get("signin") or "claude",
                 "missing": [k for k in driver.get("keys") or [] if k not in have] if not inst.get("builtin") else []})
     out["contacts"] = contact_rows(inst)
+    out["terminal"] = terminal_enabled(inst)
     out.update({"unit_state": active or "unknown", "healthy": up, "signed_in": signed,
                 "state": "ready" if (active == "active" and up and signed) else
                          "needs_login" if (active == "active" and up) else
@@ -706,6 +709,23 @@ def status(inst: Dict[str, Any], runner: Optional[Runner] = None) -> Dict[str, A
                 "login_command": "" if inst.get("builtin") or (agents_signin(inst) != "claude") else
                                  (drv.login_command(inst["slug"]) if drv is not None else login_command(inst["slug"]))})
     return out
+
+
+def terminal_enabled(inst: Dict[str, Any]) -> bool:
+    """Whether this bot's runner terminal is switched on (CONSOLE_TERMINAL=1 in a file it loads)."""
+    on = ("1", "true", "yes", "on")
+    try:
+        from .console.terminal import _env_files
+        for path in _env_files(inst):
+            got = _env_value(path, "CONSOLE_TERMINAL")
+            if got:
+                return got.strip().lower() in on
+        if inst.get("profile"):
+            env = (_profile_doc(inst).get("env") or {})
+            return str(env.get("CONSOLE_TERMINAL") or "").strip().lower() in on
+    except Exception:  # noqa: BLE001
+        return False
+    return False
 
 
 def agents_signin(inst: Dict[str, Any]) -> str:
