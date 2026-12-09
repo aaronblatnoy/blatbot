@@ -100,21 +100,31 @@ async def triage(manager: Any, source: str, items: list[dict]) -> list[dict]:
     entries = data.get("items")
     if not isinstance(entries, list):
         raise ValueError("invalid triage")
+    # One malformed row costs only that row, never the whole batch: a row the model got
+    # wrong is skipped (or demoted to news), and a key it left out is skipped.
     by_key = {}
     keys = {str(it["key"]) for it in items}
     for row in entries:
-        if (not isinstance(row, dict) or str(row.get("key")) not in keys
-                or row.get("verdict") not in ("act", "tell", "skip") or row.get("kind") not in KINDS):
-            raise ValueError("invalid triage item")
-        key = str(row["key"])
-        if key in by_key:
-            raise ValueError("duplicate triage item")
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key"))
+        if key not in keys or key in by_key:
+            continue
+        verdict = str(row.get("verdict") or "").strip().lower()
+        if verdict not in ("act", "tell", "skip"):
+            verdict = "skip"
+        kind = str(row.get("kind") or "").strip().lower()
+        if kind not in KINDS:
+            kind = "other"
         task = " ".join(str(row.get("task") or "").split())
-        if row["verdict"] == "act" and not task:
-            raise ValueError("missing task")
-        by_key[key] = {"key": key, "verdict": row["verdict"], "kind": row["kind"], "task": task}
-    if set(by_key) != keys:
-        raise ValueError("incomplete triage")
+        if verdict == "act" and not task:
+            verdict = "tell"
+        by_key[key] = {"key": key, "verdict": verdict, "kind": kind, "task": task}
+    if not by_key:
+        # Nothing usable at all: the caller falls back to the notify-only path.
+        raise ValueError("triage matched no item")
+    for key in keys - set(by_key):
+        by_key[key] = {"key": key, "verdict": "skip", "kind": "other", "task": ""}
     avoid = avoided(manager.store)
     result = [by_key[str(it["key"])].copy() for it in items]
     for row in result:
