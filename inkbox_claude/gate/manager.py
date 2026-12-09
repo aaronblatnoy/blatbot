@@ -1356,7 +1356,10 @@ class GateSession:
             if self.is_approver():
                 # Remembered on disk: notices have to land here even when no session is loaded.
                 self.m.store.mark_owner_thread(self.chat_id, mode)
-                ownerroute.begin_turn(mode)
+                if not self.in_group():
+                    # Only his own chat starts a reply turn: what he says in a group is answered
+                    # in the group, and anything sent to his chat about it is an update.
+                    ownerroute.begin_turn(mode)
             body = _strip_quoted(text) if mode == "email" else text.strip()
             # A key Aaron pastes right after asking for a connection is taken here, before the
             # message is kept, logged or seen by any model, and only a note of it is kept.
@@ -3640,7 +3643,7 @@ class GateSessionManager:
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
-                               quiet: Optional[bool] = None) -> None:
+                               quiet: Optional[bool] = None, unprompted: bool = False) -> None:
         """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
         channel, a reply to what he just said on the channel he said it on, anything else on
         the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
@@ -3651,7 +3654,9 @@ class GateSessionManager:
         goes to Telegram. On Telegram, `update_key` replaces the newest message with that key
         in place when it is still the newest thing in the chat, and a quiet message (by default
         a "notice") arrives without a sound. A Telegram send that fails for good goes out once
-        on iMessage instead, never on both."""
+        on iMessage instead, never on both. `unprompted` marks a text it sends on its own (a goal
+        notice, a code-change outcome for a group's request): the updates channel even inside
+        one of his turns."""
         from . import ownerroute
         extra = {"ask_request_id": int(ask)} if ask else {}
         if exact:
@@ -3662,7 +3667,7 @@ class GateSessionManager:
             extra["generated_files"] = attach
             if named:
                 text += "\n\nFiles above the attachment cap: " + ", ".join(named)
-        where = ownerroute.pick(self, ask=bool(ask), channel=channel)
+        where = ownerroute.pick(self, ask=bool(ask), channel=channel, unprompted=unprompted)
         plain_text = text           # the iMessage form, for a fallback
         if buttons and not ask and where == "telegram":
             extra["telegram_buttons"] = buttons

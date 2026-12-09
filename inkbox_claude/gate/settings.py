@@ -127,7 +127,7 @@ KNOBS: List[Dict[str, Any]] = [
      "help": "How long before the start the join link is sent."},
     {"name": "GATE_GOALS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Work toward goals",
-     "help": "Keep outcomes I set or imply open until they are true, check them on a heartbeat, and "
+     "help": "Keep lasting outcomes I set (many runs over days, not one task) open until they are true, check them on a heartbeat, and "
              "hold any write for my yes. Follows the prepared-actions switch."},
     {"name": "GOAL_HEARTBEAT_MIN", "kind": "number", "default": 30, "min": 5, "max": 1440,
      "step": 5, "group": "Speaking", "label": "Minutes between goal heartbeats",

@@ -242,8 +242,9 @@ async def failed(manager: Any, req: Any, reason: str) -> None:
     manager.store.set_state(req.id, "failed", status=status)
     manager.store.set_thread(req.chat_id, "idle")
     prepare.record(manager.store, req.id, "failed")
-    task = " ".join(str(status["prepare"]["task"]).split())[:150]
-    await manager.send_to_approver(f"Could not finish {task}: {' '.join(reason.split())[:180]}")
+    from . import ownertext
+    task = ownertext.one_line(status["prepare"]["task"], 150)
+    await manager.send_to_approver(f"Could not finish {task}: {ownertext.fit_sentences(reason, 300)}")
 
 
 def launch_prepared(manager: Any, req: Any) -> None:

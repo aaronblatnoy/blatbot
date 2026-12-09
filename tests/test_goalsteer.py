@@ -20,7 +20,7 @@ def manager(tmp_path, monkeypatch):
     store = Store(str(tmp_path / 'steer.db'))
     settings.bind(store)
     settings.invalidate()
-    for k, v in (('GATE_PREPARE', '1'), ('GATE_GOALS', '1'), ('PREPARE_PER_HOUR', '6')):
+    for k, v in (('GATE_PREPARE', '1'), ('GATE_GOALS', '1'), ('PREPARE_PER_HOUR', '6'), ('GOAL_NOTICE_BATCH_S', '0')):
         monkeypatch.setenv(k, v)
     monkeypatch.setenv('INKBOX_CLAUDE_ENV_FILE', str(tmp_path / '.env'))
     monkeypatch.delenv('VERCEL_TOKEN', raising=False)

@@ -437,7 +437,10 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         manager.task_note(fresh, "failed", f"Code change in {slug} did not reach a PR: {result.error}")
         tail = f" {result.pr_url}" if result.pr_url else ""
         reason = whole(result.error).rstrip(".")
-        await manager.send_to_approver(f"The change in {slug} did not reach a PR: {reason}.{tail}")
+        from . import ownerroute
+        # On his updates chat unless it answers what he just wrote in his own chat.
+        await manager.send_to_approver(f"The change in {slug} did not reach a PR: {reason}.{tail}",
+                                       unprompted=ownerroute.unprompted(manager, fresh))
         return
     summary = " ".join((result.summary or "").split()).rstrip(".")
     status = {**(fresh.status or {}),
