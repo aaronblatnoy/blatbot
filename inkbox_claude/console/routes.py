@@ -778,6 +778,10 @@ def register(app: web.Application, gateway: Any) -> None:
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
+    # The runner terminal (terminal.py): a one-time ticket, then the WebSocket.
+    from . import terminal
+    terminal.register(app)
+    app.router.add_route("OPTIONS", "/console/api/terminal/ticket", _options)
 
 
 def _instance_bases(request: web.Request, rows: list) -> list:

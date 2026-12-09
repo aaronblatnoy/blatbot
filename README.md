@@ -227,6 +227,14 @@ Keys go only into the bot's own env file (mode 600) and are never shown back. A 
 
 Sandbox is a systemd container on black-sky (`~/bot-sandbox`, podman, ssh on 127.0.0.1:2222) used to prove the ssh driver without spending anything.
 
+### The runner terminal
+
+The Agent tile on a bot's card opens a terminal window inside the card: a live shell on that bot's machine, as that bot (its user, HOME and working folder). Typing `claude` there starts the same Claude Code the bot's runs use (the agent SDK's bundled CLI, linked onto the shell's PATH, under the bot's own HOME, so the same config directory and sign-in), so `/login`, `/model`, `claude mcp add` and settings work exactly as in any terminal. Other agent CLIs can be installed and signed in there; they are never offered as the runner, because a bot only runs on an agent that holds every write for my yes (`holds_writes` in `agents.py`: Claude Code and Jev).
+
+- **How it reaches the bot.** The page asks the bot's own console API for a ticket (`POST /console/api/terminal/ticket`), then opens `GET /console/api/terminal/ws` and presents the ticket as its first message. The shell runs under tmux when tmux is present: one session per bot on its own tmux socket (`blatbot-term-<slug>`), in its own systemd scope, so a bot restart or a closed tab leaves it running and reopening reattaches. Without tmux, closing ends the shell's process group.
+- **Read-back.** When the agent run in the terminal exits, or the terminal closes, what changed since it opened is applied through the existing paths: the model Claude Code is now set to becomes the bot's model (as a click on its model chip); servers newly added to Claude Code's config (user, local or project scope) are imported into the bot's own connection registry, never a patient-data one; a new sign-in (signed in where it was not, or to another account) becomes the one the runs use, by setting the env file's `CLAUDE_CODE_OAUTH_TOKEN` aside as `CLAUDE_CODE_OAUTH_TOKEN_BEFORE_TERMINAL`. The bot restarts only if something changed, and the card follows the restart.
+- **Security, in code** (`inkbox_claude/console/terminal.py`). Tailnet only, like the rest of the API, and off unless `CONSOLE_TERMINAL=1` is in a file the bot loads. The ticket comes from an origin-checked POST (a page on another site cannot read it), lasts 30 seconds, works once, and opens only the bot that issued it. The Host header must be one of the bot's own host names or tailnet address (DNS rebinding), the WebSocket's Origin must be in `CONSOLE_ALLOWED_ORIGINS`, and a request a proxy passed on must name only tailnet clients in `X-Forwarded-For`. One session per bot; 15 minutes with no input and no output closes it. Nothing typed or shown is logged, stored, or sent to memory, the ledgers or any model: the log gets only opened, closed (with duration) and refusals. The shell starts from a minimal environment (HOME, PATH, TERM, LANG, the working folder) and never inherits the bot's secrets.
+
 Two small standalone services also live here: `deploy/dj-khaled/` and `deploy/migreat-mail/`.
 
 ## The console
@@ -275,6 +283,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/jevagent.py`, `jevgraph.py` | The alternative executor (see below) |
 | `inkbox_claude/gate/settings.py` | The knobs, database first, environment second |
 | `inkbox_claude/console/` | The console API |
+| `inkbox_claude/console/terminal.py` | The runner terminal: tickets, the WebSocket shell under tmux, and the read-back into the bot's settings |
 | `inkbox_claude/telegram.py`, `whatsapp.py`, `live.py` | Telegram, WhatsApp, and the GPT-Live phone bridge |
 | `inkbox_claude/instance.py`, `profile.py`, `teamledger.py` | Instance profiles and Gondroid's ledger switches |
 | `docs/blatbot-architecture.md` | Longer design notes, timings, Live versus Realtime |
@@ -323,6 +332,8 @@ INKBOX_REALTIME_ENABLED=1
 INKBOX_VOICE_API=live
 GATE_VOICE_TRUST_APPROVER=1   # trust my caller ID (spoofable; off by default)
 ```
+
+The runner terminal is off until `CONSOLE_TERMINAL=1` is in the bot's env file (Blatbot: `~/blatbot/.env`; Gondroid: `~/gondroid/overrides.env`); it uses tmux when installed.
 
 Standing instructions (tone, signature, house rules) go in `standing.md` next to the `.env`; it is read fresh every turn. Most other knobs are in the console's Settings and the database wins over the environment for them. Permissions live only in the console (or by text from me): everyone starts with none.
 
