@@ -1215,6 +1215,10 @@ class Executor:
             return out
 
         eff_timeout_s = self.voice_timeout_s if req.mode == "voice" else self.timeout_s
+        if prepare_run:
+            # Nobody is waiting on a prepared action: it drafts in the background and
+            # needs far longer than a live reply's budget (120 s cut every draft short).
+            eff_timeout_s = max(eff_timeout_s, float(_setting("PREPARE_TIMEOUT_S") or 900))
         go_task = asyncio.ensure_future(_go())
         def _run_closed(_t: Any, _rid: int = req.id) -> None:
             self._steers.pop(_rid, None)
