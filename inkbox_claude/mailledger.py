@@ -125,7 +125,12 @@ def episode(server: str, account: str, msg: dict) -> dict | None:
     try:
         at = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
     except ValueError:
-        at = parsedate_to_datetime(stamp)
+        try:
+            at = parsedate_to_datetime(stamp)
+        except (ValueError, TypeError, IndexError):
+            # The provider renders some messages with "(unknown date)". One such message
+            # used to stop every sweep for the whole account; file it under the read time.
+            at = datetime.now(timezone.utc)
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
     mid = str(msg.get('id') or msg.get('message_id') or '')
