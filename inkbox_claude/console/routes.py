@@ -600,7 +600,8 @@ async def post_instances_configure(request: web.Request) -> web.StreamResponse:
     try:
         row = await asyncio.to_thread(instances.configure, str(body.get("slug") or ""),
                                       memory=str(body.get("memory") or ""), agent=str(body.get("agent") or ""),
-                                      model=str(body.get("model") or ""), machine=str(body.get("machine") or ""))
+                                      model=str(body.get("model") or ""), machine=str(body.get("machine") or ""),
+                                      owner=str(body.get("owner") or ""))
     except instances.InstanceError as exc:
         return _raw({"error": str(exc)}, status=400)
     rows = await asyncio.to_thread(instances.listing)

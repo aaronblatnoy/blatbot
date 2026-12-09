@@ -105,3 +105,17 @@ def test_instance_profiles_parse():
     for p in INSTANCES.glob("*.yaml"):
         data = profile.read(str(p))
         assert data.get("name") == p.stem
+
+
+def test_overrides_beat_env_but_not_the_real_environment(tmp_path):
+    (tmp_path / "o.env").write_text("A=from-override\nB=from-override\n")
+    path = _write(tmp_path, f"name: t\noverrides: [{tmp_path}/o.env]\nenv: {{A: from-env, B: from-env, C: from-env}}\n")
+    environ = {"B": "real"}
+    profile.apply(profile.read(path), environ)
+    assert environ == {"A": "from-override", "B": "real", "C": "from-env", "INSTANCE_NAME": "t"}
+
+
+def test_a_missing_overrides_file_is_fine(tmp_path):
+    environ: dict = {}
+    profile.apply(profile.read(_write(tmp_path, f"overrides: [{tmp_path}/none.env]\nenv: {{Y: '1'}}\n")), environ)
+    assert environ == {"Y": "1"}
