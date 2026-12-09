@@ -318,3 +318,48 @@ def test_a_restart_mid_change_picks_it_up_again(manager, monkeypatch, tmp_path):
     assert manager.store.get_request(req.id).state == 'pending'
     assert not codework._active_file(req.id).exists()
     assert codework.resume(manager) == 0
+
+
+def _started(manager, monkeypatch):
+    """change_code started for a request of the owner's; the coding agent itself is held."""
+    owner_is(manager, OWNER)
+    req = group_request(manager)
+    monkeypatch.setattr(codework, 'launch', lambda *a, **k: None)
+    said = asyncio.run(codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req))
+    assert 'tmux' not in said            # the model is not asked to write it: code adds it
+    return req, f'tmux attach -t blatbot-code-{req.id}'
+
+
+def test_the_started_reply_carries_the_tmux_line_from_code_when_the_model_leaves_it_out(manager, monkeypatch):
+    req, line = _started(manager, monkeypatch)
+
+    async def deliver():
+        codework.delivering(req.id)
+        first = codework.add_session_line('On it in tail-api; you will get the PR to merge.')
+        later = codework.add_session_line('Still working on it.')
+        return first, later
+    first, later = asyncio.run(deliver())
+    assert first == f'On it in tail-api; you will get the PR to merge.\n{line}'
+    assert later == 'Still working on it.'                      # once, never on later messages
+
+
+def test_the_tmux_line_is_not_doubled_when_the_model_already_wrote_it(manager, monkeypatch):
+    req, line = _started(manager, monkeypatch)
+
+    async def deliver():
+        codework.delivering(req.id)
+        return codework.add_session_line(f'On it in tail-api.\n{line}')
+    out = asyncio.run(deliver())
+    assert out.count(line) == 1 and out == f'On it in tail-api.\n{line}'
+
+
+def test_the_tmux_line_goes_only_on_its_own_requests_reply(manager, monkeypatch):
+    req, line = _started(manager, monkeypatch)
+
+    async def other_then_own():
+        codework.delivering(req.id + 1000)
+        other = codework.add_session_line('Something else entirely.')
+        codework.delivering(req.id)
+        return other, codework.add_session_line('On it.')
+    other, own = asyncio.run(other_then_own())
+    assert other == 'Something else entirely.' and own.endswith(line)

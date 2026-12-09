@@ -21,6 +21,7 @@ Who may start one: Aaron himself, anywhere; or someone whose role holds a code s
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -65,6 +66,31 @@ _PHI_NAME = re.compile(r"derm|orlando|\bodc\b|rcm|billing|advancedmd|availity|\b
 _REPO_CACHE_S = 600.0
 _cache: Dict[str, Tuple[float, Any]] = {}
 _tasks: Dict[int, "asyncio.Task[Any]"] = {}
+
+# The tmux line on the reply to Aaron, added by code. change_code registers the session for its
+# request; the result delivery of that request (manager._execute) marks which request it is
+# delivering; the first text of that delivery that reaches Aaron carries "tmux attach -t <name>",
+# once, whether or not the run's own words had it.
+_session_lines: Dict[int, str] = {}
+_DELIVERING: "contextvars.ContextVar[int]" = contextvars.ContextVar("code_reply_for", default=0)
+
+
+def delivering(req_id: int) -> None:
+    """The current task is now delivering request `req_id`'s result."""
+    _DELIVERING.set(int(req_id or 0))
+
+
+def add_session_line(text: str) -> str:
+    """`text` with the session's attach line, the first time a text of the request being
+    delivered reaches Aaron; unchanged otherwise (and never twice)."""
+    rid = _DELIVERING.get()
+    session = _session_lines.pop(rid, "") if rid else ""
+    if not session:
+        return text
+    line = f"tmux attach -t {session}"
+    if line in (text or ""):
+        return text
+    return f"{(text or '').rstrip()}\n{line}"
 
 
 # ---------------------------------------------------------------------------
@@ -243,10 +269,10 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
     from . import agentmux
     session = agentmux.reserve("code", request.id)
     launch(manager, request.id, slug, change, session=session)
-    return (f"Started: a coding agent is making this change in {slug} now, in tmux session {session}, and will open "
-            "a PR. When it is ready Aaron gets one ask to merge it. Reply with one short line that you are on it in "
-            f"{name} and Aaron will get the PR to merge; ask nobody anything. If you are replying to Aaron himself, "
-            f"add this second line exactly: tmux attach -t {session}\nThen end.")
+    _session_lines[int(request.id)] = session
+    return (f"Started: a coding agent is making this change in {slug} now and will open a PR. When it is ready "
+            "Aaron gets one ask to merge it. Reply with one short line that you are on it in "
+            f"{name} and Aaron will get the PR to merge; ask nobody anything. Then end.")
 
 
 def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
@@ -347,6 +373,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         except Exception as exc:   # devwork.run never raises; this is the last guard
             result = devwork.DevResult(ok=False, error=f"the coding agent failed ({type(exc).__name__})")
     _forget(req_id)
+    _session_lines.pop(int(req_id), None)     # never on a later message (the merge ask included)
     fresh = manager.store.get_request(req_id)
     if fresh is None:
         return
