@@ -245,8 +245,10 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
             f"{name} and Aaron will get the PR to merge; ask nobody anything. Then end.")
 
 
-def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "") -> None:
-    task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note),
+def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
+           previous: str = "") -> None:
+    task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
+                                          previous=previous),
                                name=f"code-change-{req_id}")
     _tasks[int(req_id)] = task
     task.add_done_callback(lambda done: _tasks.pop(int(req_id), None) if _tasks.get(int(req_id)) is done else None)
@@ -263,17 +265,79 @@ async def _run_finished(manager: Any, req_id: int, limit_s: float = 900.0) -> An
     return fresh
 
 
-async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "") -> None:
-    owner, name = slug.split("/", 1)
-    fresh = manager.store.get_request(req_id)
-    task = change if not note else f"{change}\n\nRevise the open PR with this note from Aaron:\n{note}"
-    ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message if fresh else "") or "")
-    run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
+def _active_file(req_id: int) -> Any:
+    return devwork.base_dir() / "active" / f"{int(req_id)}.json"
+
+
+def _remember(req_id: int, entry: Dict[str, Any]) -> None:
+    """A change under way is kept on disk, so a restart picks it up again instead of losing it."""
+    path = _active_file(req_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entry))
+
+
+def _forget(req_id: int) -> None:
     try:
-        result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch)
-    except Exception as exc:   # devwork.run never raises; this is the last guard
-        result = devwork.DevResult(ok=False, error=f"the coding agent failed ({type(exc).__name__})")
+        _active_file(req_id).unlink()
+    except OSError:
+        pass
+
+
+async def _open_pr(slug: str, branch: str) -> Dict[str, Any]:
+    code, out = await _gh(["pr", "list", "-R", slug, "--head", branch, "--state", "open", "--json", "url,title", "-L", "1"])
+    try:
+        rows = json.loads(out or "[]") if code == 0 else []
+    except ValueError:
+        rows = []
+    return rows[0] if rows else {}
+
+
+def resume(manager: Any) -> int:
+    """On startup: every code change a restart interrupted runs again (or, when its PR was already
+    open, goes straight to the ask). Returns how many were picked up."""
+    folder = devwork.base_dir() / "active"
+    count = 0
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            entry = json.loads(path.read_text())
+            req_id = int(entry["req_id"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        fresh = manager.store.get_request(req_id)
+        if fresh is None or fresh.state in ("pending", "rejected", "cancelled", "stopped") or busy(req_id):
+            continue
+        logger.info("[code] #%s resuming the interrupted change in %s", req_id, entry.get("slug"))
+        launch(manager, req_id, str(entry["slug"]), str(entry["change"]), branch=str(entry.get("branch") or ""),
+               note=str(entry.get("note") or ""), previous=str(entry.get("run_id") or ""))
+        count += 1
+    return count
+
+
+async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
+                     previous: str = "") -> None:
+    owner, name = slug.split("/", 1)
+    # The run that called change_code writes its own result when it ends; wait for it first so the
+    # two never overwrite each other.
     fresh = await _run_finished(manager, req_id) if not branch else manager.store.get_request(req_id)
+    if fresh is None:
+        return
+    task = change if not note else f"{change}\n\nRevise the open PR with this note from Aaron:\n{note}"
+    ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""))
+    run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
+    _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
+                       "run_id": run_id})
+    already = (await _open_pr(slug, f"blatbot/dev-{previous}")) if previous and not branch else {}
+    if already:
+        result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=f"blatbot/dev-{previous}")
+    else:
+        try:
+            result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch)
+        except asyncio.CancelledError:
+            raise   # a shutdown: the active file stays, so the next start picks it up
+        except Exception as exc:   # devwork.run never raises; this is the last guard
+            result = devwork.DevResult(ok=False, error=f"the coding agent failed ({type(exc).__name__})")
+    _forget(req_id)
+    fresh = manager.store.get_request(req_id)
     if fresh is None:
         return
     from . import runguard

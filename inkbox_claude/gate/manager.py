@@ -3438,6 +3438,11 @@ class GateSessionManager:
         except Exception:
             logger.exception("[gate] could not resume the watches on Claude sessions")
         try:
+            from . import codework
+            codework.resume(self)   # code changes a restart cut off run again; none is lost
+        except Exception:
+            logger.exception("[gate] could not resume interrupted code changes")
+        try:
             from . import workers
             workers.recover_interrupted()
             for approved in self.store.requests_in_state("approved"):
