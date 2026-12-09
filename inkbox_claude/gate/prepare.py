@@ -404,6 +404,8 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
             if account == "Tamid":
                 account = "TAMID"
             would = f"I would send this reply from your {account} email"
+        elif item.get("post_to"):
+            would = f"I would post this to the {item['post_to']} group, exactly as written"
         else:
             would = f"I would send this reply to {item_who(item, req.status['feed_source'])}"
         draft = _draft_text(args)
@@ -414,7 +416,8 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
         would = "I would " + would[0].lower() + would[1:] if would else p["task"]
         draft = ""
     group = str(item.get("detail") or "").split("\n", 1)[0] if req.status["feed_source"] in CHAT_SOURCES else ""
-    text = ownertext.ask(item_who(item, req.status["feed_source"]), item_words(item, req.status["feed_source"]),
+    text = ownertext.ask(item_who(item, req.status["feed_source"]),
+                         "" if item.get("post_to") else item_words(item, req.status["feed_source"]),
                          group=ownertext.one_line(group, 60),
                          would=would, revised=bool(p.get("revised")))
     # Do not clean, scrub, shorten, or rephrase the draft: these exact words are approved.

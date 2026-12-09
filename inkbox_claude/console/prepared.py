@@ -25,6 +25,7 @@ SOURCES: Dict[str, Dict[str, str]] = {
     "code": {"title": "GitHub", "logo": "github.com"},
     "corgi_mail": {"title": "Corgi mail", "logo": "corgi.com"},
     "corgi_chat": {"title": "Corgi chats", "logo": "telegram.org"},
+    "owner_post": {"title": "Posts", "logo": ""},
 }
 
 # Addresses on these belong to a person, not an organization, so they have no logo.
@@ -226,3 +227,64 @@ def set_feed(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     settings.invalidate()
     events.publish("settings.changed", {"name": "FEEDS_OFF"})
     return {"ok": True, "source": name, "on": payload["on"]}
+
+
+POST_SOURCE = "owner_post"
+
+
+async def queue_post(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Hold one exact message to a known group chat for the owner's yes, like any prepared write.
+
+    The words are not drafted or changed: the ask shows them as given, "#N yes" posts them once,
+    "no" drops them, "edit: ..." redrafts on the same #N. dry_run records and sends nothing and
+    returns the ask text. The group must be one Blatbot already speaks in, matched by its exact
+    title, so a post never lands in a guessed room."""
+    import copy
+    import hashlib
+    from . import api
+    from ..gate import outcomes, prepare
+    from ..gate.store import Store
+    to = " ".join(str(payload.get("to") or "").split())
+    text = str(payload.get("text") or "")
+    if not to or not text.strip():
+        raise api.ValidationError("give the group's name in to and the exact words in text")
+    groups = manager.store.known_group_chats()
+    exact = [g for g in groups if str(g["title"]).strip().lower() == to.lower()]
+    if len(exact) != 1:
+        raise api.ValidationError(
+            f'"{to}" is not exactly one known group chat. Known: ' + "; ".join(sorted({g["title"] for g in groups})))
+    group = exact[0]
+    mode = str(group.get("channel") or "")
+    dest = outcomes.resolve(manager, None, group["title"], mode)
+    if dest["target"] != group["chat_id"]:
+        raise api.ValidationError(f'"{to}" resolves to {dest["who"]}, not the group asked for')
+    args = {"to": group["title"], "text": text, "surface": mode}
+    digest = hashlib.sha256(json.dumps([group["chat_id"], text, time.time()]).encode()).hexdigest()[:12]
+    item = {"key": f"post:{digest}", "title": f"Post to the {group['title']} group", "sender_name": "Claude Code",
+            "post_to": group["title"], "post_chat_id": group["chat_id"], "text": text}
+    task = f'Post the exact text in item.text to the "{group["title"]}" group on {mode} with send_message.'
+    dry = bool(payload.get("dry_run"))
+    store = Store(":memory:") if dry else manager.store
+    try:
+        rows = suggestions._rows(store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1", ("Prepared actions",))
+        tid = rows[0]["id"] if rows else store.create_task("Prepared actions", [])["id"]
+        req, result = store.create_prepared_request(
+            source=POST_SOURCE, item=item, task=task, kind="post",
+            prompt=prepare.prompt_for(POST_SOURCE, item, task, kind="post"),
+            scopes=prepare.standing_scopes(), task_id=tid, limit=100000)
+        if req is None or not store.hold_prepared_call(req.id, outcomes.SEND_TOOL, args):
+            raise api.ValidationError(f"could not hold the post ({result})")
+        req = store.get_request(req.id)
+        if dry:
+            req.status["prepare"]["preview"] = True
+            held = req.status["prepare"]["held"]
+            shown = copy.copy(manager)
+            shown.store = store
+            return {"dry_run": True, "group": group["title"], "chat_id": group["chat_id"], "held": held,
+                    "ask": await prepare.ask_text(shown, req, prepare.confirm_for(held, item))}
+        await prepare.finish(manager, req, {"ok": True})
+        return {"queued": True, "request_id": req.id, "group": group["title"], "chat_id": group["chat_id"],
+                "handle": f"#{req.id} yes / no / edit: what to change"}
+    finally:
+        if dry:
+            store._db.close()
