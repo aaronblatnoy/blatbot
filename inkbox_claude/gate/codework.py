@@ -491,3 +491,18 @@ async def redeploy(manager: Any, req: Any) -> Tuple[bool, str]:
         manager.store.set_state(req.id, "done", status={**(req.status or {}), "ok": True, "error": "",
                                                         "summary": f"Merged and deployed {url}".strip()})
     return ok, tail
+
+
+def blocker_of(req: Any, status: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    """After an approved merge: the exact blocker in plain words, the read that shows it has
+    cleared, and the already-approved step to finish then. ("", {}, {}) when nothing is known."""
+    said = " ".join(str(status.get("error") or status.get("summary") or "").split())
+    args = ((req.status or {}).get("confirm") or {}).get("args") or {}
+    if "but the deploy failed" not in said:
+        return ("", {}, {}) if status.get("ok") else (said[:300], {}, {})
+    resume = {"kind": "redeploy", "request_id": int(req.id)}
+    if "no Vercel token" in said or deploy_blocker(str(args.get("deploy") or "")):
+        from inkbox_claude.instance import SERVER_NAME
+        return (f"the deploy needs a Vercel token on {SERVER_NAME}", {"kind": "env", "name": "VERCEL_TOKEN"}, resume)
+    tail = said.split("but the deploy failed:", 1)[-1].strip()
+    return (f"the deploy failed: {tail}"[:300], {}, {})

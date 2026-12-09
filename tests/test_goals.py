@@ -186,7 +186,16 @@ def test_proposals_dry_run_screens_and_measures_without_sending(manager, monkeyp
     assert len(goals.listing(manager.store)) == 1
 
 
+def test_proposals_only_in_live_suggestion_slots(manager, monkeypatch):
+    monkeypatch.setenv('GATE_SUGGESTIONS', '0')
+    settings.invalidate()
+    assert asyncio.run(goals.proposal_slot(manager, '2030-01-01T09:00'))['outcome'] == 'off'
+    manager.send_to_approver.assert_not_called()
+
+
 def test_proposal_quota_and_answers(manager, monkeypatch):
+    monkeypatch.setenv('GATE_SUGGESTIONS', '1')
+    settings.invalidate()
     assert goals.proposal_quota(manager.store) == 3
     async def fake_think(m, *, limit, model=None, measure=True):
         item = {'title': 'Club inbox', 'outcome': 'No club email waits a day unanswered',

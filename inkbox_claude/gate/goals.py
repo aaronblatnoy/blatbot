@@ -1032,7 +1032,9 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
     """In a suggestion time slot: send the standing goals worth proposing now, within the quota."""
     from .manager import OWNER_THREAD
     store = manager.store
-    if not enabled() or not _settings.get("GOAL_PROPOSALS") or not _ensure(store):
+    # Only where the suggestion slots themselves are on: proposals never add a slot of their own.
+    if not enabled() or not _settings.get("GOAL_PROPOSALS") or not _settings.get("GATE_SUGGESTIONS") \
+            or not _ensure(store):
         return {"outcome": "off", "sent": []}
     if not _write(store, "INSERT OR IGNORE INTO goal_passes(slot, started_at) VALUES(?, ?)", (slot, time.time())):
         return {"outcome": "skipped", "sent": []}

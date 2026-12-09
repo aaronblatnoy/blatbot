@@ -425,3 +425,80 @@ async def beat(manager: Any, *, only: Optional[int] = None, force: bool = False,
     if only is None:
         _save_state(store, last_at=now, counts=counts)
     return {"at": now, "goals": report, "counts": counts}
+
+
+# -- goals steer the rest (after a yes, and the feeds' triage) ------------------------------
+
+def _done_part(req: Any, status: Dict[str, Any], ok: bool) -> str:
+    """What the approved call itself did, in a few words."""
+    c = (req.status or {}).get("confirm") or {}
+    from . import codework
+    said = " ".join(str(status.get("summary") or status.get("error") or "").split())
+    if c.get("tool") == codework.MERGE_TOOL:
+        if ok and said.startswith("Merged and deployed"):
+            return "Merged and deployed the PR"
+        if said.startswith("Merged"):
+            return "Merged the PR"
+        return "The PR is not merged"
+    if c.get("kind") == "send":
+        return "Sent it" if ok else "It was not sent"
+    return "Made the change" if ok else "The change did not go through"
+
+
+async def after_yes(manager: Any, req: Any, status: Dict[str, Any], ok: bool, default: str) -> str:
+    """Aaron said yes and the held call ran. For a request that works toward a goal, check the
+    goal itself instead of stopping: say what is now true, or the exact blocker once, and keep the
+    goal open so the heartbeat finishes it when the blocker clears."""
+    store = manager.store
+    linked = [g for g in goals.goals_for_request(store, req.id) if g["status"] in ("active", "waiting", "blocked")]
+    if not linked:
+        return default
+    g = linked[0]
+    done = _done_part(req, status, ok)
+    now = time.time()
+    goals._set(store, g["id"], status="active", ask_request_id=None, blocker="", blocker_detail={},
+               last_check_at=now, next_check_at=now + goals.MIN_CHECK_S)
+    goals.add_event(store, g["id"], "step", f"#{req.id} after your yes: {done}", request_id=req.id)
+    g = goals.get(store, g["id"]) or g
+    if g.get("done_when"):
+        d = await goals.run_check(manager, g["done_when"])
+        if d.get("ok") is True:
+            await met(manager, g, d["evidence"], say=False)
+            return f"{done}. {_now_true(g, '')}"
+    from . import codework
+    blocker, clears, resume_step = codework.blocker_of(req, status)
+    not_yet = ownertext.one_line(g.get("not_yet") or "", 300).rstrip(".") or (
+        ownertext.one_line(g["outcome"], 300).rstrip(".") + " is not true yet")
+    if blocker:
+        detail = {k: v for k, v in (("clears_when", clears), ("resume", resume_step)) if v}
+        goals._set(store, g["id"], status="blocked", blocker=blocker, blocker_detail=detail)
+        goals.add_event(store, g["id"], "blocked", blocker, request_id=req.id)
+        return f"{done}, but {_lower_first(not_yet)}: {blocker}."
+    return f"{done}, but {_lower_first(not_yet)} yet. I'm keeping at it."
+
+
+def _lower_first(text: str) -> str:
+    """Keep a name's capital; lower only an ordinary first word."""
+    if not text:
+        return text
+    first = text.split(" ", 1)[0]
+    if first in ("The", "A", "An", "It", "This", "That", "There", "No"):
+        return text[0].lower() + text[1:]
+    return text
+
+
+def triage_goals(store: Any) -> List[Dict[str, Any]]:
+    """The open goals the feeds' triage sees, as data."""
+    if not goals.enabled():
+        return []
+    return [{"id": g["id"], "title": g["title"], "outcome": g["outcome"]} for g in goals.active(store)][:20]
+
+
+def signal(store: Any, gid: int, text: str, request_id: Optional[int] = None) -> None:
+    """A feed item that advances or threatens a goal: logged on it, and the goal is looked at next beat."""
+    if goals.get(store, gid) is None:
+        return
+    goals.add_event(store, gid, "signal", text, request_id=request_id)
+    goals._set(store, gid, next_check_at=time.time())
+    if request_id:
+        goals.link(store, gid, request_id, "signal")

@@ -4576,7 +4576,10 @@ class GateSessionManager:
                              status.get("files") or [])
             return
         if merge:
-            await self.send_to_approver(result or ("Merged." if ok else "The merge did not go through."))
+            from . import goalbeat
+            line = await goalbeat.after_yes(self, req, status, ok,
+                                            result or ("Merged." if ok else "The merge did not go through."))
+            await self.send_to_approver(line)
             if ok and not self._asked_by_owner(req):
                 await self.get(req.chat_id).notify_after_request(
                     f"Task #{req.id} done: {req.summary}\nResult:\n{result}", inbound_id=req.inbound_id)
@@ -4585,7 +4588,9 @@ class GateSessionManager:
             from .prepare import item_who
             who = item_who(req.status["prepare"]["item"], req.status["feed_source"])
             line = (f"Sent your reply to {who}." if c.get("kind") == "send" else "Made the change you approved.")
-            await self.send_to_approver(line if ok else "The approved action could not finish.")
+            from . import goalbeat
+            await self.send_to_approver(await goalbeat.after_yes(
+                self, req, status, ok, line if ok else "The approved action could not finish."))
             return
         if req.schedule_id:
             # A held call's resolution is the whole of what this run needed to do; it was
