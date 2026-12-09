@@ -866,6 +866,28 @@ def mode_line(title: str, mode: str, *, old_mode: Optional[str] = None, default:
     return line + "."
 
 
+NO_GROUP_CHATS = "I am not in any group chats yet."
+
+
+def mode_all_line(count: int, mode: str) -> str:
+    """"All 12 group chats: mention, speaks only when named." """
+    return f"All {count} group chats: {mode}, {MODE_MEANING.get(mode, mode)}."
+
+
+def mode_list(groups: List[Dict[str, Any]], only: str = "") -> str:
+    """Every group chat by its mode, one line per mode: "mention: Chat A, Chat B"."""
+    lines = []
+    for mode in ("natural", "mention", "silent"):
+        if only and mode != only:
+            continue
+        titles = [" ".join(str(g.get("title") or "").split()) for g in groups if g.get("response_mode") == mode]
+        if titles:
+            lines.append(f"{mode}: {', '.join(titles)}")
+    if lines:
+        return "\n".join(lines)
+    return f"No group chats are on {only}." if only else NO_GROUP_CHATS
+
+
 def setting_value_text(value: Any, kind: str = "") -> str:
     """A setting's value the way a person says it: on/off, 0.6 (never 0.60 or 1.0
     for 1), or the text itself, "blank" when empty."""
