@@ -3093,6 +3093,11 @@ class GateSessionManager:
             # recorded message identical to what actually goes out.
             from ..signoff import strip_signoff
             text = strip_signoff(text)
+        if not exact and not meta.get("ask_request_id") and self._is_owner_target(target, meta):
+            # The reply that tells Aaron a coding agent started carries its tmux attach line,
+            # added here by code, once (codework.add_session_line).
+            from . import codework
+            text = codework.add_session_line(text)
         if not exact and self._is_owner_target(target, meta):
             # Aaron, 2026-11-18: no decorative symbols in anything Blatbot sends him.
             # An ask card keeps its "kind → who" arrow (askcard.py); every other ornament goes.
@@ -6420,6 +6425,8 @@ class GateSessionManager:
             # held). Nothing further to do with it here.
             session.typing_stop()
             return ""
+        from . import codework
+        codework.delivering(req.id)     # its first text to Aaron carries a started coding agent's tmux line
         if not notify:
             self.store.add_message(req.chat_id, "system", f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}")
             if told_already:
