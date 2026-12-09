@@ -648,6 +648,13 @@ async def check(source: str, p: dict, held: dict) -> dict:
     that cannot answer (twice) lets the ask through: no verdict is not a failing verdict."""
     if not settings.get("PREPARE_CHECK"):
         return {"ok": True, "why": "check off"}
+    if source == HANDOFF_SOURCE:
+        # A hand-off's task is the data change the coding run found, and its routes were found by code
+        # from that finding: a held write that is one of those route tools does it. (The fast model,
+        # shown only "grant a login", rejected a member-list entry the finding itself named.)
+        routes = {t for r in ((p.get("item") or {}).get("route_detail") or []) for t in r.get("writes") or []}
+        if str(held.get("tool") or "") in routes:
+            return {"ok": True, "why": "a write on a route found for the coding run's finding"}
     args = held.get("args") or {}
     data = {"source": source, "task": p.get("task"), "kind": p.get("kind"),
             "untrusted_messages": _messages(source, p["item"]) if source in CHAT_SOURCES + MAIL_SOURCES
