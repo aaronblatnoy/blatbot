@@ -101,6 +101,16 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
         if name not in allowed_set:
             return "deny", "That tool is outside this prepared task's scope. End with nothing_to_send.", "scope"
+        if req.status.get("feed_source") == prepare.GOAL_SOURCE:
+            # A goal check is quiet and narrow, enforced here rather than by its prompt: it
+            # messages nobody (code decides what Aaron hears), and touches no patient data.
+            from . import goals
+            if name == outcomes.SEND_TOOL:
+                return "deny", ("A goal check messages nobody. Put what you found in your final JSON and "
+                                "end with nothing_to_send."), "goal"
+            import json as _json
+            if goals._PATIENT.search(name + " " + _json.dumps(args, default=str)):
+                return "deny", "Patient data is never touched from here. End with nothing_to_send.", "goal"
         if name == workactions.START_WORK:
             if workactions.START_WORK not in workactions.offered_tools(req):
                 return "deny", "Work is unavailable for this prepared task. End with nothing_to_send.", "prepare"

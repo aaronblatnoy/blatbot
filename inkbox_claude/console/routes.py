@@ -474,6 +474,14 @@ async def post_goals_proposals_preview(request: web.Request) -> web.StreamRespon
     return web.json_response({k: v for k, v in out.items() if k != "context"})
 
 
+async def post_goals_heartbeat(request: web.Request) -> web.StreamResponse:
+    """Run one heartbeat now, over every open goal or one (goal_id). The same path as the timer."""
+    from ..gate import goalbeat
+    data = await _payload(request)
+    only = int(data["goal_id"]) if str(data.get("goal_id") or "").isdigit() else None
+    return web.json_response(await goalbeat.beat(_manager(request), only=only, force=bool(data.get("force"))))
+
+
 async def post_code_change(request: web.Request) -> web.StreamResponse:
     """Aaron starts a code change from the dashboard: the coding agent opens a PR and the
     merge comes to him as an ordinary "#N yes" ask (gate/codework.py)."""
@@ -628,6 +636,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/goals", _endpoint(post_goals, mutation=True))
     app.router.add_post("/console/api/goals/update", _endpoint(post_goals_update, mutation=True))
     app.router.add_post("/console/api/goals/settings", _endpoint(post_goals_settings, mutation=True))
+    app.router.add_post("/console/api/goals/heartbeat", _endpoint(post_goals_heartbeat, mutation=True))
     app.router.add_post("/console/api/goals/proposals/preview", _endpoint(post_goals_proposals_preview, mutation=True))
     app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
     app.router.add_get("/console/api/memory/graph/search", _endpoint(get_memory_graph_search))
@@ -681,7 +690,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
-        "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings",
+        "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview",
     ):
         app.router.add_route("OPTIONS", path, _options)
