@@ -275,10 +275,17 @@ async def loop(manager: Any) -> None:
     while True:
         await asyncio.sleep(60)
         try:
+            slot = due_slot()
+            if slot:
+                # Standing-goal proposals go out only in these same slots (goals.py).
+                from . import goals
+                try:
+                    await goals.proposal_slot(manager, slot)
+                except Exception as exc:
+                    logger.warning("[suggest] goal proposals failed: %s", exc)
             if not enabled():
                 continue
             expire_old(manager.store)
-            slot = due_slot()
             if slot:
                 await run_pass(manager, slot)
         except Exception as exc:

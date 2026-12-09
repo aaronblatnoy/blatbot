@@ -5098,6 +5098,9 @@ class GateSessionManager:
                 if not out.get("ok") and out.get("error"):
                     await self.send_to_approver(out["error"])
                 return True
+        from . import goals as _goals
+        if await _goals.handle_owner_text(self, session, text):
+            return True
         if await _suggestions.handle_reply(self, session, text):
             return True
         if await self.handle_task_command(session, text):
@@ -6033,9 +6036,17 @@ class GateSessionManager:
         if outer:
             self._run_tasks[req.id] = task  # type: ignore[assignment]
             self._prepare_run_session(req, self.get(req.chat_id))
+        fresh_ask = outer and not continuation and resume_session is None
+        if fresh_ask:
+            from . import goals as _goals
+            _goals.before_run(self, req)   # Aaron's own words may set a goal; never waits
         try:
-            return await self._execute(req, notify, continuation=continuation,
-                                       resume_session=resume_session)
+            result = await self._execute(req, notify, continuation=continuation,
+                                         resume_session=resume_session)
+            if outer:
+                from . import goals as _goals
+                _goals.after_run(self, req)   # ended before its result is true: an outcome goal
+            return result
         finally:
             runguard.unbind(token)
             if outer:
