@@ -66,6 +66,9 @@ class Spec:
     systems: tuple = ()          # scope systems: the source is set up only when one is reachable, and a
                                  # prepared run for its item gets exactly these accounts
     chat: bool = False           # chat semantics in prepare (banter is skipped, replies as the owner)
+    empty_ok: bool = False       # a dict answer with none of `lists` means no rows (search APIs omit an empty list)
+    xml_tag: str = ""            # the answer is XML-ish text: each <xml_tag ...> element's attributes are a row
+    errors_key: str = ""         # a non-empty list under this key, with no rows, means the source could not look
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,7 @@ LEGACY = (
 # Sources that are code, not a single tool call, but are still new: shown like the rest.
 CUSTOM = (
     Meta("telegram", "Telegram", "Chats", "chat", "telegram", interval=300),
+    Meta("mac_messages", "Messages on the Mac", "Chats", "chat", "Mac link", interval=600),
 )
 
 SPECS: tuple = (
@@ -101,11 +105,104 @@ SPECS: tuple = (
          detail_f=("_list", "status", "workstream.name", "priority.label", "posted_by.name"),
          where=(("removed", "falsy", None), ("done_at", "falsy", None)),
          interval=900, systems=("corgi_crm",)),
+    # Issues assigned to him; a new one, or a changed due date or priority, is news. Done and
+    # canceled issues are not.
+    Spec("linear_issues", "Linear issues", "Work", "tasks", "linear", "list_issues",
+         args={"assignee": "me", "limit": 100, "orderBy": "updatedAt"}, lists=("issues",), empty_ok=True,
+         id=("id",), version=("dueDate", "priority.value"), title_f=("title",), when_f=("dueDate", "updatedAt"),
+         detail_f=("id", "status", "priority.name", "project", "createdBy"),
+         where=(("statusType", "not_in", ("completed", "canceled")), ("archivedAt", "falsy", None)),
+         interval=1800, systems=("linear",)),
+    # Meetings with notes in the last three days that he attended; the prepared run reads the
+    # notes for action items that are his.
+    Spec("meetings", "Meeting notes", "Meetings", "notes", "granola", "search_meetings",
+         args={"from_date": "{since_date}", "attended_only": True, "limit": 30, "max_participants": 5},
+         xml_tag="meeting", id=("id",), title_f=("title",), when_f=("meeting_at", "created_at"),
+         detail_f=("meeting_at",), interval=1800, systems=("granola",)),
+    # His personal GitHub: pull requests waiting on his review.
+    Spec("github_reviews", "Review requests", "Code", "code", "github", "search_pull_requests",
+         args={"query": "is:open is:pr review-requested:@me", "perPage": 50}, lists=("items",), empty_ok=True,
+         id=("id",), version=("updated_at",), title_f=("title",), when_f=("updated_at", "created_at"),
+         detail_f=("repository_url", "number", "user.login"), interval=1800, systems=("github_personal",)),
+    # Work deployments that failed in the last three days.
+    Spec("work_deploys", "Work deploys", "Deploys", "code", "vercel-corgi", "vercel_list_deployments",
+         args={"state": "ERROR", "limit": 20}, lists=("deployments",), empty_ok=True,
+         id=("uid", "id"), title_f=("name", "url"), when_f=("createdAt", "created"),
+         detail_f=("state", "readyState", "target", "meta.githubCommitRef"), max_age_days=3,
+         interval=1800, systems=("corgi_vercel",)),
+    # Anything Coolify itself reports unhealthy, on each of the three instances.
+    *(Spec(f"{key}_issues", title, "Deploys", "system", server, "find_issues", lists=("issues",), empty_ok=True,
+           errors_key="errors", id=("uuid", "id", "name"), version=("status",),
+           title_f=("name", "title", "resource"), detail_f=("type", "status", "reason", "message"),
+           interval=1800, systems=(system,))
+      for key, title, server, system in (("coolify", "Coolify", "coolify", "coolify"),
+                                         ("coolify_vox", "Coolify (vox)", "coolify-vox", "coolify"),
+                                         ("coolify_work", "Coolify (work)", "coolify-corgi", "coolify_corgi"))),
+    # Messages sent through the two club websites' contact forms.
+    *(Spec(f"{key}_contacts", f"Site contacts ({server})", "Clubs", "people", server, tool,
+           lists=("data",), empty_ok=True, id=("id",), title_f=("message",), when_f=("createdAt",),
+           detail_f=("firstName", "lastName", "email", "company"), interval=1800, systems=("club_websites",))
+      for key, server, tool in (("tamid", "tamid-admin", "tamid_list_contact_requests"),
+                                ("sjba", "sjba-admin", "sjba_list_contact_requests"))),
+    # GPU pods left running (there is a small spend cap): a pod that is running is news once per start.
+    Spec("runpod_pods", "Running pods", "Compute", "system", "runpod", "list-pods", args={"limit": 100},
+         lists=("pods",), empty_ok=True, id=("id",), version=("lastStartedAt", "desiredStatus"),
+         title_f=("name", "id"), when_f=("lastStartedAt", "createdAt"),
+         detail_f=("desiredStatus", "gpu.displayName", "costPerHr"),
+         where=(("desiredStatus", "in", ("RUNNING",)),), interval=1800, systems=("runpod",)),
+    # Signature requests in his Dropbox Sign account that are not complete.
+    Spec("signatures", "Signature requests", "Work", "files", "dropbox", "sign_list_signature_requests",
+         args={"maxResults": 50}, lists=("signatureRequests",), empty_ok=True,
+         id=("signature_request_id", "signatureRequestId", "id"), version=("is_complete", "isComplete"),
+         title_f=("title", "subject"), when_f=("created_at", "createdAt"), detail_f=("requester_email_address",),
+         where=(("is_complete", "falsy", None), ("isComplete", "falsy", None), ("is_declined", "falsy", None)),
+         interval=1800, systems=("dropbox",)),
+    # Coursework Brightspace records as overdue (the coursework source covers what is due soon,
+    # notices, grades and announcements).
+    Spec("overdue", "Overdue coursework", "School", "school", "brightspace", "bs_overdue_items",
+         args={"limit": 50}, id=("item_id", "id"), title_f=("name",), when_f=("due_date",),
+         detail_f=("course_name", "course_id"), interval=3600, systems=("nyu_brightspace",)),
 )
 
-# Connections that are not sources, with the reason, so the page's count is explainable.
-# Filled for every connection that has no source; tests check none is both.
-NOT_SOURCES: dict = {}
+# Connections that are not sources, with the reason, so the page's count is explainable. Every
+# connection the bots can have is either a source's connection or listed here (tests check it).
+NOT_SOURCES: dict = {
+    "analytics-admin": "Website analytics settings; nothing in it waits on him.",
+    "analytics-mcp": "Website traffic reports: numbers to look up, not things that need him.",
+    "apollo": "A prospecting database; it holds no tasks or messages for him.",
+    "auth0": "Sign-in configuration and routine sign-in logs; nothing waits on him.",
+    "aws-mcp": "AWS documentation and skills; reference only.",
+    "browser-use": "Drives a browser: a tool, not a place where things arrive.",
+    "comfy-cloud": "Image generation: a tool, not a place where things arrive.",
+    "corgi-bullpen": "Bullpen is deliberately not watched.",
+    "corgi-bullpen-anos": "Bullpen is deliberately not watched.",
+    "corgi-operators": "Firm administration for the work product: changes to make, not news.",
+    "corgiiq": "Investment research data; reference only.",
+    "do-brain": "A team memory store; memory, not a source.",
+    "docusign": "Its connection does not start on the server (it needs signing in again), so its tools could not be read.",
+    "dol": "Public pension filing data; reference only.",
+    "imessage": "The assistant's own iMessage line; its messages already arrive in the inbox as they happen.",
+    "migreat-legal": "Legal source text and rules; reference only.",
+    "migreat-mcp": "A team memory store; memory, not a source.",
+    "migreat-uscis": "Immigration regulations and processing times; reference only.",
+    "open-design": "A design workspace: a tool.",
+    "pension-filings": "Pension filing data; reference only.",
+    "playwright": "Drives a browser: a tool.",
+    "quickbooks": "Bookkeeping reports read through a browser: numbers to look up, nothing waits on him.",
+    "supabase": "Database administration, and its connection does not start (it needs signing in again).",
+    "supabase-corgi": "Database administration, and its connection does not start (it needs signing in again).",
+    "tamid-instagram": "Posting and insights for a club account: publishing, not things waiting on him.",
+    "tamid-linkedin": "Posting for a club account: publishing only.",
+    "treg": "Paid external data and generation tools: every call costs money.",
+    "vercel": "Its connection does not start on the server (it needs signing in again), so its tools could not be read.",
+    "whatsapp": "WhatsApp messages and groups already arrive in the inbox as messages.",
+    "webhooks": "External events already arrive in the inbox by webhook as they happen.",
+}
+
+
+class NotSetUp(Exception):
+    """The connection exists but cannot read yet (for example an operating-system permission is
+    missing). The source is shown as not set up instead of failing, and is tried again later."""
 
 
 def by_name() -> dict:
@@ -185,6 +282,7 @@ def render(args: Any, spec: Spec, now: float) -> Any:
     start = datetime.fromtimestamp(now, timezone.utc)
     fills = {"{now_iso}": start.isoformat(),
              "{since_iso}": (start - timedelta(days=spec.lookback_days)).isoformat(),
+             "{since_date}": (start - timedelta(days=spec.lookback_days)).date().isoformat(),
              "{today}": start.date().isoformat()}
     if isinstance(args, dict):
         return {k: render(v, spec, now) for k, v in args.items()}
@@ -196,14 +294,39 @@ def render(args: Any, spec: Spec, now: float) -> Any:
     return args
 
 
+_ATTR = re.compile(r'([A-Za-z_][\w-]*)="([^"]*)"')
+
+
+def loads(raw: str) -> Any:
+    """JSON, tolerating the trailing commas some servers print."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return json.loads(re.sub(r",\s*([}\]])", r"\1", raw))
+
+
+def xml_rows(tag: str, raw: str) -> list:
+    """Each <tag a="..." b="..."> element's attributes, as one row."""
+    import html
+    if not re.search(r"<\w", raw):
+        raise ValueError("unrecognized source response")
+    return [{k: html.unescape(v) for k, v in _ATTR.findall(m.group(1))}
+            for m in re.finditer(rf"<{re.escape(tag)}\s([^>]*)>", raw)]
+
+
 def rows_of(spec: Spec, raw: str) -> list:
     from . import feeds
+    if spec.xml_tag:
+        return xml_rows(spec.xml_tag, raw)
     if not spec.lists:
         return feeds.rows(raw)
-    data = json.loads(raw)
+    data = loads(raw)
     if not isinstance(data, dict):
         raise ValueError("unrecognized source response")
-    if data.get("error") or data.get("ok") is False:
+    if data.get("error") or data.get("ok") is False or data.get("success") is False:
+        said = f"{data.get('error')} {data.get('message')}"
+        if re.search(r"\b(?:401|403)\b|forbidden|unauthori[sz]ed|not authorized", said, re.I):
+            raise NotSetUp()      # the connection's sign-in does not allow this read
         raise ValueError("source reported an error")
     out = []
     found = False
@@ -212,8 +335,10 @@ def rows_of(spec: Spec, raw: str) -> list:
         if isinstance(part, list):
             found = True
             out += [{**r, "_list": key.replace("_", " ")} for r in part if isinstance(r, dict)]
-    if not found:
+    if not found and not spec.empty_ok:
         raise ValueError("unrecognized source response")
+    if spec.errors_key and not out and data.get(spec.errors_key):
+        raise ValueError("source could not look")
     return out
 
 
@@ -290,7 +415,55 @@ async def telegram(now: float) -> list:
     return out
 
 
-CUSTOM_FETCH = {"telegram": telegram}
+_MAC_CHAT = re.compile(r"^- (?P<title>.+?)  \[(?P<service>[^\]]*)\]  id=(?P<id>\S+)  (?P<when>\S*)\s*$")
+_MAC_LAST = re.compile(r"^  last: (?P<last>.*)$")
+MAC_BLOCKED = re.compile(r"full disk access|switched off|not on this mac|did not let", re.I)
+
+
+def mac_chats(text: str) -> list:
+    """The Mac link's recent-chats listing as rows: title, id, when, the last message."""
+    rows, cur = [], None
+    for line in str(text or "").splitlines():
+        m = _MAC_CHAT.match(line)
+        if m:
+            cur = dict(m.groupdict(), last="")
+            rows.append(cur)
+            continue
+        m = _MAC_LAST.match(line)
+        if m and cur is not None:
+            cur["last"] = m.group("last")
+    return rows
+
+
+async def mac_messages(now: float) -> list:
+    """His Messages on the Mac (iMessage and SMS), through the Mac link's read-only recent-chats
+    listing: a chat whose newest message is someone else's, in the last two hours, is an item.
+    The Mac side already leaves out every chat that may concern patient data; titles matching the
+    patient-data pattern are dropped here again. A Mac that cannot read Messages yet (no Full Disk
+    Access, or Messages switched off on the link) is "not set up", not failing."""
+    import asyncio
+    from .. import accountledger
+    from . import feeds, macmessages
+    res = await asyncio.to_thread(macmessages.request, "chats", {"limit": 30})
+    if not res.get("ok"):
+        if MAC_BLOCKED.search(str(res.get("reason") or "")):
+            raise NotSetUp()
+        raise ValueError("the Mac link did not answer")
+    mine = macmessages.owner_name() + ":"
+    out = []
+    for row in mac_chats(res.get("text") or ""):
+        at = epoch(row["when"])
+        last = row["last"].strip()
+        if (not last or last.startswith(mine) or accountledger.excluded(row["title"])
+                or not at or now - at > CHAT_WINDOW):
+            continue
+        it = feeds.item(f"mac:{row['id']}:{feeds.digest([row['when'], last])[:16]}",
+                        f"{row['title']}: {last}", row["when"], row["service"])
+        out.append(it)
+    return out
+
+
+CUSTOM_FETCH = {"telegram": telegram, "mac_messages": mac_messages}
 
 
 def custom_available(name: str) -> bool:
@@ -298,7 +471,16 @@ def custom_available(name: str) -> bool:
         # The owner's own account: only where the work-team ledger runs (Blatbot, never the team brain).
         from .. import accountledger
         return accountledger.enabled()
+    if name == "mac_messages":
+        # Blatbot only, and only with MAC_MESSAGES_ENABLED: whether the Mac can actually read is
+        # learned by polling (NotSetUp), so granting the permission later needs no change here.
+        from .hosttools import mac_messages_enabled
+        return mac_messages_enabled()
     return False
+
+
+def custom_systems(name: str) -> list:
+    return {"telegram": ["telegram_account"], "mac_messages": ["aaron_stern"]}.get(name, [])
 
 
 def spec_available(spec: Spec, systems: set, servers: Optional[dict]) -> bool:
@@ -313,7 +495,7 @@ def spec_available(spec: Spec, systems: set, servers: Optional[dict]) -> bool:
 
 def systems_for(source: str) -> list:
     spec = by_name().get(source)
-    return list(spec.systems) if spec else []
+    return list(spec.systems) if spec else custom_systems(source)
 
 
 def is_chat(source: str) -> bool:

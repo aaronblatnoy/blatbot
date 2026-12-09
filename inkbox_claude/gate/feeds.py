@@ -468,7 +468,7 @@ class Feeds:
         for name in SOURCES:
             state = self.state(name)
             on = feeds_on and name not in off and name in available
-            if name not in available:
+            if name not in available or (state.get('failures') and state.get('last_error') == 'NotSetUp'):
                 status = 'not_set_up'
             elif not on:
                 status = 'off'

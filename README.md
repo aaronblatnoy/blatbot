@@ -4,7 +4,7 @@ A long running executive agent that many people can reach, and only one person c
 
 Blatbot is one long-running process with its own email address, phone number, iMessage line, WhatsApp line and Telegram bot (@bh_blatbot). It does not wake up for a message and forget when it replies. It works proactively, keeps its own clock, sets its own reminders, remembers what it is in the middle of, and picks work back up days later. Anyone can talk to it, alone or in a group chat; it acts on my calendar, inbox, drives, websites and servers only within what each person is allowed, and asks me for the rest.
 
-It also does work nobody asked for. It watches my mail, calendar, coursework, code and work chats, does the reading and drafting for whatever needs me, and holds the one final write for my yes. It keeps a goal open until the real system shows it is true, and each night it reads its own day and tidies its memory.
+It also does work nobody asked for. It watches every connection that can hold something for me (mail, calendar, chats on Telegram and on my Mac, tasks, meeting notes, coursework, code reviews, failed deploys, website contact forms, running GPU pods, signature requests), does the reading and drafting for whatever needs me, and holds the one final write for my yes. It keeps a goal open until the real system shows it is true, and each night it reads its own day and tidies its memory.
 
 > **Built on Inkbox.** This project is a fork of [inkbox-ai/claude-code-plugin](https://github.com/inkbox-ai/claude-code-plugin), the Inkbox bridge that gives a Claude Code agent a mailbox, a phone number, SMS, iMessage, WhatsApp and a tunnel. All of the transport is Inkbox's work. Everything in the diagram below is this fork. The `main` branch is Inkbox's code, untouched; the `blatbot` branch is this project. [See exactly what was added.](https://github.com/aaronblatnoy/blatbot/compare/main...blatbot) Inkbox's original README is at [docs/inkbox-plugin-README.md](docs/inkbox-plugin-README.md).
 
@@ -73,8 +73,33 @@ A feed is one read-only look at a system I own, made on a fixed interval (`FEED_
 | `code` | pull requests and CI runs of the work repos pushed to in the last 3 days | a pull request whose state or requested reviewers changed (my own, with no reviewer requested, are skipped), and a failed run that is still the newest of its workflow and under 3 days old |
 | `corgi_mail` | the work mail account | a message |
 | `corgi_chat` | my own Telegram chats with the work team, read through my account | a message from someone else, no older than 2 hours |
+| `telegram` | every other direct chat and group on my own Telegram account (not bots, channels, Saved Messages or archived chats, and never a chat whose title matches the patient-data pattern) | a message from someone else, no older than 2 hours |
+| `crm_tasks` | tasks in the work CRM recommended to me, held by me, or with others waiting on me | a new task, or one whose state, holder, priority, due date, blocked or overdue flag changed |
+| `mac_messages` | Messages (iMessage and SMS) on my Mac, through the Mac link's read-only recent-chats listing; chats that may concern patient data never leave the Mac | a chat whose newest message is someone else's, no older than 2 hours |
+| `linear_issues` | Linear issues assigned to me, not done or canceled | a new one, or a changed due date or priority |
+| `meetings` | meeting notes (Granola) from the last 3 days for meetings I attended | a new meeting note; the prepared run reads it for action items that are mine |
+| `github_reviews` | open pull requests on my own GitHub account waiting on my review | a new request, or one updated since |
+| `work_deploys` | failed deployments on the work Vercel team in the last 3 days | each failed deployment |
+| `coolify_issues`, `coolify_vox_issues`, `coolify_work_issues` | what each Coolify instance reports unhealthy | a new problem, or a changed status |
+| `tamid_contacts`, `sjba_contacts` | messages sent through the two club websites' contact forms | each new message |
+| `runpod_pods` | GPU pods that are running (there is a small spend cap) | a pod running, once per start |
+| `signatures` | Dropbox Sign signature requests that are not complete | each new request |
+| `overdue` | coursework Brightspace records as overdue (`coursework` covers what is due soon, notices, grades and announcements) | each overdue item |
 
-`feed <source> on|off` and `feeds` by text, the Proactive page and the `FEEDS_OFF` setting all use the same switch. `corgi_chat` comes from the work-team ledger (see [Memory](#memory)): it needs `ACCOUNT_LEDGER` on and runs on Blatbot only.
+**Sources are data.** Those first six each have a poller of their own in `gate/feeds.py`, and their item keys never change (a changed key would make every old item look new). Every later source is a row in `gate/feedspecs.py` instead of a new function: which connection and which read tool to call with which arguments, where the rows are in the answer, which fields name a row, which fields make a known row new again when they change, how often to look (a floor `FEED_POLL_SECONDS` cannot go under), and which accounts a prepared run for one of its items loads. Rules that hold for every source:
+
+- **Read only.** A source's tool may not carry a write word in its name, and it joins the fixed list of read tools that is the only thing a poll can call. Tests check every source.
+- **Set up or not.** A source whose connection this bot does not have, or whose account it cannot reach, is shown as not set up and is never polled. Gondroid, with its own smaller set of connections, runs the same code.
+- **Seeded quietly.** The first successful poll of any source, old or new, records what is already there and asks nothing.
+- **Cheap.** At most three sources fetch at once, and after a restart each source waits its turn (12 s apart) before its first poll.
+- **No patient data, no Bullpen.** No source reads a medical practice's mail, charts or billing (the connection registry refuses those servers, and a source naming one is refused again), and no source reads Bullpen.
+- **Not set up, not failing.** A source whose connection exists but cannot read yet (the Mac link without Full Disk Access, or a service that refuses the connection's sign-in for that read) is shown as not set up and tried again later; one that answers with an error is failing.
+
+**Connections that are not sources.** Every other connection is listed in `NOT_SOURCES` in `gate/feedspecs.py` with one line saying why, and the Proactive page shows that list behind a click, so the count of sources is explainable: reference data (pension and filing data, legal and immigration text, research databases, documentation), memory stores, tools that make or drive something (browsers, design, image generation, paid data), publishing accounts, analytics and bookkeeping reports, firm administration, Bullpen (deliberately not watched), and the connections whose sign-in has lapsed on the server so their tools cannot be read (DocuSign, the personal Vercel account, Supabase). WhatsApp messages and webhook events are not polled because they already arrive in the inbox as they happen.
+
+The `telegram` source counts as a chat like `corgi_chat`: banter is skipped, several messages in a row are one item, and a reply is held as a message from my own account in the same chat.
+
+`feed <source> on|off` and `feeds` by text, the Proactive page and the `FEEDS_OFF` setting all use the same switch. Every source is on by default. `corgi_chat` comes from the work-team ledger (see [Memory](#memory)), and `telegram` reads through the same reader: both need `ACCOUNT_LEDGER` on and run on Blatbot only.
 
 What happens to an event is decided in [Prepared actions](#prepared-actions). If prepared actions are off, or the triage call fails, the old path runs instead: one run reads the items and sends me at most one short text, or nothing.
 
@@ -378,7 +403,7 @@ A private web console, reachable only over the tailnet. It exists so permissions
 | Overview | the loop drawn with live counts: timers, external events (sources live), inbox, memory, runs, permissions, outbox, goals, people | nothing; each node opens its page |
 | Approvals | everything waiting on a yes: deferred tool calls, access asks, schedules | approve, decline, edit |
 | Runs | every task and run and how it ended; a task opens its ledger | nothing |
-| Proactive | each prepared action with its source, sender, the exact held write and its outcome; each watched source with its health, a switch and a dry run; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, learned notes (add, edit, retire) |
+| Proactive | each prepared action with its source, sender, the exact held write and its outcome; every watched source, grouped (mail, calendar, chats, work, school, code, ...), with its state (live, off, failing, not set up), a switch and a dry run, and the connections that are not sources with the reason behind a click; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, learned notes (add, edit, retire) |
 | Goals | each goal with its meter, status, next step, last check and due date; a side panel with the metric history, checklist, log and linked asks and runs; the heartbeat | status, target, due date, cadence, the goal settings, a new goal |
 | Inbox, Outbox | lanes and events in; what was sent, queued, held or failed | nothing |
 | Timers | schedules, follow-ups, suggestions | pause, resume, edit, cancel |
@@ -418,7 +443,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/schedules.py`, `cron.py`, `suggestions.py` | Schedules, cron maths, proactive suggestions |
 | `inkbox_claude/gate/admincmd.py`, `adminphrase.py`, `accesscmd.py` | Admin and access commands by text |
 | `inkbox_claude/gate/devwork.py`, `codework.py` | `dev <repo>: <task>`, and code changes asked for in conversation with the merge held |
-| `inkbox_claude/gate/prepare.py`, `feeds.py` | Prepared actions: triage, the drafting run, the held write and its ask; the polled feeds |
+| `inkbox_claude/gate/prepare.py`, `feeds.py`, `feedspecs.py` | Prepared actions: triage, the drafting run, the held write and its ask; the polled feeds; sources defined as data |
 | `inkbox_claude/gate/referent.py` | Which ask card my words are about (the card I replied to, or the newest card in my chat), drafts of a held email, and "where is the draft" |
 | `inkbox_claude/accountledger.py`, `mailledger.py`, `gate/tgsend.py`, `gate/signature.py` | The work-team chat and mail ledgers, the owner-account Telegram send, the work mail signature |
 | `inkbox_claude/gate/workers.py`, `workactions.py` | The sandboxed file worker and `start_agent` |

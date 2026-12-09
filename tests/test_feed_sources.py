@@ -215,3 +215,120 @@ def test_chat_submit_caps_per_chat_for_new_chat_sources(setup):
     asyncio.run(run())
     meta = events[0][0][5]
     assert len(meta['items']) == 10 and meta['more_count'] == 2
+
+
+# --- every connection is a source or says why not ------------------------------------------------
+
+CONNECTIONS = (
+    'analytics-admin analytics-mcp apollo auth0 aws-mcp brightspace browser-use comfy-cloud coolify '
+    'coolify-corgi coolify-vox corgi-bullpen corgi-bullpen-anos corgi-crm corgi-google corgi-operators '
+    'corgiiq do-brain docusign dol dropbox github github-corgi granola imessage linear migreat-google '
+    'migreat-legal migreat-mcp migreat-uscis open-design pension-filings playwright quickbooks runpod '
+    'sjba-admin stern-drive supabase supabase-corgi tamid-admin tamid-drive tamid-instagram tamid-linkedin '
+    'treg vercel vercel-corgi').split()
+
+
+def test_every_connection_is_a_source_or_says_why_not():
+    used = {s.server for s in feedspecs.SPECS}
+    for m in feedspecs.LEGACY + feedspecs.CUSTOM:
+        used |= {c.strip() for c in m.connection.split(',')}
+    assert not used & set(feedspecs.NOT_SOURCES)
+    missing = [c for c in CONNECTIONS if c not in used and c not in feedspecs.NOT_SOURCES]
+    assert not missing
+    assert all(feedspecs.NOT_SOURCES[c] for c in feedspecs.NOT_SOURCES)
+    assert 'Bullpen' in feedspecs.NOT_SOURCES['corgi-bullpen'] and 'Bullpen' in feedspecs.NOT_SOURCES['corgi-bullpen-anos']
+
+
+GRANOLA = '''<pagination has_more="false" total_count="1" />
+<upcoming_meetings count="1"><upcoming_meeting id="evt_1" title="Not yet" meeting_at="2026-12-10T18:15:00-05:00">
+</upcoming_meeting></upcoming_meetings>
+<meetings_data count="1"><meeting id="not_abc" title="Planning &amp; review" meeting_at="2026-12-08T10:00:00-05:00" created_at="x">
+<summary>notes</summary></meeting></meetings_data>'''
+
+
+def test_meeting_notes_come_from_xml_attributes_only_past_notes():
+    spec = feedspecs.by_name()['meetings']
+    items = feedspecs.items_from(spec, GRANOLA, NOW)
+    assert [(i['key'], i['title']) for i in items] == [('meetings:not_abc', 'Planning & review')]
+    assert feedspecs.render(spec.args, spec, NOW)['from_date'] == '2027-01-12'
+    with pytest.raises(ValueError):
+        feedspecs.items_from(spec, 'Error: not signed in', NOW)
+
+
+def test_coolify_tolerates_trailing_commas_and_fails_when_it_cannot_look():
+    spec = feedspecs.by_name()['coolify_issues']
+    bad = '{"summary": {"total_issues": 0,}, "issues": [], "errors": ["servers: Failed to connect"]}'
+    with pytest.raises(ValueError):
+        feedspecs.items_from(spec, bad, NOW)
+    ok = '{"summary": {"total_issues": 1,}, "issues": [{"uuid": "a1", "name": "api", "status": "exited"},], "errors": []}'
+    items = feedspecs.items_from(spec, ok, NOW)
+    assert items[0]['key'].startswith('coolify_issues:a1:') and 'exited' in items[0]['detail']
+
+
+def test_empty_search_answers_are_no_rows_not_errors():
+    spec = feedspecs.by_name()['github_reviews']
+    assert feedspecs.items_from(spec, '{"total_count": 0, "incomplete_results": false}', NOW) == []
+    with pytest.raises(ValueError):
+        feedspecs.items_from(spec, '{"error": "bad credentials"}', NOW)
+
+
+def test_filters_keep_only_what_waits_on_him():
+    linear = feedspecs.by_name()['linear_issues']
+    raw = json.dumps({'issues': [{'id': 'A-1', 'title': 'Open', 'statusType': 'unstarted', 'archivedAt': None},
+                                 {'id': 'A-2', 'title': 'Done', 'statusType': 'completed'},
+                                 {'id': 'A-3', 'title': 'Dropped', 'statusType': 'canceled'}]})
+    assert [i['title'] for i in feedspecs.items_from(linear, raw, NOW)] == ['Open']
+    pods = feedspecs.by_name()['runpod_pods']
+    raw = json.dumps({'pods': [{'id': 'p1', 'name': 'train', 'desiredStatus': 'RUNNING'},
+                               {'id': 'p2', 'name': 'idle', 'desiredStatus': 'EXITED'}]})
+    assert [i['title'] for i in feedspecs.items_from(pods, raw, NOW)] == ['train']
+    deploys = feedspecs.by_name()['work_deploys']
+    raw = json.dumps({'deployments': [{'uid': 'd1', 'name': 'web', 'createdAt': (NOW - 3600) * 1000},
+                                      {'uid': 'd2', 'name': 'old', 'createdAt': (NOW - 9 * 86400) * 1000}]})
+    assert [i['title'] for i in feedspecs.items_from(deploys, raw, NOW)] == ['web']
+
+
+MAC = """3 most recent chat(s)
+- Dana Whitfield  [iMessage]  id=chat1  {recent}
+  handle: +15550000000
+  last: can you call me?
+- Book club  [iMessage]  id=chat2  {recent}
+  with: Lee, Sam
+  last: Aaron: see you there
+- Old thread  [SMS]  id=chat3  {old}
+  last: hello"""
+
+
+def test_mac_messages_items_and_not_set_up(monkeypatch, setup):
+    from datetime import datetime, timezone
+    from inkbox_claude.gate import macmessages
+    recent = datetime.fromtimestamp(NOW - 600, timezone.utc).isoformat(timespec='minutes')
+    old = datetime.fromtimestamp(NOW - 86400, timezone.utc).isoformat(timespec='minutes')
+    answer = {'ok': True, 'text': MAC.format(recent=recent, old=old)}
+    monkeypatch.setattr(macmessages, 'request', lambda op, args, **kw: answer)
+    monkeypatch.setattr(macmessages, 'owner_name', lambda: 'Aaron')
+    items = asyncio.run(feedspecs.mac_messages(NOW))
+    assert [i['title'] for i in items] == ['Dana Whitfield: can you call me?']
+    assert items[0]['key'].startswith('mac:chat1:')
+    answer.update(ok=False, reason='the link’s python needs Full Disk Access (System Settings)')
+    with pytest.raises(feedspecs.NotSetUp):
+        asyncio.run(feedspecs.mac_messages(NOW))
+    answer.update(reason='The Mac is not connected right now')
+    with pytest.raises(ValueError):
+        asyncio.run(feedspecs.mac_messages(NOW))
+    f, store, events = setup
+
+    async def blocked(now):
+        raise feedspecs.NotSetUp()
+    monkeypatch.setattr(feeds, 'registry', lambda: [feeds.Source('mac_messages', blocked)])
+    asyncio.run(f.poll(feeds.Source('mac_messages', blocked), NOW))
+    row = next(r for r in f.report() if r['source'] == 'mac_messages')
+    assert row['status'] == 'not_set_up' and not events
+
+
+def test_a_refused_sign_in_is_not_set_up_not_failing():
+    spec = feedspecs.by_name()['work_deploys']
+    with pytest.raises(feedspecs.NotSetUp):
+        feedspecs.items_from(spec, json.dumps({'error': 403, 'message': 'forbidden'}), NOW)
+    with pytest.raises(ValueError):
+        feedspecs.items_from(spec, json.dumps({'error': 500, 'message': 'server error'}), NOW)
