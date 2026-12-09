@@ -12,14 +12,21 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from . import lookahead, settings
+from . import feedspecs, lookahead, settings
 
 logger = logging.getLogger(__name__)
 TIMEOUT = 45
 RETENTION = 60 * 86400
 # An assignment due this soon gets worked; crossing into the window is a new feed item.
 DUE_SOON = 4 * 86400
-SOURCES = ('mail', 'calendar', 'coursework', 'code', 'corgi_mail', 'corgi_chat')
+# The original six first (their keys and pollers are unchanged), then every source defined as
+# data in feedspecs.py. A source this bot cannot reach is reported "not set up" and never polled.
+LEGACY_SOURCES = ('mail', 'calendar', 'coursework', 'code', 'corgi_mail', 'corgi_chat')
+SOURCES = LEGACY_SOURCES + tuple(n for n, *_ in feedspecs.catalog() if n not in LEGACY_SOURCES)
+# At most this many sources fetch at once, and after a start the n-th source waits n * STAGGER
+# seconds before its first poll, so a restart never wakes every connection at the same moment.
+CONCURRENCY = 3
+STAGGER = 12.0
 
 
 def corgi_account() -> str:
@@ -69,6 +76,7 @@ READ_TOOLS = frozenset({
     'mcp__brightspace__bs_list_announcements',
     *(f'mcp__github-corgi__{tool}' for tool in
       ('gh_list_repos', 'gh_list_pull_requests', 'gh_list_workflow_runs')),
+    *feedspecs.read_tools(),
 })
 
 
@@ -296,6 +304,17 @@ class Source:
     name: str
     fetch: Callable[[float], Awaitable[list[dict]]]
     interval: float = 300
+    min_interval: float = 0      # a floor FEED_POLL_SECONDS cannot go under (data-defined sources)
+    timeout: float = 0          # 0: the module's TIMEOUT
+
+
+def configured_servers() -> dict | None:
+    """This bot's connections (its own registry, as the harness loads them); None when unknown."""
+    try:
+        from .executor import _USER_MCP_SERVERS
+        return dict(_USER_MCP_SERVERS)
+    except Exception:
+        return None
 
 
 def registry() -> list[Source]:
@@ -313,6 +332,15 @@ def registry() -> list[Source]:
         sources.append(Source('coursework', coursework))
     if 'corgi_github' in systems and {t for t in READ_TOOLS if '__github-corgi__' in t} <= tools:
         sources.append(Source('code', code))
+    for meta in feedspecs.CUSTOM:
+        if feedspecs.custom_available(meta.name):
+            sources.append(Source(meta.name, feedspecs.CUSTOM_FETCH[meta.name], meta.interval,
+                                  min_interval=meta.interval, timeout=200))
+    servers = configured_servers()
+    for spec in feedspecs.SPECS:
+        if feedspecs.spec_available(spec, systems, servers):
+            sources.append(Source(spec.name, feedspecs.fetcher(spec), spec.interval,
+                                  min_interval=spec.interval, timeout=spec.timeout))
     return sources
 
 
@@ -341,7 +369,7 @@ async def submit(manager: Any, source: str, items: list[dict], *,
         from . import learned
         learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
         shown = fresh[:15]
-        if source == 'corgi_chat':
+        if source == 'corgi_chat' or feedspecs.is_chat(source):
             per_chat: dict[str, int] = {}
             shown = []
             for it in fresh:
@@ -390,14 +418,14 @@ class Feeds:
             return
         async with self.locks.setdefault(source.name, asyncio.Lock()):
             previous = self.state(source.name)
-            interval = max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval))
+            interval = max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval), source.min_interval)
             if previous.get('failures', 0) >= 5:
                 interval = max(interval, 3600)
             if previous.get('last_poll') is not None and now - previous['last_poll'] < interval:
                 return
             self.save(source.name, last_poll=now)
             try:
-                items = await asyncio.wait_for(source.fetch(now), TIMEOUT)
+                items = await asyncio.wait_for(source.fetch(now), source.timeout or TIMEOUT)
                 fresh_count = await submit(self.manager, source.name, items, now=now,
                                            seed=previous.get('last_ok') is None)
                 self.save(source.name, last_ok=now, last_error='', failures=0,
@@ -409,24 +437,48 @@ class Feeds:
                 logger.warning('[feeds] %s failed (%s)', source.name, type(exc).__name__)
 
     async def loop(self) -> None:
+        started = time.time()
+        gate = asyncio.Semaphore(CONCURRENCY)
+
+        async def one(order: int, source: Source) -> None:
+            if time.time() < started + order * STAGGER:
+                return
+            async with gate:
+                await self.poll(source)
+
         while True:
             try:
-                await asyncio.gather(*(self.poll(s) for s in registry()))
+                await asyncio.gather(*(one(i, s) for i, s in enumerate(registry())))
             except Exception as exc:
                 logger.warning('[feeds] poll loop failed (%s)', type(exc).__name__)
             await asyncio.sleep(15)
 
     def report(self) -> list[dict]:
+        """Every known source with its real state: live, off, failing or not set up."""
         now = time.time()
         available = {s.name for s in registry()}
         from .. import accountledger
         if accountledger.enabled():
             available.add('corgi_chat')
+        meta = {name: (title, group, icon, connection)
+                for name, title, group, icon, connection in feedspecs.catalog()}
+        feeds_on = bool(settings.get('GATE_FEEDS'))
+        off = disabled()
         out = []
         for name in SOURCES:
             state = self.state(name)
-            out.append({'source': name, **state, 'available': name in available,
-                        'on': bool(settings.get('GATE_FEEDS')) and name not in disabled() and name in available,
+            on = feeds_on and name not in off and name in available
+            if name not in available:
+                status = 'not_set_up'
+            elif not on:
+                status = 'off'
+            elif state.get('failures'):
+                status = 'failing'
+            else:
+                status = 'live'
+            title, group, icon, connection = meta.get(name, (name, '', 'plug', ''))
+            out.append({'source': name, **state, 'available': name in available, 'on': on, 'status': status,
+                        'title': title, 'group': group, 'icon': icon, 'connection': connection,
                         'last_poll_age': now - state['last_poll'] if state.get('last_poll') is not None else None})
         return out
 

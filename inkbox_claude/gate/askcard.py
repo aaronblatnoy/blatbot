@@ -412,7 +412,7 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
         who = _item_person(item, source)
         words = (ownertext.one_line(item.get("title") or "", 160) if source == "calendar"
                  else prepare.item_words(item, source))
-        where = {"mail": "their email", "corgi_mail": "their email", "corgi_chat": "Telegram",
+        where = {"mail": "their email", "corgi_mail": "their email", "corgi_chat": "Telegram", "telegram": "Telegram",
                  "calendar": "the invite", "coursework": "Brightspace", "code": "GitHub",
                  "goal": "a goal check"}.get(source, source.replace("_", " "))
         stamp = when_text(item.get("when")) if item.get("when") else ""

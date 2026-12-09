@@ -29,6 +29,10 @@ SOURCES: Dict[str, Dict[str, str]] = {
     "owner_post": {"title": "Posts", "logo": ""},
     "goal": {"title": "Goals", "logo": ""},
 }
+# Every other watched source (feedspecs.py): its name on screen; the console marks it with its
+# own generic line icon, never a brand logo.
+for _name, _title, _group, _icon, _conn in feeds.feedspecs.catalog():
+    SOURCES.setdefault(_name, {"title": _title, "logo": ""})
 
 # Addresses on these belong to a person, not an organization, so they have no logo.
 _PERSONAL = {
@@ -159,13 +163,18 @@ def feed_rows(store: Any, manager: Any) -> List[Dict[str, Any]]:
     for r in prepared:
         by_source.setdefault(r["source"], {})[r["outcome"]] = int(r["n"])
     report = {r["source"]: r for r in manager.feeds.report()} if getattr(manager, "feeds", None) else {}
+    cat = {n: (title, group, icon, conn) for n, title, group, icon, conn in feeds.feedspecs.catalog()}
     out = []
     for name in feeds.SOURCES:
         meta = SOURCES.get(name, {"title": name, "logo": ""})
         state = report.get(name, {})
         counts = by_source.get(name, {})
+        _title, group, icon, connection = cat.get(name, (name, "", "plug", ""))
+        status = state.get("status") or ("not_set_up" if not state.get("available") else
+                                         "live" if state.get("on") else "off")
         out.append({
             "source": name, "title": meta["title"], "logo": meta["logo"],
+            "group": group, "icon": icon, "connection": connection, "status": status,
             "available": bool(state.get("available")), "on": bool(state.get("on")),
             "last_poll": state.get("last_poll"), "last_ok": state.get("last_ok"),
             "last_new_at": state.get("last_new_at"), "last_error": state.get("last_error") or "",
@@ -218,6 +227,8 @@ def listing(store: Any, manager: Any, limit: int = MAX_ROWS) -> Dict[str, Any]:
         "totals": totals,
         "last_day": last_day,
         "feeds": feed_rows(store, manager),
+        "groups": list(feeds.feedspecs.GROUPS),
+        "not_sources": [{"connection": k, "why": v} for k, v in sorted(feeds.feedspecs.NOT_SOURCES.items())],
         "downgrades": downgrades(store),
         "settings": [s for s in settings.describe() if s["name"] in names],
         "now": time.time(),
