@@ -1811,6 +1811,9 @@ class InkboxGateway:
                 logger.warning("[gateway] outbox health counts unavailable: %s", exc)
         if getattr(self.sessions, "feeds", None) is not None:
             report["feeds"] = self.sessions.feeds.report()
+        if store is not None:
+            from .gate import prepare
+            report["prepared"] = prepare.health(store)
         return web.json_response(report)
 
     def _inbox_session(self, chat_id: str, mode: str, meta: Dict[str, Any]) -> Any:
@@ -4935,6 +4938,11 @@ class InkboxGateway:
                 lines.append(f"Feed {feed['source']}: {'on' if feed['on'] else 'off'}, {checked}")
                 if feed.get("last_error"):
                     lines.append(f"Feed {feed['source']} error: {feed['last_error']}")
+        store = getattr(self.sessions, "store", None)
+        if store is not None:
+            from .gate import prepare
+            counts = prepare.health(store)
+            lines.append("Prepared (24h): " + (", ".join(f"{key}: {value}" for key, value in sorted(counts.items())) or "0"))
         return "\n".join(lines)
 
     async def send_typing(self, chat_id: str, mode: str, meta: Dict[str, Any]) -> None:
@@ -4996,7 +5004,7 @@ class InkboxGateway:
             None
         """
         meta = meta or {}
-        if mode != "email":
+        if mode != "email" and not meta.get("_prepared_exact"):
             # The name-and-title signature is for email only.
             content = strip_signoff(content)
         if content.strip() == "[SILENT]" and not meta.get("_inkbox_tool"):
@@ -5025,7 +5033,7 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
-            message_id = await telegram.send_message(tg_chat, strip_markdown(content))
+            message_id = await telegram.send_message(tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content))
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             turn = self._tg_turn.get(tg_chat)
@@ -5035,7 +5043,7 @@ class InkboxGateway:
             return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
 
         if mode == "sms":
-            text = content if meta.get("_inkbox_tool") else strip_markdown(content)
+            text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
             if len(text) > SMS_MAX_LENGTH:
                 raise ValueError(_message_too_long_reason("SMS", text, SMS_MAX_LENGTH))
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)
@@ -5058,7 +5066,7 @@ class InkboxGateway:
             from . import whatsapp
             return await whatsapp.send(self, chat_id, content, meta)
         elif mode == "imessage":
-            text = content if meta.get("_inkbox_tool") else strip_markdown(content)
+            text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
             if len(text) > IMESSAGE_MAX_LENGTH:
                 raise ValueError(_message_too_long_reason("iMessage", text, IMESSAGE_MAX_LENGTH))
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)

@@ -294,7 +294,7 @@ async def send(gateway, chat_id: str, content: str, meta: Dict[str, Any]) -> Opt
     """Send a reply (or a tool's message) on WhatsApp. Returns {"id"} for tool sends."""
     from .prompts import strip_markdown
 
-    text = content if meta.get("_inkbox_tool") else strip_markdown(content)
+    text = content if meta.get("_inkbox_tool") or meta.get("_prepared_exact") else strip_markdown(content)
     if len(text) > MAX_LENGTH:
         raise ValueError(f"WhatsApp text must be at most {MAX_LENGTH} characters (got {len(text)})")
     conversation_id = str(meta.get("conversation_id") or "").strip()

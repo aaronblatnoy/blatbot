@@ -18,6 +18,15 @@ from .peopleindex import same_name as same_name_tokens
 from .roommode import MODES as ROOM_MODES, DEFAULT_GROUP_MODE, normalize_mode as _normalize_room_mode
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS prepared_actions (
+ source TEXT NOT NULL, item_key TEXT NOT NULL, request_id INTEGER NOT NULL UNIQUE,
+ kind TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'preparing',
+ created_at REAL NOT NULL, decided_at REAL,
+ PRIMARY KEY(source, item_key)
+);
+CREATE INDEX IF NOT EXISTS prepared_actions_created ON prepared_actions(created_at);
+CREATE INDEX IF NOT EXISTS prepared_actions_learning ON prepared_actions(source, kind, decided_at);
+
 CREATE TABLE IF NOT EXISTS feed_items (
  source TEXT NOT NULL, item_key TEXT NOT NULL, first_seen REAL NOT NULL,
  title TEXT NOT NULL, PRIMARY KEY(source, item_key)
@@ -265,6 +274,15 @@ CREATE TABLE IF NOT EXISTS contact_kinds (
 # FTS5 MATCH/bm25 -- see the `_is_pg` branch there for the documented
 # difference in ranking and matching behaviour.
 SCHEMA_PG = """
+CREATE TABLE IF NOT EXISTS prepared_actions (
+ source TEXT NOT NULL, item_key TEXT NOT NULL, request_id BIGINT NOT NULL UNIQUE,
+ kind TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'preparing',
+ created_at DOUBLE PRECISION NOT NULL, decided_at DOUBLE PRECISION,
+ PRIMARY KEY(source, item_key)
+);
+CREATE INDEX IF NOT EXISTS prepared_actions_created ON prepared_actions(created_at);
+CREATE INDEX IF NOT EXISTS prepared_actions_learning ON prepared_actions(source, kind, decided_at);
+
 CREATE TABLE IF NOT EXISTS feed_items (
  source TEXT NOT NULL, item_key TEXT NOT NULL, first_seen DOUBLE PRECISION NOT NULL,
  title TEXT NOT NULL, PRIMARY KEY(source, item_key)
@@ -3295,6 +3313,85 @@ class Store:
             rid = cur.lastrowid
         return self.get_request(rid), True  # type: ignore[return-value]
 
+    def create_prepared_request(self, *, source: str, item: Dict[str, Any], task: str,
+                                kind: str, prompt: str, scopes: List[str], task_id: int,
+                                limit: int) -> Tuple[Optional[Request], str]:
+        """Reserve the item forever and the rolling-hour budget with its request, atomically."""
+        from .manager import OWNER_THREAD
+        now = time.time()
+        with self._lock:
+            try:
+                if self._is_pg:
+                    self._db.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()), "
+                                     "hashtext('prepared_actions'))")
+                else:
+                    self._db.execute("BEGIN IMMEDIATE")
+                old = self._db.execute("SELECT request_id FROM prepared_actions WHERE source=? AND item_key=?",
+                                       (source, item["key"])).fetchone()
+                if old:
+                    self._db.commit()
+                    return None, "duplicate"
+                count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>?",
+                                         (now - 3600,)).fetchone()[0]
+                if count >= max(0, limit):
+                    self._db.commit()
+                    return None, "overflow"
+                if not self._db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                    raise TaskRequired("a prepared request must belong to a task")
+                status = {"feed_source": source, "prepare": {"item": item, "task": task, "kind": kind}}
+                cur = self._db.execute(
+                    "INSERT INTO requests(chat_id,sender,sender_name,mode,subject,original_message,summary,"
+                    "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,status_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (OWNER_THREAD, "Aaron", "Aaron", "imessage", "", prompt, task,
+                     json.dumps(scopes), prompt, sha256(prompt), "approved", now, now, task_id, json.dumps(status)))
+                rid = cur.lastrowid
+                self._db.execute("INSERT INTO prepared_actions(source,item_key,request_id,kind,created_at) "
+                                 "VALUES(?,?,?,?,?)", (source, item["key"], rid, kind, now))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return self.get_request(rid), "created"
+
+    def hold_prepared_call(self, rid: int, tool: str, args: Dict[str, Any]) -> bool:
+        """Persist only the first call, even when the executor's Request is stale."""
+        with self._lock:
+            # The request row is locked on Postgres; SQLite serializes writers here.
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
+                status = json.loads(row["status_json"] or "{}") if row else {}
+                prepared = status.get("prepare")
+                if not prepared or row["state"] not in ("approved", "running") or prepared.get("held"):
+                    self._db.commit()
+                    return False
+                prepared["held"] = {"tool": tool, "args": args}
+                self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
+                self._db.commit()
+                return True
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def begin_prepared_call(self, rid: int) -> bool:
+        """A persisted execution claim prevents duplicate delivery and unsafe replay."""
+        with self._lock:
+            cur = self._db.execute("UPDATE requests SET state='running',updated_at=? WHERE id=? AND state='approved'",
+                                   (time.time(), rid))
+            self._db.commit()
+            return cur.rowcount == 1
+
+    def claim_confirmation(self, rid: int) -> bool:
+        """A yes claims a pending call before any coroutine can perform it."""
+        with self._lock:
+            cur = self._db.execute("UPDATE requests SET state='approved',updated_at=? WHERE id=? AND state='pending'",
+                                   (time.time(), rid))
+            self._db.commit()
+            return cur.rowcount == 1
+
     def get_request(self, rid: int) -> Optional[Request]:
         with self._lock:
             r = self._db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
@@ -4663,16 +4760,25 @@ class Store:
         return "\n\n".join(blocks) if blocks else "(no tasks on record)"
 
     def expire_older_than(self, seconds: float) -> List[Request]:
-        cutoff = time.time() - seconds
+        now = time.time()
+        from .settings import get
+        prepare_seconds = float(get("PREPARE_EXPIRE_HOURS")) * 3600
         with self._lock:
-            rows = self._db.execute(
-                # Measured from when the row last went back to pending (ask_confirmation and
-                # revise_prompt both move updated_at), not from when the request first arrived.
-                "SELECT * FROM requests WHERE state='pending' AND COALESCE(updated_at, created_at)<?", (cutoff,)
-            ).fetchall()
-            self._db.execute(
-                "UPDATE requests SET state='expired', updated_at=? WHERE state='pending' AND COALESCE(updated_at, created_at)<?",
-                (time.time(), cutoff),
-            )
-            self._db.commit()
-        return [Request.from_row(r) for r in rows]
+            # Lock each selected row before its decision can race an expiry. SQLite's
+            # write transaction supplies the equivalent serialization.
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                rows = self._db.execute(
+                    "SELECT * FROM requests WHERE state='pending' AND COALESCE(updated_at,created_at)<?" +
+                    (" FOR UPDATE" if self._is_pg else ""), (now - min(seconds, prepare_seconds),)).fetchall()
+                old = [r for r in rows if now - float(r["updated_at"] if r["updated_at"] is not None else r["created_at"]) >
+                       (prepare_seconds if "prepare" in json.loads(r["status_json"] or "{}") else seconds)]
+                for row in old:
+                    self._db.execute("UPDATE requests SET state='expired', updated_at=? WHERE id=? AND state='pending'",
+                                     (now, row["id"]))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return [Request.from_row(r) for r in old]

@@ -86,6 +86,14 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Trust my voice on the phone",
      "help": "Caller ID can be faked, so by default a spoken request from your number still "
              "waits for a yes by text. Turn this on to act on calls from your number directly."},
+    {"name": "GATE_PREPARE", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Prepare actions from feeds", "help": "Do the reading and drafting first; hold the final write for your yes."},
+    {"name": "PREPARE_PER_HOUR", "kind": "number", "default": 6, "min": 0, "max": 100,
+     "step": 1, "group": "Speaking", "label": "Prepared actions per rolling hour",
+     "help": "Extra actionable items become read-only updates."},
+    {"name": "PREPARE_EXPIRE_HOURS", "kind": "number", "default": 24, "min": 1, "max": 168,
+     "step": 1, "group": "Speaking", "label": "Hours before a prepared ask lapses",
+     "help": "Unanswered prepared asks expire quietly without reminders."},
     {"name": "GATE_SUGGESTIONS", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Send me suggestions",
      "help": "A few times a day, look at what I have been doing with you and text me at most two "

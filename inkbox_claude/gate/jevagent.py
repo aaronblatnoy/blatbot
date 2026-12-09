@@ -1487,7 +1487,11 @@ class JevAgent:
     async def perform(self, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Run one confirmed call and nothing else."""
         try:
-            async with ToolBox(self.inkbox_server, self.mcp_config) as box:
+            # A connection may have appeared since the manager started. Use the same
+            # launch configs as the scoped executor before performing the held call.
+            from .executor import _USER_MCP_SERVERS
+            config = {**self.mcp_config, **mcp_config_from_claude_json(), **_USER_MCP_SERVERS}
+            async with ToolBox(self.inkbox_server, config, manager=self.manager) as box:
                 result = await box.call(tool, args)
             if _looks_like_error(result):
                 return {"ok": False, "error": _text(result), "summary": _text(result), "raw": _text(result), "tool_calls": [tool], "wrote": False, "engine": "jev"}
