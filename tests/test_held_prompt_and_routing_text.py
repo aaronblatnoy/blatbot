@@ -50,7 +50,7 @@ def test_held_prompt_names_the_recipient_and_shows_no_ids(tmp_path):
     assert prompt == (
         "A message waiting for your yes\n\n"
         "To: Presidents of Tamid & Entourage\nOn: WhatsApp\n\n"
-        "Nothing has been sent. This is exactly what would go out:\n\nJacob is on the Fund track.")
+        "I would send this to Presidents of Tamid & Entourage. Nothing has been sent yet:\n\nJacob is on the Fund track.")
     assert [meta for _, _, mode, meta in sent if mode == "imessage"][-1].get("ask_request_id") == held.id
     assert m.store.get_request(held.id).summary == "Send to Presidents of Tamid & Entourage"
 

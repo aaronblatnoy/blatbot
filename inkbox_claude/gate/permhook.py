@@ -95,6 +95,7 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                 return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__set_followup",
                    "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files",
+                   "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages"}
         if name in blocked or name in hosttools.CONNECTION_TOOLS or name.startswith("mcp__host__admin_"):
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
@@ -125,6 +126,9 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                 "Do not retry it or try another route. End now with nothing_to_send.", "prepare")
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
+    if name in ("mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read") and not (
+            from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", "Only Aaron, as the verified commander, can do that with his Claude sessions.", "commander_only"
     if name == "mcp__host__mac_files" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", hosttools.MAC_FILES_REFUSAL, "commander_only"
     if name == "mcp__host__mac_messages" and not (from_owner or hosttools.owner_asked_request(manager, req)):

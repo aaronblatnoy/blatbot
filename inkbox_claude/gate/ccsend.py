@@ -448,6 +448,21 @@ def client(host: str = "black-sky") -> int:
                       f"ok={res.get('ok')}", file=sys.stderr, flush=True)
                 say({"type": "result", "id": req.get("id"), **res})
                 return
+            if req.get("kind") == "work":
+                # A Claude session's turns, a file it made, or continuing it (ccwork.py). Logged by operation
+                # and outcome only: never a path's contents, a turn or any words.
+                try:
+                    try:
+                        from . import ccwork   # type: ignore[attr-defined]
+                    except ImportError:
+                        import ccwork  # type: ignore[no-redef]
+                    res = ccwork.handle(req)
+                except Exception as exc:   # report, never swallow
+                    res = {"ok": False, "reason": f"The Mac could not do that ({type(exc).__name__})."}
+                print(f"{_now_iso()} {req.get('id')} work {str(req.get('op') or '')[:12]} ok={res.get('ok')}",
+                      file=sys.stderr, flush=True)
+                say({"type": "result", "id": req.get("id"), **res})
+                return
             if req.get("kind") == "apple":
                 # Messages on this Mac (macmessages.py): read-only reads, and one send only with confirmed=True.
                 # Logged by operation and outcome only: never a chat, a name or any words.

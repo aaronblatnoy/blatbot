@@ -191,6 +191,19 @@ systems:
           ''tell that claude ...'', ''pass this to the migreat session'').'
         grants:
         - claude_sessions_write
+  mac_work:
+    description: 'A change to something Aaron made with Claude on his Mac (a deck, slides, a document, a memo, a sheet,
+      a PDF), however briefly he says it: ''tighten slide 4 on the deck'', ''make the OCSC deck punchier'', ''fix the
+      typo on the title slide'', ''shorten the memo'', ''redo the chart on slide 3'', ''iterate on the deck that session
+      made and send it back''; and the file itself as it is, to send or circulate (''circulate the deck'', ''send the
+      group the Kalshi deck'', ''share the memo'', ''send me the deck''). He names no session and no path: for a change
+      the session that made the file gets his words and he gets the new version and a preview back; for circulating,
+      the file is fetched and attached, and a send to anyone but him waits for his yes. Decks made with Claude live
+      here, not in Drive. Not a deck someone sent him (that is stored_files), not Corgi Bullpen decks.'
+    requires: mac_link
+    always:
+    - mac_work_change
+    leaves: {}
   mac_files:
     description: 'Files on Aaron''s own Mac, live: his Desktop, Downloads, Documents and project folders (''read the
       file on my desktop'', ''what''s in my downloads'', ''find the deck I made'', ''what does my notes file say'', ''can
@@ -1075,6 +1088,7 @@ scopes:
     explicit_only: true
     tools:
     - mcp__host__claude_sessions
+    - mcp__host__claude_session_read
   stored_files:
     description: 'find, read and post the files people sent Blatbot on any channel (every one is kept, with who sent
       it, where, when, and its text). Aaron sees every file; anyone else only the files sent in the chat they asked
@@ -1110,6 +1124,32 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__claude_session_send
+  mac_work_change:
+    description: 'change something Aaron made with Claude on his Mac (a deck, document, sheet or PDF) from his words
+      alone: find the file among what his Claude sessions made or changed lately, pass his words to the session that
+      made it (continuing it if it is closed), wait for it to finish, and text him its answer with the new version
+      and a slide preview. Anything sent to anyone else is held for his yes. Aaron only (never granted to anyone else).'
+    label: 'change the decks and files your Claude sessions made'
+    ask: 'change the decks and files your Claude sessions made'
+    synonyms:
+    - tighten the deck
+    - fix the slide
+    - make the deck punchier
+    - change slide
+    - update the deck
+    - iterate on the deck
+    - edit the memo
+    - send me the new version
+    - circulate the deck
+    - send the deck
+    - share the deck
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__change_mac_work
+    - mcp__host__get_mac_work
+    - mcp__host__claude_session_read
   mac_files_read:
     description: 'read files on Aaron''s own Mac (his home folder: Desktop, Downloads, Documents, project folders):
       list a folder, find files by name or content, read a file''s text (PDF, Word, PowerPoint, Excel, plain text).

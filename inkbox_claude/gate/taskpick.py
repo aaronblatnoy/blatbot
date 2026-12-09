@@ -296,6 +296,10 @@ class TaskPicker:
                     "Aaron's own Claude Code sessions on his Mac and on the server: which are active, working or "
                     "idle, his latest ask in each, and what each last did; and pass a message from Aaron into one "
                     "of them as its next message (Aaron only).",
+                    "Decks, documents and sheets Aaron made with Claude on his Mac: change one from his bare words "
+                    "('tighten slide 4 on the deck', 'make the OCSC deck punchier'): the session that made it does "
+                    "the change and he gets the new version and a preview back; or fetch one as it is to send or "
+                    "circulate it ('circulate the Kalshi deck') (Aaron only).",
                     "Files on Aaron's own Mac (Desktop, Downloads, Documents, his project folders): list a folder, "
                     "find files by name or by the words in them, read a file's text (Aaron only; read-only).",
                     "Aaron's second brain (his Obsidian vault of notes): search notes, read a note, list notes.",
@@ -334,6 +338,8 @@ class TaskPicker:
                     "'what's the link to that sheet', 'what's the exact title of the form'.",
                     "Mail: 'did we email X', 'what did X say', 'has X replied', 'forward me the thread', "
                     "'find the invitation we sent'.",
+                    "His own files: 'tighten slide 4 on the deck', 'make the OCSC deck punchier', 'fix the typo "
+                    "on the title slide', 'shorten the memo' (the session that made it changes it).",
                     "Migreat: 'check my migreat email', 'what's on my migreat calendar', 'find the deck in "
                     "the migreat drive', 'did the lawyer reply to my migreat address'.",
                     "Websites: 'who is on the board', 'update X's bio', 'add the event', 'who contacted us "
