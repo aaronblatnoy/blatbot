@@ -225,24 +225,77 @@ def who_has(store: Any, words: str) -> str:
     return wording.who_has_line(subject, holders)
 
 
-def _chat_target(store: Any, chat_text: str, here: Tuple[str, str]) -> Tuple[Optional[str], str]:
-    words = _norm(chat_text)
-    if words in ("", "here", "this chat", "this group", "this room", "this group chat", "this one"):
-        return here
+_HERE_WORDS = ("", "here", "this chat", "this group", "this room", "this group chat", "this one")
+_ALL_CHATS = ("all groups", "all group chats", "all the groups", "all the group chats", "all my groups",
+              "all my group chats", "every group", "every group chat", "all chats", "all rooms", "every room",
+              "everywhere")
+
+
+def _bare_chat(chat_text: str) -> str:
+    bare = re.sub(r"^the\s+", "", _norm(chat_text))
+    return re.sub(r"\s+(?:group chat|group|chat|room)$", "", bare)
+
+
+def _find_chat(store: Any, chat_text: str) -> Optional[Dict[str, Any]]:
     match = store.find_group_chat_by_name(chat_text)
     if match is None:
-        bare = re.sub(r"^the\s+", "", words)
-        bare = re.sub(r"\s+(?:group chat|group|chat|room)$", "", bare)
-        match = store.find_group_chat_by_name(bare) if bare and bare != words else None
+        bare = _bare_chat(chat_text)
+        match = store.find_group_chat_by_name(bare) if bare and bare != _norm(chat_text) else None
+    return match
+
+
+def _chat_target(store: Any, chat_text: str, here: Tuple[str, str]) -> Tuple[Optional[str], str]:
+    if _norm(chat_text) in _HERE_WORDS:
+        return here
+    match = _find_chat(store, chat_text)
     if match is None:
         return None, chat_text
     return match["chat_id"], match["title"]
 
 
+def _chat_known(store: Any, chat_text: Optional[str]) -> bool:
+    """Do these words name a chat for sure? For the loose phrasings ("<chat> quiet",
+    "mute <chat>"), which ordinary talk can look like: this chat, every chat, or whole
+    words of one known group's title. Never a pronoun, and never letters that merely
+    sit inside a title ("it" in "Recruiting")."""
+    words = _norm(chat_text)
+    if words in _HERE_WORDS or words in _ALL_CHATS:
+        return True
+    bare = _bare_chat(words)
+    if len(bare) < 3 or bare in _PRONOUNS or bare in ("that", "this", "things", "there", "one"):
+        return False
+    match = _find_chat(store, words)
+    if match is None:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(bare) + r"(?!\w)", _norm(match.get("title"))) is not None
+
+
+def _mode_word(raw: Any) -> str:
+    """The mode his word means: "quiet" and "muted" are silent, "mention only" is
+    mention, "normal" is natural. "" for anything else."""
+    w = _norm(raw).replace("-", " ")
+    if w in ("silent", "quiet", "muted", "mute"):
+        return "silent"
+    if w in ("mention", "mentions", "mention only", "mentions only"):
+        return "mention"
+    if w in ("natural", "normal"):
+        return "natural"
+    return roommode.normalize_mode(w)
+
+
 def set_mode(store: Any, chat_text: str, mode: str, here: Tuple[str, str]) -> str:
-    mode = roommode.normalize_mode("silent" if _norm(mode) == "quiet" else mode)
+    mode = _mode_word(mode)
     if not mode:
         return wording.MODE_UNKNOWN
+    if _norm(chat_text) in _ALL_CHATS:
+        groups = store.known_group_chats()
+        if not groups:
+            return wording.NO_GROUP_CHATS
+        for g in groups:
+            if store.get_response_mode(g["chat_id"]) != mode:
+                store.set_response_mode(g["chat_id"], mode)
+                _publish("groups.changed", {"chat_id": g["chat_id"], "response_mode": mode})
+        return wording.mode_all_line(len(groups), mode)
     chat_id, title = _chat_target(store, chat_text, here)
     if not chat_id:
         return wording.chat_not_found(title)
@@ -252,6 +305,11 @@ def set_mode(store: Any, chat_text: str, mode: str, here: Tuple[str, str]) -> st
         store.set_response_mode(chat_id, mode)
         _publish("groups.changed", {"chat_id": chat_id, "response_mode": mode})
     return wording.mode_line(title, mode, old_mode=old)
+
+
+def list_modes(store: Any, mode: str = "") -> str:
+    """Every group chat with its mode, or only the chats on one mode."""
+    return wording.mode_list(store.known_group_chats(), _mode_word(mode))
 
 
 def show_mode(store: Any, chat_text: str, here: Tuple[str, str]) -> str:
@@ -399,6 +457,8 @@ def _handle(store: Any, cmd: Any, *, here: Tuple[str, str] = ("", "This chat")) 
         return set_mode(store, cmd.chat or "", cmd.mode or "", here)
     if action == "show_mode":
         return show_mode(store, cmd.chat or "", here)
+    if action == "list_modes":
+        return list_modes(store, cmd.mode or "")
     if action == "show_settings":
         return show_settings()
     if action == "show_setting":
@@ -415,7 +475,9 @@ def _handle(store: Any, cmd: Any, *, here: Tuple[str, str] = ("", "This chat")) 
 _TAG_RE = re.compile(r"^\s*\[[^\]\n]*\]\s*\n?")
 _LEAD_RE = re.compile(r"^(?:@\w+[\s,:]*|(?:hey|ok|okay|so)\s+|blatbot[\s,:]+)+", re.I)
 _TAIL_RE = re.compile(r"[\s.!]*(?:,?\s*please)?[\s.!]*$", re.I)
-_MODES = r"(?P<mode>natural|mention|silent|quiet)"
+_MODES = r"(?P<mode>natural|normal|mentions?[- ]only|mentions?|silent|quiet|muted)"
+_NAMED = r"(?:mentioned|named|tagged|asked|addressed)"
+_SPEAK = r"(?:talk|reply|respond|speak|answer|chime in)"
 _ABILITY_VERB = (r"(?:read|see|look|use|manage|edit|change|check|access|send|post|query|deploy|view|open|"
                  r"operate|act|write|update|search|book|schedule|text|email|message|control|run|pull)")
 
@@ -447,6 +509,25 @@ _PATTERNS: List[Tuple[str, re.Pattern]] = [(a, re.compile(p, re.I)) for a, p in 
     ("set_mode", r"^(?:set|put|switch|change) (?P<chat>.+?) (?:to|on|in|into) " + _MODES + r"(?: mode)?$"),
     ("set_mode", r"^(?:go|be|stay) " + _MODES + r"(?: (?:in|on) (?P<chat>.+?))?$"),
     ("set_mode", r"^" + _MODES + r" mode(?: (?:in|for|on) (?P<chat>.+?))?$"),
+    # Looser ways of saying it. "set_mode_known" only counts when the chat it names is
+    # one the store knows (see _chat_known), so ordinary talk is never taken for one.
+    # An empty fix_<mode> group says which mode a verb means ("mute" is silent).
+    ("list_modes", r"^(?:show|list|what are|what're|tell me)(?: me)?(?: all)?(?: of)?(?: the| my| your)? "
+                   r"(?:group(?: chat)?|chat|room) modes\??$"),
+    ("list_modes", r"^(?:which|what) (?:group chats|groups|chats|rooms) are (?:you )?(?:on|in|set to) "
+                   + _MODES + r"(?: mode)?\??$"),
+    ("set_mode_known", r"^(?:make|keep|have|leave) (?P<chat>.+?) " + _MODES + r"(?: mode)?$"),
+    ("set_mode_known", r"^" + _MODES + r" (?:in|for|on) (?P<chat>.+?)$"),
+    ("set_mode_known", r"^(?:mute|silence) (?P<chat>.+?)(?P<fix_silent>)$"),
+    ("set_mode_known", r"^unmute (?P<chat>.+?)(?P<fix_mention>)$"),
+    ("set_mode_known", r"^(?:stop|quit) (?:talking|replying|responding|speaking|answering|chiming in) "
+                       r"(?:in|on|to) (?P<chat>.+?)(?P<fix_silent>)$"),
+    ("set_mode_known", r"^(?:only )?" + _SPEAK + r" (?:only )?(?:when|if) (?:you(?:'re| are) )?" + _NAMED
+                       + r" (?:in|on) (?P<chat>.+?)(?P<fix_mention>)$"),
+    ("set_mode_known", r"^(?:do not|don't|dont) " + _SPEAK + r" (?:in|on) (?P<chat>.+?) unless "
+                       r"(?:you(?:'re| are) )?" + _NAMED + r"(?P<fix_mention>)$"),
+    ("set_mode_known", r"^" + _SPEAK + r" (?:freely|naturally|normally) (?:in|on) (?P<chat>.+?)(?P<fix_natural>)$"),
+    ("set_mode_known", r"^(?P<chat>.+?)[:,]? " + _MODES + r"(?: mode)?$"),
     ("show_settings", r"^(?:show|list|what are|tell me)(?: me)? (?:your|blatbot's|the|all|all your|all of your) "
                       r"settings\??$"),
     ("show_settings", r"^(?:show|list)(?: me)?(?: all)?(?: of)?(?: my| your)? settings(?: please)?$"),
@@ -455,6 +536,10 @@ _PATTERNS: List[Tuple[str, re.Pattern]] = [(a, re.compile(p, re.I)) for a, p in 
     ("set_setting", r"^turn (?:the |your )?(?P<setting>.+?) (?P<value>on|off)$"),
     ("show_setting", r"^what(?:'s| is) (?:the |your )?(?P<setting>.+?)(?: set to| at| now)?\??$"),
 ]]
+# The looser mode phrasings are the same action as the strict ones; they differ only in
+# counting solely for a chat the store knows.
+_KNOWN_CHAT_ONLY = {p for a, p in _PATTERNS if a == "set_mode_known"}
+_PATTERNS = [("set_mode" if a == "set_mode_known" else a, p) for a, p in _PATTERNS]
 
 
 def clean(text: str) -> str:
@@ -481,6 +566,11 @@ def match(text: str, store: Any) -> Optional[Dict[str, Optional[str]]]:
         if not m:
             continue
         g = {k: (v.strip() if isinstance(v, str) else v) for k, v in m.groupdict().items()}
+        for fixed in ("silent", "mention", "natural"):
+            if g.get("fix_" + fixed) is not None:
+                g["mode"] = fixed
+        if pattern in _KNOWN_CHAT_ONLY and not _chat_known(store, g.get("chat")):
+            continue
         person = g.get("person")
         if person is not None and (_norm(person) in _PRONOUNS or not person):
             continue

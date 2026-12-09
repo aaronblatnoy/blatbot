@@ -14,6 +14,7 @@ _ADMIN_WORD = re.compile(
 # One canonical example for every action in the two command catalogues. Angle
 # brackets are placeholders, to be filled from the owner's words and live context.
 CATALOGUE = {
+    "list_modes": "what are the group modes",
     "home_show": "dashboard", "inbox_show": "inbox", "followups_show": "followups",
     "memory_show": "memory", "knowledge_show": "who can read my notes", "pages_show": "pages",
     "tasks_show": "tasks", "schedules_show": "list schedules",

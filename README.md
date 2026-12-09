@@ -57,7 +57,7 @@ Each turn is decided before anything runs, by models that have no tools. A LangG
 | What did the message do to the task, and who does it wait on now? | writes the ledger |
 | Which model does this need? | Sonnet, or Opus for hard work |
 
-A group's reply mode is checked before any of these run. In a mention-only room (the default) only a message that names it, replies to one of its messages or @mentions it reaches the models; a silent room passes nothing on; either way the message is still recorded. Tapbacks obey the same mode: none is passed on in a mention-only or silent room, and a natural room passes on only a tapback placed on a message it sent.
+A group's reply mode is checked before any of these run. In a mention-only room (the default) only a message that names it, replies to one of its messages or @mentions it reaches the models; a silent room passes nothing on; either way the message is still recorded. Tapbacks obey the same mode: none is passed on in a mention-only or silent room, and a natural room passes on only a tapback placed on a message it sent. The owner changes a room's mode from his own chat with it in plain words, naming the room ("set <chat> to mention only", "mute <chat>", "talk freely in <chat>", "set all groups to silent"), asks "what are the group modes" to see every room by mode, or uses the console's Group chats page. A phrasing counts only when it names a room the store knows.
 
 Chat needs nothing more: the reply goes out. Work becomes a **request**, built by code from the sender's exact words, the conversation and the task's record, hashed when stored and checked again before it runs. No model paraphrases what will run.
 
