@@ -455,6 +455,41 @@ def _messages(store: Any, ids: List[int]) -> Dict[int, Dict[str, Any]]:
     return out
 
 
+_TAG = re.compile(r"^\s*\[[^\]]{0,600}\]\s*")
+_SPEAKER = re.compile(r"^[^:\n]{1,60}:\s*(.*)$", re.S)
+
+
+def _keys(text: str) -> List[str]:
+    """The first words of a line as stored, with any routing tag and speaker label off."""
+    t = _TAG.sub("", str(text or ""))
+    out = [dreamgraph.norm(t)[:50]]
+    m = _SPEAKER.match(t)
+    if m:
+        out.append(dreamgraph.norm(m.group(1))[:50])
+    return [k for k in out if len(k) >= 8]
+
+
+def said_index(store: Any) -> set:
+    """The opening words of every stored message, to tell an episode whose message id was
+    renumbered (its words are still somewhere in the history) from one nobody ever said here."""
+    from .ownertext import split_group_tag
+    out: set = set()
+    for r in _rows(store, "SELECT text FROM messages"):
+        out.update(_keys(split_group_tag(str(r["text"] or ""))[2]))
+    return out
+
+
+def _said(ep: Dict[str, Any], index: Optional[set]) -> bool:
+    """Words of a real conversation even though no stored message carries this id: they are
+    in the history under another id, or they arrived with a channel's routing tag (a test
+    fixture never does)."""
+    body = dreamgraph.episode_body(ep.get("content"))
+    if _TAG.match(body) or re.search(r"\[(?:telegram group|inkbox:)", body[:200]):
+        return True
+    keys = _keys(body)
+    return not keys or bool(index and any(k in index for k in keys))
+
+
 def _matches(episode: Dict[str, Any], msg: Optional[Dict[str, Any]]) -> bool:
     """Does the stored message say what the episode says? (the first words, either way round)"""
     if not msg:
@@ -467,7 +502,8 @@ def _matches(episode: Dict[str, Any], msg: Optional[Dict[str, Any]]) -> bool:
     return a[:60] in b or b[:60] in a
 
 
-def _source(ep: Dict[str, Any], msgs: Dict[int, Dict[str, Any]], prefix: str) -> Dict[str, Any]:
+def _source(ep: Dict[str, Any], msgs: Dict[int, Dict[str, Any]], prefix: str,
+            index: Optional[set] = None) -> Dict[str, Any]:
     """Where one episode came from, as far as the stored traces can say."""
     name = str(ep.get("name") or "")
     mid = _msg_id(name)
@@ -478,6 +514,8 @@ def _source(ep: Dict[str, Any], msgs: Dict[int, Dict[str, Any]], prefix: str) ->
         return src
     msg = msgs.get(mid)
     src.update(message=mid, matches=_matches(ep, msg))
+    if not src["matches"]:
+        src["said"] = _said(ep, index)
     if msg and src["matches"]:
         src.update(kind=str(msg.get("kind") or ""), role=str(msg.get("role") or ""), chat=str(msg.get("chat_id") or ""),
                    chatter=str(msg.get("kind")) == "outbound" and graphmem.is_chatter(msg.get("text"), msg.get("role")),
@@ -500,18 +538,44 @@ def _mentions(text: str, *names: str) -> bool:
     return False
 
 
-def _flag(f: Dict[str, Any], assistant: List[str]) -> None:
+_QUOTED = re.compile(r"\u201c([^\u201d]{2,600})\u201d|\"([^\"]{2,600})\"|^\s*(?:wants|asked|said):\s*(.+)$", re.I | re.M)
+_STOP = set("that this with from about have will would their there they them what when where which into your "
+            "said says wants asked than then were been being also just like".split())
+
+
+def _grounded(fact: str, text: str, skip: List[str]) -> bool:
+    """Do the words someone else said, quoted inside the assistant's ask, carry this fact?"""
+    quoted = " ".join(next(g for g in m.groups() if g) for m in _QUOTED.finditer(str(text or "")))
+    if not quoted:
+        return False
+    said = set(dreamgraph.norm(quoted).split())
+    names = {w for n in skip for w in dreamgraph.norm(n).split()}
+    words = [w for w in dreamgraph.norm(fact).split() if len(w) > 3 and w not in _STOP and w not in names]
+    return bool(words) and sum(w in said for w in words) / len(words) >= 0.6
+
+
+def _is_person(name: str, people: Optional[set] = None) -> bool:
+    from ..console import memgraph
+    n = " ".join(str(name or "").split())
+    return (n.lower() in (people or set()) or n.lower() in _owner_names()
+            or memgraph.classify(n) == "person")
+
+
+def _flag(f: Dict[str, Any], assistant: List[str], people: Optional[set] = None) -> None:
     """The reasons the traces themselves give for retiring this fact (see the module notes)."""
     srcs = f["sources"]
     own = [s for s in srcs if s.get("own")]
     flags: List[str] = []
     if own and len(own) == len(srcs):
-        foreign = [s for s in own if not s.get("matches")]
+        foreign = [s for s in own if not s.get("matches") and not s.get("said")]
         backed = [s for s in own if s.get("matches")]
-        if foreign and all(not _mentions(s.get("text", ""), f["src"], f["dst"]) for s in backed):
+        renumbered = [s for s in own if not s.get("matches") and s.get("said")]
+        if foreign and not renumbered and all(not _mentions(s.get("text", ""), f["src"], f["dst"]) for s in backed):
             flags.append("unsourced")
         elif backed and len(backed) == len(own) and all(s.get("chatter") for s in backed) \
-                and str(f["src"]).lower() not in assistant:
+                and str(f["src"]).lower() not in assistant \
+                and (_is_person(f["src"], people) or _is_person(f["dst"], people)) \
+                and not any(_grounded(f.get("fact", ""), s.get("text", ""), assistant + _owner_names()) for s in backed):
             flags.append("self_words")
     f["flags"] = flags
 
@@ -575,10 +639,14 @@ def _graph(store: Any, t: Dict[str, Any], since: float, until: float, backlog: i
         for f in dreamgraph.facts_for_pairs(pairs):
             facts.setdefault(f["id"], f)
         backlog_ids: set = set()
+        index = said_index(store)
+        people = {" ".join(str(r["display"]).lower().split()) for r in _rows(
+            store, "SELECT display FROM persons WHERE display<>''")}
         if backlog > 0:
             own = dreamgraph.own_episodes(prefix)
             msgs = _messages(store, [m for m in (_msg_id(e["name"]) for e in own) if m is not None])
-            foreign = [e["id"] for e in own if not _matches(e, msgs.get(_msg_id(e["name"]) or -1))]
+            foreign = [e["id"] for e in own if not _matches(e, msgs.get(_msg_id(e["name"]) or -1))
+                       and not _said(e, index)]
             t["foreign_episodes"] = len(foreign)
             for f in dreamgraph.facts_only_from(foreign, backlog):
                 if f["id"] not in facts:
@@ -592,8 +660,8 @@ def _graph(store: Any, t: Dict[str, Any], since: float, until: float, backlog: i
                 continue
             f["window"] = fid in window_ids
             f["backlog"] = fid in backlog_ids
-            f["sources"] = [_source(ep_map[e], msgs, prefix) for e in (f.get("eps") or []) if e in ep_map]
-            _flag(f, assistant)
+            f["sources"] = [_source(ep_map[e], msgs, prefix, index) for e in (f.get("eps") or []) if e in ep_map]
+            _flag(f, assistant, people)
         _relate(facts)
         t["facts"] = facts
     except dreamgraph.GraphError as exc:
