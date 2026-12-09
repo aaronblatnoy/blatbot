@@ -451,3 +451,43 @@ async def start_from_owner(manager: Any, repo: str, change: str) -> Dict[str, An
         task_id=int(task["id"]), bypass_dedupe=True)
     launch(manager, req.id, slug, change)
     return {"ok": True, "request": req.id, "repo": slug}
+
+
+def deploy_blocker(command: str) -> str:
+    """What would stop an approved deploy command from running here, read now, or ""."""
+    if "vercel" in str(command or "").lower():
+        from . import goals
+        if not goals.env_value("VERCEL_TOKEN"):
+            from inkbox_claude.instance import SERVER_NAME
+            return f"the deploy needs a Vercel token on {SERVER_NAME}"
+    return ""
+
+
+def preflight(confirm: Dict[str, Any]) -> str:
+    """For a held merge: what would block the step after Aaron's yes (the deploy), or ""."""
+    if (confirm or {}).get("tool") != MERGE_TOOL:
+        return ""
+    return deploy_blocker(str(((confirm or {}).get("args") or {}).get("deploy") or ""))
+
+
+async def redeploy(manager: Any, req: Any) -> Tuple[bool, str]:
+    """Run the deploy Aaron already said yes to with this merge, once its blocker has cleared.
+    Exactly the approved command, from a clean checkout of the merged default branch."""
+    import os
+    args = ((req.status or {}).get("confirm") or {}).get("args") or {}
+    command = str(args.get("deploy") or "")
+    slug = str(args.get("repo") or "")
+    if not command or "/" not in slug or patient_repo(slug):
+        return False, "no approved deploy on record"
+    if deploy_blocker(command):
+        return False, deploy_blocker(command)
+    if "vercel" in command.lower() and not os.getenv("VERCEL_TOKEN"):
+        from . import goals
+        os.environ["VERCEL_TOKEN"] = goals.env_value("VERCEL_TOKEN")   # added to the env file since start
+    owner, _, name = slug.partition("/")
+    ok, tail = await devwork.deploy(devwork.DevAsk(owner=owner, name=name, task="", text=""), command)
+    if ok:
+        url = str(args.get("pr") or "")
+        manager.store.set_state(req.id, "done", status={**(req.status or {}), "ok": True, "error": "",
+                                                        "summary": f"Merged and deployed {url}".strip()})
+    return ok, tail

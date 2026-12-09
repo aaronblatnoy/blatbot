@@ -26,6 +26,7 @@ SOURCES: Dict[str, Dict[str, str]] = {
     "corgi_mail": {"title": "Corgi mail", "logo": "corgi.com"},
     "corgi_chat": {"title": "Corgi chats", "logo": "telegram.org"},
     "owner_post": {"title": "Posts", "logo": ""},
+    "goal": {"title": "Goals", "logo": ""},
 }
 
 # Addresses on these belong to a person, not an organization, so they have no logo.

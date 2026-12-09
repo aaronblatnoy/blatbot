@@ -3339,7 +3339,9 @@ class Store:
                 if old:
                     self._db.commit()
                     return None, "duplicate"
-                count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>?",
+                # Goal checks have their own hourly budget and never use the feeds' (goalbeat.py).
+                count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
+                                         + ("source='goal'" if source == "goal" else "source<>'goal'"),
                                          (now - 3600,)).fetchone()[0]
                 if count >= max(0, limit):
                     self._db.commit()
