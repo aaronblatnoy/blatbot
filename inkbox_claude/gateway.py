@@ -986,6 +986,11 @@ class InkboxGateway:
         if _mail.enabled():
             self._mail_ledger = asyncio.create_task(_mail.run(), name="mail-ledger")
 
+        if self._imessage_group_names() is not None:
+            # iMessage group names from the Mac's Messages (gate/groupnames.py): every known group thread gets
+            # its name now, and again after a rename, without waiting for its next message.
+            self._group_names_task = asyncio.create_task(self._imessage_group_names_loop(), name="imessage-group-names-loop")
+
         logger.info(
             "[bridge] ready — %s / %s / %s → Claude Code in %s",
             identity_info["handle"], identity_info["email"] or "(no mailbox)",
@@ -3277,6 +3282,66 @@ class InkboxGateway:
             )
             return None
 
+    def _imessage_group_names(self) -> Any:
+        """The group-name finder (gate/groupnames.py), or None where it is off (Gondroid, no Mac link)."""
+        names = getattr(self, "_group_names", None)
+        if names is not None:
+            return names
+        from .gate import groupnames
+        if not groupnames.enabled():
+            return None
+        self._group_names = groupnames.GroupNames(own_line=lambda: str(
+            getattr(getattr(self._identity, "imessage_number", None), "number", None) or ""))
+        return self._group_names
+
+    async def _imessage_participants(self, conversation_id: str) -> List[str]:
+        """One iMessage conversation's member numbers, from Inkbox."""
+        identity = self._identity
+        method = getattr(identity, "get_imessage_conversation", None)
+        if not conversation_id or not callable(method):
+            return []
+        conv = await asyncio.to_thread(method, conversation_id)
+        return self._string_list_field(conv, "participants")
+
+    async def _imessage_group_title(self, chat_id: str, conversation_id: str, participants: List[str],
+                                    *sources: Any) -> str:
+        """A group iMessage's name: a name Inkbox sends (none today), else the Mac's Messages, else the one already
+        stored. A group the Mac shows unnamed keeps no title, so its member-based fallback stays."""
+        for src in sources:
+            named = self._field(src, "group_name", "groupName", "chat_name", "chatName") if src else None
+            if named and str(named).strip():
+                return " ".join(str(named).split())
+        store = getattr(self.sessions, "store", None) if self.sessions else None
+        stored = store.group_title(chat_id) if store is not None and hasattr(store, "group_title") else ""
+        names = self._imessage_group_names()
+        if names is None:
+            return stored
+        try:
+            found = await names.for_message(participants)
+        except Exception:
+            logger.debug("[groupnames] lookup failed for %s", conversation_id[:8], exc_info=True)
+            found = None
+        if found is None:
+            return stored
+        if found != stored and store is not None and hasattr(store, "set_group_title"):
+            store.set_group_title(chat_id, found)
+        return found
+
+    async def _imessage_group_names_loop(self) -> None:
+        from .gate import groupnames
+        await asyncio.sleep(20)
+        while True:
+            names = self._imessage_group_names()
+            store = getattr(self.sessions, "store", None) if self.sessions else None
+            if names is not None and store is not None:
+                try:
+                    changed = await groupnames.backfill(names, store, self._imessage_participants)
+                    if changed:
+                        logger.info("[groupnames] %d iMessage group title(s) set from the Mac", changed)
+                except Exception:
+                    logger.warning("[groupnames] backfill failed", exc_info=True)
+            await asyncio.sleep(groupnames.REFRESH_S)
+
     async def _lookup_imessage_conversation_summary(self, conversation_id: str) -> Any:
         """Group flags/participants for events that omit them (mirrors the SMS lookup)."""
         if not conversation_id:
@@ -3606,6 +3671,10 @@ class InkboxGateway:
             "contact_memories": memories,
             "conversation_kind": "group" if is_group else "direct",
         }
+        group_title = (await self._imessage_group_title(chat_id, conversation_id, participants,
+                                                        message, conversation_summary)) if is_group else ""
+        if group_title:
+            meta["group_title"] = group_title
         reply_to = str(message.get("reply_to_message_id") or "").strip()
         if reply_to:
             # An inline reply: the message it answers (an ask, when it is one of Blatbot's).
@@ -3617,7 +3686,7 @@ class InkboxGateway:
         self._clear_outbound_failures("imessage", conversation_id, sender, chat_id=chat_id)
         session = self.sessions.get(chat_id)
         self._set_room(session, chat_id=chat_id, channel="iMessage", is_group=bool(is_group),
-                       members=list(participants or []))
+                       title=group_title, members=list(participants or []))
         if self._inbox_enabled():
             meta["_inbox_members"] = list(participants or [])
         await self._inbox_or_direct(chat_id, "imessage", str(message.get("id") or ""),
