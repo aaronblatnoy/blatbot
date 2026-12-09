@@ -601,19 +601,21 @@ class Session:
         """The shell's output to the page, as bytes; nothing is kept."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
+        fd = self.fd
+        self._loop = loop
 
         def readable() -> None:
             try:
-                chunk = os.read(self.fd, 65536)
+                chunk = os.read(fd, 65536)
             except BlockingIOError:
                 return
             except OSError:
                 chunk = b""
             if not chunk:
-                loop.remove_reader(self.fd)
+                loop.remove_reader(fd)
             queue.put_nowait(chunk)
 
-        loop.add_reader(self.fd, readable)
+        loop.add_reader(fd, readable)
         try:
             while True:
                 chunk = await queue.get()
@@ -625,7 +627,7 @@ class Session:
                 await self.ws.send_bytes(chunk)
         finally:
             try:
-                loop.remove_reader(self.fd)
+                loop.remove_reader(fd)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -649,6 +651,13 @@ class Session:
                 except (ProcessLookupError, PermissionError):
                     pass
         if self.fd >= 0:
+            # Unregister before closing: the fd number is reused by the next session's pty.
+            loop = getattr(self, "_loop", None)
+            if loop is not None:
+                try:
+                    loop.remove_reader(self.fd)
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 os.close(self.fd)
             except OSError:

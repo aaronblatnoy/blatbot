@@ -195,6 +195,14 @@ def test_one_session_per_bot_and_no_terminal_text_in_logs(bot, caplog):
             ws3 = await c.ws_connect("/console/api/terminal/ws", headers=_hdr())
             await ws3.send_str(json.dumps({"ticket": t3}))
             assert await _ready(ws3)
+            await ws3.send_bytes(b"echo AGAIN-$((5+5))\n")
+            seen3 = b""
+            deadline = time.time() + 10
+            while time.time() < deadline and b"AGAIN-10" not in seen3:
+                msg = await ws3.receive(timeout=10)
+                if msg.type == WSMsgType.BINARY:
+                    seen3 += msg.data
+            assert b"AGAIN-10" in seen3
             await ws3.close()
             await asyncio.sleep(0.3)
 
