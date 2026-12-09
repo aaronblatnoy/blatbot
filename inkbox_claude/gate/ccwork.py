@@ -399,6 +399,12 @@ def op_turns(args: Dict[str, Any]) -> Dict[str, Any]:
                 touched.setdefault(str(p), how)
         if d["type"] == "user":
             text = ccsessions._user_text(d)
+            if not text and marker and d.get("isMeta"):
+                # A message passed in from another session is recorded as a meta turn
+                # ("Another Claude session sent a message: <cross-session-message ...>").
+                raw_text = _content_text((d.get("message") or {}).get("content"))
+                if marker in raw_text:
+                    text = re.sub(r"</?cross-session-message[^>]*>", "", raw_text.split("\n", 1)[-1]).strip()
             if text:
                 turns.append({"role": "user", "at": _iso(at), "text": text})
                 asked = asked or bool(marker and marker in text)

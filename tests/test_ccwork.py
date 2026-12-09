@@ -146,6 +146,26 @@ def test_turns_reads_the_answer_after_the_passed_message_masks_and_withholds(hom
     assert not ccwork.op_turns({"session_id": sid(5), "since": now - 60})["ok"]
 
 
+def test_turns_counts_a_cross_session_message_recorded_as_a_meta_turn(home):
+    now = time.time()
+    proj = home / "decks"
+    proj.mkdir()
+    marker = ccsend.PREFIX
+    p = transcript(home, sid(11), str(proj), [
+        (now - 500, "assistant", [{"type": "text", "text": "made the deck"}]),
+        (now - 10, "assistant", [{"type": "text", "text": "Slide 2 is punchier now."}]),
+    ])
+    meta = {"type": "user", "isMeta": True, "timestamp": iso(now - 30), "cwd": str(proj),
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message from=\"uds:/x\">"
+                        f"{marker}\n\nmake slide 2 punchier</cross-session-message>"}}
+    lines = p.read_text().splitlines()
+    lines.insert(1, json.dumps(meta))
+    p.write_text("\n".join(lines) + "\n")
+    t = ccwork.op_turns({"session_id": sid(11), "since": now - 60, "marker": marker[:40]})
+    assert t["asked"] and t["answer"] == "Slide 2 is punchier now."
+    assert t["turns"][0]["role"] == "user" and "make slide 2 punchier" in t["turns"][0]["text"]
+
+
 def test_done_needs_the_message_taken_an_answer_and_one_quiet_poll():
     idle = {"ok": True, "state": "idle", "asked": True, "answer": "done"}
     assert not ccwork.done(idle, 0) and ccwork.done(idle, 1)
