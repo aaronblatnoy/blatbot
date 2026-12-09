@@ -6503,12 +6503,14 @@ class GateSessionManager:
         meta = json.loads(event["meta_json"])
         from . import prepare
         if _settings.get("GATE_PREPARE"):
+            # One item per chat or mail thread: several messages in a row are one piece of work.
+            items = prepare.bursts(str(meta["source"]), meta["items"])
             try:
-                verdicts = await prepare.triage(self, str(meta["source"]), meta["items"])
+                verdicts = await prepare.triage(self, str(meta["source"]), items)
             except Exception as exc:
                 logger.warning("[prepare] triage failed (%s); using feed notification", type(exc).__name__)
             else:
-                tell = await prepare.handle(self, str(meta["source"]), meta["items"], verdicts)
+                tell = await prepare.handle(self, str(meta["source"]), items, verdicts)
                 if not tell:
                     return
                 meta = {**meta, "items": tell, "more_count": 0}
