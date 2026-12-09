@@ -186,7 +186,7 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     asyncio.run(manager._execute(req, notify=False))
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
-    assert manager.send_to_approver.call_args.args[0].startswith('Blatbot would start an agent to Build the export. in fictional-owner/project')
+    assert manager.send_to_approver.call_args.args[0].startswith('I would start an agent to Build the export. in fictional-owner/project')
     manager.caller.perform.assert_not_called()
 
 

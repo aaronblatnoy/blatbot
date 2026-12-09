@@ -82,7 +82,7 @@ def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
     req = pending_ask(m, name="")
     text = m.format_request(req)
     assert text == ("Stanley Rabkin, iMessage group\n\n“Check ur shared with me folder”\n\n"
-                    "Blatbot would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".\n\n"
+                    "I would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".\n\n"
                     f"#{req.id} yes / no / edit: what to change")
     assert not BANNED.search(text)
 
