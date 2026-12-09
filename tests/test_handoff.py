@@ -196,6 +196,15 @@ def test_routes_are_found_by_looking_at_the_tools(manager):
     assert all(r["scope"] not in ("clinic_billing", "texting") for r in found)
 
 
+def test_an_email_domain_never_picks_the_route(manager):
+    scopes = {**FAKE_SCOPES, "school_drive_write": {"description": "create docs and files in the school drive",
+                                                     "read": False, "tools": ["mcp__school-drive__create_doc"]}}
+    found = handoff.routes(FINDING, "Create a login for Dana Lee (dana@school-drive.example.edu).", scopes=scopes)
+    assert [r["scope"] for r in found] == ["club_site_write"]
+    prompt = handoff.prompt_text({"route_detail": found, "change": CHANGE}, "t")
+    assert "Prefer adding" in prompt and "do not repeat that" in prompt
+
+
 def test_an_access_change_is_always_held_even_when_others_ask(manager):
     tid = manager.store.create_task("t", [])["id"]
     req, _ = manager.store.create_prepared_request(
