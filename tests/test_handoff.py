@@ -299,3 +299,17 @@ def test_the_check_before_the_card_sees_what_the_coding_run_found(manager, monke
 
 async def handoff_check(p):
     return await REAL_CHECK(handoff.SOURCE, p, {"tool": WRITE, "args": ARGS})
+
+
+def test_a_held_write_on_a_found_route_passes_the_check_without_the_model(manager, monkeypatch):
+    asked = []
+
+    async def model(system, prompt):
+        asked.append(prompt)
+        return '{"completes": false, "why": "not the login"}'
+    monkeypatch.setattr(prepare, "ask_model", model)
+    monkeypatch.setattr(prepare.settings, "get", lambda k: True if k == "PREPARE_CHECK" else None)
+    p = {"task": "t", "item": {"finding": FINDING, "route_detail": [{"scope": "club_site_write", "writes": [WRITE]}]}}
+    assert asyncio.run(REAL_CHECK(handoff.SOURCE, p, {"tool": WRITE, "args": ARGS}))["ok"] and not asked
+    # a write that is not on a found route is still judged by the model
+    assert not asyncio.run(REAL_CHECK(handoff.SOURCE, p, {"tool": "mcp__other__create_doc", "args": {}}))["ok"]
