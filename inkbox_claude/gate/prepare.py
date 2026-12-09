@@ -350,7 +350,10 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                                    (req.id, old_id))
                 req.status["prepare"]["preview"] = True
                 volatile.set_state(req.id, "running", status=req.status)
-                await dry.executor.run(req, model=await dry._pick_model(req), from_owner=True, resume_session="")
+                run = await dry.executor.run(req, model=await dry._pick_model(req), from_owner=True, resume_session="")
+                # What the drafting run did, so a dry run that held nothing says why.
+                out["run"] = {k: (run or {}).get(k) for k in ("ok", "error", "tool_calls", "denied", "timed_out")}
+                out["run"]["said"] = str((run or {}).get("raw") or "")[-1500:]
                 req = volatile.get_request(req.id)
                 held = req.status["prepare"].get("held")
                 out["held"] = held
