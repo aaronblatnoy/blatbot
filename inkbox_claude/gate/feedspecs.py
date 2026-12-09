@@ -379,6 +379,14 @@ def fetcher(spec: Spec) -> Callable[[float], Awaitable[list]]:
 CHAT_WINDOW = 7200       # a chat message is news for two hours, like the work chats
 
 
+def own_bot_ids() -> list:
+    """The assistant's own Telegram bot (the number before the colon in its token): groups it is
+    in already reach it directly, so the owner-account feed leaves them out."""
+    import os
+    head = str(os.environ.get("TELEGRAM_BOT_TOKEN") or "").split(":", 1)[0]
+    return [int(head)] if head.isdigit() else []
+
+
 async def telegram(now: float) -> list:
     """Every direct chat and group on the owner's own Telegram account that the work-chat feed
     does not already cover: one subprocess lists the chats active in the last two hours and
@@ -389,7 +397,8 @@ async def telegram(now: float) -> list:
     state = accountledger.load_state()
     covered = set(state.get("chats") or {}) | set(state.get("event_cursors") or {})
     data = await accountledger.SubprocessReader().recent_chats(
-        since=now - CHAT_WINDOW, skip=sorted(covered), exclude=accountledger.exclude_pattern())
+        since=now - CHAT_WINDOW, skip=sorted(covered), exclude=accountledger.exclude_pattern(),
+        bots=own_bot_ids())
     out = []
     for chat in data.get("chats") or []:
         cid = str(chat.get("id"))
@@ -401,7 +410,7 @@ async def telegram(now: float) -> list:
         context: list = []
         for m in msgs:
             at = float(m.get("at") or 0)
-            if m.get("out") is False and now - CHAT_WINDOW < at <= now:
+            if m.get("out") is False and not m.get("bot") and now - CHAT_WINDOW < at <= now:
                 it = feeds.item(f"{cid}:{m['id']}",
                                 f"{m.get('sender_name') or 'someone'}: {m.get('text') or m.get('media') or ''}",
                                 datetime.fromtimestamp(at, timezone.utc).isoformat())

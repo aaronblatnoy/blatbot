@@ -73,7 +73,7 @@ A feed is one read-only look at a system I own, made on a fixed interval (`FEED_
 | `code` | pull requests and CI runs of the work repos pushed to in the last 3 days | a pull request whose state or requested reviewers changed (my own, with no reviewer requested, are skipped), and a failed run that is still the newest of its workflow and under 3 days old |
 | `corgi_mail` | the work mail account | a message |
 | `corgi_chat` | my own Telegram chats with the work team, read through my account | a message from someone else, no older than 2 hours |
-| `telegram` | every other direct chat and group on my own Telegram account (not bots, channels, Saved Messages or archived chats, and never a chat whose title matches the patient-data pattern) | a message from someone else, no older than 2 hours |
+| `telegram` | every other direct chat and group on my own Telegram account (not bots, channels, Saved Messages or archived chats, not groups the assistant's own bot is in since it already hears those, and never a chat whose title matches the patient-data pattern) | a message from someone else (not a bot), no older than 2 hours |
 | `crm_tasks` | tasks in the work CRM recommended to me, held by me, or with others waiting on me | a new task, or one whose state, holder, priority, due date, blocked or overdue flag changed |
 | `mac_messages` | Messages (iMessage and SMS) on my Mac, through the Mac link's read-only recent-chats listing; chats that may concern patient data never leave the Mac | a chat whose newest message is someone else's, no older than 2 hours |
 | `linear_issues` | Linear issues assigned to me, not done or canceled | a new one, or a changed due date or priority |

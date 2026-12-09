@@ -166,11 +166,12 @@ def test_telegram_reads_only_uncovered_chats_and_incoming_messages(monkeypatch):
     seen = {}
 
     class Reader:
-        async def recent_chats(self, since, skip, exclude, **kw):
-            seen.update(since=since, skip=skip, exclude=exclude)
+        async def recent_chats(self, since, skip, exclude, bots=(), **kw):
+            seen.update(since=since, skip=skip, exclude=exclude, bots=list(bots))
             return {'chats': [
                 {'id': 501, 'title': 'Dana Whitfield', 'kind': 'dm', 'messages': [
                     {'id': 12, 'at': NOW - 60, 'sender_name': 'Dana Whitfield', 'text': 'can you send the deck?', 'out': False},
+                    {'id': 13, 'at': NOW - 50, 'sender_name': 'Some Bot', 'text': 'automated', 'out': False, 'bot': True},
                     {'id': 11, 'at': NOW - 120, 'sender_name': 'Aaron', 'text': 'sure thing', 'out': True},
                     {'id': 10, 'at': NOW - 9000, 'sender_name': 'Dana Whitfield', 'text': 'old', 'out': False}]},
                 {'id': 777, 'title': 'Work team', 'kind': 'group', 'messages': [
@@ -180,8 +181,10 @@ def test_telegram_reads_only_uncovered_chats_and_incoming_messages(monkeypatch):
             ]}
     monkeypatch.setattr(accountledger, 'SubprocessReader', Reader)
     monkeypatch.setattr(accountledger, 'load_state', lambda: {'chats': {'777': {}}, 'event_cursors': {}})
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', '4242:not-a-real-token')
     items = asyncio.run(feedspecs.telegram(NOW))
     assert seen['skip'] == ['777'] and seen['since'] == NOW - feedspecs.CHAT_WINDOW
+    assert seen['bots'] == [4242]
     assert [i['key'] for i in items] == ['501:12']
     assert items[0]['title'] == 'Dana Whitfield: can you send the deck?'
     assert items[0]['detail'].startswith('Dana Whitfield\n') and 'sure thing' in items[0]['detail']
