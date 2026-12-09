@@ -556,6 +556,7 @@ class Session:
         self.last = time.monotonic()
         self.closed = False
         self.reason = ""
+        self.first_output = asyncio.Event()
 
     async def start(self, cols: int, rows: int) -> None:
         files = await asyncio.to_thread(_prepare_files, self.inst)
@@ -620,6 +621,7 @@ class Session:
                     self.reason = self.reason or "ended"
                     return
                 self.last = time.monotonic()
+                self.first_output.set()
                 await self.ws.send_bytes(chunk)
         finally:
             try:
@@ -737,8 +739,14 @@ async def get_ws(request: web.Request) -> web.StreamResponse:
         await asyncio.to_thread(load_or_take_baseline, me)
         await session.start(int(hello.get("cols") or 80), int(hello.get("rows") or 24))
         logger.info("[terminal] opened %s (%s)", me["slug"], "tmux" if session.tmux else "shell")
-        await _send_event(ws, {"type": "ready", "tmux": session.tmux})
         pump = asyncio.create_task(session.pump())
+        # "ready" once the shell (or tmux, redrawing) has drawn something, so the first keys
+        # are not lost while the client is still starting.
+        try:
+            await asyncio.wait_for(session.first_output.wait(), timeout=3)
+        except asyncio.TimeoutError:
+            pass
+        await _send_event(ws, {"type": "ready", "tmux": session.tmux})
         watch = asyncio.create_task(_watch(session))
         reader = asyncio.create_task(_read_input(session))
         done, _ = await asyncio.wait({pump, reader}, return_when=asyncio.FIRST_COMPLETED)
