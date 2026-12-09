@@ -191,7 +191,8 @@ def test_code_state_and_failed_checks(monkeypatch):
     assert len(result) == 2 and 'merged' in result[0]['detail']
 
 
-def test_handler_read_only_quiet(setup):
+def test_handler_read_only_quiet(setup, monkeypatch):
+    monkeypatch.setenv('GATE_PREPARE', '0')  # The legacy notification path remains available.
     _, store, _, _ = setup
     manager = object.__new__(GateSessionManager)
     manager.store = store

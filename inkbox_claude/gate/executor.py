@@ -477,7 +477,7 @@ class Executor:
     def _open_steer_queue(self, req: Request) -> Optional["asyncio.Queue[Optional[str]]"]:
         """A live-input queue for an ordinary request. A scheduled run takes its prompt
         whole and cannot be steered."""
-        if req.schedule_id:
+        if req.schedule_id or "prepare" in (getattr(req, "status", None) or {}):
             return None
         q: "asyncio.Queue[Optional[str]]" = asyncio.Queue()
         self._steers[req.id] = q
@@ -645,9 +645,10 @@ class Executor:
             }
         started_at = time.time()
         from .settings import get as _setting
-        feed_run = bool((req.status or {}).get("feed_source"))
+        prepare_run = "prepare" in (req.status or {})
+        feed_run = prepare_run or bool((req.status or {}).get("feed_source"))
         # Every unsolicited call is checked, including SDK-preapproved tools.
-        native_defer = feed_run or bool(_setting("GATE_NATIVE_DEFER"))
+        native_defer = prepare_run or feed_run or bool(_setting("GATE_NATIVE_DEFER"))
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
         if not _setting("GATE_ACCESS_ASKS"):
@@ -658,11 +659,15 @@ class Executor:
                                "mcp__host__ask_aaron")]
         if (req.status or {}).get("followup_id"):
             scoped_allowed = [t for t in scoped_allowed if t not in ("mcp__host__request_access", "mcp__host__ask_aaron")]
-        if feed_run:
+        if feed_run and not prepare_run:
             from .feeds import allowed_tools
             scoped_allowed = allowed_tools(scoped_allowed)
             # Outcomes remain available even if globally disabled for ordinary runs.
             scoped_allowed += [t for t in ("mcp__host__send_message", "mcp__host__nothing_to_send")
+                               if t not in scoped_allowed]
+        if prepare_run:
+            scoped_allowed += [t for t in ("mcp__host__send_message", "mcp__host__nothing_to_send",
+                                          "mcp__host__where_to_reach", "mcp__host__rows_where")
                                if t not in scoped_allowed]
         if req.mode == "voice":
             # A live call speaks the run's result to the caller; it keeps ending that way.
@@ -820,7 +825,7 @@ class Executor:
                 denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": "stopped"})
                 return permhook.hook_result("deny", runguard.refusal(req.id))
             try:
-                decision_record = (req.status or {}).get("deferred_decision") or {}
+                decision_record = {} if prepare_run else (req.status or {}).get("deferred_decision") or {}
                 pending_record = (req.status or {}).get("deferred") or {}
                 if (tool_use_id == decision_record.get("id") and tool_use_id not in consumed_decisions
                         and name == pending_record.get("name") and args == pending_record.get("input")):
@@ -852,6 +857,8 @@ class Executor:
                 return permhook.hook_result(decision, reason)
             except Exception as exc:
                 logger.warning("[gate] #%s permission hook failed: %s", req.id, exc)
+                if prepare_run:
+                    return permhook.hook_result("deny", "Prepared tool check failed. End with nothing_to_send.")
                 # The old permission check still covers this one call.
                 native_defer = False
                 try:
@@ -979,6 +986,9 @@ class Executor:
             # killed the whole run with a JSON decode error.
             max_buffer_size=64 * 1024 * 1024,
         )
+        if prepare_run and req.status["prepare"].get("preview"):
+            option_kwargs["extra_args"] = {"no-session-persistence": None}
+            option_kwargs["setting_sources"] = []
         try:
             options = ClaudeAgentOptions(**option_kwargs)
         except Exception as exc:

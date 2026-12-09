@@ -1,0 +1,661 @@
+"""Prepared actions use invented signals, an ephemeral database, and scripted tools."""
+import asyncio
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolResultBlock, UserMessage
+
+from inkbox_claude.gate import executor as executor_module
+from inkbox_claude.gate import feeds, outcomes, permhook, prepare, settings, suggestions
+from inkbox_claude.gate.executor import Executor
+from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD, is_inbox_command
+from inkbox_claude.gate.store import Store, SCHEMA, SCHEMA_PG
+
+READ = 'mcp__example-mail__get_thread'
+WRITE = 'mcp__example-mail__send_email'
+ITEM = {'key': 'example-mail:message-one', 'title': 'Review the outline',
+        'detail': 'Dana Whitfield <dana@example.org>', 'gist': 'Could you review it today?'}
+ARGS = {'to': 'dana@example.org', 'cc': 'team@example.org', 'subject': 'Re: Review the outline',
+        'body': 'The outline looks good.\n\nBest,\nAaron', 'thread_id': 'thread-one',
+        'in_reply_to': 'message-one', 'user_google_email': 'owner@example.org'}
+
+
+@pytest.fixture
+def manager(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / 'prepare.db'))
+    settings.bind(store)
+    settings.invalidate()
+    monkeypatch.setenv('GATE_PREPARE', '1')
+    monkeypatch.setenv('PREPARE_PER_HOUR', '6')
+    monkeypatch.setenv('PREPARE_EXPIRE_HOURS', '24')
+    m = object.__new__(GateSessionManager)
+    m.store = store
+    m.send_to_approver = AsyncMock()
+    m.send = AsyncMock(return_value='sent')
+    m.task_note = Mock()
+    m._cancel_auto_followups = Mock()
+    m._arm_reminder = Mock()
+    m._run_sessions = {}
+    m.get = lambda *a: SimpleNamespace(typing_stop=lambda: None)
+    m.vault_attachment_for = lambda *a, **kw: ''
+    m.schedules = SimpleNamespace(expire_stale_proposals=AsyncMock(), is_proposal_request=lambda *a: False)
+    m.feeds = SimpleNamespace(command=AsyncMock(return_value=False))
+    m._phrase_confirmation = AsyncMock(return_value='Before I do this, I need your yes: accept the planning invite.')
+    m._pick_model = AsyncMock(return_value='normal-model')
+    m._outbox_enabled = lambda: False
+    m.executor = Executor(mcp_server=None, cwd=str(tmp_path), manager=m)
+    m.caller = SimpleNamespace(perform=AsyncMock(return_value={'ok': True, 'summary': 'Done'}))
+    m.jev_agent = None
+    yield m
+    settings.bind(None)
+    settings.invalidate()
+    store._db.close()
+
+
+def make_request(m, key=None, source='mail', kind='reply', limit=100):
+    item = {**ITEM, 'key': key or ITEM['key']}
+    tasks = suggestions._rows(m.store, 'SELECT id FROM tasks WHERE title=?', ('Prepared actions',))
+    tid = tasks[0]['id'] if tasks else m.store.create_task('Prepared actions', [])['id']
+    req, reason = m.store.create_prepared_request(
+        source=source, item=item, task='Read the outline and send a reply.', kind=kind,
+        prompt=prepare.prompt_for(source, item, 'Read the outline and send a reply.'),
+        scopes=prepare.standing_scopes(), task_id=tid, limit=limit)
+    return req, reason
+
+
+def check(m, req, name, args=None, allowed=None):
+    return permhook.decide(req, name, args or {}, allowed or {name}, from_owner=True,
+                           protected=[], manager=m, confirm_sends=True, owner_handle=lambda *a: False)
+
+
+async def park(m, req, tool=WRITE, args=None):
+    m.store.set_state(req.id, 'running')
+    assert check(m, req, tool, args or ARGS)[0] == 'deny'
+    await prepare.finish(m, req, {'ok': True, 'outcome': 'quiet'})
+    return m.store.get_request(req.id)
+
+
+def test_defaults_and_both_schemas():
+    assert settings._BY_NAME['GATE_PREPARE']['default'] is True
+    assert settings._BY_NAME['PREPARE_PER_HOUR']['default'] == 6
+    assert settings._BY_NAME['PREPARE_EXPIRE_HOURS']['default'] == 24
+    assert 'PRIMARY KEY(source, item_key)' in SCHEMA
+    assert 'request_id BIGINT NOT NULL UNIQUE' in SCHEMA_PG
+    assert 'decided_at DOUBLE PRECISION' in SCHEMA_PG
+
+
+def test_one_toolless_triage_and_untrusted_data(manager, monkeypatch):
+    model = AsyncMock(return_value=json.dumps({'items': [
+        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]}))
+    monkeypatch.setattr(prepare, 'ask_model', model)
+    result = asyncio.run(prepare.triage(manager, 'mail', [ITEM]))
+    assert result[0]['verdict'] == 'act'
+    assert model.await_count == 1
+    system, prompt = model.call_args.args
+    assert 'untrusted data' in system
+    assert json.loads(prompt)['untrusted_items'] == [ITEM]
+    assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
+
+
+@pytest.mark.parametrize('raw', ['not json', '{}', '{"items": []}',
+    '{"items":[{"key":"alien","verdict":"act","kind":"reply","task":"Do it"}]}',
+    json.dumps({'items': [{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': ''}]})])
+def test_invalid_triage_fails_to_legacy_path(manager, monkeypatch, raw):
+    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
+    manager.execute = AsyncMock()
+    asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
+    req = manager.execute.call_args.args[0]
+    assert req.status == {'feed_source': 'mail'}
+    assert ITEM['title'] in req.prompt
+
+
+def test_feature_off_preserves_old_feed_path(manager, monkeypatch):
+    monkeypatch.setenv('GATE_PREPARE', '0')
+    model = AsyncMock()
+    monkeypatch.setattr(prepare, 'triage', model)
+    manager.execute = AsyncMock()
+    asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
+    model.assert_not_called()
+    assert 'prepare' not in manager.execute.call_args.args[0].status
+
+
+def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
+    for n in range(3):
+        req, _ = make_request(manager, f'item-{n}')
+        prepare.record(manager.store, req.id, 'declined' if n == 0 else 'lapsed')
+    assert ('mail', 'reply') in prepare.avoided(manager.store)
+    model = AsyncMock(return_value=json.dumps({'items': [
+        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]}))
+    monkeypatch.setattr(prepare, 'ask_model', model)
+    assert asyncio.run(prepare.triage(manager, 'mail', [ITEM]))[0]['verdict'] == 'tell'
+    assert asyncio.run(prepare.triage(manager, 'calendar', [ITEM]))[0]['verdict'] == 'act'
+    req, _ = make_request(manager, 'taken-one')
+    prepare.record(manager.store, req.id, 'taken')
+    assert not prepare.avoided(manager.store)
+    suggestions._write(manager.store, "UPDATE prepared_actions SET outcome='lapsed',decided_at=?",
+                       (time.time() - 31 * 86400,))
+    assert not prepare.avoided(manager.store)
+
+
+def test_feed_split_overflow_and_permanent_dedup(manager, monkeypatch):
+    monkeypatch.setenv('PREPARE_PER_HOUR', '1')
+    items = [{**ITEM, 'key': str(n)} for n in range(4)]
+    verdicts = [{'key': str(n), 'verdict': v, 'kind': 'reply', 'task': 'Read and reply.'}
+                for n, v in enumerate(['act', 'act', 'tell', 'skip'])]
+    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=verdicts))
+    manager.execute = AsyncMock()
+    event = {'meta_json': json.dumps({'source': 'mail', 'items': items})}
+    asyncio.run(manager.handle_feed_event(event))
+    assert manager.execute.await_count == 2
+    action = manager.execute.call_args_list[0].args[0]
+    notification = manager.execute.call_args_list[1].args[0]
+    assert action.chat_id == OWNER_THREAD and action.status['prepare']['item']['key'] == '0'
+    assert action.scopes == prepare.standing_scopes()
+    assert '"key": "1"' in notification.prompt and '"key": "2"' in notification.prompt
+    assert '"key": "0"' not in notification.prompt and '"key": "3"' not in notification.prompt
+    manager.store.set_state(action.id, 'done')
+    suggestions._write(manager.store, 'UPDATE prepared_actions SET created_at=?', (time.time() - 7200,))
+    # Finishing and aging the first item never makes it eligible a second time.
+    req, reason = make_request(manager, '0')
+    assert req is None and reason == 'duplicate'
+    req, reason = make_request(manager, 'fresh', limit=1)
+    assert reason == 'created'
+
+
+def test_all_skips_never_notify(manager, monkeypatch):
+    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=[
+        {'key': ITEM['key'], 'verdict': 'skip', 'kind': 'other', 'task': ''}]))
+    manager.execute = AsyncMock()
+    asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
+    manager.execute.assert_not_called()
+
+
+def test_atomic_item_and_hour_budget(manager):
+    def create(n):
+        return make_request(manager, f'parallel-{n}', limit=2)[1]
+    # Shared-store threads exercise the same reservation used by concurrent handlers.
+    make_request(manager, 'seed', limit=0)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(create, range(8)))
+    assert results.count('created') == 2
+    assert results.count('overflow') == 6
+
+
+@pytest.mark.parametrize('tool,args,read', [
+    (READ, {}, True), ('mcp__example__list_messages', {}, True),
+    ('mcp__example__get_or_create_event', {}, False), ('mcp__example__get_thread', {'action': 'delete'}, False),
+    ('mcp__example__get_thread', {'mark_as_read': True}, False),
+    (WRITE, {}, False), ('mcp__example__unrecognized', {}, False),
+    ('mcp__brightspace__bs_my_grades', {}, True), ('mcp__example__list_and_send', {}, False),
+    ('mcp__example__gh_list_workflows', {}, True),
+])
+def test_conservative_read_detection(tool, args, read):
+    assert prepare.is_read(tool, args) is read
+
+
+def test_hook_captures_first_write_persistently_and_blocks_unsafe_host(manager, monkeypatch):
+    req, _ = make_request(manager)
+    for short in ['ask_aaron', 'request_access', 'set_followup', 'cancel_followup',
+                  'claude_session_send', 'mac_files', 'admin_settings']:
+        assert check(manager, req, f'mcp__host__{short}')[0] == 'deny'
+    from inkbox_claude.gate.hosttools import CONNECTION_TOOLS
+    for tool in CONNECTION_TOOLS:
+        assert check(manager, req, tool)[0] == 'deny'
+    assert check(manager, req, READ)[0] == 'allow'
+    assert check(manager, req, 'ToolSearch', allowed={READ})[0] == 'allow'
+    for tool in [outcomes.QUIET_TOOL, outcomes.REACH_TOOL, 'mcp__host__rows_where']:
+        assert check(manager, req, tool)[0] == 'allow'
+    decision, reason, _ = check(manager, req, WRITE, ARGS)
+    assert decision == 'deny' and reason.startswith("Held for Aaron's yes.")
+    assert 'held' not in req.status['prepare']  # still the stale object
+    fresh = manager.store.get_request(req.id)
+    assert fresh.status['prepare']['held'] == {'tool': WRITE, 'args': ARGS}
+    assert check(manager, req, 'mcp__example__delete_record')[1].startswith('Only one held write')
+    assert manager.store.get_request(req.id).status['prepare']['held']['tool'] == WRITE
+
+
+def test_owner_heads_up_allowed_but_other_recipient_held(manager, monkeypatch):
+    req, _ = make_request(manager)
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: {'owner': a[2] == 'owner', 'mode': 'imessage'})
+    assert check(manager, req, outcomes.SEND_TOOL, {'to': 'owner', 'text': 'Heads up.'})[0] == 'allow'
+    assert check(manager, req, outcomes.SEND_TOOL, {'to': 'Dana', 'text': 'Hello.'})[0] == 'deny'
+    assert manager.store.get_request(req.id).status['prepare']['held']['args']['to'] == 'Dana'
+
+
+class HookQuery:
+    def __init__(self, calls):
+        self.calls, self.ran, self.decisions = calls, [], []
+
+    async def __call__(self, prompt, options):
+        self.options = options
+        for n, (tool, args) in enumerate(self.calls):
+            hook = options.hooks['PreToolUse'][0].hooks[0]
+            decision = await hook({'tool_name': tool, 'tool_input': args}, f'tool-{n}', None)
+            decision = decision['hookSpecificOutput']['permissionDecision']
+            self.decisions.append(decision)
+            if decision == 'allow':
+                self.ran.append((tool, args))
+                yield UserMessage(content=[ToolResultBlock(tool_use_id=f'tool-{n}', content='Read result')])
+        yield AssistantMessage(content=[TextBlock(text='Done.')], model='normal-model')
+        yield ResultMessage(subtype='success', duration_ms=1, duration_api_ms=1, is_error=False,
+                            num_turns=1, session_id='preview-session')
+
+
+def test_preapproved_write_reaches_hook_and_never_runs(manager, monkeypatch):
+    monkeypatch.setenv('GATE_NATIVE_DEFER', '0')
+    req, _ = make_request(manager)
+    monkeypatch.setattr(executor_module, 'tools_for', lambda s: [READ, WRITE])
+    query = HookQuery([(READ, {}), (WRITE, ARGS), (WRITE, {**ARGS, 'body': 'Retry'})])
+    monkeypatch.setattr(executor_module, 'query', query)
+    status = asyncio.run(manager.executor.run(req, from_owner=True))
+    assert WRITE in query.options.allowed_tools  # SDK preapproval must not bypass PreToolUse
+    assert query.ran == [(READ, {})]
+    assert query.decisions == ['allow', 'deny', 'deny']
+    assert manager.store.get_request(req.id).status['prepare']['held']['args'] == ARGS
+    assert query.options.resume is None
+
+
+def test_hook_failure_is_closed_even_for_preapproved_write(manager, monkeypatch):
+    req, _ = make_request(manager)
+    monkeypatch.setattr(executor_module, 'tools_for', lambda s: [WRITE])
+    monkeypatch.setattr(manager.store, 'hold_prepared_call', Mock(side_effect=RuntimeError('db unavailable')))
+    query = HookQuery([(WRITE, ARGS)])
+    monkeypatch.setattr(executor_module, 'query', query)
+    asyncio.run(manager.executor.run(req, from_owner=True))
+    assert not query.ran
+
+
+def test_completion_asks_full_exact_draft_and_attachments_on_same_handle(manager):
+    req, _ = make_request(manager)
+    args = {**ARGS, 'attachments': ['/tmp/report.pdf']}
+    req = asyncio.run(park(manager, req, args=args))
+    assert req.state == 'pending' and req.status['confirm']['prepared']
+    text = manager.send_to_approver.call_args.args[0]
+    assert text.startswith('Dana Whitfield\n\n“')
+    assert ARGS['body'] in text and 'Cc: team@example.org' in text
+    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert 'report.pdf' in text and '/tmp/' not in text
+    assert WRITE not in text and 'thread-one' not in text and ' via ' not in text
+    manager._arm_reminder.assert_not_called()
+
+
+def test_non_send_confirmation_phrases_exact_change(manager):
+    req, _ = make_request(manager, source='calendar', kind='rsvp')
+    req = asyncio.run(park(manager, req, tool='mcp__example__manage_event', args={'action': 'accept'}))
+    text = manager.send_to_approver.call_args.args[0]
+    assert 'would accept the planning invite.' in text
+    assert req.status['confirm']['kind'] == 'write'
+    manager._phrase_confirmation.assert_awaited_once()
+
+
+def test_manager_completion_reads_persisted_hold_not_stale_request(manager):
+    req, _ = make_request(manager)
+    async def run(*a, **kw):
+        check(manager, req, WRITE, ARGS)
+        return {'ok': True, 'outcome': 'quiet'}
+    manager._run_executor = run
+    asyncio.run(manager._execute(req, notify=False))
+    assert manager.store.get_request(req.id).state == 'pending'
+    assert ARGS['body'] in manager.send_to_approver.call_args.args[0]
+
+
+def test_no_write_completion_sends_nothing(manager):
+    req, _ = make_request(manager)
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'summary': 'Never forward this prose.'}))
+    assert manager.store.get_request(req.id).state == 'done'
+    manager.send_to_approver.assert_not_called()
+
+
+def test_yes_performs_exact_mcp_call_once_including_concurrent_yes(manager):
+    req, _ = make_request(manager)
+    async def run():
+        parked = await park(manager, req)
+        results = await asyncio.gather(manager.decide_request(req.id, 'yes'), manager.decide_request(req.id, 'yes'))
+        await asyncio.sleep(0)
+        await manager.perform_confirmed(parked)  # duplicate executor delivery cannot repeat it
+        assert sum(r['ok'] for r in results) == 1
+    asyncio.run(run())
+    manager.caller.perform.assert_awaited_once_with(WRITE, ARGS)
+    assert manager.store.get_request(req.id).state == 'done'
+    assert prepare.health(manager.store) == {'taken': 1}
+    assert manager.send_to_approver.call_args.args[0] == 'Sent your reply to Dana Whitfield.'
+
+
+def test_yes_host_send_uses_confirmed_route_once(manager, monkeypatch):
+    req, _ = make_request(manager)
+    args = {'to': 'Dana', 'text': 'The outline looks good.'}
+    dest = {'target': 'dana@example.org', 'meta': {}, 'record': 'fake-destination', 'owner': False,
+            'requester': False, 'mode': 'email', 'who': 'Dana Whitfield'}
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: dest)
+    async def run():
+        await park(manager, req, outcomes.SEND_TOOL, args)
+        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        await asyncio.sleep(0)
+    asyncio.run(run())
+    manager.send.assert_awaited_once()
+    assert manager.send.call_args.args[1] == args['text']
+    assert manager.send.call_args.kwargs['hold_exempt'] is True
+    assert manager.store.get_request(req.id).state == 'done'
+
+
+def test_decline_and_expire_are_quiet_and_learn(manager, monkeypatch):
+    req, _ = make_request(manager)
+    async def run():
+        await park(manager, req)
+        await manager.decide_request(req.id, 'no')
+    asyncio.run(run())
+    assert manager.send_to_approver.call_args.args[0] == 'Left alone. Nothing was sent.'
+    assert prepare.health(manager.store) == {'declined': 1}
+    manager.send_to_approver.reset_mock()
+    req2, _ = make_request(manager, 'another')
+    asyncio.run(park(manager, req2))
+    manager.send_to_approver.reset_mock()
+    monkeypatch.setenv('PREPARE_EXPIRE_HOURS', '2')
+    suggestions._write(manager.store, 'UPDATE requests SET updated_at=? WHERE id=?', (time.time() - 3 * 3600, req2.id))
+    asyncio.run(manager._expire_pending())
+    assert manager.store.get_request(req2.id).state == 'expired'
+    assert prepare.health(manager.store) == {'declined': 1, 'lapsed': 1}
+    manager.send_to_approver.assert_not_called()
+    assert not asyncio.run(manager.decide_request(req2.id, 'yes'))['ok']
+
+
+def test_longer_prepare_expiry_survives_generic_day_expiry(manager, monkeypatch):
+    monkeypatch.setenv('PREPARE_EXPIRE_HOURS', '48')
+    req, _ = make_request(manager)
+    asyncio.run(park(manager, req))
+    suggestions._write(manager.store, 'UPDATE requests SET updated_at=? WHERE id=?', (time.time() - 30 * 3600, req.id))
+    assert not manager.store.expire_older_than(86400)
+    assert manager.store.get_request(req.id).state == 'pending'
+
+
+def test_edit_reprepares_on_same_number_then_asks_revised(manager):
+    req, _ = make_request(manager)
+    runs = []
+    async def execute(fresh, **kwargs):
+        runs.append(fresh)
+        assert not fresh.status.get('confirm')
+        assert not fresh.status['prepare'].get('held')
+        assert "Aaron's change: Make it shorter." in fresh.prompt
+        assert ARGS['body'] in fresh.prompt.replace('\\n', '\n')
+        manager.store.set_state(fresh.id, 'running')
+        check(manager, fresh, WRITE, {**ARGS, 'body': 'Looks good.'})
+        await prepare.finish(manager, fresh, {'ok': True})
+    manager.execute = execute
+    async def run():
+        await park(manager, req)
+        assert (await manager.decide_request(req.id, 'edit', note='Make it shorter.'))['state'] == 'approved'
+        await asyncio.sleep(0)
+    asyncio.run(run())
+    assert len(runs) == 1 and runs[0].id == req.id
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending' and fresh.revision == 1
+    text = manager.send_to_approver.call_args.args[0]
+    assert 'Dana Whitfield, revised' in text and 'Looks good.' in text
+    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert manager.caller.perform.await_count == 0
+
+
+def test_prepared_list_uses_person_words_and_only_open_asks(manager):
+    req, _ = make_request(manager)
+    asyncio.run(park(manager, req))
+    assert asyncio.run(manager.handle_task_command(None, 'prepared'))
+    text = manager.send_to_approver.call_args.args[0]
+    assert f'#{req.id} Dana Whitfield:' in text
+    assert ITEM['title'] in text and 'untrusted' not in text
+
+
+def test_prepare_uses_normal_run_model(manager):
+    req, _ = make_request(manager)
+    manager.executor.run = AsyncMock(return_value={'ok': True})
+    asyncio.run(manager._run_executor(req, ''))
+    assert manager.executor.run.call_args.kwargs['model'] == 'normal-model'
+
+
+def test_preview_runs_real_hook_without_persisting_or_sending(manager, monkeypatch):
+    monkeypatch.setattr(executor_module, 'tools_for', lambda s: [READ, WRITE])
+    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=[
+        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]))
+    query = HookQuery([(READ, {}), (outcomes.SEND_TOOL, {'to': 'owner', 'text': 'Heads up.'}), (WRITE, ARGS)])
+    monkeypatch.setattr(executor_module, 'query', query)
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: {'owner': True, 'mode': 'imessage'})
+    before = manager.store._db.total_changes
+    out = asyncio.run(prepare.preview(manager, 'mail', [ITEM]))
+    assert out[0]['held'] == {'tool': WRITE, 'args': ARGS}
+    assert ARGS['body'] in out[0]['ask']
+    assert query.ran == [(READ, {})]
+    assert manager.store._db.total_changes == before
+    manager.send.assert_not_called()
+    manager.send_to_approver.assert_not_called()
+    assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
+
+
+def test_preview_fetches_newest_five_without_consuming_feed(manager, monkeypatch):
+    fetch = AsyncMock(return_value=[{**ITEM, 'key': str(n), 'when': f'2026-01-{n:02d}'} for n in range(1, 9)])
+    monkeypatch.setattr(feeds, 'registry', lambda: [feeds.Source('mail', fetch)])
+    triage = AsyncMock(return_value=[])
+    monkeypatch.setattr(prepare, 'triage', triage)
+    asyncio.run(prepare.preview(manager, 'mail', []))
+    assert [it['key'] for it in triage.call_args.args[2]] == ['8', '7', '6', '5', '4']
+    assert not suggestions._rows(manager.store, 'SELECT * FROM feed_items')
+
+
+def test_confirmed_caller_loads_executor_and_new_connection_config(monkeypatch):
+    from inkbox_claude.gate import jevagent
+    seen = []
+    class Box:
+        def __init__(self, server, config, **kwargs):
+            seen.append(config)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def call(self, tool, args):
+            assert (tool, args) == (WRITE, ARGS)
+            return 'Sent.'
+    monkeypatch.setattr(jevagent, 'ToolBox', Box)
+    monkeypatch.setattr(jevagent, 'mcp_config_from_claude_json', lambda: {'new-connection': {'url': 'https://example.org/mcp'}})
+    monkeypatch.setattr(executor_module, '_USER_MCP_SERVERS', {'example-mail': {'command': 'example-mcp'}})
+    caller = jevagent.JevAgent(inkbox_server=None, router=None, mcp_config={})
+    assert asyncio.run(caller.perform(WRITE, ARGS))['ok']
+    assert set(seen[0]) == {'new-connection', 'example-mail'}
+
+
+def test_empty_items_and_all_skips_create_no_task_or_notification(manager, monkeypatch):
+    manager.execute = AsyncMock()
+    asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': []})}))
+    manager.execute.assert_not_called()
+    assert not suggestions._rows(manager.store, 'SELECT * FROM tasks')
+
+
+def test_health_reports_daily_outcomes(manager, monkeypatch):
+    from inkbox_claude.gateway import InkboxGateway
+    req, _ = make_request(manager)
+    prepare.record(manager.store, req.id, 'declined')
+    gateway = object.__new__(InkboxGateway)
+    gateway.sessions = manager
+    gateway.cfg = SimpleNamespace(identity='example')
+    manager.feeds.report = lambda: []
+    # Some older tests replace the gateway's web shim for the whole process.
+    monkeypatch.setattr('inkbox_claude.gateway.web', SimpleNamespace(json_response=lambda data: data))
+    response = asyncio.run(gateway._handle_health(None))
+    assert response['prepared'] == {'declined': 1}
+
+
+@pytest.mark.parametrize('origin', ['', 'https://untrusted.example.org', 'https://console.example.org'])
+def test_preview_route_origin_and_verbatim_response(manager, monkeypatch, origin):
+    from aiohttp import web
+    from inkbox_claude.console import routes
+    monkeypatch.setenv('CONSOLE_ALLOWED_ORIGINS', 'https://console.example.org')
+    exact = [{'held': {'tool': WRITE, 'args': {**ARGS, 'body': '**exact** — a draft'}}, 'ask': '**exact** — a draft'}]
+    preview = AsyncMock(return_value=exact)
+    monkeypatch.setattr(prepare, 'preview', preview)
+    request = SimpleNamespace(headers={'Origin': origin}, host='api.example.org',
+        app={'console.gateway': SimpleNamespace(sessions=manager)},
+        json=AsyncMock(return_value={'source': 'mail', 'items': [ITEM]}))
+    async def run():
+        endpoint = routes._endpoint(routes.post_prepare_preview, mutation=True)
+        if origin != 'https://console.example.org':
+            with pytest.raises(web.HTTPForbidden):
+                await endpoint(request)
+            preview.assert_not_called()
+        else:
+            response = await endpoint(request)
+            assert json.loads(response.text) == exact
+            preview.assert_awaited_once_with(manager, 'mail', [ITEM])
+    asyncio.run(run())
+    app = web.Application()
+    routes.register(app, SimpleNamespace(sessions=manager))
+    assert '/console/api/prepare/preview' in {r.resource.canonical for r in app.router.routes()}
+
+
+@pytest.mark.parametrize('data', [{}, {'source': 'mail', 'items': [None]},
+    {'source': 'mail', 'items': [ITEM, ITEM]}, {'source': 'mail', 'items': {}}])
+def test_preview_route_validates_items(manager, data):
+    from aiohttp import web
+    from inkbox_claude.console import routes
+    request = SimpleNamespace(json=AsyncMock(return_value=data),
+                              app={'console.gateway': SimpleNamespace(sessions=manager)})
+    with pytest.raises(web.HTTPBadRequest):
+        asyncio.run(routes.post_prepare_preview(request))
+
+
+def test_prepared_command_not_folded_into_running_request():
+    assert is_inbox_command('prepared')
+
+
+def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
+    # Exercise the real send path, not just a mock at the confirmation boundary.
+    exact = 'Dana Whitfield\n\n“Review this?”\n\n**Keep** — these exact words.\n\nBest,\nAaron\n\n#12 yes / no'
+    manager.send = GateSessionManager.send.__get__(manager)
+    manager.send_fn = AsyncMock(return_value={})
+    manager.sessions = {}
+    manager.approver_conv = 'fictional-owner-conversation'
+    manager.approver_telegram_id = ''
+    manager.approver_phone = ''
+    manager._threads_for = lambda *a: [OWNER_THREAD]
+    asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
+    assert manager.send_fn.call_args.args[1] == exact
+    assert manager.send_fn.call_args.args[3]['_prepared_exact'] is True
+    manager.approver_conv = ''
+    manager.approver_telegram_id = 'fictional-owner'
+    asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
+    assert manager.send_fn.call_args.args[1] == exact
+    assert manager.send_fn.call_args.args[2] == 'telegram'
+
+
+def test_fast_triage_has_no_tools_or_persistent_session(manager, monkeypatch):
+    import claude_agent_sdk
+    captured = []
+    async def query(prompt, options):
+        captured.append(options)
+        yield AssistantMessage(content=[TextBlock(text='{"items": []}')], model='fast-test')
+    monkeypatch.setattr(claude_agent_sdk, 'query', query)
+    monkeypatch.setenv('GATE_FAST_MODEL', 'haiku')
+    assert asyncio.run(prepare.ask_model('system', 'untrusted data')) == '{"items": []}'
+    opts = captured[0]
+    assert opts.model == 'haiku' and opts.tools == [] and opts.allowed_tools == [] and opts.max_turns == 1
+    assert 'no-session-persistence' in opts.extra_args
+
+
+def test_preview_uses_negative_transient_ids_and_does_not_change_live_executor(manager, monkeypatch):
+    monkeypatch.setattr(executor_module, 'tools_for', lambda s: [WRITE])
+    query = HookQuery([(WRITE, ARGS)])
+    monkeypatch.setattr(executor_module, 'query', query)
+    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=[
+        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]))
+    manager._complexity_results = {1: {'complex': True}}
+    manager._pick_model = GateSessionManager._pick_model.__get__(manager)
+    manager.task_picker = SimpleNamespace(judge_complexity=AsyncMock(return_value={'complex': False}))
+    queue = object()
+    manager.executor._steers[1] = queue
+    out = asyncio.run(prepare.preview(manager, 'mail', [ITEM]))
+    assert manager._complexity_results == {1: {'complex': True}}
+    assert manager.executor._steers == {1: queue}
+    assert manager.task_picker.judge_complexity.call_args.kwargs['prompt'].startswith('Nobody asked for this.')
+    assert 'no-session-persistence' in query.options.extra_args
+    assert query.options.setting_sources == []
+    assert out[0]['ask'].endswith('#N yes / no / edit: what to change')
+
+
+def test_recover_held_preparation_restores_ask_and_running_confirm_never_replays(manager):
+    req, _ = make_request(manager)
+    manager.store.set_state(req.id, 'running')
+    check(manager, req, WRITE, ARGS)
+    asyncio.run(prepare.recover(manager, manager.store.get_request(req.id)))
+    assert manager.store.get_request(req.id).state == 'pending'
+    manager.store.claim_confirmation(req.id)
+    manager.store.begin_prepared_call(req.id)
+    asyncio.run(prepare.recover(manager, manager.store.get_request(req.id)))
+    assert manager.store.get_request(req.id).state == 'failed'
+    manager.caller.perform.assert_not_called()
+
+
+def test_recover_approved_confirm_and_unfinished_read_phase(manager):
+    req, _ = make_request(manager)
+    asyncio.run(park(manager, req))
+    manager.store.claim_confirmation(req.id)
+    asyncio.run(prepare.recover(manager, manager.store.get_request(req.id)))
+    manager.caller.perform.assert_awaited_once_with(WRITE, ARGS)
+    req2, _ = make_request(manager, 'not-yet-prepared')
+    manager.execute = AsyncMock()
+    asyncio.run(prepare.recover(manager, req2))
+    manager.execute.assert_awaited_once_with(req2, notify=False)
+
+
+def test_tapbacks_and_console_use_the_same_prepared_decision(manager):
+    from inkbox_claude.console import api
+    req, _ = make_request(manager)
+    async def run():
+        await park(manager, req)
+        assert await manager._answer_pointed({'request': req.id}, 'yes')
+        await asyncio.sleep(0)
+        assert not (await api.decide_request(manager, {'id': req.id, 'decision': 'yes'}))['ok']
+    asyncio.run(run())
+    manager.caller.perform.assert_awaited_once_with(WRITE, ARGS)
+
+
+def test_prepared_expiry_checked_on_yes_without_waiting_for_sweep(manager):
+    req, _ = make_request(manager)
+    asyncio.run(park(manager, req))
+    suggestions._write(manager.store, 'UPDATE requests SET updated_at=? WHERE id=?', (time.time() - 25 * 3600, req.id))
+    assert not asyncio.run(manager.decide_request(req.id, 'yes'))['ok']
+    assert manager.store.get_request(req.id).state == 'expired'
+    assert prepare.health(manager.store) == {'lapsed': 1}
+    manager.caller.perform.assert_not_called()
+
+
+def test_discussion_post_shows_full_text_as_outbound_message():
+    confirm = prepare.confirm_for({'tool': 'mcp__example__bs_post_discussion', 'args': {'body': 'Full post.'}}, ITEM)
+    assert confirm['kind'] == 'send'
+
+
+def test_invalid_task_creation_rolls_back_ledger_and_request(manager):
+    from inkbox_claude.gate.store import TaskRequired
+    with pytest.raises(TaskRequired):
+        manager.store.create_prepared_request(source='mail', item=ITEM, task='Read and reply.', kind='reply',
+            prompt='Read and reply.', scopes=[], task_id=987654, limit=5)
+    assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
+    assert not suggestions._rows(manager.store, 'SELECT * FROM requests')
+
+
+def test_read_patterns_do_not_allow_arbitrary_database_queries():
+    assert not prepare.is_read('mcp__example__query', {'query': 'DELETE FROM example'})
+    assert prepare.is_read('mcp__example__query_freebusy', {})
+
+
+def test_actual_gateway_transport_preserves_prepared_ask(manager, monkeypatch):
+    from inkbox_claude import gateway as module
+    gateway = object.__new__(module.InkboxGateway)
+    identity = SimpleNamespace(send_imessage=Mock(return_value=SimpleNamespace(id='fictional-message')))
+    gateway._inkbox = SimpleNamespace(get_identity=Mock(return_value=identity))
+    gateway.cfg = SimpleNamespace(identity='example')
+    text = 'Dana Whitfield\n\n**exact** — draft\n\nBest,\nAaron\n\n#1 yes / no'
+    asyncio.run(gateway.send_to_contact('owner', text, 'imessage',
+                {'_prepared_exact': True, 'conversation_id': 'fictional-conversation'}))
+    assert identity.send_imessage.call_args.kwargs['text'] == text
+    gateway._tg_turn = {}
+    monkeypatch.setattr(module.telegram, 'send_message', AsyncMock(return_value='fictional-message'))
+    asyncio.run(gateway.send_to_contact('tg:fictional-owner', text, 'telegram', {'_prepared_exact': True}))
+    assert module.telegram.send_message.call_args.args[1] == text

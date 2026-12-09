@@ -370,6 +370,22 @@ async def post_suggestions_preview(request: web.Request) -> web.StreamResponse:
     return _json(await suggestions.preview(_manager(request)))
 
 
+async def post_prepare_preview(request: web.Request) -> web.StreamResponse:
+    from ..gate import prepare
+    data = await _payload(request)
+    source, items = data.get("source"), data.get("items", [])
+    if (not isinstance(source, str) or not source.strip() or not isinstance(items, list)
+            or len(items) > 100 or any(not isinstance(it, dict) or not isinstance(it.get("key"), str)
+                                      or not it["key"] for it in items)
+            or len({it["key"] for it in items}) != len(items)):
+        raise web.HTTPBadRequest(text="Give a source and a list of items with unique keys.")
+    try:
+        # Held tool names, arguments and draft text are data to inspect verbatim.
+        return web.json_response(await prepare.preview(_manager(request), source, items))
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=str(exc)) from exc
+
+
 async def get_followups(request: web.Request) -> web.StreamResponse:
     return _json(api.followups_view(_manager(request).store, _limit(request, 100, 1000)))
 
@@ -474,6 +490,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/followups", _endpoint(get_followups))
     app.router.add_get("/console/api/suggestions", _endpoint(get_suggestions))
     app.router.add_post("/console/api/suggestions/preview", _endpoint(post_suggestions_preview, mutation=True))
+    app.router.add_post("/console/api/prepare/preview", _endpoint(post_prepare_preview, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
     app.router.add_get("/console/api/pages", _endpoint(get_pages))
     app.router.add_get("/console/api/settings", _endpoint(get_settings))
@@ -516,7 +533,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/memory", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/memory", "/console/api/pages",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)

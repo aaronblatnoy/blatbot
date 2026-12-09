@@ -85,6 +85,33 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         return "allow", "", ""
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
+    if "prepare" in (req.status or {}):
+        from . import prepare
+        blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__set_followup",
+                   "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files"}
+        if name in blocked or name in hosttools.CONNECTION_TOOLS or name.startswith("mcp__host__admin_"):
+            return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
+        if name not in allowed_set:
+            return "deny", "That tool is outside this prepared task's scope. End with nothing_to_send.", "scope"
+        if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where"):
+            return "allow", "", ""
+        if name == outcomes.SEND_TOOL:
+            try:
+                dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
+            except ValueError:
+                dest = {}
+            if dest.get("owner") and dest.get("mode") != "email" and not args.get("images"):
+                if req.status["prepare"].get("preview"):
+                    return "deny", "Preview sends nothing. End with nothing_to_send.", "prepare"
+                return "allow", "", ""
+        elif prepare.is_read(name, args):
+            return "allow", "", ""
+        if manager is None:
+            return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
+        if not manager.store.hold_prepared_call(req.id, name, args):
+            return "deny", "Only one held write per item. End now with nothing_to_send.", "prepare"
+        return ("deny", "Held for Aaron's yes. If he says yes it runs exactly as written. "
+                "Do not retry it or try another route. End now with nothing_to_send.", "prepare")
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", "Only Aaron, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
     if name == "mcp__host__mac_files" and not (from_owner or hosttools.owner_asked_request(manager, req)):
