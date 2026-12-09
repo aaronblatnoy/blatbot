@@ -1,9 +1,11 @@
 #!/bin/bash
 # One-time install on the Mac: the link that lets Blatbot pass Aaron's messages into his live Claude Code
-# sessions here, and read files on this Mac (read-only; secrets and patient data refused, see macfiles.py). A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
+# sessions here, read files on this Mac (read-only; secrets and patient data refused, see macfiles.py) and, with
+# MESSAGES=1, read this Mac's Messages and send one text after Aaron's yes (macmessages.py). A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
 # reaches in); requests arrive down it within a second or two and each result goes back up it.
 # Uses the same ssh key as the session snapshot push; no new secret.
-# Usage: bash deploy/mac/install_ccsend.sh   (from a checkout of this repo)
+# Usage: [MESSAGES=1] bash deploy/mac/install_ccsend.sh   (from a checkout of this repo; any Mac signed in to his
+# Apple ID). Messages and Contacts need Full Disk Access for the python it runs (CCSEND_PYTHON, default python3).
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="$HOME/.local/share/blatbot-ccsend"
@@ -15,6 +17,9 @@ mkdir -p "$DIR"
 cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
 cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
 cp "$HERE/../../inkbox_claude/gate/macfiles.py" "$DIR/macfiles.py"   # Blatbot reading this Mac's files (read-only)
+cp "$HERE/../../inkbox_claude/gate/macmessages.py" "$DIR/macmessages.py"   # this Mac's Messages (reads; a send only after Aaron's yes)
+# Messages is off unless this install says MESSAGES=1: the switch file is the Mac's own consent, apart from the gateway's.
+if [ "${MESSAGES:-0}" = "1" ]; then touch "$DIR/messages.on"; else rm -f "$DIR/messages.on"; fi
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -30,6 +30,8 @@ where_things_live:
 - 'Files people sent Blatbot (photos, screenshots, PDFs, documents, decks, voice notes) on iMessage, SMS, email,
   WhatsApp or Telegram: the stored files, found with search_stored_files, read with read_stored_file and sent back
   into the chat with post_stored_file. Every file received is kept. Not Drive, not the vault, not the web.'
+- 'Aaron''s own texts (iMessage and SMS with friends, family, anyone) and his contacts: his Messages on his Mac.
+  Not Blatbot''s own iMessage line, not Telegram, not email.'
 - 'What Aaron has written down for himself (notes on his projects, people, decisions, preferences, how something
   was set up, daily notes): his second brain, the Obsidian vault. Not Drive, not the public web.'
 - 'What happened in earlier conversations with Blatbot, on any channel (who someone is, what they asked for, what
@@ -199,6 +201,20 @@ systems:
     always:
     - mac_files_read
     leaves: {}
+  mac_messages:
+    description: 'Aaron''s own Messages on his Mac, live: his iMessage and SMS texts with friends, family and
+      anyone else (''read my texts'', ''what did mom text me'', ''search my messages for'', ''my iMessages'', ''who
+      texted me'', ''what did I text him''). His recent chats, one chat''s messages, a search across them, and his
+      contacts'' names, numbers and emails. Sending one text as him is a separate grant, always held for his yes on
+      the exact words. Not Blatbot''s own iMessage line (that is Blatbot''s conversations), not Telegram, not email.'
+    requires: mac_messages_link
+    always:
+    - mac_messages_read
+    leaves:
+      imessage_send_leaf:
+        question: 'Send one text as Aaron from his own Messages (''text mom that ...'', ''reply to her on iMessage'').'
+        grants:
+        - imessage_write
   stored_files:
     description: 'Every file people sent Blatbot (photos, screenshots, PDFs, documents, decks, sheets, voice notes)
       on iMessage, SMS, email, WhatsApp and Telegram, kept as the original with who sent it, where, when and its
@@ -1113,6 +1129,38 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__mac_files
+  mac_messages_read:
+    description: 'read Aaron''s own Messages on his Mac (iMessage and SMS): his recent chats, one chat''s messages,
+      a search of his texts, and his contacts'' names, numbers and emails. Read-only: never sends, marks read or
+      deletes. Chats and messages that may concern patient data are never shown. Aaron only (never granted to
+      anyone else). Not Blatbot''s own iMessage line.'
+    label: 'read your texts on your Mac'
+    ask: 'read your texts on your Mac'
+    synonyms:
+    - my texts
+    - my messages
+    - my imessages
+    - read my texts
+    - what did she text me
+    - who texted me
+    - search my messages
+    read: true
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_messages
+  imessage_write:
+    description: 'send one text as Aaron from his own Messages on his Mac (iMessage, or SMS for an SMS chat). Always
+      held: he sees the exact words and who gets them, and it goes out only after his yes, once. Aaron only.'
+    label: send a text from your Messages
+    automatic: false
+    ask: send a text from your Messages
+    synonyms: ['text mom', 'text him back', 'reply on imessage', 'send a text from my phone']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__imessage_send
   migreat_code_read:
     description: 'read Aaron''s own Migreat code (Definite Optimists repositories: frontend, backend, ui, legal,
       pomerado, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.

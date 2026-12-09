@@ -780,6 +780,21 @@ class Executor:
                 # Files on Aaron's own Mac: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=hosttools.MAC_FILES_REFUSAL)
+            if tool_name == "mcp__host__mac_messages" and not owner_asked:
+                # Texts on Aaron's own Mac: only the verified commander's own run, whatever scope it holds.
+                denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
+                return PermissionResultDeny(message=hosttools.MAC_MESSAGES_REFUSAL)
+            if tool_name == hosttools.IMESSAGE_SEND_TOOL:
+                if not owner_asked:
+                    denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
+                    return PermissionResultDeny(message=hosttools.IMESSAGE_SEND_REFUSAL)
+                # Always held for Aaron's yes on the exact words, whatever the send settings.
+                who = str((input_data or {}).get("chat") or "(no chat in the call)")
+                held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
+                return PermissionResultDeny(message=(
+                    f"Held for Aaron's yes: this text to {who} goes out only after he sees it. Do not try another "
+                    "tool or another route to send it. Put the whole text in your final status, exactly as you "
+                    "would send it, then stop."))
             if tool_name == "mcp__host__claude_sessions" and not owner_asked:
                 # Aaron's own Claude Code sessions: even if a role was ever handed the scope, only the
                 # verified commander's own run may call it.

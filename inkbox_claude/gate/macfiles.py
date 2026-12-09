@@ -345,13 +345,15 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
 # the gateway's side (black-sky): queue one request on the Mac link, wait for its answer
 # ---------------------------------------------------------------------------
 
-def request(op: str, args: Dict[str, Any], wait_s: float = WAIT_S) -> Dict[str, Any]:
+def request(op: str, args: Dict[str, Any], wait_s: float = WAIT_S, *, kind: str = "files",
+            extra: Optional[Dict[str, Any]] = None, offline: str = "") -> Dict[str, Any]:
+    """One request on the Mac link (files here; Messages in macmessages.py) and its one answer."""
     from . import ccsend
     if not ccsend.mac_connected():
-        return {"ok": False, "reason": "The Mac is not connected right now (asleep, offline or its link is not running), so its files cannot be read."}
+        return {"ok": False, "reason": offline or "The Mac is not connected right now (asleep, offline or its link is not running), so its files cannot be read."}
     rid = uuid.uuid4().hex
     pending = ccsend._qdir("pending") / f"{rid}.json"
-    ccsend._write_json(pending, {"id": rid, "kind": "files", "op": op, "args": args})
+    ccsend._write_json(pending, {**(extra or {}), "id": rid, "kind": kind, "op": op, "args": args})
     result = ccsend._qdir("results") / f"{rid}.json"
     deadline = time.time() + wait_s
     while time.time() < deadline:
