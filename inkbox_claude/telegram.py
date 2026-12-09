@@ -118,10 +118,15 @@ async def _call(method: str, payload: Dict[str, Any], timeout: float = 20.0) -> 
         return stand_in
     async with httpx.AsyncClient(timeout=timeout) as client:
         r = await client.post(f"{API}/bot{token()}/{method}", json=payload)
-        r.raise_for_status()
-        data = r.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"telegram {method} failed: {str(data)[:200]}")
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+    # The request URL carries the bot token, so an error names the method, the status and
+    # Telegram's own description, never the URL (httpx's raise_for_status would print it).
+    if r.status_code >= 400 or not data.get("ok"):
+        raise RuntimeError(f"telegram {method} failed ({r.status_code}): "
+                           f"{str(data.get('description') or '')[:200]}")
     return data.get("result") or {}
 
 
@@ -226,7 +231,8 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
         r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
         if r.status_code == 400 or len(data) > 10 * 1024 * 1024:
             r = await client.post(f"{API}/bot{token()}/sendDocument", data=form, files={"document": (p.name, data)})
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"telegram sendPhoto failed ({r.status_code})")
         if not r.json().get("ok"):
             raise RuntimeError(f"telegram sendPhoto failed: {str(r.json())[:200]}")
 
@@ -242,9 +248,8 @@ async def send_document(chat_id: str, path: str) -> None:
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(f"{API}/bot{token()}/sendDocument", data={"chat_id": str(chat_id)},
                               files={"document": (p.name, p.read_bytes())})
-        r.raise_for_status()
-        if not r.json().get("ok"):
-            raise RuntimeError("Telegram could not send the document")
+        if r.status_code >= 400 or not r.json().get("ok"):
+            raise RuntimeError(f"Telegram could not send the document ({r.status_code})")
 
 
 # ---- emoji reactions -------------------------------------------------------------------------
@@ -436,7 +441,8 @@ async def download(file_id: str) -> bytes:
         raise RuntimeError("telegram gave no file path")
     async with httpx.AsyncClient(timeout=120.0) as client:
         r = await client.get(f"{API}/file/bot{token()}/{path}")
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"telegram file download failed ({r.status_code})")
         return r.content
 
 

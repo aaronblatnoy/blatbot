@@ -73,7 +73,8 @@ def test_prepared_agent_uses_exact_prepared_hold(monkeypatch):
     monkeypatch.setattr(workactions, "hold_agent", ordinary)
     result = decide(request({"prepare": {}}), workactions.START_AGENT, ARGS, manager=manager)
     assert result[0] == "deny" and result[2] == "prepare"
-    hold.assert_called_once_with(901, workactions.START_AGENT, ARGS)
+    hold.assert_called_once()
+    assert hold.call_args.args == (901, workactions.START_AGENT, ARGS)
     ordinary.assert_not_called()
 
 
@@ -100,7 +101,8 @@ def test_queued_work_blocks_more_writes_from_stale_request(monkeypatch, state):
     hold.assert_not_called()
     fresh.status["prepare"]["work"]["continued"] = True
     assert decide(req, WRITE, manager=manager)[0] == "deny"
-    hold.assert_called_once_with(req.id, WRITE, {})
+    hold.assert_called_once()
+    assert hold.call_args.args == (req.id, WRITE, {})
 
 
 def test_completed_output_paths_allow_only_delivered_files(tmp_path):

@@ -1,6 +1,6 @@
 """Ask cards: one card per outgoing action, answered with one tap.
 
-Aaron, 2026-12-09, on a colleague's assistant asking for approval on Telegram: "the way sean has
+Aaron, 2026-12-09, on a colleague's assistant asking for approval on Telegram: "the way [he] has
 it is awesome". Every ask that waits on his yes is laid out the same way:
 
     email → dana@example.org
@@ -58,7 +58,10 @@ WHY_DESCRIPTION = (
     "(calendar, the thread, memory), any caveat, and how it relates to another write you make for the "
     "same job. It is shown to Aaron as the Why on the card. It sends nothing.")
 WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
-    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"}}}
+    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"},
+    "needs_previous": {"type": "boolean", "description": (
+        "true when this write only makes sense if the write you held just before it goes out "
+        "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
 _HANDLE_RE = re.compile(r"\n*#(\d+) yes / no(?: / edit: what to change)?\s*$")
 _ANSWER_RE = re.compile(r"#\d+ and your answer\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no)$")
@@ -353,6 +356,15 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
     return None
 
 
+def head_line(req: Any) -> str:
+    """One line per open card: "#913 email → dana@example.org" (the "prepared" list)."""
+    confirm = (getattr(req, "status", None) or {}).get("confirm") or {}
+    d = describe(req, confirm.get("tool") or "", confirm.get("args") or {}) if confirm.get("tool") else None
+    if d is None:
+        return f"#{req.id} " + ownertext.one_line(getattr(req, "summary", "") or "an ask", 80)
+    return f"#{req.id} {d['kind']} → " + ownertext.one_line(ownertext.scrub(d["who"]), 80)
+
+
 def _reads_line(tool_calls: Any) -> str:
     """What the run read, by system: "I read Corgi Google and your memory first." """
     from . import prepare
@@ -537,7 +549,7 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
     try:
         await telegram.edit_message(m.group(1), m.group(2), _base_text(row) + "\n\n" + ownertext.one_line(line, 600))
     except Exception as exc:
-        logger.warning("[cards] #%s card could not be updated: %s", rid, exc)
+        logger.warning("[cards] #%s card could not be updated: %s", rid, type(exc).__name__)
         return False
     settled = getattr(manager, "_cards_settled", None)
     if settled is None:
@@ -556,7 +568,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         try:
             await telegram.answer_tap(t["id"], text)
         except Exception as exc:
-            logger.warning("[cards] could not acknowledge a tap: %s", exc)
+            logger.warning("[cards] could not acknowledge a tap: %s", type(exc).__name__)
 
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     if not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
@@ -614,7 +626,7 @@ async def _edit_tapped(t: Dict[str, Any], line: str) -> None:
     try:
         await telegram.edit_message(t["chat_id"], t["message_id"], base + "\n\n" + ownertext.one_line(line, 600))
     except Exception as exc:
-        logger.warning("[cards] could not update the tapped card: %s", exc)
+        logger.warning("[cards] could not update the tapped card: %s", type(exc).__name__)
 
 
 def _strip_outcome(text: str) -> str:
@@ -635,7 +647,7 @@ async def dry_render(manager: Any, rid: int) -> Dict[str, Any]:
         from . import prepare
         text = await prepare.ask_text(manager, req, confirm)
     else:
-        text = await held_card(manager, req, confirm)
+        text = await held_card(manager, req, confirm) + "\n\n" + ownertext.reply_handle(req.id, edit=True)
     tg, markup = deliverable(text, req.id, "telegram")
     im, _ = deliverable(text, req.id, "imessage")
     return {"telegram": tg, "buttons": markup, "imessage": im}

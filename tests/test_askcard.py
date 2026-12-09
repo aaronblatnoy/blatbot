@@ -366,3 +366,27 @@ def test_parse_tap_reads_the_tapping_account():
     assert t == {'id': 'cb1', 'from_id': '700100', 'is_bot': False, 'chat_id': '700100', 'chat_type': 'private',
                  'message_id': '9', 'text': 'card', 'data': 'ask:5:no'}
     assert telegram.parse_tap({'update_id': 2, 'message': {'text': 'hi'}}) is None
+
+
+def test_telegram_errors_never_carry_the_bot_url(monkeypatch):
+    import httpx
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', '123456:fictional-token')
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kw):
+            return httpx.Response(400, json={'ok': False, 'description': 'Bad Request: message is not modified'},
+                                  request=httpx.Request('POST', url))
+    monkeypatch.setattr(httpx, 'AsyncClient', Client)
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(telegram._call('answerCallbackQuery', {'callback_query_id': 'x'}))
+    assert 'fictional-token' not in str(err.value) and '400' in str(err.value)
+    asyncio.run(telegram.edit_message('1', '2', 'same text'))     # "not modified" is not an error

@@ -3374,8 +3374,10 @@ class Store:
                 raise
         return self.get_request(rid), "created"
 
-    def hold_prepared_call(self, rid: int, tool: str, args: Dict[str, Any]) -> bool:
-        """Persist only the first call, even when the executor's Request is stale."""
+    def hold_prepared_call(self, rid: int, tool: str, args: Dict[str, Any], limit: int = 1) -> bool:
+        """Persist the run's held writes in order, at most `limit` (PREPARE_MAX_HOLDS), even when the
+        executor's Request is stale. The first is "held", later ones "more"; the same call made again
+        is the one already held. False once the item holds `limit` writes."""
         with self._lock:
             # The request row is locked on Postgres; SQLite serializes writers here.
             try:
@@ -3385,13 +3387,29 @@ class Store:
                                        (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
                 status = json.loads(row["status_json"] or "{}") if row else {}
                 prepared = status.get("prepare")
-                if not prepared or row["state"] not in ("approved", "running") or prepared.get("held"):
+                if not prepared or row["state"] not in ("approved", "running"):
                     self._db.commit()
                     return False
-                prepared["held"] = {"tool": tool, "args": args}
+                holds = ([prepared["held"]] + list(prepared.get("more") or [])) if prepared.get("held") else []
+                if any(h.get("tool") == tool and h.get("args") == args for h in holds):
+                    self._db.commit()
+                    return True
+                if len(holds) >= max(1, int(limit or 1)):
+                    self._db.commit()
+                    return False
+                entry: Dict[str, Any] = {"tool": tool, "args": args}
                 why = prepared.pop("why_next", None)
-                if why:
-                    prepared["held"]["why"] = why
+                if isinstance(why, dict):
+                    if why.get("why"):
+                        entry["why"] = str(why["why"])
+                    if why.get("needs_previous") and holds:
+                        entry["needs_previous"] = True
+                elif why:
+                    entry["why"] = str(why)
+                if holds:
+                    prepared.setdefault("more", []).append(entry)
+                else:
+                    prepared["held"] = entry
                 self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
                 self._db.commit()
                 return True
@@ -3399,7 +3417,61 @@ class Store:
                 self._db.rollback()
                 raise
 
-    def note_prepared_why(self, rid: int, why: str) -> bool:
+    def create_prepared_child(self, parent_id: int, hold: Dict[str, Any], n: int) -> Optional[Request]:
+        """A later write of one prepared item as a request of its own (its own #N, card and
+        decision), on the parent's task, with its own prepared_actions row ("<item key>#<n>")."""
+        parent = self.get_request(parent_id)
+        if parent is None:
+            return None
+        pstatus = parent.status or {}
+        pp = pstatus.get("prepare") or {}
+        task_id = self.task_id_for_request(parent_id)
+        now = time.time()
+        with self._lock:
+            try:
+                row = self._db.execute("SELECT source,item_key,kind FROM prepared_actions WHERE request_id=?",
+                                       (parent_id,)).fetchone()
+                if not row:
+                    self._db.commit()
+                    return None
+                key = f"{row['item_key']}#{int(n)}"
+                old = self._db.execute("SELECT request_id FROM prepared_actions WHERE source=? AND item_key=?",
+                                       (row["source"], key)).fetchone()
+                if old:
+                    self._db.commit()
+                    rid = int(old["request_id"])
+                else:
+                    status = {"feed_source": pstatus.get("feed_source"),
+                              "prepare": {"item": pp.get("item") or {}, "task": pp.get("task") or "",
+                                          "kind": pp.get("kind") or row["kind"], "held": hold,
+                                          "parent": parent_id}}
+                    cur = self._db.execute(
+                        "INSERT INTO requests(chat_id,sender,sender_name,mode,subject,original_message,summary,"
+                        "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,status_json) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (parent.chat_id, parent.sender, parent.sender_name, parent.mode, "",
+                         parent.original_message, parent.summary, json.dumps(list(parent.scopes or [])),
+                         parent.prompt, sha256(parent.prompt), "running", now, now, task_id,
+                         json.dumps(status)))
+                    rid = cur.lastrowid
+                    self._db.execute("INSERT INTO prepared_actions(source,item_key,request_id,kind,outcome,created_at) "
+                                     "VALUES(?,?,?,?,?,?)", (row["source"], key, rid, row["kind"], "pending", now))
+                    self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return self.get_request(rid)
+
+    def withdraw_request(self, rid: int) -> bool:
+        """An ask whose card can no longer go out (the one it needed was rejected): closed, unless a
+        decision already moved it past waiting."""
+        with self._lock:
+            cur = self._db.execute("UPDATE requests SET state='rejected',updated_at=? WHERE id=? "
+                                   "AND state IN ('pending','approved')", (time.time(), rid))
+            self._db.commit()
+            return cur.rowcount == 1
+
+    def note_prepared_why(self, rid: int, why: str, needs_previous: bool = False) -> bool:
         """Keep the run's own evidence for the write it is about to make (state_why); the next
         held call takes it (hold_prepared_call)."""
         with self._lock:
@@ -3413,7 +3485,7 @@ class Store:
                 if not prepared or row["state"] not in ("approved", "running"):
                     self._db.commit()
                     return False
-                prepared["why_next"] = str(why or "")[:1200]
+                prepared["why_next"] = {"why": str(why or "")[:1200], "needs_previous": bool(needs_previous)}
                 self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
                 self._db.commit()
                 return True

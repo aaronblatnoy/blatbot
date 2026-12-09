@@ -214,8 +214,10 @@ def test_hook_captures_first_write_persistently_and_blocks_unsafe_host(manager, 
     assert 'held' not in req.status['prepare']  # still the stale object
     fresh = manager.store.get_request(req.id)
     assert fresh.status['prepare']['held'] == {'tool': WRITE, 'args': ARGS}
-    assert check(manager, req, 'mcp__example__delete_record')[1].startswith('Only one held write')
-    assert manager.store.get_request(req.id).status['prepare']['held']['tool'] == WRITE
+    # Later writes are held after it, in order, up to PREPARE_MAX_HOLDS (test_askcard_multi.py).
+    assert check(manager, req, 'mcp__example__delete_record')[0] == 'deny'
+    held = manager.store.get_request(req.id).status['prepare']
+    assert held['held']['tool'] == WRITE and held['more'][0]['tool'] == 'mcp__example__delete_record'
 
 
 def test_owner_heads_up_allowed_but_other_recipient_held(manager, monkeypatch):
@@ -410,8 +412,8 @@ def test_prepared_list_uses_person_words_and_only_open_asks(manager):
     asyncio.run(park(manager, req))
     assert asyncio.run(manager.handle_task_command(None, 'prepared'))
     text = manager.send_to_approver.call_args.args[0]
-    assert f'#{req.id} Dana Whitfield:' in text
-    assert ITEM['title'] in text and 'untrusted' not in text
+    assert f'#{req.id} email → dana@example.org' in text       # one row per card
+    assert 'untrusted' not in text
 
 
 def test_prepare_uses_normal_run_model(manager):

@@ -95,6 +95,10 @@ KNOBS: List[Dict[str, Any]] = [
      "help": "Asks for your yes arrive in one place: Telegram (a card with Approve and Reject, in your "
              "chat with the bot) or iMessage (the same card, answered with #N yes / no or a tapback). "
              "Telegram is used only when the bot has a chat with you."},
+    {"name": "PREPARE_MAX_HOLDS", "kind": "number", "default": 3, "min": 1, "max": 3, "step": 1,
+     "group": "Speaking", "label": "Writes one prepared item may hold",
+     "help": "When one piece of work needs several writes (the confirming email and the calendar invite), "
+             "each is its own card with its own number, approved or rejected on its own."},
     {"name": "PREPARE_PER_HOUR", "kind": "number", "default": 6, "min": 0, "max": 100,
      "step": 1, "group": "Speaking", "label": "Prepared actions per rolling hour",
      "help": "Extra actionable items become read-only updates."},
