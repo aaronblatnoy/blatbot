@@ -777,3 +777,55 @@ def test_owner_post_asks_first_and_posts_only_after_yes(manager):
     sent = manager.send.await_args
     assert sent.args[0] == "whatsapp:abc-123" and sent.args[1] == GROUP_TEXT and sent.args[2] == "whatsapp"
     assert sent.args[3].get("_prepared_exact") is True
+
+
+CHAT_ITEM = {'key': '4242:77', 'title': 'Dana Whitfield: which part was the wildest',
+             'when': '2026-12-09T05:39:58+00:00',
+             'detail': 'Dana Whitfield\n[00:38] Dana Whitfield: so like very\n[00:38] Aaron B: not sure'}
+
+
+def make_chat_request(m, item):
+    tasks = suggestions._rows(m.store, 'SELECT id FROM tasks WHERE title=?', ('Prepared actions',))
+    tid = tasks[0]['id'] if tasks else m.store.create_task('Prepared actions', [])['id']
+    req, _ = m.store.create_prepared_request(
+        source='corgi_chat', item=item, task='Reply to Dana.', kind='reply',
+        prompt=prepare.prompt_for('corgi_chat', item, 'Reply to Dana.'),
+        scopes=prepare.standing_scopes(), task_id=tid, limit=100)
+    return req
+
+
+def test_chat_he_is_already_in_is_skipped():
+    caps = {'assignment': False, 'file_worker': False, 'devwork': False}
+    when = '2026-12-09T05:39:58+00:00'
+    at = prepare.datetime.fromisoformat(when).timestamp()
+    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.'}
+    prepare.safeguard('corgi_chat', {**CHAT_ITEM, 'owner_last_at': at - 60}, row, caps)
+    assert row['verdict'] == 'skip'
+    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.'}
+    prepare.safeguard('corgi_chat', {**CHAT_ITEM, 'owner_last_at': at - 3 * 3600}, row, caps)
+    assert row['verdict'] == 'act'
+    assert 'casual conversation' in prepare.SYSTEM and 'banter' in prepare.SYSTEM
+
+
+def test_chat_reply_goes_from_his_telegram_not_the_assistant(manager, monkeypatch):
+    req = make_chat_request(manager, CHAT_ITEM)
+    assert 'mcp__host__telegram_send' in req.prompt and 'chat="4242"' in req.prompt
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: {'owner': False, 'mode': 'imessage'})
+    manager.store.set_state(req.id, 'running')
+    decision = check(manager, req, outcomes.SEND_TOOL, {'to': 'Dana Whitfield', 'text': 'ha'})
+    assert decision[0] == 'deny' and 'telegram_send' in decision[1]
+    assert not (manager.store.get_request(req.id).status['prepare'].get('held'))
+    assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': 'ha, probably'})[0] == 'deny'
+    assert manager.store.get_request(req.id).status['prepare']['held']['tool'] == 'mcp__host__telegram_send'
+
+
+def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
+    req = make_chat_request(manager, CHAT_ITEM)
+    manager.store.set_state(req.id, 'running')
+    assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': 'ha, probably'})[0] == 'deny'
+    asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
+    text = manager.send_to_approver.call_args.args[0]
+    assert text.startswith('Dana Whitfield\n\n“which part was the wildest”')
+    assert 'Dana Whitfield, Dana Whitfield' not in text
+    assert 'I would reply from your Telegram' in text and 'To:' not in text
+    assert '\n\nha, probably\n\n' in text

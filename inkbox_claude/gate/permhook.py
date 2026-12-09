@@ -116,6 +116,10 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                 if req.status["prepare"].get("preview"):
                     return "deny", "Preview sends nothing. End with nothing_to_send.", "prepare"
                 return "allow", "", ""
+            if req.status.get("feed_source") in prepare.CHAT_SOURCES:
+                chat = str(req.status["prepare"]["item"].get("key") or "").split(":", 1)[0]
+                return ("deny", "This chat is on Aaron's own Telegram: reply as him with mcp__host__telegram_send "
+                        f"chat=\"{chat}\". send_message would come from the assistant.", "prepare")
         elif prepare.is_read(name, args):
             return "allow", "", ""
         if manager is None:
