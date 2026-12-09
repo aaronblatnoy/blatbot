@@ -111,6 +111,13 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "PREPARE_EXPIRE_HOURS", "kind": "number", "default": 24, "min": 1, "max": 168,
      "step": 1, "group": "Speaking", "label": "Hours before a prepared ask lapses",
      "help": "Unanswered prepared asks expire quietly without reminders."},
+    {"name": "MEETING_LINKS", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Meeting links",
+     "help": "Before each of my meetings with a way to join online, send me its join link, only to me, "
+             "where my asks arrive. Timed meetings I have not declined; once per meeting."},
+    {"name": "MEETING_LINK_LEAD_MIN", "kind": "number", "default": 5, "min": 1, "max": 60, "step": 1,
+     "group": "Speaking", "label": "Minutes before a meeting its link arrives",
+     "help": "How long before the start the join link is sent."},
     {"name": "GATE_GOALS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Work toward goals",
      "help": "Keep outcomes I set or imply open until they are true, check them on a heartbeat, and "
