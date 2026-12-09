@@ -426,6 +426,7 @@ def test_preview_runs_real_hook_without_persisting_or_sending(manager, monkeypat
     out = asyncio.run(prepare.preview(manager, 'mail', [ITEM]))
     assert out[0]['held'] == {'tool': WRITE, 'args': ARGS}
     assert ARGS['body'] in out[0]['ask']
+    assert out[0]['about'] and out[0]['who'] == 'Dana Whitfield'
     assert query.ran == [(READ, {})]
     assert manager.store._db.total_changes == before
     manager.send.assert_not_called()

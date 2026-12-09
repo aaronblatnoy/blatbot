@@ -509,8 +509,10 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
         tid = volatile.create_task("Prepared actions", [])["id"]
         for row in verdicts:
             out = dict(row)
+            item = by_key[row["key"]]
+            # What each item is about and who it is from, so a dry run reads without the raw keys.
+            out["about"], out["who"] = item_words(item, source), item_who(item, source)
             if row["verdict"] == "act":
-                item = by_key[row["key"]]
                 req, _ = volatile.create_prepared_request(
                     source=source, item=item, task=row["task"], kind=row["kind"],
                     prompt=prompt_for(source, item, row["task"], kind=row["kind"]), scopes=scopes_for(source, item), task_id=tid,
