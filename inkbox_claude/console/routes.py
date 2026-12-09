@@ -505,6 +505,44 @@ async def post_code_change(request: web.Request) -> web.StreamResponse:
                                                  str(body.get("change") or "")))
 
 
+async def post_code_handoff_preview(request: web.Request) -> web.StreamResponse:
+    """A dry run of carrying a code request's finding on as a held data change (gate/handoff.py):
+    the routes found, the one write the preparing run would hold, and its card. Records and sends
+    nothing. Body: {"request": N, "finding": "...", "where": "..."} (finding defaults to the one
+    on record)."""
+    from ..gate import handoff
+    body = await _payload(request)
+    try:
+        out = await handoff.preview(_manager(request), int(body.get("request") or 0),
+                                    finding=str(body.get("finding") or ""), where=str(body.get("where") or ""),
+                                    repo=str(body.get("repo") or ""), change=str(body.get("change") or ""),
+                                    detail=str(body.get("detail") or ""))
+    except ValueError as exc:
+        return _json({"ok": False, "error": str(exc)}, status=400)
+    return _json({"ok": True, **out})
+
+
+async def post_code_handoff(request: web.Request) -> web.StreamResponse:
+    """Carry a code request's finding on for real: the same hand-off a coding run makes when it
+    finds the change is data. The one write is held and Aaron gets its card; nothing is changed.
+    Once per request."""
+    from ..gate import handoff
+    body = await _payload(request)
+    manager = _manager(request)
+    req = manager.store.get_request(int(body.get("request") or 0))
+    code = ((req.status or {}).get("code") or {}) if req is not None else {}
+    finding = str(body.get("finding") or code.get("finding") or "")
+    slug = str(body.get("repo") or code.get("repo") or "")
+    change = str(body.get("change") or code.get("change") or (req.summary if req is not None else "") or "")
+    if req is None or not finding or not slug:
+        return _json({"ok": False, "error": "need a request with a repo and a finding"}, status=400)
+    where = str(body.get("where") or code.get("where") or "") or handoff.where_from(finding)
+    handoff.record(manager.store, slug, change, where=where, evidence=[req.id])
+    rid = await handoff.begin(manager, req, slug, change, finding=finding, where=where,
+                              detail=str(body.get("detail") or ""))
+    return _json({"ok": rid is not None, "handoff": rid, "error": "" if rid else "already handed off"})
+
+
 async def get_followups(request: web.Request) -> web.StreamResponse:
     return _json(api.followups_view(_manager(request).store, _limit(request, 100, 1000)))
 
@@ -720,6 +758,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/prepare/preview", _endpoint(post_prepare_preview, mutation=True))
     app.router.add_get("/console/api/prepared", _endpoint(get_prepared))
     app.router.add_post("/console/api/code/change", _endpoint(post_code_change, mutation=True))
+    app.router.add_post("/console/api/code/handoff/preview", _endpoint(post_code_handoff_preview, mutation=True))
+    app.router.add_post("/console/api/code/handoff", _endpoint(post_code_handoff, mutation=True))
     app.router.add_get("/console/api/goals", _endpoint(get_goals))
     app.router.add_post("/console/api/goals", _endpoint(post_goals, mutation=True))
     app.router.add_post("/console/api/goals/update", _endpoint(post_goals_update, mutation=True))
@@ -786,7 +826,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",

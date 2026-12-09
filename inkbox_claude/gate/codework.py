@@ -14,6 +14,12 @@ a setting, a bug. The run calls change_code with the change and (if it knows it)
   one first-person ask in his own thread: "I would merge the PR adding ... in owner/repo." with the
   link and "#N yes / no / edit: what to change". His yes merges it once (which is also the deploy
   for repos that deploy from their default branch); "edit: ..." revises the same PR and asks again.
+* When the coding agent finds the change is not code (a row in a database, an entry in a member or
+  access list, a role, a setting) or belongs in another repo, that finding is the next step of the
+  same work, never a failure message: it is saved as a learned note on the app and carried on to
+  the right repo or to a held data change on one of Blatbot's connections (handoff.py). Before a
+  coding agent starts on an access or sign-in change, the app's notes are read, so a change already
+  known to be data goes straight to the held data change.
 
 Who may start one: Aaron himself, anywhere; or someone whose role holds a code scope whose
 `repo_owners` (scopes.yaml) cover the repo's owner. Either way the merge waits for Aaron.
@@ -55,8 +61,18 @@ GUIDANCE = (
     "the details from the conversation and your other tools (a person's email, their GitHub handle, the exact "
     "wording), then call change_code once. Never say you lack access to a repo or org, never tell anyone to do "
     "it themselves or that someone with repo access should, and never ask where it lives: the coding agent "
-    "finds that in the repo. After change_code, end with one short line that it is being made and Aaron will "
-    "get the PR to merge.")
+    "finds that in the repo. When the change turns out to be data (a list entry, a database row, a role), "
+    "change_code still carries it on to a held data change. After change_code, end with one short line that "
+    "it is being made and Aaron will get one ask to approve it.")
+
+
+def guidance(store: Any = None) -> str:
+    """GUIDANCE, then what earlier coding runs found about where things are decided."""
+    if store is None:
+        return GUIDANCE
+    from . import handoff
+    known = handoff.guidance_lines(store)
+    return GUIDANCE + ("\n" + known if known else "")
 
 # Patient-data owners and repo names are never cloned, changed or merged.
 _PATIENT_OWNERS = {"orlando-derm", "dermatology-billing-associates"}
@@ -266,6 +282,26 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
     owner, name = slug.split("/", 1)
     if "bullpen" in name.lower() and "bullpen" not in (request.original_message or "").lower():
         return "Bullpen repos are changed only when the message names Bullpen."
+    # What earlier coding runs found about where this app decides access: a change already known to
+    # be data goes straight to the held data change; one known to live in another repo goes there.
+    from . import handoff, learned
+    known = handoff.known(manager.store, slug, change)
+    if known and known["route"] == "data":
+        rid = await handoff.begin(manager, request, slug, change, finding=known["note"]["text"],
+                                  note_id=int(known["note"]["id"]))
+        learned.strengthen(manager.store, [int(known["note"]["id"])])
+        logger.info("[code] #%s %s is known to be data (note %s); handed off as #%s", request.id, slug,
+                    known["note"]["id"], rid)
+        return ("Not a code change: " + known["note"]["text"] + " The exact data change is being prepared now "
+                "and Aaron gets one card to approve it. Reply with one short line that it is being set up and "
+                "Aaron gets one ask to approve it; ask nobody anything. Then end.")
+    if known and known["route"] == "repo":
+        target, _ = await resolve_repo(known["target"], allowed)
+        if target and not patient_repo(target):
+            logger.info("[code] #%s %s -> %s (note %s)", request.id, slug, target, known["note"]["id"])
+            learned.strengthen(manager.store, [int(known["note"]["id"])])
+            slug = target
+            owner, name = slug.split("/", 1)
     from . import agentmux
     session = agentmux.reserve("code", request.id)
     launch(manager, request.id, slug, change, session=session)
@@ -276,9 +312,9 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
 
 
 def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-           previous: str = "", session: str = "") -> None:
+           previous: str = "", session: str = "", hop: int = 0) -> None:
     task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
-                                          previous=previous, session=session),
+                                          previous=previous, session=session, hop=hop),
                                name=f"code-change-{req_id}")
     _tasks[int(req_id)] = task
     task.add_done_callback(lambda done: _tasks.pop(int(req_id), None) if _tasks.get(int(req_id)) is done else None)
@@ -340,13 +376,19 @@ def resume(manager: Any) -> int:
                     entry.get("session") or "-")
         launch(manager, req_id, str(entry["slug"]), str(entry["change"]), branch=str(entry.get("branch") or ""),
                note=str(entry.get("note") or ""), previous=str(entry.get("run_id") or ""),
-               session=str(entry.get("session") or ""))
+               session=str(entry.get("session") or ""), hop=int(entry.get("hop") or 0))
         count += 1
     return count
 
 
+def whole(text: str, limit: int = 600) -> str:
+    """Whole sentences of `text` up to about `limit` characters: never cut off mid-sentence."""
+    from .handoff import _sentence
+    return _sentence(text, limit)
+
+
 async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-                     previous: str = "", session: str = "") -> None:
+                     previous: str = "", session: str = "", hop: int = 0) -> None:
     from . import agentmux
     owner, name = slug.split("/", 1)
     picked_up = agentmux.resumable(agentmux.load(session)) if session else False
@@ -361,7 +403,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""))
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
-                       "run_id": run_id, "session": session})
+                       "run_id": run_id, "session": session, "hop": hop})
     already = (await _open_pr(slug, f"blatbot/dev-{previous}")) if previous and not branch and not picked_up else {}
     if already:
         result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=f"blatbot/dev-{previous}")
@@ -382,10 +424,20 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         return
     if not result.ok:
         logger.warning("[code] #%s %s: %s", req_id, slug, result.error)
+        if not branch and not result.pr_url:
+            # Not a code change here (data, or another repo): the finding is the next step of the
+            # same work, carried on and held for Aaron's yes, never a failure message.
+            from . import handoff
+            try:
+                if await handoff.after_finding(manager, fresh, slug, change, result,
+                                               allowed=reach(manager, fresh), hop=hop):
+                    return
+            except Exception:
+                logger.warning("[code] #%s could not carry the finding on", req_id, exc_info=True)
         manager.task_note(fresh, "failed", f"Code change in {slug} did not reach a PR: {result.error}")
         tail = f" {result.pr_url}" if result.pr_url else ""
-        await manager.send_to_approver(f"I could not finish the change in {slug}: "
-                                       f"{' '.join(result.error.split())[:220]}{tail}")
+        reason = whole(result.error).rstrip(".")
+        await manager.send_to_approver(f"The change in {slug} did not reach a PR: {reason}.{tail}")
         return
     summary = " ".join((result.summary or "").split()).rstrip(".")
     status = {**(fresh.status or {}),

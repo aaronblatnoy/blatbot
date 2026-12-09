@@ -220,6 +220,11 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
                 return v
         return ""
 
+    # --- a coding run's finding carried on as data (handoff.py) -----------------------------
+    if source == prepare.HANDOFF_SOURCE:
+        from . import handoff
+        return handoff.describe(req, tool, args)
+
     # --- merges and agents ---------------------------------------------------------------
     from . import codework
     if tool == codework.MERGE_TOOL:
@@ -399,7 +404,7 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
         words = (ownertext.one_line(item.get("title") or "", 160) if source == "calendar"
                  else prepare.item_words(item, source))
         where = {"mail": "their email", "corgi_mail": "their email", "corgi_chat": "Telegram", "telegram": "Telegram",
-                 "calendar": "the invite", "coursework": "Brightspace", "code": "GitHub",
+                 "calendar": "the invite", "coursework": "Brightspace", "code": "GitHub", "handoff": "a coding run",
                  "goal": "a goal check"}.get(source, source.replace("_", " "))
         stamp = when_text(item.get("when")) if item.get("when") else ""
         where = ", ".join(x for x in (where, stamp) if x)
@@ -523,7 +528,8 @@ def plain_quote(text: str) -> str:
     return telegram.visible(text[:m.start()]) + "\n".join(out) + telegram.visible(text[m.end():])
 
 
-async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "") -> str:
+async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "",
+                    lead_why: str = "") -> str:
     """One held write as a card, without its reply line (deliverable() adds that per channel)."""
     from . import prepare
     tool, args = confirm["tool"], confirm.get("args") or {}
@@ -547,7 +553,11 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if p.get("revised"):
         head += ", revised"
     lines = [head] + [ownertext.one_line(ownertext.scrub(f, ids=False), 200) for f in d["fields"] if f]
-    why = why_for(req, confirm, manager)
+    # lead_why comes first and stands on its own (a hand-off's "the coding run found ..."); the run's
+    # own Why follows it, and the generic fallback is not added under it.
+    why = why_for(req, confirm, manager) if (not lead_why or confirm.get("why")) else ""
+    if lead_why:
+        why = (ownertext.one_line(ownertext.scrub(lead_why), 700) + " " + why).strip()
     if extra_why:
         why = (why + " " + extra_why).strip()
     if why:

@@ -235,7 +235,7 @@ def test_a_failed_agent_is_reported_plainly_and_nothing_is_held(manager, monkeyp
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
     asyncio.run(scenario())
-    assert manager.send_to_approver.call_args.args[0] == 'I could not finish the change in club-org/tail-api: tests failed'
+    assert manager.send_to_approver.call_args.args[0] == 'The change in club-org/tail-api did not reach a PR: tests failed.'
     assert not (manager.store.get_request(req.id).status or {}).get('confirm')
 
 
