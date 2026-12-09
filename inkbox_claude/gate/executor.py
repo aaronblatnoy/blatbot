@@ -1003,6 +1003,15 @@ class Executor:
                                            read_dirs=run_output_dirs)
         mcp_servers = self._mcp_servers_for(scoped_allowed, host_server)
         logger.info("[gate] #%s mcp servers: %s", req.id, sorted(mcp_servers.keys()))
+        from . import profilehold
+        # No wait here: an owner run loads most connections, and a run must not stall on a profile it may
+        # never use. The server itself waits a short while for its lock; the run is told who holds it.
+        held_profiles = await asyncio.to_thread(profilehold.held_by, list(mcp_servers), _USER_MCP_SERVERS)
+        if held_profiles:
+            said = profilehold.holder_text(held_profiles)
+            logger.warning("[gate] #%s gave up waiting: %s", req.id, said)
+            system_append += (f"\nA browser profile this run needs is in use: {said}. If its tools answer "
+                              "profile_in_use, say exactly that in your result; do not retry them.\n")
         saved_session = resume_session
         if saved_session is None and session_key is not None:
             try:

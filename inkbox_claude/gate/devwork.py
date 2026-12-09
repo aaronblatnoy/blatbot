@@ -358,11 +358,13 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
                       if mode == "pr" else _prompt(ask, branch, default))
             try:
+                from . import profilehold
                 meta = await agentmux.start(
                     name=session, cwd=str(wt), prompt=prompt, env=_env(), model=(os.getenv("GATE_DEV_MODEL") or "").strip(),
                     mode=mode, default=default,
                     info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
-                          "mirror": str(mirror), "wt": str(wt), "branch": branch})
+                          "mirror": str(mirror), "wt": str(wt), "branch": branch},
+                    connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
             except agentmux.AgentMuxError as exc:
                 logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
                 await _cleanup(mirror, wt)

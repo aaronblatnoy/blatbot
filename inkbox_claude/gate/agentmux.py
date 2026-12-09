@@ -247,7 +247,9 @@ def _script(meta: Dict[str, Any], env: Dict[str, str], model: str) -> str:
     assigns = " ".join(f"{k}={shlex.quote(v)}" for k, v in sorted(keep.items()))
     passed = " ".join(f'{k}="${k}"' for k in _PASS_ENV if env.get(k))
     from . import devwork
-    argv = [devwork._bin("claude"), "--session-id", meta["session_id"], "--settings", str(folder / "settings.json")]
+    argv = [devwork._bin("claude"), "--session-id", meta["session_id"], "--settings", str(folder / "settings.json"),
+            # Only the connections this task needs (profilehold.connections_for); none of the others load.
+            "--strict-mcp-config", "--mcp-config", str(folder / "mcp.json")]
     if model:
         argv += ["--model", model]
     return ("#!/bin/sh\n"
@@ -359,6 +361,10 @@ def _start_sync(meta: Dict[str, Any], prompt: str, env: Dict[str, str], model: s
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.txt").write_text(prompt)
     (folder / "settings.json").write_text(json.dumps(_settings(folder, meta["mode"], meta.get("default") or "main")))
+    # The connection definitions carry their keys: readable by this user only.
+    fd = os.open(folder / "mcp.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"mcpServers": meta.pop("_connections", {})}, fh)
     (folder / "run.sh").write_text(_script(meta, env, model))
     ensure_trusted(Path(meta["cwd"]))
     _save(meta)
@@ -387,7 +393,8 @@ def _start_sync(meta: Dict[str, Any], prompt: str, env: Dict[str, str], model: s
 
 
 async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model: str = "", mode: str = "pr",
-                default: str = "main", info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                default: str = "main", info: Optional[Dict[str, Any]] = None,
+                connections: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Start the agent in tmux session `name` (from reserve()) and return once its first prompt is
     in. Raises AgentMuxError with a plain reason otherwise; nothing runs without its session."""
     if not tmux_bin():
@@ -398,6 +405,12 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
         raise AgentMuxError(f"{len(ours)} agent sessions are already running (the cap is {cap()})")
     meta = {**(info or {}), "name": name, "dir": str(_folder(name)), "cwd": str(cwd), "mode": mode, "default": default,
             "session_id": str(uuid.uuid4()), "started_at": time.time(), "state": "starting", "kind": "code"}
+    from . import profilehold
+    if connections is None:
+        connections = profilehold.connections_for(" ".join([str((info or {}).get("title") or ""),
+                                                            str((info or {}).get("repo") or "")]))
+    meta["connections"] = sorted(connections)
+    meta["_connections"] = dict(connections)
     try:
         await asyncio.to_thread(_start_sync, meta, prompt, env, model)
     except AgentMuxError:
