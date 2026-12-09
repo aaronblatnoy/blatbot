@@ -11,10 +11,10 @@ import time
 from email.utils import parseaddr
 from typing import Any, Dict, List
 
-from ..gate import feeds, settings, suggestions
+from ..gate import feeds, learned, settings, suggestions
 
 # The knobs the view changes in place (the Settings view lists the same ones).
-SETTING_NAMES = ("GATE_PREPARE", "PREPARE_PER_HOUR", "PREPARE_EXPIRE_HOURS", "PREPARE_TIMEOUT_S")
+SETTING_NAMES = ("GATE_PREPARE", "GATE_LEARN", "PREPARE_PER_HOUR", "PREPARE_EXPIRE_HOURS", "PREPARE_TIMEOUT_S")
 
 # Each polled source: its name on screen and the organization whose logo marks it. The
 # logo is fetched by domain from the console's own /connections/logo/<domain> route.
@@ -105,7 +105,7 @@ def _call_fields(held: Dict[str, Any]) -> List[List[str]]:
     return [[str(k), _plain(v)[:600]] for k, v in (held.get("args") or {}).items() if k not in skip and v not in (None, "")]
 
 
-def _row(r: Dict[str, Any]) -> Dict[str, Any]:
+def _row(r: Dict[str, Any], notes: Dict[int, Dict[str, Any]] | None = None) -> Dict[str, Any]:
     from ..gate import prepare
     try:
         status = json.loads(r.get("status_json") or "{}")
@@ -141,6 +141,8 @@ def _row(r: Dict[str, Any]) -> Dict[str, Any]:
             "tools": [str(t).rsplit("__", 1)[-1] for t in (status.get("tool_calls") or [])][:30],
             "error": run_error[:400],
             "revised": bool(p.get("revised")),
+            "learned": [{"id": int(i), "text": notes[int(i)]["text"], "scope_kind": notes[int(i)]["scope_kind"]}
+                        for i in (p.get("notes") or []) if notes and int(i) in notes],
         },
     }
 
@@ -202,8 +204,15 @@ def listing(store: Any, manager: Any, limit: int = MAX_ROWS) -> Dict[str, Any]:
         store, "SELECT outcome, COUNT(*) AS n FROM prepared_actions WHERE created_at>? GROUP BY outcome",
         (time.time() - 86400,))}
     names = set(SETTING_NAMES)
+    used = []
+    for r in rows:
+        try:
+            used += [int(i) for i in ((json.loads(r.get("status_json") or "{}").get("prepare") or {}).get("notes")) or []]
+        except ValueError:
+            pass
+    note_texts = learned.texts(store, used)
     return {
-        "items": [_row(r) for r in rows],
+        "items": [_row(r, note_texts) for r in rows],
         "totals": totals,
         "last_day": last_day,
         "feeds": feed_rows(store, manager),
@@ -288,3 +297,55 @@ async def queue_post(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     finally:
         if dry:
             store._db.close()
+
+
+# ---- Learned notes: what his corrections taught, listed, changed or removed by clicking --------------------
+
+def learned_listing(store: Any) -> Dict[str, Any]:
+    from ..gate.learned import MAX_PER_SCOPE
+    notes = learned.list_notes(store)
+    for n in notes:
+        meta = SOURCES.get(n["scope_source"], {"title": n["scope_source"], "logo": ""}) if n["scope_source"] else {"title": "", "logo": ""}
+        n["scope_source_title"], n["scope_source_logo"] = meta["title"], meta["logo"]
+    return {"notes": notes, "enabled": learned.enabled(), "cap": MAX_PER_SCOPE,
+            "settings": [s for s in settings.describe() if s["name"] == "GATE_LEARN"], "now": time.time()}
+
+
+def _note_id(payload: Dict[str, Any]) -> int:
+    from . import api
+    value = payload.get("id")
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdigit():
+        raise api.ValidationError("id must be a note number")
+    return int(value)
+
+
+def learned_add(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A note typed in the console. Refused text (an address, a number, anything about access or who gets a
+    message, patient data) is not stored."""
+    from . import api, events
+    scope = str(payload.get("scope") or learned.VOICE)
+    note = learned.add_note(store, scope, str(payload.get("text") or ""), (), str(payload.get("source") or "seed"))
+    if note is None:
+        raise api.ValidationError("that cannot be a note: it must be a short sentence about wording or judgment, "
+                                  "with no addresses, numbers, access or recipients")
+    events.publish("learned.changed", {"id": note["id"]})
+    return {"ok": True, "note": note}
+
+
+def learned_edit(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from . import api, events
+    nid = _note_id(payload)
+    note = learned.edit_note(store, nid, payload.get("text"), payload.get("scope"))
+    if note is None:
+        raise api.ValidationError("that note cannot be changed to that")
+    events.publish("learned.changed", {"id": nid})
+    return {"ok": True, "note": note}
+
+
+def learned_retire(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from . import api, events
+    nid = _note_id(payload)
+    if not learned.retire_note(store, nid, "removed in the console"):
+        raise api.ValidationError("no active note with that number")
+    events.publish("learned.changed", {"id": nid})
+    return {"ok": True, "id": nid}

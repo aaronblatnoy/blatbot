@@ -409,6 +409,26 @@ async def post_prepared_feed(request: web.Request) -> web.StreamResponse:
     return _json(prepared.set_feed(_manager(request).store, await _payload(request)))
 
 
+async def get_learned(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    return _json(prepared.learned_listing(_manager(request).store))
+
+
+async def post_learned(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    return _json(prepared.learned_add(_manager(request).store, await _payload(request)))
+
+
+async def post_learned_edit(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    return _json(prepared.learned_edit(_manager(request).store, await _payload(request)))
+
+
+async def post_learned_retire(request: web.Request) -> web.StreamResponse:
+    from . import prepared
+    return _json(prepared.learned_retire(_manager(request).store, await _payload(request)))
+
+
 async def post_prepared_post(request: web.Request) -> web.StreamResponse:
     from . import prepared
     return web.json_response(await prepared.queue_post(_manager(request), await _payload(request)))
@@ -569,6 +589,10 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/memory/graph/facts", _endpoint(get_memory_graph_facts))
     app.router.add_post("/console/api/prepared/feed", _endpoint(post_prepared_feed, mutation=True))
     app.router.add_post("/console/api/prepared/post", _endpoint(post_prepared_post, mutation=True))
+    app.router.add_get("/console/api/learned", _endpoint(get_learned))
+    app.router.add_post("/console/api/learned", _endpoint(post_learned, mutation=True))
+    app.router.add_post("/console/api/learned/edit", _endpoint(post_learned_edit, mutation=True))
+    app.router.add_post("/console/api/learned/retire", _endpoint(post_learned_retire, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
     app.router.add_get("/console/api/pages", _endpoint(get_pages))
     app.router.add_get("/console/api/settings", _endpoint(get_settings))
@@ -611,7 +635,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
