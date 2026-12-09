@@ -431,6 +431,39 @@ async def get_memory(request: web.Request) -> web.StreamResponse:
     return _json(api.memory_view(request.app["console.gateway"], _manager(request).store))
 
 
+async def _graph_call(fn, *args) -> web.StreamResponse:
+    """The memory graph, read-only. A bot with no graph, or a graph that does not answer, is a
+    503 the view shows as empty; an unknown entity is a 404."""
+    import asyncio
+    from . import memgraph
+    if not memgraph.available():
+        return web.json_response({"error": "no graph", "available": False}, status=503)
+    try:
+        return web.json_response(await asyncio.to_thread(fn, *args))
+    except KeyError:
+        return web.json_response({"error": "no such entity"}, status=404)
+    except memgraph.GraphError as exc:
+        return web.json_response({"error": str(exc), "available": True}, status=503)
+
+
+async def get_memory_graph(request: web.Request) -> web.StreamResponse:
+    from . import memgraph
+    center = request.query.get("center")
+    if center:
+        return await _graph_call(memgraph.neighbours, center, _limit(request, memgraph.NEIGHBOUR_LIMIT, 100))
+    return await _graph_call(memgraph.overview, _limit(request, memgraph.DEFAULT_NODES, memgraph.MAX_NODES))
+
+
+async def get_memory_graph_search(request: web.Request) -> web.StreamResponse:
+    from . import memgraph
+    return await _graph_call(memgraph.search, request.query.get("q", ""))
+
+
+async def get_memory_graph_facts(request: web.Request) -> web.StreamResponse:
+    from . import memgraph
+    return await _graph_call(memgraph.facts, request.query.get("id", ""), _limit(request, memgraph.MAX_FACTS, 400))
+
+
 async def get_pages(request: web.Request) -> web.StreamResponse:
     return _json(api.pages_view(_limit(request, 200, 1000)))
 
@@ -531,6 +564,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/prepare/preview", _endpoint(post_prepare_preview, mutation=True))
     app.router.add_get("/console/api/prepared", _endpoint(get_prepared))
     app.router.add_post("/console/api/code/change", _endpoint(post_code_change, mutation=True))
+    app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
+    app.router.add_get("/console/api/memory/graph/search", _endpoint(get_memory_graph_search))
+    app.router.add_get("/console/api/memory/graph/facts", _endpoint(get_memory_graph_facts))
     app.router.add_post("/console/api/prepared/feed", _endpoint(post_prepared_feed, mutation=True))
     app.router.add_post("/console/api/prepared/post", _endpoint(post_prepared_post, mutation=True))
     app.router.add_get("/console/api/memory", _endpoint(get_memory))
@@ -575,7 +611,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/code/change", "/console/api/memory", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/code/change", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
     ):
         app.router.add_route("OPTIONS", path, _options)
     app.router.add_route("OPTIONS", "/console/events", _options)
