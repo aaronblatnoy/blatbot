@@ -19,6 +19,7 @@ results of his requests and their failures carry no topic and are never touched 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -70,3 +71,47 @@ def keep(manager: Any, topic: str, text: str, *, kind: str = "notice",
                          {"topic": topic, **(meta or {})}, kind, status=QUIET_STATUS)
     except Exception as exc:
         logger.warning("[notify] could not keep a quiet %s message: %s", topic, exc)
+
+
+# ---------------------------------------------------------------------------------------------
+# check-backs that found nothing (follow-ups, schedules, the heartbeat)
+# ---------------------------------------------------------------------------------------------
+# Aaron, 2026-12-09, on a follow-up posting "Nothing new yet: the agent ... hasn't reported back" to
+# a group: a check-back that finds nothing new says nothing. In a group, only something new the
+# group asked for is posted. If he explicitly asked to be told either way, one short line is
+# allowed, in a private chat only.
+
+_NO_CHANGE = re.compile(
+    r"\b(nothing (new|changed|has changed|to report|to tell|else to report)|no (change|changes|news|"
+    r"update|updates|new (results?|information|activity))\b|not changed|unchanged|same as (before|last time)|"
+    r"(has ?n[o']t|have ?n[o']t|has not|have not) (reported|changed|come back|finished|moved|landed)( back)?|"
+    r"still (no|nothing|waiting|pending|not (done|finished|ready|back))|not (back|done|ready) yet)\b", re.I)
+_EITHER_WAY = re.compile(
+    r"\b(either way|even if (nothing|there'?s nothing|it hasn'?t|it has not|no)|whether or not|"
+    r"regardless|tell me (even )?if nothing|(let me know|tell me) (if|when) (nothing|it hasn'?t))\b", re.I)
+
+
+def no_change(status: Dict[str, Any], text: str = "") -> bool:
+    """The check-back's result is "no change": its own CHANGED: no, or (when it said neither) a
+    result that only says nothing is new yet. CHANGED: yes always counts as news."""
+    said = (status or {}).get("changed")
+    if said is True:
+        return False
+    if said is False:
+        return True
+    return bool(_NO_CHANGE.search(text or ""))
+
+
+def told_either_way(*texts: Any) -> bool:
+    """The person explicitly asked to hear the result even when nothing changed."""
+    return bool(_EITHER_WAY.search(" ".join(str(t or "") for t in texts)))
+
+
+def checkback_may_post(status: Dict[str, Any], text: str, *, in_group: bool, either_way: bool) -> str:
+    """What a finished check-back sends: "send" (its news), "line" (one short no-change line,
+    private chat, asked for either way), or "" (nothing)."""
+    if not no_change(status, text) and not (in_group and (status or {}).get("changed") is not True):
+        return "send"
+    if in_group:
+        return ""
+    return "line" if either_way and no_change(status, text) else ""

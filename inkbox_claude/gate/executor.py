@@ -118,14 +118,24 @@ def _image_block(path: str) -> Optional[Dict[str, Any]]:
                                         "data": base64.b64encode(data).decode("ascii")}}
 
 
+def closing_changed(parsed: Optional[bool], raw: str) -> Optional[bool]:
+    """CHANGED: yes/no as the run said it. The closing text is only what came after the last tool
+    call; a run that wrote CHANGED: no and then made one more call (2026-12-09, a follow-up that
+    then tried to set another follow-up) still said it, so the whole text is read too."""
+    if parsed is not None:
+        return parsed
+    said = re.findall(r"(?im)^\s*CHANGED:\s*(yes|no)\b", raw or "")
+    return (said[-1].lower() == "yes") if said else None
+
+
 def prompt_images(prompt: str) -> List[str]:
-    """The images a run's prompt names: those in the sender's own message (and the message
-    it replies to) first, then the most recent of the rest, at most MAX_IMAGES."""
+    """The images a run gets: only those in the message it answers and the message that one
+    replies to (the prompt's head, above the recent conversation), at most MAX_IMAGES. A picture
+    someone else posted earlier in the chat is not part of the question; attaching it also sent a
+    plain text question to the slower model (2026-12-09)."""
     from .. import chatfiles
     head = (prompt or "").split("--- RECENT CONVERSATION", 1)[0]
-    first = chatfiles.image_paths(head)
-    rest = [p for p in reversed(chatfiles.image_paths(prompt or "")) if p not in first]
-    return (first + rest)[:MAX_IMAGES]
+    return chatfiles.image_paths(head)[:MAX_IMAGES]
 
 
 def image_blocks(text: str, paths: List[str]) -> List[Dict[str, Any]]:
@@ -1257,7 +1267,7 @@ class Executor:
                 "stop": bool(parsed["stop"]),
                 "result_line": parsed["result_line"],
                 "note": parsed["note"],
-                "changed": parsed.get("changed"),
+                "changed": closing_changed(parsed.get("changed"), raw),
                 "blocked": bool(parsed.get("blocked")),
                 "needs": parsed.get("needs") or "",
                 "engine": f"claude:{model or self.model}",

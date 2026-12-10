@@ -362,29 +362,21 @@ class GateSession:
         """This turn arrived in a room with several people in it (gate/knowledge.py)."""
         return knowledge.meta_is_group(self.reply_meta or {})
 
-    IMAGE_FOLLOWUP_S = 600.0   # a message this soon after an image in the chat is read with that image
-
     def image_turn(self, body: str) -> bool:
-        """This turn is about an image: the message or the one it replies to carries one,
-        or one was posted in this chat in the last few minutes and is in the chat context
-        this turn reads. Such a turn is answered by a model that sees the pixels; the local
-        vision model's description alone once named a guilloche "row dividers" twice."""
+        """This turn is about an image: the message or the one it replies to carries one.
+        Such a turn is answered by a model that sees the pixels; the local vision model's
+        description alone once named a guilloche "row dividers" twice."""
         from .. import chatfiles
-        if chatfiles.image_paths(body) or chatfiles.mentions_unread_image(body):
-            return True
-        spec = (self.reply_meta or {}).get("_context_chat")
-        cid = str(spec.get("chat_id") or "") if isinstance(spec, dict) else ""
-        if not cid or not chatfiles.recent_images(cid, self.IMAGE_FOLLOWUP_S):
-            return False
-        return bool(chatfiles.image_paths(self.chat_context or ""))
+        # The body carries the message it replies to, files included (gateway reply block). A
+        # picture someone else posted nearby does not make this message about it (2026-12-09).
+        return bool(chatfiles.image_paths(body) or chatfiles.mentions_unread_image(body))
 
     async def with_vision(self, message: str, body: str) -> str:
         """For an image turn the words-only writer answers (anyone but the owner, whose
         image turns run Claude directly): Claude looks at the images first and its reading
         goes into the message the writer sees, in place of guessing from the local model."""
         from .. import chatfiles
-        paths = chatfiles.image_paths(body) + [p for p in reversed(chatfiles.image_paths(self.chat_context or ""))
-                                               if p not in chatfiles.image_paths(body)]
+        paths = chatfiles.image_paths(body)
         if not paths:
             if chatfiles.mentions_unread_image(body):
                 return message + ("\n\n[NOTE: the image in this message could not be read. Say plainly that you "
@@ -800,7 +792,9 @@ class GateSession:
         recalled = f"--- {recalled}\n\n" if recalled else ""
         subject = str((self.reply_meta or {}).get("subject") or "").strip()
         from .. import chatfiles
-        seen_text = f"{body}\n{convo}\n{self.chat_context or ''}"
+        # Only the message and the one it replies to (inside the body) bring images into a run
+        # (executor.prompt_images); pictures elsewhere in the chat are not attached.
+        seen_text = body
         images_note = ""
         from .. import imagememory
         attached = imagememory.attached_images(body)
@@ -2749,6 +2743,13 @@ class GateSession:
             # Filed as an answer it made the real result, when the run finished, look like
             # a second answer to the same message, and the result was never sent.
             role = "ack" if message == wording.still_working_message() else "answer"
+            if role == "ack" and self.inbound_id and self.m.store.responses_to(self.inbound_id):
+                # The message already got its acknowledgement ("Checking Brightspace now."): the
+                # answer itself follows where it was asked, and nothing else is said meanwhile,
+                # here or anywhere (2026-12-09).
+                logger.info("[gate %s] inbound #%s already acknowledged; no still-working note",
+                            self.chat_id, self.inbound_id)
+                return True
             return await self.send_to_sender(message, role=role)
 
     async def notify_after_request(self, note: str, inbound_id: Optional[int] = None) -> bool:
@@ -6017,10 +6018,12 @@ class GateSessionManager:
         """Claude Code runs the request; Jev decides which Claude: the strongest model for
         work that combines sources, changes many things, or writes at length; the fast one
         for a lookup or a single plain change."""
-        from .. import chatfiles as _chatfiles
-        if _chatfiles.image_paths(req.prompt or ""):
+        from .executor import prompt_images
+        if prompt_images(req.prompt or ""):
             # Reading an image closely is where the fast model fails: on the 2026-11-21
-            # guilloche screenshot it saw "crosshatch", the strong one named it.
+            # guilloche screenshot it saw "crosshatch", the strong one named it. Only an image in
+            # the message itself (or the one it replies to) counts: a picture posted earlier in
+            # the chat sent a plain question to the slow model on 2026-12-09.
             model = _settings.get("GATE_STRONG_MODEL") or self.STRONG_MODEL
             logger.info("[gate] #%s model: %s (images attached)", req.id, model)
             return model
@@ -6674,7 +6677,9 @@ class GateSessionManager:
                         await self.send_to_approver(same_limit)
                 else:
                     replied = await session.notify_failure(message, note, inbound_id=req.inbound_id)
-                    if not replied:
+                    if not replied and not status.get("timed_out"):
+                        # A run past its live budget still answers where it was asked; its
+                        # "still working" note never moves to his private chat (2026-12-09).
                         await self.send_to_approver(self.result_notice(req, title, message, ok=False, own=True))
                 if meanwhile:
                     # Aaron said more while it ran (a hint, a correction): the failure
@@ -6717,7 +6722,7 @@ class GateSessionManager:
                                                 kind="notice", update_key=f"result:{req.id}", topic="others")
                 await session.notify_failure(same_limit, note, inbound_id=req.inbound_id)
             else:
-                if not in_room:
+                if not in_room and not status.get("timed_out"):
                     await self.send_to_approver(self.result_notice(req, title, message, ok=False), kind="notice",
                                                 update_key=f"result:{req.id}", topic="others")
                 await session.notify_failure(message, note, inbound_id=req.inbound_id)
@@ -6956,6 +6961,14 @@ class GateSessionManager:
         else:
             await self.send(row["chat_id"], message, mode, route["meta"], chat_id=row["chat_id"], kind=kind)
 
+    def _followup_in_group(self, chat_id: str, route: Optional[Dict[str, Any]], original: Any = None) -> bool:
+        """The chat a follow-up reports to is a group (several people read it)."""
+        meta = (route or {}).get("meta") or {}
+        if meta.get("conversation_kind") == "group" or meta.get("group_title") or knowledge.meta_is_group(meta):
+            return True
+        group, _, _ = ownertext.split_group_tag(getattr(original, "original_message", "") or "")
+        return bool(group) or str(chat_id or "").startswith("tg:-")
+
     def _followup_to_owner_dm(self, chat_id: str, route: Optional[Dict[str, Any]]) -> bool:
         from . import ownerroute
         meta = (route or {}).get("meta") or {}
@@ -6987,19 +7000,21 @@ class GateSessionManager:
         # No request number: it means nothing to anyone (Aaron, 2026-12-04).
         ref = ""
         if req.id in getattr(self.executor, "late_runs", set()):
-            if self.store.count_auto_followups(req.id, "checkback") < AUTO_CHECKBACK_MAX:
+            checks = self.store.count_auto_followups(req.id, "checkback")
+            if checks == 1:
+                # The one progress note a question gets: at the first check-back (the point where
+                # he would wonder), in the chat it was asked in, as a reply there. Never at the
+                # live timeout, never in his private chat for a group question, never twice
+                # (2026-12-09).
+                message = (f"Still working on that one{ref}: {wording.plain_title(self.store, req)}. "
+                           "It is taking longer than usual; the answer follows here when it finishes.")
+                await self._deliver_followup_text(row, req, message, kind="proactive")
+            if checks < AUTO_CHECKBACK_MAX:
                 self.store.finish_followup(row["id"], "Still running; checking again.")
                 self._arm_checkback(req)
                 return
+            # Already said once at the first check-back; the answer itself still follows.
             self.store.finish_followup(row["id"], "Still running after every check-back.")
-            message = (f"Still working on that one{ref}: {wording.plain_title(self.store, req)}. "
-                       "It is taking much longer than usual; the answer follows when it finishes.")
-            from . import notify
-            if not notify.allowed("progress"):
-                # Nothing to decide and nothing new: the answer itself still follows.
-                notify.keep(self, "progress", message, kind="proactive")
-                return
-            await self._deliver_followup_text(row, req, message, kind="proactive")
             return
         # Not running any more and nothing was delivered: a restart cut it off, or the
         # background delivery died. Close it and say so instead of leaving silence.
@@ -7038,8 +7053,9 @@ class GateSessionManager:
             if not scopes:
                 raise ValueError("original scopes are missing")
             prompt = (f"Follow-up you set on {followup_time(row['created_at'])}: {row['note']}\n\n"
-                      "Check the task ledger. Report CHANGED: yes if there is something worth telling "
-                      "the chat, or CHANGED: no if nothing changed. Explain the result in plain words.")
+                      "Check the task ledger. Report CHANGED: yes if there is something new worth telling "
+                      "the chat, or CHANGED: no if nothing changed. Explain the result in plain words. "
+                      "When nothing changed, nothing is sent to anyone: do not message the chat to say so.")
             request = self.store.create_request(
                 chat_id=row["chat_id"], sender=row["requester"], sender_name=original.sender_name,
                 mode=original.mode, subject=original.subject, original_message=prompt,
@@ -7066,15 +7082,37 @@ class GateSessionManager:
                     self.store.task_event(row["task_id"], "note", "Follow-up found nothing to send.",
                                           chat_id=row["chat_id"], request_id=request.id, state="open")
                 return
-            if status.get("ok") and (status.get("changed") is False or re.search(
-                    r"\b(nothing changed|no change|nothing to report|no update)\b", result, re.I)):
-                self.store.task_event(row["task_id"], "note", "Follow-up found nothing changed.",
+            from . import notify
+            route = self.store.thread_route(row["chat_id"])
+            in_group = self._followup_in_group(row["chat_id"], route, original)
+            if status.get("ok"):
+                verdict = notify.checkback_may_post(
+                    status, result, in_group=in_group,
+                    either_way=notify.told_either_way(row.get("note"), original.original_message))
+                if verdict != "send":
+                    self.store.task_event(row["task_id"], "note",
+                                          "Follow-up found nothing new" + ("; said so in one line." if verdict else
+                                                                           "; nothing sent."),
+                                          chat_id=row["chat_id"], request_id=request.id, state="open")
+                    logger.info("[gate] follow-up #%s: %s", row["id"],
+                                "nothing new, one line (asked either way)" if verdict else
+                                "nothing new in a group, nothing sent" if in_group else "nothing new, nothing sent")
+                    if verdict == "line":
+                        await self._deliver_followup_text(
+                            row, original, f"Checked again: nothing new on {wording.plain_title(self.store, original)}.")
+                    return
+                if not result:
+                    return
+                await self._deliver_followup_text(row, original, result)
+                return
+            message = wording.failure_message(wording.plain_title(self.store, request), status)
+            if in_group:
+                # A check-back's failure is not something the group asked for: it goes to the owner
+                # alone, once, and the room hears nothing (2026-12-09).
+                self.store.task_event(row["task_id"], "note", "Follow-up could not finish; told Aaron only.",
                                       chat_id=row["chat_id"], request_id=request.id, state="open")
+                await self.send_to_approver(message, kind="proactive")
                 return
-            if not result and status.get("ok"):
-                return
-            message = result if status.get("ok") else wording.failure_message(
-                wording.plain_title(self.store, request), status)
             await self._deliver_followup_text(row, original, message)
         except Exception as exc:
             logger.warning("[gate] follow-up #%s failed: %s", row["id"], exc)
