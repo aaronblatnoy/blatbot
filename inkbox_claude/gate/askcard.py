@@ -91,6 +91,10 @@ TASK_LIMIT = 80
 # The whole card at rest on Telegram: first line plus Why. Anything longer folds behind a tap.
 REST_LIMIT = 280
 HEAD_LIMIT = 80
+# Cards whose content is a message that goes out word for word: its words are the task line.
+_MESSAGE_KINDS = {"email", "text", "Telegram", "WhatsApp", "message", "post", "call", "iMessage"}
+TASK_REST_LIMIT = 120   # the "what it will do" line at rest
+WHY_MIN = 60            # room always left for the Why
 _SUBJECT_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
 _SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "WhatsApp",
             "telegram": "Telegram", "voice": "call"}
@@ -596,17 +600,29 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if lead_why:
         # Whole here: the card at rest keeps its first sentence, the rest shows behind the tap.
         why = (ownertext.scrub(lead_why) + " " + why).strip()
+    # The line under the header is the actual thing that will happen (Aaron, 2026-12-10, looking at
+    # the cards: "what is the actual task here?"): for a message, its exact words (cut to fit, whole
+    # behind the tap); for an agent, its one-line task; otherwise the call's first field.
+    task = _task_line(d, content=_unmark(d.get("content") or ""), fields=fields)
     rest = [head]
+    if task:
+        task_room = min(TASK_REST_LIMIT, REST_LIMIT - len(head) - 1 - WHY_MIN - len("\nWhy: "))
+        task = ownertext.one_line(task, max(20, task_room))
+        rest.append(task)
     whole_why = ""
     if why:
         # One sentence, and the card at rest never passes REST_LIMIT; a longer Why is shown whole
         # behind the tap.
-        room = REST_LIMIT - len(head) - len("\nWhy: ")
+        room = REST_LIMIT - len("\n".join(rest)) - len("\nWhy: ")
         short = ownertext.fit_sentences(why, min(WHY_LIMIT, room))
         if len(short) > room:
             short = ownertext.one_line(short, room - 1)
-        if ownertext.one_line(short) != ownertext.one_line(why):
-            whole_why = "Why: " + ownertext.one_line(why)
+        full_line, short_line = ownertext.one_line(why), ownertext.one_line(short)
+        if short_line != full_line:
+            # Behind the tap: only what the card at rest left out (the whole Why when it was cut
+            # inside a sentence), so nothing is said twice.
+            whole_why = (full_line[len(short_line):].strip() if full_line.startswith(short_line)
+                         else "Why: " + full_line)
         rest.append("Why: " + short)
     # The exact content that goes out: never cleaned, scrubbed, shortened or rephrased (only the
     # two private-use characters that mark a quoted block are kept out of it).
@@ -637,6 +653,18 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if more:
         text += "\n\n" + ownertext.DETAIL + "\n\n".join(more)
     return text
+
+
+def _task_line(d: Dict[str, Any], *, content: str, fields: List[str]) -> str:
+    """What the card's call will actually do, in one line (before cutting to fit)."""
+    if d.get("kind") == "agent":
+        # With a repo the one-line task is the first field; without, it is already the header.
+        return fields[0] if fields else ""
+    if d.get("kind") in _MESSAGE_KINDS and content.strip():
+        return ownertext.one_line(content)       # the exact words that go out
+    if fields:
+        return fields[0]                         # a merge's summary, an event's title, a quiz's name
+    return ownertext.one_line(content) if content.strip() and not d.get("fold") else ""
 
 
 def text_of_subject(args: Dict[str, Any]) -> str:

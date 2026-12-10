@@ -41,8 +41,10 @@ def test_agent_card_at_rest_is_header_and_why_only(manager):
     assert len(shown) <= askcard.REST_LIMIT
     lines = shown.split('\n')
     assert lines[0] == 'agent → corgi-crm'
-    assert lines[1].startswith('Why: Mark Morrison asked') and len(lines) == 2
-    assert 'Background' not in shown and 'Definition of done' not in shown and 'Verify' not in shown
+    # The line under the header is the actual task (Aaron: "what is the actual task here?").
+    assert lines[1] == 'Verify the activities-tab fix worked for Pete.'
+    assert lines[2].startswith('Why: Mark Morrison asked') and len(lines) == 3
+    assert 'Background' not in shown and 'Definition of done' not in shown
     assert not re.search(r'#\d', shown)
     assert _labels(markup) == ['Approve', 'Reject', 'Brief']
     full = askcard.full_text(card)
@@ -114,3 +116,17 @@ def test_brief_tap_opens_and_hide_folds(cards, monkeypatch):
     assert edits[-1][0] == rest and _labels(edits[-1][1]) == ['Approve', 'Reject', 'Brief']
     assert m.store.get_request(req.id).state == 'pending'      # opening a card decides nothing
     json.dumps(meta)
+
+
+def test_a_send_card_shows_the_exact_message_under_the_header(manager):
+    """A message card's second line is its exact words, cut to fit at rest and whole behind the tap."""
+    req, _ = make_request(manager)
+    words = 'im ready, heads up tho: the call list for this week is empty. ' + ('More detail here. ' * 40)
+    card = asyncio.run(askcard.held_card(manager, req, {
+        'tool': 'mcp__host__telegram_send', 'args': {'chat': '-100', 'text': words}, 'why': LONG_WHY}))
+    rest, _ = askcard.deliverable(card, req.id, 'telegram')
+    lines = telegram.visible(rest).split('\n')
+    assert len(telegram.visible(rest)) <= askcard.REST_LIMIT
+    assert lines[1].startswith('im ready, heads up tho: the call list for this week is empty.') and lines[1].endswith('…')
+    assert lines[2].startswith('Why: ')
+    assert words.strip() in askcard.full_text(card)

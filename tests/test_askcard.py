@@ -145,7 +145,7 @@ def test_cards_stay_short(manager):
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
-    assert head.startswith('agent → corgi-crm\nWhy: ')
+    assert head.startswith('agent → corgi-crm\nVerify the activities-tab fix worked for Pete.\nWhy: ')
     assert len(head) <= askcard.REST_LIMIT
     assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Brief']
     full = askcard.full_text(card)

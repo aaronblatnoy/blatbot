@@ -119,7 +119,7 @@ def test_replayed_case_ends_in_one_held_card_not_i_could_not_finish(manager, mon
     assert handed.status["prepare"]["item"]["from_request"] == req.id
     card = manager.send_to_approver.call_args.args[0]
     assert manager.send_to_approver.call_args.kwargs["ask"] == handed.id
-    assert card.startswith("access → Dana Lee\nWhy: ")
+    assert card.startswith("access → Dana Lee\nclub-admin: club_create_member\nWhy: ")
     assert "\n\nclub-admin: club_create_member\nemail: dana@example.org\n" in card
     assert "semester: F26" in card
     assert "Why: You asked: “@blatbot create a login for dana lee” (Club Quant)." in card

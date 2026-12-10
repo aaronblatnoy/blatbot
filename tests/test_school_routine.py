@@ -232,7 +232,7 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     assert len(cards) == 1 and len(sends(school.m)) == 1        # the card replaces the due-soon notice
     target, text, mode, meta = cards[0]
     assert mode == "telegram" and text.splitlines()[0] == f"school → {COURSE}"
-    assert QUIZ not in text and text.splitlines()[1].startswith("Why: ")
+    assert text.splitlines()[1] == QUIZ and text.splitlines()[2].startswith("Why: ")
     assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Approve", "Reject", "Details"]
     assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in meta["card_more"]
     assert "→ V = (.5*40+.5*80)/.1 = $600" in meta["card_more"]
