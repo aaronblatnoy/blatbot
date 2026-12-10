@@ -392,6 +392,20 @@ def _ends_only(schedule: Schedule) -> bool:
     return str(getattr(schedule, "report_mode", "") or "") == "end"
 
 
+
+def _reports_to_group(schedule: Any) -> bool:
+    """The schedule reports into a group chat (where it was set up), not a private chat."""
+    raw = str(getattr(schedule, "origin_chat_id", "") or "")
+    target, meta = raw, {}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+            target, meta = str(parsed.get("chat_id") or ""), dict(parsed.get("meta") or {})
+        except Exception:
+            pass
+    return (meta.get("conversation_kind") == "group" or bool(meta.get("group_title"))
+            or target.startswith("tg:-") or target.startswith("-"))
+
 class ScheduleService:
     def __init__(self, manager: Any):
         self.manager = manager
@@ -1139,12 +1153,18 @@ class ScheduleService:
         # whose closing text never matched the contract (no CHANGED line at all). A first
         # run always notifies, regardless of what either says.
         reported_changed = status.get("changed")
+        from . import notify
         if prev is None:
             changed = True
         elif reported_changed is not None:
             changed = bool(reported_changed)
         else:
-            changed = (prev.get("result_line"), prev.get("note")) != (result_line, note)
+            # Different words that only say nothing is new yet are still no change (2026-12-09).
+            changed = ((prev.get("result_line"), prev.get("note")) != (result_line, note)
+                       and not notify.no_change({}, result_line or final_status))
+        # Asked to hear every run ("either way") is honored in a private chat only: a group hears a
+        # run only when it found something new (gate/notify.py).
+        every_time = schedule.report_every_time and not _reports_to_group(schedule)
         # The run already posted its own message where this schedule reports, or chose to
         # send nothing (gate/outcomes.py): a successful run then gets no second notice.
         told_itself = complete and (bool(status.get("answered_requester")) or status.get("outcome") == "quiet")
@@ -1169,7 +1189,7 @@ class ScheduleService:
             run_dict = {"outcome": outcome, "result_line": result_line, "final_status": final_status,
                        "denied": denied, "note": note, "changed": changed, "cost_usd": status.get("cost_usd"),
                        "needs": str(status.get("needs") or ""), "error": status.get("error")}
-            send = ((not complete) or schedule.report_every_time or changed) and not told_itself
+            send = ((not complete) or every_time or changed) and not told_itself
             if send and not _ends_only(schedule):
                 await self._notice(schedule, self.notice_text(schedule, run_dict, None))
             return True
@@ -1247,7 +1267,7 @@ class ScheduleService:
             extra.update(state="ended", next_run=None)
         updated = self.store.update_schedule(schedule.id, consecutive_failures=failures,
                                              last_outcome=result_line, **extra)
-        send = ((not complete) or schedule.report_every_time or changed) and not told_itself
+        send = ((not complete) or every_time or changed) and not told_itself
         if _ends_only(updated):
             # A follow-up reports when it ends (above), not on each run.
             send = False

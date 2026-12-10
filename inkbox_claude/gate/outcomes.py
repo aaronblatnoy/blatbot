@@ -548,6 +548,17 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
             if log is not None:
                 log["quiet"] = "feed update kept for the console (NOTIFY_FEEDS off)"
             return "Recorded for Aaron's console; feed updates are not texted. Nothing was sent. Stop now."
+    checkback = bool(request.schedule_id or (request.status or {}).get("followup_id"))
+    if checkback and not confirmed:
+        from . import notify
+        if notify.no_change({}, text):
+            # A check-back that found nothing new says nothing, to anyone (gate/notify.py).
+            if log is not None:
+                log["quiet"] = "nothing new: not sent"
+            return "Nothing new is never sent. Send nothing, end with CHANGED: no, and stop."
+        group = dest.get("meta", {}).get("conversation_kind") == "group" or bool(dest.get("meta", {}).get("group_title"))
+        if group and (request.status or {}).get("followup_id") and log is not None and log.get("sends"):
+            return "A follow-up posts at most one message to a group. End the run."
     meta = dict(dest["meta"])
     if confirmed:
         meta["_prepared_exact"] = True

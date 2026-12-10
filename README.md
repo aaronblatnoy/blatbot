@@ -61,6 +61,8 @@ A group's reply mode is checked before any of these run. In a mention-only room 
 
 Chat needs nothing more: the reply goes out. Work becomes a **request**, built by code from the sender's exact words, the conversation and the task's record, hashed when stored and checked again before it runs. No model paraphrases what will run.
 
+**Coursework due soon is always told.** Every coursework poll looks at everything it read: an item due within 36 hours with no record of being submitted is sent to me once, by code, on my updates channel (the item, its course and its due time), whatever triage said (`feeds.tell_due_soon`; what was told is kept in `feed_items` under `due_told`, so a later poll or a restart does not repeat it). On 2026-12-08 a quiz due the next night was triaged quiet twice ("days of lead time", then "already noted").
+
 ### One copy of a browser profile
 
 A connection that drives a browser with one profile (the LMS server, or any server whose environment names a profile directory) can be open in only one process at a time. Inside the gateway there is exactly one copy of each: the warm-pool worker the feeds read through (`gate/jevagent.py` `pool()`). A chat run never starts a second copy. It gets an in-process server with the same name and tools (`gate/profilehold.py` `shared_server`), and every call it makes goes through that same worker, one call at a time (`shared_call`), so the run's first call answers as fast as the feed's do. Before this, each run started its own copy, which could never open the profile the feed's long-lived copy held: on 2026-12-09 every LMS call of a question asked in a group answered `profile_in_use` after about 25 seconds, five in a row, until the run hit its time limit.
@@ -374,12 +376,23 @@ An unprompted message reaches me only when it needs my decision (an ask card), i
 | feeds | `NOTIFY_FEEDS` | a watched source's heads-up that needs nothing from me; items that need me still come as asks |
 | expired | `NOTIFY_EXPIRED` | an ask that lapsed after 24 hours unanswered |
 | suggestions | `NOTIFY_SUGGESTIONS` | suggestions and proposed standing goals; they are still made and can be answered on the console |
-| progress | `NOTIFY_PROGRESS` | "still working on that one" after a run outlives its check-backs |
+| progress | `NOTIFY_PROGRESS` | other "still working" notes (the one note a question gets at its first check-back is not held back; see below) |
 | others | `NOTIFY_OTHERS` | how someone else's request went, in a chat I am not in |
 
 `NOTIFY_ALL` turns every topic back on at once. To turn one back on, flip its switch on the console, or set it in the bot's environment (`NOTIFY_GOALS=1` in `~/blatbot/.env`, or `~/gondroid/.env` for Gondroid) and restart. Gondroid runs the same code and the same defaults; it needs no setting of its own.
 
 A follow-up run cannot set the next follow-up. On 2026-12-09 each check of a deploy set another, and the chain posted the same deploy status to a group four times, the later ones from stale state. A follow-up the original work set still runs once and reports what it found.
+
+**A check-back that finds nothing new says nothing.** This is decided in code (`gate/notify.py` `checkback_may_post`, `no_change`), not left to the run's wording:
+
+- **Follow-ups** (`manager._run_followup`): a result of no change sends nothing to anyone. No change is the run's own `CHANGED: no`, read from its whole text when it made another tool call after writing it (`executor.closing_changed`; on 2026-12-09 that is how "Nothing new yet: the agent ... hasn't reported back" reached a group), or, when it said neither, a result that only says nothing is new yet. In a group a follow-up posts only with `CHANGED: yes`, its news; a follow-up that fails tells me alone, never the room. If the follow-up's note or the original ask explicitly says to tell me either way, one short line ("Checked again: nothing new on ...") goes to a private chat only.
+- **The run's own message** (`outcomes.send_message`): a follow-up or schedule run's message that only says nothing is new is refused and the run is told to end with `CHANGED: no`.
+- **Schedules** (`schedules.finished`): different words that only say nothing is new are no change; "report every time" is honored in a private chat only, never into a group.
+- **The goal heartbeat** already skips a goal where nothing changed (`gate/goalbeat.py`) and texts only an ask, a met goal, a blocker or an off-track number.
+
+**Progress on a question.** The answer goes where the question was asked, once, when it is ready. A run that passes its live budget sends nothing more if the question already got its acknowledgement ("Checking now."), and its "still working" note is never moved to my private chat when the chat it was asked in refuses it (on 2026-12-09 a group question's note went to my private chat because the group already had the acknowledgement). If the run is still going at its first check-back (15 minutes, the point where I would wonder), one note goes to the chat it was asked in; never a second.
+
+**Images.** A run is given an image only when the message it answers carries one, or the message that one replies to does. A picture someone else posted earlier in the chat is not attached and does not send a plain text question to the image model (2026-12-09).
 
 ## Staying up
 

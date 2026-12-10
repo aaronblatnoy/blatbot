@@ -202,7 +202,7 @@ def set_followup(args: Dict[str, Any], manager: Any, request: Any) -> str:
             # still open after it is the next request's to raise.
             logger.info("[gate] #%s is a follow-up run; it may not set another follow-up", request.id)
             return ("A follow-up check cannot set another follow-up. Report what you found now; "
-                    "if nothing changed, say so and stop.")
+                    "if nothing changed, end with CHANGED: no and nothing is sent.")
         from . import profilehold
         if profilehold.served_from_store(request.id):
             # The live read failed, but the run was handed the feed's own recent read of the same

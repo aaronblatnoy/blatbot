@@ -525,6 +525,80 @@ async def submit(manager: Any, source: str, items: list[dict], *,
     return len(fresh)
 
 
+# ---------------------------------------------------------------------------------------------
+# coursework due within a day and a half: told once, by code, whatever triage says
+# ---------------------------------------------------------------------------------------------
+# 2026-12-08: a quiz due the next night was surfaced twice and triaged quiet both times ("days of
+# lead time", then "already noted"), so he never heard about it. The feed re-emits an item only when
+# it enters the 4-day window; this check runs on every poll over everything the source read.
+
+DUE_TELL_S = 36 * 3600
+DUE_TOLD = 'due_told'          # feed_items source holding what was told (once per item and due time)
+
+
+def _submitted(it: dict) -> bool:
+    for field in ('submitted', 'date_completed', 'is_exempt'):
+        if it.get(field):
+            return True
+    count = it.get('submission_count')
+    try:
+        if count is not None and int(count) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return bool(it.get('submissions'))
+
+
+def due_soon(items: list[dict], now: float, within: float = DUE_TELL_S) -> list[dict]:
+    """Items with a due date in the next `within` seconds and no record of being submitted."""
+    out = []
+    for it in items:
+        if not (str(it.get('key') or '').startswith('due:') or it.get('due_date')):
+            continue
+        at = due_epoch(it.get('due_date') or it.get('when'))
+        if at and now <= at <= now + within and not _submitted(it):
+            out.append(it)
+    return out
+
+
+def due_text(it: dict, now: float) -> str:
+    at = due_epoch(it.get('due_date') or it.get('when'))
+    course = ' '.join(str(it.get('course_name') or it.get('detail') or '').split())
+    lines = ['Due soon', '', ' '.join(str(it.get('title') or it.get('name') or '').split()) or '(untitled)']
+    if course:
+        lines.append(course)
+    lines.append('Due ' + _clock(at, now))
+    return '\n'.join(lines)
+
+
+async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float) -> int:
+    """Send each due-soon coursework item once on his updates channel; returns how many went."""
+    if source != 'coursework' or manager is None:
+        return 0
+    store = manager.store
+    told = 0
+    for it in due_soon(items, now):
+        ident = digest([it.get('course_id'), it.get('item_id') or it.get('id') or it.get('assignment_id')
+                        or it.get('title'), it.get('due_date') or it.get('when')])
+        with store._lock:
+            seen = store._db.execute('SELECT 1 FROM feed_items WHERE source=? AND item_key=?',
+                                     (DUE_TOLD, ident)).fetchone()
+            if seen:
+                continue
+            # Recorded before sending: a crash in between loses this one line rather than repeating it.
+            store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
+                              'ON CONFLICT(source,item_key) DO NOTHING',
+                              (DUE_TOLD, ident, now, lookahead._clip(str(it.get('title') or ''), 240)))
+            store._db.commit()
+        try:
+            await manager.send_to_approver(due_text(it, now), kind='proactive')
+            told += 1
+            logger.info('[feeds] told the owner about coursework due within 36 hours')
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[feeds] due-soon notice failed (%s)', type(exc).__name__)
+    return told
+
+
 class Feeds:
     def __init__(self, manager: Any):
         self.manager = manager
@@ -562,6 +636,7 @@ class Feeds:
                 fresh_count = await submit(self.manager, source.name, items, now=now,
                                            seed=previous.get('last_ok') is None)
                 save_snapshot(self.store, source.name, items, now)
+                await tell_due_soon(self.manager, source.name, items, now)
                 self.save(source.name, last_ok=now, last_error='', failures=0,
                           last_new_at=now if fresh_count and previous.get('last_ok') is not None else previous.get('last_new_at'))
                 logger.info('[feeds] %s: %d items, %d new', source.name, len(items), fresh_count)

@@ -73,14 +73,24 @@ def test_timed_out_run_gets_a_checkback_that_tells_the_person_when_it_was_lost(t
     rows = _pending(m, req.id, "checkback")
     assert len(rows) == 1
 
-    # Still running in the background: check again, say nothing.
+    # Still running at the first check-back (the point where one would wonder): one note, in the
+    # chat it was asked in, and the check is armed again.
     m.executor.late_runs = {req.id}
     sent.clear()
     assert m.store.mark_followup_fired(rows[0]["id"])
     asyncio.run(m._run_followup(m.store.get_followup(rows[0]["id"])))
-    assert sent == []
+    assert len(sent) == 1 and sent[0][0] == "imessage:person"
+    assert sent[0][1].startswith("Still working on that one")
     again = _pending(m, req.id, "checkback")
     assert len(again) == 1 and again[0]["id"] != rows[0]["id"]
+
+    # Still running at the next check: never a second note.
+    sent.clear()
+    assert m.store.mark_followup_fired(again[0]["id"])
+    asyncio.run(m._run_followup(m.store.get_followup(again[0]["id"])))
+    assert sent == []
+    again = _pending(m, req.id, "checkback")
+    assert len(again) == 1
 
     # Lost (a restart cut it off): close it and tell the person.
     m.executor.late_runs = set()
