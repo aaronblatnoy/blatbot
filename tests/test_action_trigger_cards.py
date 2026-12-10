@@ -1,0 +1,232 @@
+"""Ask cards show what Blatbot will do, then what triggered it (Aaron, 2026-12-10: "I want to see
+what blatbot wants to do, then like the trigger for this (presented in VISUALLY NICE format)").
+
+On Telegram (parse_mode=HTML) a card at rest is:
+
+    <b>💬 Example Team Chat</b>
+    <blockquote>the exact message</blockquote>
+    <i>Dana Whitfield · Example Team Chat · 3:08 PM</i>
+    <blockquote>her own words, verbatim</blockquote>
+    [Approve] [Reject] [More]
+
+No "Why:", no "from your Telegram", no "#N", nothing said twice; More swaps in the same layout
+with the cut parts whole. Fictional people and ids only."""
+import asyncio
+import json
+import re
+
+from inkbox_claude import telegram
+from inkbox_claude.gate import askcard, ownertext
+from tests.test_askcard import OWNER_TG, cards, tap_of  # noqa: F401
+from tests.test_prepare import make_request, manager  # noqa: F401
+
+LONG_WHY = ('Dana Whitfield asked in the Example Team Chat on Dec 9 (11:50pm) to confirm the fix worked for '
+            'Pete. I read the whole thread through today.')
+BRIEF = ('Verify the activities-tab fix worked for Pete. Background: ' + ('Long detail about the repo. ' * 90)
+         + '\n\nDefinition of done:\n1. Check the tab.\n2. Check the home page.\n3. Report.\n4. Close.')
+CHAT_ITEM = {'key': '-1001:500', 'title': 'Dana Whitfield: can you move the <b>3:30</b> call to Thurs? & tell Lee',
+             'when': '2026-12-10T20:06:28+00:00', 'detail': 'Example Team Chat\n[14:05] Lee Park: ok'}
+
+
+def _chat_req(manager, item=None, source='corgi_chat'):
+    req, _ = make_request(manager, key=(item or CHAT_ITEM)['key'], source=source)
+    status = dict(req.status)
+    status['prepare'] = {**status['prepare'], 'item': item or CHAT_ITEM}
+    status['feed_source'] = source
+    manager.store.set_state(req.id, 'pending', status=status)
+    return manager.store.get_request(req.id)
+
+
+def _card(manager, req, tool, args, why=LONG_WHY, **kw):
+    return asyncio.run(askcard.held_card(manager, req, {'tool': tool, 'args': args, 'why': why}, **kw))
+
+
+def _labels(markup):
+    return [b['text'] for row in markup or [] for b in row]
+
+
+def test_no_reply_handle_anywhere():
+    assert ownertext.reply_handle(472) == ''
+    assert ownertext.reply_handle(472, edit=True) == ''
+
+
+def test_message_card_is_destination_message_source_and_their_words(manager):
+    req = _chat_req(manager)
+    words = 'sure, moving it to Thurs 3:30 <ok?>'
+    card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words, 'reply_to': 9})
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    html = telegram.to_html(rest)
+    lines = html.split('\n')
+    assert lines[0] == '<b>💬 Example Team Chat</b>'
+    assert lines[1] == '<blockquote>sure, moving it to Thurs 3:30 &lt;ok?&gt;</blockquote>'
+    assert re.fullmatch(r'<i>Dana Whitfield · Example Team Chat · (Thu 12/10 )?3:06 PM</i>', lines[2]), lines[2]
+    # Their own words, verbatim and escaped: never a "Why:" paraphrase.
+    assert lines[3] == '<blockquote>can you move the &lt;b&gt;3:30&lt;/b&gt; call to Thurs? &amp; tell Lee</blockquote>'
+    assert len(lines) == 4
+    shown = telegram.visible(rest)
+    for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
+        assert gone not in shown
+    assert not re.search(r'#\d', shown)
+    assert markup is None or _labels(markup) == ['Approve', 'Reject']
+
+
+def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
+    item = {**CHAT_ITEM, 'messages': [
+        {'sender': 'Lee Park', 'text': 'photo', 'when': '2026-12-10T20:05:00+00:00'},
+        {'sender': 'Dana Whitfield', 'text': 'did this work for Pete? ' + 'Really need it visible. ' * 30,
+         'when': '2026-12-10T20:06:28+00:00'}]}
+    req = _chat_req(manager, item)
+    words = 'on it, the list is empty this week. ' + ('More detail here. ' * 40)
+    card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words})
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    shown = telegram.visible(rest)
+    assert len(shown) <= askcard.CARD_REST_LIMIT
+    assert 'on it, the list is empty this week.' in shown and words.strip() not in shown
+    assert 'Lee Park, Dana Whitfield · Example Team Chat' in shown
+    full = askcard.full_text(card)
+    opened = telegram.visible(full)
+    # Opened: the whole message and the whole trigger, each exactly once, header once.
+    assert opened.count(words.strip()) == 1
+    assert opened.count('💬 Example Team Chat') == 1
+    assert opened.count('did this work for Pete?') == 1
+    assert 'Lee Park: photo' in opened
+    assert 'Why' not in opened
+    assert len(opened) <= 4096
+
+
+def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
+    req = _chat_req(manager)
+    card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    html = telegram.to_html(rest)
+    assert html.startswith('<b>🤖 corgi-crm</b>\n<blockquote>Verify the activities-tab fix worked for Pete.</blockquote>\n<i>')
+    assert 'Background' not in html and 'Definition of done' not in html
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
+    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    full_html = telegram.to_html(askcard.full_text(card))
+    assert '<blockquote expandable>Verify the activities-tab fix' in full_html and 'Definition of done' in full_html
+    # The one-line task is not repeated over the brief that starts with it.
+    assert telegram.visible(askcard.full_text(card)).count('Verify the activities-tab fix') == 1
+
+
+def test_email_trigger_shows_its_source_line_and_subject(manager):
+    req, _ = make_request(manager)
+    status = dict(req.status)
+    status['prepare'] = {**status['prepare'], 'email': {
+        'key': status['prepare']['item']['key'], 'from': 'Rob Lane <rob@example.org>',
+        'when': '2026-12-08T17:24:00+00:00', 'subject': 'Thursday deck', 'body': 'Can you send the deck tonight?'}}
+    manager.store.set_state(req.id, 'pending', status=status)
+    req = manager.store.get_request(req.id)
+    card = _card(manager, req, 'mcp__example-mail__send_email',
+                 {'to': ['rob@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Rob,\n\nHere it is.'})
+    rest, _ = askcard.deliverable(card, req.id, 'telegram')
+    shown = telegram.visible(rest)
+    assert shown.startswith('📧 rob@example.org\nRe: Thursday deck\n\nHi Rob,\n\nHere it is.\n📧 Rob Lane · ')
+    assert 'Thursday deck\n\nCan you send the deck tonight?' in shown
+    assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
+
+
+def test_every_kind_of_card_stays_under_the_cap(manager):
+    """Long heads, long messages, long triggers, a lead_why, an extra_why: at rest never past the cap,
+    opened always one Telegram message."""
+    item = {**CHAT_ITEM, 'title': 'Dana Whitfield: ' + 'word ' * 600, 'detail': 'G' * 300}
+    req = _chat_req(manager, item)
+    calls = [
+        ('mcp__host__start_agent', {'brief': BRIEF * 3, 'repo': 'x' * 300}),
+        ('mcp__example-mail__send_email', {'to': ['dana@example.org'], 'subject': 'Re: deck ' * 30,
+                                           'body': 'Hi Dana,\n\n' + 'Here. ' * 900}),
+        ('mcp__host__telegram_send', {'chat': '-1001', 'text': 'yes ' * 1200}),
+        ('mcp__example__do_a_thing', {'x': 1}),
+    ]
+    for tool, args in calls:
+        card = _card(manager, req, tool, args, why=LONG_WHY * 3, extra_why=LONG_WHY, lead_why=LONG_WHY)
+        rest, _ = askcard.deliverable(card, req.id, 'telegram')
+        assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT, rest
+        assert len(telegram.visible(askcard.full_text(card))) <= askcard.CARD_ROOM
+
+
+def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
+    req = _chat_req(manager)
+    card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
+    text, markup = askcard.deliverable(card, req.id, 'imessage')
+    assert markup is None and 'Definition of done' in text
+    assert text.startswith('🤖 corgi-crm\nVerify the activities-tab fix')
+    assert text.count('Verify the activities-tab fix') == 1
+    assert '\n\nDana Whitfield · Example Team Chat' in text and '\n> can you move the <b>3:30</b>' in text
+    assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
+
+
+def test_trigger_words_never_make_a_card_pointless(manager):
+    item = {**CHAT_ITEM, 'title': 'Dana Whitfield: that button does nothing, is it a placeholder?'}
+    req = _chat_req(manager, item)
+    card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'fixing it now'})
+    assert askcard.pointless(card) == ''
+
+
+def test_plain_asks_fold_their_words(manager):
+    text = ownertext.ask('Dana Whitfield', 'please ' * 200, group='Book Club',
+                         would='Blatbot would read the club Drive and send email')
+    rest, markup = askcard.deliverable(text, 12, 'telegram')
+    assert rest == 'Dana Whitfield, Book Club\n\nBlatbot would read the club Drive and send email.'
+    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    q = ownertext.ask('Dana Whitfield', 'words', note='Which day works? ' * 40)
+    rest, markup = askcard.deliverable(q, 13, 'telegram', answer=True)
+    assert len(rest) <= askcard.REST_LIMIT and rest.startswith('Dana Whitfield\n\nWhich day works?')
+    assert _labels(markup) == ['More']
+
+
+def test_which_lines_name_asks_not_numbers(manager):
+    req, _ = make_request(manager)
+    lines = manager._which_lines([manager.store.get_request(req.id)])
+    assert lines and '#' not in lines
+
+
+def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
+    m = cards
+    req = _chat_req(m)
+    m.store.set_state(req.id, 'pending', status={**(req.status or {}), 'confirm': {
+        'tool': 'mcp__host__start_agent', 'args': {'brief': BRIEF, 'repo': 'corgi-crm'}, 'why': LONG_WHY}})
+    req = m.store.get_request(req.id)
+    card = _card(m, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    meta = {'ask_request_id': req.id, 'telegram_buttons': markup, 'card_for': f'#{req.id}',
+            'card_hash': askcard.card_hash(req), 'card_more': askcard.full_text(card)}
+    row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', rest, meta, 'approval')
+    m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:55')
+    calls = []
+
+    async def _call(method, payload, timeout=20.0):
+        calls.append((method, payload))
+        return {}
+    monkeypatch.setattr(telegram, '_call', _call)
+    monkeypatch.setattr(telegram, 'edit_message', _real_edit)     # the cards fixture stubs it
+    out = asyncio.run(askcard.tap(m, tap_of(req.id, 'more')))
+    assert out['result'] == 'opened'
+    edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
+    assert edit['parse_mode'] == 'HTML' and '<blockquote expandable>' in edit['text']
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Approve', 'Reject', 'Hide']
+    out = asyncio.run(askcard.tap(m, tap_of(req.id, 'less')))
+    assert out['result'] == 'folded'
+    edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
+    assert edit['text'] == telegram.to_html(rest)
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Approve', 'Reject', 'More']
+    assert m.store.get_request(req.id).state == 'pending'      # opening a card decides nothing
+    json.dumps(meta)
+
+
+_real_edit = telegram.edit_message
+
+
+def test_send_message_sends_a_card_as_html(monkeypatch):
+    calls = []
+
+    async def _call(method, payload, timeout=20.0):
+        calls.append(payload)
+        return {'message_id': 7}
+    monkeypatch.setattr(telegram, '_call', _call)
+    card = telegram.BOLD[0] + '💬 A & B' + telegram.BOLD[1] + '\n' + telegram.BLOCK[0] + '<x>' + telegram.BLOCK[1]
+    asyncio.run(telegram.send_message('1', card, buttons=[[{'text': 'Approve', 'callback_data': 'ask:1:yes'}]]))
+    assert calls[0]['parse_mode'] == 'HTML'
+    assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n<blockquote>&lt;x&gt;</blockquote>'
+    assert 'entities' not in calls[0]

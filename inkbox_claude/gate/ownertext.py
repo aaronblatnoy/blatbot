@@ -236,15 +236,28 @@ def reply_handle(req_id: object, *, edit: bool = False, answer: bool = False) ->
 DETAIL = "\ue002"
 
 
+# An ask card in the action-then-trigger layout (askcard.py) carries two whole versions of itself:
+# the card at rest, then CARD_FULL, then the card opened (the same layout with the cut parts
+# whole). Unfolding it gives the opened card only, so nothing is said twice.
+CARD_FULL = "\ue00a"
+# Where a card's trigger (who wrote what started it) begins: never shown.
+TRIGGER = "\ue009"
+
+
 def unfold(text: object) -> str:
     """The text with the at-rest / after-a-tap split removed: everything shown, in order."""
-    return re.sub(r"\n*\ue002\n*", "\n\n", str(text or "")).strip("\n") if DETAIL in str(text or "") \
-        else str(text or "")
+    raw = str(text or "")
+    if CARD_FULL in raw:
+        raw = raw.partition(CARD_FULL)[2].strip("\n")
+    return re.sub(r"\n*\ue002\n*", "\n\n", raw).strip("\n") if DETAIL in raw else raw
 
 
 def split_detail(text: object) -> Tuple[str, str]:
     """(at rest, after a tap) of a card's text; the second is "" when there is nothing to fold."""
     raw = str(text or "")
+    if CARD_FULL in raw:
+        rest, _, full = raw.partition(CARD_FULL)
+        return rest.strip(), re.sub(r"\n*\ue002\n*", "\n\n", full).strip()
     if DETAIL not in raw:
         return raw.strip(), ""
     rest, _, detail = raw.partition(DETAIL)

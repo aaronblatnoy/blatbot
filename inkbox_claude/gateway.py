@@ -5200,7 +5200,7 @@ class InkboxGateway:
                 message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content)
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             message_id = await telegram.send_message(
-                tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content),
+                tg_chat, content if (meta.get("_prepared_exact") or telegram.is_card(content)) else strip_markdown(content),
                 buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
                 html=bool(meta.get("_reply_shaped")))
             for img in meta.get("generated_images") or []:

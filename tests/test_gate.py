@@ -1798,7 +1798,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         await s.handle_inbound("cancel sam rivera's quant interview", "imessage", approver_meta())
         await asyncio.sleep(0.15)
         assert performed == []                                                   # nothing changed yet
-        ask = [t for _, t, *_ in sent if t.startswith("calendar → cancel")]
+        ask = [t for _, t, *_ in sent if t.startswith("📅 cancel")]
         assert len(ask) == 1 and "Sam Rivera and TAMID at NYU (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
@@ -2574,8 +2574,9 @@ def test_confirmation_fallback_is_plain(tmp_path):
                          "about": ['"Sam Rivera and TAMID at NYU (Quant)" Fri 10/2 3:00 PM']}}
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
-    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\nWhy: Sarah Kim asked: ")
-    assert "\n\nFri 10/2 3:00 PM" in text
+    # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
+    assert text.startswith("📅 cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\n\nSarah Kim · ")
+    assert text.endswith("\n> hey can we push the meeting to 4") and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
     assert sent[-1][3].get("ask_request_id") == req.id
@@ -2592,8 +2593,8 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "email → Sarah Kim\n4pm works.\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
-    tail = "\n\nMeeting\n\n4pm works."
+    head = "📧 Sarah Kim\nMeeting\n\n4pm works.\n\nSarah Kim · "
+    tail = "\n> hey can we push the meeting to 4"
     assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
