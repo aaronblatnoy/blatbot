@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS feed_state (
  source TEXT PRIMARY KEY, last_poll REAL, last_ok REAL, last_error TEXT NOT NULL DEFAULT '',
  last_new_at REAL, failures INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS feed_snapshots (
+ source TEXT PRIMARY KEY, taken_at REAL NOT NULL, items_json TEXT NOT NULL DEFAULT '[]'
+);
 
 CREATE TABLE IF NOT EXISTS threads (
   chat_id TEXT PRIMARY KEY,
@@ -291,6 +294,9 @@ CREATE TABLE IF NOT EXISTS feed_state (
  source TEXT PRIMARY KEY, last_poll DOUBLE PRECISION, last_ok DOUBLE PRECISION,
  last_error TEXT NOT NULL DEFAULT '', last_new_at DOUBLE PRECISION,
  failures INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS feed_snapshots (
+ source TEXT PRIMARY KEY, taken_at DOUBLE PRECISION NOT NULL, items_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS threads (

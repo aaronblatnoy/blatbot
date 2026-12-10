@@ -516,6 +516,20 @@ async def post_meeting_links_preview(request: web.Request) -> web.StreamResponse
     return web.json_response(await meetlinks.dry_run(_manager(request), days=max(0.1, min(days, 30))))
 
 
+async def post_run_dry(request: web.Request) -> web.StreamResponse:
+    """A chat-style run through the real run path with nothing recorded and nothing sent
+    (gate/dryrun.py): what it called, what each browser-profile call returned and how long it took."""
+    from ..gate import dryrun
+    data = await _payload(request)
+    scopes = [str(s) for s in (data.get("scopes") or []) if str(s).strip()]
+    try:
+        out = await dryrun.chat_run(_manager(request), str(data.get("prompt") or ""), scopes,
+                                    model=str(data.get("model") or ""))
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response(out)
+
+
 async def post_code_change(request: web.Request) -> web.StreamResponse:
     """Aaron starts a code change from the dashboard: the coding agent opens a PR and the
     merge comes to him as an ordinary "#N yes" ask (gate/codework.py)."""
@@ -790,6 +804,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/always-rules/remove", _endpoint(post_always_rules_remove, mutation=True))
     app.router.add_get("/console/api/meeting-links", _endpoint(get_meeting_links))
     app.router.add_post("/console/api/meeting-links/preview", _endpoint(post_meeting_links_preview, mutation=True))
+    app.router.add_post("/console/api/run/dry", _endpoint(post_run_dry, mutation=True))
     app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
     app.router.add_get("/console/api/memory/graph/search", _endpoint(get_memory_graph_search))
     app.router.add_get("/console/api/memory/graph/facts", _endpoint(get_memory_graph_facts))
@@ -851,6 +866,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
+        "/console/api/run/dry",
         "/console/api/always-rules", "/console/api/always-rules/remove",
         "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",
         "/console/api/dreams/dismiss", "/console/api/dreams/start", "/console/api/dreams/dry",

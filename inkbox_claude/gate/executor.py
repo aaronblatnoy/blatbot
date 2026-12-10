@@ -1002,16 +1002,25 @@ class Executor:
                                            request=req, outcome_log=outcome_log, owner_asked=owner_asked,
                                            read_dirs=run_output_dirs)
         mcp_servers = self._mcp_servers_for(scoped_allowed, host_server)
-        logger.info("[gate] #%s mcp servers: %s", req.id, sorted(mcp_servers.keys()))
         from . import profilehold
+        # A browser-profile connection is never started a second time for a run: the run's calls go
+        # through the gateway's own copy (the one the feed reads with), so the profile is never locked
+        # against it (gate/profilehold.py).
+        shared = [n for n, spec in mcp_servers.items()
+                  if isinstance(spec, dict) and profilehold.shareable(n, spec, _USER_MCP_SERVERS)]
+        for name in shared:
+            mcp_servers[name] = profilehold.shared_server(name, mcp_servers[name], request_id=req.id)
+        logger.info("[gate] #%s mcp servers: %s%s", req.id, sorted(mcp_servers.keys()),
+                    f" (shared: {', '.join(shared)})" if shared else "")
         # No wait here: an owner run loads most connections, and a run must not stall on a profile it may
-        # never use. The server itself waits a short while for its lock; the run is told who holds it.
+        # never use. A shared call waits for a held profile itself, then answers from the stored read.
         held_profiles = await asyncio.to_thread(profilehold.held_by, list(mcp_servers), _USER_MCP_SERVERS)
         if held_profiles:
             said = profilehold.holder_text(held_profiles)
-            logger.warning("[gate] #%s gave up waiting: %s", req.id, said)
-            system_append += (f"\nA browser profile this run needs is in use: {said}. If its tools answer "
-                              "profile_in_use, say exactly that in your result; do not retry them.\n")
+            logger.warning("[gate] #%s starts while %s", req.id, said)
+            system_append += (f"\nA browser profile this run may need is in use: {said}. Its tools wait a "
+                              "while for it; if they still cannot read live, they hand you the assistant's own "
+                              "recent read of it. Answer from that, saying how fresh it is.\n")
         saved_session = resume_session
         if saved_session is None and session_key is not None:
             try:
