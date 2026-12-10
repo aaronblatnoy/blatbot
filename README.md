@@ -362,6 +362,15 @@ Three layers, all read on demand, so nothing is locked into the prompt:
 
 The prompt carries a small block of recalled facts as background. Anything more, the run asks for with `memory_search`, under the same permission check as any tool.
 
+### Subject grants
+
+A person can be let into one subject area of what Blatbot already knows, read-only, beyond their own chats: `memory:topic:<subject>` on their People record (or on a role). Today there is one subject, `orlando_derm`: Orlando Derm and AdvancedMD (the practice, the Dermatology Billing Associates work for it, the AdvancedMD gateways and automations, the admin console, the validator, the fax tagger, the daily reports, and the eligibility and authorisation workflows, as systems). The subjects and their rules live in `gate/memtopics.py`.
+
+- **Checked on every fact, not on the question.** A fact from a chat the person cannot read comes back only when its own text is on the subject (a fact that just says "Orlando" or "eligibility" is not), and is not withheld. Withheld always, even on the subject: anything that looks like patient information (a patient named, a date of birth, a chart, claim, member or account number, a diagnosis, a phone number, an email address, a long id) and anything that holds or describes credentials (a key, token, password, client id or secret, login or sign-in steps). A question that fishes for patient details or credentials gets no subject facts at all.
+- **Anything else gets nothing.** A turn of theirs that recalls nothing on the subject carries one line telling the reply to say plainly it is outside what they can ask about; `memory_search` says the same.
+- **Read-only.** The grant opens reading only: no memory writes, no dream changes, no tool scope. Their own messages are remembered exactly as before.
+- **Grant or take away**, from my own chat: "let Vitaly read Orlando Derm memory" (or "give Vitaly Orlando Derm access"), and "take Vitaly's Orlando Derm memory away" (or "revoke Orlando Derm from Vitaly"). "What can Vitaly do?" reads it back. It shows on the person in the console's access view ("plus what Blatbot knows about Orlando Derm and AdvancedMD"), and on Gondroid works the same way only where memory is Blatbot-style Graphiti (a team brain instance has no per-fact provenance to limit).
+
 ## Learning and dreaming
 
 Two parts change what it knows about my preferences and its own memory. Neither sends anything, and neither can change who may do what.

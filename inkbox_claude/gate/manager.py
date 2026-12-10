@@ -1669,7 +1669,8 @@ class GateSession:
                 approver = self.is_approver()
                 history = self.m.store.history(self.record_id, limit=20)
                 # Long-term memory for a spoken turn too; runs alongside the ledger pick.
-                recall = asyncio.ensure_future(graphmem.recall_facts(body, self.record_id, approver, self.memory_groups()))
+                mem_groups = self.memory_groups()
+                recall = asyncio.ensure_future(graphmem.recall_facts(body, self.record_id, approver, mem_groups))
                 self._recall = recall if graphmem.enabled() else None
                 prepared = self.prepare_task_index(history[:-1], body)
                 preflight = None
@@ -1687,7 +1688,7 @@ class GateSession:
                         lookup_inputs=preflight["lookup_inputs"])
                 else:
                     found = await self.lookup_tasks(history[:-1], body, memory)
-                self._graph_memory = graphmem.block(await recall)
+                self._graph_memory = graphmem.block(await recall, mem_groups)
                 self._recall = None
                 if self._graph_memory:
                     memory = f"{memory}\n\n{self._graph_memory}"
@@ -2198,8 +2199,9 @@ class GateSession:
         # Long-term memory: facts from the graph that match this message, however old.
         # Started now so it runs alongside the ledger work below; "" when off or slow.
         self._graph_memory = ""
+        mem_groups = None if system_note or not graphmem.enabled() else self.memory_groups()
         recall = None if system_note or not graphmem.enabled() else asyncio.ensure_future(
-            graphmem.recall_facts(body, self.record_id, approver, self.memory_groups()))
+            graphmem.recall_facts(body, self.record_id, approver, mem_groups))
         self._recall = recall
         preflight: Optional[Dict[str, Any]] = None
         if system_note:
@@ -2231,7 +2233,7 @@ class GateSession:
             memory = self._ledger_memory
             self.log_ledger_selection(memory, found)
         if recall is not None:
-            self._graph_memory = graphmem.block(await recall)
+            self._graph_memory = graphmem.block(await recall, mem_groups)
             self._recall = None
             if self._graph_memory:
                 memory = f"{memory}\n\n{self._graph_memory}"
