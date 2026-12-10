@@ -667,6 +667,62 @@ def _source_line(*parts: str, icon: str = "") -> str:
     return ownertext.one_line((icon + " " + line).strip(), SOURCE_LIMIT) if line else ""
 
 
+# A chat message that is only an attachment ("photo", "[photo]"): shown as a mark, never as words.
+_MEDIA_RE = re.compile(r"^\[?\s*(photo|image|picture|gif|sticker|video|voice|audio|document|file)\b[^\]\n]{0,40}\]?$", re.I)
+_MEDIA_INLINE_RE = re.compile(r"\[(photo|image|video|sticker|gif|document|file|voice)\b[^\]\n]{0,40}\]", re.I)
+_MEDIA_MARK = {"photo": "📷", "image": "📷", "picture": "📷", "gif": "📷", "sticker": "📷", "video": "🎥",
+               "voice": "🎤", "audio": "🎤", "document": "📎", "file": "📎"}
+# A message that asks for something: a question, an @mention, a request.
+_ASKS_RE = re.compile(r"\?|(?<!\w)@\w|\b(?:can|could|would|will) (?:you|u)\b|\b(?:pls|plz|please|lmk)\b|"
+                      r"^(?:add|send|move|make|check|fix|update|set|book|schedule|call|email|text)\b", re.I)
+TRIGGER_MESSAGES = 3
+
+
+def _media(text: str) -> str:
+    """A message's words with attachment placeholders as marks ("photo" -> "📷")."""
+    t = str(text or "").strip()
+    m = _MEDIA_RE.match(t)
+    if m:
+        return _MEDIA_MARK[m.group(1).lower()]
+    return _MEDIA_INLINE_RE.sub(lambda m: _MEDIA_MARK[m.group(1).lower()], t)
+
+
+def asking_messages(msgs: List[Dict[str, Any]], limit: int = TRIGGER_MESSAGES) -> List[Dict[str, Any]]:
+    """The messages that actually asked, at most `limit`, oldest first: attachments become marks
+    on the next message from the same sender (a lone attachment stays as its mark), and when any
+    message asks for something only asking ones are kept, else the newest."""
+    merged: List[Dict[str, Any]] = []
+    pending: Dict[str, str] = {}
+    for m in msgs:
+        sender = str(m.get("sender") or "").strip()
+        text = _media(m.get("text"))
+        if not text:
+            continue
+        if text in _MEDIA_MARK.values():
+            pending[sender] = (pending.get(sender, "") + " " + text).strip()
+            continue
+        if pending.get(sender):
+            text = pending.pop(sender) + " " + text
+        merged.append({**m, "sender": sender, "text": text})
+    for sender, marks in pending.items():
+        merged.append({"sender": sender, "text": marks, "when": (msgs[-1] or {}).get("when") if msgs else None})
+    asking = [m for m in merged if _ASKS_RE.search(m["text"])]
+    return (asking or merged)[-limit:]
+
+
+def _lines(msgs: List[Dict[str, Any]]) -> List[str]:
+    many = len({m.get("sender") for m in msgs}) > 1
+    return [(f"{m['sender']}: " if many and m.get("sender") else "") + m["text"] for m in msgs]
+
+
+def _fit_messages(lines: List[str], limit: int) -> str:
+    """Whole messages, newest kept: older ones drop to fit; one still too long is cut at its end."""
+    kept = list(lines)
+    while len(kept) > 1 and len("\n".join(kept)) > limit:
+        kept.pop(0)
+    return _verbatim("\n".join(kept), limit)
+
+
 def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     """What started this ask, as {"line": who · where · when, "words": their words verbatim,
     "rest_words": the same cut for the card at rest}; {} when nothing did that can be shown."""
@@ -676,7 +732,10 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     item = p.get("item") or {}
     source = str(status.get("feed_source") or "")
 
-    def out(line: str, words: str, *, keep_end: bool = False) -> Dict[str, Any]:
+    def out(line: str, words: str, *, keep_end: bool = False, lines: Optional[List[str]] = None) -> Dict[str, Any]:
+        if lines:
+            return {"line": line, "words": _fit_messages(lines, TRIGGER_FULL),
+                    "rest_words": _fit_messages(lines, TRIGGER_REST)}
         words = _verbatim(words)
         return {"line": line, "words": _verbatim(words, TRIGGER_FULL, keep_end=keep_end),
                 "rest_words": _verbatim(words, TRIGGER_REST, keep_end=keep_end)}
@@ -688,20 +747,21 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     if item and source in prepare.CHAT_SOURCES:
         chat = _chat_title(item, source)
         msgs = [m for m in (item.get("messages") or []) if isinstance(m, dict) and str(m.get("text") or "").strip()]
+        lines: List[str] = []
         if msgs:
-            senders = list(dict.fromkeys(str(m.get("sender") or "").strip() for m in msgs if m.get("sender")))
-            many = len(senders) > 1
-            words = "\n".join((f"{m.get('sender')}: " if many and m.get("sender") else "") + str(m.get("text") or "").strip()
-                              for m in msgs)
-            who = ", ".join(senders[-3:]) if senders else prepare.item_who(item, source)
-            when = msgs[-1].get("when") or item.get("when")
+            asked = asking_messages(msgs)
+            senders = list(dict.fromkeys(m["sender"] for m in asked if m.get("sender")))
+            lines = _lines(asked)
+            words = "\n".join(lines)
+            who = ", ".join(senders) if senders else prepare.item_who(item, source)
+            when = (asked[-1].get("when") if asked else None) or msgs[-1].get("when") or item.get("when")
         else:
             title = str(item.get("title") or "")
             who, _, said = title.partition(":") if ":" in title else ("", "", title)
             who = who.strip() or prepare.item_who(item, source)
-            words, when = said.strip(), item.get("when")
+            words, when = _media(said), item.get("when")
         where = chat if chat and chat != who else ""
-        return out(_source_line(who, where, short_when(when)), words, keep_end=True)
+        return out(_source_line(who, where, short_when(when)), words, keep_end=True, lines=lines)
     if source in prepare.MAIL_SOURCES and (item or p.get("email")):
         email = p.get("email") or {}
         account = _mail_account(item)
@@ -861,10 +921,29 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     full = _layout(header, action_full, full_extras, trig, opened=True, note=note_full)
     if tail:
         full += "\n\n" + "\n".join(tail)
+    p_item = p.get("item") or {}
+    chat = _chat_title(p_item, str((getattr(req, "status", None) or {}).get("feed_source") or "")) \
+        if p_item and str((getattr(req, "status", None) or {}).get("feed_source") or "") in prepare.CHAT_SOURCES else ""
+    rest, full = no_ids(rest, chat), no_ids(full, chat)
     full = _fit_card(full)
     if full == rest:
         return rest
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
+
+
+_CHAT_ID_PAREN_RE = re.compile(r"\s*\((?:the\s+)?(?:telegram\s+|whatsapp\s+)?(?:group\s+)?chat(?:\s+id)?\s*[:=]?\s*-?\d{6,}\)", re.I)
+_CHAT_ID_RE = re.compile(r"(?:the\s+)?(?:telegram\s+|whatsapp\s+)?(?:group\s+)?chat(?:\s+id)?\s*[:=]?\s*-?\d{6,}", re.I)
+_BARE_CHAT_ID_RE = re.compile(r"(?<![\w-])-\d{9,}(?!\d)")
+
+
+def no_ids(text: str, chat: str = "") -> str:
+    """Card text with no raw id in it (2026-12-10: "never show raw ids in a card"): a chat id in
+    brackets goes, a chat id in a sentence becomes the chat's name, as do routing ids."""
+    name = chat or "the chat"
+    text = _CHAT_ID_PAREN_RE.sub("", str(text or ""))
+    text = _CHAT_ID_RE.sub(name, text)
+    text = _BARE_CHAT_ID_RE.sub(name, text)
+    return ownertext._RAW_ID_RE.sub("", text)
 
 
 def _fit_card(text: str) -> str:

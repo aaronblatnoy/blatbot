@@ -83,14 +83,14 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     shown = telegram.visible(rest)
     assert len(shown) <= askcard.CARD_REST_LIMIT
     assert 'on it, the list is empty this week.' in shown and words.strip() not in shown
-    assert 'Lee Park, Dana Whitfield · Example Team Chat' in shown
+    assert 'Dana Whitfield · Example Team Chat' in shown and 'Lee Park' not in shown
     full = askcard.full_text(card)
     opened = telegram.visible(full)
     # Opened: the whole message and the whole trigger, each exactly once, header once.
     assert opened.count(words.strip()) == 1
     assert opened.count('💬 Example Team Chat') == 1
     assert opened.count('did this work for Pete?') == 1
-    assert 'Lee Park: photo' in opened
+    assert 'photo' not in opened          # only the message that asked
     assert 'Why' not in opened
     assert len(opened) <= 4096
 
@@ -230,3 +230,34 @@ def test_send_message_sends_a_card_as_html(monkeypatch):
     assert calls[0]['parse_mode'] == 'HTML'
     assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n<blockquote>&lt;x&gt;</blockquote>'
     assert 'entities' not in calls[0]
+
+
+def test_card_never_shows_a_raw_chat_id(manager):
+    req = _chat_req(manager)
+    brief = 'Fix the tab, then report the result in the Example Team Chat (Telegram chat id -1001234567890). Done.'
+    card = _card(manager, req, 'mcp__host__start_agent', {'brief': brief, 'repo': 'corgi-crm'})
+    for part in (askcard.deliverable(card, req.id, 'telegram')[0], askcard.full_text(card)):
+        shown = telegram.visible(part)
+        assert '1001234567890' not in shown and 'chat id' not in shown
+        assert 'report the result in the Example Team Chat.' in shown
+    assert askcard.no_ids('post it in chat -1001234567890 now', 'Deck Club') == 'post it in Deck Club now'
+
+
+def test_trigger_is_the_asking_messages_not_a_transcript(manager):
+    item = {**CHAT_ITEM, 'messages': [
+        {'sender': 'Dana Whitfield', 'text': 'did this work for Pete? if he cannot see it it does not exist',
+         'when': '2026-12-10T18:00:00+00:00'},
+        {'sender': 'Dana Whitfield', 'text': 'I understand you wanted to check it but try to respond within an hour',
+         'when': '2026-12-10T18:20:00+00:00'},
+        {'sender': 'Lee Park', 'text': 'Understood. Thank you', 'when': '2026-12-10T18:21:00+00:00'},
+        {'sender': 'Dana Whitfield', 'text': 'photo', 'when': '2026-12-10T18:27:00+00:00'},
+        {'sender': 'Dana Whitfield', 'text': 'Did we miss this?', 'when': '2026-12-10T18:28:00+00:00'},
+        {'sender': 'Dana Whitfield', 'text': '@example_owner', 'when': '2026-12-10T18:28:19+00:00'}]}
+    req = _chat_req(manager, item)
+    card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
+    rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
+    trig = rest.split('\n', 2)[2]
+    assert trig.split('\n')[0].startswith('Dana Whitfield · Example Team Chat · ')
+    assert trig.split('\n')[1:] == ['did this work for Pete? if he cannot see it it does not exist',
+                                    '📷 Did we miss this?', '@example_owner']
+    assert 'photo' not in rest and '…' not in rest and 'Understood' not in rest and 'respond within' not in rest
