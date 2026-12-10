@@ -562,6 +562,10 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     meta = dict(dest["meta"])
     if confirmed:
         meta["_prepared_exact"] = True
+    elif dest["owner"]:
+        # A reply to Aaron in the run's own words, held to the house rule (replystyle.py):
+        # cut to the essentials at send, formatted on Telegram, plain elsewhere.
+        meta["_owner_reply"] = True
     if args.get("images"):
         from . import imagetool
         try:
@@ -622,6 +626,9 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
                         and not request.schedule_id) else "notice"
     went = "imessage" if isinstance(result, dict) and result.get("_fell_back") else dest["mode"]
     try:
+        if meta.get("_owner_reply"):
+            from . import replystyle
+            text = replystyle.plain(replystyle.shape(text)[0])
         manager.store.add_message(dest["record"], "outbound", text, went,
                                   reply_to=request.inbound_id if dest["requester"] else None, role=role)
         tid = _task_id(manager, request)

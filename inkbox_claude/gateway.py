@@ -2463,6 +2463,11 @@ class InkboxGateway:
             # owner's own account, in his own chat, on a card that is still open, exactly once.
             if self.sessions is None:
                 return web.json_response({"ok": True, "no_sessions": True})
+            if str(tap.get("data") or "").startswith("reply:"):
+                # More / Less on a reply to Aaron (gate/replystyle.py), not an ask.
+                from .gate import replystyle
+                out = await replystyle.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             from .gate import askcard
             out = await askcard.tap(self.sessions, tap)
             return web.json_response({"ok": True, "tap": out.get("result", "")})
@@ -5196,7 +5201,8 @@ class InkboxGateway:
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             message_id = await telegram.send_message(
                 tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content),
-                buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")))
+                buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
+                html=bool(meta.get("_reply_shaped")))
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             for path in meta.get("generated_files") or []:
