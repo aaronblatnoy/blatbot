@@ -4890,6 +4890,12 @@ class GateSessionManager:
                 await self.get(req.chat_id).notify_after_request(
                     f"Task #{req.id} done: {req.summary}\nResult:\n{result}", inbound_id=req.inbound_id)
             return
+        if prepared and str(c.get("tool") or "").endswith("__bs_submit_assignment") and \
+                (req.status or {}).get("feed_source") == "coursework":
+            # The submission history page read back and its screenshot, with one line (gate/schoolwork.py).
+            await schoolwork.after_assignment(self, req, status, ok)
+            await self.family_moved(req, ok, "could not finish")
+            return
         if prepared:
             from .prepare import item_who
             who = item_who(req.status["prepare"]["item"], req.status["feed_source"])

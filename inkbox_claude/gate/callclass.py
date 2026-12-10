@@ -458,6 +458,11 @@ def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bo
         if short in LMS_BROWSER_READS:
             return Verdict(READ, "name", f"{short} only opens or looks at a page")
         if short in LMS_BROWSER_STEPS:
+            sign = _SIGNS.search(" ".join(str(args.get(k) or "") for k in ("name", "values")))
+            if sign:
+                # A control named for a send, a delete or a payment waits for his yes like any other.
+                kind = "delete" if sign.group(1).lower() in ("delete", "remove") else "reach"
+                return Verdict(HELD, kind, f"the step names \"{sign.group(1)}\"", sure=False)
             return Verdict(STEP, "write", f"{short} is a step on the page with no sign of a submit")
 
     # Tools that run code or queries: the content decides.

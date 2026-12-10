@@ -310,6 +310,10 @@ def safeguard(source: str, item: dict, row: dict, capabilities: dict) -> None:
         if kind == "live":
             row.update(verdict="tell", kind="other")
             return
+        if kind == "assignment" and schoolwork.never_reason(item):
+            # An exam, a group submission or in-person work is never done for him: only told.
+            row.update(verdict="tell", kind="other")
+            return
         if kind == "assignment":
             from .feeds import DUE_SOON, due_epoch
             due_at = due_epoch(item.get("due_date") or item.get("when"))
@@ -461,7 +465,11 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "start_work with a complete brief, the instructions and rubric, and the downloaded file "
             "paths. start_work is internal preparation, not the final write. Once it says the work "
             "is running, end immediately with nothing_to_send and wait for its continuation. "
-            "Do not submit placeholder files or start another worker when completed files are supplied.")
+            "Do not submit placeholder files or start another worker when completed files are supplied. "
+            "If the assignment is a group submission, an exam, or needs work done in person, do none of "
+            "this: end with nothing_to_send. Right before the held bs_submit_assignment, call state_why "
+            "with exactly two short plain sentences: what the file is, and how it answers the instructions "
+            "and rubric. They are the summary on the card next to the file.")
         from .workactions import download_roots
         roots = download_roots()
         if roots:
@@ -825,6 +833,12 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 import logging
                 logging.getLogger(__name__).warning("[prepare] #%s email for the card: %s", req.id, type(exc).__name__)
             saved["confirm"] = confirm_for(held, p["item"])
+            if source == "coursework" and str(held.get("tool") or "").endswith("__bs_submit_assignment"):
+                # A school card lives until the assignment's deadline (schoolwork.lapsed).
+                from .feeds import due_epoch
+                due = due_epoch(p["item"].get("due_date") or p["item"].get("when"))
+                if due:
+                    saved["school"] = {"due_at": due, "key": p["item"].get("key")}
             req.status = saved
             record(manager.store, req.id, "pending")
             if p.get("more") and not p.get("family"):

@@ -73,7 +73,7 @@ READ_TOOLS = frozenset({
       for tool in ('search_gmail_messages', 'list_calendars', 'get_events')),
     'mcp__brightspace__bs_whats_due', 'mcp__brightspace__bs_notifications',
     'mcp__brightspace__bs_list_courses', 'mcp__brightspace__bs_my_grades',
-    'mcp__brightspace__bs_list_announcements',
+    'mcp__brightspace__bs_list_announcements', 'mcp__brightspace__bs_my_submissions',
     *(f'mcp__github-corgi__{tool}' for tool in
       ('gh_list_repos', 'gh_list_pull_requests', 'gh_list_workflow_runs')),
     *feedspecs.read_tools(),

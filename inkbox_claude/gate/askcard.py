@@ -345,6 +345,9 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
     if tool == schoolwork.SUBMIT_TOOL:
         # "school → <course>", the quiz and when it is due, then each question with its answer and why.
         return schoolwork.describe(args)
+    if short == "bs_submit_assignment" and source == "coursework" and item:
+        # "school → <course>", the assignment, when it is due, the file; the run's two lines are the Why.
+        return schoolwork.describe_assignment(item, args)
     if short == "bs_submit_assignment":
         course = item.get("course_name") or args.get("course_name") or "the course"
         name = item.get("title") or args.get("assignment_name") or "the assignment"
@@ -577,7 +580,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if content.strip():
         tail.append(content.strip("\n"))
     attachments = prepare.attachment_names(args)
-    if attachments and not any("files:" in f or f.startswith("with ") for f in d["fields"]):
+    if attachments and not any(re.match(r"files?:", f) or "files:" in f or f.startswith("with ") for f in d["fields"]):
         tail.append(_unmark("Attachments: " + ", ".join(attachments)))
     email = card_email(req)
     if email:

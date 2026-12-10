@@ -14,6 +14,7 @@ narrow way in, and each operation does only what its name says:
   read back what is checked and how many questions the page says are saved. Submits nothing.
 - submit: continue the attempt, check that what is saved is exactly what was approved, press
   Submit Quiz and its confirmation, read the result, screenshot it, and read the summary again.
+- history: read an assignment's submission history page (its rows) and screenshot it. Reads only.
 
 The browser profile is the connection's own; the gateway has closed its own copy first and the
 profile's lock file is taken here before the browser starts (or, for a dry run, a throw-away copy
@@ -187,8 +188,8 @@ class Session:
         from playwright.async_api import async_playwright
         profile = str(self.req["profile_dir"])
         if self.req.get("copy"):
-            if self.req.get("op") != "status":
-                raise Refused("a profile copy is for reading the summary page only")
+            if self.req.get("op") not in ("status", "history"):
+                raise Refused("a profile copy is for reading a page only")
             self._copy = tempfile.mkdtemp(prefix="quiz-copy-")
             shutil.copytree(profile, self._copy, dirs_exist_ok=True, ignore=shutil.ignore_patterns(
                 "Singleton*", "Crashpad", "Cache", "Code Cache", "GPUCache", "*.tmp"))
@@ -388,7 +389,31 @@ async def op_submit(s: Session) -> dict:
             "written_end": written.group(2).strip() if written else "", "shot": shot}
 
 
-OPS = {"status": op_status, "open": op_open, "fill": op_fill, "submit": op_submit}
+HISTORY = "/d2l/lms/dropbox/user/folders_history.d2l?db={db}&grpid=0&isprv=0&bp=0&ou={ou}"
+_HISTORY_ROW = re.compile(r"(\d{5,})\s+(.+?)\s+([A-Z][a-z]{2} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M)")
+
+
+async def op_history(s: Session) -> dict:
+    """An assignment's submission history page (reads only): its rows and a screenshot."""
+    url = s.base + HISTORY.format(db=int(s.req["assignment_id"]), ou=int(s.req["course_id"]))
+    await s.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    for _ in range(30):
+        if s.page.url.startswith(s.base) and "folders_history" in s.page.url:
+            break
+        await s.page.wait_for_timeout(1000)
+    if not (s.page.url.startswith(s.base) and "folders_history" in s.page.url):
+        raise Refused("the LMS asked to sign in again")
+    await s.page.wait_for_timeout(2500)
+    text = await s.page.inner_text("body")
+    rows = [{"id": m.group(1), "files": m.group(2).strip(), "date": m.group(3)}
+            for m in _HISTORY_ROW.finditer(text)]
+    out = {"submissions": rows}
+    if s.req.get("shot"):
+        out["shot"] = await s.shot("assignment-history")
+    return out
+
+
+OPS = {"status": op_status, "open": op_open, "fill": op_fill, "submit": op_submit, "history": op_history}
 
 
 async def run(req: dict) -> dict:

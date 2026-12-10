@@ -55,6 +55,7 @@ class FakePage:
         self.questions = [dict(q, checked=list(q["checked"])) for q in (questions or QUESTIONS)]
         self.ops = []
         self.submit_result = None
+        self.history = [{"id": "90001", "files": "Memo.pdf (10 KB)", "date": "Dec 10, 2026 9:00 PM"}]
 
     async def __call__(self, req):
         self.ops.append(req)
@@ -72,6 +73,8 @@ class FakePage:
                 self.questions[a["n"] - 1]["checked"] = [a["choice"]]
             return {"ok": True, "summary": dict(self.summary), "questions": self.questions,
                     "saved": len(self.questions), "total": len(self.questions), "more_pages": False}
+        if op == "history":
+            return {"ok": True, "submissions": list(self.history), "shot": self.shot}
         if op == "submit":
             if self.submit_result is not None:
                 return self.submit_result
@@ -182,9 +185,9 @@ def test_a_quiz_far_off_is_watched_and_nothing_is_opened(school):
 
 
 @pytest.mark.parametrize("change,reason", [
-    ({"time_limit": "30 minutes"}, "time limit"), ({"attempts_allowed": 2}, "2 attempt"),
-    ({"proctored": True}, "proctored"), ({"password": True}, "password")])
-def test_a_quiz_that_is_timed_limited_or_proctored_is_never_started(school, change, reason):
+    ({"proctored": True}, "proctored"), ({"password": True}, "password"),
+    ({"time_limit": "30 minutes", "in_progress": True}, "already open")])
+def test_a_quiz_that_is_proctored_locked_or_used_up_is_never_started(school, change, reason):
     school.page.summary.update(change)
     now = time.time()
     asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
@@ -478,3 +481,151 @@ def test_arithmetic_is_recomputed_safely():
     assert schoolwork.calc_agrees("(.5*100+.5*(1-.1)*50)/.1", "V = ... = $725") is True
     assert schoolwork.calc_agrees("(.5*100+.5*50)/.1", "V = ... = $725") is False
     assert schoolwork.calc_agrees("", "All of the above") is None
+
+
+# --- slice 2: timed or limited quizzes, and assignments ----------------------------------------
+
+TIMED = {"time_limit": "30 minutes", "attempts_allowed": 2}
+
+
+def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap(school):
+    school.page.summary.update(TIMED)
+    now = time.time()
+    asyncio.run(poll(school.m, [quiz_item(now, 30)], now))
+    assert ops(school.page) == ["status"]
+    out = sends(school.m)
+    assert len(out) == 1 and out[0][3].get("telegram_buttons")
+    text = out[0][1]
+    assert text.splitlines()[0] == f"school → {COURSE}" and "time limit 30 minutes" in text and "attempt 1 of 2" in text
+    assert "Not started" in text and "in one go" in text
+    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Approve", "Reject"]
+
+
+def test_a_timer_too_short_to_answer_in_is_left_to_the_notice(school):
+    school.page.summary.update({"time_limit": "5 minutes"})
+    now = time.time()
+    asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
+    assert ops(school.page) == ["status"]
+    told = [x for x in sends(school.m) if x[1].startswith("Due soon")]
+    assert len(told) == 1 and "too short" in told[0][1]
+
+
+def test_approving_a_timed_quiz_starts_answers_and_submits_in_one_go(school):
+    school.page.summary.update(TIMED)
+    carded(school)
+    rid = the_card(school)
+    school.m.send.reset_mock()
+    assert decide(school, rid, "yes")["ok"]
+    assert ops(school.page) == ["status", "open", "fill", "submit"]
+    assert school.page.ops[1].get("allow_limited") is True
+    out = sends(school.m)
+    assert len(out) == 1 and out[0][3].get("photo_caption") and "Score 2 / 2" in out[0][1]
+
+
+def test_a_timed_quiz_with_a_question_it_cannot_answer_stops_before_submitting(school):
+    school.page.summary.update(TIMED)
+    school.page.questions[1]["kind"] = "text"
+    carded(school)
+    rid = the_card(school)
+    school.m.send.reset_mock()
+    decide(school, rid, "yes")
+    assert ops(school.page) == ["status", "open"]
+    text = sends(school.m)[0][1]
+    assert "attempt 1 started, but" in text and "30 minutes timer is running" in text and "finish it yourself" in text
+    assert school.store.get_request(rid).state == "failed"
+
+
+def assignment_item(now, hours=20, **extra):
+    at = iso(now + hours * 3600)
+    return {"key": f"due:a{hours}", "title": "Memo 2", "when": at, "detail": COURSE, "course_id": 9101,
+            "source": "assignment", "item_id": 7701, "assignment_id": 7701, "course_name": COURSE,
+            "due_date": at, **extra}
+
+
+@pytest.mark.parametrize("entities,told", [([{"submissions": [{"submission_id": 1}]}], 0),
+                                           ([{"submissions": []}], 1)])
+def test_an_assignment_due_soon_is_checked_for_a_submission_first(school, monkeypatch, entities, told):
+    calls = []
+
+    async def call(tool, args):
+        calls.append((tool, args))
+        return json.dumps({"ok": True, "data": {"entities": entities}})
+    monkeypatch.setattr(feeds, "call", call)
+    now = time.time()
+    item = assignment_item(now)
+    asyncio.run(poll(school.m, [item], now))
+    asyncio.run(poll(school.m, [item], now + 600))
+    assert calls == [("mcp__brightspace__bs_my_submissions", {"course": "9101", "assignment": "7701"})]
+    assert len([x for x in sends(school.m) if x[1].startswith("Due soon")]) == told
+
+
+def test_an_assignment_with_a_prepared_card_gets_no_notice(school, monkeypatch):
+    now = time.time()
+    item = assignment_item(now)
+    tid = school.store.create_task("Prepared actions", [])["id"]
+    req, _ = school.store.create_prepared_request(source="coursework", item=item, task="Submit", kind="submit",
+                                                 prompt="p", scopes=[], task_id=tid, limit=10)
+    prepare.record(school.store, req.id, "pending")
+    monkeypatch.setattr(feeds, "call", AsyncMock(side_effect=AssertionError("no check needed")))
+    asyncio.run(poll(school.m, [item], now))
+    assert sends(school.m) == []
+
+
+def test_an_assignment_card_is_a_school_card_with_the_file():
+    now = time.time()
+    item = assignment_item(now, 50)
+    req = SimpleNamespace(id=5, status={"feed_source": "coursework", "prepare": {"item": item}})
+    d = askcard.describe(req, "mcp__brightspace__bs_submit_assignment",
+                         {"course": "9101", "assignment": "7701", "file_paths": ["/w/out/Memo 2.pdf"], "confirm": True})
+    assert d["kind"] == "school" and d["who"] == COURSE
+    assert d["fields"][0] == "Memo 2" and d["fields"][1].startswith("due ") and d["fields"][2] == "file: Memo 2.pdf"
+
+
+def test_an_assignment_ask_lives_until_its_deadline(school):
+    now = time.time()
+    req = SimpleNamespace(status={"school": {"due_at": now + 50 * 3600}})
+    assert schoolwork.lapsed(req, now + 30 * 3600) is False
+
+
+def test_an_approved_assignment_comes_back_as_its_history_page_with_one_line(school):
+    now = time.time()
+    item = assignment_item(now, 50)
+    req = SimpleNamespace(id=9, status={"feed_source": "coursework", "prepare": {"item": item},
+                                        "confirm": {"args": {"file_paths": ["/w/out/Memo 2.pdf"]}}})
+    asyncio.run(schoolwork.after_assignment(school.m, req, {"ok": True}, True))
+    out = sends(school.m)
+    assert len(out) == 1 and out[0][3].get("photo_caption")
+    assert out[0][1].startswith("Memo 2. Submitted ") and "File: Memo 2.pdf." in out[0][1] and "1 submission on record" in out[0][1]
+    assert [o["op"] for o in school.page.ops] == ["history"]
+    school.m.send.reset_mock()
+    asyncio.run(schoolwork.after_assignment(school.m, req, {"ok": False, "error": "the upload was refused"}, False))
+    text = sends(school.m)[0][1]
+    assert text.startswith("Memo 2 was not submitted: the upload was refused.") and "1 submission on record" in text
+
+
+def test_an_exam_or_group_assignment_is_only_told():
+    row = {"key": "k", "verdict": "act", "kind": "submit", "task": "x"}
+    prepare.safeguard("coursework", assignment_item(time.time(), 50, title="Group Project Final Report"), row,
+                      {"assignment": True, "file_worker": True, "discussion": True, "agent": True, "repo_agent": True})
+    assert row["verdict"] == "tell"
+
+
+@pytest.mark.parametrize("text,mins", [("30 minutes", 30), ("1 hour 15 minutes", 75), ("90 min", 90),
+                                       ("Unlimited", None)])
+def test_time_limits_are_read_in_minutes(text, mins):
+    assert schoolwork.minutes(text) == mins
+
+
+def test_a_browser_step_naming_a_delete_waits_for_his_yes():
+    v = callclass.classify(tool("bs_browser_click"), {"role": "button", "name": "Delete draft"})
+    assert v.cls == callclass.HELD and v.kind == "delete"
+
+
+def test_an_attempt_he_started_himself_is_never_overwritten(school):
+    school.page.summary.update(in_progress=True, can_start=False, can_continue=True)
+    school.page.questions[0]["checked"] = [3]          # his own answer, already in the attempt
+    now = time.time()
+    asyncio.run(poll(school.m, [quiz_item(now, 20)], now))
+    assert ops(school.page) == ["status", "open"]      # read, never filled
+    told = [x for x in sends(school.m) if x[1].startswith("Due soon")]
+    assert len(told) == 1 and "answers in it" in told[0][1]

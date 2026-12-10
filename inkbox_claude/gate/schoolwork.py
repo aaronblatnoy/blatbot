@@ -105,6 +105,22 @@ def is_quiz(item: Dict[str, Any]) -> bool:
     return str(item.get("source") or item.get("item_type") or "").lower() in ("quiz", "quizzes")
 
 
+ASSIGNMENT_SOURCES = ("dropbox", "assignment", "assignments", "assignment_folder")
+
+
+def is_assignment(item: Dict[str, Any]) -> bool:
+    return str(item.get("source") or item.get("item_type") or "").lower() in ASSIGNMENT_SOURCES
+
+
+def assignment_id(item: Dict[str, Any]) -> str:
+    return str(item.get("assignment_id") or item.get("item_id") or item.get("id") or "")
+
+
+def assignment_key(item: Dict[str, Any]) -> str:
+    """The key the prepared-action store gives an assignment's submission (store.create_prepared_request)."""
+    return "assignment:" + json.dumps([str(item.get("course_id") or ""), assignment_id(item)], separators=(",", ":"))
+
+
 def never_reason(item: Dict[str, Any]) -> str:
     text = " ".join(str(item.get(k) or "") for k in ("title", "name"))
     if item.get("is_live") or item.get("taken_live") or NEVER.search(text):
@@ -118,6 +134,8 @@ def handles(item: Dict[str, Any]) -> bool:
 
 
 def ident(item: Dict[str, Any]) -> str:
+    if is_assignment(item):
+        return assignment_key(item)
     return "quiz:" + json.dumps([str(item.get("course_id") or ""),
                                  str(item.get("item_id") or item.get("id") or item.get("title") or "")],
                                 separators=(",", ":"))
@@ -189,13 +207,22 @@ def mark(store: Any, key: str, state: str, *, request_id: Optional[int] = None, 
 def owned(store: Any, item: Dict[str, Any]) -> bool:
     """True when the 36-hour notice must stay quiet for this item: this routine has it in hand, has
     put it on a card, submitted it, or found it already done."""
-    if not is_quiz(item):
+    if not (is_quiz(item) or is_assignment(item)):
         return False
     try:
         r = row(store, ident(item))
+        if r and r["state"] in OWNED:
+            return True
+        if is_assignment(item):
+            # Being prepared by the assignment worker, on a card, approved, already submitted, or rejected
+            # by him: no notice on top of it.
+            with store._lock:
+                hit = store._db.execute("SELECT outcome FROM prepared_actions WHERE source=? AND item_key=?",
+                                        (SOURCE, assignment_key(item))).fetchone()
+            return bool(hit) and hit["outcome"] in ("preparing", "pending", "taken", "done", "declined")
     except Exception:
         return False
-    return bool(r) and r["state"] in OWNED
+    return False
 
 
 def left_reason(store: Any, item: Dict[str, Any]) -> str:
@@ -229,8 +256,8 @@ async def drive(op: str, item: Dict[str, Any], *, copy: bool = False, **extra: A
     req = {"op": op, "course_id": int(item["course_id"]), "quiz_id": int(item.get("item_id") or item.get("id")),
            "shot_dir": str(SHOT_DIR), **extra}
     if copy:
-        if op != "status":
-            raise ValueError("a profile copy is for reading the summary page only")
+        if op not in ("status", "history"):
+            raise ValueError("a profile copy is for reading a page only")
         req["copy"] = True
     if RUNNER is not None:
         return await RUNNER(req)
@@ -288,6 +315,42 @@ def startable(summary: Dict[str, Any]) -> str:
 
 def completed(summary: Dict[str, Any]) -> bool:
     return bool(summary.get("completed")) and not summary.get("in_progress")
+
+
+MIN_TAKE_MINUTES = 10      # a timed quiz shorter than this is not taken by code: answering takes minutes
+
+
+def minutes(limit: Any) -> Optional[float]:
+    """A time limit as the summary page writes it ("30 minutes", "1 hour 15 minutes"), in minutes."""
+    total, found = 0.0, False
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b)",
+                         str(limit or ""), re.I):
+        n, unit = float(m.group(1)), m.group(2).lower()
+        total += n * 60 if unit.startswith("h") else n / 60 if unit.startswith("s") else n
+        found = True
+    return total if found else None
+
+
+def takeable(summary: Dict[str, Any]) -> str:
+    """Why a timed or limited quiz may not go on a start-answer-submit card ("" when it may)."""
+    if summary.get("password"):
+        return "it asks for a password"
+    if summary.get("proctored"):
+        return "it is proctored or needs a lockdown browser"
+    if summary.get("in_progress"):
+        return "an attempt is already open"
+    if not summary.get("can_start"):
+        return "it is not open for an attempt"
+    allowed, done = summary.get("attempts_allowed"), int(summary.get("completed") or 0)
+    if allowed is not None and done >= int(allowed):
+        return "no attempts are left"
+    if summary.get("time_limit"):
+        mins = minutes(summary["time_limit"])
+        if mins is None:
+            return f"its time limit ({summary['time_limit']}) could not be read"
+        if mins < MIN_TAKE_MINUTES:
+            return f"its time limit ({summary['time_limit']}) is too short to answer in"
+    return ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -511,6 +574,9 @@ async def on_poll(manager: Any, source: str, items: List[Dict[str, Any]], now: O
     store = manager.store
     started = 0
     for it in items:
+        if is_assignment(it) and str(it.get("course_id") or "").strip() and assignment_id(it):
+            started += _assignment_step(manager, it, now)
+            continue
         if not is_quiz(it) or not str(it.get("course_id") or "").strip() or not (it.get("item_id") or it.get("id")):
             continue
         due = due_at(it)
@@ -547,6 +613,55 @@ async def on_poll(manager: Any, source: str, items: List[Dict[str, Any]], now: O
             _spawn(key, recheck(manager, it, state))
             started += 1
     return started
+
+
+def _assignment_step(manager: Any, item: Dict[str, Any], now: float) -> int:
+    """An assignment due within a day and a half with no card: is it already submitted? A submitted one
+    is dropped silently; otherwise the 36-hour notice tells him (once)."""
+    from .feeds import DUE_TELL_S
+    due = due_at(item)
+    if not due or due <= now or due - now > DUE_TELL_S or owned(manager.store, item):
+        return 0
+    key = ident(item)
+    r = _seen(manager.store, key, due, now, item)
+    if r["state"] != WATCH or (r.get("detail") or {}).get("rechecked") or key in _TASKS:
+        return 0
+    if not claim(manager.store, key, (WATCH,), CHECKING, now):
+        return 0
+    _spawn(key, submissions_check(manager, item))
+    return 1
+
+
+def submitted_in(text: str) -> Optional[bool]:
+    """From a bs_my_submissions answer: whether any submission is on record (None when unreadable)."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    data = data.get("data", data) if isinstance(data, dict) else {}
+    entities = data.get("entities") if isinstance(data, dict) else None
+    if not isinstance(entities, list):
+        return None
+    return any(e.get("submissions") for e in entities if isinstance(e, dict))
+
+
+async def submissions_check(manager: Any, item: Dict[str, Any]) -> None:
+    key = ident(item)
+    store = manager.store
+    seen: Optional[bool] = None
+    try:
+        from .feeds import call
+        seen = submitted_in(await call("mcp__brightspace__bs_my_submissions",
+                                       {"course": str(item["course_id"]), "assignment": assignment_id(item)}))
+    except Exception as exc:  # noqa: BLE001 - unreadable: he is told, as before
+        logger.info("[school] submissions could not be read (%s)", type(exc).__name__)
+    if seen:
+        mark(store, key, DONE, rechecked=True, reason="already submitted")
+        logger.info("[school] an assignment due soon is already submitted; nothing to tell")
+        return
+    mark(store, key, WATCH, rechecked=True)
+    from . import feeds
+    await feeds.tell_due_soon(manager, SOURCE, [item], time.time())
 
 
 async def recheck(manager: Any, item: Dict[str, Any], back_to: str) -> None:
@@ -602,8 +717,19 @@ async def _prepare(manager: Any, item: Dict[str, Any], key: str) -> None:
         return
     why = startable(summary)
     if why:
-        # Never started before his yes: the 36-hour notice tells him (slice 2 puts it on a card).
-        mark(store, key, LEFT, reason=why, summary=summary)
+        # Never started before his yes. A timed or limited quiz that code can take goes on a card whose
+        # Approve starts, answers and submits it in one go; anything else is left to the 36-hour notice.
+        cant = takeable(summary)
+        if cant:
+            mark(store, key, LEFT, reason=cant if why.startswith(("it has a time", "it allows")) else why,
+                 summary=summary)
+            return
+        attempt = int(summary.get("completed") or 0) + 1
+        req = await hold_take(manager, item, meta, summary, attempt)
+        if req is None:
+            mark(store, key, FAILED, reason="the card could not be made")
+            return
+        mark(store, key, CARDED, request_id=req.id, attempt=attempt, take=True)
         return
     opened = await drive("open", item)
     if not opened.get("ok"):
@@ -617,6 +743,12 @@ async def _prepare(manager: Any, item: Dict[str, Any], key: str) -> None:
     if why:
         mark(store, key, LEFT, reason=why, opened=True)
         return
+    if summary.get("in_progress") and not (row(store, key) or {}).get("detail", {}).get("opened_by_me") and \
+            any(q.get("checked") for q in opened["questions"]):
+        # An attempt he started himself, with answers in it: never overwritten.
+        mark(store, key, LEFT, reason="an attempt you started is open with answers in it")
+        return
+    mark(store, key, PREPARING, opened_by_me=True)
     questions = opened["questions"]
     answers = await answer(meta, questions)
     filled = await drive("fill", item, answers=[{"n": a["n"], "choice": a["choice"], "text": a["text"]}
@@ -658,6 +790,35 @@ def card_why(summary: Dict[str, Any], attempt: int) -> str:
 
 async def hold(manager: Any, item: Dict[str, Any], meta: Dict[str, Any], answers: List[Dict[str, Any]],
                summary: Dict[str, Any], attempt: int) -> Any:
+    args = card_args(item, meta, answers, attempt)
+    return await _hold(manager, item, meta, args, card_why(summary, attempt))
+
+
+def take_args(item: Dict[str, Any], meta: Dict[str, Any], summary: Dict[str, Any], attempt: int) -> Dict[str, Any]:
+    return {"mode": "take", "course_id": int(item["course_id"]), "quiz_id": int(item.get("item_id") or item.get("id")),
+            "course": meta["course"], "title": meta["title"],
+            "due": str(item.get("due_date") or item.get("when") or ""), "due_at": due_at(item),
+            "attempt": attempt, "time_limit": summary.get("time_limit") or "",
+            "attempts_allowed": summary.get("attempts_allowed"), "answers": []}
+
+
+def take_why(summary: Dict[str, Any], attempt: int) -> str:
+    limits = []
+    if summary.get("time_limit"):
+        limits.append(f"it is timed ({summary['time_limit']})")
+    if summary.get("attempts_allowed") is not None:
+        limits.append(f"it allows {summary['attempts_allowed']} attempt(s), {int(summary.get('completed') or 0)} used")
+    return ("Not started, because " + " and ".join(limits or ["it limits attempts"]) + f". Approving starts attempt "
+            f"{attempt}, answers every question and submits it in one go. If a question is not one I answer, I stop "
+            "before submitting and tell you at once, with the attempt open.")
+
+
+async def hold_take(manager: Any, item: Dict[str, Any], meta: Dict[str, Any], summary: Dict[str, Any],
+                    attempt: int) -> Any:
+    return await _hold(manager, item, meta, take_args(item, meta, summary, attempt), take_why(summary, attempt))
+
+
+async def _hold(manager: Any, item: Dict[str, Any], meta: Dict[str, Any], args: Dict[str, Any], why: str) -> Any:
     from . import prepare as prep
     store = manager.store
     item = {**item, "key": ident(item)}
@@ -678,8 +839,7 @@ async def hold(manager: Any, item: Dict[str, Any], meta: Dict[str, Any], answers
                 return store.get_request(int(hit["request_id"]))
         logger.info("[school] no card: %s", result)
         return None
-    args = card_args(item, meta, answers, attempt)
-    held = {"tool": SUBMIT_TOOL, "args": args, "why": card_why(summary, attempt)}
+    held = {"tool": SUBMIT_TOOL, "args": args, "why": why}
     status = dict(req.status or {})
     p = dict(status["prepare"])
     p["held"] = held
@@ -702,6 +862,13 @@ def describe(args: Dict[str, Any]) -> Dict[str, Any]:
     when = askcard.when_text(args.get("due_at") or args.get("due"))
     if when:
         fields.append("due " + when)
+    if args.get("mode") == "take":
+        if args.get("time_limit"):
+            fields.append("time limit " + ownertext.one_line(args["time_limit"], 40))
+        if args.get("attempts_allowed") is not None:
+            fields.append(f"attempt {args.get('attempt')} of {args['attempts_allowed']}")
+        return {"kind": "school", "who": ownertext.one_line(args.get("course") or "school", 120),
+                "fields": fields, "content": ""}
     lines = []
     for a in args.get("answers") or []:
         mark_ = "" if a.get("sure", True) else " (check this one)"
@@ -713,6 +880,60 @@ def describe(args: Dict[str, Any]) -> Dict[str, Any]:
         content = "\n\n".join(l.rsplit("\n", 1)[0] for l in lines)    # the why lines go first when long
     return {"kind": "school", "who": ownertext.one_line(args.get("course") or "school", 120),
             "fields": fields, "content": content}
+
+
+def describe_assignment(item: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """An assignment submission held by the prepared run, as a school card: the course, the assignment,
+    when it is due and the file. The two-line summary is the run's own Why (prepare.prompt_for)."""
+    from . import askcard, ownertext, prepare as prep
+    fields = [ownertext.one_line(item.get("title") or args.get("assignment") or "the assignment", 140)]
+    when = askcard.when_text(item.get("due_date") or item.get("when") or "")
+    if when:
+        fields.append("due " + when)
+    files = prep.attachment_names(args)
+    if files:
+        fields.append("file" + ("s" if len(files) > 1 else "") + ": " + ", ".join(files))
+    course = item.get("course_name") or item.get("detail") or args.get("course") or "school"
+    return {"kind": "school", "who": ownertext.one_line(str(course), 120), "fields": fields,
+            "content": str(args.get("comment") or "")}
+
+
+async def after_assignment(manager: Any, req: Any, status: Dict[str, Any], ok: bool) -> None:
+    """An approved assignment submission: read the submission history page back, screenshot it, and send
+    it with one line; or say exactly what happened and what state the assignment is in."""
+    from . import askcard, prepare as prep
+    p = (req.status or {}).get("prepare") or {}
+    item = p.get("item") or {}
+    args = ((req.status or {}).get("confirm") or {}).get("args") or {}
+    name = " ".join(str(item.get("title") or "the assignment").split())
+    files = prep.attachment_names(args)
+    key = assignment_key(item) if item else ""
+    shot, rows = "", []
+    try:
+        out = await drive("history", {"course_id": item.get("course_id"), "item_id": assignment_id(item)},
+                          assignment_id=int(assignment_id(item)), shot=True)
+        if out.get("ok"):
+            shot, rows = str(out.get("shot") or ""), list(out.get("submissions") or [])
+    except Exception as exc:  # noqa: BLE001 - the proof is best effort; the result line still goes
+        logger.info("[school] the submission history could not be read (%s)", type(exc).__name__)
+    images = [shot] if shot and Path(shot).is_file() else []
+    if ok:
+        when = askcard.when_text(time.time())
+        line = f"{name}. Submitted {when}." + (f" File: {', '.join(files)}." if files else "")
+        if rows:
+            line += f" {len(rows)} submission{'s' if len(rows) != 1 else ''} on record."
+        if key:
+            _seen(manager.store, key, due_at(item), time.time(), item)
+            mark(manager.store, key, SUBMITTED, files=files)
+        await manager.card_outcome(req.id, "Submitted.")
+        await manager.send_to_approver(line, kind="reply", images=images, exact=True)
+        return
+    said = str(status.get("error") or status.get("summary") or "it did not go through")
+    state = (f"{len(rows)} submission{'s' if len(rows) != 1 else ''} on record" if rows else
+             "no submission on record") + "; the file is kept and nothing else was sent"
+    await manager.card_outcome(req.id, "Not submitted.")
+    await manager.send_to_approver(f"{name} was not submitted: {said}. State: {state}.", kind="reply",
+                                   images=images, exact=True)
 
 
 def lapsed(req: Any, now: Optional[float] = None) -> Optional[bool]:
@@ -737,9 +958,18 @@ async def perform_submit(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[s
     deadline = float(args.get("due_at") or 0)
     if deadline and time.time() >= deadline:
         return {"ok": False, "error": f"the deadline ({askcard.when_text(deadline)}) had passed, so nothing "
-                "was submitted", "school_state": "past due, not submitted"}
-    out = await drive("submit", item, answers=[{"n": a["n"], "text": a["text"]} for a in args.get("answers") or []])
+                "was submitted", "school_state": "past due, not started" if args.get("mode") == "take"
+                else "past due, not submitted"}
     key = str(((req.status or {}).get("school") or {}).get("key") or "")
+    answers = args.get("answers") or []
+    if args.get("mode") == "take":
+        taken = await _take(item, args)
+        if not taken.get("ok"):
+            if key:
+                mark(manager.store, key, FAILED, reason=taken.get("error"))
+            return taken
+        answers = taken["answers"]
+    out = await drive("submit", item, answers=[{"n": a["n"], "text": a["text"]} for a in answers])
     if not out.get("ok") or not out.get("submitted"):
         why = str(out.get("error") or "the page did not confirm the submission")
         state = "attempt still open with the saved answers, not submitted"
@@ -755,9 +985,42 @@ async def perform_submit(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[s
     line = f"{title}. Submitted {askcard.when_text(at)}."
     if out.get("score"):
         line += f" Score {out['score']}."
+    if key:
+        mark(manager.store, key, SUBMITTED, answers=[a.get("text") for a in answers])
     return {"ok": True, "summary": line, "raw": line, "tool_calls": [SUBMIT_TOOL],
             "shot": out.get("shot") or "", "score": out.get("score") or "",
             "completed": after.get("completed")}
+
+
+async def _take(item: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+    """Approve on a timed or limited quiz: start the attempt, answer, save. Returns {"ok", "answers"} or
+    exactly what stopped it and what state the quiz is in."""
+    meta = {"title": str(args.get("title") or ""), "course": str(args.get("course") or "")}
+    attempt = int(args.get("attempt") or 1)
+    timer = f", and its {args['time_limit']} timer is running" if args.get("time_limit") else ""
+    opened = await drive("open", item, allow_limited=True)
+    if not opened.get("ok"):
+        return {"ok": False, "error": f"the attempt did not start ({opened.get('error') or 'no answer'})",
+                "school_state": "not started"}
+    if opened.get("done"):
+        return {"ok": False, "error": "it already shows a completed attempt", "school_state": "already completed"}
+    why = supported(opened)
+    if why:
+        return {"ok": False, "error": f"attempt {attempt} started, but {why}",
+                "school_state": f"attempt {attempt} is open and not submitted{timer}; finish it yourself"}
+    try:
+        answers = await answer(meta, opened["questions"])
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"the answers could not be worked out ({type(exc).__name__})",
+                "school_state": f"attempt {attempt} is open and not submitted{timer}; finish it yourself"}
+    filled = await drive("fill", item, answers=[{"n": a["n"], "choice": a["choice"], "text": a["text"]}
+                                                 for a in answers])
+    got = [[q["options"][i] for i in q.get("checked") or []] for q in filled.get("questions") or []]
+    if not filled.get("ok") or got != [[a["text"]] for a in answers] or \
+            not filled.get("total") or filled.get("saved") != filled.get("total"):
+        return {"ok": False, "error": str(filled.get("error") or "not every answer showed as saved"),
+                "school_state": f"attempt {attempt} is open and not submitted{timer}; finish it yourself"}
+    return {"ok": True, "answers": answers}
 
 
 async def after_submit(manager: Any, req: Any, status: Dict[str, Any], ok: bool) -> None:
