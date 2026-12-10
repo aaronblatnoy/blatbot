@@ -527,7 +527,22 @@ def conversation(source: str, item: dict) -> str:
         subject = _SUBJECT_PREFIX.sub("", str(item.get("subject") or item.get("title") or "")).strip().casefold()
         if subject:
             return f"{server}|subject|{subject}"
+    repo = ci_repo(source, item)
+    if repo:
+        return f"ci:{repo}"
     return key
+
+
+def ci_repo(source: str, item: dict) -> str:
+    """The repository of a failed-check item from the code source ("ci:<repo>:<run>:<attempt>").
+
+    On 2026-12-09 two checks failing on the same commits of one repo (rendered-layout and
+    corgi-ui-check, 23 seconds apart) became two cards, each asking to start its own agent. Failed
+    checks of one repository are one piece of work: one item in a sweep, one open ask after it."""
+    if source != "code":
+        return ""
+    parts = str(item.get("key") or "").split(":")
+    return parts[1] if len(parts) >= 3 and parts[0] == "ci" and parts[1] else ""
 
 
 def _messages(source: str, item: dict) -> list[dict]:
@@ -560,13 +575,20 @@ def merge_items(source: str, first: dict, later: dict) -> dict:
         lo = str(messages[0].get("key") or "").rsplit(":", 1)[-1].split("-")[0]
         hi = str(messages[-1].get("key") or "").rsplit(":", 1)[-1].split("-")[-1]
         merged["key"] = f"{chat}:{lo}-{hi}" if lo != hi else f"{chat}:{hi}"
+    repo = ci_repo(source, first) if ci_repo(source, first) == ci_repo(source, later) else ""
+    if repo:
+        # Every failed check of the repo by name, and a key naming each run in it.
+        merged["title"] = " / ".join(dict.fromkeys(str(m.get("text") or "") for m in messages if m.get("text")))
+        runs = [str(m.get("key") or "").split(":")[2] for m in messages
+                if len(str(m.get("key") or "").split(":")) >= 3]
+        merged["key"] = f"ci:{repo}:" + "+".join(dict.fromkeys(r for r in runs if r))
     merged["detail"] = first.get("detail") or later.get("detail") or ""
     return merged
 
 
 def bursts(source: str, items: list[dict]) -> list[dict]:
     """Items of one sweep, one per conversation, in the order each conversation first appeared."""
-    if source not in CHAT_SOURCES + MAIL_SOURCES:
+    if source not in CHAT_SOURCES + MAIL_SOURCES + ("code",):
         return list(items)
     out: dict[str, dict] = {}
     for it in items:
@@ -915,6 +937,25 @@ async def ask_family(manager: Any, req: Any, saved: dict) -> None:
         await manager.ask_confirmation(member, member.status)
 
 
+_CHAT_REPLY_TOOLS = ("telegram_send", "send_message")
+
+
+def replying_in_chat(source: str, open_req: Any, row: dict) -> bool:
+    """A new reply for a chat whose open ask is already a reply into that same chat.
+
+    On 2026-12-09 a colleague's reminder and his "mark said it's a big deal" 15 seconds later were
+    judged separate work and became two cards, two replies into one chat waiting at once. A chat
+    gets one reply at a time: the later message folds into the open reply (the same #N, redrafted
+    to cover both). A new item of another kind (an email to other people) still gets its own ask."""
+    if source not in CHAT_SOURCES or row.get("kind") != "reply":
+        return False
+    p = (getattr(open_req, "status", None) or {}).get("prepare") or {}
+    tools = [str(h.get("tool") or "") for h in holds_of(p) if isinstance(h, dict)]
+    if tools:
+        return any(t.rsplit("__", 1)[-1] in _CHAT_REPLY_TOOLS for t in tools)
+    return p.get("kind") == "reply"
+
+
 async def handle(manager: Any, source: str, items: list[dict], verdicts: list[dict]) -> list[dict]:
     """Prepare each action, returning only news and rate-limit overflow for notification."""
     if not any(row["verdict"] == "act" for row in verdicts):
@@ -934,6 +975,12 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
     for row in verdicts:
         item = by_key[row["key"]]
         open_req = opens.get(conversation(source, item))
+        if open_req is not None and row["verdict"] == "act" and row.get("open") == "new" \
+                and replying_in_chat(source, open_req, row):
+            row = {**row, "open": "fold"}
+            import logging
+            logging.getLogger(__name__).info("[prepare] #%s: a second reply into the same chat folds into it",
+                                             open_req.id)
         if open_req is not None and not (row["verdict"] == "act" and row.get("open") == "new"):
             # At most one open ask per conversation. Work on it folds in (same #N, revised);
             # anything else changes nothing and is never a second ask or a news text.

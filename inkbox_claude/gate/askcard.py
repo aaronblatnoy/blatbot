@@ -191,8 +191,22 @@ def _item_person(item: Dict[str, Any], source: str) -> str:
     from . import prepare
     who = prepare.item_who(item, source)
     if who == "An update" and source not in prepare.MAIL_SOURCES:
-        who = prepare.item_who(item, "mail")
+        detail = str(item.get("detail") or "")
+        # A calendar item's detail is the event's description, not a sender. On 2026-12-09 an
+        # invite's card read "calendar → <br>──────────<br><br>Jonas Guenther is inviting you…".
+        inviter = _INVITER_RE.search(re.sub(r"<[^>]+>", " ", detail))
+        if inviter:
+            return inviter.group(1)
+        if source == "calendar" and not _SENDER_RE.match(detail.strip()):
+            return "the organizer"
+        return prepare.item_who(item, "mail")
     return who
+
+
+# "Name <addr>", or a bare address: what a sender field looks like.
+_SENDER_RE = re.compile(r"^(?:[^<>\n]{0,80}<[^<>@\s]+@[^<>\s]+>|[^<>@\s]+@[^<>@\s]+)$")
+# "Jonas Guenther is inviting you to a scheduled Zoom meeting."
+_INVITER_RE = re.compile(r"\b([A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,3}) (?:is inviting you|has invited you|invited you)\b")
 
 
 def _mail_account(item: Dict[str, Any]) -> str:

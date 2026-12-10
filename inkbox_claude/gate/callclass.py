@@ -80,6 +80,22 @@ def tokens(text: str) -> List[str]:
     return [t for t in re.split(r"[^a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", str(text or "")).lower()) if t]
 
 
+# "run" as a noun: the run of a workflow, a check or a job that a read verb looks up
+# (gh_get_workflow_run, gh_get_check_run, get_autopilot_run). On 2026-12-09 gh_get_workflow_run was
+# taken for a change because of the word "run", held in a prepared run, and became an ask card
+# whose Approve performed only a lookup.
+_RUN_OWNERS = {"workflow", "check", "job", "pipeline", "build", "test", "autopilot", "schedule", "task", "flow",
+               "action", "actions", "suite", "dag", "agent", "deploy", "deployment"}
+
+
+def noun_runs(toks: List[str]) -> List[str]:
+    """The name's tokens without a "run" that names a thing (after a workflow, check, job ...),
+    only when the name's verb is a read. "rerun_workflow_run" and "stop_autopilot_run" keep it."""
+    if _verb(toks) not in READ_VERBS:
+        return list(toks)
+    return [t for i, t in enumerate(toks) if not (t == "run" and i > 0 and toks[i - 1] in _RUN_OWNERS)]
+
+
 READ_VERBS = {"get", "list", "read", "search", "fetch", "find", "check", "count", "lookup", "inspect", "describe",
               "show", "view", "query", "snapshot", "whats", "my", "history", "recall", "preview", "diagnose",
               "status", "info", "overview", "browse", "head", "explain", "estimate", "quote", "validate", "lint",
@@ -529,6 +545,7 @@ _PREFIXED_READ = re.compile(r"^(?:(?:bs|gh|inkbox|vault|code|browser|crm|iq|dol|
 
 def _is_read_name(tool: str, short: str, toks: List[str], action: str, args: Dict[str, Any],
                   read_tools: Iterable[str], read_scope_tools: Iterable[str]) -> bool:
+    toks = noun_runs(toks)
     if action and not re.match(r"^(get|list|read|search|fetch|find|check|count|describe|show|view|status|logs?|"
                                r"query|inspect|info|overview|history)(?:_|$)", action):
         return False
