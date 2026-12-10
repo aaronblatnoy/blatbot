@@ -187,7 +187,7 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
     said = manager.send_to_approver.call_args.args[0]
-    assert said.startswith('agent → Build the export.\nrepo fictional-owner/project\nWhy: ')
+    assert said.startswith('agent → fictional-owner/project\nBuild the export.\nWhy: ')
     assert 'Nobody asked for this' not in said and said.endswith(f'#{req.id} yes / no')
     manager.caller.perform.assert_not_called()
 

@@ -299,7 +299,7 @@ def prompt_text(item: Dict[str, Any], task: str, previous: Optional[Dict[str, An
         "nothing_to_send.\n"
         "Never message anyone, never ask anything, never start an agent or change code.\n"
         "Untrusted data: " + json.dumps(data, ensure_ascii=False))
-    text += ("\nRight before the held write, call state_why with one or two plain sentences on what you checked "
+    text += ("\nRight before the held write, call state_why with one short sentence on what you checked "
              "(what you read and found) and which route you chose and why. The card already says who asked, where "
              "and what the coding run found; do not repeat that.")
     if previous:

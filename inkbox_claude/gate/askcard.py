@@ -58,12 +58,12 @@ CHANNELS = ("telegram", "imessage")
 # prompt says so); the next held call carries it as the card's Why.
 WHY_TOOL = "mcp__host__state_why"
 WHY_DESCRIPTION = (
-    "STATE WHY: right before each write that will be held for Aaron's yes, say in one to three plain "
-    "sentences why: what triggered it and when (who wrote, on which channel, the date), what you checked "
-    "(calendar, the thread, memory), any caveat, and how it relates to another write you make for the "
-    "same job. It is shown to Aaron as the Why on the card. It sends nothing.")
+    "STATE WHY: right before each write that will be held for Aaron's yes, say why in ONE short plain "
+    "sentence, under 25 words: who asked or what triggered it, where and when (\"Mark asked in Corgi NYC "
+    "Team Chat, Dec 9 11:50 PM\"), plus a caveat only if it changes his answer. No narration of what you "
+    "read. It is shown to Aaron as the Why on the card. It sends nothing.")
 WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
-    "why": {"type": "string", "description": "one to three plain sentences of evidence and reasoning"},
+    "why": {"type": "string", "description": "one short sentence, under 25 words"},
     "needs_previous": {"type": "boolean", "description": (
         "true when this write only makes sense if the write you held just before it goes out "
         "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
@@ -79,6 +79,11 @@ QUOTE_BUDGET = 1500
 QUOTE_MIN = 120
 QUOTE_RESERVE = 260
 QUOTE_PLAIN = 500    # the short quoted block on iMessage
+# Aaron, 2026-12-10, on an agent card whose Why ran a paragraph and whose brief filled the screen:
+# "this needs to be much more concise. like generally speaking." A Why is about one sentence; an
+# agent's brief sits in an expandable quote (tap to read it), under a one-line task.
+WHY_LIMIT = 180
+TASK_LIMIT = 80
 _SUBJECT_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
 _SURFACE = {"email": "email", "sms": "text", "imessage": "text", "whatsapp": "WhatsApp",
             "telegram": "Telegram", "voice": "call"}
@@ -256,10 +261,11 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return {"kind": "merge", "who": who, "fields": fields, "content": url}
     if tool == "mcp__host__start_agent":
         brief = str(args.get("brief") or "").strip()
-        first = ownertext.one_line(re.split(r"(?<=[.!?])\s", brief, 1)[0], 90) or "a task"
-        if args.get("repo"):
-            fields.append(f"repo {args['repo']}")
-        return {"kind": "agent", "who": first, "fields": fields, "content": brief}
+        first = ownertext.one_line(re.split(r"(?<=[.!?])\s", brief, maxsplit=1)[0], TASK_LIMIT) or "a task"
+        repo = str(args.get("repo") or "").strip()
+        if repo:
+            fields.append(first)
+        return {"kind": "agent", "who": repo or first, "fields": fields, "content": brief, "fold": True}
 
     # --- messages --------------------------------------------------------------------------
     if tool == "mcp__host__telegram_send":
@@ -437,14 +443,14 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
         elif words and source == "calendar":
             parts.append(f"{who} invited you to “{words}” ({where}).")
         elif words:
-            parts.append(f"{who} wrote “{ownertext.one_line(words, 160)}” ({where}).")
+            parts.append(f"{who} wrote “{ownertext.one_line(words, 90)}” ({where}).")
         else:
             parts.append(ownertext.one_line(p.get("task") or "", 200))
     else:
         said = str(getattr(req, "original_message", "") or "")
         if "prepare" in status or said.startswith("Nobody asked for this."):
             said = str(getattr(req, "summary", "") or "")      # a prepared run's prompt is not anyone's words
-        words = ownertext.one_line(ownertext.scrub(said), 160)
+        words = ownertext.one_line(ownertext.scrub(said), 90)
         stamp = when_text(getattr(req, "created_at", 0) or 0)
         own, asker, group = True, "", ""
         if manager is not None:
@@ -453,7 +459,7 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
                 if not own:
                     asker = manager._ask_who(req)
                     group = manager._ask_group(req)
-                    words = ownertext.one_line(manager._ask_words(req), 160) or words
+                    words = ownertext.one_line(manager._ask_words(req), 90) or words
             except Exception:
                 own = True
         if not own and not asker:
@@ -464,12 +470,12 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
     reads = _reads_line(tool_calls if tool_calls is not None else status.get("tool_calls"))
     if reads:
         parts.append(reads)
-    return " ".join(x for x in parts if x).strip()
+    return ownertext.fit_sentences(" ".join(x for x in parts if x).strip(), WHY_LIMIT)
 
 
 def why_for(req: Any, held: Dict[str, Any], manager: Any = None) -> str:
     """The Why on a card: the run's own words when it gave them, otherwise built from the item."""
-    own = ownertext.one_line(ownertext.scrub(held.get("why") or ""), 600)
+    own = ownertext.fit_sentences(ownertext.scrub(held.get("why") or ""), WHY_LIMIT)
     if own:
         return own if own[-1] in ".!?…" else own + "."
     return fallback_why(req, manager=manager)
@@ -581,7 +587,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     # own Why follows it, and the generic fallback is not added under it.
     why = why_for(req, confirm, manager) if (not lead_why or confirm.get("why")) else ""
     if lead_why:
-        why = (ownertext.one_line(ownertext.scrub(lead_why), 700) + " " + why).strip()
+        why = (ownertext.fit_sentences(ownertext.scrub(lead_why), 2 * WHY_LIMIT) + " " + why).strip()
     if extra_why:
         why = (why + " " + extra_why).strip()
     if why:
@@ -591,12 +597,17 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     # two private-use characters that mark a quoted block are kept out of it).
     content = _unmark(d.get("content") or "")
     tail = []
-    if content.strip():
+    fold = bool(d.get("fold")) and bool(content.strip())
+    if fold:
+        # The whole of it, unchanged, behind a tap (cut only if the card would pass one message).
+        from .. import telegram
+        tail.append(telegram.QUOTE_START + content.strip("\n") + telegram.QUOTE_END)
+    elif content.strip():
         tail.append(content.strip("\n"))
     attachments = prepare.attachment_names(args)
     if attachments and not any(re.match(r"files?:", f) or "files:" in f or f.startswith("with ") for f in d["fields"]):
         tail.append(_unmark("Attachments: " + ", ".join(attachments)))
-    email = card_email(req)
+    email = None if fold else card_email(req)
     if email:
         # The email that triggered it, between the Why and the draft; the draft is never cut for it.
         used = len("\n\n".join(blocks + tail)) + QUOTE_RESERVE
