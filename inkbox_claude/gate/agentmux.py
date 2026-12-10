@@ -412,6 +412,15 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
                                                             str((info or {}).get("repo") or "")]))
     meta["connections"] = sorted(connections)
     meta["_connections"] = dict(connections)
+    lent = [n for n, spec in connections.items() if profilehold.shareable(n, spec, connections)]
+    if lent:
+        # The session opens this browser profile itself: the gateway closes its own copy first and
+        # its feed reads and runs wait for the session (gate/profilehold.py).
+        from .jevagent import pool
+        for server in lent:
+            profilehold.lend(server, name)
+            await pool().drop(server)
+        logger.info("[agentmux] %s gets the %s profile; the gateway's copy is closed", name, ", ".join(lent))
     try:
         await asyncio.to_thread(_start_sync, meta, prompt, env, model)
     except AgentMuxError:

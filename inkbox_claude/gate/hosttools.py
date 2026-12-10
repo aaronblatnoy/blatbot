@@ -203,6 +203,14 @@ def set_followup(args: Dict[str, Any], manager: Any, request: Any) -> str:
             logger.info("[gate] #%s is a follow-up run; it may not set another follow-up", request.id)
             return ("A follow-up check cannot set another follow-up. Report what you found now; "
                     "if nothing changed, say so and stop.")
+        from . import profilehold
+        if profilehold.served_from_store(request.id):
+            # The live read failed, but the run was handed the feed's own recent read of the same
+            # connection (2026-12-09: "do i have anything due for school?" got a promise to retry
+            # while the answer sat in the store). Answer now; no retry timer.
+            logger.info("[gate] #%s holds the stored read; no follow-up to retry it", request.id)
+            return ("No follow-up: you already have the answer from the assistant's own recent read "
+                    "(in the tool result). Answer from it now and say how fresh it is.")
         note = str(args.get("note") or "").strip()
         if not note:
             return "A note saying what to check is required."

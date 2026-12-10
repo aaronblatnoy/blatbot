@@ -478,8 +478,22 @@ class ToolBox:
             res = await _call_server(inst, "tools/call", mt.CallToolRequest,
                                      mt.CallToolRequestParams(name=short, arguments=args))
         else:
-            session = await self._session(server)
-            res = await session.call_tool(short, arguments=args)
+            from . import profilehold
+            cfg = self._cfg.get(server)
+            if cfg and profilehold.shareable(server, cfg, self._cfg):
+                # One copy of a browser-profile server for every caller (gate/profilehold.py).
+                opener = lambda: self._session(server)  # noqa: E731 - the pool worker, opened after any wait
+                if self._request is not None:
+                    res = await profilehold.shared_call(server, cfg, short, args, wait=profilehold.run_wait_s(),
+                                                        opener=opener)
+                    why = profilehold._failed(res)
+                    if why:   # a run answers from the feed's own recent read instead
+                        res = profilehold._with_stored(res, server, why, getattr(self._request, "id", None))
+                else:
+                    res = await profilehold.shared_call(server, cfg, short, args, opener=opener)
+            else:
+                session = await self._session(server)
+                res = await session.call_tool(short, arguments=args)
         parts = []
         for c in getattr(res, "content", []) or []:
             txt = getattr(c, "text", None)

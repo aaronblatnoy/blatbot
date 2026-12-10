@@ -86,23 +86,141 @@ async def call(tool: str, args: dict) -> str:
     from . import jevagent
     from .executor import _USER_MCP_SERVERS
     from . import profilehold
-    server = tool.split('__')[1] if tool.count('__') >= 2 else ''
-    for attempt in range(3):
-        if server in profilehold.profile_servers(_USER_MCP_SERVERS):
-            held = await profilehold.wait_free([server], defs=_USER_MCP_SERVERS)
-            if held:
-                raise ValueError('profile_in_use: ' + profilehold.holder_text(held))
+    # A browser-profile server is read through the gateway's one shared copy, which waits for a
+    # profile a coding session holds (profilehold.shared_call); nothing to retry here.
+    try:
         async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
             result = str(await box.call(tool, args))
-        if profilehold.PROFILE_IN_USE not in result or attempt == 2:
-            break
-        await asyncio.sleep(10)
+    except RuntimeError as exc:
+        if profilehold.PROFILE_IN_USE in str(exc):
+            raise ValueError(str(exc)[:300]) from None
+        raise
     if profilehold.PROFILE_IN_USE in result:
-        held = profilehold.held_by([server], _USER_MCP_SERVERS)
-        raise ValueError('profile_in_use: ' + (profilehold.holder_text(held) or 'held by another process'))
+        raise ValueError(result[:300])
     if re.match(r'\s*(error\b|failed\b)', result, re.I):
         raise ValueError('source reported an error')
     return result
+
+
+# ---------------------------------------------------------------------------------------------
+# what each source read last: a run whose live read fails answers from it
+# ---------------------------------------------------------------------------------------------
+
+SNAPSHOT_MAX = 300
+_SNAPSHOTS: dict[str, tuple[float, list[dict]]] = {}
+_STORE: Any = None
+
+
+def save_snapshot(store: Any, source: str, items: list[dict], now: float) -> None:
+    """Keep the items this poll read (all of them, not only the new ones), so the answer to a
+    question about this source is at hand even when a live read cannot be made."""
+    items = [dict(it) for it in items[:SNAPSHOT_MAX]]
+    _SNAPSHOTS[source] = (now, items)
+    if store is None:
+        return
+    try:
+        with store._lock:
+            store._db.execute('INSERT INTO feed_snapshots(source,taken_at,items_json) VALUES(?,?,?) '
+                              'ON CONFLICT(source) DO UPDATE SET taken_at=excluded.taken_at, '
+                              'items_json=excluded.items_json',
+                              (source, now, json.dumps(items, default=str)))
+            store._db.commit()
+    except Exception as exc:  # noqa: BLE001 - a snapshot is a convenience, never a poll failure
+        logger.warning('[feeds] could not keep the %s snapshot (%s)', source, type(exc).__name__)
+
+
+def snapshot(source: str, store: Any = None) -> tuple[float, list[dict]] | None:
+    if source in _SNAPSHOTS:
+        return _SNAPSHOTS[source]
+    store = store if store is not None else _STORE
+    if store is None:
+        return None
+    try:
+        with store._lock:
+            row = store._db.execute('SELECT taken_at, items_json FROM feed_snapshots WHERE source=?',
+                                    (source,)).fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    if not row:
+        return None
+    try:
+        out = (float(row['taken_at']), list(json.loads(row['items_json'] or '[]')))
+    except (TypeError, ValueError, KeyError):
+        return None
+    _SNAPSHOTS[source] = out
+    return out
+
+
+def sources_for_server(server: str) -> list[tuple[str, str]]:
+    """(source name, title) of every source that reads this connection."""
+    out = []
+    for name, title, _group, _icon, connection in feedspecs.catalog():
+        if server in [c.strip() for c in str(connection or '').split(',')]:
+            out.append((name, title))
+    return out
+
+
+def _local(ts: float) -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo(os.getenv('GATE_TIMEZONE') or 'America/New_York'))
+    except Exception:  # noqa: BLE001
+        return datetime.fromtimestamp(ts)
+
+
+def _clock(ts: float, now: float) -> str:
+    d = _local(ts)
+    hm = d.strftime('%I:%M %p').lstrip('0')
+    return hm if _local(now).date() == d.date() else d.strftime('%a %b %d, ') + hm
+
+
+def _age(seconds: float) -> str:
+    minutes = max(0, int(seconds // 60))
+    if minutes < 1:
+        return 'under a minute ago'
+    if minutes < 90:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    hours = round(minutes / 60)
+    return f"{hours} hour{'s' if hours != 1 else ''} ago"
+
+
+def _line(it: dict, now: float) -> str:
+    title = ' '.join(str(it.get('title') or '').split()) or '(untitled)'
+    when = str(it.get('when') or '')
+    at = due_epoch(when) if when else 0.0
+    shown_when = _clock(at, now) if at else when
+    key = str(it.get('key') or '')
+    if key.startswith('due:') or 'due_date' in it:
+        lead = ('OVERDUE, was due ' if at and at < now else 'due ') + shown_when if shown_when else 'due date not given'
+    else:
+        lead = shown_when
+    detail = ' '.join(str(it.get('detail') or '').split())
+    return ' | '.join(x for x in (f'- {title}', lead, detail) if x)
+
+
+def snapshot_text(server: str, now: float | None = None, per_source: int = 60) -> str:
+    """What the feed last read from this connection, worded for a run to answer from: each source
+    with when it was read and how long ago, its items (due items first, with their due dates)."""
+    now = time.time() if now is None else now
+    parts = []
+    for name, title in sources_for_server(server):
+        snap = snapshot(name)
+        if not snap:
+            continue
+        taken, items = snap
+        if now - taken > 2 * 86400:
+            continue
+        due = [it for it in items if str(it.get('key') or '').startswith('due:') or 'due_date' in it]
+        rest = [it for it in items if it not in due]
+        due.sort(key=lambda it: due_epoch(it.get('when')) or float('inf'))
+        shown = (due + rest)[:per_source]
+        head = f"{title} (read at {_clock(taken, now)}, {_age(now - taken)}): {len(items)} item(s)"
+        if len(due):
+            head += f", {len(due)} with a due date"
+        body = '\n'.join(_line(it, now) for it in shown) or '- nothing'
+        more = f"\n(and {len(items) - len(shown)} more)" if len(items) > len(shown) else ''
+        parts.append(f"{head}\n{body}{more}")
+    return '\n\n'.join(parts)
 
 
 def item(key: Any, title: Any, when: Any = '', detail: Any = '') -> dict:
@@ -412,6 +530,8 @@ class Feeds:
         self.manager = manager
         self.store = manager.store
         self.locks: dict[str, asyncio.Lock] = {}
+        global _STORE
+        _STORE = self.store
 
     def state(self, source: str) -> dict:
         with self.store._lock:
@@ -441,6 +561,7 @@ class Feeds:
                 items = await asyncio.wait_for(source.fetch(now), source.timeout or TIMEOUT)
                 fresh_count = await submit(self.manager, source.name, items, now=now,
                                            seed=previous.get('last_ok') is None)
+                save_snapshot(self.store, source.name, items, now)
                 self.save(source.name, last_ok=now, last_error='', failures=0,
                           last_new_at=now if fresh_count and previous.get('last_ok') is not None else previous.get('last_new_at'))
                 logger.info('[feeds] %s: %d items, %d new', source.name, len(items), fresh_count)

@@ -8,6 +8,14 @@ of the same server fail with profile_in_use while that session runs. Two things 
   browser-profile connection unless the task names it;
 - when the assistant's own read meets a held profile it waits a while for it (wait_free), and
   if it gives up it names the session that holds it (holder_text).
+
+Inside the gateway there is one copy of each such server: the warm-pool worker the feed reads
+through (jevagent.pool). A chat run does not start its own copy, which could never open the profile
+the feed's copy holds; it gets an in-process server (shared_server) whose every call goes through
+that same worker (shared_call), one call at a time. A coding session in tmux that needs the
+profile is lent it: the gateway closes its own copy first (lend) and everyone else waits for the
+session. When a live read still fails or is too slow, the run is handed what the feed itself last
+read from that connection (feeds.snapshot_text), with its age, so it can answer now.
 """
 
 from __future__ import annotations
@@ -183,3 +191,240 @@ async def wait_free(servers: Iterable[str], *, timeout: Optional[float] = None, 
 
 def holder_text(held: Dict[str, List[str]]) -> str:
     return "; ".join(f"the {s} browser profile is held by tmux session {', '.join(h)}" for s, h in held.items())
+
+
+# ---------------------------------------------------------------------------------------------
+# one shared copy per profile server
+# ---------------------------------------------------------------------------------------------
+
+# server -> (until, holder): the gateway closed its own copy so a coding session can open the
+# profile; until the session's own process shows up (held_by sees it), callers wait as if held.
+_LENT: Dict[str, tuple] = {}
+LEND_GRACE_S = 120.0
+# request id -> when: runs that were handed the feed's stored read in place of a live one.
+SERVED_FROM_STORE: Dict[int, float] = {}
+# request id -> the shared-connection calls a run made (tool, seconds, what came back), newest runs only.
+CALLS: Dict[int, List[Dict[str, Any]]] = {}
+CALLS_KEEP = 50
+
+
+def shareable(name: str, spec: Optional[Dict[str, Any]], defs: Optional[Dict[str, Any]] = None) -> bool:
+    """A browser-profile server whose one profile every caller must share: one the gateway starts
+    itself (a local command; a remote URL server is already one process for everyone) and that keeps
+    a real profile on disk (a browser server started with --isolated gives each copy its own
+    throw-away profile, so separate copies never lock each other out and need no sharing)."""
+    spec = spec or {}
+    if not spec.get("command") or name not in profile_servers(defs or {name: spec}):
+        return False
+    return "--isolated" not in [str(a) for a in spec.get("args") or []]
+
+
+def lend(server: str, to: str, seconds: float = LEND_GRACE_S) -> None:
+    _LENT[server] = (time.monotonic() + seconds, to)
+
+
+def _lent(server: str) -> Optional[str]:
+    hit = _LENT.get(server)
+    if not hit:
+        return None
+    if time.monotonic() >= hit[0]:
+        _LENT.pop(server, None)
+        return None
+    return hit[1]
+
+
+def _held_now(server: str, spec: Dict[str, Any]) -> List[str]:
+    found = holders(server, spec)
+    lent_to = _lent(server)
+    if lent_to and lent_to not in found:
+        found.append(lent_to)
+    return found
+
+
+def _setting_s(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name) or default)
+    except ValueError:
+        return default
+
+
+def run_wait_s() -> float:
+    """How long a run's call waits for a held profile before it is answered from the stored read."""
+    return _setting_s("GATE_PROFILE_RUN_WAIT_S", 40.0)
+
+
+def result_text(res: Any) -> str:
+    parts = []
+    for c in getattr(res, "content", None) or []:
+        txt = getattr(c, "text", None)
+        parts.append(txt if txt is not None else str(c))
+    return "\n".join(parts)
+
+
+def _types():
+    try:
+        import mcp_types as t   # mcp >= 2
+    except ImportError:  # pragma: no cover - older mcp
+        from mcp import types as t
+    return t
+
+
+def is_error(res: Any) -> bool:
+    """mcp 2 names the flag is_error; older releases isError."""
+    for name in ("is_error", "isError"):
+        try:
+            val = getattr(res, name)
+        except AttributeError:
+            continue
+        if val is not None:
+            return bool(val)
+    return False
+
+
+def tool_result(content: List[Any], error: bool) -> Any:
+    t = _types()
+    try:
+        return t.CallToolResult(content=content, is_error=error)
+    except Exception:  # noqa: BLE001 - older mcp
+        return t.CallToolResult(content=content, isError=error)
+
+
+def error_result(text: str) -> Any:
+    t = _types()
+    return tool_result([t.TextContent(type="text", text=text)], True)
+
+
+async def shared_call(server: str, spec: Dict[str, Any], tool: str, args: Optional[Dict[str, Any]], *,
+                      wait: Optional[float] = None, every: Optional[float] = None, opener: Any = None) -> Any:
+    """One call on the gateway's own copy of this server (the warm-pool worker), which every caller
+    shares. A profile held by a coding session (or lent to one) is waited out for `wait` seconds
+    (GATE_PROFILE_WAIT_S, default 60); a profile_in_use answer from the server itself (some other
+    process) is retried inside the same wait. Returns the server's CallToolResult, or an error
+    result starting with profile_in_use when the wait ran out."""
+    from .jevagent import pool
+    wait = _setting_s("GATE_PROFILE_WAIT_S", 60.0) if wait is None else wait
+    every = _setting_s("GATE_PROFILE_POLL_S", 5.0) if every is None else every
+    deadline = time.monotonic() + max(0.0, wait)
+    logged = False
+    while True:
+        held = await asyncio.to_thread(_held_now, server, spec)
+        if held:
+            if time.monotonic() >= deadline:
+                return error_result(f"{PROFILE_IN_USE}: " + holder_text({server: held}))
+            if not logged:
+                logger.info("[profile] %s waits: held by %s", server, ", ".join(held))
+                logged = True
+            await asyncio.sleep(every)
+            continue
+        if opener is not None:
+            # The caller's own handle on the same pool worker (ToolBox._session).
+            res = await (await opener()).call_tool(tool, arguments=args or {})
+        else:
+            worker = await pool().get(server, spec)
+            res = await worker.request(lambda s: s.call_tool(tool, arguments=args or {}))
+        if PROFILE_IN_USE in result_text(res) and time.monotonic() < deadline:
+            # Some process outside the gateway holds it (an older run, a hand-started session).
+            if not logged:
+                logger.info("[profile] %s answered %s; waiting", server, PROFILE_IN_USE)
+                logged = True
+            await asyncio.sleep(every)
+            continue
+        return res
+
+
+_TOOL_LISTS: Dict[str, Any] = {}
+
+
+async def shared_list(server: str, spec: Dict[str, Any]) -> Any:
+    """The server's tools. While a coding session holds the profile, the gateway's copy is not
+    started again just to list them: the last list it read is used."""
+    from .jevagent import pool
+    held = await asyncio.to_thread(_held_now, server, spec)
+    if held and server in _TOOL_LISTS:
+        return _TOOL_LISTS[server]
+    worker = await pool().get(server, spec)
+    listed = await worker.request(lambda s: s.list_tools())
+    _TOOL_LISTS[server] = listed
+    return listed
+
+
+def _failed(res: Any) -> str:
+    """Why a live read did not give an answer ('' when it did)."""
+    text = result_text(res)
+    if PROFILE_IN_USE in text:
+        return "the browser profile stayed in use"
+    if is_error(res):
+        return "the connection reported an error"
+    return ""
+
+
+def _with_stored(res: Any, server: str, why: str, request_id: Optional[int]) -> Any:
+    """The live result plus what the feed itself last read from this connection, so the run can
+    answer now instead of promising to try again later."""
+    from . import feeds
+    stored = feeds.snapshot_text(server)
+    if not stored:
+        return res
+    if request_id is not None:
+        SERVED_FROM_STORE[int(request_id)] = time.time()
+    note = (f"LIVE READ DID NOT ANSWER ({why}). The assistant's own feed read this connection "
+            f"recently; that read is below. Answer the question from it now, saying how fresh it is "
+            f"(for example \"as of 8:15 PM\"). Do not set a follow-up to try again, and do not say you "
+            f"will come back with it: this is the answer.\n\n{stored}")
+    t = _types()
+    content = list(getattr(res, "content", None) or []) + [t.TextContent(type="text", text=note)]
+    return tool_result(content, False)
+
+
+def shared_server(server: str, spec: Dict[str, Any], *, request_id: Optional[int] = None) -> Dict[str, Any]:
+    """An in-process MCP server for one run, named like the real one (its tools keep their
+    mcp__<server>__ names), whose calls all go through the gateway's shared copy."""
+    from mcp.server.lowlevel import Server
+
+    async def _list(ctx: Any, params: Any) -> Any:
+        return await shared_list(server, spec)
+
+    async def _call(ctx: Any, params: Any) -> Any:
+        name = getattr(params, "name", "")
+        args = dict(getattr(params, "arguments", None) or {})
+        budget = run_wait_s()
+        started = time.monotonic()
+        try:
+            res = await asyncio.wait_for(shared_call(server, spec, name, args, wait=budget),
+                                         budget + _setting_s("GATE_PROFILE_CALL_S", 45.0))
+        except asyncio.TimeoutError:
+            res, why = error_result(f"{name} took too long to answer"), "it was too slow"
+        except Exception as exc:  # noqa: BLE001 - a broken server must not end the run
+            logger.warning("[profile] %s %s failed: %s", server, name, type(exc).__name__)
+            res, why = error_result(f"{server} is not answering ({type(exc).__name__})"), "the connection is down"
+        else:
+            why = _failed(res)
+        if why:
+            res = _with_stored(res, server, why, request_id)
+        if request_id is not None:
+            text = result_text(res)
+            CALLS.setdefault(int(request_id), []).append({
+                "tool": f"mcp__{server}__{name}", "seconds": round(time.monotonic() - started, 2),
+                "live": not why, "why": why, "chars": len(text), "head": text[:1500]})
+            while len(CALLS) > CALLS_KEEP:
+                CALLS.pop(next(iter(CALLS)))
+        logger.info("[profile] %s %s for run #%s: %.1fs%s", server, name, request_id,
+                    time.monotonic() - started, f" (stored read: {why})" if why else "")
+        return res
+
+    instance = Server(server, on_list_tools=_list, on_call_tool=_call)
+    return {"type": "sdk", "name": server, "instance": instance}
+
+
+def served_from_store(request_id: Any) -> bool:
+    try:
+        rid = int(request_id)
+    except (TypeError, ValueError):
+        return False
+    when = SERVED_FROM_STORE.get(rid)
+    if when is None:
+        return False
+    if time.time() - when > 3 * 3600:
+        SERVED_FROM_STORE.pop(rid, None)
+        return False
+    return True

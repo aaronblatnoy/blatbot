@@ -90,42 +90,50 @@ def test_session_starts_with_only_its_connections(tmp_path, monkeypatch):
     assert "_connections" not in meta
 
 
+def _shared_feed(monkeypatch):
+    """The feed reads the LMS through the gateway's one shared copy (profilehold.shared_call); a fake
+    pool stands in for it, so no real server is ever started here."""
+    from inkbox_claude.gate import executor, feeds, jevagent
+
+    class Session:
+        calls = 0
+
+        async def call_tool(self, name, arguments=None):
+            Session.calls += 1
+            return profilehold.tool_result([profilehold._types().TextContent(type="text", text='{"items": []}')],
+                                           False)
+
+    class Worker:
+        schemas: dict = {}
+
+        async def request(self, fn):
+            return await fn(Session())
+
+    class Pool:
+        async def get(self, server, cfg):
+            return Worker()
+
+    monkeypatch.setattr(jevagent, "pool", lambda: Pool())
+    monkeypatch.setattr(executor, "_USER_MCP_SERVERS", {"brightspace": DEFS["brightspace"]})
+    monkeypatch.setattr(profilehold, "holders", lambda server, spec=None, **kw: [])
+    monkeypatch.setenv("GATE_PROFILE_POLL_S", "0.02")
+    profilehold._LENT.clear()
+    return feeds, Session
+
+
 def test_feed_read_waits_out_a_held_profile_and_retries(monkeypatch):
-    from inkbox_claude.gate import feeds, jevagent
-    answers = ["error: profile_in_use the browser profile is already in use", '{"items": []}']
-
-    class Box:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def call(self, tool, args):
-            return answers.pop(0)
-
-    async def no_sleep(_s):
-        return None
-
-    async def free(*a, **k):
-        return {}
-
-    tool = "mcp__brightspace__bs_whats_due"
-    monkeypatch.setattr(jevagent, "ToolBox", Box)
-    monkeypatch.setattr(profilehold, "wait_free", free)
-    monkeypatch.setattr(feeds.asyncio, "sleep", no_sleep)
-    assert asyncio.run(feeds.call(tool, {})) == '{"items": []}'
+    feeds, session = _shared_feed(monkeypatch)
+    profilehold.lend("brightspace", "code-77", seconds=0.2)
+    assert asyncio.run(feeds.call("mcp__brightspace__bs_whats_due", {})) == '{"items": []}'
+    assert session.calls == 1
+    profilehold._LENT.clear()
 
 
 def test_feed_read_gives_up_naming_the_holder(monkeypatch):
-    from inkbox_claude.gate import feeds
-
-    async def held(*a, **k):
-        return {"brightspace": ["code-77"]}
-
-    monkeypatch.setattr(profilehold, "wait_free", held)
+    feeds, session = _shared_feed(monkeypatch)
+    monkeypatch.setenv("GATE_PROFILE_WAIT_S", "0.1")
+    profilehold.lend("brightspace", "code-77", seconds=30)
     with pytest.raises(ValueError, match="code-77"):
         asyncio.run(feeds.call("mcp__brightspace__bs_whats_due", {}))
+    assert session.calls == 0
+    profilehold._LENT.clear()
