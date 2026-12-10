@@ -297,12 +297,13 @@ async def answer_tap(callback_id: str, text: str = "") -> None:
     await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
 
 
-async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
-    """One local image as a Telegram photo (a document when it is too big or too tall for a photo)."""
+async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+    """One local image as a Telegram photo (a document when it is too big or too tall for a photo).
+    Returns the message id when Telegram gives one."""
     from pathlib import Path as _P
     p = _P(path)
     if _intercept("sendPhoto", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
-        return
+        return None
     data = p.read_bytes()
     form = {"chat_id": str(chat_id)}
     if caption:
@@ -315,6 +316,10 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> None:
             raise RuntimeError(f"telegram sendPhoto failed ({r.status_code})")
         if not r.json().get("ok"):
             raise RuntimeError(f"telegram sendPhoto failed: {str(r.json())[:200]}")
+        try:
+            return int(r.json()["result"]["message_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
 
 
 async def send_document(chat_id: str, path: str) -> None:

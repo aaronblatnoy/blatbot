@@ -21,6 +21,7 @@ read from that connection (feeds.snapshot_text), with its age, so it can answer 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -223,6 +224,25 @@ def lend(server: str, to: str, seconds: float = LEND_GRACE_S) -> None:
     _LENT[server] = (time.monotonic() + seconds, to)
 
 
+@contextlib.asynccontextmanager
+async def borrowed(server: str, spec: Dict[str, Any], to: str, *, wait: Optional[float] = None):
+    """The gateway's own code (the school routine's quiz pages) drives the profile itself for a
+    moment: wait out any session holding it, close the gateway's own copy, and make every other
+    caller wait as if a session held it, until the block ends."""
+    wait = _setting_s("GATE_PROFILE_WAIT_S", 60.0) if wait is None else wait
+    held = await wait_free([server], timeout=wait, defs={server: spec})
+    if held:
+        raise RuntimeError(f"{PROFILE_IN_USE}: " + holder_text(held))
+    from .jevagent import pool
+    lend(server, to, seconds=3600.0)
+    try:
+        await pool().drop(server)
+        yield
+    finally:
+        if (_LENT.get(server) or (0, ""))[1] == to:
+            _LENT.pop(server, None)
+
+
 def _lent(server: str) -> Optional[str]:
     hit = _LENT.get(server)
     if not hit:
@@ -376,6 +396,38 @@ def _with_stored(res: Any, server: str, why: str, request_id: Optional[int]) -> 
     return tool_result(content, False)
 
 
+def ref_name(snapshot_text: str, ref: str) -> Optional[str]:
+    """The accessible name a snapshot reference points at, from a bs_browser_snapshot answer."""
+    try:
+        data = json.loads(snapshot_text)
+    except ValueError:
+        return None
+    data = data.get("data", data) if isinstance(data, dict) else {}
+    for r in (data.get("refs") or []) if isinstance(data, dict) else []:
+        if str(r.get("ref")) == str(ref):
+            return " ".join(str(x) for x in (r.get("role"), r.get("name")) if x)
+    return None
+
+
+async def _lms_refusal(server: str, spec: Dict[str, Any], name: str, args: Dict[str, Any], budget: float) -> str:
+    """The LMS browser's submit guard at the one shared connection: a click or key that names its target
+    only by a snapshot reference is looked up in a fresh snapshot first (callclass.lms_refusal)."""
+    from . import callclass
+    tool = f"mcp__{server}__{name}"
+    if callclass.server_of(tool) != callclass.LMS_SERVER:
+        return ""
+    refused = callclass.lms_refusal(tool, args)
+    if refused or name not in callclass.LMS_BROWSER_STEPS or not args.get("ref") or \
+            name in ("bs_browser_hover", "bs_browser_back"):
+        return refused
+    try:
+        snap = await shared_call(server, spec, "bs_browser_snapshot", {"max_chars": 100000}, wait=budget)
+        found = ref_name(result_text(snap), str(args.get("ref")))
+    except Exception:  # noqa: BLE001 - no snapshot, no way to name the target: refused below
+        found = None
+    return callclass.lms_refusal(tool, args, ref_name=found, ref_known=found is not None)
+
+
 def shared_server(server: str, spec: Dict[str, Any], *, request_id: Optional[int] = None) -> Dict[str, Any]:
     """An in-process MCP server for one run, named like the real one (its tools keep their
     mcp__<server>__ names), whose calls all go through the gateway's shared copy."""
@@ -389,6 +441,11 @@ def shared_server(server: str, spec: Dict[str, Any], *, request_id: Optional[int
         args = dict(getattr(params, "arguments", None) or {})
         budget = run_wait_s()
         started = time.monotonic()
+        refused = await _lms_refusal(server, spec, name, args, budget)
+        if refused:
+            logger.info("[profile] refused %s for run #%s: %s", name, request_id, refused)
+            return error_result(f"refused: {refused}. Submitting or confirming in the LMS is done only by "
+                                "the approved school submit, never by a run.")
         try:
             res = await asyncio.wait_for(shared_call(server, spec, name, args, wait=budget),
                                          budget + _setting_s("GATE_PROFILE_CALL_S", 45.0))

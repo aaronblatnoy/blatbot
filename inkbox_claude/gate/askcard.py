@@ -341,6 +341,10 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return {"kind": "calendar", "who": who, "fields": fields, "content": text_of("description")}
 
     # --- coursework ------------------------------------------------------------------------
+    from . import schoolwork
+    if tool == schoolwork.SUBMIT_TOOL:
+        # "school → <course>", the quiz and when it is due, then each question with its answer and why.
+        return schoolwork.describe(args)
     if short == "bs_submit_assignment":
         course = item.get("course_name") or args.get("course_name") or "the course"
         name = item.get("title") or args.get("assignment_name") or "the assignment"

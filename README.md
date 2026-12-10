@@ -61,7 +61,7 @@ A group's reply mode is checked before any of these run. In a mention-only room 
 
 Chat needs nothing more: the reply goes out. Work becomes a **request**, built by code from the sender's exact words, the conversation and the task's record, hashed when stored and checked again before it runs. No model paraphrases what will run.
 
-**Coursework due soon is always told.** Every coursework poll looks at everything it read: an item due within 36 hours with no record of being submitted is sent to me once, by code, on my updates channel (the item, its course and its due time), whatever triage said (`feeds.tell_due_soon`; what was told is kept in `feed_items` under `due_told`, so a later poll or a restart does not repeat it). On 2026-12-08 a quiz due the next night was triaged quiet twice ("days of lead time", then "already noted").
+**Coursework due soon is always told.** Every coursework poll looks at everything it read: an item due within 36 hours with no record of being submitted is sent to me once, by code, on my updates channel (the item, its course and its due time), whatever triage said (`feeds.tell_due_soon`; what was told is kept in `feed_items` under `due_told`, so a later poll or a restart does not repeat it). On 2026-12-08 a quiz due the next night was triaged quiet twice ("days of lead time", then "already noted"). An item the [school routine](#school) has on a card, has submitted, found already done or is preparing right now is never also told; a quiz it left alone is told with the reason ("Not started by me: it has a time limit (30 minutes).").
 
 ### One copy of a browser profile
 
@@ -199,7 +199,7 @@ I have two private chats with Blatbot, Telegram and iMessage, and they are one c
 
 A feed item used to end as a text asking what I wanted done. Now an item that needs a write is done up to its last step, and what I answer is whether that exact write may happen. The code is `gate/prepare.py` and the prepared branch of the permission hook in `gate/permhook.py`.
 
-**Triage.** One tool-less model call per batch returns a verdict for every item. `act`: one concrete write finishes it (a reply to a real person waiting on me, an answer to an unanswered invite, coursework due soon, a request in a work chat, a work item for an agent, a failed job to fix). `tell`: news with nothing to write, such as a grade or a schedule change; I get one short text. `skip`: newsletters, receipts, automated notices, threads I already answered, anything not mine. Each `act` also gets a kind (`reply`, `email`, `rsvp`, `submit`, `post`, `fix`, `agent`, `other`). Code then overrules the model where the facts are known: submitted or exempt coursework is skipped, a quiz or exam is only told, a dropbox assignment becomes `submit` only when it is due within 4 days and both the assignment tools and the file worker are available, and an agent or fix item is demoted to `tell` when nothing can run it. A malformed row costs only that row.
+**Triage.** One tool-less model call per batch returns a verdict for every item. `act`: one concrete write finishes it (a reply to a real person waiting on me, an answer to an unanswered invite, coursework due soon, a request in a work chat, a work item for an agent, a failed job to fix). `tell`: news with nothing to write, such as a grade or a schedule change; I get one short text. `skip`: newsletters, receipts, automated notices, threads I already answered, anything not mine. Each `act` also gets a kind (`reply`, `email`, `rsvp`, `submit`, `post`, `fix`, `agent`, `other`). Code then overrules the model where the facts are known: submitted or exempt coursework is skipped, a quiz is left to the [school routine](#school) (an exam is only told), a dropbox assignment becomes `submit` only when it is due within 4 days and both the assignment tools and the file worker are available, and an agent or fix item is demoted to `tell` when nothing can run it. A malformed row costs only that row.
 
 **The run.** Each `act` item becomes a request on a task named Prepared actions, started at once with no message to me. Its tools are the item's own account only (a reply to mail in one account loads that account's server, and the run is told which address the item arrived on), plus memory, stored files and web search. It reads the thread, the calendar, memory and files, drafts in my voice with any [learned notes](#learning-and-dreaming) that apply, and makes the one write that finishes the job. Drafting is cut off after `PREPARE_TIMEOUT_S` (900 s). At most `PREPARE_PER_HOUR` (6) runs start in a rolling hour; beyond that an item is only told. An item is prepared once, ever.
 
@@ -241,6 +241,42 @@ On iMessage the buttons are replaced by `#472 yes / no / edit: what to change`. 
 **Learning from refusals.** A source and kind I have declined or let lapse at least three times in 30 days, and never accepted, is demoted from `act` to `tell` until that changes. My edits teach it more than that; see [Learning and dreaming](#learning-and-dreaming).
 
 **Outcomes and rehearsal.** Every prepared action is a row in `prepared_actions` with an outcome: preparing, pending (asked), done (nothing needed asking), taken, declined, lapsed, failed or dropped (it failed the check twice). `POST /console/api/prepare/preview`, the console's Dry run, runs the real triage and a real drafting run against a throwaway in-memory store with sending disabled, and returns the verdicts, the tools the run used, the call it would have held, the check's verdict and the ask text (a draft that fails the check is shown as failed, never as an ask); with no items it reads the source's five newest. Nothing is recorded or sent. `POST /console/api/prepared/post` holds one exact message to a group chat the assistant already speaks in, named exactly, for my yes in the same way.
+
+## School
+
+A quiz is done up to its submit, put on one card, and submitted with one tap; the result comes back as a screenshot. The code is `gate/schoolwork.py` (the routine), `gate/quizpage.py` (the quiz pages) and a branch each in `manager.perform_confirmed`, `askcard.describe` and the feeds. It came from an evening when a short quiz was due at 11:59 PM, the assistant had seen it twice and said nothing, and the same steps were then done by hand.
+
+1. **Notice.** Every coursework poll hands its items to the routine (`schoolwork.on_poll`). Each quiz gets one row in `school_items`; nothing happens until it is due within the feed's due-soon window (`feeds.DUE_SOON`, 4 days), and a quiz first seen inside it is handled on that poll.
+2. **Check.** The quiz's own summary page is read: time limit, attempts allowed and completed, whether an attempt is open. A quiz already completed is dropped silently. The LMS connection's generic browser tools refuse every quiz page on purpose, so this is the one narrow way in: `quizpage.py`, run as its own process under the connection's own Python with one fixed operation per run (`status`, `open`, `fill`, `submit`). For each one the gateway closes its own copy of the connection and every other caller waits (`profilehold.borrowed`); the profile's lock file is taken before the browser starts.
+3. **Prepare, never past the submit.** Only a quiz with unlimited attempts and no time limit is started before my yes: the attempt is opened (starting it costs nothing), every question is read, the strongest model (`SCHOOL_MODEL`, opus) works the answers out twice independently, a third pass settles any question the two disagree on, and a numeric answer's arithmetic is recomputed by code (a plain arithmetic expression the model gives, evaluated here; if it does not come to the number in the chosen option the question is answered again). The answers are selected and saved in the attempt and read back; nothing is submitted. A quiz that is timed, limits attempts, asks for a password, is proctored or needs a lockdown browser, is named like an exam, midterm or final, or has questions that are not single choice (a picture, free text, more than one page) is never answered by code: it is left to the 36-hour notice, which says why.
+4. **One card.** The submit is held as one prepared write (`mcp__host__submit_quiz`) and goes to Telegram:
+
+```
+school → Intro to Widgets
+Practice Set 3
+due Thu 12/10 11:59 PM
+Why: Attempts unlimited, no time limit. The answers are saved in attempt 1 and not submitted; approving submits them.
+
+1. Which part turns first
+→ The gear
+The gear meshes with the crank, so it moves before the others.
+
+2. Value of the widget
+→ V = (.5*40+.5*80)/.1 = $600
+Expected earnings of 60 a year divided by the 10% rate.
+
+#812
+[ Approve ]  [ Reject ]
+```
+
+   There is no Always button: a submit is in the always-held class. The card lives until the quiz's deadline, not `PREPARE_EXPIRE_HOURS`. An item with a card never also gets the 36-hour notice, and the feed's triage leaves quizzes to the routine.
+5. **Approve submits; nothing else can.** `schoolwork.perform_submit` is the only code that presses Submit Quiz and its confirmation, once, after checking that the deadline has not passed and that the attempt still holds exactly the answers the card showed. A run never can: every LMS browser call that would press a Submit or confirmation control (by its name, by a snapshot reference whose name is looked up at the shared connection first, Enter, typing with submit, or page scripts) is refused outright by code, for anyone's request (`callclass.lms_refusal`, enforced in `permhook.decide` and in `profilehold.shared_server`). Reject leaves the attempt as it is and says nothing more.
+6. **Proof.** The result page is read (score, attempt count), screenshotted, and sent to me as one photo with one line: `Practice Set 3. Submitted Thu 12/10 9:36 PM. Score 2 / 2 - 100 %.` A submit that does not go through says exactly what happened and what state the quiz is in ("the saved answers are not the ones on the card"; "the attempt is still open with the saved answers, not submitted"), and one cut off by a restart reads the quiz afterwards and says whether it went in.
+7. **Once.** Every step claims the quiz's row first, so the next poll or a restart never repeats one; a preparation that died with the process is picked up again after 20 minutes, at most three times.
+
+**The LMS browser for runs.** Runs also get the connection's browser tools, classed by code: opening a page, reading it and taking a screenshot are reads (`brightspace_read`); clicking, selecting and typing are steps (`brightspace_act`); pressing any Submit or confirmation control is refused, as above. The connection itself still refuses quiz pages to these tools.
+
+Off for a bot with no LMS connection (Gondroid), and with `SCHOOL_ROUTINE` off. Slice 2 (timed or limited quizzes, where approving means start, answer and submit in one go, and assignments with their built file on the card) is not in this one.
 
 ## Work and code
 
@@ -547,6 +583,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/handoff.py` | a coding run's finding that the change is data (or in another repo) carried on as a held data change, and remembered per app |
 | `inkbox_claude/gate/agentmux.py`, `agenthook.py` | Coding agents inside named tmux sessions: start, read-back, guard hook, restart pick-up, clean-up |
 | `inkbox_claude/gate/prepare.py`, `feeds.py`, `feedspecs.py` | Prepared actions: triage, the drafting run, the held write and its ask; the polled feeds; sources defined as data |
+| `inkbox_claude/gate/schoolwork.py`, `quizpage.py` | School: a quiz checked, answered and saved, put on one card, submitted on Approve, and the result's screenshot back; the quiz pages, driven in their own process |
 | `inkbox_claude/gate/referent.py` | Which ask card my words are about (the card I replied to, or the newest card in my chat), drafts of a held email, and "where is the draft" |
 | `inkbox_claude/accountledger.py`, `mailledger.py`, `gate/tgsend.py`, `gate/signature.py` | The work-team chat and mail ledgers, the owner-account Telegram send, the work mail signature |
 | `inkbox_claude/gate/workers.py`, `workactions.py` | The sandboxed file worker and `start_agent` |

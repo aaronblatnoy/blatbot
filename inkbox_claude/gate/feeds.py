@@ -577,7 +577,11 @@ async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float
         return 0
     store = manager.store
     told = 0
+    from . import schoolwork
     for it in due_soon(items, now):
+        if schoolwork.owned(store, it):
+            # On a card, submitted, already done, or being prepared now: never also this notice.
+            continue
         ident = digest([it.get('course_id'), it.get('item_id') or it.get('id') or it.get('assignment_id')
                         or it.get('title'), it.get('due_date') or it.get('when')])
         with store._lock:
@@ -591,12 +595,24 @@ async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float
                               (DUE_TOLD, ident, now, lookahead._clip(str(it.get('title') or ''), 240)))
             store._db.commit()
         try:
-            await manager.send_to_approver(due_text(it, now), kind='proactive')
+            text = due_text(it, now)
+            left = schoolwork.left_reason(store, it)
+            if left:
+                text += '\nNot started by me: ' + left
+            await manager.send_to_approver(text, kind='proactive')
             told += 1
             logger.info('[feeds] told the owner about coursework due within 36 hours')
         except Exception as exc:  # noqa: BLE001
             logger.warning('[feeds] due-soon notice failed (%s)', type(exc).__name__)
     return told
+
+
+async def _school(manager: Any, source: str, items: list[dict], now: float) -> None:
+    from . import schoolwork
+    try:
+        await schoolwork.on_poll(manager, source, items, now)
+    except Exception as exc:  # noqa: BLE001 - the routine never costs the feed its poll
+        logger.warning('[feeds] school routine failed (%s)', type(exc).__name__)
 
 
 class Feeds:
@@ -636,6 +652,8 @@ class Feeds:
                 fresh_count = await submit(self.manager, source.name, items, now=now,
                                            seed=previous.get('last_ok') is None)
                 save_snapshot(self.store, source.name, items, now)
+                # Quizzes go to the school routine first (a card replaces the 36-hour notice).
+                await _school(self.manager, source.name, items, now)
                 await tell_due_soon(self.manager, source.name, items, now)
                 self.save(source.name, last_ok=now, last_error='', failures=0,
                           last_new_at=now if fresh_count and previous.get('last_ok') is not None else previous.get('last_new_at'))
@@ -646,6 +664,9 @@ class Feeds:
                 logger.warning('[feeds] %s failed (%s)', source.name, type(exc).__name__)
 
     async def loop(self) -> None:
+        from . import schoolwork
+        if settings.get('GATE_FEEDS') and not os.getenv('PYTEST_CURRENT_TEST'):
+            schoolwork.LIVE = True      # the live feed loop: the school routine may use the real quiz pages
         started = time.time()
         gate = asyncio.Semaphore(CONCURRENCY)
 

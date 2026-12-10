@@ -1434,6 +1434,11 @@ scopes:
     - bs_whoami
     - bs_auth_status
     - bs_classlist
+    # The page itself (the connection refuses every quiz page): opening, reading, a screenshot.
+    - bs_browser_navigate
+    - bs_browser_snapshot
+    - bs_browser_screenshot
+    - bs_browser_wait_for
   brightspace_act:
     description: 'act in Aaron''s NYU Brightspace: submit an assignment, post or reply in a discussion, mark complete,
       create a calendar event, pin a course, dismiss an announcement (submitting and posting need Aaron''s yes)'
@@ -1453,6 +1458,15 @@ scopes:
     - bs_dismiss_announcement
     - bs_create_calendar_event
     - bs_download_*
+    # Steps on a page. Pressing a Submit or confirmation control is refused to every run by code
+    # (callclass.lms_refusal); only the school routine's approved submit does that.
+    - bs_browser_click
+    - bs_browser_select
+    - bs_browser_fill
+    - bs_browser_type
+    - bs_browser_press
+    - bs_browser_hover
+    - bs_browser_back
   coolify_read:
     description: 'read the main Coolify: infrastructure overview, apps, services, databases, deployments, logs,
       env var names, health, docs'

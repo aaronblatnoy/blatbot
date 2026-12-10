@@ -82,7 +82,8 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 # someone made, so it always goes at once.
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
-_TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key"})
+_TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
+                                 "photo_caption"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -3645,7 +3646,7 @@ class GateSessionManager:
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
                                quiet: Optional[bool] = None, unprompted: bool = False,
-                               topic: str = "") -> None:
+                               topic: str = "", images: Optional[List[str]] = None) -> None:
         """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
         channel, a reply to what he just said on the channel he said it on, anything else on
         the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
@@ -3673,6 +3674,11 @@ class GateSessionManager:
             extra["generated_files"] = attach
             if named:
                 text += "\n\nFiles above the attachment cap: " + ", ".join(named)
+        if images:
+            # A screenshot: on Telegram one photo with the text as its caption (gateway).
+            extra["generated_images"] = [str(p) for p in images]
+            if len(images) == 1 and len(text) <= 1000:
+                extra["photo_caption"] = True
         where = ownerroute.pick(self, ask=bool(ask), channel=channel, unprompted=unprompted)
         plain_text = text           # the iMessage form, for a fallback
         if buttons and not ask and where == "telegram":
@@ -4800,7 +4806,7 @@ class GateSessionManager:
             return
         prepared = bool(c.get("prepared"))
         agent = c.get("tool") == "mcp__host__start_agent"
-        from . import codework
+        from . import codework, schoolwork
         merge = c.get("tool") == codework.MERGE_TOOL
         if prepared:
             waiting, ended = self._waits_on(req)
@@ -4839,6 +4845,14 @@ class GateSessionManager:
                     status = await codework.perform_merge(self, req, c["args"])
                 except Exception as exc:
                     status = {"ok": False, "error": f"The merge failed ({type(exc).__name__})."}
+            elif c["tool"] == schoolwork.SUBMIT_TOOL:
+                # The quiz submit: only this code presses Submit, after re-checking the deadline and
+                # that the attempt holds exactly the answers on the card (gate/schoolwork.py).
+                try:
+                    status = await schoolwork.perform_submit(self, req, c["args"])
+                except Exception as exc:
+                    status = {"ok": False, "error": f"the submit failed ({type(exc).__name__})",
+                              "school_state": "unknown; check the quiz before the deadline"}
             elif c["tool"] == outcomes.SEND_TOOL:
                 said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
                 sent = said.startswith(("Sent to", "Queued for"))
@@ -4857,6 +4871,10 @@ class GateSessionManager:
         result = _clean_result(status.get("summary") or status.get("error") or "")
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
                        state="open" if req.schedule_id else ("done" if ok else "failed"))
+        if c and c.get("tool") == schoolwork.SUBMIT_TOOL:
+            # The result page's screenshot with one line, or exactly what went wrong.
+            await schoolwork.after_submit(self, req, status, ok)
+            return
         if agent:
             from .workactions import send_files
             await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
@@ -4929,7 +4947,11 @@ class GateSessionManager:
         if "prepare" in (req.status or {}):
             from . import prepare
             d = (decision or "").strip().lower()
-            if time.time() - req.updated_at >= float(_settings.get("PREPARE_EXPIRE_HOURS")) * 3600:
+            from . import schoolwork
+            school_lapsed = schoolwork.lapsed(req)
+            # A school card lives until its deadline; every other prepared ask for PREPARE_EXPIRE_HOURS.
+            if school_lapsed or (school_lapsed is None and
+                                 time.time() - req.updated_at >= float(_settings.get("PREPARE_EXPIRE_HOURS")) * 3600):
                 self.store.set_state(req.id, "expired")
                 prepare.record(self.store, req.id, "lapsed")
                 await self.card_outcome(req.id, "Expired. Nothing was sent.")

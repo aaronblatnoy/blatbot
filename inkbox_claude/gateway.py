@@ -5189,6 +5189,11 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
+            photos = list(meta.get("generated_images") or [])
+            if meta.get("photo_caption") and len(photos) == 1 and not meta.get("telegram_buttons"):
+                # One screenshot with its one line, as a single message (the school routine's proof).
+                message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content)
+                return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             message_id = await telegram.send_message(
                 tg_chat, content if meta.get("_prepared_exact") else strip_markdown(content),
                 buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")))
