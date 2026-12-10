@@ -63,11 +63,13 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     req, _ = make_request(manager)
     req = asyncio.run(park(manager, req))
     text = manager.send_to_approver.call_args.args[0]
-    lines = ownertext.unfold(text).split('\n')
-    assert lines[0] == 'email → dana@example.org'
-    assert 'Re: Review the outline' in lines and 'cc team@example.org' in lines and 'same thread' in lines
-    assert any(ln.startswith('Why: Dana Whitfield wrote') for ln in lines)
-    assert text.endswith('\n\nThe outline looks good.\n\nBest,\nAaron')
+    # Opened: where it goes, the exact email, then the email that triggered it (no "Why:").
+    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
+    assert lines[:8] == ['📧 dana@example.org', 'Re: Review the outline', 'cc team@example.org', '',
+                         'The outline looks good.', '', 'Best,', 'Aaron']
+    assert lines[9].startswith('📧 Dana Whitfield · Example Mail')
+    assert lines[10:] == ['> Review the outline', '>', '> Could you review it today?']
+    assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
         assert raw not in text
@@ -90,10 +92,10 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'end_time': '2026-12-10T11:00:00-05:00', 'attendees': ['casey@example.org', 'jordan@example.org'],
         'add_google_meet': True, 'description': 'Second round with the team.',
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
-    lines = ownertext.unfold(text).split('\n')
-    assert lines[0] == 'calendar → casey@example.org, jordan@example.org'
-    assert 'Round 2 interview' in lines and 'Thu 12/10 10:30 AM → 11:00 AM ET' in lines and 'Meet: yes' in lines
-    assert text.endswith('Second round with the team.')
+    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
+    assert lines[0] == '📅 casey@example.org, jordan@example.org'
+    assert lines[1:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
+                          'Second round with the team.', '']
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
 
@@ -110,10 +112,14 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
             'when': '2026-12-09T02:10:00+00:00', 'detail': 'Deck Club\n[21:09] Dana Whitfield: can you send the deck tonight?'}
     text = card_for(manager, 'mcp__host__telegram_send', {'chat': '-100555', 'text': 'Sending it now.'},
                     source='corgi_chat', item=item)
-    assert text.split('\n')[0] == 'Telegram → Deck Club'
-    assert 'from your Telegram' in text and text.endswith('Sending it now.')
+    from inkbox_claude import telegram
+    rest, _ = askcard.deliverable(text, 1, 'telegram')
+    assert telegram.to_html(rest).split('\n') == [
+        '<b>💬 Deck Club</b>', '<blockquote>Sending it now.</blockquote>',
+        '<i>Dana Whitfield · Deck Club · Tue 12/8 9:10 PM</i>',
+        '<blockquote>can you send the deck tonight?</blockquote>']
+    assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
-    assert 'Why: Dana Whitfield wrote “can you send the deck tonight?” (Telegram, Tue 12/8 9:10 PM).' in text
 
 
 def test_merge_and_agent_cards():
@@ -145,9 +151,9 @@ def test_cards_stay_short(manager):
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
-    assert head.startswith('agent → corgi-crm\nVerify the activities-tab fix worked for Pete.\nWhy: ')
-    assert len(head) <= askcard.REST_LIMIT
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Brief']
+    assert head.startswith('🤖 corgi-crm\nVerify the activities-tab fix worked for Pete.\n📧 Dana Whitfield')
+    assert len(head) <= askcard.CARD_REST_LIMIT
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
     full = askcard.full_text(card)
     assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
 
@@ -164,7 +170,12 @@ def test_why_comes_from_the_run_when_it_states_it(manager):
     assert 'why_next' not in manager.store.get_request(req.id).status['prepare']
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
     text = manager.send_to_approver.call_args.args[0]
-    assert 'Why: Dana asked for review today (her email, 12/8). Calendar is free.' in text
+    # The card quotes the email that triggered it instead of the run's sentence; the sentence is
+    # shown only on a card with no trigger (Aaron, 2026-12-10: no "Why:" paraphrase).
+    assert 'Why' not in text and 'Could you review it today?' in text
+    no_trigger = SimpleNamespace(id=5, status={'confirm': {}}, original_message='Nobody asked for this.')
+    card = asyncio.run(askcard.held_card(None, no_trigger, {'tool': WRITE, 'args': ARGS, 'why': held['why']}))
+    assert 'Dana asked for review today (her email, 12/8). Calendar is free.' in card and 'Why:' not in card
 
 
 def test_prepare_prompt_asks_for_the_why():
@@ -187,11 +198,11 @@ def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
     assert tg == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Details']
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
     im, none = askcard.deliverable(text, 9, 'imessage')
     assert im == ownertext.unfold(text) and none is None
     q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
-    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['Details']
+    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['More']
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')

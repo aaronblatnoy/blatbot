@@ -3168,11 +3168,12 @@ class GateSessionManager:
             from . import codework
             text = codework.add_session_line(text)
         owner_reply = not exact and bool(meta.get("_owner_reply")) and not meta.get("_reply_shaped")
-        if not exact and self._is_owner_target(target, meta):
+        if not exact and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
             # Aaron, 2026-11-18: no decorative symbols in anything Blatbot sends him.
-            # An ask card keeps its "kind → who" arrow (askcard.py); a reply keeps its
-            # bullets and dot separators (replystyle.py); every other ornament goes.
-            keep = "→" if meta.get("ask_request_id") else ("•·" if owner_reply else "")
+            # A reply keeps its bullets and dot separators (replystyle.py); every other
+            # ornament goes. An ask card keeps its marks (its icon, "·", the words quoted as
+            # written), on Telegram and iMessage alike: the layout Aaron asked for on 2026-12-10.
+            keep = "•·" if owner_reply else ""
             text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) in keep else "",
                                              text).replace(" \n", "\n")
         if owner_reply:

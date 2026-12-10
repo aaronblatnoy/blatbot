@@ -171,13 +171,50 @@ _QUOTE_RE = re.compile("\ue000([^\ue000\ue001]*)\ue001")
 _MIN_QUOTE = 80          # a quote cut shorter than this is left out instead
 
 
+# ---- an ask card's own markup -----------------------------------------------------------------
+# An ask card (askcard.py) is laid out with bold, italic and quoted blocks. They are marked in the
+# text by private-use characters, so the text stays one plain string through the outbox, and only
+# here become Telegram HTML (parse_mode=HTML), with every character of the text itself escaped.
+# QUOTE_START ... QUOTE_END on a card is an expandable quote.
+BOLD = ("", "")
+ITALIC = ("", "")
+BLOCK = ("", "")
+CARD_MARKS = ""
+# Other private-use characters askcard / ownertext use inside a card's text (never shown).
+_HIDDEN = ""
+_TAGS = {BOLD[0]: "<b>", BOLD[1]: "</b>", ITALIC[0]: "<i>", ITALIC[1]: "</i>",
+         BLOCK[0]: "<blockquote>", BLOCK[1]: "</blockquote>",
+         QUOTE_START: "<blockquote expandable>", QUOTE_END: "</blockquote>"}
+
+
+def is_card(text: Any) -> bool:
+    """Whether a text carries an ask card's markup (it then goes out as HTML)."""
+    return any(c in str(text or "") for c in CARD_MARKS)
+
+
+def to_html(text: str) -> str:
+    """A card's text as Telegram HTML: the markup characters become tags, everything else is
+    escaped, so no word in it (a draft, someone's message) can change how the card looks."""
+    import html as _html
+    out = []
+    for piece in re.split("([-])", str(text or "")):
+        if piece in _TAGS:
+            out.append(_TAGS[piece])
+        elif piece:
+            out.append(_html.escape(piece.translate({ord(c): None for c in _HIDDEN}), quote=False))
+    return "".join(out)
+
+
 def _u16(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
 def visible(text: str) -> str:
-    """The text as it reads, without the quote markers."""
-    return str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+    """The text as it reads, without the quote markers or a card's markup."""
+    text = str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+    if any(c in text for c in CARD_MARKS + _HIDDEN[1:]):
+        text = text.translate({ord(c): None for c in CARD_MARKS + _HIDDEN[1:]})
+    return text
 
 
 def cut_words(text: str, units: int) -> str:
@@ -231,7 +268,10 @@ def render(text: str) -> Tuple[str, list]:
 
 def chunks(text: str) -> list:
     """A text cut at Telegram's length cap on line breaks, as send_message sends it. A text with a
-    quoted block is fitted to one message first (its quote cut or left out)."""
+    quoted block is fitted to one message first (its quote cut or left out). An ask card is built
+    to fit one message and is never cut (askcard.py)."""
+    if is_card(text):
+        return [str(text).strip()] if str(text or "").strip() else []
     text = fit((text or "").strip())
     if _QUOTE_RE.search(text):
         return [text]
@@ -259,12 +299,16 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
     first: Optional[str] = None
     last: Optional[str] = None
     for n, part in enumerate(parts):
-        part, ents = _html_entities(part) if html else render(part)
-        payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+        if is_card(part):
+            payload = {"chat_id": chat_id, "text": to_html(part), "parse_mode": "HTML",
+                       "disable_web_page_preview": True}
+        else:
+            part, ents = _html_entities(part) if html else render(part)
+            payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+            if ents:
+                payload["entities"] = ents
         if silent:
             payload["disable_notification"] = True
-        if ents:
-            payload["entities"] = ents
         if buttons and n == len(parts) - 1:
             payload["reply_markup"] = {"inline_keyboard": buttons}
         result = await _call("sendMessage", payload)
@@ -284,7 +328,18 @@ async def edit_message(chat_id: str, message_id: str, text: str, buttons: Option
                        html: bool = False) -> None:
     """Replace one message's text. Without `buttons` its buttons are dropped (a card that has been
     answered); with them they are replaced (a card opened or folded by its Details button). A
-    quoted block in it stays an expandable quote, cut further if the outcome line needs the room."""
+    quoted block in it stays an expandable quote, cut further if the outcome line needs the room.
+    An ask card is edited as HTML (its outcome line appended to it is escaped like the rest)."""
+    if is_card(text):
+        payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": to_html(text),
+                   "parse_mode": "HTML", "disable_web_page_preview": True,
+                   "reply_markup": {"inline_keyboard": buttons or []}}
+        try:
+            await _call("editMessageText", payload)
+        except RuntimeError as exc:
+            if "message is not modified" not in str(exc):
+                raise
+        return
     clean, ents = _html_entities(text) if html else render(fit(text))
     if len(clean) > MAX_LENGTH:
         clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])

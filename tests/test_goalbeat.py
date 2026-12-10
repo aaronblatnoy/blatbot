@@ -126,7 +126,9 @@ def test_due_goal_runs_through_prepared_path_and_its_write_is_held(manager):
     req = manager.store.get_request(rid)
     assert req.state == 'pending'
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('email → dana@example.org\n') and 'Why: Goal: Dana signs in.' in text
+    from inkbox_claude import telegram
+    shown = telegram.visible(text)
+    assert shown.startswith('📧 dana@example.org\n') and '\n🎯 Goal\nDana signs in' in shown
     assert ARGS['body'] in text
     g = goals.get(manager.store, g['id'])
     assert g['status'] == 'waiting' and g['ask_request_id'] == rid
