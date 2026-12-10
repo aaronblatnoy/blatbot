@@ -5,6 +5,7 @@ change the card), on iMessage as a short quoted block; never cutting the draft. 
 and example.com addresses only."""
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -119,7 +120,7 @@ def test_mail_ask_card_shows_the_email_between_why_and_draft(manager, mailbox):
     assert quote.startswith('Dana Whitfield, Tue 12/8 9:14 PM\n\nHi Aaron,')
     assert 'Review the outline' not in quote               # the card's own subject, not repeated
     assert 'Here is our offer' not in quote and '555 0100' not in quote
-    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert not re.search(r'(?m)^#\d+ yes', text)
 
 
 def test_a_different_subject_is_shown_in_the_quote(manager, mailbox):
@@ -135,11 +136,11 @@ def test_telegram_card_is_an_expandable_quote_and_nothing_in_the_email_formats(m
     tg, markup = askcard.deliverable(text, req.id, 'telegram')
     clean, ents = telegram.render(telegram.fit(tg))
     assert QS not in clean and QE not in clean and markup
-    quotes = [e for e in ents if e['type'] == 'expandable_blockquote']
-    assert len(quotes) == 1
-    shown = clean.encode('utf-16-le')[quotes[0]['offset'] * 2:(quotes[0]['offset'] + quotes[0]['length']) * 2].decode('utf-16-le')
-    assert shown.startswith('Dana Whitfield') and 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in shown
-    assert ARGS['body'] not in shown and clean.endswith(f'{ARGS["body"]}\n\n#{req.id}')
+    assert not [e for e in ents if e['type'] == 'expandable_blockquote']
+    assert clean.splitlines()[0] == 'email → dana@example.org' and clean.splitlines()[1].startswith('Why: ')
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Details']
+    full = askcard.full_text(text)
+    assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in full and ARGS['body'] in full
 
 
 def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypatch):
@@ -169,7 +170,8 @@ def test_huge_email_is_cut_at_a_word_and_the_draft_is_whole(manager, mailbox):
     assert quote.endswith('lorem…') and len(quote) <= askcard.QUOTE_BUDGET
     tg, _ = askcard.deliverable(text, req.id, 'telegram')
     clean, _ = telegram.render(telegram.fit(tg))
-    assert len(clean) <= telegram.MAX_LENGTH and ARGS['body'] in clean and clean.endswith(f'#{req.id}')
+    assert len(clean) <= askcard.REST_LIMIT and ARGS['body'] not in clean
+    assert ARGS['body'] in askcard.full_text(text)
     assert len(telegram.chunks(tg)) == 1
 
 
@@ -221,7 +223,7 @@ def test_imessage_ask_gets_a_short_quoted_block(manager, mailbox):
     assert quoted[0] == '> Dana Whitfield, Tue 12/8 9:14 PM' and '> Yes we accept.' in quoted
     assert sum(len(q) for q in quoted) < askcard.QUOTE_PLAIN + 60
     assert im.index('\nWhy: ') < im.index('> Dana') < im.index(ARGS['body'])
-    assert im.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert not re.search(r'(?m)^#\d+ yes', im)
 
 
 def test_patient_data_words_keep_the_email_off_the_card(manager, mailbox):
@@ -267,7 +269,7 @@ def test_tap_edits_the_card_from_its_sent_text_with_the_quote(cards, mailbox):
     out = asyncio.run(askcard.tap(cards, tap_of(req.id, 'no', text=plain)))
     assert out['result'] == 'rejected'
     edits = [e for e in cards.calls['edits'] if e[1] == '55']
-    assert edits and QS in edits[0][2] and QE in edits[0][2]
+    assert edits and QS not in edits[0][2] and QE not in edits[0][2]
     assert edits[0][2].startswith(body) and 'Rejected' in edits[-1][2]
 
 
@@ -276,7 +278,7 @@ def test_settle_keeps_the_quote_on_the_card(cards, mailbox):
     deliver_card(cards, req.id, text)
     assert asyncio.run(askcard.settle(cards, req.id, 'Withdrawn. Nothing was sent.'))
     edited = cards.calls['edits'][-1][2]
-    assert QS in edited and edited.endswith('Withdrawn. Nothing was sent.')
+    assert QS not in edited and edited.endswith('Withdrawn. Nothing was sent.')
 
 
 def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, mailbox):
@@ -288,8 +290,8 @@ def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, 
     before = json.dumps(manager.store.get_request(req.id).status, sort_keys=True)
     sends = manager.send_to_approver.call_count
     out = asyncio.run(askcard.dry_render(manager, req.id))
-    assert any(e['type'] == 'expandable_blockquote' for e in out['entities'])
-    assert 'we accept the offer' in out['telegram'] and QS not in out['telegram']
+    assert not any(e['type'] == 'expandable_blockquote' for e in out['entities'])
+    assert 'we accept the offer' not in out['telegram'] and QS not in out['telegram']
     assert '> Dana Whitfield' in out['imessage'] and out['buttons']
     assert json.dumps(manager.store.get_request(req.id).status, sort_keys=True) == before
     assert manager.send_to_approver.call_count == sends

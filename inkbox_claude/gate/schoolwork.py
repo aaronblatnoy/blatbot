@@ -1091,4 +1091,4 @@ async def dry_card(manager: Any, item: Dict[str, Any], questions: List[Dict[str,
     text = await prep.ask_text(manager, req, confirm)
     tg, markup = askcard.deliverable(text, 0, "telegram")
     shown, _entities = telegram.render(telegram.fit(tg))
-    return {"answers": answers, "card": re.sub(r"\n#0$", "\n#N", shown), "buttons": markup, "held": held}
+    return {"answers": answers, "card": shown, "buttons": markup, "held": held}

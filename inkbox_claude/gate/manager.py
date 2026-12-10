@@ -83,7 +83,7 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
-                                 "photo_caption"})
+                                 "photo_caption", "card_more"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -3118,6 +3118,8 @@ class GateSessionManager:
         request (runguard) to anyone but Aaron is not sent but held for his exact yes
         (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
         exact = bool(meta.get("_prepared_exact"))
+        # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
+        text = ownertext.unfold(text)
         if not exact:
             text = wording.plain_dashes(text)
         if mode != "email" and not exact:
@@ -3686,8 +3688,8 @@ class GateSessionManager:
         if buttons and not ask and where == "telegram":
             extra["telegram_buttons"] = buttons
         if ask:
-            # An ask goes to one place, never both (askcard.channel): on Telegram as a card with
-            # Approve and Reject, on iMessage ending with its "#N yes / no" line.
+            # An ask goes to one place, never both (askcard.channel): on Telegram as a short card
+            # with Approve and Reject (and Details for the rest), on iMessage as one whole text.
             from . import askcard
             req = self.store.get_request(int(ask))
             held_call = ((req.status or {}).get("confirm") or {}) if req is not None else {}
@@ -3695,8 +3697,10 @@ class GateSessionManager:
             from . import alwaysrules
             always = held and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
                 held_call["tool"], held_call.get("args") or {})
+            answer = askcard.wants_words(req)
+            full = askcard.full_text(text) if where == "telegram" else ""
             plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held)
-            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always)
+            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer)
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -3706,6 +3710,8 @@ class GateSessionManager:
                     await askcard.settle(self, int(ask), "Replaced by the newer card below.")
                 extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
+                if full:
+                    extra["card_more"] = full
                 if req is not None:
                     extra["card_hash"] = askcard.card_hash(req)
         chats = ownerroute.targets(self)
@@ -4484,8 +4490,7 @@ class GateSessionManager:
             self.task_note(req, "request", "Waiting on Aaron to merge " + str(c["args"].get("pr") or ""),
                            state="waiting_aaron")
             from . import askcard
-            await self.send_to_approver(await askcard.held_card(self, req, c) + "\n\n"
-                                        + ownertext.reply_handle(req.id, edit=True),
+            await self.send_to_approver(await askcard.held_card(self, req, c),
                                         kind="approval", ask=req.id, exact=True)
             return
         if c.get("tool") == "mcp__host__start_agent" and not c.get("prepared"):
@@ -4493,7 +4498,7 @@ class GateSessionManager:
             self.store.set_state(req.id, "pending", status=status)
             self.store.set_thread(req.chat_id, "awaiting_aaron")
             req.status = {**(req.status or {}), **status}
-            await self.send_to_approver(await askcard.held_card(self, req, c) + "\n\n" + ownertext.reply_handle(req.id),
+            await self.send_to_approver(await askcard.held_card(self, req, c),
                                         kind="approval", ask=req.id, exact=True)
             return
         if c.get("prepared"):
@@ -4529,9 +4534,10 @@ class GateSessionManager:
         if pointless and await self._refuse_pointless(req, status, pointless):
             return
         if schedule_title:
-            card = card.replace("\nWhy: ", f"\nschedule {schedule_title}\nWhy: ", 1) if "\nWhy: " in card \
-                else card + f"\n\nschedule {schedule_title}"
-        full_text = card + "\n\n" + ownertext.reply_handle(req.id, edit=c.get("kind") == "send")
+            # Behind the tap with the rest of the card's detail, never on the card at rest.
+            sep = "\n\n" if ownertext.DETAIL in card else "\n\n" + ownertext.DETAIL
+            card = card + sep + f"schedule {schedule_title}"
+        full_text = card
         schedule = self.store.get_schedule(req.schedule_id) if req.schedule_id else None
         if schedule is not None:
             # A held call that belongs to a scheduled run asks on that
@@ -5264,16 +5270,17 @@ class GateSessionManager:
         return head + "\n\n" + self._which_lines(pending)
 
     def _which_lines(self, pending: List[Request]) -> str:
-        """Open asks, one per line: its #N, who, and their words."""
+        """Open asks, one per line, by name: who and their words, never a number (Aaron,
+        2026-12-10: "we don't need #N with this cadence")."""
         lines = []
         for p in sorted(pending, key=lambda r: r.id, reverse=True)[:6]:
             held = (p.status or {}).get("held_message") or {}
             if held:
-                lines.append(f"#{p.id} The message to {held.get('label') or 'someone'}")
+                lines.append(f"The message to {held.get('label') or 'someone'}")
                 continue
             who = self._ask_who(p)
             words = ownertext.one_line(self._ask_words(p), 70)
-            lines.append(f"#{p.id} {who}: “{words}”" if words else f"#{p.id} {who}")
+            lines.append(f"{who}: “{words}”" if words else who)
         return "\n".join(lines)
 
     # Tapbacks that answer an ask. Aaron, 2026-12-04: "is there a way for the imessages
@@ -6970,8 +6977,8 @@ class GateSessionManager:
         left = max(1, int(round((EXPIRE_SECONDS - waiting) / 3600)))
         body = ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=question, limit=200)
-        handle = ownertext.reply_handle(req.id, answer=answer)
-        return f"Still waiting on you\n\n{body}\n\nExpires in about {left} hours.\n\n{handle}"
+        del answer      # no reply line any more; a tap, tapback or inline reply answers it
+        return f"Still waiting on you\n\n{ownertext.unfold(body)}\n\nExpires in about {left} hours."
 
     async def _deliver_followup_text(self, row: Dict[str, Any], original: Request, message: str,
                                      *, kind: str = "reply") -> None:

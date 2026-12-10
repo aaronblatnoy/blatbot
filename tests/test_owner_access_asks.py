@@ -149,9 +149,8 @@ def test_an_access_ask_ends_with_a_plain_yes_or_no_question_and_no_ids(tmp_path)
         status = {"access_request": {"scopes": ["calendar"], "why": "To see the meeting times."}}
         assert await m.handle_access_ask(req, status) is None
         ask = [t for t in to_aaron(sent) if "Dana Whitfield" in t][-1]
-        # The "#N yes / no" line closes it again (Aaron, 2026-12-07); the question sits right above.
-        question, handle = ask.rstrip().rsplit("\n\n", 1)
-        assert handle == f"#{req.id} yes / no", ask
+        question = ask.rstrip()
+        assert not re.search(r"(?m)^#\d+ yes", ask)
         last = question.splitlines()[-1]
         assert last.startswith("Let Blatbot ") and last.endswith(" for this?")
         assert not IDS.search(question) and "—" not in ask

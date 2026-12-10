@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -66,7 +67,7 @@ def test_pass_sends_numbered_offers_to_aaron_only(tmp_path):
         texts = [t for _, t, _, _ in sent]
         assert len(texts) == 2
         for sid, text, (_, _, _, meta) in zip(out["sent"], texts, sent):
-            assert text.endswith(f"#{sid} yes / no") and meta.get("ask_request_id") == sid
+            assert not re.search(r"(?m)^#\d+ yes", text) and meta.get("ask_request_id") == sid
             assert "[" not in text and "STATUS" not in text
             assert m.store.get_request(sid).state == sg.SUGGESTED
         assert all(target == f"imessage:{APPROVER_CONV}" for target, _, _, _ in sent)

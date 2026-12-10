@@ -100,7 +100,7 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "ASKS_CHANNEL", "kind": "choice", "default": "same", "choices": ["same", "telegram", "imessage"],
      "group": "Speaking", "label": "Where asks arrive",
      "help": "Asks for your yes arrive in one place: Telegram (a card with Approve and Reject, in your "
-             "chat with the bot) or iMessage (the same card, answered with #N yes / no or a tapback). "
+             "chat with the bot) or iMessage (the same card, answered with a tapback or a reply). "
              "Same follows where updates arrive. Telegram is used only when the bot has a chat with you."},
     {"name": "PREPARE_MAX_HOLDS", "kind": "number", "default": 3, "min": 1, "max": 3, "step": 1,
      "group": "Speaking", "label": "Writes one prepared item may hold",

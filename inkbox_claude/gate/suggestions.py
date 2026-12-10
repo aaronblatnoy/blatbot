@@ -724,7 +724,7 @@ def _shared_task(store: Any) -> int:
 
 
 def message_for(sid: int, text: str) -> str:
-    # "#id yes / no" is back (Aaron, 2026-12-07); a tapback on it still answers it.
+    # No "#id" line (Aaron, 2026-12-10); the card's buttons, a tapback or a reply answer it.
     return ownertext.compose("ask", "Something I can do for you", body=text,
                              handle=ownertext.reply_handle(sid))
 

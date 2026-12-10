@@ -9,6 +9,7 @@ SQLite store, matching the integration-level verification this package owns.
 
 from __future__ import annotations
 
+import re
 import asyncio
 import time
 from types import SimpleNamespace
@@ -893,7 +894,7 @@ async def test_held_call_blocks_firing_with_one_notice_only_the_first_time(tmp_p
     skip_notice = sent[-1][1]
     assert schedule.title in skip_notice
     assert "waiting for your yes" in skip_notice
-    assert "It skipped a run while it waits." in skip_notice and skip_notice.endswith(" yes / no")
+    assert "It skipped a run while it waits." in skip_notice and not re.search(r"#\d+ yes", skip_notice)
 
     schedule = m.store.get_schedule(schedule.id)
     await m.schedules.tick(now=schedule.next_run + 1)

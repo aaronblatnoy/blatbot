@@ -91,7 +91,7 @@ def test_sentinel_falls_through_to_the_approval_flow(tmp_path, monkeypatch):
     room = [t for chat, t, mode, _ in sent if chat == "tg:-100"]
     assert Router.PLAIN_TALK_SENTINEL not in " ".join(room)
     assert any(mode == "imessage" and (meta or {}).get("ask_request_id")
-               and t.endswith(f"#{meta['ask_request_id']} yes / no / edit: what to change")
+               and not re.search(r"(?m)^#\d+ yes", t)
                for _, t, mode, meta in sent)
 
 

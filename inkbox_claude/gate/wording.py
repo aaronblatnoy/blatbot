@@ -1046,7 +1046,7 @@ def schedules_global_line(paused: bool, *, was: Optional[bool] = None) -> str:
 # ---------------------------------------------------------------------------
 
 def hold_line(ask: str, request_id: int) -> str:
-    """The question, waiting for his yes, with its "#<id> yes / no" line (back 2026-12-07)."""
+    """The question, waiting for his yes. No "#<id>" line (2026-12-10); a tap or reply answers it."""
     from . import ownertext
     return ownertext.compose("ask", "Needs your yes", body=ask, handle=ownertext.reply_handle(request_id))
 

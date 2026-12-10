@@ -1782,6 +1782,12 @@ class Store:
             self._db.execute("UPDATE outbox SET text=? WHERE id=?", (text, int(row_id)))
             self._db.commit()
 
+    def set_outbox_meta(self, row_id: int, meta: Dict[str, Any]) -> None:
+        """A sent card re-rendered in place (askcard.rerender): its buttons and folded part."""
+        with self._lock:
+            self._db.execute("UPDATE outbox SET meta_json=? WHERE id=?", (json.dumps(meta), int(row_id)))
+            self._db.commit()
+
     def get_outbox(self, row_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._db.execute("SELECT * FROM outbox WHERE id=?", (row_id,)).fetchone()

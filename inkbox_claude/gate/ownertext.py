@@ -19,8 +19,9 @@ his phone:
 * No ids of any kind and no reply instructions. Aaron, 2026-12-04: "i don't ever want
   to see the 'id' of a chat, it's completely irrelevant to me." An ask is answered like
   a poll: a tapback on it (thumbs up or heart is yes, thumbs down is no), an inline
-  reply to it, or a bare yes / no when it is the only one open. "#<id> yes" typed by
-  hand still works, silently (manager.handle_approver_command); it is never printed.
+  reply to it, a card's Approve / Reject buttons, or a bare yes / no when it is the only one
+  open. "#<id> yes" typed by hand still works, silently (manager.handle_approver_command); it is
+  never printed (2026-12-10: "we don't need #N with this cadence").
 * Plain text only: no markdown (iMessage and SMS show asterisks as asterisks), no
   em dashes, no raw ids such as "telegram:8804662817" and no internal names.
 """
@@ -224,16 +225,30 @@ def person(name: Optional[str], handle: Optional[str] = None) -> str:
 
 
 def reply_handle(req_id: object, *, edit: bool = False, answer: bool = False) -> str:
-    """The "#472 yes / no" line under every ask (Aaron, 2026-12-07: "bring back the #N
-    yes/no", until Inkbox ships real polls). A tapback or an inline reply on the ask
-    still answers it too."""
-    if not req_id:
-        return ""
-    if answer:
-        return f"#{req_id} and your answer"
-    if edit:
-        return f"#{req_id} yes / no / edit: what to change"
-    return f"#{req_id} yes / no"
+    """No reply line any more. Aaron, 2026-12-10, of asks now arriving as Telegram cards one at a
+    time: "we don't need #N with this cadence". Buttons, tapbacks and an inline reply answer an
+    ask; a "#472 yes" typed by hand still works, silently. Kept so callers need no special case."""
+    return ""
+
+
+# Where a card's at-rest part ends and the part shown only after a tap begins (askcard.py). A
+# Unicode private-use character: never shown, and removed from anything that is not a card.
+DETAIL = "\ue002"
+
+
+def unfold(text: object) -> str:
+    """The text with the at-rest / after-a-tap split removed: everything shown, in order."""
+    return re.sub(r"\n*\ue002\n*", "\n\n", str(text or "")).strip("\n") if DETAIL in str(text or "") \
+        else str(text or "")
+
+
+def split_detail(text: object) -> Tuple[str, str]:
+    """(at rest, after a tap) of a card's text; the second is "" when there is nothing to fold."""
+    raw = str(text or "")
+    if DETAIL not in raw:
+        return raw.strip(), ""
+    rest, _, detail = raw.partition(DETAIL)
+    return rest.strip(), detail.replace(DETAIL, "").strip()
 
 
 # Any Inkbox routing marker, wherever it sits in a text (not only at its start), and the
@@ -264,17 +279,16 @@ def scrub(text: object, *, ids: bool = True) -> str:
 
 def ask(who: str, words: object, *, group: str = "", would: object = "", note: object = "",
         revised: bool = False, limit: int = 400, handle: str = "") -> str:
-    """One ask, as clean as a poll (Aaron, 2026-12-04: "i'd like them to be cleaner"):
-    who asked (and the group, when it came from one), their own words, and what would
-    happen, in one plain line, then the "#N yes / no" handle. No other ids, no "via".
+    """One ask, short (Aaron, 2026-12-10: "it's still wayyy too long"): who asked (and the group,
+    when it came from one) and what would happen, in one plain line. Their own words and any
+    longer note sit after DETAIL: on Telegram behind a tap, on iMessage below. No ids, no "via",
+    no "#N" line.
 
         Dana Whitfield, Book Club
 
-        “any follow ups we need to send?”
-
         Blatbot would read the club's Drive and send email from its own account.
-
-        #472 yes / no
+        ---- after a tap ----
+        “any follow ups we need to send?”
     """
     head = one_line(who) or "Someone"
     group = one_line(group)
@@ -282,19 +296,27 @@ def ask(who: str, words: object, *, group: str = "", would: object = "", note: o
         head += f", {group}"
     if revised:
         head += ", revised"
-    blocks = [head]
-    said = quote(scrub(words), limit=limit)
-    if said:
-        blocks.append(said)
+    rest = [head]
     line = one_line(scrub(would))
     if line:
-        blocks.append(line if line[-1] in ".?!…" else line + ".")
+        rest.append(line if line[-1] in ".?!…" else line + ".")
     extra = clean(scrub(note))
-    if extra:
-        blocks.append(extra)
+    said = quote(scrub(words), limit=limit)
+    more = []
+    if line:
+        more = [x for x in (said, extra) if x]
+    else:
+        # A question for him: the question is what he answers, so it stays at rest.
+        if extra:
+            rest.append(extra)
+        if said:
+            more.append(said)
     if handle:
-        blocks.append(handle.strip())
-    return "\n\n".join(blocks)
+        rest.append(handle.strip())
+    text = "\n\n".join(rest)
+    if more:
+        text += "\n\n" + DETAIL + "\n\n".join(more)
+    return text
 
 
 def quote(text: object, limit: int = 600) -> str:
