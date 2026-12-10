@@ -40,6 +40,10 @@ for _name in ("GRAPHITI_URL", "DO_BRAIN_KEY", "MEMORY_GRAPH_URL", "MEMORY_GRAPH_
 os.environ.setdefault("PREPARE_CHECK", "0")
 # The FYI copy is off by default since 2026-11-18; the old tests still exercise that path.
 os.environ.setdefault("GATE_FYI_INBOUND", "1")
+# What it texts the owner on its own is off by default since 2026-12-09 (gate/notify.py); the
+# older tests check the wording and routing of those messages, so they run with all of it on.
+# tests/test_notify_quiet.py clears this and tests the defaults.
+os.environ.setdefault("NOTIFY_ALL", "1")
 # The file store (inkbox_claude/filestore.py) is on by default; in the suite it writes only to a
 # throwaway folder, never the real ~/.inkbox-claude/files.
 import tempfile as _tempfile  # noqa: E402
