@@ -123,8 +123,30 @@ def test_merge_and_agent_cards():
     assert 'then deploy' in merge['fields'] and merge['content'].endswith('/pull/13')
     agent = askcard.describe(None, 'mcp__host__start_agent', {
         'brief': 'Fix the broken sign-in redirect. Then run the tests.', 'repo': 'example-org/app'})
-    assert (agent['kind'], agent['who']) == ('agent', 'Fix the broken sign-in redirect.')
-    assert 'repo example-org/app' in agent['fields'] and 'Then run the tests.' in agent['content']
+    assert (agent['kind'], agent['who']) == ('agent', 'example-org/app')
+    assert agent['fields'] == ['Fix the broken sign-in redirect.'] and 'Then run the tests.' in agent['content']
+    assert agent['fold']
+    bare = askcard.describe(None, 'mcp__host__start_agent', {'brief': 'Fix the redirect. Then test.'})
+    assert (bare['who'], bare['fields']) == ('Fix the redirect.', [])
+
+
+def test_cards_stay_short(manager):
+    """Aaron 2026-12-10: "this needs to be much more concise." The Why is about one sentence and an
+    agent's brief sits in an expandable quote under a one-line task."""
+    from inkbox_claude import telegram
+    long_why = ('Mark Morrison asked in the Corgi NYC Team Chat on Dec 9 (11:50pm) to confirm the fix worked for '
+                'Pete. I read the whole thread through today. Aaron said "yup, adding this" and posted screenshots, '
+                'so what is left is the code work plus a report back in the group.')
+    assert len(askcard.why_for(None, {'why': long_why})) <= askcard.WHY_LIMIT
+    brief = 'Verify the activities-tab fix worked for Pete. ' + ('Background detail. ' * 120)
+    req, _ = make_request(manager)
+    card = asyncio.run(askcard.held_card(manager, req, {
+        'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
+    head = telegram.visible(card.split(telegram.QUOTE_START, 1)[0])
+    assert head.startswith('agent → corgi-crm\nVerify the activities-tab fix worked for Pete.\nWhy: ')
+    assert len(head) < 320
+    shown, ents = telegram.render(telegram.fit(card + '\n\n#9'))
+    assert any(e['type'] == 'expandable_blockquote' for e in ents) and len(shown) <= telegram.MAX_LENGTH
 
 
 def test_why_comes_from_the_run_when_it_states_it(manager):
