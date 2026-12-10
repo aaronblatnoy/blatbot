@@ -9,6 +9,7 @@ sent anywhere. Fictional ids only."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -150,9 +151,9 @@ async def test_asks_follow_updates_unless_asks_channel_is_set(tmp_path, monkeypa
     (target, text, mode, meta), = channel.sent
     assert mode == expect
     if expect == "telegram":
-        assert meta["telegram_buttons"] and text.endswith(f"#{req.id}")
+        assert meta["telegram_buttons"] and not re.search(r"(?m)^#\d+", text)
     else:
-        assert "telegram_buttons" not in meta and text.endswith(f"#{req.id} yes / no")
+        assert "telegram_buttons" not in meta and not re.search(r"(?m)^#\d+ yes", text)
     await m.close_all()
 
 
@@ -255,8 +256,8 @@ async def test_a_message_telegram_refuses_goes_once_on_imessage(tmp_path, monkey
     await m.send_to_approver("A feed notice.", kind="proactive")
     await m.send_to_approver(f"text → Riley\n\nHi.\n\n#{req.id} yes / no", kind="approval", ask=req.id)
     assert [(t, mode) for t, _, mode, _ in channel.sent] == [(IM, "imessage"), (IM, "imessage")]
-    # The ask arrives in its iMessage form (its "#N yes / no" line, no buttons).
-    assert channel.sent[1][1].endswith(f"#{req.id} yes / no") and "telegram_buttons" not in channel.sent[1][3]
+    # The ask arrives in its iMessage form with no printed id and no buttons.
+    assert not re.search(r"(?m)^#\d+ yes", channel.sent[1][1]) and "telegram_buttons" not in channel.sent[1][3]
     with m.store._lock:
         rows = [dict(r) for r in m.store._db.execute("SELECT target,status,last_error FROM outbox ORDER BY id")]
     assert [(r["target"], r["status"]) for r in rows] == [(TG, "failed"), (IM, "sent"), (TG, "failed"), (IM, "sent")]

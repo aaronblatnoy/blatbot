@@ -14,6 +14,7 @@ import pytest
 from inkbox_claude.gate.manager import OWNER_THREAD
 
 from inkbox_claude.gate import manager as gm
+from inkbox_claude.gate import ownertext
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
 from inkbox_claude.gate.scopes import SCOPES, tools_for
 from inkbox_claude.gate.store import Request, Store, sha256
@@ -133,7 +134,7 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
     text = approver_msgs[0][1]
     assert text.startswith("Cand Idate\n\n")
     assert "can we do tue 6pm?" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
-    assert not re.search(r"via |Where:", text) and text.endswith(f"#{pend[0].id} yes / no / edit: what to change")
+    assert not re.search(r"via |Where:", text) and not re.search(r"(?m)^#\d+ yes", text)
     sender_msgs = [x for x in sent if x[2] == "email"]
     assert sender_msgs and "confirm that with Aaron" in sender_msgs[0][1]
     assert m.store.thread_state("c1") == "awaiting_aaron"
@@ -1638,7 +1639,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         waiting = m.store.get_request(req.id)
         assert waiting.state == "pending" and waiting.status["session_id"] == "saved-session"
         assert any(text.startswith("Person\n\n") and "Blatbot also needs to" in text and "Need public facts" in text
-                   and text.endswith(f"#{req.id} yes / no") and (meta or {}).get("ask_request_id") == req.id
+                   and not re.search(r"(?m)^#\d+ yes", text) and (meta or {}).get("ask_request_id") == req.id
                    for _, text, _, meta in sent)
         resumed = []
         async def execute(_req, **kw):
@@ -2521,9 +2522,8 @@ def test_approval_text_plain_single_and_numbered_multiple(tmp_path):
     req = _pretty_request(m)
     text = m.format_request(req)
     # Aaron, 2026-12-04: who, their words, what would happen; 2026-12-07: the "#N" line is back.
-    assert text == ("Sarah Kim\n\n\u201chey can we push the meeting to 4\u201d\n\n"
-                    "I would " + gm.schedprop.short_labels(["stern_calendar"]) + ".\n\n"
-                    f"#{req.id} yes / no / edit: what to change")
+    assert text == ("Sarah Kim\n\nI would " + gm.schedprop.short_labels(["stern_calendar"])
+                    + ".\n\n" + ownertext.DETAIL + "\u201chey can we push the meeting to 4\u201d")
     assert not any(token in text for token in ("---", "Tools:", "[", "stern_calendar", req.sender, "Where"))
     _pretty_request(m)
     assert m.format_request(req) == text
@@ -2535,8 +2535,8 @@ def test_approval_text_optional_parts_and_unknown_mode(tmp_path):
                           original_message="", scopes=[],
                           prompt="Move it\n\n--- AARON'S INSTRUCTIONS ---\nAfter class")
     assert m.format_request(req, revised=True) == (
-        "+15550100002, revised\n\n\u201cMove Thursday's TAMID meeting to 4pm\u201d\n\n"
-        f"With your change: After class\n\n#{req.id} yes / no / edit: what to change"
+        "+15550100002, revised\n\nWith your change: After class\n\n"
+        + ownertext.DETAIL + "\u201cMove Thursday's TAMID meeting to 4pm\u201d"
     )
 
 
@@ -2574,9 +2574,10 @@ def test_confirmation_fallback_is_plain(tmp_path):
                          "about": ['"Sam Rivera and TAMID at NYU (Quant)" Fri 10/2 3:00 PM']}}
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
-    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\nWhy: Sarah Kim asked: ")
+    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nWhy: Sarah Kim asked: ")
+    assert "\n\nFri 10/2 3:00 PM" in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
-    assert text.endswith(f"#{req.id} yes / no")
+    assert not re.search(r"(?m)^#\d+ yes", text)
     assert sent[-1][3].get("ask_request_id") == req.id
     assert asyncio.run(m._phrase_confirmation(req, "manage_event", {}, [])) == (
         "Before I do this, I need your yes. I don't have more detail on what this affects."
@@ -2591,8 +2592,8 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "email → Sarah Kim\nMeeting\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
-    tail = f"\n\n4pm works.\n\n#{req.id} yes / no / edit: what to change"
+    head = "email → Sarah Kim\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
+    tail = "\n\nMeeting\n\n4pm works."
     assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)

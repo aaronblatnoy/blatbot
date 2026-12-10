@@ -81,9 +81,10 @@ def test_the_ask_is_who_where_their_words_and_one_line(tmp_path):
     m.store.add_contact(person["id"], "phone", "+15595550100")
     req = pending_ask(m, name="")
     text = m.format_request(req)
-    assert text == ("Stanley Rabkin, iMessage group\n\n“Check ur shared with me folder”\n\n"
-                    "I would " + gm.schedprop.short_labels(["tamid_drive_read"]) + ".\n\n"
-                    f"#{req.id} yes / no / edit: what to change")
+    assert text == ("Stanley Rabkin, iMessage group\n\nI would "
+                    + gm.schedprop.short_labels(["tamid_drive_read"]) + ".\n\n"
+                    + ownertext.DETAIL + "“Check ur shared with me folder”")
+    assert not re.search(r"(?m)^#\d+ yes", text)
     assert not BANNED.search(text)
 
 
@@ -93,7 +94,9 @@ def test_a_phone_number_only_when_no_name_is_known_and_his_own_words_read_you(tm
     assert m.format_request(stranger).startswith("+15595550100, iMessage group\n\n")
     own = pending_ask(m, name="Aaron Blatnoy", sender="+15550100001",
                       original=GROUP_MSG.replace("Check ur shared with me folder", "find dinner nearby"))
-    assert m.format_request(own).startswith("You, iMessage group\n\n“find dinner nearby”")
+    own_text = m.format_request(own)
+    assert own_text.startswith("You, iMessage group\n\nI would ")
+    assert ownertext.DETAIL + "“find dinner nearby”" in own_text
 
 
 def test_scrub_takes_markers_policy_and_ids_out_anywhere():
@@ -164,8 +167,9 @@ def test_bare_yes_with_two_open_asks_is_asked_back_by_name_and_a_name_answers(tm
     asyncio.run(aaron(m, "yes"))
     question = sent[-1][1]
     assert question.startswith("Yes to which?\n\n")
-    assert f"#{sam.id} Sam Lee: “Check ur shared with me folder”" in question
-    assert f"#{pat.id} Pat Kim: “send me the deck”" in question and m.executor.ran == []
+    assert "Sam Lee: “Check ur shared with me folder”" in question
+    assert "Pat Kim: “send me the deck”" in question and m.executor.ran == []
+    assert not re.search(r"(?m)^#\d+", question)
     asyncio.run(aaron(m, "Pat"))
     assert m.executor.ran == [pat.id] and m.store.get_request(sam.id).state == "pending"
 
@@ -193,8 +197,9 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == ("Sam Lee, iMessage group\n\n“Check ur shared with me folder”\n\nWhich folder?\n\n"
-                   f"#{req.id} and your answer")
+    assert ask == ("Sam Lee, iMessage group\n\nWhich folder?\n\n"
+                   "“Check ur shared with me folder”")
+    assert not re.search(r"(?m)^#\d+ and your answer", ask)
     resumed = []
 
     async def execute(_req, **kw):
@@ -234,13 +239,13 @@ def test_telegram_meta_keeps_the_message_a_reply_is_on():
     assert "reply_to_message_id" not in G._telegram_meta(u)
 
 
-def test_every_kind_of_ask_ends_with_its_number_line(tmp_path):
+def test_every_kind_of_ask_has_no_number_line(tmp_path):
     m, sent = make_manager(tmp_path)
     req = pending_ask(m)
     asyncio.run(m.send_approval_text(req))
-    assert sent[-1][1].endswith(f"#{req.id} yes / no / edit: what to change")
-    assert m.ask_question_text(req, "Which folder?").endswith(f"#{req.id} and your answer")
-    assert gm.wording.hold_line("Send it?", req.id).endswith(f"#{req.id} yes / no")
+    assert not re.search(r"(?m)^#\d+ yes", sent[-1][1])
+    assert not re.search(r"(?m)^#\d+ and your answer", m.ask_question_text(req, "Which folder?"))
+    assert not re.search(r"(?m)^#\d+ yes", gm.wording.hold_line("Send it?", req.id))
     assert ownertext.reply_handle(0) == ""
 
 

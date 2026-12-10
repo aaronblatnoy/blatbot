@@ -784,17 +784,15 @@ def confirm_for(held: dict, item: dict) -> dict:
 
 async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
     """The prepared ask as a card (askcard.py): kind and who, the call's own fields, Why, the exact
-    content, then the reply line. Delivery swaps the reply line for buttons on Telegram."""
+    content. On Telegram only the first line and Why show until a tap (askcard.deliverable)."""
     from . import askcard
     p = req.status["prepare"]
     lead = ""
     if (req.status or {}).get("feed_source") == HANDOFF_SOURCE:
         from .handoff import lead_why
         lead = lead_why(p)
-    text = await askcard.held_card(manager, req, confirm, extra_why=p.get("sibling_why") or "", lead_why=lead)
-    handle = ("#N yes / no / edit: what to change" if p.get("preview") else
-              ownertext.reply_handle(req.id, edit=True))
-    return text + "\n\n" + handle
+    # No reply line (2026-12-10, "we don't need #N with this cadence"): the buttons answer it.
+    return await askcard.held_card(manager, req, confirm, extra_why=p.get("sibling_why") or "", lead_why=lead)
 
 
 async def finish(manager: Any, req: Any, status: dict) -> None:
@@ -900,7 +898,7 @@ def card_word(req: Any, hold: dict) -> str:
 
 async def ask_family(manager: Any, req: Any, saved: dict) -> None:
     """One piece of work that needs several writes: each later write becomes a request of its own,
-    so each is its own card with its own #N, approved or rejected on its own. Each card's Why names
+    so each is its own card, approved or rejected on its own. Each card's Why names
     its siblings; a write the run marked as needing the one before it says so, waits for it, and is
     withdrawn if that one is rejected."""
     p = saved["prepare"]
@@ -915,14 +913,16 @@ async def ask_family(manager: Any, req: Any, saved: dict) -> None:
     needs = {family[i]: [family[i - 1]] for i in range(1, len(members)) if holds[i].get("needs_previous")}
     for i, member in enumerate(members):
         parts = []
+        # Siblings by kind, never by number (2026-12-10: "we don't need #N with this cadence").
         for j, other in enumerate(family):
             if j != i:
-                parts.append(f"Approve with the {words[j]} card (#{other}).")
+                parts.append(f"Approve with the {words[j]} card.")
         for need in needs.get(member.id, []):
-            parts.append(f"It needs #{need} to go out first, and is withdrawn if that one is rejected.")
+            parts.append(f"It needs the {words[family.index(need)]} card to go out first, and is withdrawn "
+                         "if that one is rejected.")
         for j, other in enumerate(family):
             if member.id in needs.get(other, []):
-                parts.append(f"#{other} waits on this one.")
+                parts.append(f"The {words[j]} card waits on this one.")
         mp = p if i == 0 else dict((member.status or {}).get("prepare") or {})
         mp.update(family=family, needs=needs.get(member.id, []), sibling_why=" ".join(parts))
         if i == 0:

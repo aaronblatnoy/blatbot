@@ -1,6 +1,7 @@
 """Prepared actions use invented signals, an ephemeral database, and scripted tools."""
 import asyncio
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -277,10 +278,11 @@ def test_completion_asks_full_exact_draft_and_attachments_on_same_handle(manager
     req = asyncio.run(park(manager, req, args=args))
     assert req.state == 'pending' and req.status['confirm']['prepared']
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('email → dana@example.org\nRe: Review the outline\ncc team@example.org\nsame thread')
+    assert text.startswith('email → dana@example.org\nWhy: ')
+    assert '\ue002Re: Review the outline\ncc team@example.org\nsame thread' in text
     assert 'Why: Dana Whitfield wrote “Review the outline. Could you review it today?”' in text
     assert ARGS['body'] in text
-    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert not re.search(r'(?m)^#\d+ yes', text)
     assert 'report.pdf' in text and '/tmp/' not in text
     assert WRITE not in text and 'thread-one' not in text and ' via ' not in text
     manager._arm_reminder.assert_not_called()
@@ -290,7 +292,8 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     req, _ = make_request(manager, source='calendar', kind='rsvp')
     req = asyncio.run(park(manager, req, tool='mcp__example__manage_event', args={'action': 'accept'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('calendar → Dana Whitfield\nReview the outline\nanswer: accept\nWhy: ')
+    assert text.startswith('calendar → Dana Whitfield\nWhy: ')
+    assert '\ue002Review the outline\nanswer: accept' in text
     assert req.status['confirm']['kind'] == 'write'
     # A call the card does not know is phrased in plain words instead.
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
@@ -403,7 +406,7 @@ def test_edit_reprepares_on_same_number_then_asks_revised(manager):
     assert fresh.state == 'pending' and fresh.revision == 1
     text = manager.send_to_approver.call_args.args[0]
     assert text.startswith('email → dana@example.org, revised\n') and 'Looks good.' in text
-    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert not re.search(r'(?m)^#\d+ yes', text)
     assert manager.caller.perform.await_count == 0
 
 
@@ -536,7 +539,7 @@ def test_prepared_command_not_folded_into_running_request():
 
 def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
     # Exercise the real send path, not just a mock at the confirmation boundary.
-    exact = 'Dana Whitfield\n\n“Review this?”\n\n**Keep** — these exact words.\n\nBest,\nAaron\n\n#12 yes / no'
+    exact = 'Dana Whitfield\n\n“Review this?”\n\n**Keep** — these exact words.\n\nBest,\nAaron'
     manager.send = GateSessionManager.send.__get__(manager)
     manager.send_fn = AsyncMock(return_value={})
     manager.sessions = {}
@@ -550,8 +553,8 @@ def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
     manager.approver_conv = ''
     manager.approver_telegram_id = 'fictional-owner'
     asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
-    # On Telegram the reply line becomes "#12" and two buttons; every other word is unchanged.
-    assert manager.send_fn.call_args.args[1] == exact.removesuffix(' yes / no')
+    # On Telegram the words stay exact and buttons carry the decision.
+    assert manager.send_fn.call_args.args[1] == exact
     assert manager.send_fn.call_args.args[2] == 'telegram'
     assert manager.send_fn.call_args.args[3]['telegram_buttons'][0][0]['callback_data'] == 'ask:12:yes'
 
@@ -587,7 +590,7 @@ def test_preview_uses_negative_transient_ids_and_does_not_change_live_executor(m
     assert manager.task_picker.judge_complexity.call_args.kwargs['prompt'].startswith('Nobody asked for this.')
     assert 'no-session-persistence' in query.options.extra_args
     assert query.options.setting_sources == []
-    assert out[0]['ask'].endswith('#N yes / no / edit: what to change')
+    assert not re.search(r'(?m)^#\d+ yes', out[0]['ask'])
 
 
 def test_recover_held_preparation_restores_ask_and_running_confirm_never_replays(manager):
@@ -749,7 +752,7 @@ def test_owner_post_dry_run_shows_the_exact_words_and_records_nothing(manager):
     out = asyncio.run(prepared.queue_post(manager, {"to": "tamid quant", "text": GROUP_TEXT, "dry_run": True}))
     assert out["dry_run"] and out["chat_id"] == "whatsapp:abc-123"
     assert out["held"]["tool"] == outcomes.SEND_TOOL and out["held"]["args"]["text"] == GROUP_TEXT
-    assert GROUP_TEXT in out["ask"] and out["ask"].rstrip().endswith("#N yes / no / edit: what to change")
+    assert GROUP_TEXT in out["ask"] and not re.search(r"(?m)^#\d+ yes", out["ask"])
     assert suggestions._rows(manager.store, "SELECT * FROM prepared_actions") == []
     manager.send_to_approver.assert_not_called()
 
@@ -772,7 +775,7 @@ def test_owner_post_asks_first_and_posts_only_after_yes(manager):
     rid = out["request_id"]
     manager.send.assert_not_called()
     asked = manager.send_to_approver.await_args.args[0]
-    assert GROUP_TEXT in asked and asked.rstrip().endswith(f"#{rid} yes / no / edit: what to change")
+    assert GROUP_TEXT in asked and not re.search(r"(?m)^#\d+ yes", asked)
     assert manager.store.get_request(rid).state == "pending"
     result = asyncio.run(manager.decide_request(rid, "yes"))
     assert result["ok"]
@@ -856,10 +859,11 @@ def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
     assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': 'ha, probably'})[0] == 'deny'
     asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('Telegram → Dana Whitfield\nfrom your Telegram\nWhy: Dana Whitfield wrote “which part was the wildest”')
+    assert text.startswith('Telegram → Dana Whitfield\nWhy: Dana Whitfield wrote “which part was the wildest”')
+    assert '\ue002from your Telegram' in text
     assert 'Dana Whitfield, Dana Whitfield' not in text
     assert 'To:' not in text and '4242' not in text
-    assert '\n\nha, probably\n\n' in text
+    assert text.endswith('\n\nha, probably')
 
 
 # --- one ask per piece of work, and the work done rather than promised -----------------------
@@ -947,8 +951,8 @@ def test_task_handing_message_holds_the_email_and_the_ask_reads_as_an_email(mana
     asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
     assert manager.store.get_request(req.id).state == 'pending'
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('email → md.one@example.org, md.two@example.org\nOld CRM data export\n'
-                           'cc robin@example.org\nfrom your Corgi email\nWhy: Robin Vale wrote “')
+    assert text.startswith('email → md.one@example.org, md.two@example.org\nWhy: Robin Vale wrote “')
+    assert '\ue002Old CRM data export\ncc robin@example.org\nfrom your Corgi email' in text
     assert 'same thread' not in text                                 # a new email, not a reply
     assert text.count('old crm data') <= 1 and text.count("big deal") <= 1
     assert EMAIL_ARGS['body'] in text
@@ -962,7 +966,7 @@ def test_a_real_question_still_ends_with_a_held_chat_reply(manager, monkeypatch)
     assert check(manager, req, 'mcp__host__telegram_send', {'chat': '4242', 'text': '10am, same link'})[0] == 'deny'
     asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('Telegram → Dana Whitfield\nfrom your Telegram\n') and '\n\n10am, same link\n\n' in text
+    assert text.startswith('Telegram → Dana Whitfield\nWhy: ') and '\ue002from your Telegram\n\n10am, same link' in text
 
 
 def test_a_promise_fails_the_check_is_prepared_once_more_then_ends_quietly(manager, monkeypatch):
@@ -1035,7 +1039,8 @@ def test_a_later_message_folds_into_the_open_ask_on_the_same_number(manager, mon
     assert check(manager, again, EMAIL, {**EMAIL_ARGS, 'body': 'Both years please.\n\nBest,\nAaron'})[0] == 'deny'
     asyncio.run(prepare.finish(manager, again, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('email → md.one@example.org, md.two@example.org, revised\n') and f'#{req.id} yes' in text
+    assert text.startswith('email → md.one@example.org, md.two@example.org, revised\n')
+    assert not re.search(r'(?m)^#\d+ yes', text)
 
 
 def test_a_later_message_that_changes_nothing_leaves_the_open_ask_alone(manager, monkeypatch):

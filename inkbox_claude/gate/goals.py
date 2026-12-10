@@ -1209,8 +1209,7 @@ def proposal_text(rid: int, item: Dict[str, Any]) -> str:
     unit = f" {m['unit']}" if m.get("unit") else ""
     outcome = ownertext.one_line(item["outcome"], 300).rstrip(".")
     return (f"I would take this on as a standing goal: {outcome}, measured by {m['name']} "
-            f"(now {_num(m.get('current'))}{unit}).\n\n"
-            + (ownertext.reply_handle(rid, edit=True) if rid else "#N yes / no / edit: what to change"))
+            f"(now {_num(m.get('current'))}{unit}).")
 
 
 async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[str, Any]:

@@ -3,6 +3,7 @@ gives, one channel per ask, and the Telegram buttons: owner-only, once-only, nev
 expired card. Fictional people and ids only."""
 import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, permhook, prepare, settings
+from inkbox_claude.gate import askcard, ownertext, permhook, prepare, settings
 from inkbox_claude.gate.manager import GateSessionManager
 from tests.test_prepare import ARGS, WRITE, check, make_request, manager, park  # noqa: F401
 
@@ -62,12 +63,12 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     req, _ = make_request(manager)
     req = asyncio.run(park(manager, req))
     text = manager.send_to_approver.call_args.args[0]
-    lines = text.split('\n')
+    lines = ownertext.unfold(text).split('\n')
     assert lines[0] == 'email → dana@example.org'
     assert 'Re: Review the outline' in lines and 'cc team@example.org' in lines and 'same thread' in lines
     assert any(ln.startswith('Why: Dana Whitfield wrote') for ln in lines)
-    assert '\n\nThe outline looks good.\n\nBest,\nAaron\n\n' in text
-    assert text.endswith(f'#{req.id} yes / no / edit: what to change')
+    assert text.endswith('\n\nThe outline looks good.\n\nBest,\nAaron')
+    assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
         assert raw not in text
 
@@ -89,9 +90,9 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'end_time': '2026-12-10T11:00:00-05:00', 'attendees': ['casey@example.org', 'jordan@example.org'],
         'add_google_meet': True, 'description': 'Second round with the team.',
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
-    head = text.split('\n\n')[0].split('\n')
-    assert head[0] == 'calendar → casey@example.org, jordan@example.org'
-    assert 'Round 2 interview' in head and 'Thu 12/10 10:30 AM → 11:00 AM ET' in head and 'Meet: yes' in head
+    lines = ownertext.unfold(text).split('\n')
+    assert lines[0] == 'calendar → casey@example.org, jordan@example.org'
+    assert 'Round 2 interview' in lines and 'Thu 12/10 10:30 AM → 11:00 AM ET' in lines and 'Meet: yes' in lines
     assert text.endswith('Second round with the team.')
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
@@ -142,11 +143,13 @@ def test_cards_stay_short(manager):
     req, _ = make_request(manager)
     card = asyncio.run(askcard.held_card(manager, req, {
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
-    head = telegram.visible(card.split(telegram.QUOTE_START, 1)[0])
-    assert head.startswith('agent → corgi-crm\nVerify the activities-tab fix worked for Pete.\nWhy: ')
-    assert len(head) < 320
-    shown, ents = telegram.render(telegram.fit(card + '\n\n#9'))
-    assert any(e['type'] == 'expandable_blockquote' for e in ents) and len(shown) <= telegram.MAX_LENGTH
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    head = telegram.visible(rest)
+    assert head.startswith('agent → corgi-crm\nWhy: ')
+    assert len(head) <= askcard.REST_LIMIT
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Brief']
+    full = askcard.full_text(card)
+    assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
 
 
 def test_why_comes_from_the_run_when_it_states_it(manager):
@@ -181,19 +184,19 @@ def test_why_falls_back_to_the_item_and_the_runs_reads(manager):
 # ---------------------------------------------------------------------------------------------
 
 def test_deliverable_per_channel():
-    text = 'email → dana@example.org\nWhy: x.\n\nHello.\n\n#9 yes / no / edit: what to change'
+    text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
-    assert tg.endswith('Hello.\n\n#9') and 'yes / no' not in tg
-    assert markup == [[{'text': 'Approve', 'callback_data': 'ask:9:yes'},
-                       {'text': 'Reject', 'callback_data': 'ask:9:no'}]]
+    assert tg == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Details']
     im, none = askcard.deliverable(text, 9, 'imessage')
-    assert im == text and none is None
-    q, none = askcard.deliverable('Dana asked a question.\n\n#9 and your answer', 9, 'telegram')
-    assert none is None and q.endswith('#9 and your answer')
+    assert im == ownertext.unfold(text) and none is None
+    q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
+    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['Details']
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
-    assert bare_tg.endswith('\n\n#9') and markup
+    assert bare_tg == 'A message waiting for your yes' and markup
+    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject']
 
 
 def approver_manager(tmp_path, monkeypatch, *, channel_setting=None, tg_chat=True):
@@ -234,11 +237,11 @@ def test_an_ask_goes_to_one_channel(tmp_path, monkeypatch, setting, tg_chat, exp
         target, text, mode, meta = sent[0]
         assert mode == expect
         if expect == 'telegram':
-            assert target == f'tg:{OWNER_TG}' and text.endswith(f'#{req.id}')
+            assert target == f'tg:{OWNER_TG}' and not re.search(r'(?m)^#\d+', text)
             assert meta['telegram_buttons'][0][0]['callback_data'] == f'ask:{req.id}:yes'
             assert meta['card_for'] == f'#{req.id}' and meta['card_hash']
         else:
-            assert target == 'imessage:conv-owner' and text.endswith(f'#{req.id} yes / no')
+            assert target == 'imessage:conv-owner' and not re.search(r'(?m)^#\d+ yes', text)
             assert 'telegram_buttons' not in meta
         # Anything that is not an ask goes where updates go (UPDATES_CHANNEL, Telegram by default
         # when the bot has a chat with him), whatever ASKS_CHANNEL says (tests/test_owner_channel.py).

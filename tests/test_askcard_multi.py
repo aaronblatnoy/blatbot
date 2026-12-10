@@ -2,6 +2,7 @@
 decided on its own; a write marked as needing the one before it waits for it and is withdrawn when
 that one is rejected; performing stays exact and once per card. Fictional people only."""
 import asyncio
+import re
 
 import pytest
 
@@ -76,12 +77,12 @@ def test_each_write_is_its_own_card_naming_its_sibling(manager):
     assert first.state == invite.state == 'pending'
     texts = asks(manager)
     assert len(texts) == 2
-    assert texts[0].startswith('email → dana@example.org') and texts[0].endswith(f'#{first.id} yes / no / edit: what to change')
-    assert f'Approve with the invite card (#{invite.id}).' in texts[0] and f'#{invite.id} waits on this one.' in texts[0]
-    assert texts[1].startswith('calendar → casey@example.org') and texts[1].endswith(f'#{invite.id} yes / no / edit: what to change')
+    assert texts[0].startswith('email → dana@example.org') and not re.search(r'(?m)^#\d+ yes', texts[0])
+    assert 'Approve with the invite card.' in texts[0] and 'The invite card waits on this one.' in texts[0]
+    assert texts[1].startswith('calendar → casey@example.org') and not re.search(r'(?m)^#\d+ yes', texts[1])
     assert 'Why: The invite for the time Casey picked.' in texts[1]
-    assert f'Approve with the email card (#{first.id}).' in texts[1]
-    assert f'It needs #{first.id} to go out first, and is withdrawn if that one is rejected.' in texts[1]
+    assert 'Approve with the email card.' in texts[1]
+    assert 'It needs the email card to go out first, and is withdrawn if that one is rejected.' in texts[1]
     rows = {r['request_id']: r for r in manager.store._db.execute(
         'SELECT request_id,item_key,outcome FROM prepared_actions').fetchall()}
     assert rows[invite.id]['item_key'].endswith('#2') and rows[invite.id]['outcome'] == 'pending'

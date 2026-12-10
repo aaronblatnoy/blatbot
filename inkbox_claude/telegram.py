@@ -275,14 +275,15 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
     return last if buttons else first
 
 
-async def edit_message(chat_id: str, message_id: str, text: str) -> None:
-    """Replace one message's text and drop its buttons (a card that has been answered). A quoted
-    block in it stays an expandable quote, cut further if the outcome line needs the room."""
+async def edit_message(chat_id: str, message_id: str, text: str, buttons: Optional[list] = None) -> None:
+    """Replace one message's text. Without `buttons` its buttons are dropped (a card that has been
+    answered); with them they are replaced (a card opened or folded by its Details button). A
+    quoted block in it stays an expandable quote, cut further if the outcome line needs the room."""
     clean, ents = render(fit(text))
     if len(clean) > MAX_LENGTH:
         clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])
     payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": clean,
-               "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": []}}
+               "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": buttons or []}}
     if ents:
         payload["entities"] = ents
     try:

@@ -404,7 +404,7 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
     goals.add_event(store, g["id"], "ask", question, request_id=req.id)
     opts = [ownertext.one_line(c, 120) for c in choices if str(c).strip()][:5]
     body = question + ("\n\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(opts, 1)) if opts else "")
-    await manager.send_to_approver(f"{g['title']}\n\n{body}\n\n" + ownertext.reply_handle(req.id, answer=True),
+    await manager.send_to_approver(f"{g['title']}\n\n{body}",
                                    kind="approval", ask=req.id)
     return req.id
 

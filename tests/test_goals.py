@@ -2,6 +2,7 @@
 Every person here is fictional."""
 import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -183,7 +184,7 @@ def test_proposals_dry_run_screens_and_measures_without_sending(manager, monkeyp
     assert [p['title'] for p in out['would_propose']] == ['Coursework']
     msg = out['would_propose'][0]['message']
     assert msg.startswith('I would take this on as a standing goal: Every assignment is submitted a day before it is due')
-    assert '(now 2)' in msg and msg.endswith('yes / no / edit: what to change')
+    assert '(now 2)' in msg and not re.search(r'(?m)^#\d+ yes', msg)
     reasons = {d['reason'] for d in out['screened_out']}
     assert 'already held or declined' in reasons and 'no read it can repeat' in reasons
     manager.send_to_approver.assert_not_called()

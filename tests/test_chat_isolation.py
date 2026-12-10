@@ -4,6 +4,7 @@ titles never carry the routing label, a mistyped approval handle starts nothing,
 public web never needs Aaron's yes, and a group's answer goes back to that group."""
 
 import asyncio
+import re
 
 from inkbox_claude.gate import outcomes
 from inkbox_claude.gate.router import RouterOutput
@@ -65,7 +66,7 @@ def test_a_group_reads_only_its_own_chat_and_titles_keep_only_the_persons_words(
         state="pending", task_id=chosen["id"])
     text = m.format_request(req)
     assert "\u201cWe want something near 310 genius dr\u201d" in text and "inkbox:" not in text
-    assert "policy" not in text and text.endswith(f"#{req.id} yes / no / edit: what to change")
+    assert "policy" not in text and not re.search(r"(?m)^#\d+ yes", text)
 
 
 def test_typo_handle_starts_nothing_web_is_free_and_a_group_is_answered_in_the_group(tmp_path):

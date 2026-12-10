@@ -232,11 +232,12 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     assert len(cards) == 1 and len(sends(school.m)) == 1        # the card replaces the due-soon notice
     target, text, mode, meta = cards[0]
     assert mode == "telegram" and text.splitlines()[0] == f"school → {COURSE}"
-    assert QUIZ in text and "\ndue " in text
-    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in text
-    assert "→ V = (.5*40+.5*80)/.1 = $600" in text
+    assert QUIZ not in text and text.splitlines()[1].startswith("Why: ")
+    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Approve", "Reject", "Details"]
+    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in meta["card_more"]
+    assert "→ V = (.5*40+.5*80)/.1 = $600" in meta["card_more"]
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert labels == ["Approve", "Reject"]                     # no Always: a submit is always held
+    assert labels == ["Approve", "Reject", "Details"]          # no Always: a submit is always held
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 
@@ -496,9 +497,9 @@ def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap
     out = sends(school.m)
     assert len(out) == 1 and out[0][3].get("telegram_buttons")
     text = out[0][1]
-    assert text.splitlines()[0] == f"school → {COURSE}" and "time limit 30 minutes" in text and "attempt 1 of 2" in text
+    assert text.splitlines()[0] == f"school → {COURSE}" and "timed (30 minutes)" in text and "allows 2 attempt" in text
     assert "Not started" in text and "in one go" in text
-    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Approve", "Reject"]
+    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Approve", "Reject", "Details"]
 
 
 def test_a_timer_too_short_to_answer_in_is_left_to_the_notice(school):

@@ -949,8 +949,9 @@ def requests_list(store: Any, which: str = "pending") -> str:
     if not rows:
         return "Nothing is waiting on you." if which != "failed" else "Nothing has failed lately."
     lines = [f"#{r.id}: {_one(r.summary, 90)}" for r in rows]
-    tail = ('Reply "#N yes" or "#N no" to answer one.' if verb == "Waiting on you"
-            else 'Say "retry #N" to try one again, or "dismiss #N" to clear it.')
+    if verb == "Waiting on you":
+        return chatreply.listing(f"{verb}:", lines, rest="on the console's Requests page", cap=7)
+    tail = 'Say "retry #N" to try one again, or "dismiss #N" to clear it.'
     return chatreply.listing(f"{verb}:", lines, rest="on the console's Requests page", cap=7) + "\n" + tail
 
 

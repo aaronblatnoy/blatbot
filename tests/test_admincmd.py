@@ -300,14 +300,15 @@ def test_a_role_gains_and_loses_an_ability_and_says_how_to_undo(tmp_path):
     assert say(store, "take read the TAMID calendar away from the interns role").startswith("interns: asks you")
 
 
-def test_a_role_hold_for_memory_or_sending_waits_for_a_numbered_yes(tmp_path):
+def test_a_role_hold_for_memory_or_sending_waits_for_a_yes(tmp_path):
     m, sent = make_manager(tmp_path)
     seed(m.store)
     m.store.set_role("interns", [], "")
     aaron(m, "let the interns role remember everything")
     ask = last_text(sent)
     handle = str(m.store.pending()[-1].id)
-    assert ask.startswith("Needs your yes\n\n") and ask.endswith(f"\n\n#{handle} yes / no")
+    assert ask.startswith("Needs your yes\n\n")
+    assert not re.search(r"(?m)^#\d+ yes", ask)
     assert "\n\nLet the interns role remember everything? That widens access" in ask
     assert role_scopes(m.store, "interns") == [], "nothing changes before his yes"
     aaron(m, "let the interns role remember everything")
@@ -327,7 +328,8 @@ def test_a_no_leaves_the_role_alone(tmp_path):
     m.store.set_role("interns", [], "")
     aaron(m, "delete the interns role")
     handle = str(m.store.pending()[-1].id)
-    assert last_text(sent) == f'Needs your yes\n\nDelete the interns role? Nobody holds it.\n\n#{handle} yes / no'
+    assert last_text(sent) == 'Needs your yes\n\nDelete the interns role? Nobody holds it.'
+    assert not re.search(r"(?m)^#\d+ yes", last_text(sent))
     aaron(m, f"#{handle} no")
     assert any(r["name"] == "interns" for r in m.store.roles())
     assert "Left alone" in last_text(sent)
@@ -481,14 +483,14 @@ def test_people_groups_and_request_lists(tmp_path):
     assert say(store, "show failed requests") == "Nothing has failed lately."
 
 
-def test_pending_requests_are_listed_with_their_handles(tmp_path):
+def test_pending_requests_are_listed_without_reply_instructions(tmp_path):
     m, sent = make_manager(tmp_path)
     seed(m.store)
     m.store.set_role("interns", [], "")
     aaron(m, "delete the interns role")
     aaron(m, "show pending requests")
     assert last_text(sent).startswith("Waiting on you:\n#1: Delete the interns role? Nobody holds it.")
-    assert last_text(sent).endswith('Reply "#N yes" or "#N no" to answer one.')
+    assert not last_text(sent).endswith('Reply "#N yes" or "#N no" to answer one.')
 
 
 def test_group_list_shows_each_room_and_its_mode(tmp_path):

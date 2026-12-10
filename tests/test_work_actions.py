@@ -1,12 +1,13 @@
 """Durable work returns through the same exact-call approval using invented data."""
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from inkbox_claude.gate import devwork, prepare, runguard, workactions, workers
+from inkbox_claude.gate import devwork, ownertext, prepare, runguard, workactions, workers
 from inkbox_claude.gate.manager import GateSessionManager
 from test_prepare import manager, make_request, check, park
 
@@ -53,7 +54,7 @@ def test_work_stays_open_then_returns_to_same_number_and_holds_submission(manage
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['confirm']['prepared']
     assert manager.send_to_approver.call_args.kwargs['files'] == [str(output)]
-    assert f'#{req.id} yes / no / edit' in manager.send_to_approver.call_args.args[0]
+    assert not re.search(r'(?m)^#\d+ yes', manager.send_to_approver.call_args.args[0])
     manager.caller.perform.assert_not_called()
 
 
@@ -111,7 +112,7 @@ def test_worker_edit_reuses_out_files_and_same_approval(manager, monkeypatch, tm
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.revision == 1
     assert fresh.status['confirm']['args']['files'] == [str(revised)]
-    assert f'#{req.id}' in manager.send_to_approver.call_args.args[0]
+    assert not re.search(r'(?m)^#\d+ yes', manager.send_to_approver.call_args.args[0])
 
 
 def test_restart_fails_inflight_work_without_new_process(manager, monkeypatch):
@@ -187,8 +188,9 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
     said = manager.send_to_approver.call_args.args[0]
-    assert said.startswith('agent → fictional-owner/project\nBuild the export.\nWhy: ')
-    assert 'Nobody asked for this' not in said and said.endswith(f'#{req.id} yes / no')
+    assert said.startswith('agent → fictional-owner/project\nWhy: ')
+    assert ownertext.DETAIL + 'Build the export.' in said
+    assert 'Nobody asked for this' not in said and not re.search(r'(?m)^#\d+ yes', said)
     manager.caller.perform.assert_not_called()
 
 
