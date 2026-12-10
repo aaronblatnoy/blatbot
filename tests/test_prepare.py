@@ -11,7 +11,7 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolResultBlock, UserMessage
 
 from inkbox_claude.gate import executor as executor_module
-from inkbox_claude.gate import feeds, outcomes, permhook, prepare, settings, suggestions
+from inkbox_claude.gate import feeds, outcomes, ownertext, permhook, prepare, settings, suggestions
 from inkbox_claude.gate.executor import Executor
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD, is_inbox_command
 from inkbox_claude.gate.store import Store, SCHEMA, SCHEMA_PG
@@ -282,7 +282,7 @@ def test_completion_asks_full_exact_draft_and_attachments_on_same_handle(manager
     assert telegram.visible(text).startswith('📧 dana@example.org\nRe: Review the outline\n\nThe outline looks good.')
     assert 'Re: Review the outline\ncc team@example.org\n\nThe outline looks good.' in telegram.visible(text)
     assert 'same thread' not in text
-    assert 'Why: Dana Whitfield wrote “Review the outline. Could you review it today?”' in text
+    assert '📧 Dana Whitfield · Example Mail\nReview the outline\n\nCould you review it today?' in telegram.visible(text)
     assert ARGS['body'] in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert 'report.pdf' in text and '/tmp/' not in text
@@ -301,7 +301,7 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
     asyncio.run(park(manager, req2, tool='mcp__example__share_folder', args={'folder': 'f-1'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('Example → share folder') and 'I would accept the planning invite.' in text
+    assert telegram.visible(text).startswith('⚙️ Example · share folder\nI would accept the planning invite.')
     manager._phrase_confirmation.assert_awaited_once()
 
 
@@ -868,7 +868,7 @@ def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
     assert 'which part was the wildest' in shown and 'from your Telegram' not in text
     assert 'Dana Whitfield, Dana Whitfield' not in text
     assert 'To:' not in text and '4242' not in text
-    assert text.endswith('\n\nha, probably')
+    assert telegram.visible(text).endswith('\nwhich part was the wildest')
 
 
 # --- one ask per piece of work, and the work done rather than promised -----------------------
@@ -960,11 +960,12 @@ def test_task_handing_message_holds_the_email_and_the_ask_reads_as_an_email(mana
     shown = telegram.visible(text)
     assert shown.startswith('📧 md.one@example.org, md.two@example.org\n')
     assert 'Hi all,' in shown.split('Robin Vale')[0] and '\nRobin Vale · ' in shown
-    assert '\nOld CRM data export\ncc robin@example.org\nfrom your Corgi email' in text.split('\ue002', 1)[1]
-    assert 'same thread' not in text                                 # a new email, not a reply
-    # Each part says it once: the card at rest (its Why cut to fit), and the rest behind the tap.
-    for part in text.split('\ue002', 1):
-        assert part.count('old crm data') <= 1 and part.count("big deal") <= 1
+    opened = telegram.visible(ownertext.unfold(text))
+    assert '\nOld CRM data export\ncc robin@example.org\n\n' in opened
+    assert 'same thread' not in text and 'from your' not in text      # a new email, not a reply
+    # Each view says each thing once: the card at rest, and the card opened by More.
+    for part in text.split(ownertext.CARD_FULL, 1):
+        assert part.lower().count('old crm data export') <= 1 and part.count("big deal") <= 1
     assert EMAIL_ARGS['body'] in text
     assert 'Blatbot would' not in text
 

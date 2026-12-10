@@ -235,11 +235,13 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     lines = telegram.visible(text).splitlines()
     assert mode == "telegram" and lines[0] == f"🎓 {COURSE}"
     assert lines[1] == QUIZ
-    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Approve", "Reject", "More"]
-    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in meta["card_more"]
-    assert "→ V = (.5*40+.5*80)/.1 = $600" in meta["card_more"]
+    # Short enough to show whole: the answers are on the card at rest, so there is no More.
+    shown = telegram.visible(text)
+    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in shown
+    assert "→ V = (.5*40+.5*80)/.1 = $600" in shown
+    assert shown.endswith("approving submits them.")               # the run's words, no "Why:"
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert labels == ["Approve", "Reject", "Details"]          # no Always: a submit is always held
+    assert labels == ["Approve", "Reject"]          # no Always: a submit is always held
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 

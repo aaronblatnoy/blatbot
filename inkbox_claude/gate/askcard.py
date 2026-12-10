@@ -723,10 +723,10 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     if item and source == "calendar":
         return out(_source_line(_item_person(item, source), "Calendar", short_when(item.get("when")), icon="📅"),
                    str(item.get("title") or ""))
-    if item and source == "coursework":
-        return out(_source_line(str(item.get("course_name") or "Brightspace"),
-                                short_when(item.get("due_date") or item.get("when")), icon="🎓"),
-                   str(item.get("title") or ""))
+    if source == "coursework":
+        # The course, the work and its due time are already the card's action; what the run says
+        # about it (the attempt rules, how the file answers the rubric) stands in for a trigger.
+        return {}
     if item and source == prepare.GOAL_SOURCE:
         return out(_source_line("Goal", short_when(item.get("when")), icon="🎯"),
                    str(item.get("title") or p.get("task") or ""))
@@ -845,8 +845,12 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if lead_why and not trig:
         trig = {"line": "🔧 Coding run", "words": _verbatim(ownertext.scrub(lead_why), TRIGGER_FULL),
                 "rest_words": _verbatim(ownertext.scrub(lead_why), TRIGGER_REST)}
-    # With nothing to show as the trigger, the run's own sentence stands in (never as "Why:").
-    note = "" if trig else ownertext.one_line(_unmark(why_for(req, confirm, manager)), WHY_LIMIT)
+    # With nothing to show as the trigger, the run's own words stand in (never as "Why:"): cut to
+    # one line at rest, whole when opened.
+    note_full = "" if trig else _unmark(ownertext.scrub(confirm.get("why") or "")) or (
+        "" if trig else ownertext.one_line(_unmark(why_for(req, confirm, manager))))
+    note_full = ownertext.one_line(note_full, 600)
+    note = ownertext.one_line(note_full, WHY_LIMIT)
     rest = _layout(header, _action(d, content, fields, opened=False), extras, trig, opened=False, note=note)
     action_full = _action(d, content, fields, opened=True)
     full_extras = list(extras)
@@ -854,7 +858,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if extra_why:
         # The sibling cards of a several-write job: opened only, under the trigger.
         tail.append(_unmark(ownertext.one_line(ownertext.scrub(extra_why), 400)))
-    full = _layout(header, action_full, full_extras, trig, opened=True, note=note)
+    full = _layout(header, action_full, full_extras, trig, opened=True, note=note_full)
     if tail:
         full += "\n\n" + "\n".join(tail)
     full = _fit_card(full)
