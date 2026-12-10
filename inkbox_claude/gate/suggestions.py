@@ -848,7 +848,7 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List
                 key_of(item["text"]), item.get("kind") or "other", time.time()))
         text = message_for(req.id, item["text"])
         try:
-            await manager.send_to_approver(text, kind="proactive", ask=req.id)
+            await manager.send_to_approver(text, kind="proactive", ask=req.id, topic="suggestions")
             sent.append(req.id)
             logger.info("[suggest] %s sent #%s to Aaron on iMessage", slot, req.id)
         except Exception as exc:

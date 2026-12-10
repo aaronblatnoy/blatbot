@@ -986,7 +986,7 @@ async def flush_notices(manager: Any) -> None:
     pending = manager.__dict__.pop("_goal_notices", None) or []
     if not pending:
         return
-    await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True)
+    await manager.send_to_approver(compose_notice(pending), kind="proactive", unprompted=True, topic="goals")
 
 
 # -- Aaron's words about goals ------------------------------------------------------------
@@ -1245,7 +1245,8 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
         store.set_state(req.id, PROPOSED_STATE, status={"goal_proposal": g["id"]})
         link(store, g["id"], req.id, "proposal")
         try:
-            await manager.send_to_approver(proposal_text(req.id, item), kind="proactive", ask=req.id)
+            await manager.send_to_approver(proposal_text(req.id, item), kind="proactive", ask=req.id,
+                                           topic="suggestions")
             sent.append(req.id)
         except Exception as exc:
             logger.warning("[goals] proposal #%s not sent: %s", req.id, exc)

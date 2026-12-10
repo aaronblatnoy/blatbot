@@ -539,6 +539,15 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
             return "The feed outcome was already recorded. End the run."
         if len(text) > 1200:
             return "Keep the feed update to one short text, at most 1200 characters."
+        from . import notify
+        if "prepare" not in (request.status or {}) and not notify.allowed("feeds"):
+            # A heads-up that needs nothing from him is kept for the console, not texted
+            # (gate/notify.py). Items that need him come as asks from prepared actions instead.
+            notify.keep(manager, "feeds", text, kind="proactive",
+                        meta={"feed_source": (request.status or {}).get("feed_source"), "request_id": request.id})
+            if log is not None:
+                log["quiet"] = "feed update kept for the console (NOTIFY_FEEDS off)"
+            return "Recorded for Aaron's console; feed updates are not texted. Nothing was sent. Stop now."
     meta = dict(dest["meta"])
     if confirmed:
         meta["_prepared_exact"] = True

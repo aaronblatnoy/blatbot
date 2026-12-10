@@ -195,6 +195,14 @@ def set_followup(args: Dict[str, Any], manager: Any, request: Any) -> str:
         if (not get("GATE_FOLLOWUPS") or manager is None or request is None or request.schedule_id
                 or not request.scopes or not getattr(manager.store, "followups_available", True)):
             return "Follow-up timers are unavailable for this run."
+        if (request.status or {}).get("followup_id"):
+            # A follow-up may not set the next one. On 2026-12-09 each check of a deploy set
+            # another, and the chain posted the same status to a group four times, the later
+            # ones from stale state. One check per follow-up the original work set; anything
+            # still open after it is the next request's to raise.
+            logger.info("[gate] #%s is a follow-up run; it may not set another follow-up", request.id)
+            return ("A follow-up check cannot set another follow-up. Report what you found now; "
+                    "if nothing changed, say so and stop.")
         note = str(args.get("note") or "").strip()
         if not note:
             return "A note saying what to check is required."

@@ -338,7 +338,7 @@ Three kinds of timer feed the inbox, each checked by its own loop in the same pr
 
 | Timer | Checked | What it is |
 |---|---|---|
-| Follow-ups | every 30 s | set by a run for itself; also set automatically as a reminder when a request has waited on me, and a check-back when a run goes past the reply timeout. This is what makes "I'll get back to you" true |
+| Follow-ups | every 30 s | set by a run for itself (a follow-up run cannot set another); also set automatically as a reminder when a request has waited on me, and a check-back when a run goes past the reply timeout. This is what makes "I'll get back to you" true |
 | Schedules | every 30 s | once at a time, on a cron cadence, or as continuing work. Approved like a request, with its exact prompt, frozen scopes and next three fire times. Missed slots collapse into one run; three failures in a row pause it |
 | Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me, each `#N yes / no`. The pass itself can never act. Standing-goal proposals ride on the same slots |
 
@@ -354,6 +354,24 @@ The only thing that sends. A run never talks to a surface directly; it hands the
 - never sends one message twice
 - paces unprompted messages (schedules and suggestions) to 6 an hour
 - drops a reply that went stale (10 minutes)
+
+### What it texts me on its own
+
+An unprompted message reaches me only when it needs my decision (an ask card), is the result of something I asked for, or is a real failure of something I asked for. Everything else is a topic in `gate/notify.py` with its own switch, off by default, on the console's Settings page (Speaking): the message is not sent, it is kept as an outbox row with status `quiet` (target `quiet:<topic>`) that the Outbox page shows, and the log says `[notify] not sent to the owner: <topic> (<switch> is off)`. Asks, replies to what I just said, results of my own requests and their failures carry no topic and are never held back here.
+
+| Topic | Switch | What stays quiet |
+|---|---|---|
+| goals | `NOTIFY_GOALS` | a goal it adopted from what someone said, a goal it calls met, a goal change |
+| people | `NOTIFY_PEOPLE` | a People record it added or changed (still marked as told, so turning it on later sends no backlog) |
+| feeds | `NOTIFY_FEEDS` | a watched source's heads-up that needs nothing from me; items that need me still come as asks |
+| expired | `NOTIFY_EXPIRED` | an ask that lapsed after 24 hours unanswered |
+| suggestions | `NOTIFY_SUGGESTIONS` | suggestions and proposed standing goals; they are still made and can be answered on the console |
+| progress | `NOTIFY_PROGRESS` | "still working on that one" after a run outlives its check-backs |
+| others | `NOTIFY_OTHERS` | how someone else's request went, in a chat I am not in |
+
+`NOTIFY_ALL` turns every topic back on at once. To turn one back on, flip its switch on the console, or set it in the bot's environment (`NOTIFY_GOALS=1` in `~/blatbot/.env`, or `~/gondroid/.env` for Gondroid) and restart. Gondroid runs the same code and the same defaults; it needs no setting of its own.
+
+A follow-up run cannot set the next follow-up. On 2026-12-09 each check of a deploy set another, and the chain posted the same deploy status to a group four times, the later ones from stale state. A follow-up the original work set still runs once and reports what it found.
 
 ## Staying up
 
@@ -604,6 +622,8 @@ These are in the console's Settings (the database wins over the environment, and
 | `GOAL_NOTICE_BATCH_S` | 120 (environment) | goal changes this close together are one message |
 | `GOAL_IMPLIED` | off (environment) | an unfinished request of mine opens an outcome goal (off: it stays a task) |
 | `GATE_SUGGESTIONS` | off | the suggestion pass |
+| `NOTIFY_GOALS`, `NOTIFY_PEOPLE`, `NOTIFY_FEEDS`, `NOTIFY_EXPIRED`, `NOTIFY_SUGGESTIONS`, `NOTIFY_PROGRESS`, `NOTIFY_OTHERS` | off | text me that kind of unprompted message; off keeps it on the Outbox page (see [What it texts me on its own](#what-it-texts-me-on-its-own)) |
+| `NOTIFY_ALL` | off | all of the switches above at once |
 | `SUGGESTION_TIMES` | `9:00, 13:00, 18:00` | New York time |
 | `WORKERS_MAX` | 2 (1 to 16) | file workers at once |
 | `WORKER_TIMEOUT_S` | 3600 | seconds before a file worker is stopped |

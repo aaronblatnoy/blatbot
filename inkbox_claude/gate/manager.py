@@ -3643,7 +3643,8 @@ class GateSessionManager:
     async def send_to_approver(self, text: str, *, kind: str = "reply", ask: Optional[int] = None,
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
-                               quiet: Optional[bool] = None, unprompted: bool = False) -> None:
+                               quiet: Optional[bool] = None, unprompted: bool = False,
+                               topic: str = "") -> None:
         """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
         channel, a reply to what he just said on the channel he said it on, anything else on
         the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
@@ -3656,8 +3657,12 @@ class GateSessionManager:
         a "notice") arrives without a sound. A Telegram send that fails for good goes out once
         on iMessage instead, never on both. `unprompted` marks a text it sends on its own (a goal
         notice, a code-change outcome for a group's request): the updates channel even inside
-        one of his turns."""
-        from . import ownerroute
+        one of his turns. `topic` names what kind of unprompted message this is (gate/notify.py):
+        when that topic's switch is off it is kept on the Outbox page and not sent."""
+        from . import notify, ownerroute
+        if topic and not notify.allowed(topic):
+            notify.keep(self, topic, text, kind=kind, meta={"ask_request_id": int(ask)} if ask else None)
+            return
         extra = {"ask_request_id": int(ask)} if ask else {}
         if exact:
             extra["_prepared_exact"] = True
@@ -4087,7 +4092,7 @@ class GateSessionManager:
                     lines.append(line)
                 seen.append(person)
             if lines:
-                await self.send_to_approver(peopleindex.notice_text(lines), kind="notice")
+                await self.send_to_approver(peopleindex.notice_text(lines), kind="notice", topic="people")
             for person in seen:
                 self.store.mark_person_told(person["id"], person)
             return len(lines)
@@ -6709,12 +6714,12 @@ class GateSessionManager:
                 same_limit = wording.same_limit_message(status)
                 if not in_room:
                     await self.send_to_approver(self.result_notice(req, title, "", ok=False, same_limit=True),
-                                                kind="notice", update_key=f"result:{req.id}")
+                                                kind="notice", update_key=f"result:{req.id}", topic="others")
                 await session.notify_failure(same_limit, note, inbound_id=req.inbound_id)
             else:
                 if not in_room:
                     await self.send_to_approver(self.result_notice(req, title, message, ok=False), kind="notice",
-                                                update_key=f"result:{req.id}")
+                                                update_key=f"result:{req.id}", topic="others")
                 await session.notify_failure(message, note, inbound_id=req.inbound_id)
             if meanwhile:
                 # Someone was told "I will pick that up when this finishes". It has
@@ -6731,7 +6736,7 @@ class GateSessionManager:
         try:
             if not in_room:
                 await self.send_to_approver(self.result_notice(req, title, message, ok=ok), kind="notice",
-                                            update_key=f"result:{req.id}")
+                                            update_key=f"result:{req.id}", topic="others")
             await session.notify_after_request(note, inbound_id=req.inbound_id)
         finally:
             session.typing_stop()
@@ -6761,12 +6766,12 @@ class GateSessionManager:
             if self.schedules.is_proposal_request(req):
                 self.schedules.proposal_expired(req)
                 await self.send_to_approver(
-                    self._expired_text(req), kind="notice")
+                    self._expired_text(req), kind="notice", topic="expired")
             elif req.schedule_id and (req.status or {}).get("confirm"):
                 await self.schedules.held_ended(req, "expired")
             else:
                 await self.send_to_approver(
-                    self._expired_text(req), kind="notice")
+                    self._expired_text(req), kind="notice", topic="expired")
             self.store.add_message(req.chat_id, "system", f"Task #{req.id} expired unanswered: {req.summary}")
             self.task_note(req, "expired", f"Expired after 24h with no answer from Aaron: {req.summary}", state="open")
 
@@ -6989,6 +6994,11 @@ class GateSessionManager:
             self.store.finish_followup(row["id"], "Still running after every check-back.")
             message = (f"Still working on that one{ref}: {wording.plain_title(self.store, req)}. "
                        "It is taking much longer than usual; the answer follows when it finishes.")
+            from . import notify
+            if not notify.allowed("progress"):
+                # Nothing to decide and nothing new: the answer itself still follows.
+                notify.keep(self, "progress", message, kind="proactive")
+                return
             await self._deliver_followup_text(row, req, message, kind="proactive")
             return
         # Not running any more and nothing was delivered: a restart cut it off, or the
