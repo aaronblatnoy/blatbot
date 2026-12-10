@@ -13,10 +13,11 @@ from inkbox_claude.gate import graphmem
 A, B, C = 101, 102, 103          # people holding the team role
 X, Y, Z = 201, 202, 203          # others
 
+# A and B also hold the brain team's role (al.TEAM); C is on the inbox feed's role only.
 PEOPLE = [
-    {"role": "team mate", "contacts": [{"kind": "telegram", "value": str(A)}]},
-    {"role": "team mate, board", "contacts": [{"kind": "telegram", "value": str(B)},
-                                              {"kind": "email", "value": "b@example.com"}]},
+    {"role": "team mate, corgi", "contacts": [{"kind": "telegram", "value": str(A)}]},
+    {"role": "team mate, board, corgi", "contacts": [{"kind": "telegram", "value": str(B)},
+                                                     {"kind": "email", "value": "b@example.com"}]},
     {"role": "team mate", "contacts": [{"kind": "telegram", "value": str(C)}]},
     {"role": "general", "contacts": [{"kind": "telegram", "value": str(Z)}]},
 ]
@@ -52,6 +53,28 @@ def test_team_grows_by_members_of_groups_with_two_anchors():
     assert ids == [-1, -2, X, A]            # Y only shares a one-anchor group; channels, bots, others out
 
 
+def test_brain_takes_only_role_holders_dms_and_groups_with_two_of_them():
+    dialogs = [
+        {"id": -1, "title": "Work group", "kind": "group"},        # A, B, X: two holders
+        {"id": -2, "title": "One holder", "kind": "group"},        # A and strangers
+        {"id": -3, "title": "Listed group", "kind": "group"},      # its own id is on the role
+        {"id": X, "title": "X", "kind": "dm"},                      # a member of a team group
+        {"id": C, "title": "C", "kind": "dm"},                      # feed role only
+        {"id": A, "title": "A", "kind": "dm"},
+        {"id": -4, "title": "Orlando Derm front desk", "kind": "group"},
+    ]
+    members = {"-1": [A, B, X], "-2": [A, Y, Z], "-3": [Z], "-4": [A, B]}
+    chosen = al.team_select(dialogs, members, {A, B, -3})
+    assert [d["id"] for d in chosen] == [-1, -3, A]
+    access = al.access_list(chosen, members)
+    assert access == {"-1": {"team": "corgi", "members": [A, B, X], "title": "Work group"},
+                      "-3": {"team": "corgi", "members": [Z], "title": "Listed group"},
+                      str(A): {"team": "corgi", "members": [A], "title": "A"}}
+    # The wide inbox selection is unchanged.
+    _team, wide = al.select(dialogs, members, {A, B, C})
+    assert {d["id"] for d in wide} >= {-1, -2, X, C, A}
+
+
 def test_patient_data_titles_are_never_chosen():
     dialogs = [{"id": -9, "title": "Orlando Derm front desk", "kind": "group"},
                {"id": -8, "title": "Availity auths", "kind": "group"}]
@@ -79,6 +102,7 @@ def test_episode_shape_and_name_never_resolves_to_a_message_row():
     assert ep["group_id"] == graphmem.SHARED_GROUP
     assert msg["name"] == "tgacct--5-7-9"
     assert "Ann: the deck is due Friday" in msg["content"] and "group chat Work group" in msg["content"]
+    assert "access team:corgi" in msg["source_description"]
     # The provenance rule maps only msg-<row id> episodes to chats, so no other reader sees these.
     assert graphmem.message_ids([{"episodes": [msg["name"]]}]) == []
     assert al.episode({"id": 1, "title": "t", "kind": "dm"}, [_m(1, 1796600000.0, text="")]) is None
@@ -111,15 +135,21 @@ def test_sweep_writes_new_messages_once_and_moves_cursors():
     posted = []
     state = al.load_state()
     asyncio.run(al.sweep(PEOPLE, reader, state, post=lambda ep: posted.append(ep) or True, now=t0))
-    assert len(posted) == 2
-    assert state["cursors"] == {"-1": 3, str(X): 2}
+    # The group (two role holders) is written; the direct chat with X (not on the role) is not.
+    assert len(posted) == 1
+    assert state["cursors"] == {"-1": 3}
+    assert set(state["access"]) == {"-1"} and state["access"]["-1"]["members"] == [A, B, X]
     al.save_state(state)
     # Nothing new: no read, no write; the member list is still fresh and not re-fetched.
     reader.calls.clear()
     state = al.load_state()
     asyncio.run(al.sweep(PEOPLE, reader, state, post=lambda ep: posted.append(ep) or True, now=t0 + 60))
-    assert len(posted) == 2
+    assert len(posted) == 1
     assert reader.calls == [("dialogs", ["-1"])]
+    # Someone leaves the role: the group is off the brain list at the next sweep.
+    asyncio.run(al.sweep(PEOPLE, reader, state, post=lambda ep: posted.append(ep) or True, now=t0 + 120,
+                         team_people=PEOPLE[:1]))
+    assert state["access"] == {}
 
 
 def test_failed_write_keeps_cursor_for_retry():

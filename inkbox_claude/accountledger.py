@@ -17,13 +17,27 @@ edits, deletes or marks anything read) and writes them to the graph as dated tra
   ACCOUNT_LEDGER_EVERY      seconds between sweeps (default 300).
   ACCOUNT_LEDGER_EXCLUDE    regex of chat titles never read (default: patient-data words).
 
-Who counts: the people holding one of the roles, plus every member of a group in which at least
-two of them sit (a team working group). A direct chat with any of them, and every group with any
-of them in it, is written. Channels and bots are never read.
+Two lists come out of one sweep:
 
-Who reads it: each episode is named tgacct-<chat>-<first id>-<last id>, not msg-<row id>, so the
-per-fact provenance rule in graphmem.readable_by never resolves it for anyone else's turn; only
-the owner's own reads (every chat) see these facts.
+  the inbox feed (corgi_chat)   the people holding one of ACCOUNT_LEDGER_ROLES, plus every member of
+                                a group in which at least two of them sit; a direct chat with any of
+                                them and every group with any of them in it (select()).
+  the brain                     Aaron (2026-12-10): "when i say telegram chats i mean telegram chats
+                                that are adjacent to corgi", "there should be a role for this
+                                naturally". The people holding the team's memory grant (role `corgi`,
+                                `memory:team:corgi`, gate/brainaccess.py): a direct chat with one of
+                                them, and a group in which at least two of them sit (team_select()).
+                                Adding a person to the role is the only step to include their chats.
+                                Nothing else on the account is written to memory.
+
+Channels and bots are never read.
+
+Who reads it: each episode is named tgacct-<chat>-<first id>-<last id> and labelled "access
+team:corgi" (members of that chat only). Every sweep rewrites state["access"], the team's chat list
+with each chat's member ids, which gate/brainaccess.py reads: the owner reads every episode, a
+person holding the team's role reads the episodes of the team chats they are a member of, and
+nobody else reads any of them. A chat that drops off the list (someone left the role) is owner-only
+again at once, also for what was already written.
 
 State (cursor per chat, group membership cache) is in $INKBOX_CLAUDE_HOME/account-ledger.json.
 A chat's cursor moves only after Graphiti accepted its episodes, so an outage delays, never drops.
@@ -50,6 +64,7 @@ from .gate import graphmem
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROLES = "corgi teammate"
+TEAM = "corgi"                  # the brain's team (gate/brainaccess.py); its role holds memory:team:corgi
 DEFAULT_EVERY = 300.0
 FIRST_DELAY = 60.0
 DEFAULT_EXCLUDE = r"orlando|derm|advancedmd|availity|patient|clinic|medical|\bphi\b"
@@ -155,6 +170,43 @@ def select(dialogs: List[Dict[str, Any]], members: Dict[str, List[int]], anchors
     return team, chosen
 
 
+def telegram_ids(people: Iterable[Dict[str, Any]]) -> Set[int]:
+    """Every Telegram id on these people's records (a group's own id can be one too)."""
+    out: Set[int] = set()
+    for p in people or []:
+        for c in p.get("contacts") or []:
+            v = str(c.get("value") or "").strip()
+            if str(c.get("kind") or "") == "telegram" and v.lstrip("-").isdigit():
+                out.add(int(v))
+    return out
+
+
+def team_select(dialogs: List[Dict[str, Any]], members: Dict[str, List[int]], anchors: Set[int]):
+    """The chats written to the brain for a team: a direct chat with a person holding the team's
+    role, and a group in which at least two of them sit (or whose own id is on a record holding the
+    role). Members are not added to the team, so a group with one of them and strangers stays out."""
+    chosen = []
+    for d in dialogs:
+        if excluded(d.get("title") or ""):
+            continue
+        kind = d.get("kind")
+        if kind == "dm" and int(d["id"]) in anchors:
+            chosen.append(d)
+        elif kind == "group" and (int(d["id"]) in anchors
+                                  or len(set(members.get(str(d["id"])) or []) & anchors) >= 2):
+            chosen.append(d)
+    return chosen
+
+
+def access_list(chosen: List[Dict[str, Any]], members: Dict[str, List[int]], team: str = TEAM) -> Dict[str, Any]:
+    """state["access"]: each team chat with who was in it (a direct chat: the other person)."""
+    out = {}
+    for d in chosen:
+        ids = [int(d["id"])] if d.get("kind") == "dm" else [int(i) for i in members.get(str(d["id"])) or []]
+        out[str(d["id"])] = {"team": team, "members": sorted(set(ids)), "title": d.get("title") or ""}
+    return out
+
+
 # --- transcripts -----------------------------------------------------------------------------
 
 def _local(ts: float) -> datetime:
@@ -202,7 +254,8 @@ def episode(chat: Dict[str, Any], run: List[Dict[str, Any]]) -> Optional[Dict[st
         "content": body, "role_type": "user", "role": f"Telegram {where}",
         "timestamp": datetime.fromtimestamp(float(run[0]["at"]), tz=timezone.utc).isoformat(),
         "name": f"tgacct-{chat['id']}-{run[0]['id']}-{run[-1]['id']}",
-        "source_description": f"Aaron's own Telegram account, {where}, {day}",
+        "source_description": f"Aaron's own Telegram account, {where}, {day}; "
+                              + graphmem.brainaccess.label_text(f"team:{TEAM}, members of this chat"),
     }]}
 
 
@@ -473,18 +526,25 @@ def _post(payload: Dict[str, Any]) -> bool:
 
 async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, Any],
                 post: Callable[[Dict[str, Any]], bool] = _post, now: Optional[float] = None,
-                manager: Any = None) -> Dict[str, Any]:
+                manager: Any = None, team_people: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Read what is new in every team chat and write it. Mutates and returns `state`; the
-    returned dict also carries this sweep's counts under "last"."""
+    returned dict also carries this sweep's counts under "last". team_people are the people
+    holding the brain team's grant (Store.team_people); left out, the people whose role is
+    named TEAM."""
     now = time.time() if now is None else now
     if graphmem.backend() == 'do_brain':
         return state
     if manager is not None:
         state.setdefault('events_started_at', now)
     anchors = role_telegram_ids(people, roles())
+    if team_people is None:
+        team_people = [p for p in people or []
+                       if TEAM in {r.strip().lower() for r in str(p.get("role") or "").split(",")}]
+    team_anchors = telegram_ids(team_people)
     counts = {"chats": 0, "episodes": 0, "messages": 0, "errors": 0, "at": now}
     state["last"] = counts
-    if not anchors:
+    if not anchors and not team_anchors:
+        state["access"] = {}
         return state
     fresh = [k for k, v in (state.get("members") or {}).items()
              if isinstance(v, dict) and v.get("ids") is not None and now - float(v.get("at") or 0) < MEMBERS_TTL]
@@ -495,6 +555,10 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
     members = {k: v.get("ids") or [] for k, v in state["members"].items() if isinstance(v, dict)}
     dialogs = list(listing.get("dialogs") or [])
     _team, chosen = select(dialogs, members, anchors)
+    brain = team_select(dialogs, members, team_anchors)
+    # Written before anything else, so reads follow the role at once (gate/brainaccess.py).
+    state["access"] = access_list(brain, members)
+    graphmem.brainaccess.clear_cache()
     if manager is not None:
         try:
             await _events(manager, reader, state, chosen, now)
@@ -502,7 +566,7 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
             counts['errors'] += 1
             logger.warning('[account-ledger] inbox failed (%s)', type(exc).__name__)
     budget = MAX_EPISODES_PER_SWEEP
-    for d in chosen:
+    for d in brain:
         if budget <= 0:
             break
         key = str(d["id"])
@@ -557,12 +621,14 @@ async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None, mana
             store = store_fn()
             if store is not None and enabled():
                 people = await asyncio.to_thread(store.list_people)
+                team_people = await asyncio.to_thread(store.team_people, TEAM)
                 state = load_state()
                 if manager is not None and 'events_started_at' not in state:
                     state['events_started_at'] = time.time()
                     save_state(state)
-                await sweep(people, reader, state, manager=manager)
+                await sweep(people, reader, state, manager=manager, team_people=team_people)
                 save_state(state)
+                graphmem.brainaccess.clear_cache()
                 c = state.get("last") or {}
                 logger.info("[account-ledger] sweep: %d chat(s) with news, %d episode(s), %d message(s), %d error(s)",
                             c.get("chats", 0), c.get("episodes", 0), c.get("messages", 0), c.get("errors", 0))

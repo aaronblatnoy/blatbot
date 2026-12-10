@@ -55,6 +55,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from . import brainaccess
+
 logger = logging.getLogger(__name__)
 
 MAX_EPISODE_CHARS = 6000      # a long task result is clipped; the head carries the outcome
@@ -160,6 +162,7 @@ def group_for(chat_id: str) -> str:
 
 MEMORY_PREFIX = "memory:"
 _ALL = object()    # "not given": fall back to the two-level rule (owner all, others own chat)
+ALL_CHATS = "chats:all"   # a non-owner's memory:all: every chat's own messages, team rules still apply
 
 
 def is_memory_scope(name: Any) -> bool:
@@ -182,11 +185,14 @@ def grant_subject(name: Any) -> str:
 
 def valid_memory_grant(name: Any) -> bool:
     """True for the forms a role or person may hold: memory:all, memory:groups, memory:chat:<chat id>,
-    and memory:topic:<subject> for a subject gate/memtopics.py knows."""
+    memory:topic:<subject> for a subject gate/memtopics.py knows, and memory:team:<team> for a team
+    gate/brainaccess.py knows."""
     low = str(name or "").strip().lower()
     if low.startswith(SUBJECT_PREFIX):
         from . import memtopics
         return memtopics.known(grant_subject(low))
+    if low.startswith(brainaccess.GRANT_PREFIX):
+        return brainaccess.known(brainaccess.grant_team(low))
     return low in (MEMORY_PREFIX + "all", MEMORY_PREFIX + "groups") or (
         low.startswith(MEMORY_PREFIX + "chat:") and bool(str(name).strip()[len(MEMORY_PREFIX) + 5:].strip()))
 
@@ -207,6 +213,9 @@ def groups_from_grants(grants: List[str], group_chats: List[str]) -> Optional[Li
             from . import memtopics
             if memtopics.known(grant_subject(low)):
                 out.append(memtopics.key(grant_subject(low)))
+        elif low.startswith(brainaccess.GRANT_PREFIX):
+            if brainaccess.known(brainaccess.grant_team(low)):
+                out.append(brainaccess.key(brainaccess.grant_team(low)))
         elif low.startswith(MEMORY_PREFIX + "chat:") and g[len(MEMORY_PREFIX) + 5:].strip():
             out.append(group_for(g[len(MEMORY_PREFIX) + 5:].strip()))
     return out
@@ -229,9 +238,21 @@ def readable_groups(store: Any, chat_id: str, *, is_approver: bool, is_group: bo
         if who.get("conflict") or not pid or pid == store.commander_person_id():
             return [own]
         groups = [own] + [group_for(c) for c in store.memory_chats_for_person(pid)]
-        extra = groups_from_grants(list(who.get("memory") or []), store.memory_group_chats())
+        grants = list(who.get("memory") or [])
+        teams = [brainaccess.grant_team(g) for g in grants if brainaccess.known(brainaccess.grant_team(g))]
+        if teams:
+            # A team member reads the team's memory and nothing wider: memory:all, memory:groups
+            # and subject grants do not apply to them (gate/brainaccess.py).
+            groups += [brainaccess.key(t) for t in teams]
+            groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(pid)]
+            groups += [g for g in (groups_from_grants([x for x in grants if str(x).strip().lower()
+                                   .startswith(MEMORY_PREFIX + "chat:")], []) or [])]
+            return list(dict.fromkeys(groups))
+        extra = groups_from_grants(grants, store.memory_group_chats())
         if extra is None:
-            return None
+            # memory:all on someone other than the owner: every chat by provenance, but never a
+            # team's episodes or the owner-only ledgers (gate/brainaccess.py).
+            extra = [ALL_CHATS]
         groups += extra
         return list(dict.fromkeys(groups))
     except Exception as exc:  # noqa: BLE001 - unresolved identity must never widen access
@@ -334,7 +355,8 @@ def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Opti
     return {"group_id": SHARED_GROUP, "messages": [{
         "content": body, "role_type": role_type, "role": role, "timestamp": ts,
         "name": f"msg-{message_id}" if message_id else f"msg-{int(time.time() * 1000)}",
-        "source_description": f"{name} conversation, {where}" + (f", over {mode}" if mode else ""),
+        "source_description": f"{name} conversation, {where}" + (f", over {mode}" if mode else "")
+                              + "; " + brainaccess.label_text(f"chat:{chat_id}"),
     }]}
 
 
@@ -490,7 +512,8 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
     allowed = set(allowed or [])
     if not allowed:
         return []
-    subjects = memtopics.subjects_in(allowed)
+    team_reader = bool(brainaccess.teams_in(allowed))
+    subjects = [] if team_reader else memtopics.subjects_in(allowed)
     facts = [f for f in facts if f.get("group_id") == SHARED_GROUP]
     try:
         chats = _chats_of(sorted({i for f in facts for i in _episode_ids(f)}))
@@ -498,9 +521,14 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
         if not subjects:
             raise
         chats = {}   # no provenance: only the subject rule can admit a fact
+    # Every fact then passes the access labels of all its episodes (gate/brainaccess.py): a team
+    # member reads only the team's episodes, and nobody else reads any of them.
     return [{k: f[k] for k in FACT_KEYS if k in f} for f in facts
-            if any(i in chats and group_for(chats[i]) in allowed for i in _episode_ids(f))
-            or memtopics.readable_on_subject(f, subjects, query)]
+            if brainaccess.fact_allowed(
+                f, chats, allowed, group_for,
+                any(i in chats and (group_for(chats[i]) in allowed or ALL_CHATS in allowed)
+                    for i in _episode_ids(f))
+                or memtopics.readable_on_subject(f, subjects, query))]
 
 
 def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FACTS,

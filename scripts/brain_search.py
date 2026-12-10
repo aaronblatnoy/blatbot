@@ -10,6 +10,10 @@ Aaron's Claude Code on the Mac reaches it over ssh, e.g. in ~/.claude.json:
 
 This is the owner's view (every chat): it is for Aaron's own sessions only. It needs no secret:
 the graph listens on black-sky's loopback only (GRAPHITI_URL, default http://127.0.0.1:8009).
+
+To see what someone else would get, search as them (the same rule their own turns use,
+graphmem.readable_groups + gate/brainaccess.py; needs the gate database, so load ~/blatbot/.env):
+  .venv/bin/python scripts/brain_search.py --as <person id or name> "query"
 """
 
 from __future__ import annotations
@@ -47,9 +51,31 @@ def _chat_titles() -> dict:
         return {}
 
 
-def search(query: str, limit: int = 15) -> str:
+def reader_groups(who: str):
+    """(label, memory groups) for a person on record, decided exactly as their own direct-chat
+    turn would be. Raises when the person is not found or the name is ambiguous."""
+    from inkbox_claude.gate.store import Store
+    store = Store(os.environ["GATE_DB_PATH"])
+    people = store.list_people()
+    hits = [p for p in people if p["id"] == who] or [
+        p for p in people if who.lower() in str(p.get("display") or "").lower()]
+    if len(hits) != 1:
+        raise SystemExit(f"{len(hits)} people match {who!r}")
+    p = hits[0]
+    handles = [("telegram:" + c["value"]) if c["kind"] == "telegram" else c["value"]
+               for c in p.get("contacts") or [] if c["kind"] in ("telegram", "email", "phone")]
+    chats = store.memory_chats_for_person(p["id"])
+    groups = graphmem.readable_groups(store, chats[0] if chats else f"check:{p['id']}",
+                                      is_approver=False, is_group=False, handles=handles)
+    return f"{p.get('display')} ({p.get('role') or 'no role'})", groups
+
+
+def search(query: str, limit: int = 15, groups=graphmem._ALL) -> str:
     limit = max(1, min(int(limit or 15), 50))
-    facts = graphmem.search(query, "owner", True, max_facts=limit, timeout=20.0)
+    if groups is graphmem._ALL:
+        facts = graphmem.search(query, "owner", True, max_facts=limit, timeout=20.0)
+    else:
+        facts = graphmem.search(query, "", False, max_facts=limit, timeout=20.0, groups=groups)
     if not facts:
         return "No facts found."
     titles = _chat_titles()
@@ -60,7 +86,8 @@ def search(query: str, limit: int = 15) -> str:
         where = set()
         for e in f.get("episodes") or []:
             m = re.fullmatch(r"tgacct-(-?\d+)-\d+-\d+", str(e))
-            where.add(("Telegram: " + titles.get(m.group(1), m.group(1))) if m else "Blatbot chat")
+            where.add(("Telegram: " + titles.get(m.group(1), m.group(1))) if m else
+                      "Corgi mail" if str(e).startswith("gmail-") else "Blatbot chat")
         when = f"{since}" + (f" to {ended}, no longer current" if ended else "")
         lines.append(f"- {' '.join(str(f.get('fact') or '').split())} ({when}; {', '.join(sorted(where)) or 'unknown'})")
     return "\n".join(lines)
@@ -108,5 +135,9 @@ def serve() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--mcp"]:
         serve()
+    elif sys.argv[1:2] == ["--as"] and len(sys.argv) > 3:
+        label, groups = reader_groups(sys.argv[2])
+        print(f"as {label}:")
+        print(search(" ".join(sys.argv[3:]), groups=groups))
     else:
         print(search(" ".join(sys.argv[1:])))

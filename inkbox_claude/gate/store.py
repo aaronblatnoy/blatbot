@@ -925,6 +925,8 @@ class Store:
         # Long-term memory is one shared graph; a fact's readers are decided by the chats
         # its supporting messages came from, which only this store knows.
         graphmem.set_chat_lookup(self.message_chats)
+        from . import brainaccess
+        brainaccess.set_team_chats_lookup(self.team_memory_chats)
         self.followups_available = True
         # The commander's two verified handles. Set once by the manager via
         # set_approver_handles() after it reads the environment/config; the
@@ -4289,6 +4291,37 @@ class Store:
             if kind in ("email", "phone", "telegram") and (kind, self.contact_value(kind, t["sender"])) in mine:
                 out.append(t["chat_id"])
         return out
+
+    def team_people(self, team: str) -> List[Dict[str, Any]]:
+        """The live people who hold a team's memory grant (`memory:team:<team>`), through one of
+        their roles or on their own record (gate/brainaccess.py)."""
+        from . import brainaccess
+        want = brainaccess.grant(team)
+        role_scopes = {r["name"]: set(r["scopes"] or []) for r in self.roles()}
+        out = []
+        for p in self.list_people():
+            held = set(p.get("scopes") or [])
+            for name in role_names(p.get("role") or ""):
+                held |= role_scopes.get(name, set())
+            if want in held:
+                out.append(p)
+        return out
+
+    def team_memory_chats(self, team: str) -> List[str]:
+        """The direct chats, on any channel, of the people holding a team's memory grant: their
+        conversations with the assistant are the team's episodes in long-term memory."""
+        out: List[str] = []
+        for p in self.team_people(team):
+            out += self.memory_chats_for_person(p["id"])
+        return list(dict.fromkeys(out))
+
+    def telegram_ids_for_person(self, person_id: str) -> List[str]:
+        """The Telegram user ids on one person's record."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT kind, value, person_id FROM contacts WHERE kind='telegram' AND person_id IS NOT NULL").fetchall()
+        return [str(r["value"]) for r in rows
+                if self._resolve_person(r["person_id"]) == person_id and str(r["value"]).lstrip("-").isdigit()]
 
     def person_keys(self, raw_key: str) -> List[str]:
         """All keys that belong to the same person as ``raw_key`` (itself included)."""
