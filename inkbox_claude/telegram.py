@@ -247,7 +247,7 @@ def chunks(text: str) -> list:
 
 
 async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
-                       silent: bool = False) -> Optional[str]:
+                       silent: bool = False, html: bool = False) -> Optional[str]:
     """One message to a chat, split at Telegram's length cap on line breaks. Returns the
     message id of its first part (kept on the outbox row, so a reply to it can be traced).
     With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
@@ -259,7 +259,7 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
     first: Optional[str] = None
     last: Optional[str] = None
     for n, part in enumerate(parts):
-        part, ents = render(part)
+        part, ents = _html_entities(part) if html else render(part)
         payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
         if silent:
             payload["disable_notification"] = True
@@ -275,11 +275,17 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
     return last if buttons else first
 
 
-async def edit_message(chat_id: str, message_id: str, text: str, buttons: Optional[list] = None) -> None:
+def _html_entities(text: str) -> Tuple[str, list]:
+    from .gate import replystyle
+    return replystyle.entities(visible(text))
+
+
+async def edit_message(chat_id: str, message_id: str, text: str, buttons: Optional[list] = None, *,
+                       html: bool = False) -> None:
     """Replace one message's text. Without `buttons` its buttons are dropped (a card that has been
     answered); with them they are replaced (a card opened or folded by its Details button). A
     quoted block in it stays an expandable quote, cut further if the outcome line needs the room."""
-    clean, ents = render(fit(text))
+    clean, ents = _html_entities(text) if html else render(fit(text))
     if len(clean) > MAX_LENGTH:
         clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])
     payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": clean,

@@ -33,6 +33,7 @@ from claude_agent_sdk import (
 )
 
 from .router import now_line
+from . import replystyle as _replystyle
 from .scopes import BLATBOT_ADMIN_SCOPE, ORG_ACCOUNT, OWNER_ACCOUNT, SCOPES, blocks_requester_send, tools_for
 from . import hosttools
 from . import graphmem
@@ -286,7 +287,9 @@ EXECUTOR_SYSTEM = (
     "cannot do it or that someone else should; name the exact blocker in your status, and it is kept open "
     "as a goal until it clears.\n"
     "Everything you write, including email subject lines, bodies and texts: plain text, no markdown, no "
-    "emojis, no em dashes (write a comma, a colon or a full stop instead).\n"
+    "emojis, no em dashes (write a comma, a colon or a full stop instead). A message to Aaron follows the "
+    "rule below instead.\n"
+    + _replystyle.RULE +
     "Finish with a short plain-text status of what you did (ids, times) or what failed and why, "
     "and make the very last line exactly STATUS: OK or STATUS: FAILED."
 )
@@ -425,6 +428,7 @@ SCHEDULE_RUN_ENDINGS = (
     "3. A send that needs Aaron's yes pauses on its own; that is expected.\n"
     "If the work failed, do not send: use STATUS: FAILED or BLOCKED below and Aaron is told. Whatever you "
     "choose, still end with the closing lines below; RESULT is the record of this run.\n"
+    + _replystyle.RULE
 )
 
 _PHONE_SHAPE_RE = re.compile(r"^\+?[\d\s\-()]{7,20}$")

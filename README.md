@@ -46,7 +46,7 @@ External events hit the same inbox as messages and timers. The webhook writes th
 
 Two more loops start work without an event: the [goal heartbeat](#goals) and the nightly [dream](#learning-and-dreaming).
 
-Each turn is decided before anything runs, by models that have no tools. A LangGraph runs typed judgments in parallel (TypeSafe Jev: each answer is a pick from a list or a probability, never text), and DeepSeek writes the words:
+Each turn is decided before anything runs, by models that have no tools. A LangGraph runs typed judgments in parallel (TypeSafe Jev: each answer is a pick from a list or a probability, never text), and DeepSeek writes the quick words (the short "checking now" line, a chat reply that needs no run). The answer to work I asked for is never DeepSeek's: it is the run's own words (see [Replies to me](#replies-to-me)).
 
 | Question | Code does with the answer |
 |---|---|
@@ -134,7 +134,21 @@ A request runs in Claude Code with only the tools of its granted scopes, in its 
 - **Sets its own timers.** Long or multi-step work calls `set_followup`, which puts a timer back into the inbox to fire a new run on the same task with the scopes already approved.
 - **Ends one of three ways.** `send_message` (on the surface it was asked on, else the one that person uses), `nothing_to_send`, or `ask_aaron`, which parks the run the same way a permission does and resumes on my answer.
 
-A result reply is checked against the retrieved results before it goes out: anything the results do not support is rewritten from the results, or flagged. A reply can say work is done only when the ledger shows it done. A web search result is a lead; the page is read before the run ends.
+### Replies to me
+
+The run writes its answer to me itself, and nothing rewrites it: no second model phrases, summarises or "grounds" it (2026-12-10: "blobs of text are unacceptable. write well and concisely. maybe cut deepseek out of the equation and let runs type in the words"). When a run of mine ends without calling `send_message`, its own closing text is what I get, not a DeepSeek rewrite of it. Only a live phone call still has the answer phrased for speech.
+
+Every run is told how a reply to me reads (`gate/replystyle.py`, `RULE`): the answer in one line, then at most five short bullets, names and values in bold, a quote only a dozen words long in a blockquote, no paragraph past two lines, no restated question, no "So ..." wrap-up. Code holds that line at send: `replystyle.shape` keeps the answer, the quote and five bullets (at most 8 lines, 700 characters), cuts a long paragraph at its first sentence and drops a closing wrap-up. On Telegram `<b>`, `<i>` and `<blockquote>` become message entities, and whatever was cut sits behind a **More** button on the same message (Less folds it back). On iMessage, SMS and email the tags are removed and the short form goes out; the whole text stays on the task.
+
+```
+Dana Ruiz · Granola // Gmail · 12:24 PM · unanswered
+| why are we using google hangout? … can we get an Acme directed gmail
+• Same ask as #2: Teams + an Acme email
+• Unread: Lee Park (Dec 7): a pension plan wants a note
+• Stale: Sam's vendor prep (call done)
+```
+
+A reply to someone else that DeepSeek writes is checked against the retrieved results before it goes out: anything the results do not support is rewritten from the results, or flagged. A reply can say work is done only when the ledger shows it done. A web search result is a lead; the page is read before the run ends.
 
 ## Permissions
 
@@ -601,6 +615,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/inbox.py` | The durable inbox: events in, one worker per lane, replay on startup |
 | `inkbox_claude/gate/decidegraph.py`, `taskpick.py` | The turn as a LangGraph, and the typed judgments |
 | `inkbox_claude/gate/router.py` | The reply writer (DeepSeek, zero tools) and the ledger search planner |
+| `inkbox_claude/gate/replystyle.py` | How a reply to me reads: the rule every run gets, the cut to essentials at send, Telegram formatting and the More button |
 | `inkbox_claude/gate/executor.py` | Claude Code runs: hash-checked prompt, scoped tools, steering, deferred calls |
 | `inkbox_claude/gate/permhook.py` | The one permission decision for every tool call |
 | `inkbox_claude/gate/outcomes.py` | `send_message`, `nothing_to_send`, `ask_aaron`, and which surface a message goes out on |

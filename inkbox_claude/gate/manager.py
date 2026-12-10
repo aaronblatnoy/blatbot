@@ -132,6 +132,12 @@ def _clean_result(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _claude_run(status: Optional[Dict[str, Any]]) -> bool:
+    """The result was written by a Claude run (its own prose), not a tool's raw output
+    (a Jev agent's or a single confirmed call's): only that goes out in its own words."""
+    return str((status or {}).get("engine") or "").startswith("claude:")
+
+
 def _request_id_from_note(note: str) -> Optional[int]:
     match = re.match(r"Task #(\d+)\b", note or "")
     return int(match.group(1)) if match else None
@@ -2596,7 +2602,8 @@ class GateSession:
         return wording.progress_status_line(fresh.created_at, step, fresh.summary)
 
 
-    async def send_to_sender(self, text: str, role: str = "answer") -> bool:
+    async def send_to_sender(self, text: str, role: str = "answer", *,
+                             extra_meta: Optional[Dict[str, Any]] = None) -> bool:
         """Deliver to the sender. Enforced: per inbound message at most one 'ack' and
         one 'answer' go out. A second of either is refused here, whatever produced it.
         Returns whether it was sent."""
@@ -2620,7 +2627,8 @@ class GateSession:
                 self.m.store.add_message(self.record_id, "outbound", text, "sms", reply_to=self.inbound_id, role=role)
         else:
             self.typing_stop()
-            result = await self.m.send(self.chat_id, text, self.mode, self.reply_meta, record=False,
+            meta = {**(self.reply_meta or {}), **(extra_meta or {})} if extra_meta else self.reply_meta
+            result = await self.m.send(self.chat_id, text, self.mode, meta, record=False,
                                        kind=getattr(self, "_outbox_kind", "reply"),
                                        hold_exempt=(role == "ack"))
             if result is HELD_FOR_AARON:
@@ -2628,6 +2636,9 @@ class GateSession:
                 self.m.store.add_message(self.record_id, "system",
                                          f"Reply held for Aaron's yes before it goes out: {text}")
                 return True
+            if (extra_meta or {}).get("_owner_reply"):
+                from . import replystyle
+                text = replystyle.plain(replystyle.shape(text)[0])
             self.m.store.add_message(self.record_id, "outbound", text, self.mode, reply_to=self.inbound_id, role=role)
         t = self.task()
         if t is not None:
@@ -2754,6 +2765,29 @@ class GateSession:
                             self.chat_id, self.inbound_id)
                 return True
             return await self.send_to_sender(message, role=role)
+
+    async def deliver_run_text(self, text: str, note: str, inbound_id: Optional[int] = None) -> bool:
+        """Aaron's own request finished: its answer is the run's own final text, sent as the
+        run wrote it, held to the reply rule (replystyle.py). No other model phrases or
+        rewrites it (2026-12-10: "cut deepseek out of the equation and let runs type in the
+        words"). Same at-most-one-answer guarantee as notify_after_request."""
+        async with self._lock:
+            if inbound_id:
+                self.inbound_id = inbound_id
+            self.m.store.add_message(self.record_id, "system", note)
+            if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
+                logger.warning("[gate %s] inbound #%s already answered; run text not delivered again",
+                               self.chat_id, self.inbound_id)
+                return True
+            body = (text or "").strip()
+            if not body:
+                return False
+            return await self.send_to_sender(body, role="answer", extra_meta={"_owner_reply": True})
+
+    def answers_in_run_words(self) -> bool:
+        """An owner's answer goes out in the run's own words everywhere but a live call,
+        where it is spoken and is phrased for speech."""
+        return self.mode != "voice"
 
     async def notify_after_request(self, note: str, inbound_id: Optional[int] = None) -> bool:
         """Phrase a request's result for the sender. The result is THE answer to the
@@ -3133,12 +3167,19 @@ class GateSessionManager:
             # added here by code, once (codework.add_session_line).
             from . import codework
             text = codework.add_session_line(text)
+        owner_reply = not exact and bool(meta.get("_owner_reply")) and not meta.get("_reply_shaped")
         if not exact and self._is_owner_target(target, meta):
             # Aaron, 2026-11-18: no decorative symbols in anything Blatbot sends him.
-            # An ask card keeps its "kind → who" arrow (askcard.py); every other ornament goes.
-            keep = "→" if meta.get("ask_request_id") else ""
-            text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) == keep else "",
+            # An ask card keeps its "kind → who" arrow (askcard.py); a reply keeps its
+            # bullets and dot separators (replystyle.py); every other ornament goes.
+            keep = "→" if meta.get("ask_request_id") else ("•·" if owner_reply else "")
+            text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) in keep else "",
                                              text).replace(" \n", "\n")
+        if owner_reply:
+            # A run's reply to Aaron, in its own words: cut to the essentials, the rest
+            # behind More on Telegram (replystyle.py, 2026-12-10).
+            from . import replystyle
+            text, meta = replystyle.prepare(text, mode, meta)
         running_for = runguard.current()
         if running_for is not None and runguard.is_cancelled(running_for):
             # A send made on behalf of a request Aaron has stopped: refused, right here,
@@ -4925,6 +4966,8 @@ class GateSessionManager:
             return
         session = self.get(req.chat_id)
         note = f"Task #{req.id} {'done' if ok else 'failed'}: {req.summary}\nResult:\n{result}"
+        # A confirmed single call has no run prose to send (its result is the tool's own
+        # output), so it is still phrased; a Claude run's answer never is (deliver_run_text).
         replied = await session.notify_after_request(note, inbound_id=req.inbound_id)
         if not replied:
             await self.send_to_approver(self.result_notice(req, req.summary, result, ok=ok,
@@ -6310,7 +6353,9 @@ class GateSessionManager:
         previous_kind = getattr(session, "_outbox_kind", "reply")
         session._outbox_kind = "late_result"
         try:
-            if ok:
+            if ok and self._is_owner_request(req) and session.answers_in_run_words() and _claude_run(status):
+                delivered = await session.deliver_run_text(message, note, inbound_id=req.inbound_id)
+            elif ok:
                 delivered = await session.notify_after_request(note, inbound_id=req.inbound_id)
             else:
                 delivered = await session.notify_failure(message, note, inbound_id=req.inbound_id)
@@ -6731,9 +6776,13 @@ class GateSessionManager:
                         logger.exception("[gate] follow-up after #%s failed", req.id)
                 session.typing_stop()
                 return ""
-            # Aaron asked for it himself: let the router phrase the answer.
+            # Aaron asked for it himself: the answer is the run's own words (replystyle.py),
+            # never rephrased by the writer model. A live call still gets it phrased for speech.
             try:
-                replied = await session.notify_after_request(note, inbound_id=req.inbound_id)
+                if session.answers_in_run_words() and _claude_run(status):
+                    replied = await session.deliver_run_text(message, note, inbound_id=req.inbound_id)
+                else:
+                    replied = await session.notify_after_request(note, inbound_id=req.inbound_id)
                 if not replied and session.room:
                     # He asked in a room, with the people it concerns in it: the answer
                     # belongs there, in the run's own words. Not in his DMs, addressed to
