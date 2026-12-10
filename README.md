@@ -361,11 +361,26 @@ Blatbot runs on a server and never reaches into my Mac. The Mac runs one launchd
 Three layers, all read on demand, so nothing is locked into the prompt:
 
 - **The task ledger.** Every piece of work as a task: what it is, the people in it, every event, who it waits on, whether it is done. Searchable and loaded every turn, which is what lets it pick work back up days later.
-- **The Graphiti graph.** Facts about people and things, learned from every chat into one shared graph, and private per fact: a fact is readable from the chat it was learned in, and my own chats read everything.
+- **The Graphiti graph.** Facts about people and things, learned from every chat into one shared graph, and private per fact: a fact is readable from the chat it was learned in, team facts only by the team ([Team memory](#team-memory)), and my own chats read everything.
 - **My notes vault.**
-- **Two ledgers.** Two optional loops write what I already read into the same graph as dated episodes, on Blatbot only and never when memory is a shared team brain. The account ledger (`ACCOUNT_LEDGER=1`) reads my own Telegram chats with the work team: the people holding the team role, and every member of a group where at least two of them sit; channels and bots are never read, and chat titles that look like patient data are skipped. The mail ledger (`MAIL_LEDGER=1`) reads the accounts in `MAIL_LEDGER_ACCOUNTS` (my work mail by default) through search and batch reads only, never attachments or any write, and backfills `MAIL_LEDGER_BACKFILL_DAYS` (90) days. Both move a cursor only after the graph accepted the episodes, and the first sweeps backfill history a few episodes at a time. Their episodes are not named after a stored message, so the per-fact rule that decides who may read a fact never shows them to anyone else's chat; only my own reads see them.
+- **Two ledgers.** Two optional loops write what I already read into the same graph as dated episodes, on Blatbot only and never when memory is a shared team brain. The account ledger (`ACCOUNT_LEDGER=1`) writes my own Telegram chats with the work team, and nothing else from my account: a direct chat with a person holding the team's role, and a group in which at least two of them sit; adding a person to the role is the only step to include their chats. Channels and bots are never read, and chat titles that look like patient data are skipped. The mail ledger (`MAIL_LEDGER=1`) reads the accounts in `MAIL_LEDGER_ACCOUNTS` (my work mail by default) through search and batch reads only, never attachments or any write, and backfills `MAIL_LEDGER_BACKFILL_DAYS` (90) days. Both move a cursor only after the graph accepted the episodes, and the first sweeps backfill history a few episodes at a time.
 
 The prompt carries a small block of recalled facts as background. Anything more, the run asks for with `memory_search`, under the same permission check as any tool.
+
+### Team memory
+
+Every episode in the graph carries an access label, written into its source description and read back from its name, and every read checks the label of every episode behind a fact (`gate/brainaccess.py`):
+
+| Episode | Label | Who reads it |
+|---|---|---|
+| a message in a Blatbot chat (`msg-<id>`) | `chat:<chat>` | whoever may read that chat (above); a team's chat counts as the team's |
+| my Telegram chat with the team (`tgacct-…`) | `team:<team>`, members of that chat | me, and people holding the team's role who were in that chat |
+| the team's mailbox (`gmail-…`) | `team:<team>` | me, and people holding the team's role |
+| any other mailbox or Telegram chat, anything else | owner | me |
+
+A team is held through a role carrying `memory:team:<team>` (today one team, `corgi`, on the role `corgi`). The isolation goes both ways: a person holding it reads only the team's episodes they may read (their own chats with me, the team's mailbox, the team's Telegram chats they are in), and `memory:all`, `memory:groups` and subject grants do not widen that; anyone else, including someone holding `memory:all`, reads no team episode and no ledger episode. A fact learned from a team episode and a private one goes to neither side. Inside a group chat only that group's own conversation is read, as before. Taking someone off the role takes their access away at the next sweep (the account ledger rewrites the team's chat list every sweep). An unknown episode, chat or setting gives anyone but me nothing.
+
+To see what someone would get: `scripts/brain_search.py --as <person> "query"` (with `~/blatbot/.env` loaded).
 
 ### Subject grants
 
@@ -602,6 +617,7 @@ Long-term memory is a separate Graphiti service (`GRAPHITI_URL`), one graph for 
 | `inkbox_claude/gate/schoolwork.py`, `quizpage.py` | School: a quiz checked, answered and saved, put on one card, submitted on Approve, and the result's screenshot back; the quiz pages, driven in their own process |
 | `inkbox_claude/gate/referent.py` | Which ask card my words are about (the card I replied to, or the newest card in my chat), drafts of a held email, and "where is the draft" |
 | `inkbox_claude/accountledger.py`, `mailledger.py`, `gate/tgsend.py`, `gate/signature.py` | The work-team chat and mail ledgers, the owner-account Telegram send, the work mail signature |
+| `inkbox_claude/gate/brainaccess.py` | Access labels on memory episodes and team isolation (who reads the team's chats and mailbox) |
 | `inkbox_claude/gate/workers.py`, `workactions.py` | The sandboxed file worker and `start_agent` |
 | `inkbox_claude/gate/ccsend.py`, `ccsessions.py`, `macfiles.py`, `macmessages.py`, `groupnames.py`, `ccwork.py`, `workround.py` | The Mac link: Claude Code sessions, files, Messages, iMessage group names, and changing what a session made |
 | `inkbox_claude/gate/goals.py`, `goalbeat.py` | Goals and their heartbeat |
@@ -711,8 +727,8 @@ Environment only, in the bot's `.env` (or its instance profile):
 
 | Variable | Default | What it does |
 |---|---|---|
-| `ACCOUNT_LEDGER` | off | write my Telegram chats with the work team into memory, and read them as the `corgi_chat` feed; Blatbot only, refused when memory is a team brain |
-| `ACCOUNT_LEDGER_ROLES`, `ACCOUNT_LEDGER_EVERY`, `ACCOUNT_LEDGER_EXCLUDE` | one team role, 300 s, patient-data words | who counts as the team, seconds between sweeps (minimum 60), chat titles never read |
+| `ACCOUNT_LEDGER` | off | write my Telegram chats with the work team into memory (people holding the `corgi` role, see [Team memory](#team-memory)), and read them as the `corgi_chat` feed; Blatbot only, refused when memory is a team brain |
+| `ACCOUNT_LEDGER_ROLES`, `ACCOUNT_LEDGER_EVERY`, `ACCOUNT_LEDGER_EXCLUDE` | one team role, 300 s, patient-data words | who counts as the team for the `corgi_chat` feed, seconds between sweeps (minimum 60), chat titles never read |
 | `MAIL_LEDGER` | off | write mail into memory; `MAIL_LEDGER_ACCOUNTS` (`server=account` pairs) and `MAIL_LEDGER_BACKFILL_DAYS` (90) |
 | `CORGI_SIGNATURE_HTML` | none | path of the HTML signature added to work mail |
 | `GATE_CORGI_GOOGLE_ACCOUNT` | a placeholder address | the work mail account the `corgi_mail` feed reads |

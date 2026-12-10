@@ -1,7 +1,11 @@
-"""Owner-only mail episodes, with durable paginated backfill and graph acknowledgements.
+"""Mail episodes, with durable paginated backfill and graph acknowledgements.
 
 Off unless MAIL_LEDGER=1; never runs against the team brain. Mail content is read
 only through search and batch-content tools, never attachments or mailbox writes.
+
+Each episode carries an access label (gate/brainaccess.py). The Corgi mailbox (the default
+account, or any corgi-* connection) is the Corgi team's: the owner and the people holding the
+`corgi` role read it, nobody else. Any other mailbox is owner only.
 """
 from __future__ import annotations
 
@@ -44,6 +48,14 @@ def accounts() -> list[tuple[str, str]]:
             continue
         out.append((server, account.strip()))
     return list(dict.fromkeys(out))
+
+
+def team_for(server: str, account: str) -> str:
+    """The team whose mailbox this is ("corgi" for Aaron's Corgi mailbox), or "" (owner only)."""
+    if str(account or '').strip().lower() == feeds.corgi_account().strip().lower() \
+            or str(server or '').lower().startswith('corgi'):
+        return 'corgi'
+    return ''
 
 
 def state_path() -> Path:
@@ -136,12 +148,14 @@ def episode(server: str, account: str, msg: dict) -> dict | None:
     mid = str(msg.get('id') or msg.get('message_id') or '')
     if not mid:
         raise ValueError('mail content missing identifier')
+    team = team_for(server, account)
     content = '\n'.join(f'{k.title()}: {v}' for k, v in fields.items())
     content += '\nAttachments: ' + ', '.join(attachments) + '\n\n' + body
     return {'group_id': graphmem.SHARED_GROUP, 'messages': [{
         'name': f'gmail-{account_key(server, account)}-{mid}', 'content': content,
         'timestamp': at.astimezone(timezone.utc).isoformat(), 'role_type': 'user',
-        'role': 'Owner mail', 'source_description': 'Owner mail account',
+        'role': 'Owner mail', 'source_description': 'Owner mail account; ' + graphmem.brainaccess.label_text(
+            f'team:{team}' if team else 'owner'),
     }]}
 
 

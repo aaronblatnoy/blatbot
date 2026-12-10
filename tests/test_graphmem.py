@@ -189,7 +189,8 @@ def test_role_grants_extra_groups(tmp_path):
     assert {"blatbot_im-bob", "blatbot_tg_-77", "blatbot_im-ann"} <= got
     assert "blatbot_owner" not in got and "blatbot_im-owner-dm" not in got
     store.set_role("friend", ["memory:all"])
-    assert _groups(store, "im-ann", ["+12015550111"]) is None
+    # Every chat, but as a list the team and ledger rules still apply to (gate/brainaccess.py).
+    assert graphmem.ALL_CHATS in _groups(store, "im-ann", ["+12015550111"])
 
 
 def test_memory_entries_are_not_tool_scopes(tmp_path):
