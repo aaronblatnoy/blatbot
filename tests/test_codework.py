@@ -156,7 +156,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     assert fresh.state == 'pending'
     assert fresh.status['confirm']['tool'] == codework.MERGE_TOOL
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('merge → club-org/tail-api, PR #9\nWhy: You asked: “')
+    assert text.startswith('merge → club-org/tail-api, PR #9\nadding Dana Lee to the member list\nWhy: You asked: “')
     assert '\ue002adding Dana Lee to the member list' in text
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
@@ -191,7 +191,7 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
         text = manager.send_to_approver.call_args.args[0]
-        assert text.startswith('merge → club-org/tail-web, PR #3\nWhy: ')
+        assert text.startswith('merge → club-org/tail-web, PR #3\nadding Dana Lee to the member list\nWhy: ')
         assert '\ue002adding Dana Lee to the member list' in text
         assert f'Why: Dana Lee asked: “{ASK}” (Club Quant, ' in text
         assert (await manager.decide_request(req.id, 'no'))['ok']

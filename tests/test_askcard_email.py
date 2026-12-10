@@ -114,7 +114,7 @@ def test_mail_ask_card_shows_the_email_between_why_and_draft(manager, mailbox):
     assert kept['key'] == 'example-mail:message-one' and 'we accept the offer' in kept['body']
     why = text.index('\nWhy: ')
     start, end = text.index(QS), text.index(QE)
-    draft = text.index(ARGS['body'])
+    draft = text.rindex(ARGS['body'])     # the exact draft after the email (line 2 shows it cut)
     assert why < start < end < draft
     quote = text[start + 1:end]
     assert quote.startswith('Dana Whitfield, Tue 12/8 9:14 PM\n\nHi Aaron,')
@@ -137,7 +137,7 @@ def test_telegram_card_is_an_expandable_quote_and_nothing_in_the_email_formats(m
     clean, ents = telegram.render(telegram.fit(tg))
     assert QS not in clean and QE not in clean and markup
     assert not [e for e in ents if e['type'] == 'expandable_blockquote']
-    assert clean.splitlines()[0] == 'email → dana@example.org' and clean.splitlines()[1].startswith('Why: ')
+    assert clean.splitlines()[0] == 'email → dana@example.org' and clean.splitlines()[1] == 'The outline looks good. Best, Aaron' and clean.splitlines()[2].startswith('Why: ')
     assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'Details']
     full = askcard.full_text(text)
     assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in full and ARGS['body'] in full

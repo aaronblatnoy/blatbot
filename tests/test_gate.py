@@ -2574,7 +2574,7 @@ def test_confirmation_fallback_is_plain(tmp_path):
                          "about": ['"Sam Rivera and TAMID at NYU (Quant)" Fri 10/2 3:00 PM']}}
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
-    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nWhy: Sarah Kim asked: ")
+    assert text.startswith("calendar → cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\nWhy: Sarah Kim asked: ")
     assert "\n\nFri 10/2 3:00 PM" in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
@@ -2592,7 +2592,7 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "email → Sarah Kim\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
+    head = "email → Sarah Kim\n4pm works.\nWhy: Sarah Kim asked: “hey can we push the meeting to 4”"
     tail = "\n\nMeeting\n\n4pm works."
     assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
