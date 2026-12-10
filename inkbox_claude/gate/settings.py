@@ -115,6 +115,14 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "PREPARE_CHECK", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Check each draft does the work",
      "help": "Before asking, a quick check that the held write does the task rather than promise it. A draft that fails is prepared once more, then dropped quietly."},
+    {"name": "SCHOOL_ROUTINE", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "School: quizzes on one card",
+     "help": "A quiz on the coursework feed with unlimited attempts and no time limit is answered and saved "
+             "(not submitted) when it comes due, and put on one card. Approve submits it and the result "
+             "comes back as a screenshot. Exams, proctored and timed quizzes are never started."},
+    {"name": "SCHOOL_MODEL", "kind": "choice", "default": "opus", "choices": ["opus", "sonnet"],
+     "group": "Speaking", "label": "Model that answers quizzes",
+     "help": "The model that works out quiz answers (twice, with a third pass where they disagree)."},
     {"name": "PREPARE_EXPIRE_HOURS", "kind": "number", "default": 24, "min": 1, "max": 168,
      "step": 1, "group": "Speaking", "label": "Hours before a prepared ask lapses",
      "help": "Unanswered prepared asks expire quietly without reminders."},

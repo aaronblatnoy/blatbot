@@ -84,6 +84,12 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     allowed_set = set(allowed)
     if name in HARNESS_TOOLS:
         return "allow", "", ""
+    lms = callclass.lms_refusal(name, args)
+    if lms:
+        # Only the school routine's approved submit presses Submit in the LMS (gate/schoolwork.py),
+        # never a run, whoever asked: refused, not held.
+        return ("deny", f"Refused: {lms}. Submitting or confirming in the LMS is done only by the approved "
+                "school submit, never by a run. Do not try another route; say what is ready instead.", "school")
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
     if "prepare" in (req.status or {}):

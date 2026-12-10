@@ -387,6 +387,55 @@ _SIGNS = re.compile(r"\b(send|submit|post|publish|delete|remove|pay|purchase|buy
                     r"decline|reply|forward|place order)\b", re.I)
 
 
+# ---------------------------------------------------------------------------------------------
+# the LMS connection's browser tools
+# ---------------------------------------------------------------------------------------------
+# Navigating, reading a page and taking a screenshot are reads; clicking, selecting and typing are
+# steps; pressing any Submit or confirmation control is the held submit, and only the school
+# routine's approved submit (gate/schoolwork.py) presses one. A run that tries is refused outright
+# (lms_refusal, enforced in permhook.decide and again at the shared connection for clicks that name
+# their target only by a snapshot reference).
+
+LMS_SERVER = "brightspace"
+LMS_BROWSER_READS = frozenset({"bs_browser_navigate", "bs_browser_snapshot", "bs_browser_screenshot",
+                               "bs_browser_wait_for"})
+LMS_BROWSER_STEPS = frozenset({"bs_browser_click", "bs_browser_select", "bs_browser_fill", "bs_browser_type",
+                               "bs_browser_press", "bs_browser_hover", "bs_browser_back"})
+# A control whose name says it hands something in or confirms it.
+SUBMIT_CONTROL = re.compile(r"\b(submit|submission|confirm|finish|turn\s*in|hand\s*in|send|post|publish|"
+                            r"end\s+attempt|save\s+and\s+(exit|close|submit)|complete|done|grade|start\s+quiz|"
+                            r"begin\s+quiz|continue\s+quiz|yes)\b", re.I)
+_ENTER = re.compile(r"^\s*(enter|return|numpadenter|ctrl\+enter|control\+enter|meta\+enter)\s*$", re.I)
+
+
+def lms_refusal(tool: str, args: Optional[Dict[str, Any]] = None, *, ref_name: Optional[str] = None,
+                ref_known: bool = True) -> str:
+    """Why a run may not make this LMS browser call ("" when it may). `ref_name` is the accessible
+    name a snapshot reference points at, when the caller looked it up; `ref_known` False when it
+    could not be found."""
+    if server_of(tool) != LMS_SERVER:
+        return ""
+    short = short_name(tool)
+    args = dict(args or {})
+    if short in ("bs_browser_evaluate", "bs_browser_upload", "bs_browser_download"):
+        return f"{short} can do anything on the page or hand in a file"
+    if short not in LMS_BROWSER_STEPS:
+        return ""
+    if short == "bs_browser_press" and _ENTER.match(str(args.get("key") or "")):
+        return "pressing Enter can submit the form"
+    if short == "bs_browser_type" and args.get("submit"):
+        return "typing with submit presses Enter, which can submit the form"
+    if short in ("bs_browser_hover", "bs_browser_back", "bs_browser_select", "bs_browser_fill") and \
+            not (short == "bs_browser_select" and SUBMIT_CONTROL.search(json.dumps(args.get("values") or ""))):
+        return ""
+    named = " ".join(str(v) for v in (args.get("name"), ref_name) if v)
+    if SUBMIT_CONTROL.search(named):
+        return f"\"{named.strip()}\" is a Submit or confirmation control"
+    if args.get("ref") and not ref_known:
+        return "the element behind that reference could not be named; use its role and name"
+    return ""
+
+
 def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
              owner_only: Optional[Callable[[List[str]], bool]] = None,
              read_tools: Iterable[str] = (), read_scope_tools: Iterable[str] = (),
@@ -400,6 +449,16 @@ def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bo
     short = short_name(tool)
     server = server_of(tool)
     toks = tokens(short)
+
+    # The LMS's browser: reads, steps, and the submit that only the approved school routine makes.
+    if server == LMS_SERVER and short.startswith("bs_browser_"):
+        refused = lms_refusal(tool, args)
+        if refused:
+            return Verdict(HELD, "reach", refused)
+        if short in LMS_BROWSER_READS:
+            return Verdict(READ, "name", f"{short} only opens or looks at a page")
+        if short in LMS_BROWSER_STEPS:
+            return Verdict(STEP, "write", f"{short} is a step on the page with no sign of a submit")
 
     # Tools that run code or queries: the content decides.
     if server.startswith("aws") and short in AWS_SCRIPT_TOOLS:

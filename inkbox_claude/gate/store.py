@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS feed_state (
 CREATE TABLE IF NOT EXISTS feed_snapshots (
  source TEXT PRIMARY KEY, taken_at REAL NOT NULL, items_json TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS school_items (
+ item_key TEXT PRIMARY KEY, state TEXT NOT NULL, request_id INTEGER, due_at REAL NOT NULL DEFAULT 0,
+ updated_at REAL NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}'
+);
 
 CREATE TABLE IF NOT EXISTS threads (
   chat_id TEXT PRIMARY KEY,
@@ -297,6 +301,10 @@ CREATE TABLE IF NOT EXISTS feed_state (
 );
 CREATE TABLE IF NOT EXISTS feed_snapshots (
  source TEXT PRIMARY KEY, taken_at DOUBLE PRECISION NOT NULL, items_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS school_items (
+ item_key TEXT PRIMARY KEY, state TEXT NOT NULL, request_id BIGINT, due_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+ updated_at DOUBLE PRECISION NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS threads (
@@ -4986,8 +4994,15 @@ class Store:
                 rows = self._db.execute(
                     "SELECT * FROM requests WHERE state='pending' AND COALESCE(updated_at,created_at)<?" +
                     (" FOR UPDATE" if self._is_pg else ""), (now - min(seconds, prepare_seconds),)).fetchall()
-                old = [r for r in rows if now - float(r["updated_at"] if r["updated_at"] is not None else r["created_at"]) >
-                       (prepare_seconds if "prepare" in json.loads(r["status_json"] or "{}") else seconds)]
+                def lapsed(r: Any) -> bool:
+                    status = json.loads(r["status_json"] or "{}")
+                    school = status.get("school") or {}
+                    if school.get("due_at"):
+                        # A school card lives until its deadline (gate/schoolwork.py).
+                        return now >= float(school["due_at"])
+                    age = now - float(r["updated_at"] if r["updated_at"] is not None else r["created_at"])
+                    return age > (prepare_seconds if "prepare" in status else seconds)
+                old = [r for r in rows if lapsed(r)]
                 for row in old:
                     self._db.execute("UPDATE requests SET state='expired', updated_at=? WHERE id=? AND state='pending'",
                                      (now, row["id"]))

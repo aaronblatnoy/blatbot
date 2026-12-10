@@ -32,6 +32,9 @@ from typing import Any, Dict, List, Optional, Sequence
 os.environ.setdefault("GATE_HOLD_SENDS_TO_OTHERS", "0")
 # Background polling must never contact external systems in the unit suite.
 os.environ["GATE_FEEDS"] = "0"
+# Nor the school routine's quiz pages (gate/schoolwork.py): off unless a test turns it on with a
+# fake page, and the real page driver refuses to run under pytest at all.
+os.environ["SCHOOL_ROUTINE"] = "0"
 # Nor the live memory graph: a suite run with the bot's own .env loaded once wrote every
 # fixture message into the real graph (gate/graphmem.py also refuses under pytest).
 for _name in ("GRAPHITI_URL", "DO_BRAIN_KEY", "MEMORY_GRAPH_URL", "MEMORY_GRAPH_CONTAINER"):

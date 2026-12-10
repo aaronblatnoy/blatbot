@@ -293,6 +293,11 @@ def safeguard(source: str, item: dict, row: dict, capabilities: dict) -> None:
         row.update(verdict="skip")
         return
     if source == "coursework":
+        from . import schoolwork
+        if schoolwork.handles(item):
+            # A quiz is the school routine's: it checks, prepares and puts it on its one card.
+            row.update(verdict="skip")
+            return
         kind = coursework_type(item)
         try:
             submitted_count = int(item.get("submission_count") or 0) > 0
@@ -1023,6 +1028,13 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
 async def recover(manager: Any, req: Any) -> None:
     """An interrupted preparation is safe to repeat; a started approved write is not."""
     if (req.status or {}).get("confirm", {}).get("prepared"):
+        from . import schoolwork
+        if req.state != "approved" and req.status["confirm"].get("tool") == schoolwork.SUBMIT_TOOL:
+            # A quiz submit cut off by a restart: read the quiz and say exactly where it stands
+            # (in the background: reading the page must not hold up the start).
+            import asyncio
+            asyncio.create_task(schoolwork.interrupted(manager, req))
+            return
         if req.state == "approved":
             # The execution claim moves to running before touching the outside world.
             await manager.perform_confirmed(req)
