@@ -32,6 +32,9 @@ def label(scope: str) -> str:
         return found
     if scope.startswith("vault:"):
         return f"read your notes on {scope.split(':', 1)[1]}"
+    if scope.lower().startswith("memory:topic:"):
+        from . import memtopics
+        return "read what it knows about " + memtopics.label(scope.split(":", 2)[2])
     # Fallback for a scope with no written label and no vault pattern: a scope
     # that is in the registry but was never given one, which registry_problems()
     # style checks are expected to catch during review, not here.

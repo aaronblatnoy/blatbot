@@ -1850,7 +1850,15 @@ def _memory_access_view(held: set, label: Optional[Callable[[str], str]] = None)
         level, text = "own", "Their own conversations only."
     if names and level != "all":
         text = text[:-1] + ", plus " + _join_phrases(names) + "."
-    return {"level": level, "text": text, "chats": names}
+    # Subject grants (`memory:topic:<subject>`, gate/memtopics.py): what Blatbot knows about one
+    # subject area from any chat, read-only, never patient details or credentials.
+    from ..gate import memtopics
+    subjects = [graphmem.grant_subject(g) for g in grants if graphmem.grant_subject(g)]
+    subject_labels = [memtopics.label(s) for s in subjects if memtopics.known(s)]
+    if subject_labels and level != "all":
+        text = text[:-1] + ", plus what Blatbot knows about " + _join_phrases(subject_labels) + "."
+    return {"level": level, "text": text, "chats": names, "subjects": subject_labels,
+            "grants": [g for g in grants if graphmem.grant_subject(g)]}
 
 
 def _person_can_text(scope_names: List[str]) -> str:

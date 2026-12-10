@@ -95,7 +95,14 @@ def resolve_abilities(text: str, *, strict: bool = False) -> List[str]:
                    if any(w in sys.split("_") for w in words)}
         found = [name for name, sys in SCOPE_SYSTEM.items() if sys in systems]
     wanted = set(found)
-    return [name for name in SCOPES if name in wanted]
+    # A subject area of long-term memory ("Orlando Derm memory", "AdvancedMD"): the
+    # `memory:topic:` grant (gate/memtopics.py), read-only, held on the person.
+    from . import memtopics
+    subjects = [memtopics.grant(s) for s in memtopics.subjects_named(text or "")]
+    if subjects:
+        # "Orlando Derm memory" names the subject, not the memory_search tool scope.
+        wanted.discard("memory_read")
+    return [name for name in SCOPES if name in wanted] + subjects
 
 
 def _effective(store: Any, person: Dict[str, Any]) -> Tuple[List[str], List[str]]:
@@ -187,7 +194,8 @@ def change_abilities(store: Any, person_text: str, abilities_text: str, grant: b
     person, err = _one_person(store, person_text)
     if err:
         return err
-    wanted = [s for s in (scopes or []) if s in SCOPES] or resolve_abilities(abilities_text)
+    from . import graphmem
+    wanted = [s for s in (scopes or []) if s in SCOPES or graphmem.valid_memory_grant(s)] or resolve_abilities(abilities_text)
     if not wanted:
         return wording.ABILITY_UNKNOWN
     if _is_commander(store, person):

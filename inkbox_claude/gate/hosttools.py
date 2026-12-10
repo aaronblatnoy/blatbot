@@ -1165,6 +1165,13 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
         n = 15
     facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups)
     text = graphmem.render(facts)
+    from . import memtopics
+    subjects = memtopics.subjects_in(groups) if groups is not None else []
+    if subjects and not any(memtopics.subject_fact(str(f.get("fact") or ""), s) for f in facts for s in subjects):
+        names = " and ".join(memtopics.label(s) for s in subjects)
+        outside = (f"Outside what this person may ask about: their memory access covers {names} only "
+                   "(never patient details or credentials). Say so plainly.")
+        return f"{text}\n\n{outside}" if text else f"No remembered facts match {query!r}. {outside}"
     if not text:
         return f"No remembered facts match {query!r}."
     if re.search(r"\.(?:md|pdf|docx?|xlsx?|pptx?|txt|csv)\b", text, re.I):

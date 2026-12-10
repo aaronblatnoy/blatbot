@@ -27,7 +27,9 @@ contacts records that gate everything else:
   a person on record        their current chat, plus every direct chat that resolves to the
                             same person (iMessage, Telegram, email, voice), plus what their
                             role or their own record grants with `memory:` entries
-                            (`memory:all`, `memory:groups`, `memory:chat:<chat id>`);
+                            (`memory:all`, `memory:groups`, `memory:chat:<chat id>`, and
+                            `memory:topic:<subject>`: the facts on one subject area from any
+                            chat, minus patient information and credentials, gate/memtopics.py);
   anyone else, or any error the current chat only (fails closed).
 
 search() asks the shared group for more facts than it needs, maps each fact's episodes to
@@ -164,15 +166,35 @@ def is_memory_scope(name: Any) -> bool:
     return str(name or "").strip().lower().startswith(MEMORY_PREFIX)
 
 
-def valid_memory_grant(name: Any) -> bool:
-    """True for the three forms a role may hold: memory:all, memory:groups, memory:chat:<chat id>."""
+SUBJECT_PREFIX = MEMORY_PREFIX + "topic:"
+
+
+def subject_grant(subject: str) -> str:
+    """The `memory:` entry that lets a person read one subject area (gate/memtopics.py)."""
+    return SUBJECT_PREFIX + str(subject or "").strip().lower()
+
+
+def grant_subject(name: Any) -> str:
+    """The subject a `memory:topic:<subject>` entry names, or "" for any other entry."""
     low = str(name or "").strip().lower()
+    return low[len(SUBJECT_PREFIX):].strip() if low.startswith(SUBJECT_PREFIX) else ""
+
+
+def valid_memory_grant(name: Any) -> bool:
+    """True for the forms a role or person may hold: memory:all, memory:groups, memory:chat:<chat id>,
+    and memory:topic:<subject> for a subject gate/memtopics.py knows."""
+    low = str(name or "").strip().lower()
+    if low.startswith(SUBJECT_PREFIX):
+        from . import memtopics
+        return memtopics.known(grant_subject(low))
     return low in (MEMORY_PREFIX + "all", MEMORY_PREFIX + "groups") or (
         low.startswith(MEMORY_PREFIX + "chat:") and bool(str(name).strip()[len(MEMORY_PREFIX) + 5:].strip()))
 
 
 def groups_from_grants(grants: List[str], group_chats: List[str]) -> Optional[List[str]]:
-    """The groups a list of `memory:` entries opens. None means every group."""
+    """The groups a list of `memory:` entries opens. None means every group. A subject grant
+    adds the key `topic:<subject>` (memtopics.key), which names no chat: search() reads it as
+    "facts on that subject, from any chat, that pass the subject rule"."""
     out: List[str] = []
     for g in grants:
         g = str(g or "").strip()
@@ -181,6 +203,10 @@ def groups_from_grants(grants: List[str], group_chats: List[str]) -> Optional[Li
             return None
         if low == MEMORY_PREFIX + "groups":
             out += [group_for(c) for c in group_chats]
+        elif low.startswith(SUBJECT_PREFIX):
+            from . import memtopics
+            if memtopics.known(grant_subject(low)):
+                out.append(memtopics.key(grant_subject(low)))
         elif low.startswith(MEMORY_PREFIX + "chat:") and g[len(MEMORY_PREFIX) + 5:].strip():
             out.append(group_for(g[len(MEMORY_PREFIX) + 5:].strip()))
     return out
@@ -453,16 +479,28 @@ def _chats_of(ids: List[int]) -> Dict[int, str]:
     return out
 
 
-def readable_by(facts: List[Dict[str, Any]], allowed: Any) -> List[Dict[str, Any]]:
+def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> List[Dict[str, Any]]:
     """The facts at least one of whose supporting messages was said in a chat whose
-    group_for() key is in `allowed`. Each kept fact is cut down to the edge's own fields."""
+    group_for() key is in `allowed`, plus, when `allowed` carries a subject key
+    (memtopics.key), the facts that pass that subject's rule wherever they were learned
+    (memtopics.readable_on_subject: on the subject, not patient information, not credentials,
+    and not asked for by a question fishing for either). Each kept fact is cut down to the
+    edge's own fields."""
+    from . import memtopics
     allowed = set(allowed or [])
     if not allowed:
         return []
+    subjects = memtopics.subjects_in(allowed)
     facts = [f for f in facts if f.get("group_id") == SHARED_GROUP]
-    chats = _chats_of(sorted({i for f in facts for i in _episode_ids(f)}))
+    try:
+        chats = _chats_of(sorted({i for f in facts for i in _episode_ids(f)}))
+    except Exception:
+        if not subjects:
+            raise
+        chats = {}   # no provenance: only the subject rule can admit a fact
     return [{k: f[k] for k in FACT_KEYS if k in f} for f in facts
-            if any(i in chats and group_for(chats[i]) in allowed for i in _episode_ids(f))]
+            if any(i in chats and group_for(chats[i]) in allowed for i in _episode_ids(f))
+            or memtopics.readable_on_subject(f, subjects, query)]
 
 
 def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FACTS,
@@ -503,7 +541,7 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
             return facts[:max_facts]
         # Provenance check: the search covers every chat, so each fact is kept only when a
         # message it was learned from was said in a chat this reader may read.
-        return readable_by(facts, groups)[:max_facts]
+        return readable_by(facts, groups, q)[:max_facts]
     except Exception as exc:  # noqa: BLE001 - fails closed: no facts
         _log_error("search", exc)
         return []
@@ -543,10 +581,18 @@ async def recall_facts(query: str, chat_id: str, is_approver: bool, groups: Any 
     return facts
 
 
-def block(facts: List[Dict[str, Any]]) -> str:
-    """The memory block for the prompt: a header and fact lines, or "" for no facts."""
+def block(facts: List[Dict[str, Any]], groups: Any = None) -> str:
+    """The memory block for the prompt: a header and fact lines, or "" for no facts. For a
+    reader whose memory reaches a subject area (memtopics), a turn that recalled nothing on
+    that subject also carries one line saying anything else is outside what they may ask."""
+    from . import memtopics
     text = render(facts)
-    return f"{HEADER}\n{text}" if text else ""
+    out = f"{HEADER}\n{text}" if text else ""
+    subjects = memtopics.subjects_in(groups) if groups is not None else []
+    if subjects and not any(memtopics.subject_fact(str(f.get("fact") or ""), s)
+                            for f in facts for s in subjects):
+        out = (out + "\n\n" if out else "") + memtopics.outside_note(subjects)
+    return out
 
 
 def message_ids(facts: List[Dict[str, Any]]) -> List[int]:
