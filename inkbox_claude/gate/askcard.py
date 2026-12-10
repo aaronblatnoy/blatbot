@@ -592,11 +592,12 @@ ICONS = {"Telegram": "💬", "text": "💬", "iMessage": "💬", "WhatsApp": "�
          "post": "📝", "call": "📞", "reaction": "👍", "access": "🔑"}
 # Card fields that say nothing he decides on ("from your Telegram", "same thread").
 _NOISE_RE = re.compile(r"^(?:from your\b.*|same thread|reply to their message|changes the existing event)$", re.I)
-ACTION_REST = 220       # the action's words at rest
+ACTION_REST = 200       # the action's words at rest
 TRIGGER_REST = 200      # the trigger's words at rest
 SOURCE_LIMIT = 100      # the trigger's who · where · when line
 # A card at rest in this layout: header, action, source line and trigger, never more than this.
-CARD_REST_LIMIT = 620
+CARD_REST_LIMIT = 400
+TRIGGER_ONE_LINE = 100   # the trigger's words on its one line at rest
 TRIGGER_FULL = 1500     # the trigger's words opened
 CARD_ROOM = 4096 - QUOTE_RESERVE   # an opened card, leaving room for an outcome line under it
 
@@ -761,7 +762,10 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
             who = who.strip() or prepare.item_who(item, source)
             words, when = _media(said), item.get("when")
         where = chat if chat and chat != who else ""
-        return out(_source_line(who, where, short_when(when)), words, keep_end=True, lines=lines)
+        res = out(_source_line(who, where, short_when(when)), words, keep_end=True, lines=lines)
+        if len(senders) > 1 if msgs else False:
+            res["senders"] = senders      # their lines already name who said each
+        return res
     if source in prepare.MAIL_SOURCES and (item or p.get("email")):
         email = p.get("email") or {}
         account = _mail_account(item)
@@ -849,19 +853,60 @@ def _action(d: Dict[str, Any], content: str, fields: List[str], *, opened: bool)
     return _verbatim(words, ACTION_REST), False
 
 
+def telegram_visible(text: str) -> str:
+    from .. import telegram
+    return telegram.visible(text)
+
+
+def senders_in(trig: Dict[str, Any]) -> List[str]:
+    """Senders already named inside a multi-sender trigger ("Dana: ..." lines)."""
+    return [str(x) for x in (trig.get("senders") or [])]
+
+
+def _trigger_line(trig: Dict[str, Any], header: str, *, opened: bool) -> str:
+    """The trigger as one italic line: "↩ their words · 5:04 PM". The sender goes first only when
+    they are not the header's own destination; a source with its own mark (🔧 📧 📅 🎯 ⏰) keeps it."""
+    pieces = [x.strip() for x in str(trig.get("line") or "").split(" · ") if x.strip()]
+    mark = ""
+    if pieces and not pieces[0][0].isalnum():
+        mark, _, first = pieces[0].partition(" ")
+        if mark == "📧":
+            mark = ""      # an email is a message to him like a chat one: ↩
+        pieces[0] = first.strip()
+        pieces = [x for x in pieces if x]
+    when = ""
+    if pieces and re.search(r"\d:\d\d", pieces[-1]):
+        when = pieces.pop()
+    dest = re.sub(r"^\S+\s+", "", telegram_visible(header)).replace("✏️", "").strip().lower()
+    who = pieces[0] if pieces else ""
+    words = trig.get("words" if opened else "rest_words") or ""
+    if not opened:
+        words = ownertext.one_line(re.sub(r"\s*\n\s*", " ", re.sub(r"\n\s*\n", ": ", words)), TRIGGER_ONE_LINE)
+    prefix = ""
+    if who and who.lower() not in (dest, "you") and ", " not in who:
+        if not words:
+            prefix = who
+        elif not any(words.startswith(f"{n}: ") for n in senders_in(trig)):
+            prefix = who + ": "
+    body = prefix + words
+    if not mark and words:
+        mark = "↩"
+    text = " ".join(x for x in (mark, body) if x)
+    if when:
+        text += (" · " if body else " ") + when
+    return text
+
+
 def _layout(header: str, action: Tuple[str, bool], extras: List[str], trig: Dict[str, Any], *,
             opened: bool, note: str = "") -> str:
+    """header, the action's words (plain; only an opened agent brief is a quote), one italic trigger line."""
     parts = [_b(header)]
     words, expandable = action
-    if words:
-        parts.append(_q(words, expandable=expandable))
+    if words and (expandable or words.rstrip(".…") != re.sub(r"^\S+\s+", "", header).rstrip(".…")):
+        parts.append(_q(words, expandable=True) if expandable else words)
     parts += [x for x in extras if x]
     if trig.get("line") or trig.get("words"):
-        tw = trig.get("words" if opened else "rest_words") or ""
-        block = ownertext.TRIGGER + (_i(trig["line"]) if trig.get("line") else "")
-        if tw:
-            block += ("\n" if trig.get("line") else "") + _q(tw)
-        parts.append(block)
+        parts.append(ownertext.TRIGGER + _i(_trigger_line(trig, header, opened=opened)))
     elif note:
         parts.append(ownertext.TRIGGER + _i(note))
     return "\n".join(parts)
@@ -892,8 +937,11 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
              "content": phrase}
     icon = ICONS.get(str(d["kind"]), "⚙️")
     who = ownertext.one_line(ownertext.scrub(_unmark(d["who"])), HEAD_LIMIT)
-    if d["kind"] == "agent" and not str(args.get("repo") or "").strip():
-        who = "Agent"
+    if d["kind"] == "agent":
+        # The repo or target, never the generic word "Agent" (2026-12-10).
+        target = str(args.get("repo") or args.get("target") or args.get("cwd") or "").strip()
+        who = ownertext.one_line(target, HEAD_LIMIT) if target else (
+            "" if who.strip().lower() == "agent" else who) or ownertext.one_line(str(args.get("brief") or "a task"), 40)
     header = f"{icon} {who}" + (" ✏️" if p.get("revised") else "")
     fields = [_unmark(ownertext.one_line(ownertext.scrub(f, ids=False), 200)) for f in d["fields"] if f]
     content = _unmark(d.get("content") or "")
@@ -952,6 +1000,19 @@ def _fit_card(text: str) -> str:
     enough."""
     from .. import telegram
     pattern = "([\ue007\ue000])([^\ue007\ue008\ue000\ue001]*)([\ue008\ue001])"
+    over = telegram._u16(telegram.visible(text)) - CARD_ROOM
+    if over > 0 and ownertext.TRIGGER in text:
+        # The trigger's one italic line is cut first (its time stays), never below a useful size.
+        head, _, trig = text.partition(ownertext.TRIGGER)
+        m = re.search("(\ue005)([^\ue005\ue006]*)(\ue006)", trig)
+        if m:
+            inner = m.group(2)
+            tail = re.search(r" · [^·\n]*$", inner)
+            tail = tail.group() if tail else ""
+            body = inner[:len(inner) - len(tail)]
+            keep = max(QUOTE_MIN, telegram._u16(body) - over - 2)
+            trig = trig[:m.start(2)] + telegram.cut_words(body, keep) + tail + trig[m.end(2):]
+            text = head + ownertext.TRIGGER + trig
     for trigger_first in (True, None, False):
         if trigger_first is None:
             # Still too long with the trigger's quote at its least: the quote goes, its source
@@ -1009,7 +1070,12 @@ def plain_card(text: str) -> str:
 
     out = plain(head).rstrip("\n")
     if sep:
-        out += "\n\n" + plain(trig, QUOTE_PLAIN).strip("\n")
+        line = plain(trig, QUOTE_PLAIN).strip("\n")
+        if len(line) > QUOTE_PLAIN:
+            tail = re.search(r" · [^·\n]*$", line)
+            tail = tail.group() if tail else ""
+            line = telegram.cut_words(line[:len(line) - len(tail)], QUOTE_PLAIN) + tail
+        out += "\n\n" + line
     return re.sub(r"\n{3,}", "\n\n", out).strip()
 
 

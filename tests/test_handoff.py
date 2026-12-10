@@ -125,7 +125,7 @@ def test_replayed_case_ends_in_one_held_card_not_i_could_not_finish(manager, mon
     # What it will do (the call's fields), then the trigger: who asked and what the coding run found.
     assert full.startswith("🔑 Dana Lee\nclub-admin: club_create_member\nemail: dana@example.org\n")
     assert "semester: F26" in full
-    assert "\n🔧 Coding run · " in full
+    assert "\n🔧 " in full
     assert "You asked: “@blatbot create a login for dana lee” (Club Quant)." in full
     assert "The coding run in club-org/tail-web found it is not a code change: sign-in is gated by" in full
     assert not re.search(r"(?m)^#\d+ yes", card)

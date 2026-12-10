@@ -159,7 +159,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     from inkbox_claude import telegram
     shown = telegram.visible(text)
     assert shown.startswith('🔀 club-org/tail-api, PR #9\nadding Dana Lee to the member list\n')
-    assert '\nYou · ' in shown and 'Why' not in shown
+    assert '\n↩ @blatbot me in that message' in shown and 'Why' not in shown
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert manager.send_to_approver.call_args.kwargs['ask'] == req.id
@@ -196,7 +196,7 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         from inkbox_claude import telegram
         shown = telegram.visible(text)
         assert shown.startswith('🔀 club-org/tail-web, PR #3\nadding Dana Lee to the member list\n')
-        assert '\nDana Lee · Club Quant · ' in shown and ASK.strip().split('\n')[0] in shown
+        assert '\n↩ Dana Lee: can you add me to the member list' in shown and ASK.strip().split('\n')[0] in shown
         assert (await manager.decide_request(req.id, 'no'))['ok']
     asyncio.run(scenario())
     assert manager.store.get_request(req.id).state == 'rejected'
