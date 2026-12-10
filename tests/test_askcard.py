@@ -67,8 +67,8 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
     assert lines[:8] == ['📧 dana@example.org', 'Re: Review the outline', 'cc team@example.org', '',
                          'The outline looks good.', '', 'Best,', 'Aaron']
-    assert lines[9].startswith('📧 Dana Whitfield · Example Mail')
-    assert lines[10:] == ['> Review the outline', '>', '> Could you review it today?']
+    assert lines[9].startswith('↩ Dana Whitfield: Review the outline')
+    assert 'Could you review it today?' in '\n'.join(lines[9:])
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
@@ -115,9 +115,8 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
     from inkbox_claude import telegram
     rest, _ = askcard.deliverable(text, 1, 'telegram')
     assert telegram.to_html(rest).split('\n') == [
-        '<b>💬 Deck Club</b>', '<blockquote>Sending it now.</blockquote>',
-        '<i>Dana Whitfield · Deck Club · Tue 12/8 9:10 PM</i>',
-        '<blockquote>can you send the deck tonight?</blockquote>']
+        '<b>💬 Deck Club</b>', 'Sending it now.',
+        '<i>↩ Dana Whitfield: can you send the deck tonight? · Tue 12/8 9:10 PM</i>']
     assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
 
@@ -151,7 +150,7 @@ def test_cards_stay_short(manager):
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
-    assert head.startswith('🤖 corgi-crm\nVerify the activities-tab fix worked for Pete.\n📧 Dana Whitfield')
+    assert head.startswith('🤖 corgi-crm\nVerify the activities-tab fix worked for Pete.\n↩ ')
     assert len(head) <= askcard.CARD_REST_LIMIT
     assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
     full = askcard.full_text(card)

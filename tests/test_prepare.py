@@ -282,7 +282,7 @@ def test_completion_asks_full_exact_draft_and_attachments_on_same_handle(manager
     assert telegram.visible(text).startswith('📧 dana@example.org\nRe: Review the outline\n\nThe outline looks good.')
     assert 'Re: Review the outline\ncc team@example.org\n\nThe outline looks good.' in telegram.visible(text)
     assert 'same thread' not in text
-    assert '📧 Dana Whitfield · Example Mail\nReview the outline\n\nCould you review it today?' in telegram.visible(text)
+    assert '↩ Dana Whitfield: Review the outline\n\nCould you review it today?' in telegram.visible(text)
     assert ARGS['body'] in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert 'report.pdf' in text and '/tmp/' not in text
@@ -823,8 +823,9 @@ def test_chat_banter_is_skipped_and_work_is_kept_from_anyone():
     # Real work stays a prepared action even when he wrote in the chat a minute ago.
     work = {**CHAT_ITEM, 'title': 'Robin Vale: can you send me the list of firms we emailed last week',
             'owner_last_at': 1.0}
-    row = {'key': 'k', 'verdict': 'act', 'kind': 'reply', 'task': 'Find the list and send it.', 'work': True}
-    prepare.safeguard('corgi_chat', work, row, caps)
+    row = {'key': 'k', 'verdict': 'act', 'kind': 'agent', 'task': 'Find the list and send it.', 'work': True,
+           'doable': True}
+    prepare.safeguard('corgi_chat', work, row, {**caps, 'agent': True, 'repo_agent': True, 'file_worker': True})
     assert row['verdict'] == 'act'
     assert 'either banter or work' in prepare.SYSTEM and 'from anyone' in prepare.SYSTEM
 
@@ -834,11 +835,15 @@ def test_triage_carries_the_work_flag_for_chat_rows(monkeypatch):
              {'key': 'c:2', 'title': 'Robin Vale: send me the deck from Tuesday?', 'when': '', 'detail': 'Robin Vale'}]
     raw = json.dumps({'items': [
         {'key': 'c:1', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.', 'work': False},
-        {'key': 'c:2', 'verdict': 'act', 'kind': 'reply', 'task': 'Find the deck and send it.', 'work': True}]})
+        {'key': 'c:2', 'verdict': 'act', 'kind': 'agent', 'task': 'Find the deck and send it.', 'work': True,
+         'doable': True}]})
     monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
     monkeypatch.setattr(prepare, 'avoided', lambda store: set())
     manager = SimpleNamespace(store=SimpleNamespace())
     monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])
+    monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: {
+        'assignment': False, 'file_worker': True, 'devwork': True, 'agent': True, 'repo_agent': True,
+        'discussion': False})
     rows = {r['key']: r for r in asyncio.run(prepare.triage(manager, 'corgi_chat', items))}
     assert rows['c:1']['verdict'] == 'skip'
     assert rows['c:2']['verdict'] == 'act' and rows['c:2']['work'] is True
@@ -864,11 +869,11 @@ def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('💬 Dana Whitfield\nha, probably\nDana Whitfield')
+    assert shown.startswith('💬 Dana Whitfield\nha, probably\n↩ ')
     assert 'which part was the wildest' in shown and 'from your Telegram' not in text
     assert 'Dana Whitfield, Dana Whitfield' not in text
     assert 'To:' not in text and '4242' not in text
-    assert telegram.visible(text).endswith('\nwhich part was the wildest')
+    assert '\n↩ which part was the wildest' in telegram.visible(text)
 
 
 # --- one ask per piece of work, and the work done rather than promised -----------------------
@@ -959,7 +964,7 @@ def test_task_handing_message_holds_the_email_and_the_ask_reads_as_an_email(mana
     from inkbox_claude import telegram
     shown = telegram.visible(text)
     assert shown.startswith('📧 md.one@example.org, md.two@example.org\n')
-    assert 'Hi all,' in shown.split('Robin Vale')[0] and '\nRobin Vale · ' in shown
+    assert 'Hi all,' in shown.split('Robin Vale')[0] and '\n↩ ' in shown
     opened = telegram.visible(ownertext.unfold(text))
     assert '\nOld CRM data export\ncc robin@example.org\n\n' in opened
     assert 'same thread' not in text and 'from your' not in text      # a new email, not a reply
@@ -978,7 +983,7 @@ def test_a_real_question_still_ends_with_a_held_chat_reply(manager, monkeypatch)
     asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('💬 Dana Whitfield\n10am, same link\nDana Whitfield')
+    assert telegram.visible(text).startswith('💬 Dana Whitfield\n10am, same link\n↩ ')
     assert 'from your Telegram' not in text
 
 

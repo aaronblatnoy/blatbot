@@ -4,12 +4,12 @@ what blatbot wants to do, then like the trigger for this (presented in VISUALLY 
 On Telegram (parse_mode=HTML) a card at rest is:
 
     <b>💬 Example Team Chat</b>
-    <blockquote>the exact message</blockquote>
-    <i>Dana Whitfield · Example Team Chat · 3:08 PM</i>
-    <blockquote>her own words, verbatim</blockquote>
+    the exact message, plain
+    <i>↩ Dana Whitfield: her own words, joined on one line… · 3:08 PM</i>
     [Approve] [Reject] [More]
 
-No "Why:", no "from your Telegram", no "#N", nothing said twice; More swaps in the same layout
+(Aaron, 2026-12-10, of the two-quote-box version: "this is excessive".) The sender shows only
+when it differs from the header's destination. No "Why:", no "from your Telegram", no "#N", nothing said twice; More swaps in the same layout
 with the cut parts whole. Fictional people and ids only."""
 import asyncio
 import json
@@ -58,11 +58,12 @@ def test_message_card_is_destination_message_source_and_their_words(manager):
     html = telegram.to_html(rest)
     lines = html.split('\n')
     assert lines[0] == '<b>💬 Example Team Chat</b>'
-    assert lines[1] == '<blockquote>sure, moving it to Thurs 3:30 &lt;ok?&gt;</blockquote>'
-    assert re.fullmatch(r'<i>Dana Whitfield · Example Team Chat · (Thu 12/10 )?3:06 PM</i>', lines[2]), lines[2]
-    # Their own words, verbatim and escaped: never a "Why:" paraphrase.
-    assert lines[3] == '<blockquote>can you move the &lt;b&gt;3:30&lt;/b&gt; call to Thurs? &amp; tell Lee</blockquote>'
-    assert len(lines) == 4
+    assert lines[1] == 'sure, moving it to Thurs 3:30 &lt;ok?&gt;'
+    # One italic line: ↩, the sender (not the header's own destination), their words verbatim and
+    # escaped on one line, then the time. Never a "Why:" paraphrase, never a second quote box.
+    assert re.fullmatch(r'<i>↩ Dana Whitfield: can you move the &lt;b&gt;3:30&lt;/b&gt; call to Thurs\? &amp; tell Lee'
+                        r' · (Thu 12/10 )?3:06 PM</i>', lines[2]), lines[2]
+    assert len(lines) == 3 and '<blockquote' not in html
     shown = telegram.visible(rest)
     for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
         assert gone not in shown
@@ -83,7 +84,7 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     shown = telegram.visible(rest)
     assert len(shown) <= askcard.CARD_REST_LIMIT
     assert 'on it, the list is empty this week.' in shown and words.strip() not in shown
-    assert 'Dana Whitfield · Example Team Chat' in shown and 'Lee Park' not in shown
+    assert '↩ Dana Whitfield:' in shown and 'Lee Park' not in shown
     full = askcard.full_text(card)
     opened = telegram.visible(full)
     # Opened: the whole message and the whole trigger, each exactly once, header once.
@@ -100,7 +101,8 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     html = telegram.to_html(rest)
-    assert html.startswith('<b>🤖 corgi-crm</b>\n<blockquote>Verify the activities-tab fix worked for Pete.</blockquote>\n<i>')
+    assert html.startswith('<b>🤖 corgi-crm</b>\nVerify the activities-tab fix worked for Pete.\n<i>↩ Dana Whitfield: ')
+    assert '<blockquote' not in html
     assert 'Background' not in html and 'Definition of done' not in html
     assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
     assert _labels(markup) == ['Approve', 'Reject', 'More']
@@ -122,8 +124,8 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
                  {'to': ['rob@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Rob,\n\nHere it is.'})
     rest, _ = askcard.deliverable(card, req.id, 'telegram')
     shown = telegram.visible(rest)
-    assert shown.startswith('📧 rob@example.org\nRe: Thursday deck\n\nHi Rob,\n\nHere it is.\n📧 Rob Lane · ')
-    assert 'Thursday deck\n\nCan you send the deck tonight?' in shown
+    assert shown.startswith('📧 rob@example.org\nRe: Thursday deck\n\nHi Rob,\n\nHere it is.\n↩ Rob Lane: Thursday deck')
+    assert 'Thursday deck\n\nCan you send the deck tonight?' in telegram.visible(askcard.full_text(card))
     assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
 
@@ -153,7 +155,7 @@ def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
     assert markup is None and 'Definition of done' in text
     assert text.startswith('🤖 corgi-crm\nVerify the activities-tab fix')
     assert text.count('Verify the activities-tab fix') == 1
-    assert '\n\nDana Whitfield · Example Team Chat' in text and '\n> can you move the <b>3:30</b>' in text
+    assert '\n↩ Dana Whitfield: can you move the <b>3:30</b>' in text
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
 
@@ -228,7 +230,7 @@ def test_send_message_sends_a_card_as_html(monkeypatch):
     card = telegram.BOLD[0] + '💬 A & B' + telegram.BOLD[1] + '\n' + telegram.BLOCK[0] + '<x>' + telegram.BLOCK[1]
     asyncio.run(telegram.send_message('1', card, buttons=[[{'text': 'Approve', 'callback_data': 'ask:1:yes'}]]))
     assert calls[0]['parse_mode'] == 'HTML'
-    assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n<blockquote>&lt;x&gt;</blockquote>'
+    assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n<blockquote>&lt;x&gt;</blockquote>'   # the markup still renders
     assert 'entities' not in calls[0]
 
 
@@ -257,7 +259,7 @@ def test_trigger_is_the_asking_messages_not_a_transcript(manager):
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
     rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
     trig = rest.split('\n', 2)[2]
-    assert trig.split('\n')[0].startswith('Dana Whitfield · Example Team Chat · ')
-    assert trig.split('\n')[1:] == ['did this work for Pete? if he cannot see it it does not exist',
-                                    '📷 Did we miss this?', '@example_owner']
-    assert 'photo' not in rest and '…' not in rest and 'Understood' not in rest and 'respond within' not in rest
+    # One line: the messages that asked, joined, attachments as marks, then the time.
+    assert trig.startswith('↩ Dana Whitfield: did this work for Pete? if he cannot see it it does not exist')
+    assert '📷 Did we miss this? @example_owner' in trig and trig.endswith('PM') and '\n' not in trig
+    assert 'photo' not in rest and 'Understood' not in rest and 'Understood' not in rest and 'respond within' not in rest

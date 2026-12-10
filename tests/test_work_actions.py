@@ -167,7 +167,7 @@ def test_unconfirmed_agent_body_never_starts_and_yes_is_once(manager, monkeypatc
         await park(manager, req, workactions.START_AGENT, args)
         from inkbox_claude import telegram
         assert telegram.visible(manager.send_to_approver.call_args.args[0]).startswith(
-            '🤖 Agent\nResearch five fictional companies.\n')
+            '🤖 Research five fictional companies.\n↩ ')
         assert (await manager.decide_request(req.id, 'yes'))['ok']
         await asyncio.sleep(0)
         await manager.perform_confirmed(manager.store.get_request(req.id))

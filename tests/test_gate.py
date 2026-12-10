@@ -2575,8 +2575,8 @@ def test_confirmation_fallback_is_plain(tmp_path):
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
     # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
-    assert text.startswith("📅 cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\n\nSarah Kim · ")
-    assert text.endswith("\n> hey can we push the meeting to 4") and "Why" not in text
+    assert text.startswith("📅 cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\n\n↩ Sarah Kim: hey can we push the meeting to 4")
+    assert text.rstrip().endswith(" PM") and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
     assert sent[-1][3].get("ask_request_id") == req.id
@@ -2593,8 +2593,8 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "📧 Sarah Kim\nMeeting\n\n4pm works.\n\nSarah Kim · "
-    tail = "\n> hey can we push the meeting to 4"
+    head = "📧 Sarah Kim\nMeeting\n\n4pm works.\n\n↩ hey can we push the meeting to 4"
+    tail = " PM"
     assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
