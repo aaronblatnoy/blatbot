@@ -75,8 +75,9 @@ def test_run_receipts_and_tool_names_are_removed():
 def test_failure_lines_are_one_plain_sentence():
     dump = ("locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator('#go')\n"
             "await page.locator('#go').click({ timeout: 30000 })\n    at foo (a.js:3:4)")
-    assert c.failure_line(dump) == c.DID_NOT_FINISH
-    assert c.failure_line("mcp__playwright__browser_click failed: TimeoutError") == c.DID_NOT_FINISH
+    assert c.failure_line(dump) == "It took too long and was stopped."
+    assert c.failure_line("mcp__playwright__browser_click failed: TimeoutError") == "It took too long and was stopped."
+    assert c.failure_line("await page.locator('#go').click()\nat foo (a.js:3:4)") == c.DID_NOT_FINISH
     assert c.failure_line("Failed: The calendar service was not reachable, so nothing was booked") == \
         "The calendar service was not reachable, so nothing was booked."
 

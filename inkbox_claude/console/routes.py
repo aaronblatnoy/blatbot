@@ -141,14 +141,15 @@ async def post_people_sync(request: web.Request) -> web.StreamResponse:
 
 # -- the assistant's own picture ---------------------------------------------
 _AVATAR_TTL = 3600.0
-_avatar_cache: Dict[str, Any] = {"at": 0.0, "body": b"", "type": ""}
+_avatar_cache: Dict[str, Any] = {"at": 0.0, "body": b"", "type": "", "miss": 0.0}
 
 
 async def get_avatar(request: web.Request) -> web.StreamResponse:
     """Blatbot's profile picture, fetched from its Inkbox identity and held for an hour,
     so the console shows the real one without keeping a copy of its own."""
     now = time.time()
-    if not _avatar_cache["body"] or now - _avatar_cache["at"] > _AVATAR_TTL:
+    missed_lately = not _avatar_cache["body"] and now - _avatar_cache["miss"] < 300
+    if (not _avatar_cache["body"] or now - _avatar_cache["at"] > _AVATAR_TTL) and not missed_lately:
         cfg = request.app["console.gateway"].cfg
         base = str(getattr(cfg, "base_url", "") or "https://inkbox.ai").rstrip("/")
         url = f"{base}/api/v1/identities/{cfg.identity}/avatar"
@@ -160,10 +161,40 @@ async def get_avatar(request: web.Request) -> web.StreamResponse:
                                              type=upstream.headers.get("Content-Type", "image/jpeg"))
         except Exception:
             pass
+        if not _avatar_cache["body"]:
+            _avatar_cache["miss"] = now
     if not _avatar_cache["body"]:
-        raise web.HTTPNotFound()
+        # A bot with no picture still answers: a neutral generated stand-in (a plain person shape on a
+        # soft disc, no logo and no letters), so the console's request never fails.
+        return web.Response(body=_STAND_IN_AVATAR.encode("utf-8"), content_type="image/svg+xml",
+                            headers={"Cache-Control": "private, max-age=300"})
     return web.Response(body=_avatar_cache["body"], content_type=_avatar_cache["type"].split(";")[0],
                         headers={"Cache-Control": "private, max-age=3600"})
+
+
+_STAND_IN_AVATAR = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b3f73"/>'
+    '<stop offset="1" stop-color="#23264a"/></linearGradient></defs>'
+    '<rect width="128" height="128" fill="url(#g)"/><circle cx="64" cy="50" r="20" fill="#b9bdf0" fill-opacity=".85"/>'
+    '<path d="M24 118c3-26 20-40 40-40s37 14 40 40z" fill="#b9bdf0" fill-opacity=".85"/></svg>')
+
+
+async def get_media(request: web.Request) -> web.StreamResponse:
+    """One kept photo for the thread's thumbnail: only an image the file store holds, found by the short
+    handle on the message's photo mark. A file whose chat or name may concern patient data is never served
+    (403, the console shows a lock); a photo that is not kept is 404 (the console shows a neutral photo mark)."""
+    found = api.media_lookup(request.query.get("ref", ""))
+    if found.get("phi"):
+        return _json({"error": "withheld"}, status=403)
+    if not found.get("path"):
+        raise web.HTTPNotFound()
+    return web.FileResponse(found["path"], headers={"Content-Type": found["mime"],
+                                                    "Cache-Control": "private, max-age=86400"})
+
+
+async def post_task_rename(request: web.Request) -> web.StreamResponse:
+    return _json(api.rename_task(_manager(request).store, await _payload(request)))
 
 
 async def get_page_preview(request: web.Request) -> web.StreamResponse:
@@ -808,6 +839,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/overview", _endpoint(get_overview))
     app.router.add_get("/console/api/home", _endpoint(get_home))
     app.router.add_get("/console/api/avatar", _endpoint(get_avatar))
+    app.router.add_get("/console/api/media", _endpoint(get_media))
+    app.router.add_post("/console/api/tasks/rename", _endpoint(post_task_rename, mutation=True))
     app.router.add_get("/console/api/pages/preview/{token}", _endpoint(get_page_preview))
     app.router.add_get("/console/api/people", _endpoint(get_people))
     app.router.add_post("/console/api/people", _endpoint(post_people, mutation=True))
@@ -949,7 +982,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/workstreams", "/console/api/workstreams/thread", "/console/api/workstreams/rename",
         "/console/api/workstreams/move", "/console/api/workstreams/archive",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
-        "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/followups", "/console/api/suggestions",
+        "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",

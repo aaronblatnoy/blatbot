@@ -16,6 +16,7 @@ its field, so the console API has one place where this happens (console/routes.p
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, List, Optional
 
@@ -139,6 +140,71 @@ def mask_secrets(text: Any) -> str:
     return _mask_contextual(raw)
 
 
+
+# ---------------------------------------------------------------- raw tool output
+_ID_PAREN = re.compile(r"\s*\(\s*(?:ID|id|Id)\s*[:=]\s*[^()\n]*\)")
+_ID_EQ = re.compile(r"[ \t]*\b(?:ID|id)\s*=\s*[^\s,;)]+")
+_ID_COLON = re.compile(r"[ \t]*\b(?:ID|id)\s*:\s*(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{6,}")
+_OPAQUE = re.compile(r"(?<![\w/=.@:+-])(?=[A-Za-z0-9]*\d[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[a-z])[A-Za-z0-9]{20,}(?![\w/@-])")
+
+
+def strip_tool_ids(text: str) -> str:
+    """The identifiers a tool prints about its own objects ("(ID: vfq4...)", "id=...", a long
+    opaque token) taken out of prose."""
+    t = _ID_PAREN.sub("", text)
+    t = _ID_EQ.sub("", t)
+    t = _ID_COLON.sub("", t)
+    t = _OPAQUE.sub("", t)
+    return re.sub(r"[ \t]{2,}", " ", t).replace(" ,", ",").replace(" .", ".")
+
+
+_RSVP = re.compile(r"Successfully updated RSVP for ['\"“](?P<what>.+?)['\"”](?:\s*\([^)]*\))?\s+to ['\"“](?P<resp>\w+)['\"”]", re.I)
+_DONE_VERB = re.compile(r"^Successfully\s+(?P<verb>\w+)\s+(?P<rest>[^\n]+)", re.I)
+_RSVP_WORD = {"accepted": "Accepted", "declined": "Declined", "tentative": "Replied maybe to", "needsaction": "Left open"}
+_PAST = {"updated": "Updated", "created": "Created", "deleted": "Deleted", "sent": "Sent", "added": "Added", "removed": "Removed",
+         "moved": "Moved", "renamed": "Renamed", "scheduled": "Scheduled", "cancelled": "Cancelled", "canceled": "Cancelled",
+         "saved": "Saved", "uploaded": "Uploaded", "shared": "Shared", "archived": "Archived", "labeled": "Labeled"}
+
+
+def plain_result(text: Any) -> str:
+    """A bare tool result put in plain words: "Successfully updated RSVP for 'NYU: Startup Bootcamp IV'
+    (ID: ...) to 'accepted' for <email>." becomes "Accepted NYU: Startup Bootcamp IV."; any other
+    result loses its identifiers and the trailing address. Raw tool output is not a message."""
+    t = " ".join(str(text or "").split())
+    if not t:
+        return ""
+    m = _RSVP.search(t)
+    if m:
+        what = m.group("what").strip()
+        lead = _RSVP_WORD.get(m.group("resp").lower(), "Answered")
+        return f"{lead} {what}."
+    m = _DONE_VERB.match(t)
+    if m:
+        verb = _PAST.get(m.group("verb").lower(), m.group("verb").capitalize())
+        rest = strip_tool_ids(m.group("rest"))
+        rest = re.sub(r"\s+for\s+\S+@\S+?(?=[.,;]?(?:\s|$))", "", rest).strip(" .")
+        return f"{verb} {rest}." if rest else f"{verb}."
+    return strip_tool_ids(t)
+
+
+_WRITES_BLOCK = re.compile(r"(?:Done via [^\n]*\n)?WRITES PERFORMED:[ \t]*(?:[A-Za-z_]\w*)\((?:[^\n]*)\)[ \t]*\n"
+                           r"(?:[ \t]*-[ \t]*[A-Za-z_]\w*:[ \t]*\n)?(?P<out>[\s\S]*?)(?:\n?[ \t]*STATUS:[^\n]*|\Z)")
+
+
+def plain_write_result(text: Any) -> str:
+    """A confirmed call's receipt ("WRITES PERFORMED: tool({...}) - tool: <its output> STATUS: OK") as one
+    plain sentence of what was done."""
+    raw = str(text or "")
+    m = _WRITES_BLOCK.search(raw)
+    if not m:
+        return raw
+    out = m.group("out").strip()
+    line = plain_result(out)
+    if not line or len(line) > 160 or _CODE_MARKERS.search(line):
+        line = "Done."
+    return (raw[:m.start()] + line + raw[m.end():]).strip()
+
+
 # ---------------------------------------------------------------- wrappers
 _REPLY_HEAD = re.compile(r"-{2,}\s*THE MESSAGE THIS REPLIES TO:[^\n]*?-{2,}[ \t]*(?:\d{1,3}\s*/\s*\d{1,3}(?=\s|$)[ \t]*)?", re.I)
 _REPLY_FULL = re.compile(r"-{2,}\s*THE MESSAGE THIS REPLIES TO:.*?-{2,}\s*END OF THE REPLIED-TO MESSAGE[^\n]*?-{2,}\s*", re.I | re.S)
@@ -167,6 +233,29 @@ _FENCED = re.compile(r"```[\s\S]*?(?:```|$)")
 _TRACE_LINE = re.compile(r"(?m)^[ \t]*(?:#{2,}[ \t]*(?:Ran|Page|Snapshot|Result|Error|Console)[^\n]*|-[ \t]*Page (?:URL|Title):[^\n]*|-[ \t]*(?:browser|page)_\w+:[ \t]*)\n?")
 _SPACES = re.compile(r"[ \t]+")
 _BLANKS = re.compile(r"\n{3,}")
+
+
+_ATTACH_BLOCK = re.compile(r"\[Attachments? received[^\]\n]*\][ \t]*(?:\n[ \t]*-[ \t]*[^\n]*)*", re.I)
+_ATTACH_LINE = re.compile(r"-[ \t]*(?P<path>[^\n]*?)[ \t]*\((?P<mime>[\w.+-]+/[\w.+-]+)\)[ \t]*$")
+
+
+def photo_ref(path: str) -> str:
+    """The opaque handle of a stored photo: a short hash of its file name, so no name or id shows."""
+    import hashlib
+    return "ph-" + hashlib.sha1(os.path.basename(str(path)).encode("utf-8")).hexdigest()[:12]
+
+
+def _attachments(m: "re.Match[str]") -> str:
+    marks: List[str] = []
+    for line in m.group(0).split("\n")[1:]:
+        a = _ATTACH_LINE.match(line.strip())
+        if not a:
+            marks.append("[attachment]")
+        elif a.group("mime").lower().startswith("image/"):
+            marks.append(f"[photo {photo_ref(a.group('path'))}]")
+        else:
+            marks.append("[attachment]")
+    return " ".join(marks) or "[attachment]"
 
 _SCOPE_BY_SHORT: Optional[Dict[str, str]] = None
 
@@ -203,11 +292,14 @@ def strip_wrappers(text: Any, ids: bool = True) -> str:
     raw = str(text or "")
     if not raw:
         return ""
+    raw = _ATTACH_BLOCK.sub(_attachments, raw)   # before the id scrub, which would mangle the file's name
     try:
         from .ownertext import scrub
         raw = scrub(raw, ids=ids)
     except Exception:  # noqa: BLE001
         pass
+    if ids:
+        raw = strip_tool_ids(raw)
     if _REPLY_FULL.search(raw):
         after = _REPLY_FULL.sub("", raw).strip()
         raw = after if after else _REPLY_FULL.sub("", raw)
@@ -224,6 +316,8 @@ def strip_wrappers(text: Any, ids: bool = True) -> str:
         raw = re.sub(r"\[photo,\s*image file:[\s\S]*$", PHOTO, raw, flags=re.I)
     raw = _FENCED.sub("", raw)
     raw = _TRACE_LINE.sub("", raw)
+    raw = plain_write_result(raw)
+    raw = re.sub(r"(?m)^[ \t]*Successfully\s+\w+[^\n]*$", lambda m: plain_result(m.group(0)), raw)
     raw = _RECEIPT_LINE.sub("", raw)
     raw = _RECEIPT_INLINE.sub("", raw)
     raw = _DESCRIPTION_TAIL.sub("", raw) if re.search(r"\(a small local model", raw) else raw
@@ -316,17 +410,59 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     return (title[:1].upper() + title[1:]) if title else ""
 
 
+_RAW_SHAPE = re.compile(r"^(?:fatal|error|warning|hint|remote|npm ERR!|ERR!)\b|\bplease make sure\b|\bsee (?:the )?(?:above|log)\b", re.I)
+
+
+_RAW_FAILURES = (
+    (re.compile(r"usage limit|hit (?:your|a|the) (?:\w+ )?limit|credit balance|out of (?:usage|credits)|quota|rate[ _-]?limit|429|too many requests", re.I),
+     "The usage limit was reached."),
+    (re.compile(r"correct access rights|could not read from remote repository|repository not found|permission denied \(publickey\)|"
+                r"not a git repository|could not clone|remote: (?:repository|invalid)|fatal: (?:unable to access|repository)", re.I),
+     "Could not open that repository."),
+    (re.compile(r"merge conflict|automatic merge failed|CONFLICT \(", re.I), "The change conflicted with newer work."),
+    (re.compile(r"timed? ?out|timeout|deadline exceeded|ETIMEDOUT|took too long", re.I), "It took too long and was stopped."),
+    (re.compile(r"connection (?:refused|reset|closed|aborted|error)|ECONN\w+|ENOTFOUND|could not resolve host|name or service not known|"
+                r"network is unreachable|temporary failure in name resolution|SSL\w*(?: error)?|certificate", re.I),
+     "The connection dropped."),
+    (re.compile(r"\b(?:HTTP[ /\d.]*|status(?: code)?:?\s*|error\s*)?(?:401|403)\b|unauthori[sz]ed|forbidden|authentication failed|"
+                r"invalid (?:api[ _-]?)?(?:key|token|credentials)|not authenticated|access denied|permission denied", re.I),
+     "The service refused the sign-in."),
+    (re.compile(r"\b(?:HTTP[ /\d.]*|status(?: code)?:?\s*|error\s*)?404\b|not found|does not exist|no such (?:file|directory|object)", re.I),
+     "What was asked for could not be found."),
+    (re.compile(r"\b(?:HTTP[ /\d.]*|status(?: code)?:?\s*|error\s*)?5\d\d\b|internal server error|bad gateway|service unavailable|overloaded", re.I),
+     "The service had a problem on its side."),
+    (re.compile(r"\b(?:HTTP[ /\d.]*|status(?: code)?:?\s*|error\s*)?4\d\d\b|bad request|invalid (?:request|argument|parameter)|validation error", re.I),
+     "The service did not accept the request."),
+    (re.compile(r"command not found|exit(?:ed with)? (?:code|status) \d+|non-zero exit|segmentation fault|errno|traceback|"
+                r"no space left|out of memory|killed", re.I),
+     DID_NOT_FINISH),
+)
+
+
+def raw_failure(text: str) -> str:
+    """The plain sentence for a known raw failure shape (git, HTTP status, timeouts, the usage limit), or empty."""
+    for pattern, sentence in _RAW_FAILURES:
+        if pattern.search(text):
+            return sentence
+    return ""
+
+
 def failure_line(text: Any) -> str:
-    """One plain sentence for what failed. Stack traces, code, error dumps and raw tool names stay in the
-    log; when nothing plain is left the line says it did not finish."""
+    """One plain sentence for what failed, in Blatbot's own words. A known raw shape (git, an HTTP status, a
+    timeout, the usage limit) is mapped to its sentence; stack traces, code, error dumps and raw tool names
+    stay in the log, and when nothing plain is left the line says it did not finish. Raw text never shows."""
     t = strip_wrappers(text)
+    known = raw_failure(t)
+    if known:
+        return known
     t = _CODE_CALL.sub("", t)
     t = _STACK_LINE.sub("", t)
     t = mask_secrets(t)
     t = _LEAD_FAIL.sub("", t)
     for sent in sentences(" ".join(t.split())):
         sent = _LEAD_FAIL.sub("", sent).strip()
-        if 12 <= len(sent) <= 200 and not _CODE_MARKERS.search(sent) and sum(c in "()[]{}=;_/\\" for c in sent) <= 2:
+        if 12 <= len(sent) <= 200 and not _CODE_MARKERS.search(sent) and not _RAW_SHAPE.search(sent) and \
+                sum(c in "()[]{}=;_/\\" for c in sent) <= 2:
             return sent if sent.endswith(_TERMINAL[:4]) else sent.rstrip(",;:") + "."
     return DID_NOT_FINISH
 
