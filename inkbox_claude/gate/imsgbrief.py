@@ -2,11 +2,15 @@
 
 Aaron, 2026-12-10, on a reply that read "Checked your iMessages. Most relevant thread: ... 1. (15:46) "set up
 another invite..." 2. ...": "blob of text-y", then "make it really really nice" and "mimic claude duet in how it
-does this". So the run no longer writes this answer as prose. It reads his chats (mac_messages action=brief),
-condenses each one to who and what they want in a few plain words, and hands that to texts_brief. Code lays it out
-the way Claude Duet answers: one plain lead sentence, then a short numbered list where each item opens with the
-person's name in bold and a few plain words after it, a blank line between items, grouped into the chats that
-want his reply and the ones that are just for his information. No timestamps, no quoted paragraphs.
+does this", then "i can't tell wtf it wants when it cuts the ask off half way" and, of "Mimi. Just said yup" and
+"Josiah. Said well just u see bro": "these are not action items that need my reply". So the run no longer writes
+this answer as prose. It reads his chats (mac_messages action=brief) and hands texts_brief only the chats where
+someone is asking him for something, each ask as its own complete short phrase. Code lays it out the way Claude Duet
+answers: a lead line written from the items (the source, then who is waiting on him), then a numbered list with the
+chat's name in bold, a chat with several asks listing each on its own line, a blank line between items, grouped
+into Needs your reply and FYI (only things worth knowing: a time change, a cancellation, a result). Nothing is ever
+clipped: an ask that is too long goes back to the run to be written shorter, and past four items the rest sit whole
+behind More. Acknowledgements, guesses and unreadable messages are dropped by code as well as by the rule.
 
 Under it, buttons for the natural next steps instead of prose:
 - Reply to <name>: Blatbot drafts a reply to that chat; it reaches him as the usual approval card and goes out
@@ -32,60 +36,89 @@ logger = logging.getLogger(__name__)
 TOOL = "mcp__host__texts_brief"
 DATA_PREFIX = "im:"
 MAX_ITEMS = 8
-WHO_MAX = 40
-ASK_MAX = 90
-LEAD_MAX = 160
+AT_REST = 4               # items shown at rest; the rest, whole, behind More
+MAX_ASKS = 4
+WHO_MAX = 28
+ASK_MAX = 60
 THREAD_MESSAGES = 8
-THREAD_WORDS = 280
+SOURCE = "iMessage"
 
 DESCRIPTION = (
     "SHOW AARON HIS TEXTS AS ONE CARD. After mac_messages action=brief, call this once instead of writing the "
-    "answer yourself, whenever he asks to see his messages or texts ('see my messages', 'any texts?', 'who texted "
-    "me', 'what's in my iMessages'). Give a one-sentence lead that answers (e.g. 'Pete has three things for you; "
-    "the rest can wait.'), then one item per chat worth his attention, most important first: chat = the chat id "
-    "from the brief, who = the person's or group's short name as he knows it ('Pete', 'Podcast group'), ask = what "
-    "they want or said in a few plain words, lower case, no quotes, no times ('set up a Weds noon PST invite with "
-    "Harry'), reply = true when it waits on his answer, false when it is just for his information. Leave out "
-    "chats where he had the last word and nothing is needed, promotions and spam. At most 8 items. It is sent to "
-    "him with buttons (reply, open the thread); after it, end the run without sending anything else."
+    "answer yourself, when he asks to see his texts or iMessages. If the conversation just before was about another "
+    "app (LinkedIn, email, Telegram, Slack), 'my messages' means that app's messages: do not use this then. "
+    "Include a chat ONLY when someone is asking him for something or waiting on his answer (a question, a request, "
+    "a decision): reply=true. An acknowledgement ('yup', 'ok', 'lol'), small talk, a link, or a message you could "
+    "not read is NOT an item: leave the chat out entirely, never guess ('probably'). reply=false (FYI) only for "
+    "something he would want to know without answering: a time change, a cancellation, a result. Per item: chat = "
+    "the chat id from the brief; who = the chat as he knows it, short (a first name, or a short group label like "
+    "'Sean/Pete/Mark' or 'Podcast group'); from = the first name of the person asking (the brief's short=); asks = "
+    "each separate thing they want as its own complete phrase of at most 8 words ('Weds noon PST invite with "
+    "Harry', 'NDA follow-up to Kami Starline', 'Granola into Teams'), never cut short, no quotes, no times. Most "
+    "important first, at most 8 items; an empty list says nothing needs him. Code writes the lead line from your "
+    "items. It is sent to him with Reply and Open buttons; after it, end the run without sending anything else."
 )
-SCHEMA = {"type": "object", "required": ["lead", "items"], "properties": {
-    "lead": {"type": "string", "description": "one plain sentence that answers, no list, no counts of chats checked"},
-    "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {"type": "object", "required": ["chat", "who", "ask"],
+SCHEMA = {"type": "object", "required": ["items"], "properties": {
+    "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {"type": "object", "required": ["chat", "who", "asks"],
               "properties": {
                   "chat": {"type": "string", "description": "the chat id from mac_messages action=brief"},
-                  "who": {"type": "string", "description": "short name: a first name, or a short group name"},
-                  "ask": {"type": "string", "description": "what they want or said, a few plain words"},
-                  "reply": {"type": "boolean", "description": "true when it waits on Aaron's answer"}}}}},
+                  "who": {"type": "string", "description": "the chat as Aaron knows it, short"},
+                  "from": {"type": "string", "description": "first name of the person asking"},
+                  "asks": {"type": "array", "maxItems": MAX_ASKS, "items": {"type": "string"},
+                           "description": "each thing they want, a complete phrase of at most 8 words"},
+                  "reply": {"type": "boolean", "description": "true when it waits on Aaron's answer; false = FYI"}}}}},
     "additionalProperties": False}
 REFUSAL = "Only Aaron, as the verified commander, can be shown his texts."
 
+# Not an ask, whatever the run wrote: an acknowledgement, a guess, or something that could not be read.
+_NOT_AN_ASK = re.compile(
+    r"\b(withheld|probably|maybe|might be|seems|unclear|not sure what)\b|"
+    r"^(just )?(said|sent|replied|wrote)\b|"
+    r"^(yup|yep|yes|ok|okay|k|kk|lol|lmao|haha|thanks|thank you|thx|sure|cool|nice|got it|sounds good|bet|word)[.!]*$",
+    re.I)
 
-# ---------------------------------------------------------------------------
-# the card
-# ---------------------------------------------------------------------------
 
-def _one_line(text: Any, limit: int) -> str:
+class Rewrite(ValueError):
+    """The run must write it again: an ask too long to show whole, or a name too long."""
+
+
+def _plain(text: Any) -> str:
     t = " ".join(str(text or "").split())
     t = t.replace("—", ",").replace("–", "-")
-    t = re.sub(r"^[\"'“”‘’]+|[\"'“”‘’]+$", "", t)
-    return t if len(t) <= limit else t[:limit - 1].rstrip(" ,;:") + "…"
+    return re.sub(r"^[\"'“”‘’]+|[\"'“”‘’]+$", "", t).strip()
+
+
+def is_ask(text: str) -> bool:
+    t = _plain(text)
+    return bool(t) and not _NOT_AN_ASK.search(t)
 
 
 def clean_items(items: Any) -> List[Dict[str, Any]]:
+    """The run's items, checked. Never clipped: an ask or a name that does not fit is sent back to be rewritten
+    (Rewrite). Asks that are not asks are dropped, and a chat left with none is dropped whole."""
     out: List[Dict[str, Any]] = []
+    long: List[str] = []
     for it in list(items or [])[:MAX_ITEMS]:
         if not isinstance(it, dict):
             continue
-        chat = str(it.get("chat") or "").strip()
-        who = _one_line(it.get("who"), WHO_MAX)
-        ask = _one_line(it.get("ask"), ASK_MAX)
+        chat, who = str(it.get("chat") or "").strip(), _plain(it.get("who"))
         if not chat or not who:
             continue
-        if ask[:1].isupper() and not ask[:2].isupper():
-            ask = ask[:1].lower() + ask[1:]
-        out.append({"chat": chat, "who": who, "ask": ask.rstrip("."), "reply": bool(it.get("reply", True))})
-    # The chats that want his answer first, each group keeping the run's order.
+        raw = it.get("asks")
+        if raw is None and it.get("ask"):
+            raw = [it.get("ask")]
+        asks = [_plain(a).rstrip(".") for a in (raw if isinstance(raw, list) else [raw]) if is_ask(str(a or ""))]
+        asks = [a[:1].upper() + a[1:] for a in asks][:MAX_ASKS]
+        if not asks:
+            continue
+        if len(who) > WHO_MAX:
+            long.append(f"who “{who}” (at most {WHO_MAX} characters)")
+        long += [f"“{a}” (at most {ASK_MAX} characters)" for a in asks if len(a) > ASK_MAX or a.endswith("…")]
+        out.append({"chat": chat, "who": who, "from": _plain(it.get("from")).split(" ")[0] or who.split(" ")[0],
+                    "asks": asks, "reply": bool(it.get("reply", True))})
+    if long:
+        raise Rewrite("Not sent. Write these shorter, each whole (never cut with …), then call texts_brief again: "
+                      + "; ".join(long))
     return [i for i in out if i["reply"]] + [i for i in out if not i["reply"]]
 
 
@@ -93,71 +126,90 @@ def _esc(text: str) -> str:
     return html.escape(text, quote=False)
 
 
-def render(lead: str, items: List[Dict[str, Any]], style: str = "duet") -> str:
-    """The card's text, with <b> and <i> tags (replystyle.entities turns them into Telegram entities).
+def _names(names: List[str]) -> str:
+    names = list(dict.fromkeys(n for n in names if n))
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
-    duet    : lead, then bold group heads and a numbered list, a blank line between items (the chosen layout).
-    compact : lead, then group heads and one line per chat, no numbers, no blank lines inside a group.
-    flat    : lead, then one numbered list, the FYI items in italics after the ones that want a reply."""
-    lead = _one_line(lead, LEAD_MAX) or "Here is what is waiting in your texts."
-    if not lead.endswith((".", "?", "!")):
-        lead += "."
+
+def lead(items: List[Dict[str, Any]]) -> str:
+    """The first line, written from the items themselves so it always matches the list: the source, then who is
+    waiting on him (or that nobody is)."""
     want = [i for i in items if i["reply"]]
     fyi = [i for i in items if not i["reply"]]
-    parts: List[str] = [_esc(lead)]
-    if not items:
-        return parts[0]
-    if style == "compact":
-        for head, group in (("Needs your reply", want), ("FYI", fyi)):
-            if group:
-                parts.append(f"<b>{head}</b>\n" + "\n".join(
-                    f"<b>{_esc(i['who'])}</b>  {_esc(i['ask'])}" for i in group))
-        return "\n\n".join(parts)
-    if style == "flat":
-        n = 0
-        for i in want:
-            n += 1
-            parts.append(f"{n}. <b>{_esc(i['who'])}.</b> {_esc(_sentence(i['ask']))}")
-        for i in fyi:
-            n += 1
-            parts.append(f"{n}. <i>{_esc(i['who'])}. {_esc(_sentence(i['ask']))}</i>")
-        return "\n\n".join(parts)
+    if want:
+        who = [i["from"] for i in want]
+        many = len(set(who)) > 1
+        line = f"{SOURCE}: {_names(who)} {'are' if many else 'is'} waiting on you"
+        return line + (", plus something to know." if fyi else ".")
+    if fyi:
+        return f"{SOURCE}: nothing needs your reply; {'one thing' if len(fyi) == 1 else 'a few things'} to know."
+    return f"{SOURCE}: nothing needs you right now."
+
+
+def _item(n: int, i: Dict[str, Any]) -> str:
+    if len(i["asks"]) == 1:
+        return f"{n}. <b>{_esc(i['who'])}.</b> {_esc(_sentence(i['asks'][0]))}"
+    return f"{n}. <b>{_esc(i['who'])}</b>\n" + "\n".join(f"      {_esc(a)}" for a in i["asks"])
+
+
+def render(items: List[Dict[str, Any]], *, limit: Optional[int] = None) -> str:
+    """The card's text, with <b> tags (replystyle.entities turns them into Telegram entities): the lead line, then
+    bold group heads and a numbered list, a blank line between items; a chat with several asks lists each on its
+    own line under its name. With `limit`, only the first `limit` items (the rest sit behind More, whole)."""
+    parts: List[str] = [_esc(lead(items))]
+    shown = items if limit is None else items[:limit]
     n = 0
-    for head, group in (("Needs your reply", want), ("FYI", fyi)):
+    for head, group in (("Needs your reply", [i for i in shown if i["reply"]]),
+                        ("FYI", [i for i in shown if not i["reply"]])):
         if not group:
             continue
         parts.append(f"<b>{head}</b>")
         for i in group:
             n += 1
-            parts.append(f"{n}. <b>{_esc(i['who'])}.</b> {_esc(_sentence(i['ask']))}")
+            parts.append(_item(n, i))
     return "\n\n".join(parts)
 
 
 def _sentence(ask: str) -> str:
     ask = ask.strip()
-    if not ask:
-        return ""
-    ask = ask[:1].upper() + ask[1:]
-    return ask if ask.endswith(("…", "?", "!", ".")) else ask + "."
+    return ask if ask.endswith(("?", "!", ".")) else ask + "."
 
 
 def _short(who: str) -> str:
-    return who if len(who) <= 14 else who.split()[0][:14]
+    first = re.split(r"[\s/,&]+", who.strip())[0] if who.strip() else who
+    return who if len(who) <= 10 else first[:14]
 
 
-def buttons(items: List[Dict[str, Any]]) -> List[List[Dict[str, str]]]:
-    """Reply and Open for each chat that wants an answer; one row of Open buttons for the rest."""
+def buttons(items: List[Dict[str, Any]], *, limit: Optional[int] = None, opened: bool = False,
+            state: Optional[Dict[str, str]] = None) -> List[List[Dict[str, str]]]:
+    """One full-width "Reply to <chat>" per chat that wants an answer, then one row of "Open 1", "Open 2" ...
+    (the list's own numbers), and More / Less when items are folded. `state` relabels a pressed button
+    ("Drafting…", "Drafted ✓", "Opened ✓"); a button in progress or done does nothing when tapped again."""
+    state = state or {}
     rows: List[List[Dict[str, str]]] = []
-    fyi: List[Dict[str, str]] = []
-    for n, i in enumerate(items):
-        if i["reply"] and len(rows) < 5:
-            rows.append([{"text": f"Reply to {_short(i['who'])}", "callback_data": f"{DATA_PREFIX}d:{n}"},
-                         {"text": "Open", "callback_data": f"{DATA_PREFIX}o:{n}"}])
-        elif not i["reply"] and len(fyi) < 3:
-            fyi.append({"text": f"Open {_short(i['who'])}", "callback_data": f"{DATA_PREFIX}o:{n}"})
-    if fyi:
-        rows.append(fyi)
+    count = len(items) if limit is None else min(limit, len(items))
+
+    def button(key: str, label: str) -> Dict[str, str]:
+        now = state.get(key)
+        if not now:
+            return {"text": label, "callback_data": f"{DATA_PREFIX}{key}"}
+        retry = now.endswith(RETRY_MARK)
+        return {"text": now, "callback_data": f"{DATA_PREFIX}{key}" if retry else f"{DATA_PREFIX}x"}
+
+    for n, i in enumerate(items[:count]):
+        if i["reply"]:
+            rows.append([button(f"d:{n}", f"Reply to {i['who']}")])
+    opens = [button(f"o:{n}", f"Open {n + 1}") for n in range(count)]
+    for k in range(0, len(opens), 4):
+        rows.append(opens[k:k + 4])
+    if len(items) > AT_REST:
+        rows.append([{"text": "Less" if opened else "More", "callback_data": f"{DATA_PREFIX}{'l' if opened else 'm'}"}])
     return rows
+
+
+RETRY_MARK = ", tap to retry"
 
 
 # ---------------------------------------------------------------------------
@@ -180,14 +232,14 @@ def _day(iso: str, now: Optional[datetime] = None) -> str:
 def render_thread(title: str, messages: List[Dict[str, Any]], now: Optional[datetime] = None) -> str:
     """A chat's newest messages: its name in bold, then each message as the sender's first name in bold and their
     words, a blank line between, a day line in italics only where the day changes (Today, Yesterday, Mon, Dec 8)."""
-    parts = [f"<b>{_esc(_one_line(title, 80))}</b>"]
+    parts = [f"<b>{_esc(_plain(title))}</b>"]
     last_day = ""
     for m in messages[-THREAD_MESSAGES:]:
         day = _day(str(m.get("at") or ""), now)
         if day and day != last_day:
             parts.append(f"<i>{_esc(day)}</i>")
             last_day = day
-        words = _one_line(m.get("text"), THREAD_WORDS)
+        words = _plain(m.get("text"))
         files = [str(f) for f in (m.get("files") or [])]
         if files and not words:
             words = "sent " + ", ".join(files[:3])
@@ -204,11 +256,19 @@ def thread_buttons(n: int) -> List[List[Dict[str, str]]]:
              {"text": "Back", "callback_data": f"{DATA_PREFIX}b"}]]
 
 
-def draft_request(item: Dict[str, Any], title: str = "") -> str:
-    """What a Reply tap asks Blatbot to do, as if Aaron had typed it."""
-    where = title or item["who"]
-    return (f"Draft a reply from my Messages to {item['who']} (chat {where}, chat id {item['chat']}). "
-            f"They want: {item['ask']}. Read the chat first, then hold the text for my yes.")
+def draft_request(item: Dict[str, Any]) -> str:
+    """What a Reply tap asks Blatbot to do, as if Aaron had typed it: the button's own words and the source,
+    nothing else (no ids, no instructions: it is shown back to him as what started the draft)."""
+    return f"Reply to {item['who']} on {SOURCE}"
+
+
+_SUBJECT_RE = re.compile(rf"\s*Reply to (.{{1,{WHO_MAX + 10}}}?) on {SOURCE}\.?\s*", re.I)
+
+
+def subject_of(text: str) -> str:
+    """The chat a Reply button was for, from the message the button handed on ("" for anything else)."""
+    m = _SUBJECT_RE.fullmatch(str(text or ""))
+    return m.group(1).strip() if m else ""
 
 
 # ---------------------------------------------------------------------------
@@ -223,12 +283,16 @@ async def show(args: Dict[str, Any], manager: Any, request: Any, is_commander: b
         return "Reading Messages on the Mac is not switched on for this assistant."
     if not is_commander:
         return REFUSAL
-    items = clean_items((args or {}).get("items"))
-    lead = str((args or {}).get("lead") or "")
-    text = render(lead, items)
-    meta = {"telegram_buttons": buttons(items) or None,
-            "imsg_brief": {"lead": lead, "items": items, "text": text}}
-    out = await outcomes.send_message({"to": "requester", "text": text}, manager, request, log, card_meta=meta)
+    try:
+        items = clean_items((args or {}).get("items"))
+    except Rewrite as exc:
+        return str(exc)
+    rest = render(items, limit=AT_REST)
+    full = render(items)
+    meta = {"telegram_buttons": buttons(items, limit=AT_REST) or None,
+            "imsg_brief": {"items": items, "text": rest, "full": full}}
+    out = await outcomes.send_message({"to": "requester", "text": rest},
+                                      manager, request, log, card_meta=meta)
     if out.startswith("Sent") or out.startswith("Queued"):
         return out + " That is the whole answer: end the run now without sending anything else."
     return out
@@ -249,9 +313,31 @@ def _brief_of(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     return meta.get("imsg_brief") or {}
 
 
+# Pressed buttons per card, in this process: (chat, message) -> {"d:0": "Drafting…", ...}, and whether More is open.
+_PRESSED: Dict[Tuple[str, str], Dict[str, str]] = {}
+_OPENED: Dict[Tuple[str, str], bool] = {}
+
+
+async def _relabel(t: Dict[str, Any], brief: Dict[str, Any], key: str, label: str) -> None:
+    """Show a pressed button's state on the card itself, at once."""
+    from .. import telegram
+    card = (str(t["chat_id"]), str(t["message_id"]))
+    _PRESSED.setdefault(card, {})[key] = label
+    opened = _OPENED.get(card, False)
+    items = brief.get("items") or []
+    try:
+        await telegram.edit_message(t["chat_id"], t["message_id"],
+                                    (brief.get("full") if opened else brief.get("text")) or brief.get("text") or "",
+                                    buttons=buttons(items, limit=None if opened else AT_REST, opened=opened,
+                                                    state=_PRESSED[card]), html=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[imsgbrief] could not relabel a button: %s", type(exc).__name__)
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
-    """Reply / Open / Back on the card. Returns {"result", "say"}: "say" is a request the gateway passes on as if
-    Aaron had typed it (only for Reply, only from him)."""
+    """Reply / Open / More on the card. The tap is answered at once (a toast), the pressed button shows its state
+    on the card, and the result lands as its own message. Returns {"result", "say"}: "say" is the button's words,
+    which the gateway passes on as if Aaron had typed them (Reply only, only from him)."""
     from .. import telegram
     from . import hosttools, macmessages
 
@@ -264,31 +350,86 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     if not _owner_tap(manager, t) or not hosttools.mac_messages_enabled():
         await ack("Only the owner can use this.")
         return {"result": "refused"}
+    data = str(t.get("data") or "")
+    if data == f"{DATA_PREFIX}x":
+        await ack("Already on it")
+        return {"result": "busy"}
     brief = _brief_of(manager, t)
     items = brief.get("items") or []
-    m = re.fullmatch(r"im:(d|o|b)(?::(\d+))?", str(t.get("data") or ""))
+    m = re.fullmatch(r"im:(d|o|m|l)(?::(\d+))?", data)
     if not m or not brief:
         await ack()
         return {"result": "unknown"}
     action, n = m.group(1), int(m.group(2) or -1)
-    if action == "b":
+    card = (str(t["chat_id"]), str(t["message_id"]))
+    if action in ("m", "l"):
         await ack()
-        await telegram.edit_message(t["chat_id"], t["message_id"], brief.get("text") or "",
-                                    buttons=buttons(items), html=True)
-        return {"result": "back"}
+        _OPENED[card] = action == "m"
+        await telegram.edit_message(t["chat_id"], t["message_id"],
+                                    (brief.get("full") if action == "m" else brief.get("text")) or brief.get("text") or "",
+                                    buttons=buttons(items, limit=None if action == "m" else AT_REST,
+                                                    opened=action == "m", state=_PRESSED.get(card)), html=True)
+        return {"result": "opened_all" if action == "m" else "folded"}
     if not 0 <= n < len(items):
         await ack()
         return {"result": "unknown"}
     item = items[n]
     if action == "d":
-        await ack("Drafting a reply")
-        return {"result": "draft", "say": draft_request(item)}
-    await ack()
+        await ack(f"Drafting reply to {item['who']}")
+        await _relabel(t, brief, f"d:{n}", "Drafting…")
+        return {"result": "draft", "say": draft_request(item), "n": n}
+    await ack(f"Opening {item['who']}")
+    await _relabel(t, brief, f"o:{n}", "Opening…")
     import asyncio
     res = await asyncio.to_thread(macmessages.request, "thread", {"chat": item["chat"], "limit": THREAD_MESSAGES})
     if not res.get("ok"):
-        body = f"<b>{_esc(item['who'])}</b>\n\n{_esc(_one_line(res.get('reason') or 'The Mac could not open it.', 200))}"
-    else:
-        body = render_thread(str(res.get("title") or item["who"]), list(res.get("messages") or []))
-    await telegram.edit_message(t["chat_id"], t["message_id"], body, buttons=thread_buttons(n), html=True)
+        why = _plain(res.get("reason") or "the Mac could not open it")
+        await _relabel(t, brief, f"o:{n}", f"Open failed{RETRY_MARK}")
+        await telegram.send_message(t["chat_id"], f"<b>{_esc(item['who'])}.</b> {_esc(why)}", html=True,
+                                    reply_to=t["message_id"])
+        return {"result": "open_failed"}
+    body = render_thread(item["who"], list(res.get("messages") or []))
+    await telegram.send_message(t["chat_id"], body, html=True, reply_to=t["message_id"])
+    await _relabel(t, brief, f"o:{n}", "Opened ✓")
     return {"result": "opened"}
+
+
+async def watch_draft(manager: Any, t: Dict[str, Any], n: int, said: str, started: float,
+                      timeout_s: float = 900.0, every_s: float = 2.0) -> str:
+    """After a Reply tap: follow the run its words started and show its outcome on the button ("Drafted ✓"
+    when the draft card is waiting for his yes, "Asked you ✓" when it needs a fact from him first, "Draft failed"
+    when it failed). Returns the label it settled on ("" when nothing was found in time)."""
+    import asyncio
+    import time as _time
+    brief = _brief_of(manager, t)
+    rid = None
+    label = ""
+    deadline = _time.time() + timeout_s
+    while _time.time() < deadline:
+        if rid is None:
+            try:
+                recent = await asyncio.to_thread(manager.store.recent_requests, "", 30)
+            except Exception:
+                recent = []
+            for r in recent:
+                if str(getattr(r, "original_message", "") or "").strip() == said and \
+                        float(getattr(r, "created_at", 0) or 0) >= started - 5:
+                    rid = r.id
+                    break
+        else:
+            r = manager.store.get_request(rid)
+            st = (getattr(r, "status", None) or {}) if r is not None else {}
+            state = getattr(r, "state", "") if r is not None else ""
+            if state == "pending" and (st.get("confirm") or (st.get("deferred") or {}).get("kind") == "send"):
+                label = "Drafted ✓"
+            elif state == "pending" and (st.get("ask") or (st.get("deferred") or {}).get("kind") == "ask"):
+                label = "Asked you ✓"
+            elif state == "done":
+                label = "Done ✓"
+            elif state in ("failed", "rejected", "cancelled"):
+                label = f"Draft failed{RETRY_MARK}"
+            if label:
+                await _relabel(t, brief, f"d:{n}", label)
+                return label
+        await asyncio.sleep(every_s)
+    return label

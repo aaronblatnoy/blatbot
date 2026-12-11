@@ -2474,7 +2474,11 @@ class InkboxGateway:
                 from .gate import imsgbrief
                 out = await imsgbrief.tap(self.sessions, tap)
                 if out.get("result") == "draft" and out.get("say"):
-                    await self._telegram_update(self._typed_by_owner(tap, str(out["say"])))
+                    started = time.time()
+                    asyncio.create_task(self._telegram_update(self._typed_by_owner(tap, str(out["say"]))),
+                                        name="imsgbrief-reply")
+                    asyncio.create_task(imsgbrief.watch_draft(self.sessions, tap, int(out.get("n", 0)),
+                                                              str(out["say"]), started), name="imsgbrief-watch")
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
             from .gate import askcard
             out = await askcard.tap(self.sessions, tap)

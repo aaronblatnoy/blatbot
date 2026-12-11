@@ -991,7 +991,7 @@ def no_ids(text: str, chat: str = "") -> str:
     text = _CHAT_ID_PAREN_RE.sub("", str(text or ""))
     text = _CHAT_ID_RE.sub(name, text)
     text = _BARE_CHAT_ID_RE.sub(name, text)
-    return ownertext._RAW_ID_RE.sub("", text)
+    return ownertext.strip_ids(ownertext._RAW_ID_RE.sub("", text))
 
 
 def _fit_card(text: str) -> str:
