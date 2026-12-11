@@ -1412,6 +1412,19 @@ def _owner_names() -> List[str]:
     return [n.strip().lower() for n in (OWNER_NAME, first) if n and n.strip()]
 
 
+def _is_owner_name(name: str) -> bool:
+    """Whether a sender name in a routing note is the owner: his full or first name, or the short form a chat
+    app shows ("Aaron B" for Aaron Blatnoy)."""
+    n = " ".join(name.lower().replace(".", " ").split())
+    names = _owner_names()
+    if n in names:
+        return True
+    full = names[0].split() if names else []
+    parts = n.split()
+    return (len(full) >= 2 and len(parts) == 2 and parts[0] == full[0]
+            and full[-1].startswith(parts[1]) and len(parts[1]) >= 1)
+
+
 def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "") -> Dict[str, Any]:
     """One stored inbound message as a thread draws it: who said it (the name in a group message's routing
     note, else the person the chat is with), whether that is the owner, the one line of the message it
@@ -1429,7 +1442,7 @@ def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "") -> Dict[
         rest = (rest[:m.start()] + rest[m.end():]).strip()
     sender = (sender or "").strip()
     if sender:
-        own = sender.lower() in _owner_names()
+        own = _is_owner_name(sender)
     else:
         own = owner_lane
         sender = "" if owner_lane else lane_label

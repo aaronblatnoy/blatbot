@@ -64,3 +64,13 @@ def test_outbox_says_how_a_thread_draws_each_row(tmp_path):
     store.add_outbox("c1", "t", "telegram", "Sure.", {}, "reply")
     got = {r["preview"]: r["shown_as"] for r in api.outbox_view(store)["rows"]}
     assert got == {"Draft: hello": "ask", "A note kept, not sent": "quiet", "Sure.": "message"}
+
+
+def test_the_owner_short_name_in_a_group_is_the_owner(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    tag = "[telegram group: Team | from: {} | your reply goes to the whole group]\n"
+    store.insert_inbox_event("tg:-1", "tg", "e1", "telegram", tag.format("Aaron B") + "circulate the notes", {})
+    store.insert_inbox_event("tg:-1", "tg", "e2", "telegram", tag.format("Aaron Smith") + "not him", {})
+    events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
+    assert events["circulate the notes"]["own"] is True
+    assert events["not him"]["own"] is False and events["not him"]["from"] == "Aaron Smith"
