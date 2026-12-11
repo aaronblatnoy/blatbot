@@ -30,3 +30,12 @@ def test_lists_say_how_long_the_whole_message_is(tmp_path):
     store.add_outbox("c1", "t", "telegram", "y" * 300, {}, "reply")
     assert api.inbox_view(store)["lanes"][0]["events"][0]["chars"] == 500
     assert api.outbox_view(store)["rows"][0]["chars"] == 300
+
+def test_list_previews_keep_their_line_breaks(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    card = "⚙ Host · admin show access\nI would show the access settings.\n\n\n\n↩ Install   chrome · 9:47 PM"
+    store.insert_inbox_event("c1", "tg", "e1", "telegram", card, {})
+    store.add_outbox("c1", "t", "telegram", card, {}, "approval")
+    want = "⚙ Host · admin show access\nI would show the access settings.\n\n↩ Install chrome · 9:47 PM"
+    assert api.inbox_view(store)["lanes"][0]["events"][0]["preview"] == want
+    assert api.outbox_view(store)["rows"][0]["preview"] == want

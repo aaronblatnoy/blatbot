@@ -1343,6 +1343,13 @@ _INBOX_KIND_WORDS = {"message": "Message", "timer": "Timer", "webhook": "Webhook
                      "schedule": "Schedule", "approval": "Your answer"}
 
 
+def _preview_lines(text: Any) -> str:
+    """A list preview keeps its line breaks (a card is a header, a body and a reply line); only runs of
+    spaces collapse, and any run of blank lines is one blank line."""
+    lines = [" ".join(l.split()) for l in str(text or "").replace("\r", "").split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
     label = _chat_labeler(store)
     rows = store.console_inbox(limit)
@@ -1359,7 +1366,7 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
         entry["events"].append({
             "id": r["id"], "status": status, "kind": kind, "kind_label": _INBOX_KIND_WORDS.get(kind, kind.title()),
             "surface": _surface_word(r.get("mode")), "where": label(str(r.get("chat_id") or "")),
-            "preview": " ".join(str(r.get("preview") or "").split()), "attempts": r.get("attempts") or 0,
+            "preview": _preview_lines(r.get("preview")), "attempts": r.get("attempts") or 0,
             "error": r.get("error") or "", "created_at": r.get("created_at"), "chars": r.get("chars") or 0,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
         })
@@ -1380,7 +1387,7 @@ def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "id": r["id"], "status": str(r.get("status") or ""), "kind": kind,
             "kind_label": _OUTBOX_KIND_WORDS.get(kind, kind.title()),
             "to": label(str(r.get("chat_id") or "")) or str(r.get("target") or "Someone"), "surface": _surface_word(r.get("mode")),
-            "preview": " ".join(str(r.get("preview") or "").split()), "attempts": r.get("attempts") or 0,
+            "preview": _preview_lines(r.get("preview")), "attempts": r.get("attempts") or 0,
             "error": r.get("last_error") or "", "not_before": r.get("not_before") or 0, "chars": r.get("chars") or 0,
             "created_at": r.get("created_at"), "sent_at": r.get("sent_at"),
         })

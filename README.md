@@ -598,7 +598,7 @@ Every change goes through the same commands the messaging surfaces use and publi
 
 Behind those pages the console API also serves the dream history and its undo (`/console/api/dreams`), the read-only memory graph (`/console/api/memory/graph`: fixed read-only queries against the graph store, patient-looking facts withheld and credential-shaped text masked), and the dry run and group post described under [Prepared actions](#prepared-actions).
 
-The inbox and outbox lists carry a 240 character preview and the message's length (`chars`). `GET /console/api/messages/text?in=<ids>&out=<ids>` (read only, owner only like every console read, at most 200 ids per side) returns the whole text of those rows, `{"in": {id: text}, "out": {id: text}}`; text that may hold patient data comes back as `[withheld]` and credential-shaped text is masked. The page draws the whole message, folded at a sentence end when it is long.
+The inbox and outbox lists carry a 240 character preview (its line breaks kept, so a card stays a header, a body and a reply line) and the message's length (`chars`). `GET /console/api/messages/text?in=<ids>&out=<ids>` (read only, owner only like every console read, at most 200 ids per side) returns the whole text of those rows, `{"in": {id: text}, "out": {id: text}}`; text that may hold patient data comes back as `[withheld]` and credential-shaped text is masked. The page draws the whole message, folded at a sentence end when it is long.
 
 ## Where the data lives
 
