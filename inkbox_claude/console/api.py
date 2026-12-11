@@ -855,7 +855,8 @@ async def retry_request_endpoint(manager: Any, payload: Dict[str, Any]) -> Dict[
     if new_req is None:
         raise ValidationError("that request is already approved or running")
     if approved:
-        asyncio.create_task(manager.execute(new_req))
+        prepared = "prepare" in (new_req.status or {})
+        asyncio.create_task(manager.execute(new_req, notify=False) if prepared else manager.execute(new_req))
         message = "Retrying now."
     else:
         manager.store.set_thread(new_req.chat_id, "awaiting_aaron")
