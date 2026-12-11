@@ -266,7 +266,7 @@ def render(text: str) -> Tuple[str, list]:
     return clean, sorted(ents, key=lambda e: e["offset"])
 
 
-def chunks(text: str) -> list:
+def chunks(text: str, markdown: bool = False) -> list:
     """A text cut at Telegram's length cap on line breaks, as send_message sends it. A text with a
     quoted block is fitted to one message first (its quote cut or left out). An ask card is built
     to fit one message and is never cut (askcard.py)."""
@@ -275,6 +275,9 @@ def chunks(text: str) -> list:
     text = fit((text or "").strip())
     if _QUOTE_RE.search(text):
         return [text]
+    if markdown:
+        from . import tgformat
+        return tgformat.split(text)
     out = []
     while len(text) > MAX_LENGTH:
         cut = text.rfind("\n", 0, MAX_LENGTH)
@@ -287,13 +290,14 @@ def chunks(text: str) -> list:
 
 
 async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
-                       silent: bool = False, html: bool = False, reply_to: Optional[str] = None) -> Optional[str]:
+                       silent: bool = False, html: bool = False, reply_to: Optional[str] = None,
+                       markdown: bool = True) -> Optional[str]:
     """One message to a chat, split at Telegram's length cap on line breaks. Returns the
     message id of its first part (kept on the outbox row, so a reply to it can be traced).
     With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
     that part's id is returned instead: it is the card a tap and an edit refer to. A silent
     message arrives without a sound (a low-importance notice)."""
-    parts = chunks(text)
+    parts = chunks(text, markdown=markdown)
     if not parts:
         return None
     first: Optional[str] = None
@@ -303,7 +307,7 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
             payload = {"chat_id": chat_id, "text": to_html(part), "parse_mode": "HTML",
                        "disable_web_page_preview": True}
         else:
-            part, ents = _html_entities(part) if html else render(part)
+            part, ents = formatted(part, markdown=markdown)
             payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
             if ents:
                 payload["entities"] = ents
@@ -313,12 +317,36 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
             payload["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
         if buttons and n == len(parts) - 1:
             payload["reply_markup"] = {"inline_keyboard": buttons}
-        result = await _call("sendMessage", payload)
+        try:
+            result = await _call("sendMessage", payload)
+        except RuntimeError as exc:
+            if "entit" not in str(exc).lower() and "parse" not in str(exc).lower():
+                raise
+            # Telegram refused the formatting: the same words, clean, with no formatting (never raw symbols).
+            payload.pop("entities", None)
+            if payload.pop("parse_mode", None):
+                payload["text"] = visible(part)
+            result = await _call("sendMessage", payload)
         if isinstance(result, dict) and result.get("message_id"):
             last = str(result["message_id"])
             if first is None:
                 first = last
     return last if buttons else first
+
+
+def formatted(text: str, *, markdown: bool = True) -> Tuple[str, list]:
+    """(plain text, entities) for one non-card message: its Markdown and tags rendered (tgformat.py), file names
+    as code where nothing else formats them. A text with the quoted-block marker keeps its own rendering, and
+    exact words (markdown=False) go as written."""
+    if not markdown or _QUOTE_RE.search(str(text or "")):
+        return render(text)
+    from . import tgformat
+    clean, ents = tgformat.format_text(visible(text))
+    taken = [(e["offset"], e["offset"] + e["length"]) for e in ents]
+    for f in file_entities(clean):
+        if not any(a < f["offset"] + f["length"] and f["offset"] < b for a, b in taken):
+            ents.append(f)
+    return clean, sorted(ents, key=lambda e: (e["offset"], -e["length"]))
 
 
 def _html_entities(text: str) -> Tuple[str, list]:
@@ -342,7 +370,7 @@ async def edit_message(chat_id: str, message_id: str, text: str, buttons: Option
             if "message is not modified" not in str(exc):
                 raise
         return
-    clean, ents = _html_entities(text) if html else render(fit(text))
+    clean, ents = formatted(fit(text))
     if len(clean) > MAX_LENGTH:
         clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])
     payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": clean,
