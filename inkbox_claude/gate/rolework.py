@@ -192,7 +192,7 @@ def ensure_role(store: Any, name: str, scopes: List[str], note: str = "") -> Tup
 
 def _assign_by_id(store: Any, person: Dict[str, Any], role: str) -> None:
     old = [r for r in role_names(person.get("role")) if r != accesscmd.BASELINE_ROLE]
-    store.update_person(person["id"], role=", ".join(old + [role]), scopes=sorted(set(person.get("scopes") or [])))
+    store.update_person(person["id"], role=", ".join(old + [role]))
     accesscmd._publish("people.changed", {"kind": "person", "id": person["id"], "action": "updated"})
 
 

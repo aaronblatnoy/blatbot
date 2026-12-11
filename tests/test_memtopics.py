@@ -53,7 +53,8 @@ def _facts(query, groups, approver=False):
 
 def _ann_groups(store, grant=True):
     if grant:
-        store.update_person(store.resolve_handles(["+12015550111"])["person_id"], scopes=[GRANT])
+        store.set_role("orlando derm memory", [GRANT])
+        store.update_person(store.resolve_handles(["+12015550111"])["person_id"], role="orlando derm memory")
     return graphmem.readable_groups(store, "im-ann", is_approver=False, is_group=False, handles=["+12015550111"])
 
 

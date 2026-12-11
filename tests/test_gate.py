@@ -2641,9 +2641,9 @@ def test_aaron_grants_access_from_a_group_tagged_message(tmp_path):
            "blatbot, let Stanley read the TAMID calendar")
     asyncio.run(m.get("aaron").handle_inbound(msg, "imessage", approver_meta()))
     assert [t for _, t, *_ in sent] == [
-        "Stanley Rabkin: general; can look up and manage the TAMID calendar (was nothing without asking)."]
+        "Stanley Rabkin: extra calendar (was general); can look up and manage the TAMID calendar."]
     person = next(p for p in m.store.list_people() if p["display"] == "Stanley Rabkin")
-    assert person["scopes"] == ["calendar"]
+    assert person["scopes"] == [] and m.store.role_scopes_for_person(person["id"]) == ["calendar"]
 
 
 def test_someone_else_saying_the_same_words_changes_nothing(tmp_path):

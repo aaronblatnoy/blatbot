@@ -201,7 +201,7 @@ def test_admin_set_person_role_happy_path(tmp_path):
     m.store.add_contact(person["id"], "email", "mark@example.com")
     out = run(hosttools.admin_set_person_role(
         {"person": "Mark Morrison", "role": "corgi teammate"}, m, True))
-    assert out == "Mark Morrison: corgi teammate (was no role); asks you before doing anything."
+    assert out == "Mark Morrison: corgi teammate (was general); asks you before doing anything."
     row = next(p for p in console_api.people_directory(m.store)["people"] if p["id"] == person["id"])
     assert "corgi teammate" in row["role"]
 
@@ -346,10 +346,9 @@ def test_admin_set_person_access_grants_by_plain_words_and_repeats_the_same_line
     _people(m)
     args = {"person": "Stanley", "grant": True, "abilities": "read the TAMID calendar"}
     first = run(hosttools.admin_set_person_access(args, m, is_commander=True))
-    assert first == ("Stanley Rabkin: general; can look up and manage the TAMID calendar "
-                     "(was nothing without asking).")
+    assert first == "Stanley Rabkin: extra calendar (was general); can look up and manage the TAMID calendar."
     again = run(hosttools.admin_set_person_access(args, m, is_commander=True))
-    assert again == "Stanley Rabkin: general; can look up and manage the TAMID calendar."
+    assert again == "Stanley Rabkin: extra calendar; can look up and manage the TAMID calendar."
     shown = run(hosttools.admin_show_access({"person": "Stanley Rabkin"}, m, is_commander=True))
     assert shown == again
 

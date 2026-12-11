@@ -276,12 +276,12 @@ def people_last_sync(store: Store) -> Dict[str, Any]:
 
 def upsert_person(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
     key = _required_text(payload.get("key"), "key")
-    scopes = _scopes(payload.get("scopes"))
+    if payload.get("scopes"):
+        raise ValidationError("A person can't be given scopes directly; only a role grants permissions.")
     store.set_trust(
         key,
         person=_text(payload.get("person"), "person"),
         role=_text(payload.get("role"), "role"),
-        scopes=scopes,
         note=_text(payload.get("note"), "note"),
     )
     row = next(item for item in people(store) if item["key"] == store.trusted_key(key))
@@ -369,9 +369,10 @@ def people_directory(store: Store) -> Dict[str, Any]:
 def create_person_endpoint(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
     display = _text(payload.get("display"), "display")
     role = _text(payload.get("role"), "role")
-    scopes = _scopes(payload.get("scopes") or [])
+    if payload.get("scopes"):
+        raise ValidationError("A person can't be given scopes directly; only a role grants permissions.")
     note = _text(payload.get("note"), "note")
-    row = store.create_person(display=display, role=role, scopes=scopes, note=note)
+    row = store.create_person(display=display, role=role, note=note)
     events.publish("people.changed", {"kind": "person", "id": row["id"], "action": "created"})
     return _person_model(store, row)
 
@@ -397,8 +398,6 @@ def update_person_endpoint(store: Store, payload: Dict[str, Any]) -> Dict[str, A
         if ("commander" in before) != ("commander" in after):
             raise ValidationError("The commander role can't be changed here.")
         changes["role"] = _text(payload.get("role"), "role")
-    if "scopes" in payload:
-        changes["scopes"] = _scopes(payload.get("scopes") or [])
     if "note" in payload:
         changes["note"] = _text(payload.get("note"), "note")
     try:
@@ -738,10 +737,9 @@ def add_role_member(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValidationError(f"no such role: {name}")
     existing = next((row for row in store.trusted() if row["key"] == store.trusted_key(key)), None)
     person = _text(payload.get("person"), "person") or (existing or {}).get("person", "") or key
-    scopes = (existing or {}).get("scopes") or []
     note = (existing or {}).get("note") or ""
     held = role_names((existing or {}).get("role"))
-    store.set_trust(key, person=person, role=", ".join(held + [name]), scopes=scopes, note=note)
+    store.set_trust(key, person=person, role=", ".join(held + [name]), note=note)
     events.publish("permissions.changed", {"kind": "role", "name": name, "member_added": key})
     return next(item for item in roles(store) if item["name"] == name)
 
@@ -754,7 +752,7 @@ def remove_role_member(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
     if existing and name in role_names(existing.get("role")):
         kept = [r for r in role_names(existing.get("role")) if r != name]
         store.set_trust(key, person=existing.get("person") or "", role=", ".join(kept),
-                         scopes=existing.get("scopes") or [], note=existing.get("note") or "")
+                         note=existing.get("note") or "")
     events.publish("permissions.changed", {"kind": "role", "name": name, "member_removed": key})
     return next(item for item in roles(store) if item["name"] == name)
 
@@ -860,8 +858,7 @@ async def retry_request_endpoint(manager: Any, payload: Dict[str, Any]) -> Dict[
     if new_req is None:
         raise ValidationError("that request is already approved or running")
     if approved:
-        prepared = "prepare" in (new_req.status or {})
-        asyncio.create_task(manager.execute(new_req, notify=False) if prepared else manager.execute(new_req))
+        asyncio.create_task(manager.execute(new_req))
         message = "Retrying now."
     else:
         manager.store.set_thread(new_req.chat_id, "awaiting_aaron")
@@ -902,10 +899,6 @@ def tasks(store: Store) -> List[Dict[str, Any]]:
         runs = _task_runs(by_task.get(int(row["id"]), []))
         row["runs"] = runs[:10]
         row["outcome"] = next((r["outcome"] for r in runs if r["outcome"] and r["outcome"].get("text")), None)
-    from . import workstreams as _ws
-    names = _ws.task_workstreams(store, [int(r["id"]) for r in rows])
-    for row in rows:
-        row["workstream"] = names.get(int(row["id"]), "")
     return rows
 
 
@@ -1696,7 +1689,7 @@ def home(gateway: Any, store: Store) -> Dict[str, Any]:
         # not-yet-linked directory contact, which is why that count ran
         # ahead of what People showed -- this field always matches it.
         "total": len(store.list_people()),
-        "with_role": sum(1 for row in people_rows if row.get("role")),
+        "with_role": sum(1 for row in people_rows if [r for r in role_names(row.get("role")) if r != Store.DEFAULT_ROLE]),
         "roles": [{"name": r["name"], "members": r["people_count"]} for r in role_rows],
         "last_sync": people_last_sync(store),
     }

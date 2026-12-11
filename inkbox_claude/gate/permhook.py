@@ -76,6 +76,38 @@ def _hold_sends_to_others() -> bool:
     return bool(_setting("GATE_HOLD_SENDS_TO_OTHERS"))
 
 
+def role_refusal(req: Any, name: str, manager: Any, from_owner: bool) -> str:
+    """Why the requester's roles, read now, do not cover this tool, or "" when they do.
+
+    A request someone else started runs on the strength of their roles (the manager records
+    which scopes that was: status["role_run"], and the handles their roles were read from:
+    status["role_handles"]). The roles are read again at every tool call, not only when the
+    task was routed, so a role changed or taken away stops what it allowed from that call
+    on. What Aaron added himself for the task (an approved access ask) is not in role_run and
+    is not re-judged. A person's permissions come from their roles only; in a group it is the
+    role of the person who asked, never anything about the group."""
+    status = getattr(req, "status", None) or {}
+    role_run = set(status.get("role_run") or [])
+    if not role_run or from_owner or manager is None:
+        return ""
+    from .scopes import DEFAULT_SCOPES, SCOPES
+    # Every scope that carries this tool and that this request holds. If one of them is not
+    # something the roles alone gave (the web, or an access Aaron approved), that is enough.
+    held = set(getattr(req, "scopes", None) or [])
+    carriers = {n for n, spec in SCOPES.items() if name in (spec.get("tools") or [])} & held
+    if not carriers or any(n not in role_run or n in DEFAULT_SCOPES for n in carriers):
+        return ""
+    handles = [str(h) for h in (status.get("role_handles") or [getattr(req, "sender", "")]) if h]
+    try:
+        now = set(manager.store.trust_for(handles).get("scopes") or [])
+    except Exception:
+        return "Could not read this person's roles just now. Finish with what you have."
+    if carriers & now:
+        return ""
+    return (f"This person's roles no longer allow {sorted(carriers)[0]}. Do not try another route to it; "
+            "finish with what you have and say what could not be done.")
+
+
 def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
            from_owner: bool, protected: list[str], manager: Any,
            confirm_sends: bool, owner_handle: Any,
@@ -92,6 +124,9 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
                 "school submit, never by a run. Do not try another route; say what is ready instead.", "school")
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
+    refusal = role_refusal(req, name, manager, from_owner)
+    if refusal:
+        return "deny", refusal, "role"
     if "prepare" in (req.status or {}):
         from . import prepare, workactions
         fresh = manager.store.get_request(req.id) if manager is not None else None

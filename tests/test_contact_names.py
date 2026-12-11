@@ -114,7 +114,7 @@ def test_the_contacts_name_replaces_the_platform_name_and_keeps_it_as_an_alterna
     assert out["changed"] and p["display"] == "Sean Parnell" and p["display_source"] == "apple"
     assert p["alt_names"] == ["SP"] and p["contact_name"] == "Sean Parnell"
     assert p["contact_handles"] == ["+19179002786"] and p["contact_matched_at"] == 100.0
-    assert p["role"] == ""          # being in Contacts never raises a role
+    assert p["role"] == "general"          # being in Contacts never raises a role
 
 
 def test_a_name_set_by_hand_wins_and_the_contacts_name_is_an_alternate(store):

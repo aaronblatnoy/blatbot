@@ -40,8 +40,8 @@ def test_someone_new_gets_a_record_with_every_handle_and_nothing_to_do(store):
     assert _kinds(p) == {("telegram", "8804662817"), ("telegram_username", "@stanrab")}
     assert p["met_in"] == [ROOM] and p["first_seen"] > 0 and p["note"] == "TAMID senior advisor"
     # A directory entry only: no role, no scope, so a message from him grants nothing.
-    assert p["role"] == "" and p["scopes"] == []
-    assert store.trust_for(["telegram:8804662817"]) == {"role": "", "scopes": [], "person": "Stanley Rabkin"}
+    assert p["role"] == "general" and p["scopes"] == []
+    assert store.trust_for(["telegram:8804662817"]) == {"role": "general", "scopes": [], "person": "Stanley Rabkin"}
 
 
 def test_the_same_person_again_is_the_same_record_and_nothing_new(store):
@@ -207,7 +207,7 @@ def test_an_email_from_someone_new_indexes_them(tmp_path):
     people = [p for p in m.store.list_people() if p["first_seen"]]
     assert [p["display"] for p in people] == ["Cand Idate"]
     assert ("email", "cand@nyu.edu") in _kinds(people[0])
-    assert people[0]["role"] == "" and people[0]["scopes"] == []
+    assert people[0]["role"] == "general" and people[0]["scopes"] == []
     sent.clear()
     asyncio.run(m.flush_people_notices())
     assert _owner_texts(sent) == [told("Added to People", "Cand Idate is in People: email cand@nyu.edu, met over email.")]

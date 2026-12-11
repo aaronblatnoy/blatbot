@@ -108,7 +108,7 @@ def resolve_abilities(text: str, *, strict: bool = False) -> List[str]:
 def _effective(store: Any, person: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     roles_by_name = {r["name"]: r.get("scopes") or [] for r in store.roles()}
     held = role_names(person.get("role"))
-    scopes = set(person.get("scopes") or [])
+    scopes: set = set()
     for name in held:
         scopes |= set(roles_by_name.get(name, []))
     return held, sorted(scopes)
@@ -149,16 +149,29 @@ def _publish(kind: str, payload: Dict[str, Any]) -> None:
 # applying a command
 # ---------------------------------------------------------------------------
 
-def _write_person(store: Any, person: Dict[str, Any], *, roles: List[str], scopes: List[str]) -> Dict[str, Any]:
+def _write_person(store: Any, person: Dict[str, Any], *, roles: List[str]) -> Dict[str, Any]:
+    """A person's permissions are their roles and nothing else, so this changes roles only."""
     before_roles = role_names(person.get("role"))
-    before_scopes = sorted(set(person.get("scopes") or []))
-    if roles == before_roles and sorted(set(scopes)) == before_scopes:
+    if roles == before_roles:
         return person
-    row = store.update_person(person["id"], role=", ".join(roles), scopes=sorted(set(scopes)))
+    row = store.update_person(person["id"], role=", ".join(roles))
     _publish("people.changed", {"kind": "person", "id": person["id"], "action": "updated"})
-    logger.info("[access] %s: roles %s -> %s, own scopes %s -> %s", person["id"], before_roles, roles,
-                before_scopes, sorted(set(scopes)))
+    logger.info("[access] %s: roles %s -> %s", person["id"], before_roles, roles)
     return row
+
+
+def role_for_scopes(store: Any, scopes: List[str]) -> str:
+    """The role that grants exactly these scopes: an existing one, or a new one named for what it
+    allows. A permission is never held on a person, only through a role."""
+    scopes = sorted(set(scopes))
+    for r in store.roles():
+        if r["name"] != COMMANDER_ROLE and sorted(set(r.get("scopes") or [])) == scopes:
+            return r["name"]
+    taken = {r["name"]: r.get("scopes") or [] for r in store.roles()}
+    name = store._moved_role_name(scopes, taken)
+    store.set_role(name, scopes, "Granted from a message.")
+    _publish("permissions.changed", {"kind": "role", "name": name})
+    return name
 
 
 def change_roles(store: Any, person_text: str, role_text: str, how: str) -> str:
@@ -182,14 +195,14 @@ def change_roles(store: Any, person_text: str, role_text: str, how: str) -> str:
         roles = [r for r in old_roles if r != BASELINE_ROLE]
         if role not in roles:
             roles.append(role)
-    row = _write_person(store, person, roles=roles, scopes=list(person.get("scopes") or []))
+    row = _write_person(store, person, roles=roles)
     return person_line(store, row, old_roles=old_roles, old_scopes=old_scopes)
 
 
 def change_abilities(store: Any, person_text: str, abilities_text: str, grant: bool,
                      scopes: Optional[List[str]] = None) -> str:
-    """Grant: the person may now use these without asking (held on the person, beside
-    whatever their roles give). Revoke: taken off the person, and any role of theirs
+    """Grant: the person may now use these without asking (through a role that grants exactly
+    these, added beside the ones they hold). Revoke: taken off the person, and any role of theirs
     that gives one of them is taken off too, so the access is actually gone."""
     person, err = _one_person(store, person_text)
     if err:
@@ -201,15 +214,15 @@ def change_abilities(store: Any, person_text: str, abilities_text: str, grant: b
     if _is_commander(store, person):
         return wording.commander_fixed(person.get("display") or person_text)
     old_roles, old_scopes = _effective(store, person)
-    own = set(person.get("scopes") or [])
     roles = list(old_roles)
     if grant:
-        own |= {s for s in wanted if s not in old_scopes}
+        needed = [s for s in wanted if s not in old_scopes]
+        if needed:
+            roles = [r for r in roles if r != BASELINE_ROLE] + [role_for_scopes(store, needed)]
     else:
-        own -= set(wanted)
         roles_by_name = {r["name"]: set(r.get("scopes") or []) for r in store.roles()}
         roles = [r for r in roles if not (roles_by_name.get(r, set()) & set(wanted))] or [BASELINE_ROLE]
-    row = _write_person(store, person, roles=roles, scopes=sorted(own))
+    row = _write_person(store, person, roles=list(dict.fromkeys(roles)))
     return person_line(store, row, old_roles=old_roles, old_scopes=old_scopes)
 
 

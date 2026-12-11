@@ -850,6 +850,10 @@ class Schedule:
         )
 
 
+class DirectGrantError(PermissionError, ValueError):
+    """A permission was offered to a person instead of to a role."""
+
+
 def role_names(value: Any) -> List[str]:
     """The roles held by one trust row. A person can hold several; they are kept in the
     one `role` column separated by commas."""
@@ -1133,6 +1137,7 @@ class Store:
         if n_fts < n_tasks:
             self.reindex_all()
         self.ensure_commander_role()
+        self.ensure_default_role()
 
     # -- commander: the formal name of the owner's existing full control ------
     # The commander role is a built-in system role. Its scopes are ALWAYS empty
@@ -1151,6 +1156,19 @@ class Store:
     # this one, and being in Contacts never raises it.
     DEFAULT_ROLE = "general"
     DEFAULT_ROLE_NOTE = "Known contact. Grants nothing: every request still needs Aaron's approval."
+
+    def ensure_default_role(self) -> None:
+        """Idempotent: the lowest role exists, with no scopes unless a human gave it some."""
+        self._ensure_trust()
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM roles WHERE name=?", (self.DEFAULT_ROLE,)).fetchone() is None:
+                self._db.execute(
+                    "INSERT INTO roles(name,scopes,note,updated_at) VALUES(?,?,?,?)",
+                    (self.DEFAULT_ROLE, json.dumps([]), self.DEFAULT_ROLE_NOTE, time.time()))
+                self._db.commit()
+
+    def _roles_or_default(self, names: List[str]) -> List[str]:
+        return list(names) or [self.DEFAULT_ROLE]
 
     def set_approver_handles(self, *, telegram_id: str = "", phone: str = "") -> None:
         """Record the commander's two verified handles for the write guards below.
@@ -2242,7 +2260,7 @@ class Store:
             for r in rows:
                 names = role_names(r["role"])
                 if name in names:
-                    kept = [n for n in names if n != name]
+                    kept = self._roles_or_default([n for n in names if n != name])
                     self._db.execute(f"UPDATE {table} SET role=?, updated_at=? WHERE {pk}=?",
                                       (", ".join(kept), now, r["pk"]))
 
@@ -2301,6 +2319,8 @@ class Store:
         norm = self.normalize_contact_value(key)
         kind = self.guess_contact_kind(key)
         new_scopes = sorted(set(scopes or []))
+        if new_scopes:
+            raise DirectGrantError("A person can't be given scopes directly; only a role grants permissions.")
         with self._lock:
             existing = self._db.execute(
                 "SELECT * FROM contacts WHERE kind=? AND value=?", (kind, norm)
@@ -2322,7 +2342,7 @@ class Store:
             if not (existing and existing["person_id"]):
                 self._db.execute(
                     "INSERT INTO persons(id,display,role,scopes,note,display_source,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?)", (pid, person or key, "", "[]", "",
+                    "VALUES(?,?,?,?,?,?,?,?)", (pid, person or key, self.DEFAULT_ROLE, "[]", "",
                                                 "hand" if person else "", now, now))
                 if existing:
                     self._db.execute("UPDATE contacts SET person_id=?, updated_at=? WHERE id=?",
@@ -2334,8 +2354,8 @@ class Store:
                         (self._new_id("c"), pid, kind, norm, key, "manual", now, now, now))
             self._db.execute(
                 "UPDATE persons SET display=?, role=?, scopes=?, note=?, updated_at=? WHERE id=?",
-                (person or self._person_row(pid).get("display") or key, ", ".join(role_names(role)),
-                 json.dumps(new_scopes), note, now, pid))
+                (person or self._person_row(pid).get("display") or key,
+                 ", ".join(self._roles_or_default(role_names(role))), "[]", note, now, pid))
             self._db.commit()
 
     def drop_trust(self, key: str) -> None:
@@ -2384,7 +2404,7 @@ class Store:
                 "ORDER BY p.display, c.value"
             ).fetchall()
         return [{"key": r["value"], "person": r["person"], "role": r["role"] or "",
-                 "scopes": json.loads(r["scopes"] or "[]"), "note": r["note"] or "",
+                 "scopes": [], "note": r["note"] or "",
                  "person_id": r["person_id"], "contact_id": r["contact_id"], "contact_kind": r["kind"]}
                 for r in rows]
 
@@ -2522,7 +2542,7 @@ class Store:
             "id": r["id"], "display": r["display"], "role": r["role"],
             # A person holds no permissions of their own: only their roles do. The old
             # direct-grant column is never read (migrate_direct_scopes moved it into roles).
-            "scopes": json.loads(r["scopes"] or "[]"), "note": r["note"],
+            "scopes": [], "note": r["note"],
             "merged_into": r["merged_into"], "created_at": r["created_at"],
             "updated_at": r["updated_at"],
             "met_in": json.loads(r["met_in"] or "[]"), "first_seen": r["first_seen"] or 0,
@@ -2551,8 +2571,10 @@ class Store:
                        note: str = "") -> Dict[str, Any]:
         pid = self._new_id("p")
         now = time.time()
-        new_names = role_names(role)
+        new_names = self._roles_or_default(role_names(role))
         new_scopes = sorted(set(scopes or []))
+        if new_scopes:
+            raise DirectGrantError("A person can't be given scopes directly; only a role grants permissions.")
         with self._lock:
             # A brand-new person is never the pinned commander (their id does not
             # exist yet), so this only ever refuses an attempt to create someone
@@ -2561,7 +2583,7 @@ class Store:
             self._db.execute(
                 "INSERT INTO persons(id,display,role,scopes,note,display_source,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?)",
-                (pid, display.strip(), ", ".join(new_names), json.dumps(new_scopes), note,
+                (pid, display.strip(), ", ".join(new_names), "[]", note,
                  "hand" if display.strip() else "", now, now),
             )
             self._db.commit()
@@ -2573,6 +2595,8 @@ class Store:
         if live is None:
             raise KeyError(f"no such person: {person_id}")
         fields, values = [], []
+        if scopes:
+            raise DirectGrantError("A person can't be given scopes directly; only a role grants permissions.")
         if display is not None:
             # A name set by hand wins from now on; the name it replaces stays as an alternate.
             current = self.get_person(live) or {}
@@ -2585,12 +2609,10 @@ class Store:
                 alts = [a for a in alts if a != new_display]
                 fields.append("display_source=?"); values.append("hand")
                 fields.append("alt_names=?"); values.append(json.dumps(alts))
-        new_names = role_names(role) if role is not None else None
+        new_names = self._roles_or_default(role_names(role)) if role is not None else None
         if role is not None:
             fields.append("role=?"); values.append(", ".join(new_names))
-        new_scopes = sorted(set(scopes)) if scopes is not None else None
-        if scopes is not None:
-            fields.append("scopes=?"); values.append(json.dumps(new_scopes))
+        new_scopes = None
         if note is not None:
             fields.append("note=?"); values.append(note)
         fields.append("updated_at=?"); values.append(time.time())
@@ -2978,6 +3000,105 @@ class Store:
             self._db.commit()
         return {"ok": True, "person_id": merged_id, "kept_id": link["kept_id"]}
 
+    # -- roles only: no person holds a permission directly ------------------
+
+    def access_snapshot(self) -> Dict[str, List[str]]:
+        """Each live person's effective scopes, as the gateway resolves them for any one of
+        their handles (so it is the real path, not a copy of it). Used to prove a change
+        moved nobody's access."""
+        with self._lock:
+            people = [r["id"] for r in self._db.execute(
+                "SELECT id FROM persons WHERE merged_into IS NULL ORDER BY id").fetchall()]
+            first = {}
+            for r in self._db.execute(
+                    "SELECT person_id, kind, value FROM contacts WHERE person_id IS NOT NULL "
+                    "AND kind IN ('email','phone','telegram') ORDER BY person_id, kind, value").fetchall():
+                first.setdefault(r["person_id"], (r["kind"], r["value"]))
+        rows = [{"id": pid, "kind": first.get(pid, ("", ""))[0], "value": first.get(pid, ("", ""))[1]}
+                for pid in people]
+        out: Dict[str, List[str]] = {}
+        for r in rows:
+            if not r["value"]:
+                out[r["id"]] = self.role_scopes_for_person(r["id"])
+                continue
+            handle = f"telegram:{r['value']}" if r["kind"] == "telegram" else r["value"]
+            res = self.resolve_handles([handle])
+            out[r["id"]] = sorted(set(res["scopes"]) | set(res["memory"]))
+        return out
+
+    def role_scopes_for_person(self, person_id: str) -> List[str]:
+        with self._lock:
+            row = self._person_row(person_id) or {}
+            return sorted(self._role_scope_set(role_names(row.get("role"))))
+
+    def migrate_direct_scopes(self, backup_dir: Optional[str] = None) -> Dict[str, Any]:
+        """One-time and idempotent: every direct per-person grant becomes a role.
+
+        For each person holding scopes directly, the role set that grants exactly those scopes
+        is found (an existing role whose scopes match exactly, else a clearly named new one),
+        added to the person, and the direct grant is cleared. Everyone with no role gets the
+        lowest role. Nobody's effective access changes (the caller compares access_snapshot
+        before and after). The affected tables are written to `backup_dir` first."""
+        self.ensure_default_role()
+        with self._lock:
+            people = self._db.execute("SELECT id, display, role, scopes FROM persons").fetchall()
+            direct = [r for r in people if json.loads(r["scopes"] or "[]")]
+            empty_role = [r for r in people if not role_names(r["role"])]
+        if not direct and not empty_role:
+            return {"moved": [], "defaulted": 0, "backup": ""}
+        backup = ""
+        if backup_dir:
+            import os as _os
+            _os.makedirs(backup_dir, exist_ok=True)
+            backup = _os.path.join(backup_dir, f"roles-only-{time.strftime('%Y%m%d-%H%M%S')}.json")
+            with self._lock:
+                dump = {t: [dict(r) for r in self._db.execute(f"SELECT * FROM {t}").fetchall()]
+                        for t in ("persons", "contacts", "roles", "trust")}
+            with open(backup, "w", encoding="utf-8") as fh:
+                json.dump(dump, fh, default=str)
+        moved = []
+        with self._lock:
+            roles = {r["name"]: sorted(json.loads(r["scopes"] or "[]"))
+                     for r in self._db.execute("SELECT * FROM roles").fetchall()}
+            now = time.time()
+            for r in direct:
+                scopes = sorted(set(json.loads(r["scopes"] or "[]")))
+                name = next((n for n, sc in sorted(roles.items()) if sc == scopes and n != self.COMMANDER_ROLE), "")
+                if not name:
+                    name = self._moved_role_name(scopes, roles)
+                    self._db.execute("INSERT INTO roles(name,scopes,note,updated_at) VALUES(?,?,?,?)",
+                                     (name, json.dumps(scopes), "Moved from a direct per-person grant (2026-12-10).", now))
+                    roles[name] = scopes
+                held = role_names(r["role"])
+                if name not in held:
+                    held.append(name)
+                self._db.execute("UPDATE persons SET role=?, scopes='[]', updated_at=? WHERE id=?",
+                                 (", ".join(held), now, r["id"]))
+                moved.append({"person_id": r["id"], "role": name, "scopes": scopes})
+            defaulted = 0
+            for r in empty_role:
+                if r["id"] in {m["person_id"] for m in moved}:
+                    continue
+                self._db.execute("UPDATE persons SET role=?, updated_at=? WHERE id=?",
+                                 (self.DEFAULT_ROLE, now, r["id"]))
+                defaulted += 1
+            self._db.commit()
+        return {"moved": moved, "defaulted": defaulted, "backup": backup}
+
+    @staticmethod
+    def _moved_role_name(scopes: List[str], roles: Dict[str, List[str]]) -> str:
+        def nice(sc: str) -> str:
+            return sc.split(":", 2)[-1].replace("_", " ").replace(":", " ")
+        if scopes and all(sc.startswith("memory:") for sc in scopes):
+            base = " + ".join(nice(sc) for sc in scopes[:2]) + " memory"
+        else:
+            base = "extra " + " + ".join(nice(sc) for sc in scopes[:2])
+        base = base[:48].strip().lower()
+        name, n = base, 2
+        while name in roles:
+            name, n = f"{base} {n}", n + 1
+        return name
+
     # -- auto-indexing (peopleindex.py) -----------------------------------
     # A person Blatbot meets gets a record of their own: name, every handle seen,
     # where they were met, first-seen time, the introduction as a note. Never a role
@@ -3055,7 +3176,7 @@ class Store:
                 self._db.execute(
                     "INSERT INTO persons(id,display,role,scopes,note,met_in,first_seen,told,"
                     "display_source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (pid, display or wanted[0][2], "", "[]", note,
+                    (pid, display or wanted[0][2], self.DEFAULT_ROLE, "[]", note,
                      json.dumps([place] if place else []), seen, "", "platform", now, now),
                 )
                 for kind, _, raw in wanted:
@@ -3189,7 +3310,7 @@ class Store:
         role_scopes: List[str] = []
         for name in role_names(role):
             role_scopes += roles.get(name, [])
-        scopes = sorted(set(person.get("scopes") or []) | set(role_scopes))
+        scopes = sorted(set(role_scopes))
         # `memory:` entries say which long-term memory groups the person may recall
         # (gate/graphmem.py). They are not tool scopes, so they are kept apart from `scopes`.
         memory = [s for s in scopes if graphmem.is_memory_scope(s)]
