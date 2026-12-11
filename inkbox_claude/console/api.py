@@ -1304,6 +1304,8 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
         return None
     out = dict(row)
     out["runs"] = _task_runs(store.console_task_requests([int(task_id)]).get(int(task_id), []))
+    from . import workstreams as _ws
+    out["workstream"] = _ws.task_workstreams(store, [int(task_id)]).get(int(task_id), "")
     return out
 
 

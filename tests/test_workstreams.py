@@ -148,3 +148,10 @@ def test_off_by_switch_leaves_tasks_alone(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "g.db"))
     t = store.create_task("Book TAMID coffee chat")
     assert "workstream_id" not in t or t.get("workstream_id") is None
+
+
+def test_a_session_read_names_its_workstream(tmp_path, rules):
+    from inkbox_claude.console import api
+    store = Store(str(tmp_path / "g.db"))
+    t = store.create_task("Book TAMID coffee chat with Dana")
+    assert api.task(store, t["id"])["workstream"] == "TAMID"
