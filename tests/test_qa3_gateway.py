@@ -229,3 +229,8 @@ def test_a_title_flattened_with_the_attachments_listing_is_only_the_head_of_the_
     raw = "approve this [Attachments received \u2014 saved locally. Use the Read tool to view images/files:] - /home/aaron/.inkbox-claude/media/whatsapp-756edfa5-32db"
     assert c.clean_title(raw) == "Approve this"
     assert c.clean_title("[Attachments received \u2014 saved locally. Use the Read tool:] - /x/a.jpg (image/jpeg)") == "Photo"
+
+
+def test_a_waiting_line_names_the_person_not_the_words_that_came_with_them():
+    held = {"status_json": json.dumps({"confirm": {"about": ["Mark Morrison: photo / Correct / Aaron did you confirm that this indeed did work for him?"]}}), "summary": ""}
+    assert console_ws.waiting_text(held) == "Your yes to send to Mark Morrison"

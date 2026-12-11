@@ -115,7 +115,12 @@ def waiting_text(request: Dict[str, Any], task_waiting_on: str = "") -> str:
     if ask.get("question"):
         return "Your answer to a question"
     if confirm:
-        about = ", ".join(str(a) for a in (confirm.get("about") or []) if a)
+        names = []
+        for a in (confirm.get("about") or []):
+            name = " ".join(str(a or "").split(":")[0].split("/")[0].split())      # the person, never the words after them
+            if name and len(name) <= 40 and name not in names:
+                names.append(name)
+        about = ", ".join(names[:2])
         if confirm.get("kind") == "destructive":
             return "Your yes to change something"
         return f"Your yes to send to {about}" if about else "Your yes to send"
