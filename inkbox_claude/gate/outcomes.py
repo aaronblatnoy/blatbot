@@ -95,11 +95,17 @@ ASK_AARON_DESCRIPTION = (
     "ASK AARON. When an essential detail is missing, or a decision only Aaron can make is needed, ask him "
     "here instead of stopping with \"missing X\". kind \"input\" asks for a detail or a choice; kind "
     "\"permission\" asks a yes or no. The run pauses and continues with his answer as this tool's result. "
-    "For access to a system you were not given, use request_access instead. At most two asks per task."
+    "For access to a system you were not given, use request_access instead. The question is one short line "
+    "asking for exactly the missing thing, to him as \"you\" (the chat or subject is added in bold for you); "
+    "pass options when the answers are knowable, so he can tap one. If his answer does not settle it, ask "
+    "again in fewer words or with options; never tell him his answer did not help or that you asked before."
 )
 ASK_AARON_SCHEMA = {"type": "object", "required": ["question", "kind"], "properties": {
-    "question": {"type": "string", "description": "the question, in one or two plain sentences"},
-    "kind": {"type": "string", "enum": ["permission", "input"]}}}
+    "question": {"type": "string", "description": "the question, in one short line, addressed to him as you"},
+    "kind": {"type": "string", "enum": ["permission", "input"]},
+    "options": {"type": "array", "maxItems": 4, "items": {"type": "string"},
+                "description": "kind input only: the possible answers when they are knowable (names, short "
+                               "choices); each becomes a button he can tap"}}}
 
 
 def surface_of(word: Any) -> Optional[str]:
@@ -575,6 +581,13 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     if confirmed:
         meta["_prepared_exact"] = True
     elif dest["owner"] and card_meta is None:
+        # Missing something only he can give: the message is the question (askwords.py). A message that
+        # says what it cannot do, or speaks of him in the third person, goes back to the run to rewrite.
+        from . import askwords
+        kinds = askwords.found(text)
+        if kinds and askwords.sent_back(getattr(request, "id", None)):
+            logger.info("[outcomes] #%s message to the owner sent back (%s)", request.id, ", ".join(kinds))
+            return askwords.refusal(kinds)
         # A reply to Aaron in the run's own words, held to the house rule (replystyle.py):
         # cut to the essentials at send, formatted on Telegram, plain elsewhere.
         meta["_owner_reply"] = True
