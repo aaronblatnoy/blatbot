@@ -2320,7 +2320,17 @@ class GateSession:
                 logger.info("[gate %s] steered: stopping #%s for a new instruction", self.chat_id, running.id)
                 await self.m.stop_request(running)
                 await self.send_to_sender(wording.steered_line(running.id, runguard.sent(running.id)), role="ack")
-                running = None
+                stopped, running = running, None
+                if judged is not None and judged.get("target") is stopped and not runguard.sent(stopped.id):
+                    # Judged part of that run but it could not take the message (it names scopes the run
+                    # lacks): the stopped run had done nothing, so its ask is carried into this one instead of
+                    # being dropped. 2026-12-10: "open linkedin." then "see my messages" ran only the second.
+                    earlier = " ".join(str(stopped.original_message or "").split())
+                    if earlier and earlier.lower() not in body.lower():
+                        logger.info("[gate %s] carrying #%s's ask into this message: %r", self.chat_id,
+                                    stopped.id, earlier[:80])
+                        body = f"{earlier}\n{body}"
+                        message = f"{earlier}\n{message}"
         if running is not None:
             t = self._peek_task(RouterOutput(task=f"T{self.m.store.task_id_for_request(running.id)}"))
             if t:

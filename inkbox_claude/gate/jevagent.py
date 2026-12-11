@@ -431,7 +431,9 @@ class ToolBox:
             return await workround.claude_session_read(args, self._is_commander)
         if name == hosttools.IMESSAGE_SEND_TOOL:
             # Only the confirm path (perform) sets _confirmed: a run's own call never sends.
-            return await hosttools.imessage_send(args, confirmed=getattr(self, "_confirmed", False) is True)
+            req = getattr(self, "_request", None)
+            return await hosttools.imessage_send(args, confirmed=getattr(self, "_confirmed", False) is True,
+                                                 key=f"{getattr(req, 'id', '')}:perform" if req is not None else None)
         if name == "mcp__host__connections_list":
             return await hosttools.connections_list(args, self._owner_asked())
         if name == "mcp__host__connection_add":

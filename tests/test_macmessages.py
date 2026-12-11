@@ -264,6 +264,9 @@ def test_send_needs_confirmed_and_passes_text_only_as_an_argument(mac, monkeypat
     out = macmessages.handle({"op": "send", "args": {"chat": "Dana Whitfield", "text": text}, "confirmed": "yes"})
     assert not out["ok"] and calls == []
     out = macmessages.handle({"op": "send", "args": {"chat": "Dana Whitfield", "text": text}, "confirmed": True})
+    assert not out["ok"] and "idempotency key" in out["reason"] and calls == []
+    out = macmessages.handle({"op": "send", "args": {"chat": "Dana Whitfield", "text": text, "key": "k1"},
+                              "confirmed": True})
     assert out["ok"] and out["text"] == "Sent to Dana Whitfield."
     argv = calls[0]
     assert argv[:3] == ["osascript", "-e", macmessages.SEND_SCRIPT] and argv[3] == text
@@ -274,7 +277,7 @@ def test_send_needs_confirmed_and_passes_text_only_as_an_argument(mac, monkeypat
 def test_ambiguous_send_sends_nothing(mac, monkeypatch):
     run_mock = Mock()
     monkeypatch.setattr(macmessages.subprocess, "run", run_mock)
-    out = macmessages.handle({"op": "send", "args": {"chat": "Jordan", "text": "hi"}, "confirmed": True})
+    out = macmessages.handle({"op": "send", "args": {"chat": "Jordan", "text": "hi", "key": "k"}, "confirmed": True})
     assert not out["ok"] and "More than one chat" in out["reason"] and "Jordan Park" in out["reason"]
     run_mock.assert_not_called()
 
@@ -401,7 +404,8 @@ def test_a_run_never_sends_only_the_confirm_path_does(switched_on, monkeypatch):
         monkeypatch.setattr(jevagent, "mcp_config_from_claude_json", lambda: {})
         result = await agent.perform(SEND, {"chat": "Dana Whitfield", "text": "hi"})
         assert result["ok"] and result["wrote"]
-        fake.assert_called_once_with({"chat": "Dana Whitfield", "text": "hi"}, True)
+        assert fake.call_count == 1
+        assert fake.call_args.args[:2] == ({"chat": "Dana Whitfield", "text": "hi"}, True)
     asyncio.run(go())
 
 
@@ -438,7 +442,8 @@ def test_the_ask_is_in_the_first_person_with_the_exact_words():
 
 def test_scopes_resolve_owner_only_explicit_and_never_automatic():
     from inkbox_claude.gate import scopes
-    assert scopes.SCOPES["mac_messages_read"]["tools"] == [READ] and scopes.SCOPES["mac_messages_read"]["read"]
+    assert scopes.SCOPES["mac_messages_read"]["tools"] == [READ, "mcp__host__texts_brief"]
+    assert scopes.SCOPES["mac_messages_read"]["read"]
     assert scopes.SCOPES["imessage_write"]["tools"] == [SEND] and not scopes.SCOPES["imessage_write"]["read"]
     for name in ("mac_messages_read", "imessage_write"):
         assert name in scopes.OWNER_ONLY_SCOPES and name in scopes.EXPLICIT_ONLY_SCOPES

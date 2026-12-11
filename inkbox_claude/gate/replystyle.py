@@ -47,6 +47,7 @@ RULE = (
     "what you checked.\n"
     "- Only these tags: <b>, <i>, <blockquote>. No markdown, no headers, no emojis, no em dashes.\n"
     "- No blank lines.\n"
+    "- When he asks to see his texts or messages, answer with texts_brief (a laid-out card), never a written list.\n"
     "Leave the rest out; it stays on the task, and a longer reply is cut to these lines anyway. Example:\n"
     "<b>Dana Ruiz</b> · Granola // Gmail · 12:24 PM · unanswered\n"
     "<blockquote>why are we using google hangout? … can we get an Acme directed gmail</blockquote>\n"

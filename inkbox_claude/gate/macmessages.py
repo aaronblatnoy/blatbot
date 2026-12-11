@@ -25,6 +25,15 @@ What it never does:
 - send without `confirmed: True` in the request. The gateway sets it only when performing the exact text Aaron
   said yes to; the text and the target reach osascript as arguments, never inside the script's source.
 - anything at all unless ~/.local/share/blatbot-ccsend/messages.on exists (install_ccsend.sh with MESSAGES=1).
+- send words that match the patient-data pattern, or send without an idempotency key: every send carries one
+  (the gateway makes it from the request and the exact words) and the Mac keeps the keys it has used in
+  ~/.local/share/blatbot-ccsend/imessage-sent.jsonl, so a retried or replayed send never goes out twice.
+- bring Messages to the front: when it is not running it is opened hidden in the background (open -g -j), and
+  it is never quit.
+
+The brief (op brief, 2026-12-10) is the structured answer to "see my messages": the recent chats where the last
+word is someone else's, with what they said since Aaron last wrote. The run condenses it into a few words per
+chat and hands that to messages_brief (gate/imsgbrief.py), which lays it out as one card on Telegram.
 
 Stdlib only, so the same file runs inside the gateway (request()/report()) and on the Mac (handle()).
 """
@@ -213,10 +222,18 @@ def hidden_names(names: Iterable[str], denies: Optional[List[str]] = None) -> bo
     return False
 
 
+# One-time sign-in codes are secrets: they never leave the Mac either.
+_CODE = re.compile(r"\b(verification|security|login|log-in|sign-in|one[- ]time|2fa|otp|passcode|confirmation|"
+                   r"auth\w*)\b[^\n]{0,40}\bcodes?\b|\b\d{4,8}\b (is|es) (your|tu|el)\b|\b(pass|otp )?code\b[: ]+\d{4,8}\b", re.I)
+CODE_WITHHELD = "[sign-in code withheld]"
+
+
 def _shown_text(text: Optional[str]) -> Optional[str]:
     if text is None:
         return None
-    return WITHHELD if macfiles._PHI.search(text) else text
+    if macfiles._PHI.search(text):
+        return WITHHELD
+    return CODE_WITHHELD if _CODE.search(text) else text
 
 
 # ---------------------------------------------------------------------------
@@ -567,11 +584,131 @@ def op_contact(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "text": "\n".join(lines)}
 
 
+BRIEF_HOURS, BRIEF_HOURS_MAX = 48, 24 * 14
+BRIEF_CHATS, BRIEF_CHATS_MAX = 10, 25
+BRIEF_WAITING = 4
+BRIEF_WORDS = 280
+THREAD_DEFAULT, THREAD_MAX = 8, 30
+
+
+def _first_name(name: str, handle: str = "") -> str:
+    name = (name or "").strip()
+    if not name:
+        return handle or "someone"
+    return name.split()[0]
+
+
+def _recent_messages(db: sqlite3.Connection, conv: "Conversation", n: int) -> List[Tuple[Any, ...]]:
+    """The newest n real messages of a conversation (no reactions, no group events), oldest first."""
+    marks = ",".join("?" * len(conv.chat_ids))
+    rows = db.execute(
+        f"SELECT m.ROWID, m.text, m.attributedBody, m.is_from_me, m.handle_id, m.date, m.cache_has_attachments "
+        f"FROM chat_message_join cmj JOIN message m ON m.ROWID = cmj.message_id WHERE cmj.chat_id IN ({marks}) "
+        f"AND m.associated_message_type = 0 AND m.item_type = 0 GROUP BY m.ROWID ORDER BY m.date DESC LIMIT ?",
+        [*conv.chat_ids, n]).fetchall()
+    rows.reverse()
+    return rows
+
+
+def op_brief(args: Dict[str, Any]) -> Dict[str, Any]:
+    """The recent chats, newest first, each with what was said since Aaron last wrote in it. Structured (items)
+    for the card, and as text for the run. A chat whose last word is Aaron's is listed as answered."""
+    try:
+        hours = max(1, min(BRIEF_HOURS_MAX, int(args.get("hours") or BRIEF_HOURS)))
+    except (TypeError, ValueError):
+        hours = BRIEF_HOURS
+    n = _limit(args, BRIEF_CHATS, BRIEF_CHATS_MAX)
+    since = time.time() - hours * 3600
+    contacts = Contacts()
+    db = _connect(messages_db())
+    try:
+        senders = _senders(db, contacts)
+        items: List[Dict[str, Any]] = []
+        for c in load_conversations(db, contacts):
+            if c.last < since or len(items) >= n:
+                break
+            rows = _recent_messages(db, c, 12)
+            waiting: List[Dict[str, Any]] = []
+            last_mine = ""
+            for mid, text, body, mine, hid, date, att in rows:
+                words = _shown_text(_message_text(text, body))
+                if mine:
+                    waiting = []
+                    last_mine = _clip(words, 120) if words else ("(attachment)" if att else "")
+                    continue
+                who = senders.get(hid) or "someone"
+                waiting.append({"who": who, "first": _first_name(contacts.name(str(who)) or who, who),
+                                "text": _clip(words, BRIEF_WORDS) if words else ("(attachment)" if att else ""),
+                                "at": when(apple_time(date))})
+            if not rows:
+                continue
+            items.append({"chat": c.identifiers[0], "title": c.title, "group": c.group,
+                          "people": [_first_name(nm, h) for nm, h in zip(c.names, c.handles)],
+                          "service": c.service, "last": when(c.last), "answered": not waiting,
+                          "waiting": waiting[-BRIEF_WAITING:], "last_mine": last_mine,
+                          "unknown": not any(c.names) and not c.display_name})
+        lines = [f"{len(items)} chat(s) active in the last {hours} h, newest first"]
+        for i, it in enumerate(items, 1):
+            who = it["title"] + (f" (group: {', '.join(it['people'])})" if it["group"] and it["people"] else "")
+            lines.append(f"{i}. chat={it['chat']} | {who} | {it['service']} | last {it['last']} | "
+                         + ("answered by Aaron" if it["answered"] else f"{len(it['waiting'])} waiting on Aaron"))
+            for w in it["waiting"]:
+                lines.append(f"   {w['who']}: {w['text']}")
+            if it["answered"] and it["last_mine"]:
+                lines.append(f"   {owner_name()} (last): {it['last_mine']}")
+        return {"ok": True, "text": "\n".join(lines), "items": items}
+    finally:
+        db.close()
+
+
+def op_thread(args: Dict[str, Any]) -> Dict[str, Any]:
+    """One chat's newest messages, structured, for the card's Open view."""
+    want = str(args.get("chat") or "").strip()
+    if not want:
+        return {"ok": False, "reason": "Say which chat."}
+    n = _limit(args, THREAD_DEFAULT, THREAD_MAX)
+    contacts = Contacts()
+    db = _connect(messages_db())
+    try:
+        convs = load_conversations(db, contacts)
+        hits, how = resolve(want, convs)
+        if not hits:
+            return {"ok": False, "reason": f"No chat matches “{want}”."}
+        if len(hits) > 1 and how != "person":
+            return {"ok": False, "reason": _candidates(want, hits)}
+        conv = hits[0]
+        senders = _senders(db, contacts)
+        merged = Conversation()
+        merged.chat_ids = [i for c in hits for i in c.chat_ids]
+        rows = _recent_messages(db, merged, n)
+        files = _attachments(db, [r[0] for r in rows if r[6]])
+        out = []
+        for mid, text, body, mine, hid, date, _att in rows:
+            who = owner_name() if mine else (senders.get(hid) or "someone")
+            words = _shown_text(_message_text(text, body)) or ""
+            extra = files.get(mid) or []
+            out.append({"who": who, "first": "You" if mine else _first_name(contacts.name(str(who)) or who, who),
+                        "mine": bool(mine), "text": _clip(words, 600) if words else "",
+                        "files": extra, "at": when(apple_time(date))})
+        return {"ok": True, "text": f"{len(out)} message(s) in {conv.title}", "title": conv.title,
+                "chat": conv.identifiers[0], "group": conv.group, "messages": out}
+    finally:
+        db.close()
+
+
 SEND_SCRIPT = """on run argv
     set theText to item 1 of argv
     set theChat to item 2 of argv
     set theHandle to item 3 of argv
     set theService to item 4 of argv
+    if application "Messages" is not running then
+        do shell script "open -g -j -a Messages"
+        repeat 40 times
+            if application "Messages" is running then exit repeat
+            delay 0.25
+        end repeat
+        delay 1
+    end if
     tell application "Messages"
         if theChat is not "" then
             try
@@ -600,6 +737,18 @@ def op_send(args: Dict[str, Any], confirmed: bool) -> Dict[str, Any]:
         return {"ok": False, "reason": "Not sent: it needs a chat and the text."}
     if len(text) > SEND_MAX:
         return {"ok": False, "reason": f"Not sent: the text is longer than {SEND_MAX} characters."}
+    if macfiles._PHI.search(text) or hidden_names([text]):
+        return {"ok": False, "reason": "Not sent: the words may concern patient data, which never goes out from here."}
+    key = str(args.get("key") or "").strip()
+    dry = args.get("dry_run") is True
+    if not key and not dry:
+        return {"ok": False, "reason": "Not sent: a send needs its idempotency key."}
+    if key and not dry:
+        seen = _sent_state(key)
+        if seen == "sent":
+            return {"ok": True, "text": "Already sent; not sent again.", "duplicate": True}
+        if seen == "pending":
+            return {"ok": False, "reason": "Not sent again: an earlier try of this exact text may already have gone out."}
     contacts = Contacts()
     db = _connect(messages_db())
     try:
@@ -621,17 +770,52 @@ def op_send(args: Dict[str, Any], confirmed: bool) -> Dict[str, Any]:
         label = contacts.name(want) or want
     else:
         return {"ok": False, "reason": f"Not sent: no chat matches “{want}”."}
+    if dry:
+        return {"ok": True, "text": f"Dry run: would send to {label}.", "chat": label, "dry_run": True}
+    _mark_sent(key, "pending", label)
     try:
         r = subprocess.run(["osascript", "-e", SEND_SCRIPT, text, *target], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"ok": False, "reason": f"Messages did not take the text ({type(exc).__name__}); it may not have been sent."}
     if r.returncode != 0:
+        _mark_sent(key, "failed", label)
         err = " ".join((r.stderr or "").split())[:200]
         if "-1743" in err or "not authorized" in err.lower():
             return {"ok": False, "reason": "Not sent: macOS has not let the Mac link control Messages (System Settings > "
                                            "Privacy & Security > Automation)."}
         return {"ok": False, "reason": f"Messages refused the text: {err or 'no reason given'}."}
+    _mark_sent(key, "sent", label)
     return {"ok": True, "text": f"Sent to {label}.", "chat": label}
+
+
+def sent_log() -> Path:
+    return Path.home() / ".local" / "share" / "blatbot-ccsend" / "imessage-sent.jsonl"
+
+
+def _sent_state(key: str) -> str:
+    """The last state recorded for a send key ("pending", "sent", "failed"), or "" when never seen."""
+    import json as _json
+    state = ""
+    try:
+        with open(sent_log(), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = _json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("key") == key:
+                    state = str(row.get("state") or "")
+    except OSError:
+        return ""
+    return state
+
+
+def _mark_sent(key: str, state: str, label: str) -> None:
+    import json as _json
+    path = sent_log()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(_json.dumps({"key": key, "state": state, "at": time.time()}) + "\n")
 
 
 GROUPS_MAX = 500
@@ -711,8 +895,8 @@ def op_groups(args: Dict[str, Any]) -> Dict[str, Any]:
         db.close()
 
 
-OPS = {"chats": op_chats, "read": op_read, "search": op_search, "contact": op_contact}
-INTERNAL_OPS = {"groups": op_groups}
+OPS = {"chats": op_chats, "read": op_read, "search": op_search, "contact": op_contact, "brief": op_brief}
+INTERNAL_OPS = {"groups": op_groups, "thread": op_thread}
 
 
 def handle(req: Dict[str, Any]) -> Dict[str, Any]:
@@ -767,13 +951,50 @@ def report(args: Dict[str, Any]) -> str:
     return f"{HEADER}\n{text}\n{FOOTER}"
 
 
-def send(args: Dict[str, Any], confirmed: bool) -> str:
-    """Perform one confirmed text. Only the confirm path passes confirmed=True."""
+def dry_run() -> bool:
+    """MAC_MESSAGES_DRY_RUN=1: everything up to the send runs (the Mac resolves the chat), nothing goes out, and
+    the would-be send is written to ~/blatbot/ccsessions/imessage-dryrun.jsonl."""
+    return str(os.environ.get("MAC_MESSAGES_DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def send_key(chat: str, text: str, key: Optional[str] = None) -> str:
+    """The idempotency key of one send: the caller's (request and approval) plus the exact chat and words."""
+    import hashlib
+    raw = f"{key or ''}|{' '.join(chat.split())}|{text}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _log_dry_run(payload: Dict[str, Any], label: str) -> None:
+    import json as _json
+    try:
+        from . import ccsessions
+        path = ccsessions.state_dir() / "imessage-dryrun.jsonl"
+    except Exception:
+        path = Path.home() / "blatbot" / "ccsessions" / "imessage-dryrun.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps({"at": time.time(), "to": label, "chat": payload["chat"], "text": payload["text"],
+                                  "key": payload["key"]}) + "\n")
+    except OSError:
+        pass
+
+
+def send(args: Dict[str, Any], confirmed: bool, key: Optional[str] = None) -> str:
+    """Perform one confirmed text. Only the confirm path passes confirmed=True. `key` names the approval this send
+    performs (request and decision); with the exact chat and words it makes the Mac's idempotency key."""
     if confirmed is not True:
         return ("ERROR: Not sent. A text from Aaron's Messages goes out only after his yes on the exact words; "
                 "the gateway holds this call for that.")
-    res = request("send", {"chat": str(args.get("chat") or ""), "text": str(args.get("text") or "")},
-                  confirmed=True, wait_s=SEND_WAIT_S)
+    chat, text = str(args.get("chat") or ""), str(args.get("text") or "")
+    if macfiles._PHI.search(text):
+        return "ERROR: Not sent: the words may concern patient data, which never goes out from Aaron's Messages."
+    payload: Dict[str, Any] = {"chat": chat, "text": text, "key": send_key(chat, text, key)}
+    if dry_run():
+        payload["dry_run"] = True
+    res = request("send", payload, confirmed=True, wait_s=SEND_WAIT_S)
     if res.get("ok"):
+        if res.get("dry_run"):
+            _log_dry_run(payload, str(res.get("chat") or chat))
         return str(res.get("text") or "Sent.")
     return "ERROR: " + str(res.get("reason") or "The Mac could not send it.")

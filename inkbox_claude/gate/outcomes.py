@@ -521,7 +521,10 @@ def _task_id(manager: Any, req: Any) -> Optional[int]:
 
 
 async def send_message(args: Dict[str, Any], manager: Any, request: Any,
-                       log: Optional[Dict[str, Any]] = None, *, confirmed: bool = False) -> str:
+                       log: Optional[Dict[str, Any]] = None, *, confirmed: bool = False,
+                       card_meta: Optional[Dict[str, Any]] = None) -> str:
+    """card_meta: a card code laid out for Aaron (imsgbrief.py): sent to him as laid out, with its buttons on
+    Telegram and plain elsewhere, never cut by the reply rule."""
     feed_run = bool((getattr(request, "status", None) or {}).get("feed_source"))
     if (not enabled() and not feed_run and not confirmed) or manager is None or request is None:
         return "Sending is unavailable for this run. Put the message in your final status."
@@ -560,9 +563,18 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         if group and (request.status or {}).get("followup_id") and log is not None and log.get("sends"):
             return "A follow-up posts at most one message to a group. End the run."
     meta = dict(dest["meta"])
+    if card_meta is not None:
+        if not dest["owner"]:
+            return "A card goes only to Aaron."
+        from . import replystyle
+        if dest["mode"] == "telegram":
+            meta.update({k: v for k, v in card_meta.items() if v is not None})
+            meta["_reply_shaped"] = True
+        else:
+            text = replystyle.plain(text)
     if confirmed:
         meta["_prepared_exact"] = True
-    elif dest["owner"]:
+    elif dest["owner"] and card_meta is None:
         # A reply to Aaron in the run's own words, held to the house rule (replystyle.py):
         # cut to the essentials at send, formatted on Telegram, plain elsewhere.
         meta["_owner_reply"] = True
@@ -594,7 +606,12 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         im = ownerroute.targets(manager).get("imessage")
         if im is not None:
             keep = {k: v for k, v in meta.items() if k in ("generated_images", "generated_files", "_prepared_exact")}
-            meta["_fallback"] = {"target": im[0], "mode": "imessage", "text": text, "meta": {**im[1], **keep}}
+            if card_meta is not None:
+                from . import replystyle
+                fallback_text = replystyle.plain(text)
+            else:
+                fallback_text = text
+            meta["_fallback"] = {"target": im[0], "mode": "imessage", "text": fallback_text, "meta": {**im[1], **keep}}
     try:
         result = await manager.send(dest["target"], text, dest["mode"], meta, chat_id=dest["record"],
                                     record=False, kind=kind, **({"hold_exempt": True} if confirmed else {}))
@@ -629,6 +646,9 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         if meta.get("_owner_reply"):
             from . import replystyle
             text = replystyle.plain(replystyle.shape(text)[0])
+        elif card_meta is not None:
+            from . import replystyle
+            text = replystyle.plain(text)
         manager.store.add_message(dest["record"], "outbound", text, went,
                                   reply_to=request.inbound_id if dest["requester"] else None, role=role)
         tid = _task_id(manager, request)

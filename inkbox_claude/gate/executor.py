@@ -824,7 +824,7 @@ class Executor:
                 # His files and his Claude sessions: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message="Only Aaron, as the verified commander, can do that with his Claude sessions.")
-            if tool_name == "mcp__host__mac_messages" and not owner_asked:
+            if tool_name in ("mcp__host__mac_messages", "mcp__host__texts_brief") and not owner_asked:
                 # Texts on Aaron's own Mac: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=hosttools.MAC_MESSAGES_REFUSAL)

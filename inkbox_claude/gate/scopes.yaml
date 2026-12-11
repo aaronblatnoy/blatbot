@@ -1263,6 +1263,7 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__mac_messages
+    - mcp__host__texts_brief
   imessage_write:
     description: 'send one text as Aaron from his own Messages on his Mac (iMessage, or SMS for an SMS chat). Always
       held: he sees the exact words and who gets them, and it goes out only after his yes, once. Aaron only.'
