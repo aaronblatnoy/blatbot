@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
-from ..gate import workstreams as ws_store
+from ..gate import cleantext, workstreams as ws_store
 
 THREAD_CAP = 600
 _OPEN_TASK = ("open", "waiting_aaron", "running")
@@ -24,12 +24,11 @@ _IDS = re.compile(r"(?:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 
 def _clean(text: Any) -> str:
-    from ..gate import ccsessions, macfiles
+    from ..gate import cleantext, macfiles
     t = str(text or "")
     if macfiles._PHI.search(t):
         return "[withheld]"
-    t = ccsessions._SECRETS.sub("[masked]", t)
-    return _IDS.sub("", t).strip()
+    return _IDS.sub("", cleantext.clean_text(t)).strip()
 
 
 def _rows(store: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
@@ -72,7 +71,8 @@ def listing(store: Any) -> Dict[str, Any]:
     streams = ws_store.all_workstreams(store)
     if not streams:
         return {"available": True, "workstreams": []}
-    tasks = _rows(store, "SELECT id, title, state, updated_at, workstream_id FROM tasks WHERE workstream_id IS NOT NULL")
+    tasks = _rows(store, "SELECT id, title, summary, display_title, state, updated_at, workstream_id FROM tasks WHERE workstream_id IS NOT NULL")
+    store.fill_display_titles(tasks)
     ids = [int(t["id"]) for t in tasks]
     waiting = _waiting_by_task(store, ids)
     running = _running_tasks(store, ids)
@@ -103,8 +103,9 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
         return None
     from . import api
     label = api._chat_labeler(store)
-    tasks = _rows(store, "SELECT id, title, state, updated_at, created_at FROM tasks WHERE workstream_id = ? ORDER BY updated_at DESC",
-                  (int(ws["id"]),))
+    tasks = _rows(store, "SELECT id, title, summary, display_title, state, updated_at, created_at FROM tasks WHERE workstream_id = ? "
+                         "ORDER BY updated_at DESC", (int(ws["id"]),))
+    store.fill_display_titles(tasks)
     ids = [int(t["id"]) for t in tasks]
     waiting = _waiting_by_task(store, ids)
     running = _running_tasks(store, ids)
@@ -143,7 +144,9 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
                     continue
                 row.update(dir="out", text=_clean(body))
             else:
-                row.update(dir="ask", kind=_ASK_KINDS.get(kind, kind), text=_clean(text.split(": ", 1)[-1])[:240])
+                asked = text.split(": ", 1)[-1]
+                row.update(dir="ask", kind=_ASK_KINDS.get(kind, kind),
+                           text=cleantext.failure_line(_clean(asked)) if kind == "failed" else cleantext.whole_sentences(_clean(asked), 240))
             if row.get("text"):
                 items.append(row)
         pend = _rows(store, f"SELECT task_id, state, summary, created_at FROM requests WHERE state IN ('pending','waiting') "
@@ -151,7 +154,7 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
         for r in pend:
             items.append({"session": int(r["task_id"]), "session_title": title_of.get(int(r["task_id"]), ""),
                           "at": float(r["created_at"] or 0), "chat": "", "dir": "ask", "kind": "Waiting",
-                          "waiting": True, "text": _clean(r["summary"])[:240]})
+                          "waiting": True, "text": cleantext.whole_sentences(_clean(r["summary"]), 240)})
     items.sort(key=lambda i: i["at"])
     states = [s["mark"] for s in sessions]
     state = "waiting" if "waiting" in states else ("running" if "running" in states else "quiet")

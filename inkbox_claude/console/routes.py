@@ -7,6 +7,7 @@ and the /console/events stream -- no page routes, no static asset routes.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Awaitable, Callable, Dict, List
 from urllib.parse import urlsplit
@@ -15,6 +16,25 @@ import aiohttp
 from aiohttp import web
 
 from . import access, api, events
+
+
+@web.middleware
+async def clean_responses(request: web.Request, handler):
+    """The one place every text the console API returns is cleaned: secrets masked, Blatbot's own
+    wrapper text taken out, titles short and failure lines plain (gate/cleantext.py). It runs on
+    the way out, so nothing stored is changed and no endpoint can forget it."""
+    resp = await handler(request)
+    if (not request.path.startswith("/console/api/") or not isinstance(resp, web.Response)
+            or "json" not in (resp.content_type or "") or resp.body is None):
+        return resp
+    try:
+        from ..gate import cleantext
+        data = json.loads(resp.body)
+        resp.body = json.dumps(cleantext.clean_data(data), ensure_ascii=False).encode("utf-8")
+    except Exception:  # noqa: BLE001  a cleaning fault must never take a page down
+        import logging
+        logging.getLogger(__name__).exception("console response cleaning failed for %s", request.path)
+    return resp
 
 
 def _json(data: Any, status: int = 200) -> web.Response:
@@ -784,6 +804,7 @@ def register(app: web.Application, gateway: Any) -> None:
     # to the tailnet.
     app.middlewares.append(access.tailnet_gate)
     app.middlewares.append(access.cors_gate)
+    app.middlewares.append(clean_responses)
     app.router.add_get("/console/api/overview", _endpoint(get_overview))
     app.router.add_get("/console/api/home", _endpoint(get_home))
     app.router.add_get("/console/api/avatar", _endpoint(get_avatar))

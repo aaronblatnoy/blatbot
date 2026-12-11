@@ -88,6 +88,10 @@ def clean(text: object) -> str:
     out = str(text or "").replace("\r\n", "\n").strip()
     if not out:
         return ""
+    # Every structured text is built from clean(), so a secret someone typed (a password after the word
+    # "password", a key) can never be quoted back to Aaron in a card, a trigger line or a heads-up.
+    from .cleantext import mask_secrets
+    out = mask_secrets(out)
     out = _DASH_RE.sub(", ", out)
     out = _EN_DASH_SPACED_RE.sub(", ", out)
     out = out.replace(", ,", ",").replace(",.", ".")

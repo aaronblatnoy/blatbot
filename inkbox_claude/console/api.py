@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..gate.scopes import SCOPES, SCOPE_SYSTEM
 from ..gate.store import Request, Store, TaskRequired, role_names
-from ..gate import cadence as cadence_mod, graphmem, schedprop, wording
+from ..gate import cadence as cadence_mod, cleantext, graphmem, schedprop, wording
 from ..gate import schedules as sched_mod
 from ..gate.schedules import DEFAULT_TIMEZONE
 from ..gate.overview import (
@@ -115,6 +115,7 @@ def _request_model(request: Request) -> Dict[str, Any]:
         "sender_key": request.sender,
         "surface": request.mode,
         "summary": request.summary,
+        "title": cleantext.clean_title(request.summary) or cleantext.clean_title(request.original_message) or "Run",
         "scopes": list(request.scopes),
         "original_message": request.original_message,
         "result": result,
@@ -894,6 +895,7 @@ def _task_runs(requests_: List[Request]) -> List[Dict[str, Any]]:
 
 def tasks(store: Store) -> List[Dict[str, Any]]:
     rows = [dict(row) for row in store.recent_tasks(limit=50) if row]
+    store.fill_display_titles(rows)
     by_task = store.console_task_requests([row.get("id") for row in rows])
     for row in rows:
         runs = _task_runs(by_task.get(int(row["id"]), []))
@@ -1303,6 +1305,7 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     out = dict(row)
+    store.fill_display_titles([out])
     out["runs"] = _task_runs(store.console_task_requests([int(task_id)]).get(int(task_id), []))
     from . import workstreams as _ws
     out["workstream"] = _ws.task_workstreams(store, [int(task_id)]).get(int(task_id), "")
@@ -1406,13 +1409,13 @@ def message_texts(store: Store, inbox_ids: List[int], outbox_ids: List[int]) -> 
     """Whole text of listed messages, for the thread views (the lists carry a short preview).
     Read only. Text that may hold patient data is withheld, credentials are masked: the same
     rules the memory graph read applies."""
-    from ..gate import ccsessions, macfiles
+    from ..gate import macfiles
     got = store.console_message_texts(inbox_ids[:MESSAGE_TEXT_CAP], outbox_ids[:MESSAGE_TEXT_CAP])
 
     def clean(text: str) -> str:
         if macfiles._PHI.search(text):
             return "[withheld]"
-        return ccsessions._SECRETS.sub("[masked]", text)
+        return cleantext.clean_text(text)
     return {k: {str(i): clean(t) for i, t in rows.items()} for k, rows in got.items()}
 
 
@@ -1628,6 +1631,7 @@ def _request_summary(request: Request) -> Dict[str, Any]:
         "sender": request.sender_name or request.sender,
         "surface": request.mode,
         "summary": request.summary or "",
+        "title": cleantext.clean_title(request.summary) or "Run",
         "state": request.state,
         "created_at": request.created_at,
         "updated_at": request.updated_at,
