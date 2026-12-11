@@ -289,7 +289,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return {"kind": "Telegram", "who": who, "fields": fields, "content": str(args.get("text") or "")}
     if tool == "mcp__host__imessage_send":
         fields.append("from your Messages")
-        return {"kind": "text", "who": str(args.get("chat") or "them"), "fields": fields,
+        return {"kind": "text", "who": str(args.get("name") or args.get("chat") or "them"), "fields": fields,
                 "content": str(args.get("text") or "")}
     if tool == outcomes.SEND_TOOL:
         to = str(args.get("to") or "")

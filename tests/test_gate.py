@@ -2859,3 +2859,31 @@ def test_any_handle_of_the_assistant_counts_as_addressed():
         assert w.addressed_to_assistant(text), text
     for text in ("nothing here", "@someone drop the pdfs", "blatbot"):
         assert not w.addressed_to_assistant(text), text
+
+
+def test_a_stopped_runs_ask_is_carried_into_the_message_that_stopped_it(tmp_path):
+    """2026-12-10: "open linkedin." then "see my messages": the second was judged part of the first run, the run
+    could not take it (it names scopes the run lacks), so the run was stopped; the new message now carries the
+    stopped ask instead of dropping it."""
+    m, sent = make_manager(tmp_path)
+    m.executor = HoldingExecutor()
+    m.executor.steer = lambda rid, text: False
+    m.router.next = RouterOutput(reply="On it.", task="new", task_title="LinkedIn",
+                                 request=RouterRequest(prompt="open it", scopes=["web"], summary="open linkedin"))
+
+    async def go():
+        s = m.get("aaron")
+
+        async def verdict(runs, body, message, history, preflight=None):
+            return {"target": runs[0]}
+        s._steer_verdict = verdict
+        await s.handle_inbound("open linkedin.", "imessage", approver_meta())
+        await m.executor.started.wait()
+        await s.handle_inbound("see my messages", "imessage", approver_meta())
+        m.executor.release.set()
+        await asyncio.sleep(0.1)
+    asyncio.run(go())
+    assert m.store.get_request(1).state in ("rejected", "stopped", "cancelled", "failed")
+    last = m.router.calls[-1]
+    said = " ".join(str(v) for v in last.values())
+    assert "open linkedin." in said and "see my messages" in said

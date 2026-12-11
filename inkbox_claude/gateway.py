@@ -2468,6 +2468,14 @@ class InkboxGateway:
                 from .gate import replystyle
                 out = await replystyle.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
+            if str(tap.get("data") or "").startswith("im:"):
+                # Reply / Open / Back on Aaron's texts card (gate/imsgbrief.py). Reply is passed on as his own
+                # request, exactly as if he had typed it: the draft then reaches him as the usual approval card.
+                from .gate import imsgbrief
+                out = await imsgbrief.tap(self.sessions, tap)
+                if out.get("result") == "draft" and out.get("say"):
+                    await self._telegram_update(self._typed_by_owner(tap, str(out["say"])))
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             from .gate import askcard
             out = await askcard.tap(self.sessions, tap)
             return web.json_response({"ok": True, "tap": out.get("result", "")})
@@ -2512,6 +2520,18 @@ class InkboxGateway:
             asyncio.create_task(self._telegram_read_then_route(u), name=f"telegram-files-{chat_id}")
             return web.json_response({"ok": True, "reading": True})
         return await self._telegram_route(u)
+
+    @staticmethod
+    def _typed_by_owner(tap: Dict[str, Any], text: str) -> Dict[str, Any]:
+        """A Telegram message update carrying `text` from the account that tapped, in the chat it tapped in: how a
+        button that stands for a request of his (imsgbrief Reply) enters the gate. Only built after the tap was
+        checked to be the owner's own, in his own chat with the bot."""
+        uid = -abs(hash((tap.get("id"), text))) % (10 ** 12)
+        return {"update_id": f"tap{uid}", "message": {
+            "message_id": f"tap{uid}", "date": int(time.time()), "text": text,
+            "chat": {"id": int(tap["chat_id"]), "type": "private"},
+            "from": {"id": int(tap["from_id"]), "is_bot": False,
+                     "first_name": os.environ.get("OWNER_FIRST_NAME") or "Owner"}}}
 
     @staticmethod
     def _telegram_origin(m: Dict[str, Any], chat: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
