@@ -313,11 +313,28 @@ def _strip_ids_plain(t: str) -> str:
     return t
 
 
+# The first words of every prompt Blatbot writes for its own runs (prepared actions and feed items in
+# prepare.py and manager.py, goal checks in goalbeat.py, a handoff's). They build their prompts from these
+# constants, so a prompt never reaches Aaron as if a person had written it: scrub() empties it.
+NOBODY_ASKED = "Nobody asked for this"
+GOAL_CHECK = "This is a goal check. Nobody asked for this"
+INTERNAL_STARTS = (NOBODY_ASKED, GOAL_CHECK)
+
+
+def is_internal(text: object) -> bool:
+    """True when `text` is one of Blatbot's own run prompts (after any routing tag), never a person's words."""
+    raw = str(text or "").lstrip()
+    if raw.startswith("["):
+        raw = split_group_tag(raw)[2].lstrip()
+    return raw.startswith(INTERNAL_STARTS)
+
+
 def scrub(text: object, *, ids: bool = True) -> str:
     """Text with every routing marker, group policy sentence and (unless ids=False) raw
-    id taken out: the last guard on anything shown to Aaron, whatever upstream left in it."""
+    id taken out: the last guard on anything shown to Aaron, whatever upstream left in it.
+    Blatbot's own run prompts come back empty."""
     raw = str(text or "")
-    if not raw:
+    if not raw or is_internal(raw):
         return ""
     _, _, raw = split_group_tag(raw) if raw.lstrip().startswith("[") else ("", "", raw)
     raw = _ANY_NATIVE_TAG_RE.sub(" ", raw)
@@ -355,7 +372,7 @@ def ask(who: str, words: object, *, group: str = "", would: object = "", note: o
     if line:
         rest.append(line if line[-1] in ".?!…" else line + ".")
     extra = clean(scrub(note))
-    said = quote(scrub(words), limit=limit)
+    said = quote(scrub(words), limit=0)      # behind the tap: the whole of it (Telegram splits long text)
     more = []
     if line:
         more = [x for x in (said, extra) if x]
@@ -379,7 +396,7 @@ def quote(text: object, limit: int = 600) -> str:
     if not body:
         return ""
     if limit and len(body) > limit:
-        body = body[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        body = fit_sentences(body, limit)     # whole sentences, never cut mid-sentence
     return f"“{body}”"
 
 

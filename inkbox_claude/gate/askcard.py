@@ -454,14 +454,14 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
         elif words and source == "calendar":
             parts.append(f"{who} invited you to “{words}” ({where}).")
         elif words:
-            parts.append(f"{who} wrote “{ownertext.one_line(words, 90)}” ({where}).")
+            parts.append(f"{who} wrote “{ownertext.fit_sentences(words, 90)}” ({where}).")
         else:
             parts.append(ownertext.one_line(p.get("task") or "", 200))
     else:
         said = str(getattr(req, "original_message", "") or "")
-        if "prepare" in status or said.startswith("Nobody asked for this."):
+        if "prepare" in status or ownertext.is_internal(said):
             said = str(getattr(req, "summary", "") or "")      # a prepared run's prompt is not anyone's words
-        words = ownertext.one_line(ownertext.scrub(said), 90)
+        words = ownertext.fit_sentences(ownertext.scrub(said), 90)
         stamp = when_text(getattr(req, "created_at", 0) or 0)
         own, asker, group = True, "", ""
         if manager is not None:
@@ -470,7 +470,7 @@ def fallback_why(req: Any, *, tool_calls: Any = None, manager: Any = None) -> st
                 if not own:
                     asker = manager._ask_who(req)
                     group = manager._ask_group(req)
-                    words = ownertext.one_line(manager._ask_words(req), 90) or words
+                    words = ownertext.fit_sentences(manager._ask_words(req), 90) or words
             except Exception:
                 own = True
         if not own and not asker:
@@ -822,7 +822,7 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
             pass
     if not words:
         words = ownertext.scrub(ownertext.split_group_tag(said)[2] if said.lstrip().startswith("[") else said)
-    if said.startswith("Nobody asked for this."):
+    if ownertext.is_internal(said):
         return {}
     who = "You" if own else (asker or ownertext.person(getattr(req, "sender_name", ""), getattr(req, "sender", "")))
     return out(_source_line(who, group, short_when(getattr(req, "created_at", 0) or 0)), words)
