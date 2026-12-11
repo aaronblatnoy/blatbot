@@ -114,9 +114,9 @@ def test_voice_vault_attachment_caps_notes_without_changing_text_modes(tmp_path,
 
 def test_owner_on_a_call_hears_the_usage_limit_sentence_not_the_stranger_line(tmp_path):
     """Aaron, trusted on the phone, asks for something; the run fails exactly the way
-    it did in the incident. He hears wording.py's own usage-limit sentence -- never
-    the generic grounding fallback ("I do not have an answer ready..."), never the raw
-    Claude Code error, never a model's rephrasing of either."""
+    it did in the incident. The request is held (gate/limithold.py) and he hears the one plain line:
+    the limit is reached, his requests are held, and they run when it lifts. Never the generic
+    grounding fallback ("I do not have an answer ready..."), never the raw Claude Code error."""
     m, sent = phone_manager(tmp_path, trust=True, active=True)
     m.executor.result = {"ok": False, "error": SESSION_LIMIT_ERROR, "tool_calls": [],
                          "raw": SESSION_LIMIT_ERROR}
@@ -127,9 +127,8 @@ def test_owner_on_a_call_hears_the_usage_limit_sentence_not_the_stranger_line(tm
         return await m.get("p1").voice_consult("what's on my schedule", _voice_meta())
     out = asyncio.run(go())
 
-    assert "usage limit" in out.lower()
-    assert "3:10pm" in out
-    assert "try again after that" in out.lower()
+    assert "usage limit" in out.lower() and "held" in out.lower() and "can't" not in out.lower()
+    assert "try again after that" not in out.lower()
     for bad in FORBIDDEN_SUBSTRINGS:
         assert bad not in out, f"leaked {bad!r} into the spoken result: {out!r}"
     assert "i do not have an answer ready" not in out.lower()
@@ -228,8 +227,7 @@ def test_plain_title_used_for_a_call_hand_off_transcript_not_the_raw_transcript(
 
 def test_a_second_usage_limit_failure_within_ten_minutes_is_told_once(tmp_path):
     """Item 7's remainder: two different asks on the same thread both hit the
-    session limit within the 10-minute window; the second one is not re-announced
-    in full (he was already told), but it still shows up on the ledger."""
+    session limit in one limit window; both are held and he is told once."""
     m, sent = phone_manager(tmp_path, trust=True, active=False)
     m.executor.result = {"ok": False, "error": SESSION_LIMIT_ERROR, "tool_calls": [],
                          "raw": SESSION_LIMIT_ERROR}
@@ -241,7 +239,7 @@ def test_a_second_usage_limit_failure_within_ten_minutes_is_told_once(tmp_path):
         await asyncio.sleep(0.05)
     asyncio.run(go())
     first_told = [row for row in sent if "usage limit" in row[1].lower()]
-    assert len(first_told) == 1
+    assert 1 <= len(first_told) <= 2          # the line he hears on the call, and the card with its two buttons
 
     # A second, different ask on the same thread fails the same way shortly after.
     m.router.next = RouterOutput(reply="On it.", request=RouterRequest(
@@ -252,12 +250,9 @@ def test_a_second_usage_limit_failure_within_ten_minutes_is_told_once(tmp_path):
         await asyncio.sleep(0.05)
     asyncio.run(go2())
     told_again = [row for row in sent if "usage limit" in row[1].lower()]
-    assert len(told_again) == 1, f"should not be told a second time, got {told_again}"
-    # Item C8: the second, different ask is not left with no reply at all -- it gets
-    # a short "same limit" line with the reset time, since it's known here.
-    same_limit = [row for row in sent if "same limit" in row[1].lower()]
-    assert len(same_limit) == 1, f"expected the suppressed line, got {sent[-3:]}"
-    assert "3:10pm" in same_limit[0][1]
+    assert len(told_again) == len(first_told), f"should not be told a second time, got {told_again}"
+    # The second ask is held too, in the same limit window: no repeat of the line, and no "same limit" text.
+    assert not [row for row in sent if "same limit" in row[1].lower()]
 
 
 def test_fragments_of_the_same_failed_ask_do_not_start_a_second_run(tmp_path):

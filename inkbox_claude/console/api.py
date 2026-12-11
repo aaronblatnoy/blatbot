@@ -1378,8 +1378,25 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "error": r.get("error") or "", "created_at": r.get("created_at"), "chars": r.get("chars") or 0,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
         })
+    _mark_held(store, lanes)
     ordered = sorted(lanes.values(), key=lambda e: (-(e["counts"]["pending"] + e["counts"]["running"]), -e["last_at"]))
     return {"counts": store.inbox_counts(), "lanes": ordered}
+
+
+def _mark_held(store: Store, lanes: Dict[str, Dict[str, Any]]) -> None:
+    """The message each held request (usage limit) came from carries `held`, for the console's small mark."""
+    from ..gate import limithold
+    try:
+        held = limithold.held_requests(store)
+    except Exception:  # noqa: BLE001
+        return
+    for req in held:
+        lane = lanes.get(str(req.chat_id))
+        if lane is None:
+            continue
+        candidates = [e for e in lane["events"] if e.get("kind") == "message" and float(e.get("created_at") or 0) <= req.created_at + 5]
+        if candidates:
+            max(candidates, key=lambda e: float(e.get("created_at") or 0))["held"] = True
 
 
 _OUTBOX_KIND_WORDS = {"reply": "Reply", "schedule": "Schedule", "proactive": "On its own",

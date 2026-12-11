@@ -2469,6 +2469,11 @@ class InkboxGateway:
                 from .gate import replystyle
                 out = await replystyle.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
+            if str(tap.get("data") or "").startswith("limit:"):
+                # Run them now / Drop them on the usage-limit notice (gate/limithold.py).
+                from .gate import limithold
+                out = await limithold.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("im:"):
                 # Reply / Open / Back on Aaron's texts card (gate/imsgbrief.py). Reply is passed on as his own
                 # request, exactly as if he had typed it: the draft then reaches him as the usual approval card.

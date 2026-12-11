@@ -346,8 +346,7 @@ SESSION_LIMIT_ERROR = (
 def test_usage_limit_with_reset_time_names_the_time_and_does_not_offer_try_again():
     status = {"ok": False, "error": SESSION_LIMIT_ERROR, "tool_calls": []}
     msg = wording.failure_message("check the schedule", status)
-    assert msg == ("I've hit a usage limit and can't run anything until 3:10pm (America/New_York). "
-                   "I'll need you to try again after that.")
+    assert msg == "The usage limit is reached; it lifts at 3:10pm (America/New_York). This runs once it has."
     assert "say \"try again\"" not in msg.lower()
     assert "exit code" not in msg and "Claude Code" not in msg
 
@@ -355,7 +354,7 @@ def test_usage_limit_with_reset_time_names_the_time_and_does_not_offer_try_again
 def test_usage_limit_without_a_reset_time_still_classifies(tmp_path=None):
     status = {"ok": False, "error": "rate limit exceeded, please slow down", "tool_calls": []}
     msg = wording.failure_message("look something up", status)
-    assert msg == "I've hit a usage limit and can't run anything right now. I'll need you to try again after that."
+    assert msg == "The usage limit is reached. This runs once it lifts."
 
 
 def test_usage_limit_wins_over_an_incidental_quota_mention_in_a_denied_tool():
@@ -364,7 +363,7 @@ def test_usage_limit_wins_over_an_incidental_quota_mention_in_a_denied_tool():
     status = {"ok": False, "error": "overloaded_error: the model is overloaded",
              "denied": [{"tool": "mcp__tamid-drive__modify_sheet_values", "reason": "scope"}]}
     msg = wording.failure_message("update the sheet", status)
-    assert msg.startswith("I've hit a usage limit")
+    assert msg.startswith("The usage limit is reached")
 
 
 def test_a_live_runs_own_narration_about_a_third_party_rate_limit_is_not_our_usage_limit():

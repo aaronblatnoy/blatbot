@@ -2440,10 +2440,9 @@ def test_vault_scope_reads_notes_and_stays_inside_the_vault(tmp_path, monkeypatc
     assert hosttools.vault_list({"folder": "../"}).startswith("ERROR")
 
 
-def test_second_usage_limit_failure_on_text_says_same_limit_not_nothing(tmp_path):
-    """Item C8: a thread already told about a usage-limit outage once within the
-    suppression window gets a short "Same limit" line for a second, different ask
-    that fails the same way -- not silence."""
+def test_second_usage_limit_failure_on_text_is_held_and_told_once(tmp_path):
+    """A request that meets the usage limit is held (gate/limithold.py); Aaron is told once per limit window, so a
+    second, different ask that meets it in the same window is held without another line, and no text says "can't"."""
     from inkbox_claude.gate import wording as wording_mod
     SESSION_LIMIT_ERROR = ("Claude Code returned an error result: You've hit your "
                           "session limit \u00b7 resets 3:10pm (America/New_York) (exit code: 1)")
@@ -2465,9 +2464,12 @@ def test_second_usage_limit_failure_on_text_says_same_limit_not_nothing(tmp_path
         await m.get("aaron").handle_inbound("send the report to Bob", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go2())
-    same_limit = [x for x in sent if "same limit" in x[1].lower()]
-    assert len(same_limit) == 1, f"expected the short suppressed line, got {sent[-3:]}"
-    assert "3:10pm" in same_limit[0][1]
+    told = [x for x in sent if "usage limit" in x[1].lower()]
+    assert len(told) == 1, f"one line for the whole window, got {told}"
+    assert "held" in told[0][1].lower() and "3:10pm" in told[0][1] and "can't" not in told[0][1].lower()
+    assert not [x for x in sent if "same limit" in x[1].lower()]
+    from inkbox_claude.gate import limithold
+    assert len(limithold.held_requests(m.store)) == 2
 
 
 def test_a_member_runs_with_everything_their_role_allows(tmp_path):

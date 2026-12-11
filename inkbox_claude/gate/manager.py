@@ -6889,6 +6889,20 @@ class GateSessionManager:
         if schedule_revision is not None:
             status["schedule_revision"] = schedule_revision
             status["usage_retry"] = usage_retry
+        if ok and not status.get("quota_error"):
+            # A run succeeded: the usage limit is over, and what it held goes now, oldest first.
+            note = getattr(self.executor, "note_success", None)
+            if callable(note) and getattr(self.executor, "_quota_until", None) is not None:
+                note()
+            from . import limithold
+            if limithold.held_requests(self.store):
+                asyncio.create_task(limithold.kick(self))
+        elif not ok and (status.get("quota_error") or wording.is_usage_limit_failure(status)):
+            # A request that fails on the usage limit is held, not failed and not dropped (gate/limithold.py).
+            from . import limithold
+            held_line = await limithold.hold(self, req, status, session)
+            if held_line is not None:
+                return "" if notify else held_line
         self.store.set_state(req.id, "done" if ok else "failed",
                              status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
@@ -7117,6 +7131,9 @@ class GateSessionManager:
                     self._expired_text(req), kind="notice", topic="expired")
             elif req.schedule_id and (req.status or {}).get("confirm"):
                 await self.schedules.held_ended(req, "expired")
+            elif str((req.status or {}).get("hold_reason") or "") == "usage limit":
+                await self.send_to_approver("Expired while the usage limit held it. Nothing was done.",
+                                            kind="notice", topic="expired")
             else:
                 await self.send_to_approver(
                     self._expired_text(req), kind="notice", topic="expired")
@@ -7147,6 +7164,11 @@ class GateSessionManager:
                 await self.schedules.tick()
             except Exception:
                 logger.exception("schedule loop error")
+            try:
+                from . import limithold
+                await limithold.tick(self)       # the usage limit lifted: run what it held, oldest first
+            except Exception:
+                logger.exception("held-request loop error")
 
     def queue_timer(self, chat_id: str, source_event_id: str, meta: Dict[str, Any]) -> bool:
         """Put a ready timer behind this chat's earlier events when the inbox is on."""

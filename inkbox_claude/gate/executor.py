@@ -208,7 +208,7 @@ QUOTA_COOLDOWN_SECONDS = 30 * 60
 DEFAULT_TIMEOUT_S = 120.0
 VOICE_TIMEOUT_S = 25.0
 _QUOTA_RESET_RE = re.compile(
-    r"resets?\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*\([^)]*\))?)", re.I)
+    r"resets?\s+((?:[A-Za-z]{3}\s+\d{1,2},?\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*\([^)]*\))?)", re.I)
 
 
 def is_quota_error(text: str) -> bool:
@@ -223,6 +223,48 @@ def quota_reset_time(text: str) -> Optional[str]:
     """Return the provider's reset time verbatim, when one was supplied."""
     match = _QUOTA_RESET_RE.search(str(text or ""))
     return match.group(1).strip().rstrip(".") if match else None
+
+
+def quota_reset_epoch(text: Optional[str], now: Optional[float] = None) -> Optional[float]:
+    """The moment the provider's reset time ("3:10pm (America/New_York)", "Dec 14, 9pm (America/New_York)") next comes
+    round, as epoch seconds, or None when the text holds no time."""
+    m = re.match(r"\s*(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)?\s*(?:\((?P<tz>[^)]*)\))?",
+                 str(text or ""), re.I)
+    if not m:
+        return None
+    hour, minute = int(m.group("h")), int(m.group("m") or 0)
+    ampm, zone = (m.group("ap") or "").lower(), (m.group("tz") or "").strip()
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    elif ampm == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(zone) if zone else None
+    except Exception:  # noqa: BLE001
+        tz = None
+    stamp = float(now if now is not None else time.time())
+    here = datetime.fromtimestamp(stamp, tz)
+    try:
+        if m.group("mon"):
+            months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+            month = months.index(m.group("mon").lower()[:3]) + 1
+            at = here.replace(month=month, day=int(m.group("day")), hour=hour, minute=minute, second=0, microsecond=0)
+            if at.timestamp() <= stamp:
+                at = at.replace(year=at.year + 1)
+            return at.timestamp()
+        at = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except ValueError:
+        return None
+    if at.timestamp() <= stamp:
+        at += timedelta(days=1)
+    return at.timestamp()
+
+
+QUOTA_STATE_KEY = "CLAUDE_QUOTA_STATE"
 
 
 def vault_prefixes_for_scopes(scopes: List[str]) -> Optional[List[str]]:
@@ -498,6 +540,8 @@ class Executor:
         self._sessions: Dict[str, str] = {}
         self._quota_until: Optional[float] = None
         self._quota_reset_text: Optional[str] = None
+        self._quota_window: Optional[str] = None
+        self._quota_loaded = False
         # request id -> messages that arrived while that request runs, fed into the same
         # session as further user turns (see steer()). None in the queue closes the input.
         self._steers: Dict[int, "asyncio.Queue[Optional[str]]"] = {}
@@ -603,12 +647,76 @@ class Executor:
                 _WARNED_MISSING_MCP_SERVERS.add(name)
         return servers
 
-    def quota_state(self) -> Dict[str, Any]:
-        """Current in-process Claude Code quota cooldown, for health reporting."""
-        if self._quota_until is not None and self._quota_until > time.time():
-            return {"state": "exhausted", "reset_time": self._quota_reset_text}
+    def _quota_store(self) -> Any:
+        return getattr(getattr(self, "manager", None), "store", None)
+
+    def _load_quota(self) -> None:
+        """After a restart the last known limit is read back, so health and the held requests see the real state
+        instead of "ok" until a run fails again."""
+        if self._quota_loaded:
+            return
+        self._quota_loaded = True
+        store = self._quota_store()
+        if store is None or self._quota_until is not None:
+            return
+        try:
+            saved = json.loads(store.settings().get(QUOTA_STATE_KEY) or "{}")
+            until = float(saved.get("until") or 0)
+        except Exception:  # noqa: BLE001
+            return
+        if until > time.time():
+            self._quota_until = until
+            self._quota_reset_text = saved.get("reset") or None
+            self._quota_window = str(saved.get("window") or "") or None
+
+    def _persist_quota(self) -> None:
+        store = self._quota_store()
+        if store is None:
+            return
+        try:
+            if self._quota_until is not None:
+                store.set_setting(QUOTA_STATE_KEY, json.dumps({"until": self._quota_until, "reset": self._quota_reset_text,
+                                                              "window": self._quota_window}))
+            else:
+                store.clear_setting(QUOTA_STATE_KEY)
+        except Exception:  # noqa: BLE001
+            logger.warning("[gate] could not save the usage-limit state")
+
+    def note_quota_hit(self, now: float, reset_time: Optional[str]) -> None:
+        """The usage limit was met: cooldown until the reset time the error gave (at least a minute, at most six
+        hours, so a limit that was raised early is found again; half an hour when it named none). The window is the
+        reset time itself, so one stretch of the limit is one window however often it is probed."""
+        self._load_quota()
+        until = quota_reset_epoch(reset_time, now) or now + QUOTA_COOLDOWN_SECONDS
+        until = min(max(until, now + 60), now + 6 * 3600)
+        fresh = self._quota_until is None or self._quota_until <= now
+        self._quota_until = until
+        self._quota_reset_text = reset_time
+        if fresh or not self._quota_window:
+            self._quota_window = str(reset_time or int(now))
+        self._persist_quota()
+
+    def clear_quota(self) -> None:
+        """The limit is over (a run succeeded, the reset time passed, or Aaron said run them now)."""
+        self._quota_loaded = True
         self._quota_until = None
         self._quota_reset_text = None
+        self._quota_window = None
+        self._persist_quota()
+
+    def note_success(self) -> None:
+        if self._quota_until is not None:
+            self.clear_quota()
+
+    def quota_state(self) -> Dict[str, Any]:
+        """Current Claude Code usage-limit cooldown, for health reporting and for the held requests. It survives a
+        restart (persisted in the settings table)."""
+        self._load_quota()
+        if self._quota_until is not None and self._quota_until > time.time():
+            return {"state": "exhausted", "reset_time": self._quota_reset_text, "until": self._quota_until,
+                    "window": self._quota_window}
+        if self._quota_until is not None:
+            self.clear_quota()
         return {"state": "ok"}
 
     async def _continue_after_timeout(self, req: Request, go_task: asyncio.Future,
@@ -1237,8 +1345,7 @@ class Executor:
             quota_error = is_quota_error(error)
             reset_time = quota_reset_time(error) if quota_error else None
             if quota_error:
-                self._quota_until = finished_at + QUOTA_COOLDOWN_SECONDS
-                self._quota_reset_text = reset_time
+                self.note_quota_hit(finished_at, reset_time)
             return _with_agent_hold({"ok": False, "error": error, "tool_calls": tool_calls, "raw": "\n".join(texts),
                     "stop": False, "result_line": "", "final_status": "", "note": "",
                     "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
