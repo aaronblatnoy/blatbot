@@ -1471,6 +1471,8 @@ def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "shown_as": "ask" if kind == "approval" else "quiet" if str(r.get("mode") or "") == "quiet" or str(r.get("status") or "") == "quiet" else "message",
             "preview": _preview_lines(r.get("preview")), "attempts": r.get("attempts") or 0,
             "error": r.get("last_error") or "", "not_before": r.get("not_before") or 0, "chars": r.get("chars") or 0,
+            # A message that is a run's raw failure comes with the one plain sentence a thread draws instead of it.
+            "failed_line": cleantext.failure_line(r.get("preview")) if cleantext.is_raw_failure(r.get("preview")) else "",
             "created_at": r.get("created_at"), "sent_at": r.get("sent_at"),
         })
     return {"counts": store.outbox_counts(), "rows": rows}

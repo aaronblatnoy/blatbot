@@ -485,6 +485,19 @@ def failure_line(text: Any) -> str:
     return DID_NOT_FINISH
 
 
+_FAILED_LEAD = re.compile(r"^\s*(?:[\w#&' -]{1,48}\s)?(?:failed|FAILED)\b\s*[:\-.]|^\s*(?:could not|couldn't|unable to)\b[^.\n]{0,80}:\s*\S", re.I)
+_RAW_TRACE = re.compile(r"\b(?:ERROR|fatal|Traceback|npm ERR!|exit code \d+)\b|\btmux\b|\bplease make sure\b|\bremote:", re.I)
+
+
+def is_raw_failure(text: Any) -> bool:
+    """A message that is a run's failure told in its raw words ("Dev work failed: could not clone x: ERROR:
+    Repository not found ... (tmux ...)"): it opens with a failure and carries a tool's own error text. The
+    console draws it as failure_line(text) with the raw words behind a click. Plain, short sentences that merely
+    mention a failure are not raw and stay as written."""
+    raw = strip_wrappers(text)
+    return bool(_FAILED_LEAD.search(raw) and (_RAW_TRACE.search(raw) or raw_failure(raw)) and len(raw) > 60)
+
+
 _RESTART = re.compile(r"^\s*Interrupted by a restart\b", re.I)
 
 

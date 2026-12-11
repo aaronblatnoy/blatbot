@@ -85,3 +85,14 @@ def test_the_owner_number_in_a_group_is_the_owner(tmp_path, monkeypatch):
     events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
     assert events["mine"]["own"] is True
     assert events["not mine"]["own"] is False
+
+
+def test_a_run_failure_in_raw_words_comes_with_its_one_plain_line(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    raw = ("Dev work failed: could not clone aaronblatnoy/corgi-crm: ERROR: Repository not found. fatal: Could not read from "
+           "remote repository. Please make sure you have the correct access rights and the repository exists. (tmux blatbot-dev-1044)")
+    store.add_outbox("c1", "t", "telegram", raw, {}, "reply")
+    store.add_outbox("c1", "t", "telegram", "Sure, I sent it. The build failed earlier but a retry worked.", {}, "reply")
+    rows = {r["preview"][:12]: r for r in api.outbox_view(store)["rows"]}
+    assert rows["Dev work fai"]["failed_line"] == "Could not open that repository."
+    assert rows["Sure, I sent"]["failed_line"] == ""
