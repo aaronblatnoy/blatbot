@@ -167,12 +167,12 @@ One PreToolUse hook (`gate/permhook.py`) decides every tool call, including the 
  │ contacts                  │        │ persons                                 │
  │ (telegram, 7000000001) ───┼──────> │ Sam Parker                              │
  │ (phone,    5550100001) ───┼──────> │   roles: partner, board member          │
- │ (email,    sam@example…) ─┼──────> │   own scopes: (none)                    │
+ │ (email,    sam@example…) ─┼──────> │   (no permissions of their own)         │
  └───────────────────────────┘        └───────────────────┬─────────────────────┘
                                                           ▼
   matched 0 people ──> no permissions        roles:  partner       ──> [filings_read]
   matched 2 people ──> no permissions                board member  ──> []
-  matched 1 person ──> their own scopes  ∪  the scopes of every role they hold
+  matched 1 person ──> the scopes of every role they hold, and nothing else
                                                           ▼
                        a tool call inside that set?  ──> runs now
                        anything outside it?          ──> waits for my yes
@@ -180,6 +180,7 @@ One PreToolUse hook (`gate/permhook.py`) decides every tool call, including the 
 
 - **Chat is free; tools and memory are gated.** A plain reply goes to anyone, with no hold and no notice to me. I am looped in only when a run needs a tool or a memory lookup the sender does not hold. Reading the public web is granted to everyone.
 - **Everyone starts with nothing.** A role names a level of trust and the scopes it carries; a person can hold several. A group chat can be given a role for everyone in it.
+- **A person holds roles, never permissions** (2026-12-10: "people should have role based permissions"). What someone may do without my yes is the union of their roles' scopes and nothing else: no store call, console endpoint or chat command can put a scope on a person (a grant said in chat makes or reuses a role that says exactly that). Everyone holds at least one role: someone new, including someone named from Contacts, gets `general` (it grants nothing), and taking away a last role leaves `general`. Being in Contacts never changes a role. On start the gateway moves any direct grant left in an older database into a role (an existing role that matches exactly, else one named for what it allows), saves the affected tables to `~/blatbot/backups/roles-only-*.json` first, and only then clears the old column, which nothing reads any more. The roles are read again at every tool call, not only when the task was routed: a request that ran on its sender's roles alone records which scopes that was and whose handles (`role_run`, `role_handles`), and `permhook.role_refusal` refuses a tool whose scopes the person's roles no longer give. What I approved for the task myself is not re-judged. In a group the asker's own roles count, never the group's.
 - **Three classes of call, decided by code** (`gate/callclass.py`; a model never decides the class):
   - **Reads never ask**, for anyone and for proactive work. A read is shown from the tool's name, the registry's read-only scopes, or, for tools that run code or queries, from the content: an AWS script is a read only when every operation it names is a read (`Describe*`, `List*`, `Get*`, `Search*`, `Lookup*`, `Head*`, `BatchGet*`, `Query`, `Scan` and the like; a script that calls no AWS operation touches nothing); a SQL call only when it is one `SELECT` with no write; a GraphQL call only when it has no mutation; an HTTP call only when it is a `GET` to the tool's own host or an allowed one. Anything not shown to be a read is not a read.
   - **Always held**, whoever asked and whatever was said before: it reaches another person (send, reply, post, invite, share, publish, submit, an event with other guests), merges to a default branch or deploys or restarts production, changes anyone's access or roles, deletes or overwrites what cannot be restored, spends money or starts paid compute, changes account or security settings (tokens, passwords, sign-ins), or, in an AWS script, creates, changes, deletes, starts, stops, invokes or runs anything.
@@ -413,7 +414,7 @@ To see what someone would get: `scripts/brain_search.py --as <person> "query"` (
 
 ### Subject grants
 
-A person can be let into one subject area of what Blatbot already knows, read-only, beyond their own chats: `memory:topic:<subject>` on their People record (or on a role). Today there is one subject, `orlando_derm`: Orlando Derm and AdvancedMD (the practice, the Dermatology Billing Associates work for it, the AdvancedMD gateways and automations, the admin console, the validator, the fax tagger, the daily reports, and the eligibility and authorisation workflows, as systems). The subjects and their rules live in `gate/memtopics.py`.
+A person can be let into one subject area of what Blatbot already knows, read-only, beyond their own chats: `memory:topic:<subject>` on a role they hold. Today there is one subject, `orlando_derm`: Orlando Derm and AdvancedMD (the practice, the Dermatology Billing Associates work for it, the AdvancedMD gateways and automations, the admin console, the validator, the fax tagger, the daily reports, and the eligibility and authorisation workflows, as systems). The subjects and their rules live in `gate/memtopics.py`.
 
 - **Checked on every fact, not on the question.** A fact from a chat the person cannot read comes back only when its own text is on the subject (a fact that just says "Orlando" or "eligibility" is not), and is not withheld. Withheld always, even on the subject: anything that looks like patient information (a patient named, a date of birth, a chart, claim, member or account number, a diagnosis, a phone number, an email address, a long id) and anything that holds or describes credentials (a key, token, password, client id or secret, login or sign-in steps). A question that fishes for patient details or credentials gets no subject facts at all.
 - **Anything else gets nothing.** A turn of theirs that recalls nothing on the subject carries one line telling the reply to say plainly it is outside what they can ask about; `memory_search` says the same.

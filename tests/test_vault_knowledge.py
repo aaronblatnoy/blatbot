@@ -407,8 +407,8 @@ def test_owner_is_allowed_every_knowledge_scope(tmp_path, monkeypatch):
 
 def test_role_holding_one_hub_is_trusted_for_it_but_not_another(tmp_path, monkeypatch):
     m, _sent, _root = _manager_with_vault(tmp_path, monkeypatch)
-    m.store.set_trust("gardener@example.org", person="Gardener", role="gardener",
-                       scopes=["vault:areas/garden-shed"])
+    m.store.set_role("gardener", ["vault:areas/garden-shed"])
+    m.store.set_trust("gardener@example.org", person="Gardener", role="gardener")
     trust = m.store.trust_for(["gardener@example.org"])
     allowed = set(trust["scopes"])
     assert {"vault:areas/garden-shed"} <= allowed

@@ -2536,6 +2536,16 @@ class GateSession:
             logger.info("[gate %s] request deduped onto #%s for sender %s; not acknowledging or running again",
                         self.chat_id, req.id, self._sender())
             return False
+        if trusted:
+            # It runs on this person's roles alone: say which scopes that was and whose roles, so
+            # every tool call re-reads the roles (permhook.role_refusal), not only this routing.
+            try:
+                self.m.store.set_state(req.id, "approved", status={
+                    **(req.status or {}), "role_run": sorted(out.request.scopes or []),
+                    "role_handles": self.handles()})
+                req = self.m.store.get_request(req.id) or req
+            except Exception:
+                logger.exception("[gate %s] could not record the roles #%s runs on", self.chat_id, req.id)
         # Alongside a request the reply is an acknowledgement, sent only now that
         # this turn is known to own a genuinely new request.
         sent_reply = await self.send_to_sender(out.reply, role="ack") if out.reply else False
@@ -3104,6 +3114,14 @@ class GateSessionManager:
                     logger.warning("[gate] outbox marked %d old queued sends failed", stale)
             except Exception as exc:
                 logger.warning("[gate] outbox startup recovery failed: %s", exc)
+        try:
+            backups = os.path.join(os.path.expanduser(os.environ.get("INKBOX_CLAUDE_HOME") or "~/blatbot"), "backups")
+            moved = self.store.migrate_direct_scopes(backups)
+            if moved["moved"] or moved["defaulted"]:
+                logger.info("[gate] roles only: %d direct grant(s) moved into roles, %d person(s) given the lowest role; "
+                            "tables saved to %s", len(moved["moved"]), moved["defaulted"], moved["backup"])
+        except Exception:
+            logger.exception("[gate] could not move direct grants into roles")
         try:
             self._expiry_task = asyncio.get_running_loop().create_task(self._expiry_loop())
             self._schedule_task = asyncio.get_running_loop().create_task(self._schedule_loop())

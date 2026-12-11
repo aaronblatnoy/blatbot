@@ -203,8 +203,8 @@ def test_update_person_cannot_give_pinned_person_scopes(tmp_path):
 def test_create_person_commander_scopes_are_fine_for_a_non_commander(tmp_path):
     """Sanity: the scopes guard is scoped to the commander person only."""
     s = _store(tmp_path)
-    p = s.create_person(display="Helper", scopes=["email_read"])
-    assert p["scopes"] == ["email_read"]
+    with pytest.raises(PermissionError):
+        s.create_person(display="Helper", scopes=["email_read"])
 
 
 def test_set_trust_role_commander_on_new_key_refused(tmp_path):

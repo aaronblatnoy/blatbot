@@ -27,8 +27,8 @@ def store():
 
 
 def test_one_person_several_contacts_any_resolves_to_same_role(store):
-    store.set_role("partner", ["calendar"], "")
-    p = store.create_person(display="Sam Parker", role="partner", scopes=["tamid_drive_read"])
+    store.set_role("partner", ["calendar", "tamid_drive_read"], "")
+    p = store.create_person(display="Sam Parker", role="partner")
     store.add_contact(p["id"], "telegram", "telegram:5550100001")
     store.add_contact(p["id"], "email", "sean@example.com")
     store.add_contact(p["id"], "phone", "+1 (555) 010-0001")
@@ -41,8 +41,10 @@ def test_one_person_several_contacts_any_resolves_to_same_role(store):
 
 
 def test_two_different_people_on_one_message_grants_neither(store):
-    p1 = store.create_person(display="A", role="", scopes=["calendar"])
-    p2 = store.create_person(display="B", role="", scopes=["sjba_site_read"])
+    store.set_role("ra", ["calendar"], "")
+    store.set_role("rb", ["sjba_site_read"], "")
+    p1 = store.create_person(display="A", role="ra")
+    p2 = store.create_person(display="B", role="rb")
     store.add_contact(p1["id"], "email", "a@example.com")
     store.add_contact(p2["id"], "phone", "+15555550000")
 
@@ -64,8 +66,10 @@ def test_unknown_handle_grants_nothing(store):
 
 
 def test_linking_does_not_union_permissions(store):
-    keep = store.create_person(display="Keep", role="partner", scopes=["calendar"])
-    other = store.create_person(display="Other", role="", scopes=["sjba_site_write", "tamid_social"])
+    store.set_role("partner", ["calendar"], "")
+    store.set_role("other", ["sjba_site_write", "tamid_social"], "")
+    keep = store.create_person(display="Keep", role="partner")
+    other = store.create_person(display="Other", role="other")
     store.add_contact(keep["id"], "email", "keep@example.com")
     store.add_contact(other["id"], "email", "other@example.com")
 
@@ -74,10 +78,10 @@ def test_linking_does_not_union_permissions(store):
     # The surviving person's role/scopes are untouched.
     kept = store.get_person(keep["id"])
     assert kept["role"] == "partner"
-    assert kept["scopes"] == ["calendar"]
-    # The other person's original scopes are preserved in the response for review,
+    assert store.role_scopes_for_person(keep["id"]) == ["calendar"]
+    # The other person's original role is preserved in the response for review,
     # not applied to anyone.
-    assert set(result["merged_person_was"]["scopes"]) == {"sjba_site_write", "tamid_social"}
+    assert result["merged_person_was"]["role"] == "other"
 
     # Both handles now resolve to the keeper's permissions only.
     for handle in ("keep@example.com", "other@example.com"):
@@ -100,8 +104,8 @@ def test_add_contact_already_owned_reports_conflict_without_moving(store):
 
 def test_move_contact_explicit_reassignment(store):
     p1 = store.create_person(display="A")
-    p2 = store.create_person(display="B", role="partner", scopes=["calendar"])
     store.set_role("partner", [], "")
+    p2 = store.create_person(display="B", role="partner")
     added = store.add_contact(p1["id"], "email", "x@example.com")
     contact_id = added["contact"]["id"]
     store.move_contact(contact_id, p2["id"])

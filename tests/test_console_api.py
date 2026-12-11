@@ -57,7 +57,7 @@ def test_add_and_remove_role_member(tmp_path):
     assert all(m["key"] != "new@example.com" for m in role["members"])
     # Removing a member clears the role, not the person's whole trust row.
     trusted = next(r for r in store.trusted() if r["key"] == "new@example.com")
-    assert trusted["role"] == ""
+    assert trusted["role"] == "general"
 
 
 def test_add_member_to_unknown_role_is_rejected(tmp_path):
@@ -328,7 +328,7 @@ def test_home_empty_state(tmp_path):
     assert result["coming_up"] == {"schedules_paused": False, "next": []}
     assert result["people"]["total"] == 0
     assert result["people"]["with_role"] == 0
-    assert result["people"]["roles"] == [{"name": "commander", "members": 0}]  # the built-in commander role always exists, unheld on a fresh store
+    assert result["people"]["roles"] == [{"name": "commander", "members": 0}, {"name": "general", "members": 0}]  # the built-in commander role and the lowest role always exist, unheld on a fresh store
     assert result["people"]["last_sync"] == {"at": None, "counts": {}, "failed": []}
     assert result["recent_contacts"] == []
     # No message bodies or secrets anywhere in the shape.
@@ -453,4 +453,5 @@ def test_person_can_hold_two_roles(tmp_path):
     assert store.trust_for(["sam@example.edu"])["scopes"] == ["calendar_read"]
     by_name2 = {r["name"]: r["people_count"] for r in api.roles(store)}
     by_name2.pop("commander", None)
+    by_name2.pop("general", None)
     assert by_name2 == {"ops": 0, "club": 1}
