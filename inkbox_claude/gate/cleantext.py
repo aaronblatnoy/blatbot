@@ -28,7 +28,7 @@ DID_NOT_FINISH = "It did not finish."
 _STRONG = (r"pass(?:word|code|wd|phrase|key)s?|pwd|pw|pin|token|secret|api[ _-]?key|credentials?|"
            r"private[ _-]?key|access[ _-]?key")
 _WEAK = r"key|login|log[ -]in|logon|passcodes?"
-_TRIGGER = re.compile(rf"\b(?P<word>{_STRONG}|{_WEAK})\b(?P<prot>[ -]?protected)?", re.I)
+_TRIGGER = re.compile(rf"\b(?P<word>{_STRONG}|{_WEAK})\b(?P<prot>[ -]?(?:protected|gated|locked|secured|secure|restricted|guarded))?", re.I)
 _AFTER = re.compile(
     r"""(?P<sep>\s*(?:(?P<is>\b(?:is|was|will\sbe|should\sbe|would\sbe)\b)|(?P<eq>:=|=|:|->|=>))\s*
         |\s*[.,\-–—]+\s*
