@@ -1952,7 +1952,7 @@ class Store:
         with self._lock:
             rows = self._db.execute(
                 "SELECT id,chat_id,lane,source,kind,mode,status,attempts,error,created_at,"
-                "started_at,finished_at,substr(body,1,240) AS preview "
+                "started_at,finished_at,substr(body,1,240) AS preview,length(body) AS chars "
                 "FROM inbox_events ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
 
@@ -1961,9 +1961,22 @@ class Store:
         with self._lock:
             rows = self._db.execute(
                 "SELECT id,chat_id,target,mode,kind,status,attempts,last_error,not_before,"
-                "created_at,sent_at,substr(text,1,240) AS preview "
+                "created_at,sent_at,substr(text,1,240) AS preview,length(text) AS chars "
                 "FROM outbox ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
+
+    def console_message_texts(self, inbox_ids: List[int], outbox_ids: List[int]) -> Dict[str, Dict[int, str]]:
+        """Whole text of the named inbox and outbox rows (the console lists carry only a short
+        preview). Read only; the caller bounds the id lists."""
+        out: Dict[str, Dict[int, str]] = {"in": {}, "out": {}}
+        with self._lock:
+            for key, table, col, ids in (("in", "inbox_events", "body", inbox_ids), ("out", "outbox", "text", outbox_ids)):
+                if not ids:
+                    continue
+                marks = ",".join("?" for _ in ids)
+                rows = self._db.execute(f"SELECT id,{col} AS t FROM {table} WHERE id IN ({marks})", tuple(int(i) for i in ids)).fetchall()
+                out[key] = {int(r["id"]): str(r["t"] or "") for r in rows}
+        return out
 
     def console_memory_stats(self, days: int = 14) -> Dict[str, Any]:
         """Read-only counts of what Blatbot holds, for the console's Memory page: stored
