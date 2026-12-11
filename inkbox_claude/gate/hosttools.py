@@ -344,7 +344,8 @@ def mac_files_enabled() -> bool:
 MAC_MESSAGES_DESCRIPTION = (
     "READ AARON'S MESSAGES (his iMessage and SMS texts) on his Mac, live, over the Mac's own link. action=brief: "
     "the chats active lately (hours, default 48), each with what was said since he last wrote, for 'see my "
-    "messages' / 'any texts?' / 'who texted me': after it call texts_brief to show him the card, never a written "
+    "texts' / 'any iMessages?' / 'who texted me' (not when 'my messages' follows a talk about LinkedIn, email or "
+    "another app: that means that app's messages): after it call texts_brief to show him the card, never a written "
     "summary. action=chats: "
     "his most recent chats (who, iMessage or SMS, when, the last message; limit up to 50). action=read: one chat "
     "(chat = a contact's name, a group's name, a phone number or email, or a chat id from chats), the last messages "
@@ -371,7 +372,10 @@ IMESSAGE_SEND_DESCRIPTION = (
     "SEND ONE TEXT AS AARON from the Messages app on his Mac (iMessage, or SMS when that chat is SMS), to one chat: "
     "a contact's name, a group's name, a phone number or email, or a chat id from mac_messages. It is always held: "
     "Aaron sees the exact words and who they go to and says yes first, then it is sent once, exactly as written. "
-    "Write the complete text. Aaron only."
+    "Write the complete text, and pass name = the chat's name as he knows it. When Aaron says 'Reply to <chat> on "
+    "iMessage' (his texts card's Reply button), read that chat with mac_messages, then draft the reply and call this "
+    "at once: do not ask him first. If the answer hinges on something only he knows, write the most natural short "
+    "reply anyway (a holding answer or a question back); he edits it on the card before it goes. Aaron only."
 )
 IMESSAGE_SEND_SCHEMA = {"type": "object", "required": ["chat", "text"], "properties": {
     "chat": {"type": "string", "description": "who gets it: a contact's name, a group's name, a phone number or email, or a chat id from mac_messages"},

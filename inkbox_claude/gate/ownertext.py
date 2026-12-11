@@ -29,7 +29,7 @@ his phone:
 from __future__ import annotations
 
 import re
-from typing import Iterable, Optional, Sequence, Tuple
+from typing import List, Iterable, Optional, Sequence, Tuple
 
 # The kinds of structured text. Aaron, 2026-11-18: "adding random squares and
 # triangles is not what i'm looking for". No kind carries a symbol any more; the
@@ -272,6 +272,47 @@ _RAW_ID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 
 
+# Internal identifiers Aaron must never see (2026-12-10: "i don't want to ever see these bullshit ids"): chat,
+# conversation, message, request and task ids, GUIDs, long hex hashes, Telegram group ids. Links are left whole.
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)
+_ID_PAREN_RE = re.compile(r"\s*\([^()\n]*?\b(?:chat|conversation|message|thread|request|task|run)[ _-]?ids?\b[^()\n]*\)", re.I)
+_ID_PHRASE_RE = re.compile(
+    r",?\s*\b(?:chat|conversation|message|thread|request|task|run|contact)[ _-]?ids?\s*(?:[:=#]|is)?\s*[\w:+@.;-]*\d[\w:+@.;-]*",
+    re.I)
+_HEX_ID_RE = re.compile(r"(?<![\w/=.-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{16,}(?![\w/])", re.I)
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+_TG_GROUP_ID_RE = re.compile(r"(?<![\w-])-100\d{6,}(?!\d)")
+_KEY_ID_RE = re.compile(r"\b(?:conversation_id|contact_id|chat_id|message_id|thread_id|request_id|task_id|ROWID)\s*[=:]\s*\S+",
+                        re.I)
+
+
+def strip_ids(text: object) -> str:
+    """Text for Aaron with every internal identifier taken out (links kept whole). The last guard at the
+    outbound layer: whatever a run, a prompt or a button handed on, no id reaches him."""
+    raw = str(text or "")
+    if not raw:
+        return raw
+    out: List[str] = []
+    pos = 0
+    for m in _URL_RE.finditer(raw):
+        out.append(_strip_ids_plain(raw[pos:m.start()]))
+        out.append(m.group(0))
+        pos = m.end()
+    out.append(_strip_ids_plain(raw[pos:]))
+    return "".join(out)
+
+
+def _strip_ids_plain(t: str) -> str:
+    before = t
+    for rx in (_ID_PAREN_RE, _KEY_ID_RE, _ID_PHRASE_RE, _UUID_RE, _HEX_ID_RE, _TG_GROUP_ID_RE):
+        t = rx.sub("", t)
+    if t != before:
+        t = re.sub(r"[ \t]{2,}", " ", t)
+        t = re.sub(r"[ \t]+([,.;:!?)])", r"\1", t)
+        t = re.sub(r"\(\s*\)", "", t)
+    return t
+
+
 def scrub(text: object, *, ids: bool = True) -> str:
     """Text with every routing marker, group policy sentence and (unless ids=False) raw
     id taken out: the last guard on anything shown to Aaron, whatever upstream left in it."""
@@ -285,7 +326,7 @@ def scrub(text: object, *, ids: bool = True) -> str:
     for start in _NATIVE_POLICY_STARTS:
         raw = raw.replace(start, " ")
     if ids:
-        raw = _RAW_ID_RE.sub(" ", raw)
+        raw = strip_ids(_RAW_ID_RE.sub(" ", raw))
     raw = "\n".join(_SPACES_RE.sub(" ", line).strip() for line in raw.split("\n"))
     return _BLANKS_RE.sub("\n\n", raw).strip()
 

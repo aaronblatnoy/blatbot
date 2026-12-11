@@ -31,7 +31,7 @@ def test_brief_lists_what_waits_on_him_and_never_patient_data(mac, monkeypatch):
     assert items["Weekend Crew"]["group"] and items["Weekend Crew"]["waiting"][0]["text"] == "Who is bringing snacks for dinner?"
     # The chat with a patient-data contact name and the one on deny.txt are never there.
     assert "Sam Patient Intake" not in items and not any("+1646" in it["chat"] for it in out["items"])
-    assert "chat=" in out["text"] and "waiting on Aaron" in out["text"]
+    assert "chat=" in out["text"] and "waiting on Aaron" in out["text"] and "short=Dana" in out["text"]
 
 
 def test_sign_in_codes_never_leave_the_mac():
@@ -149,55 +149,137 @@ def test_no_send_without_his_yes(monkeypatch):
 # ---------------------------------------------------------------------------
 
 ITEMS = [
-    {"chat": "+19703174884", "who": "Mimi", "ask": "yup", "reply": False},
-    {"chat": "1918a43f", "who": "Pete", "ask": "Set up a Weds noon PST invite with Harry.", "reply": True},
-    {"chat": "5e1c942b", "who": "Podcast group", "ask": "who records tomorrow?", "reply": True},
+    {"chat": "5e1c942b", "who": "Judea and Samaria Podcast", "from": "Tyler", "asks": ["Who records tomorrow?"],
+     "reply": True},
+    {"chat": "1918a43f", "who": "Sean/Pete/Mark", "from": "Pete",
+     "asks": ["Weds noon PST invite with Harry", "NDA follow-up to Kami Starline", "Granola into Teams"], "reply": True},
+    {"chat": "+14075347508", "who": "Mimi Libow", "from": "Mimi", "asks": ["Just said yup, probably confirming something"],
+     "reply": True},
+    {"chat": "+15303027832", "who": "Josiah Hoang", "from": "Josiah",
+     "asks": ["Said well just u see bro plus a withheld message"], "reply": True},
 ]
 
 
-def test_card_reads_like_duet():
+def test_acknowledgements_and_guesses_are_not_items():
+    """Aaron, 2026-12-10, of these two exact items: "these are not action items that need my reply"."""
     items = imsgbrief.clean_items(ITEMS)
-    assert [i["who"] for i in items] == ["Pete", "Podcast group", "Mimi"]          # replies first
-    text = imsgbrief.render("Pete and the podcast group need you; the rest can wait", items)
-    assert text == ("Pete and the podcast group need you; the rest can wait.\n\n"
+    assert [i["who"] for i in items] == ["Judea and Samaria Podcast", "Sean/Pete/Mark"]
+    for words in ("Just said yup, probably confirming something", "Said well just u see bro plus a withheld message",
+                  "yup", "ok", "lol", "Thanks!"):
+        assert not imsgbrief.is_ask(words), words
+    assert imsgbrief.is_ask("Who records tomorrow?") and imsgbrief.is_ask("Granola into Teams")
+    text = imsgbrief.render(items)
+    assert "Mimi" not in text and "Josiah" not in text and "withheld" not in text and "probably" not in text
+    rows = imsgbrief.buttons(items)
+    assert not any("Mimi" in b["text"] or "Josiah" in b["text"] for r in rows for b in r)
+
+
+def test_card_reads_like_duet_one_ask_per_line_and_the_lead_matches():
+    items = imsgbrief.clean_items(ITEMS)
+    text = imsgbrief.render(items)
+    assert text == ("iMessage: Tyler and Pete are waiting on you.\n\n"
                     "<b>Needs your reply</b>\n\n"
-                    "1. <b>Pete.</b> Set up a Weds noon PST invite with Harry.\n\n"
-                    "2. <b>Podcast group.</b> Who records tomorrow?\n\n"
-                    "<b>FYI</b>\n\n"
-                    "3. <b>Mimi.</b> Yup.")
+                    "1. <b>Judea and Samaria Podcast.</b> Who records tomorrow?\n\n"
+                    "2. <b>Sean/Pete/Mark</b>\n"
+                    "      Weds noon PST invite with Harry\n"
+                    "      NDA follow-up to Kami Starline\n"
+                    "      Granola into Teams")
     plain, ents = replystyle.entities(text)
     assert "<b>" not in plain and {e["type"] for e in ents} == {"bold"}
-    assert "(" not in plain and ":" not in plain.split("\n", 1)[1]                 # no timestamps, no labels
 
 
-def test_card_escapes_and_clips_what_the_run_wrote():
-    items = imsgbrief.clean_items([{"chat": "c", "who": "<script>", "ask": "a & b " + "x" * 200, "reply": True},
-                                   {"chat": "", "who": "nobody"}])
-    assert len(items) == 1
-    text = imsgbrief.render("lead", items)
-    assert "&lt;script&gt;" in text and "A &amp; b" in text and text.endswith("…")
-    plain, _ = replystyle.entities(text)
-    assert "<script>" in plain
+def test_nothing_is_ever_cut_short():
+    """Aaron: "i can't tell wtf it wants when it cuts the ask off half way"."""
+    long = {"chat": "c", "who": "Pete", "from": "Pete", "reply": True,
+            "asks": ["Set up a Weds noon PST invite with Harry, send Kami Starline a follow-up on the NDA, and more"]}
+    with pytest.raises(imsgbrief.Rewrite) as e:
+        imsgbrief.clean_items([long])
+    assert "shorter" in str(e.value)
+    with pytest.raises(imsgbrief.Rewrite):
+        imsgbrief.clean_items([{**long, "asks": ["NDA follow-up to Kami…"]}])
+    many = [{"chat": f"c{n}", "who": f"Person {n}", "from": f"P{n}", "asks": [f"Question number {n}?"], "reply": True}
+            for n in range(7)]
+    items = imsgbrief.clean_items(many)
+    for text in (imsgbrief.render(items, limit=imsgbrief.AT_REST), imsgbrief.render(items)):
+        plain, _ = replystyle.entities(text)
+        for line in plain.splitlines():
+            assert not line.rstrip().endswith(("…", "...")), line
+    rest = replystyle.entities(imsgbrief.render(items, limit=imsgbrief.AT_REST))[0]
+    assert "Person 3" in rest and "Person 4" not in rest                       # whole items behind More
+    assert "Person 6" in replystyle.entities(imsgbrief.render(items))[0]
+    assert imsgbrief.buttons(items, limit=imsgbrief.AT_REST)[-1] == [{"text": "More", "callback_data": "im:m"}]
 
 
-def test_buttons_reply_and_open():
+def test_lead_when_nothing_needs_him():
+    assert imsgbrief.render([]) == "iMessage: nothing needs you right now."
+    fyi = imsgbrief.clean_items([{"chat": "c", "who": "Dana", "from": "Dana", "asks": ["Dinner moved to 8"],
+                                  "reply": False}])
+    assert imsgbrief.lead(fyi) == "iMessage: nothing needs your reply; one thing to know."
+
+
+def test_buttons_full_names_and_numbered_opens():
     items = imsgbrief.clean_items(ITEMS)
     rows = imsgbrief.buttons(items)
-    assert rows[0] == [{"text": "Reply to Pete", "callback_data": "im:d:0"}, {"text": "Open", "callback_data": "im:o:0"}]
-    assert rows[1][0]["text"] == "Reply to Podcast group"
-    assert rows[2] == [{"text": "Open Mimi", "callback_data": "im:o:2"}]
+    assert rows[0] == [{"text": "Reply to Judea and Samaria Podcast", "callback_data": "im:d:0"}]
+    assert rows[1] == [{"text": "Reply to Sean/Pete/Mark", "callback_data": "im:d:1"}]
+    assert rows[2] == [{"text": "Open 1", "callback_data": "im:o:0"}, {"text": "Open 2", "callback_data": "im:o:1"}]
+    pressed = imsgbrief.buttons(items, state={"d:0": "Drafting…"})
+    assert pressed[0] == [{"text": "Drafting…", "callback_data": "im:x"}]          # a second tap does nothing
+    retry = imsgbrief.buttons(items, state={"d:0": "Draft failed" + imsgbrief.RETRY_MARK})
+    assert retry[0][0]["callback_data"] == "im:d:0"
     assert all(len(b["callback_data"]) <= 64 for r in rows for b in r)
 
 
-def test_thread_view_names_days_not_times():
+def test_thread_view_names_days_not_times_and_never_clips():
     now = datetime.fromisoformat("2026-12-10T20:00-05:00")
+    long = "word " * 80
     msgs = [{"first": "Pete", "text": "set up another invite for harry", "at": "2026-12-09T15:46-05:00"},
             {"first": "You", "text": "on it", "at": "2026-12-10T09:00-05:00"},
-            {"first": "Pete", "text": "", "files": ["deck.pdf"], "at": "2026-12-10T09:05-05:00"}]
+            {"first": "Pete", "text": "", "files": ["deck.pdf"], "at": "2026-12-10T09:05-05:00"},
+            {"first": "Pete", "text": long, "at": "2026-12-10T09:06-05:00"}]
     text = imsgbrief.render_thread("Sean, Pete, Mark", msgs, now=now)
-    assert text == ("<b>Sean, Pete, Mark</b>\n\n<i>Yesterday</i>\n\n<b>Pete</b>  set up another invite for harry"
-                    "\n\n<i>Today</i>\n\n<b>You</b>  on it\n\n<b>Pete</b>  sent deck.pdf")
-    assert ":" not in replystyle.entities(text)[0]
+    assert text.startswith("<b>Sean, Pete, Mark</b>\n\n<i>Yesterday</i>\n\n<b>Pete</b>  set up another invite for harry"
+                           "\n\n<i>Today</i>\n\n<b>You</b>  on it\n\n<b>Pete</b>  sent deck.pdf")
+    assert long.strip() in text and "…" not in text
+
+
+# ---------------------------------------------------------------------------
+# no ids, ever
+# ---------------------------------------------------------------------------
+
+def test_no_internal_id_reaches_aaron():
+    from inkbox_claude.gate import ownertext
+    said = ("Draft a reply from my Messages to Judea and Samaria Podcast (chat Judea and Samaria Podcast, chat id "
+            "5e1c942bcec54d9bbb16bd10ffcfd9b3). They want: who records.")
+    out = ownertext.strip_ids(said)
+    assert "5e1c942b" not in out and "chat id" not in out and out.startswith("Draft a reply")
+    for raw, gone in (("conversation_id=90321a75-f1ef-4740-b180-48d0e4aa9e2b done", "90321a75"),
+                      ("the group -1001234567890 said hi", "-100"),
+                      ("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 here", "9f86d0"),
+                      ("message id 6184 was sent", "6184")):
+        assert gone not in ownertext.strip_ids(raw), raw
+    link = "see https://github.com/x/y/commit/da5434aa71db193a5deaf5dfdcbd98ba5c5f1f89 ok"
+    assert ownertext.strip_ids(link) == link                                    # links stay whole
+    assert ownertext.strip_ids("call +1 212 555 0142 at 5") == "call +1 212 555 0142 at 5"
+
+
+def test_a_reply_button_hands_on_only_its_own_words():
+    item = imsgbrief.clean_items(ITEMS)[0]
+    said = imsgbrief.draft_request(item)
+    assert said == "Reply to Judea and Samaria Podcast on iMessage"
+    assert imsgbrief.subject_of(said) == "Judea and Samaria Podcast" and imsgbrief.subject_of("hello") == ""
+
+
+def test_his_own_question_card_has_no_you_header_ids_or_quoted_prompt():
+    from inkbox_claude import telegram
+    from inkbox_claude.gate.manager import GateSessionManager
+    m = object.__new__(GateSessionManager)
+    m._asked_by_owner = lambda req: True
+    req = SimpleNamespace(id=1036, original_message="Reply to Judea and Samaria Podcast on iMessage")
+    text = m.ask_question_text(req, "Tyler asked who is recording tomorrow. Who is?")
+    shown = telegram.visible(text)
+    assert shown == "Judea and Samaria Podcast. Tyler asked who is recording tomorrow. Who is?"
+    assert "You" not in shown and "5e1c" not in shown
 
 
 # ---------------------------------------------------------------------------
@@ -214,21 +296,21 @@ def test_show_is_aaron_only_and_goes_out_as_a_card(switched_on, monkeypatch):
     from inkbox_claude.gate import outcomes
     sent = AsyncMock(return_value="Sent to Aaron on Telegram.")
     monkeypatch.setattr(outcomes, "send_message", sent)
-    assert asyncio.run(imsgbrief.show({"lead": "x", "items": ITEMS}, None, None, False)) == imsgbrief.REFUSAL
+    assert asyncio.run(imsgbrief.show({"items": ITEMS}, None, None, False)) == imsgbrief.REFUSAL
     sent.assert_not_called()
-    out = asyncio.run(imsgbrief.show({"lead": "Pete needs you", "items": ITEMS}, "m", "r", True))
+    out = asyncio.run(imsgbrief.show({"items": ITEMS}, "m", "r", True))
     assert out.startswith("Sent") and "end the run" in out
     args, kw = sent.await_args.args, sent.await_args.kwargs
-    assert args[0]["to"] == "requester" and args[0]["text"].startswith("Pete needs you.")
+    assert args[0]["to"] == "requester" and args[0]["text"].startswith("iMessage: Tyler and Pete")
     assert kw["card_meta"]["telegram_buttons"][0][0]["callback_data"] == "im:d:0"
-    assert kw["card_meta"]["imsg_brief"]["items"][0]["who"] == "Pete"
+    bad = {"items": [{"chat": "c", "who": "Pete", "from": "Pete", "asks": ["x " * 40]}]}
+    assert "shorter" in asyncio.run(imsgbrief.show(bad, "m", "r", True)) and sent.await_count == 1
 
 
-def test_permission_hook_refuses_the_card_to_anyone_else(monkeypatch):
+def test_permission_hook_refuses_the_card_to_anyone_else():
     import inspect
-    src = inspect.getsource(permhook)
-    assert '"mcp__host__texts_brief"' in src
     from inkbox_claude.gate import executor
+    assert '"mcp__host__texts_brief"' in inspect.getsource(permhook)
     assert '"mcp__host__texts_brief"' in inspect.getsource(executor)
 
 
@@ -244,11 +326,18 @@ def test_card_goes_only_to_aaron(monkeypatch):
 
 
 class Store:
-    def __init__(self, meta):
+    def __init__(self, meta, requests=()):
         self.meta = meta
+        self.requests = list(requests)
 
     def outbox_by_provider_id(self, pid):
         return {"meta_json": json.dumps(self.meta)}
+
+    def recent_requests(self, state="", limit=100):
+        return self.requests
+
+    def get_request(self, rid):
+        return next((r for r in self.requests if r.id == rid), None)
 
 
 def _tap(data, who="42", chat="42", chat_type="private"):
@@ -259,16 +348,32 @@ def _tap(data, who="42", chat="42", chat_type="private"):
 @pytest.fixture
 def tg(monkeypatch):
     from inkbox_claude import telegram
-    calls = {"edit": [], "ack": []}
-    monkeypatch.setattr(telegram, "answer_tap", AsyncMock(side_effect=lambda i, t="": calls["ack"].append(t)))
-    monkeypatch.setattr(telegram, "edit_message", AsyncMock(side_effect=lambda *a, **k: calls["edit"].append((a, k))))
+    calls = {"edit": [], "ack": [], "sent": [], "order": []}
+
+    async def ack(i, t=""):
+        calls["ack"].append(t)
+        calls["order"].append("ack")
+
+    async def edit(*a, **k):
+        calls["edit"].append((a, k))
+        calls["order"].append("edit")
+
+    async def send(*a, **k):
+        calls["sent"].append((a, k))
+        calls["order"].append("send")
+    monkeypatch.setattr(telegram, "answer_tap", ack)
+    monkeypatch.setattr(telegram, "edit_message", edit)
+    monkeypatch.setattr(telegram, "send_message", send)
+    imsgbrief._PRESSED.clear()
+    imsgbrief._OPENED.clear()
     return calls
 
 
-def _manager():
+def _manager(requests=()):
     items = imsgbrief.clean_items(ITEMS)
     return SimpleNamespace(approver_telegram_id="42", store=Store({"imsg_brief": {
-        "lead": "l", "items": items, "text": imsgbrief.render("l", items)}}))
+        "items": items, "text": imsgbrief.render(items, limit=imsgbrief.AT_REST), "full": imsgbrief.render(items)}},
+        requests))
 
 
 def test_taps_are_honoured_only_from_aaron_in_his_chat(switched_on, tg):
@@ -278,26 +383,47 @@ def test_taps_are_honoured_only_from_aaron_in_his_chat(switched_on, tg):
     assert tg["edit"] == []
 
 
-def test_reply_tap_asks_for_a_draft_held_for_his_yes(switched_on, tg):
+def test_reply_tap_answers_at_once_and_shows_it_is_drafting(switched_on, tg):
     out = asyncio.run(imsgbrief.tap(_manager(), _tap("im:d:0")))
-    assert out["result"] == "draft" and "chat id 1918a43f" in out["say"] and "hold the text for my yes" in out["say"]
+    assert out["result"] == "draft" and out["say"] == "Reply to Judea and Samaria Podcast on iMessage"
+    assert tg["order"][:2] == ["ack", "edit"] and tg["ack"][0] == "Drafting reply to Judea and Samaria Podcast"
+    (args, kw) = tg["edit"][-1]
+    assert kw["buttons"][0] == [{"text": "Drafting…", "callback_data": "im:x"}]
+    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:x")))["result"] == "busy"   # no duplicate
 
 
-def test_open_and_back(switched_on, tg, monkeypatch):
+def test_the_reply_button_follows_its_run_to_the_draft_card(switched_on, tg):
+    run = SimpleNamespace(id=7, original_message="Reply to Judea and Samaria Podcast on iMessage", created_at=1e10,
+                          state="pending", status={"confirm": {"tool": "mcp__host__imessage_send"}})
+    label = asyncio.run(imsgbrief.watch_draft(_manager([run]), _tap("im:d:0"), 0, run.original_message, 1e10,
+                                              timeout_s=2, every_s=0.01))
+    assert label == "Drafted ✓" and tg["edit"][-1][1]["buttons"][0][0]["text"] == "Drafted ✓"
+    failed = SimpleNamespace(**{**vars(run), "state": "failed", "status": {}})
+    label = asyncio.run(imsgbrief.watch_draft(_manager([failed]), _tap("im:d:0"), 0, run.original_message, 1e10,
+                                              timeout_s=2, every_s=0.01))
+    assert label.startswith("Draft failed") and tg["edit"][-1][1]["buttons"][0][0]["callback_data"] == "im:d:0"
+
+
+def test_open_replies_to_the_card_with_the_thread(switched_on, tg, monkeypatch):
     monkeypatch.setattr(macmessages, "request", lambda op, args, **k: {
         "ok": True, "title": "Sean, Pete, Mark", "messages": [{"first": "Pete", "text": "invite harry", "at": ""}]})
-    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:o:0")))["result"] == "opened"
-    (args, kw) = tg["edit"][-1]
-    assert "<b>Pete</b>  invite harry" in args[2] and kw["buttons"] == imsgbrief.thread_buttons(0) and kw["html"]
-    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:b")))["result"] == "back"
-    (args, kw) = tg["edit"][-1]
-    assert args[2].startswith("l.") and kw["buttons"][0][0]["text"] == "Reply to Pete"
+    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:o:1")))["result"] == "opened"
+    assert tg["ack"][0] == "Opening Sean/Pete/Mark" and tg["order"][:2] == ["ack", "edit"]
+    (args, kw) = tg["sent"][-1]
+    assert "<b>Pete</b>  invite harry" in args[1] and kw["reply_to"] == "900" and kw["html"]
+    assert tg["edit"][-1][1]["buttons"][2][1] == {"text": "Opened ✓", "callback_data": "im:x"}
+
+
+def test_more_opens_whole_items_and_less_folds(switched_on, tg):
+    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:m")))["result"] == "opened_all"
+    assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:l")))["result"] == "folded"
 
 
 def test_a_reply_tap_enters_the_gate_as_his_own_message():
     from inkbox_claude import telegram
     from inkbox_claude.gateway import InkboxGateway
-    upd = InkboxGateway._typed_by_owner(_tap("im:d:0"), "Draft a reply to Pete")
+    upd = InkboxGateway._typed_by_owner(_tap("im:d:0"), "Reply to Judea and Samaria Podcast on iMessage")
     u = telegram.parse_update(upd)
-    assert u["from_id"] == "42" and u["chat_id"] == "42" and u["text"] == "Draft a reply to Pete" and not u["is_group"]
+    assert u["from_id"] == "42" and u["chat_id"] == "42" and not u["is_group"]
+    assert u["text"] == "Reply to Judea and Samaria Podcast on iMessage"
     assert telegram.parse_tap(upd) is None

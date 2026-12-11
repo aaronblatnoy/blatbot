@@ -738,6 +738,11 @@ def ask_text(req: Any, question: str, kind: str, owner: bool) -> str:
     if q and q[-1] not in ".?!":
         q += "."
     group, tagged_from, _ = ownertext.split_group_tag(getattr(req, "original_message", "") or "")
+    if owner:
+        from . import imsgbrief
+        from .. import telegram
+        subject = imsgbrief.subject_of(getattr(req, "original_message", "") or "")
+        return (f"{telegram.BOLD[0]}{subject}.{telegram.BOLD[1]} " if subject else "") + ownertext.clean(q)
     who = "You" if owner else ownertext.person(getattr(req, "sender_name", "") or tagged_from,
                                                getattr(req, "sender", ""))
     words = ownertext.strip_group_tag(getattr(req, "summary", "") or "")

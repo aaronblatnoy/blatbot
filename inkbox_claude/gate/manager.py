@@ -3177,6 +3177,12 @@ class GateSessionManager:
             # added here by code, once (codework.add_session_line).
             from . import codework
             text = codework.add_session_line(text)
+        if self._is_owner_target(target, meta):
+            # No internal id ever reaches Aaron, in any message, card or answer (ownertext.strip_ids).
+            text = ownertext.strip_ids(text)
+            fb = meta.get("_fallback")
+            if isinstance(fb, dict) and fb.get("text"):
+                meta["_fallback"] = {**fb, "text": ownertext.strip_ids(fb["text"])}
         owner_reply = not exact and bool(meta.get("_owner_reply")) and not meta.get("_reply_shaped")
         if not exact and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
             # Aaron, 2026-11-18: no decorative symbols in anything Blatbot sends him.
@@ -3717,6 +3723,7 @@ class GateSessionManager:
         notice, a code-change outcome for a group's request): the updates channel even inside
         one of his turns. `topic` names what kind of unprompted message this is (gate/notify.py):
         when that topic's switch is off it is kept on the Outbox page and not sent."""
+        text = ownertext.strip_ids(text)
         from . import notify, ownerroute
         if topic and not notify.allowed(topic):
             notify.keep(self, topic, text, kind=kind, meta={"ask_request_id": int(ask)} if ask else None)
@@ -4681,6 +4688,18 @@ class GateSessionManager:
         q = " ".join(str(question or "").replace("\u2014", ", ").split())
         if q and q[-1] not in ".?!":
             q += "."
+        try:
+            own = bool(self._asked_by_owner(req))
+        except Exception:
+            own = False
+        if own:
+            # His own request: no "You" header and none of his own words quoted back (2026-12-10, of a card
+            # headed "You" that quoted a button's instruction): one clean line, the chat it is about in bold
+            # when a button on his texts card started it.
+            from . import imsgbrief
+            from .. import telegram
+            subject = imsgbrief.subject_of(getattr(req, "original_message", "") or "")
+            return (f"{telegram.BOLD[0]}{subject}.{telegram.BOLD[1]} " if subject else "") + ownertext.clean(q)
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=q, limit=200, handle=ownertext.reply_handle(req.id, answer=True))
 

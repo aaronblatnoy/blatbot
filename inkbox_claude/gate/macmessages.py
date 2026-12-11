@@ -646,11 +646,16 @@ def op_brief(args: Dict[str, Any]) -> Dict[str, Any]:
                           "people": [_first_name(nm, h) for nm, h in zip(c.names, c.handles)],
                           "service": c.service, "last": when(c.last), "answered": not waiting,
                           "waiting": waiting[-BRIEF_WAITING:], "last_mine": last_mine,
-                          "unknown": not any(c.names) and not c.display_name})
+                          "unknown": not any(c.names) and not c.display_name,
+                          "short_code": bool(re.fullmatch(r"\d{3,6}", c.identifiers[0] or ""))})
         lines = [f"{len(items)} chat(s) active in the last {hours} h, newest first"]
         for i, it in enumerate(items, 1):
             who = it["title"] + (f" (group: {', '.join(it['people'])})" if it["group"] and it["people"] else "")
-            lines.append(f"{i}. chat={it['chat']} | {who} | {it['service']} | last {it['last']} | "
+            short = it["waiting"][-1]["first"] if it["waiting"] else (it["people"][0] if it["people"] else it["title"])
+            if it["short_code"]:
+                lines.append(f"{i}. chat={it['chat']} | automated short code (leave out)")
+                continue
+            lines.append(f"{i}. chat={it['chat']} | short={short} | {who} | {it['service']} | last {it['last']} | "
                          + ("answered by Aaron" if it["answered"] else f"{len(it['waiting'])} waiting on Aaron"))
             for w in it["waiting"]:
                 lines.append(f"   {w['who']}: {w['text']}")

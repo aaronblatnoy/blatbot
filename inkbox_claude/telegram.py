@@ -287,7 +287,7 @@ def chunks(text: str) -> list:
 
 
 async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
-                       silent: bool = False, html: bool = False) -> Optional[str]:
+                       silent: bool = False, html: bool = False, reply_to: Optional[str] = None) -> Optional[str]:
     """One message to a chat, split at Telegram's length cap on line breaks. Returns the
     message id of its first part (kept on the outbox row, so a reply to it can be traced).
     With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
@@ -309,6 +309,8 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
                 payload["entities"] = ents
         if silent:
             payload["disable_notification"] = True
+        if reply_to and n == 0:
+            payload["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
         if buttons and n == len(parts) - 1:
             payload["reply_markup"] = {"inline_keyboard": buttons}
         result = await _call("sendMessage", payload)
