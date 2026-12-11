@@ -1360,7 +1360,7 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "id": r["id"], "status": status, "kind": kind, "kind_label": _INBOX_KIND_WORDS.get(kind, kind.title()),
             "surface": _surface_word(r.get("mode")), "where": label(str(r.get("chat_id") or "")),
             "preview": " ".join(str(r.get("preview") or "").split()), "attempts": r.get("attempts") or 0,
-            "error": r.get("error") or "", "created_at": r.get("created_at"),
+            "error": r.get("error") or "", "created_at": r.get("created_at"), "chars": r.get("chars") or 0,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
         })
     ordered = sorted(lanes.values(), key=lambda e: (-(e["counts"]["pending"] + e["counts"]["running"]), -e["last_at"]))
@@ -1381,10 +1381,27 @@ def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "kind_label": _OUTBOX_KIND_WORDS.get(kind, kind.title()),
             "to": label(str(r.get("chat_id") or "")) or str(r.get("target") or "Someone"), "surface": _surface_word(r.get("mode")),
             "preview": " ".join(str(r.get("preview") or "").split()), "attempts": r.get("attempts") or 0,
-            "error": r.get("last_error") or "", "not_before": r.get("not_before") or 0,
+            "error": r.get("last_error") or "", "not_before": r.get("not_before") or 0, "chars": r.get("chars") or 0,
             "created_at": r.get("created_at"), "sent_at": r.get("sent_at"),
         })
     return {"counts": store.outbox_counts(), "rows": rows}
+
+
+MESSAGE_TEXT_CAP = 200
+
+
+def message_texts(store: Store, inbox_ids: List[int], outbox_ids: List[int]) -> Dict[str, Dict[str, str]]:
+    """Whole text of listed messages, for the thread views (the lists carry a short preview).
+    Read only. Text that may hold patient data is withheld, credentials are masked: the same
+    rules the memory graph read applies."""
+    from ..gate import ccsessions, macfiles
+    got = store.console_message_texts(inbox_ids[:MESSAGE_TEXT_CAP], outbox_ids[:MESSAGE_TEXT_CAP])
+
+    def clean(text: str) -> str:
+        if macfiles._PHI.search(text):
+            return "[withheld]"
+        return ccsessions._SECRETS.sub("[masked]", text)
+    return {k: {str(i): clean(t) for i, t in rows.items()} for k, rows in got.items()}
 
 
 def followups_view(store: Store, limit: int = 100) -> Dict[str, Any]:

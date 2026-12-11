@@ -8,7 +8,7 @@ and the /console/events stream -- no page routes, no static asset routes.
 from __future__ import annotations
 
 import time
-from typing import Any, Awaitable, Callable, Dict
+from typing import Any, Awaitable, Callable, Dict, List
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -369,6 +369,21 @@ async def get_inbox(request: web.Request) -> web.StreamResponse:
 
 async def get_outbox(request: web.Request) -> web.StreamResponse:
     return _json(api.outbox_view(_manager(request).store, _limit(request, 200, 1000)))
+
+
+def _ids(request: web.Request, key: str) -> List[int]:
+    out: List[int] = []
+    for part in str(request.query.get(key, "")).split(","):
+        part = part.strip()
+        if part:
+            if not part.isdigit():
+                raise api.ValidationError(f"{key} must be comma separated numbers")
+            out.append(int(part))
+    return out[: api.MESSAGE_TEXT_CAP]
+
+
+async def get_message_texts(request: web.Request) -> web.StreamResponse:
+    return _json(api.message_texts(_manager(request).store, _ids(request, "in"), _ids(request, "out")))
 
 
 async def get_suggestions(request: web.Request) -> web.StreamResponse:
@@ -786,6 +801,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/health", _endpoint(get_health))
     app.router.add_get("/console/api/inbox", _endpoint(get_inbox))
     app.router.add_get("/console/api/outbox", _endpoint(get_outbox))
+    app.router.add_get("/console/api/messages/text", _endpoint(get_message_texts))
     app.router.add_get("/console/api/followups", _endpoint(get_followups))
     app.router.add_get("/console/api/suggestions", _endpoint(get_suggestions))
     app.router.add_post("/console/api/suggestions/preview", _endpoint(post_suggestions_preview, mutation=True))
@@ -862,7 +878,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/scopes", "/console/api/scopes/breakdown", "/console/api/requests",
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
-        "/console/api/inbox", "/console/api/outbox", "/console/api/followups", "/console/api/suggestions",
+        "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
