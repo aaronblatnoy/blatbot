@@ -264,10 +264,8 @@ def failure_message(summary: str, status: Dict[str, Any]) -> str:
         text = f"{status.get('error') or ''} {status.get('final_status') or ''}"
         reset = _reset_time(text)
         if reset:
-            clause = f"I've hit a usage limit and can't run anything until {reset}."
-        else:
-            clause = "I've hit a usage limit and can't run anything right now."
-        return f"{clause} I'll need you to try again after that."
+            return f"The usage limit is reached; it lifts at {reset}. This runs once it has."
+        return "The usage limit is reached. This runs once it lifts."
     own = run_own_explanation(status)
     if own:
         # The run itself stopped and said why (a name it could not match, a detail
@@ -287,8 +285,8 @@ def same_limit_message(status: Dict[str, Any]) -> str:
     time when the status gives one."""
     reset = usage_limit_reset_text(status)
     if reset:
-        return f"Same limit. I can't run that until {reset}."
-    return "Same limit. I can't run that right now."
+        return f"Same limit; it lifts at {reset}."
+    return "Same limit; it has not lifted yet."
 
 
 def success_message(result: str) -> str:
