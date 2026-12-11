@@ -417,6 +417,8 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     return (title[:1].upper() + title[1:]) if title else ""
 
 
+_FIRST_PERSON_REFUSAL = re.compile(r"\b(?:can'?t|cannot|can not|couldn'?t|could not|unable to|won'?t be able)\b", re.I)
+_PROFANE = re.compile(r"\b(?:fuck\w*|shit\w*|bitch\w*|asshole\w*|dick\w*|cunt\w*|nigg\w*|fag\w*|retard\w*|bastard\w*|damn\w*|crap\w*|piss\w*)\b", re.I)
 _RAW_SHAPE = re.compile(r"^(?:fatal|error|warning|hint|remote|npm ERR!|ERR!)\b|\bplease make sure\b|\bsee (?:the )?(?:above|log)\b", re.I)
 
 
@@ -468,10 +470,25 @@ def failure_line(text: Any) -> str:
     t = _LEAD_FAIL.sub("", t)
     for sent in sentences(" ".join(t.split())):
         sent = _LEAD_FAIL.sub("", sent).strip()
-        if 12 <= len(sent) <= 200 and not _CODE_MARKERS.search(sent) and not _RAW_SHAPE.search(sent) and \
+        if 12 <= len(sent) <= 110 and not _CODE_MARKERS.search(sent) and not _RAW_SHAPE.search(sent) and \
+                not _FIRST_PERSON_REFUSAL.search(sent) and not _PROFANE.search(sent) and \
                 sum(c in "()[]{}=;_/\\" for c in sent) <= 2:
             return sent if sent.endswith(_TERMINAL[:4]) else sent.rstrip(",;:") + "."
     return DID_NOT_FINISH
+
+
+_RESTART = re.compile(r"^\s*Interrupted by a restart\b", re.I)
+
+
+def failure_event_line(text: Any) -> str:
+    """The one plain sentence for a ledger entry of a failed run: the run's own result after " -> ", never the
+    words the person typed; a run a restart cut off says so."""
+    raw = str(text or "")
+    if _RESTART.match(raw):
+        return "A restart stopped it."
+    if " -> " in raw:
+        raw = raw.split(" -> ", 1)[1]
+    return failure_line(raw)
 
 
 # ---------------------------------------------------------------- a whole read model

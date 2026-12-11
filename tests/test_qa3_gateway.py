@@ -180,3 +180,17 @@ def test_code_keeps_its_indentation_inside_a_fence():
     out = c.clean_text(body, code=True)
     assert "    return a + b" in out and out.endswith("done now")
     assert "return a + b" in c.clean_data({"text": body})["text"] and "    return a + b" in c.clean_data({"text": body})["text"]
+"""A failed line in a thread (QA pass 3, follow-up): one plain sentence of the run's own result, never the person's words."""
+from inkbox_claude.gate import cleantext as c
+
+
+def test_a_failed_ledger_line_is_the_runs_result_in_plain_words():
+    assert c.failure_event_line("Interrupted by a restart: fuck bro blatbot youre selling") == "A restart stopped it."
+    assert c.failure_event_line("And going forward, um... can you set it up -> I can't make this change: setting Tech & SI's WhatsApp "
+                                "chat mode requires the chat-admin tool, which isn't in this task's granted access") == c.DID_NOT_FINISH
+    assert c.failure_event_line("Reply to Dana -> Please make sure you have the correct access rights and the repository exists.") == \
+        "Could not open that repository."
+    assert c.failure_event_line("deploy -> The calendar service did not answer in time, so nothing was booked") == \
+        "The calendar service did not answer in time, so nothing was booked."
+    for bad in ("I can't act on this request currently.", "fuck this is not working at all today", "x " * 80):
+        assert c.failure_line(bad) == c.DID_NOT_FINISH, bad
