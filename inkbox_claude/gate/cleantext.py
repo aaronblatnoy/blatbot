@@ -286,9 +286,11 @@ def _drop_tools(text: str) -> str:
     return _TOOL_NAME.sub(swap, text)
 
 
-def strip_wrappers(text: Any, ids: bool = True) -> str:
+def strip_wrappers(text: Any, ids: bool = True, code: bool = False) -> str:
     """Blatbot's own plumbing out of a text: routing headers, reply headers and counters, the
-    image-description wrapper (a plain "Photo" stays), run receipts, raw tool names and its own prompts."""
+    image-description wrapper (a plain "Photo" stays), run receipts, raw tool names and its own prompts.
+    Fenced code is removed (a title, a failure line) unless `code` keeps it (a message's own body, where the
+    console draws it as a code block, or as a JSON mark when it is machine output)."""
     raw = str(text or "")
     if not raw:
         return ""
@@ -314,7 +316,8 @@ def strip_wrappers(text: Any, ids: bool = True) -> str:
     raw = _IMAGE_SHOWS.sub("", raw)
     if re.search(r"\[photo,\s*image file:", raw, re.I):
         raw = re.sub(r"\[photo,\s*image file:[\s\S]*$", PHOTO, raw, flags=re.I)
-    raw = _FENCED.sub("", raw)
+    if not code:
+        raw = _FENCED.sub("", raw)
     raw = _TRACE_LINE.sub("", raw)
     raw = plain_write_result(raw)
     raw = re.sub(r"(?m)^[ \t]*Successfully\s+\w+[^\n]*$", lambda m: plain_result(m.group(0)), raw)
@@ -326,10 +329,11 @@ def strip_wrappers(text: Any, ids: bool = True) -> str:
     return _BLANKS.sub("\n\n", raw).strip()
 
 
-def clean_text(text: Any, ids: bool = True) -> str:
+def clean_text(text: Any, ids: bool = True, code: bool = False) -> str:
     """A text for the screen: wrappers out, then secrets masked. Never shortened. `ids=False` keeps
-    anything that looks like an identifier (a field a page uses to find a row)."""
-    return mask_secrets(strip_wrappers(text, ids=ids))
+    anything that looks like an identifier (a field a page uses to find a row); `code=True` keeps fenced
+    code (a message body)."""
+    return mask_secrets(strip_wrappers(text, ids=ids, code=code))
 
 
 # ---------------------------------------------------------------- whole pieces
@@ -473,6 +477,7 @@ FAILURE_KEYS = frozenset({"error", "last_error", "failure_reason", "result_line"
 PROSE_KEYS = frozenset({"title", "session_title", "display_title", "summary", "note", "text", "preview", "result", "body",
                         "question", "error", "last_error", "original_message", "detail", "waiting_on", "last_note", "reason",
                         "why", "goal", "message", "prompt", "description", "answer", "reply", "headline"})
+BODY_KEYS = frozenset({"text", "body", "preview", "result", "reply", "answer", "message"})   # fenced code in these is kept
 _ID_KEY = re.compile(r"(?:^|_)ids?$|^(?:lane|session|client_id|kind|state|status|surface|mode|slug|chat|channel|sender_key|workstream)$", re.I)
 _SKIP_KEYS = frozenset({"id", "key", "tool", "tools", "scopes", "scope", "url", "href", "path", "token", "ticket", "cron", "tz", "timezone", "email", "phone"})
 
@@ -488,7 +493,7 @@ def clean_data(value: Any, key: str = "", failed: bool = False) -> Any:
             return clean_title(value) or mask_secrets(value)
         if key in FAILURE_KEYS or (failed and key == "text"):
             return failure_line(value) if value.strip() else value
-        t = clean_text(value, ids=key in PROSE_KEYS)
+        t = clean_text(value, ids=key in PROSE_KEYS, code=key in BODY_KEYS)
         if key in ("summary", "note", "waiting_on", "last_note", "headline", "goal", "preview", "result"):
             t = uncut(t)
         return t

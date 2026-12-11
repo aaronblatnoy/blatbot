@@ -1415,7 +1415,7 @@ def message_texts(store: Store, inbox_ids: List[int], outbox_ids: List[int]) -> 
     def clean(text: str) -> str:
         if macfiles._PHI.search(text):
             return "[withheld]"
-        return cleantext.clean_text(text)
+        return cleantext.clean_text(text, code=True)
     return {k: {str(i): clean(t) for i, t in rows.items()} for k, rows in got.items()}
 
 

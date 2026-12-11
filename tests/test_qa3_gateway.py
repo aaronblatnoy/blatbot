@@ -163,3 +163,13 @@ def test_a_waiting_line_says_what_it_waits_on():
     assert console_ws.waiting_text({"status_json": "{}", "summary": ""}, "Dana") == "Dana's reply"
     assert console_ws.waiting_text({"status_json": "{}", "summary": "Send the deck to Dana."}, "nobody") == "Send the deck to Dana."
     assert console_ws.waiting_text({"status_json": "{}", "summary": ""}, "") == ""
+
+
+def test_fenced_code_in_a_message_body_is_kept_for_the_page_and_removed_from_titles_and_failures():
+    body = "Here it is:\n```json\n{\"node_id\": \"MDQ6VXNlcjE=\", \"login\": \"octo\"}\n```\nand code:\n```python\nprint(1)\n```"
+    assert "```json" in c.clean_text(body, code=True) and "print(1)" in c.clean_text(body, code=True)
+    assert "```" not in c.clean_text(body)                       # a title or a failure line never carries it
+    out = c.clean_data({"rows": [{"text": body, "summary": body}]})
+    assert "```json" in out["rows"][0]["text"]                   # a message body keeps it
+    assert "```" not in out["rows"][0]["summary"]
+    assert "print(1)" not in c.clean_title(body)
