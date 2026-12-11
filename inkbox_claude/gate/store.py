@@ -598,8 +598,22 @@ def _task_text(text: Any) -> str:
     """A task title or summary in the person's own words: never the bridge's group routing
     label or its policy lines, including a label cut off before its closing bracket."""
     from . import ownertext
+    from . import cleantext
     out = " ".join(ownertext.scrub(ownertext.strip_group_tag(str(text or "")), ids=False).split())
-    return re.sub(r"^\s*\[(?:telegram|imessage|sms|whatsapp) group:[^\]]*\]\s*", "", out, flags=re.I).strip()
+    out = re.sub(r"^\s*\[(?:telegram|imessage|sms|whatsapp) group:[^\]]*\]\s*", "", out, flags=re.I).strip()
+    # A secret someone typed never lands in a title or summary, and the reply header or image wrapper
+    # of a message is not part of what it is called.
+    return cleantext.clean_text(out).replace("\n", " ").strip()
+
+
+def _cut_words(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` characters at a word boundary, never mid-word."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if text[limit:limit + 1].strip():
+        cut = cut.rsplit(" ", 1)[0] if " " in cut else cut
+    return cut.rstrip(" ,;:-")
 
 
 @dataclass
@@ -1082,8 +1096,11 @@ class Store:
                         self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
             if self._is_pg:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS waiting_on TEXT NOT NULL DEFAULT ''")
+                self._db.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS display_title TEXT NOT NULL DEFAULT ''")
             elif "waiting_on" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN waiting_on TEXT NOT NULL DEFAULT ''")
+            if not self._is_pg and "display_title" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
+                self._db.execute("ALTER TABLE tasks ADD COLUMN display_title TEXT NOT NULL DEFAULT ''")
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_task_latest ON requests(task_id, id DESC)")
             self._db.commit()
             # A failed inbox upgrade must still leave the gate able to take messages.
@@ -4567,7 +4584,7 @@ class Store:
     def create_task(self, title: str, participants: Optional[List[Any]] = None) -> Dict[str, Any]:
         """Start a task. ``participants`` is a list of (raw_key, display) pairs or bare strings."""
         now = time.time()
-        title = _task_text(title)[:160] or "Untitled task"
+        title = _cut_words(_task_text(title), 160) or "Untitled task"
         with self._lock:
             cur = self._db.execute(
                 "INSERT INTO tasks(key,display,title,state,created_at,updated_at) VALUES('','',?,?,?,?)",
@@ -4804,9 +4821,29 @@ class Store:
             self.reindex_task(tid)
         return len(ids)
 
+    def fill_display_titles(self, rows: List[Dict[str, Any]]) -> None:
+        """Give each task row its clean short title (display_title), working it out once from the
+        title and summary and keeping it, so a list never recomputes it. The row's `title` is replaced
+        by it: the raw first message stays in the ledger."""
+        from . import cleantext
+        todo = []
+        for row in rows:
+            if not row:
+                continue
+            shown = str(row.get("display_title") or "")
+            if not shown:
+                shown = cleantext.clean_title(row.get("title"), row.get("summary")) or "Task"
+                todo.append((shown, int(row["id"])))
+            row["title"] = shown
+        if todo:
+            with self._lock:
+                for shown, tid in todo:
+                    self._db.execute("UPDATE tasks SET display_title=? WHERE id=? AND COALESCE(display_title,'')=''", (shown, tid))
+                self._db.commit()
+
     def set_task_summary(self, task_id: int, summary: str) -> None:
         """The router's own plain-language description of where the task stands."""
-        summary = _task_text(summary)[:400]
+        summary = _cut_words(_task_text(summary), 400)
         if not summary:
             return
         with self._lock:
@@ -4816,7 +4853,7 @@ class Store:
 
     def set_task_title(self, task_id: int, title: str) -> None:
         """Rename a task (the reply writer named it after it was created from the message)."""
-        title = _task_text(title)[:160]
+        title = _cut_words(_task_text(title), 160)
         if not title:
             return
         with self._lock:
@@ -5171,7 +5208,7 @@ class Store:
             sets, args = ["updated_at=?"], [now]
             if state:
                 sets.append("state=?"); args.append(state)
-            title = _task_text(title)[:160] if title else ""
+            title = _cut_words(_task_text(title), 160) if title else ""
             if title:
                 sets.append("title=?"); args.append(title)
             args.append(task_id)
