@@ -39,3 +39,28 @@ def test_list_previews_keep_their_line_breaks(tmp_path):
     want = "⚙ Host · admin show access\nI would show the access settings.\n\n↩ Install chrome · 9:47 PM"
     assert api.inbox_view(store)["lanes"][0]["events"][0]["preview"] == want
     assert api.outbox_view(store)["rows"][0]["preview"] == want
+
+
+def test_inbox_names_who_said_a_group_message_and_what_it_replies_to(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    tag = "[telegram group: Team | from: {} | your reply goes to the whole group; answer only what was asked of you]\n"
+    store.insert_inbox_event("tg:-1", "tg", "e1", "telegram", tag.format("Sean Parnell") + "hi how is your day", {})
+    store.insert_inbox_event("tg:-1", "tg", "e2", "telegram", tag.format("Aaron Blatnoy") + "lighting a fire", {})
+    reply = ("--- THE MESSAGE THIS REPLIES TO: Blatbot (a bot) ---\n1/6 Prospecting emails going out.\nMore of the card\n"
+             "--- END OF THE REPLIED-TO MESSAGE ---\npush this")
+    store.insert_inbox_event("tg:1", "tg", "e3", "telegram", reply, {}, lane="owner")
+    events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
+    sean = events["hi how is your day"]
+    assert sean["from"] == "Sean Parnell" and sean["own"] is False
+    mine = events["lighting a fire"]
+    assert mine["from"] == "" and mine["own"] is True
+    assert events["push this"]["quote"] == "1/6 Prospecting emails going out."
+
+
+def test_outbox_says_how_a_thread_draws_each_row(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    store.add_outbox("c1", "t", "telegram", "Draft: hello", {}, "approval")
+    store.add_outbox("c1", "quiet:x", "quiet", "A note kept, not sent", {}, "proactive")
+    store.add_outbox("c1", "t", "telegram", "Sure.", {}, "reply")
+    got = {r["preview"]: r["shown_as"] for r in api.outbox_view(store)["rows"]}
+    assert got == {"Draft: hello": "ask", "A note kept, not sent": "quiet", "Sure.": "message"}
