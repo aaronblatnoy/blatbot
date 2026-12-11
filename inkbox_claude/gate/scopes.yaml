@@ -213,7 +213,27 @@ systems:
     requires: mac_link
     always:
     - mac_files_read
-    leaves: {}
+    leaves:
+      mac_files_change:
+        question: 'Change files or folders on Aaron''s Mac: make a folder, save or write a file, rename, move,
+          copy, tidy, or delete (to the Trash) (''make a folder for X'', ''save this on my desktop'', ''rename the
+          deck'', ''move the PDFs into the project folder'', ''clean up my downloads'', ''delete that file'').'
+        grants:
+        - mac_files_write
+  mac_computer:
+    description: 'Aaron''s Mac itself, live: run a command there (''run the tests in my project'', ''what''s the git
+      status of X'', ''how big is my downloads folder'', ''convert this with ffmpeg'', ''use my computer'', ''do it on
+      my Mac'') or open a file or app on it in the background (''open the deck in Keynote''). Sandboxed: no network,
+      no sending, never quits or takes over his apps. Not the server (that is server), not his Claude sessions.'
+    requires: mac_control_link
+    always:
+    - mac_shell
+    - mac_files_read
+    leaves:
+      mac_computer_files:
+        question: 'Also change files or folders there (make, write, move, rename, copy, delete to the Trash).'
+        grants:
+        - mac_files_write
   mac_messages:
     description: 'Aaron''s own Messages on his Mac, live: his iMessage and SMS texts with friends, family and
       anyone else (''read my texts'', ''what did mom text me'', ''search my messages for'', ''my iMessages'', ''who
@@ -1183,6 +1203,46 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__mac_files
+  mac_files_write:
+    description: 'change files and folders on Aaron''s own Mac (his home folder): make folders, write or add to text
+      files, move, rename, copy, and delete to the Trash (never erased). Nothing is replaced: an overwrite keeps the
+      old version in the Trash, and a move or copy onto an existing name is refused. Never writes in Documents,
+      ~/Library, hidden folders, .git folders, secrets or anything that may hold patient data. Aaron only (never
+      granted to anyone else). Not Drive, not the server.'
+    label: 'change files on your Mac'
+    ask: 'change files on your Mac'
+    synonyms:
+    - make a folder on my mac
+    - save it on my desktop
+    - rename the file
+    - move the files
+    - organize my downloads
+    - delete the file
+    - write a file on my computer
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_files_write
+  mac_shell:
+    description: 'run a command on Aaron''s own Mac (a shell command line in a folder under his home, sandboxed: no
+      network, no sending, writes only in his home and never in Documents, cannot read hidden folders, ~/Library,
+      secrets or anything that may hold patient data; never rm, sudo, kill, open, osascript, curl, ssh or git push),
+      and open a file or app there in the background, never brought to the front. Aaron only (never granted to
+      anyone else). Not the server.'
+    label: 'run commands on your Mac'
+    ask: 'run commands on your Mac'
+    synonyms:
+    - run it on my mac
+    - use my computer
+    - run the tests on my laptop
+    - open it on my mac
+    - terminal on my mac
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_shell
   mac_messages_read:
     description: 'read Aaron''s own Messages on his Mac (iMessage and SMS): his recent chats, one chat''s messages,
       a search of his texts, and his contacts'' names, numbers and emails. Read-only: never sends, marks read or

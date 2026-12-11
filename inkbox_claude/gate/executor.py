@@ -816,6 +816,10 @@ class Executor:
                 # Files on Aaron's own Mac: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=hosttools.MAC_FILES_REFUSAL)
+            if tool_name in hosttools.MAC_CONTROL_TOOLS and not owner_asked:
+                # Changing Aaron's own Mac: only the verified commander's own run, whatever scope it holds.
+                denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
+                return PermissionResultDeny(message=hosttools.MAC_CONTROL_REFUSAL)
             if tool_name in ("mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read") and not owner_asked:
                 # His files and his Claude sessions: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})

@@ -448,6 +448,21 @@ def client(host: str = "black-sky") -> int:
                       f"ok={res.get('ok')}", file=sys.stderr, flush=True)
                 say({"type": "result", "id": req.get("id"), **res})
                 return
+            if req.get("kind") == "control":
+                # A change on this Mac (macctl.py): files, a sandboxed command, opening something in the background.
+                # Refused unless this Mac switched it on (control.on). Logged by operation and outcome only.
+                try:
+                    try:
+                        from . import macctl   # type: ignore[attr-defined]
+                    except ImportError:
+                        import macctl  # type: ignore[no-redef]
+                    res = macctl.handle(req)
+                except Exception as exc:   # report, never swallow
+                    res = {"ok": False, "reason": f"The Mac could not do that ({type(exc).__name__})."}
+                print(f"{_now_iso()} {req.get('id')} control {str(req.get('op') or '')[:12]} ok={res.get('ok')}",
+                      file=sys.stderr, flush=True)
+                say({"type": "result", "id": req.get("id"), **res})
+                return
             if req.get("kind") == "work":
                 # A Claude session's turns, a file it made, or continuing it (ccwork.py). Logged by operation
                 # and outcome only: never a path's contents, a turn or any words.
