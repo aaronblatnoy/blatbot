@@ -933,6 +933,9 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         phrase = re.sub(r"^Before I do this, I need your yes[.:]?\s*", "", phrase or "").strip()
         if phrase and not phrase.lower().startswith("i would"):
             phrase = "I would " + phrase[0].lower() + phrase[1:]
+        if phrase:
+            from . import blob
+            phrase = blob.restructure(phrase)    # a long list of things is a lead line and bullets
         d = {"kind": _system(tool), "who": _system(tool) + " · " + short.replace("_", " "), "fields": [],
              "content": phrase}
     icon = ICONS.get(str(d["kind"]), "⚙️")

@@ -195,3 +195,19 @@ def preseed_pg_schema(
 import sys  # noqa: E402
 
 sys.modules["_blatbot_tests_conftest"] = sys.modules[__name__]
+
+
+import pytest as _pytest
+
+
+@_pytest.fixture(autouse=True)
+def _no_real_model_calls(monkeypatch, request):
+    """The fast tool-less model (prepare.ask_model) is never really called from a test: a message
+    that needs a model rewrite (gate/blob.py, gate/grouppost.py) falls back to its code path."""
+    if request.module.__name__.endswith("test_prepare"):
+        return        # it tests ask_model itself
+    from inkbox_claude.gate import prepare
+
+    async def _unavailable(system, prompt):
+        raise RuntimeError("no model in tests")
+    monkeypatch.setattr(prepare, "ask_model", _unavailable)

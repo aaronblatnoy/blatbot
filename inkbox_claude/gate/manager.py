@@ -2783,7 +2783,8 @@ class GateSession:
                 self.inbound_id = inbound_id
             return await self._route_and_act(body)
 
-    async def notify_failure(self, message: str, note: str, inbound_id: Optional[int] = None) -> bool:
+    async def notify_failure(self, message: str, note: str, inbound_id: Optional[int] = None, *,
+                             owner_words: bool = False) -> bool:
         """A failed request's message to the person is always the wording.py text, exactly
         as written -- never phrased or rewritten by a model (the raw status in `note`
         still lands on the ledger/log, just never in front of a person). Same per-inbound
@@ -2807,6 +2808,14 @@ class GateSession:
                 logger.info("[gate %s] inbound #%s already acknowledged; no still-working note",
                             self.chat_id, self.inbound_id)
                 return True
+            if owner_words and role == "answer":
+                # Aaron's own request, ended on the run's closing text: the same pipeline as any reply
+                # (reply style, id filter, whole sentences, ask-not-can't wording).
+                rid = _request_id_from_note(note)
+                origin = self.m.store.get_request(rid) if rid else None
+                ctx = ownertext.strip_ids(getattr(origin, "original_message", "") or "")
+                return await self.send_to_sender(message, role=role,
+                                                 extra_meta={"_owner_reply": True, "_ask_context": ctx})
             return await self.send_to_sender(message, role=role)
 
     async def deliver_run_text(self, text: str, note: str, inbound_id: Optional[int] = None) -> bool:
@@ -3241,6 +3250,10 @@ class GateSessionManager:
             keep = "•·" if owner_reply else ""
             text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) in keep else "",
                                              text).replace(" \n", "\n")
+        if not exact and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
+            # No blob of text in anything he reads (2026-12-10): restructured here, never cut.
+            from . import blob
+            text = await blob.ensure(text)
         context = str(meta.pop("_ask_context", "") or "")
         if owner_reply:
             # Missing something only he can give: the message is the question (askwords.py). Wording that
@@ -3268,6 +3281,20 @@ class GateSessionManager:
             logger.warning("[gate] refused a %s send to %s: request #%s was stopped by Aaron",
                            mode, target, running_for)
             return None
+        if (running_for is not None and not hold_exempt and not exact and mode != "voice"
+                and not self._is_owner_target(target, meta)):
+            from . import grouppost
+            if grouppost.is_group_target(target, meta):
+                origin = self.store.get_request(running_for)
+                if origin is not None and not origin.schedule_id and not self._asked_by_owner(origin):
+                    # A reply to a group about someone's request is short, for the one who asked, and has
+                    # no working notes in it. It is rewritten once to pass; if it still does not, it is
+                    # not sent and Aaron is told (grouppost.py).
+                    ok_to_post, fixed = await grouppost.ensure(text, origin.sender_name or "")
+                    if not ok_to_post:
+                        await self.group_reply_unsent(origin, target, meta, fixed)
+                        return HELD_FOR_AARON
+                    text = fixed
         if (running_for is not None and not hold_exempt and mode != "voice"
                 and bool(_settings.get("GATE_HOLD_SENDS_TO_OTHERS"))
                 and not self._is_owner_target(target, meta)):
@@ -4784,7 +4811,7 @@ class GateSessionManager:
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=q, limit=200, handle=ownertext.reply_handle(req.id, answer=True))
 
-    async def handle_ask(self, req: Request, status: Dict[str, Any]) -> None:
+    async def handle_ask(self, req: Request, status: Dict[str, Any], *, notify_sender: bool = True) -> None:
         """A run asked Aaron something (ask_aaron, always deferred). Park the request with
         its saved session and text him the question; his "#id <answer>" comes back
         through the inbox to decide_request, which resumes that same call with it."""
@@ -4804,11 +4831,68 @@ class GateSessionManager:
             self._arm_reminder(req)
         # Past the limit the question just stays open as a card: it can be answered later, and nothing
         # more is said about it (no reminder, no note that it was asked before).
-        if not owner:
+        if not owner and notify_sender:
             try:
                 await self.get(req.chat_id).send_to_sender(HANDOFF_LINE, role="access_wait")
             except Exception as exc:
                 logger.warning("[gate] #%s could not send the waiting notice: %s", req.id, exc)
+
+    @staticmethod
+    def _owner_only_fallback(status: Dict[str, Any]) -> bool:
+        """A run that ended without sending, ending quietly or asking, for someone else's request:
+        its closing text never goes to them (or their group). The one exception is the plain
+        still-working and usage-limit lines, which are fixed wording and not the run's own words."""
+        if status.get("timed_out") or wording.is_usage_limit_failure(status):
+            return False
+        if status.get("outcome") is not None and outcomes.enabled():
+            return True       # it chose none of the three endings (or sent to others but not to them)
+        return bool(wording.run_own_explanation(status))     # closing text, whatever else is known
+
+    async def group_reply_unsent(self, origin: Request, target: str, meta: Dict[str, Any], draft: str) -> None:
+        """A group reply that did not pass the group check even after one rewrite: not sent;
+        Aaron is told, in his own chat, with the draft."""
+        label = self._recipient_label(target, meta)
+        logger.warning("[gate] #%s: a reply to %s did not pass the group check; not sent", origin.id, label)
+        self.task_note(origin, "request", f"A reply to {label} did not pass the group check and was not sent.",
+                       state="open")
+        body = (f"Not posted to {label}: the reply did not read right for the group.\n"
+                f"{ownertext.quote(ownertext.strip_ids(draft), limit=300)}")
+        await self.send_to_approver(body, kind="notice", update_key=f"unsent:{origin.id}", topic="others")
+
+    async def owner_fallback(self, req: Request, status: Dict[str, Any], closing: str, ok: bool) -> None:
+        """A run for someone else ended without choosing how (no send, no nothing_to_send, no ask).
+        Its closing text is the run's note to itself, so it goes to Aaron only, in his own chat: a
+        short status in the reply style, then, when a decision is needed, one question with up to four
+        buttons (ask_aaron's options). The group or person who asked gets nothing from this."""
+        from . import blob, buildreq
+        who = self._ask_who(req) or "Someone"
+        first = who.split()[0]
+        text = ownertext.strip_ids(str(closing or "")).strip()
+        # The run's own opener ("I've stopped. Here's where things stand:") is not a status.
+        text = re.sub(r"^\s*(?:I(?:'ve| have) stopped\.?\s*)?(?:Here(?:'s| is) where things stand:?\s*)?", "", text).strip()
+        paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+        question = ""
+        if paras and (paras[-1].rstrip().endswith("?") or re.search(r"\b(tell me|let me know|how you want|want me to)\b",
+                                                                       paras[-1], re.I)) and len(paras) > 1:
+            question = paras.pop()
+        needs = (not ok) or bool(question) or "?" in text
+        body = await blob.ensure("\n\n".join(paras) or text)
+        head = ownertext.one_line(who + (f", {self._ask_group(req)}" if self._ask_group(req) else ""))
+        status_text = f"{head}\n\nNothing was posted to them. Where it ended:\n{body}"
+        await self.send_to_approver(status_text, kind="notice", update_key=f"result:{req.id}", topic="others")
+        self.task_note(req, "request", "Ended without choosing how to answer; the result went to Aaron only.",
+                       state="waiting_aaron" if needs else "done")
+        if not needs:
+            return
+        said = blob.sentences(question)
+        sentence = said[-1] if said else ""
+        q = ownertext.one_line(sentence, 140) if "?" in sentence else f"What should I do next for {first}?"
+        options = ([f"Tell {first} what was done", "Try again", "Leave it"] if not ok else
+                   [f"Tell {first} what was done", "Leave it"])[:4]
+        ask_status = {**status, "deferred": {"kind": "ask", "id": f"fallback-{req.id}", "session_id": "",
+                                              "input": {"question": q}},
+                      "ask": {"question": q, "kind": "input", "options": options}}
+        await self.handle_ask(req, ask_status, notify_sender=False)
 
     async def _ended_by_its_own_choice(self, req: Request, status: Dict[str, Any], session: "GateSession",
                                        title: str, message: str, from_aaron: bool) -> bool:
@@ -6477,6 +6561,11 @@ class GateSessionManager:
                 await self._ended_by_its_own_choice(req, status, session, title, message,
                                                     self._is_owner_request(req))):
             return
+        if not self._is_owner_request(req) and self._owner_only_fallback(status):
+            # Someone else's request that ran past the live budget and ended without choosing how: the
+            # run's closing text goes to Aaron only (owner_fallback), never to them or their group.
+            await self.owner_fallback(req, status, message, ok)
+            return
         previous_kind = getattr(session, "_outbox_kind", "reply")
         session._outbox_kind = "late_result"
         try:
@@ -6885,7 +6974,8 @@ class GateSessionManager:
                     if not replied:
                         await self.send_to_approver(same_limit)
                 else:
-                    replied = await session.notify_failure(message, note, inbound_id=req.inbound_id)
+                    replied = await session.notify_failure(message, note, inbound_id=req.inbound_id,
+                                                           owner_words=bool(wording.run_own_explanation(status)))
                     if not replied and not status.get("timed_out"):
                         # A run past its live budget still answers where it was asked; its
                         # "still working" note never moves to his private chat (2026-12-09).
@@ -6920,6 +7010,21 @@ class GateSessionManager:
                     await self.send_to_approver(self.result_notice(req, title, message, ok=True, own=True))
             finally:
                 session.typing_stop()
+            return ""
+        if self._owner_only_fallback(status):
+            # Someone else's request ended without choosing how (no send, no nothing_to_send, no ask).
+            # Its closing text is the run's note to itself: it goes to Aaron only, never to them or
+            # their group (2026-12-10, the Corgi NYC team chat).
+            try:
+                await self.owner_fallback(req, status, message, ok)
+            finally:
+                session.typing_stop()
+            if meanwhile:
+                try:
+                    await session.handle_followup(meanwhile[-1]["text"], inbound_id=meanwhile[-1]["id"],
+                                                  request_id=req.id)
+                except Exception:
+                    logger.exception("[gate] follow-up after #%s failed", req.id)
             return ""
         # Someone else's request: short status to Aaron, and the router may
         # tell the sender the outcome -- except on failure, which is always
