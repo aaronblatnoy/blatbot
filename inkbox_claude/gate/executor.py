@@ -541,6 +541,7 @@ class Executor:
         self._quota_until: Optional[float] = None
         self._quota_reset_text: Optional[str] = None
         self._quota_window: Optional[str] = None
+        self._quota_reset_at: Optional[float] = None
         self._quota_loaded = False
         # request id -> messages that arrived while that request runs, fed into the same
         # session as further user turns (see steer()). None in the queue closes the input.
@@ -668,6 +669,7 @@ class Executor:
             self._quota_until = until
             self._quota_reset_text = saved.get("reset") or None
             self._quota_window = str(saved.get("window") or "") or None
+            self._quota_reset_at = float(saved.get("reset_at") or 0) or None
 
     def _persist_quota(self) -> None:
         store = self._quota_store()
@@ -676,7 +678,7 @@ class Executor:
         try:
             if self._quota_until is not None:
                 store.set_setting(QUOTA_STATE_KEY, json.dumps({"until": self._quota_until, "reset": self._quota_reset_text,
-                                                              "window": self._quota_window}))
+                                                              "window": self._quota_window, "reset_at": self._quota_reset_at}))
             else:
                 store.clear_setting(QUOTA_STATE_KEY)
         except Exception:  # noqa: BLE001
@@ -687,22 +689,33 @@ class Executor:
         hours, so a limit that was raised early is found again; half an hour when it named none). The window is the
         reset time itself, so one stretch of the limit is one window however often it is probed."""
         self._load_quota()
-        until = quota_reset_epoch(reset_time, now) or now + QUOTA_COOLDOWN_SECONDS
+        reset_at = quota_reset_epoch(reset_time, now)
+        until = reset_at or now + QUOTA_COOLDOWN_SECONDS
         until = min(max(until, now + 60), now + 6 * 3600)
         fresh = self._quota_until is None or self._quota_until <= now
         self._quota_until = until
         self._quota_reset_text = reset_time
+        self._quota_reset_at = reset_at
         if fresh or not self._quota_window:
             self._quota_window = str(reset_time or int(now))
         self._persist_quota()
 
-    def clear_quota(self) -> None:
-        """The limit is over (a run succeeded, the reset time passed, or Aaron said run them now)."""
+    def clear_quota(self, *, new_window: bool = True) -> None:
+        """The limit is over (a run succeeded, the reset time passed, or Aaron said run them now). `new_window` False
+        keeps what Aaron was told, for a cooldown that lapsed before the reset time (the next probe meets the same
+        limit again and is not announced again)."""
         self._quota_loaded = True
         self._quota_until = None
         self._quota_reset_text = None
         self._quota_window = None
+        self._quota_reset_at = None
         self._persist_quota()
+        store = self._quota_store()
+        if new_window and store is not None:
+            try:
+                store.clear_setting("USAGE_LIMIT_TOLD_WINDOW")
+            except Exception:  # noqa: BLE001
+                pass
 
     def note_success(self) -> None:
         if self._quota_until is not None:
@@ -716,7 +729,7 @@ class Executor:
             return {"state": "exhausted", "reset_time": self._quota_reset_text, "until": self._quota_until,
                     "window": self._quota_window}
         if self._quota_until is not None:
-            self.clear_quota()
+            self.clear_quota(new_window=self._quota_reset_at is None or self._quota_reset_at <= time.time() + 1)
         return {"state": "ok"}
 
     async def _continue_after_timeout(self, req: Request, go_task: asyncio.Future,

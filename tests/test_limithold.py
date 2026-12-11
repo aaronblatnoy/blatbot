@@ -214,9 +214,16 @@ def test_a_dated_reset_time_and_one_window_for_one_stretch_of_the_limit(tmp_path
     m.executor.note_quota_hit(now, "Dec 14, 9pm (America/New_York)")
     first = m.executor.quota_state()
     assert first["state"] == "exhausted" and first["until"] <= now + 6 * 3600 + 1, "probed again within six hours"
-    m.executor.clear_quota()                       # the cooldown lapsed; the probe meets the same limit again
+    m.executor.clear_quota(new_window=False)       # the cooldown lapsed before the reset time; the probe meets the same limit
     m.executor.note_quota_hit(now + 7 * 3600, "Dec 14, 9pm (America/New_York)")
     assert m.executor.quota_state()["window"] == first["window"], "the same stretch of the limit is the same window"
+    # a window that really ended is forgotten: the next limit with the same reset time is told again
+    run(limithold.hold(m, ask(m), LIMIT, FakeSession()))
+    assert len(m.sent) == 1
+    m.executor.clear_quota()
+    m.executor.note_quota_hit(now + 9 * 3600, "Dec 14, 9pm (America/New_York)")
+    run(limithold.hold(m, ask(m), LIMIT, FakeSession()))
+    assert len(m.sent) == 2
 
 
 def test_nothing_said_about_the_limit_says_cant():
