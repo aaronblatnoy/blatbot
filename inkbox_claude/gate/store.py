@@ -2031,7 +2031,7 @@ class Store:
         with self._lock:
             rows = self._db.execute(
                 "SELECT id,chat_id,lane,source,kind,mode,status,attempts,error,created_at,"
-                "started_at,finished_at,substr(body,1,240) AS preview,length(body) AS chars "
+                "started_at,finished_at,substr(body,1,2000) AS preview,length(body) AS chars "
                 "FROM inbox_events ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
 

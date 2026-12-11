@@ -1371,10 +1371,14 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
         entry["counts"][status] = entry["counts"].get(status, 0) + 1
         entry["last_at"] = max(entry["last_at"], float(r.get("created_at") or 0))
         kind = str(r.get("kind") or "message")
+        said = {"from": "", "own": lane in ("owner", "console:owner"), "quote": "", "text": str(r.get("preview") or "")}
+        if kind == "message":
+            said = _who_said(r.get("preview"), owner_lane=said["own"], lane_label=entry["label"])
         entry["events"].append({
             "id": r["id"], "status": status, "kind": kind, "kind_label": _INBOX_KIND_WORDS.get(kind, kind.title()),
             "surface": _surface_word(r.get("mode")), "where": label(str(r.get("chat_id") or "")),
-            "preview": _preview_lines(r.get("preview")), "attempts": r.get("attempts") or 0,
+            "from": said["from"], "own": said["own"], "quote": said["quote"],
+            "preview": _preview_lines(said["text"][:240]), "attempts": r.get("attempts") or 0,
             "error": r.get("error") or "", "created_at": r.get("created_at"), "chars": r.get("chars") or 0,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
         })
@@ -1399,6 +1403,39 @@ def _mark_held(store: Store, lanes: Dict[str, Dict[str, Any]]) -> None:
             max(candidates, key=lambda e: float(e.get("created_at") or 0))["held"] = True
 
 
+_REPLY_BLOCK = re.compile(r"-{2,}\s*THE MESSAGE THIS REPLIES TO:[^\n]*\n(?P<quoted>.*?)(?:-{2,}\s*END OF THE REPLIED-TO MESSAGE[^\n]*?-{2,}|$)", re.I | re.S)
+
+
+def _owner_names() -> List[str]:
+    from inkbox_claude.instance import OWNER_NAME
+    first = os.getenv("OWNER_FIRST_NAME") or OWNER_NAME.split()[0]
+    return [n.strip().lower() for n in (OWNER_NAME, first) if n and n.strip()]
+
+
+def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "") -> Dict[str, Any]:
+    """One stored inbound message as a thread draws it: who said it (the name in a group message's routing
+    note, else the person the chat is with), whether that is the owner, the one line of the message it
+    replies to, and the words alone (no routing note, no replied-to block). The note and the block are the
+    bot's plumbing; dropping them without keeping the sender is what made every group message read as the
+    owner's own."""
+    from ..gate import ownertext
+    text = str(raw or "")
+    group, sender, rest = ownertext.split_group_tag(text)
+    quote = ""
+    m = _REPLY_BLOCK.search(rest)
+    if m:
+        quoted = [ln.strip() for ln in m.group("quoted").split("\n") if ln.strip() and not ln.strip().startswith("---")]
+        quote = quoted[0] if quoted else ""
+        rest = (rest[:m.start()] + rest[m.end():]).strip()
+    sender = (sender or "").strip()
+    if sender:
+        own = sender.lower() in _owner_names()
+    else:
+        own = owner_lane
+        sender = "" if owner_lane else lane_label
+    return {"from": "" if own else sender, "own": own, "quote": quote[:200], "text": rest}
+
+
 _OUTBOX_KIND_WORDS = {"reply": "Reply", "schedule": "Schedule", "proactive": "On its own",
                       "approval": "Approval ask", "notice": "Notice"}
 
@@ -1412,6 +1449,9 @@ def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "id": r["id"], "status": str(r.get("status") or ""), "kind": kind,
             "kind_label": _OUTBOX_KIND_WORDS.get(kind, kind.title()),
             "to": label(str(r.get("chat_id") or "")) or str(r.get("target") or "Someone"), "surface": _surface_word(r.get("mode")),
+            # How a thread draws the row: an ask waiting on the owner's yes is a line that opens Approvals, a note
+            # the owner turned off (never delivered) is a quiet line, everything else is what was said.
+            "shown_as": "ask" if kind == "approval" else "quiet" if str(r.get("mode") or "") == "quiet" or str(r.get("status") or "") == "quiet" else "message",
             "preview": _preview_lines(r.get("preview")), "attempts": r.get("attempts") or 0,
             "error": r.get("last_error") or "", "not_before": r.get("not_before") or 0, "chars": r.get("chars") or 0,
             "created_at": r.get("created_at"), "sent_at": r.get("sent_at"),
