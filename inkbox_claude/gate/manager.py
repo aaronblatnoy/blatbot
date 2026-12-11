@@ -83,7 +83,7 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
-                                 "photo_caption", "card_more"})
+                                 "photo_caption", "card_more", "telegram_reply_to"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -2545,6 +2545,11 @@ class GateSession:
             self.m.remember_inbound_event(req.id, preflight.get("event"))
         self.m.record_request_on_task(req, task, self)
         if approver or trusted:
+            if trusted and not approver:
+                # Someone else asked, in a group, and may run without asking him: he hears it now
+                # (gate/headsup.py). A request that needs his yes goes out as its card instead.
+                from . import headsup
+                headsup.start(self.m, self, req, body)
             # Run after this turn releases the session lock; execute() will
             # re-enter the session to phrase the result.
             self.m._prepare_run_session(req, self)
@@ -3747,7 +3752,8 @@ class GateSessionManager:
                                exact: bool = False, files: Optional[List[str]] = None,
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
                                quiet: Optional[bool] = None, unprompted: bool = False,
-                               topic: str = "", images: Optional[List[str]] = None) -> None:
+                               topic: str = "", images: Optional[List[str]] = None,
+                               extra_meta: Optional[Dict[str, Any]] = None) -> None:
         """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
         channel, a reply to what he just said on the channel he said it on, anything else on
         the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
@@ -3768,6 +3774,14 @@ class GateSessionManager:
             notify.keep(self, topic, text, kind=kind, meta={"ask_request_id": int(ask)} if ask else None)
             return
         extra = {"ask_request_id": int(ask)} if ask else {}
+        if extra_meta:
+            extra.update(extra_meta)
+        if ask:
+            # A card for a request he was already told about goes under that heads-up (gate/headsup.py).
+            from . import headsup
+            under = headsup.reply_target(self.store, int(ask))
+            if under:
+                extra["telegram_reply_to"] = under
         if exact:
             extra["_prepared_exact"] = True
         if files:

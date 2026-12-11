@@ -2331,7 +2331,8 @@ class InkboxGateway:
         meta = {"sender": f"telegram:{from_id}", "to": chat_id, "telegram_chat_id": chat_id,
                 "telegram_user_id": from_id, "contact": {"name": name} if name else {},
                 "conversation_kind": "group" if u["is_group"] else "direct",
-                "group_title": u.get("group_title") or ""}
+                "group_title": u.get("group_title") or "",
+                "addressed": bool(u.get("addressed"))}
         reply_to = u.get("reply_to") or {}
         if reply_to.get("is_bot") and reply_to.get("message_id"):
             # A reply to one of the bot's own messages (an ask, when it is one).
@@ -5228,7 +5229,8 @@ class InkboxGateway:
             message_id = await telegram.send_message(
                 tg_chat, content,
                 buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
-                html=bool(meta.get("_reply_shaped")), markdown=not meta.get("_prepared_exact"))
+                html=bool(meta.get("_reply_shaped")), markdown=not meta.get("_prepared_exact"),
+                reply_to=str(meta.get("telegram_reply_to") or "") or None)
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             for path in meta.get("generated_files") or []:
