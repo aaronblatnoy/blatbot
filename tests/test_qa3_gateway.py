@@ -173,3 +173,10 @@ def test_fenced_code_in_a_message_body_is_kept_for_the_page_and_removed_from_tit
     assert "```json" in out["rows"][0]["text"]                   # a message body keeps it
     assert "```" not in out["rows"][0]["summary"]
     assert "print(1)" not in c.clean_title(body)
+
+
+def test_code_keeps_its_indentation_inside_a_fence():
+    body = "Here:\n```python\ndef add(a, b):\n    return a + b\n```\n   done   now"
+    out = c.clean_text(body, code=True)
+    assert "    return a + b" in out and out.endswith("done now")
+    assert "return a + b" in c.clean_data({"text": body})["text"] and "    return a + b" in c.clean_data({"text": body})["text"]

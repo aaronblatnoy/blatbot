@@ -154,8 +154,7 @@ def strip_tool_ids(text: str) -> str:
     t = _ID_PAREN.sub("", text)
     t = _ID_EQ.sub("", t)
     t = _ID_COLON.sub("", t)
-    t = _OPAQUE.sub("", t)
-    return re.sub(r"[ \t]{2,}", " ", t).replace(" ,", ",").replace(" .", ".")
+    return _OPAQUE.sub("", t)
 
 
 _RSVP = re.compile(r"Successfully updated RSVP for ['\"“](?P<what>.+?)['\"”](?:\s*\([^)]*\))?\s+to ['\"“](?P<resp>\w+)['\"”]", re.I)
@@ -325,7 +324,11 @@ def strip_wrappers(text: Any, ids: bool = True, code: bool = False) -> str:
     raw = _RECEIPT_INLINE.sub("", raw)
     raw = _DESCRIPTION_TAIL.sub("", raw) if re.search(r"\(a small local model", raw) else raw
     raw = _drop_tools(raw)
-    raw = "\n".join(_SPACES.sub(" ", line).strip() for line in raw.split("\n"))
+    if code:
+        from .ownertext import tidy_lines
+        raw = tidy_lines(raw)
+    else:
+        raw = "\n".join(_SPACES.sub(" ", line).strip() for line in raw.split("\n"))
     return _BLANKS.sub("\n\n", raw).strip()
 
 

@@ -348,8 +348,24 @@ def scrub(text: object, *, ids: bool = True) -> str:
         raw = raw.replace(start, " ")
     if ids:
         raw = strip_ids(_RAW_ID_RE.sub(" ", raw))
-    raw = "\n".join(_SPACES_RE.sub(" ", line).strip() for line in raw.split("\n"))
+    raw = tidy_lines(raw)
     return _BLANKS_RE.sub("\n\n", raw).strip()
+
+
+def tidy_lines(raw: str) -> str:
+    """Each line with its spaces squeezed and its ends trimmed, except inside a fenced block, where the
+    indentation is the code's own (a JSON answer, a Python function)."""
+    out = []
+    fenced = False
+    for line in raw.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            out.append(line.strip())
+        elif fenced:
+            out.append(line.rstrip())
+        else:
+            out.append(_SPACES_RE.sub(" ", line).strip())
+    return "\n".join(out)
 
 
 def ask(who: str, words: object, *, group: str = "", would: object = "", note: object = "",
