@@ -5223,10 +5223,12 @@ class InkboxGateway:
                 # One screenshot with its one line, as a single message (the school routine's proof).
                 message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content)
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
+            # Markdown is rendered as Telegram formatting at the send (tgformat.py), never stripped to plain or
+            # left as symbols; words Aaron approved exactly go as written.
             message_id = await telegram.send_message(
-                tg_chat, content if (meta.get("_prepared_exact") or telegram.is_card(content)) else strip_markdown(content),
+                tg_chat, content,
                 buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
-                html=bool(meta.get("_reply_shaped")))
+                html=bool(meta.get("_reply_shaped")), markdown=not meta.get("_prepared_exact"))
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             for path in meta.get("generated_files") or []:
