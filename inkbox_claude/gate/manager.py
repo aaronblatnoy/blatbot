@@ -205,6 +205,10 @@ def _parse_until(until_text: Optional[str], timezone_name: Optional[str]) -> Opt
 
 
 OWNER_THREAD = "owner"   # the one thread for the person the assistant works for
+# The owner typing in the console: one more surface of the same conversation (mode "console"). Its
+# turns go through the same inbox and the same run path as his Telegram messages; only the way a
+# reply is delivered differs (it is written to the outbox and read back by the console).
+CONSOLE_CHAT = "console:owner"
 OWNER_NAME = _OWNER_NAME
 
 
@@ -277,6 +281,10 @@ class GateSession:
 
     # -- identity ----------------------------------------------------------
     def is_approver(self) -> bool:
+        if self.mode == "console":
+            # Only the console's own owner-message endpoint (tailnet-gated, same-origin) starts a console
+            # turn and only it sets the marker; no channel's sender can reach this mode.
+            return self.chat_id == CONSOLE_CHAT and bool((self.reply_meta or {}).get("_console_owner"))
         conv = str((self.reply_meta or {}).get("conversation_id") or "")
         if self.mode == "imessage" and bool(conv) and conv == self.m.approver_conv:
             return True
@@ -1356,8 +1364,9 @@ class GateSession:
             self.m.store.set_thread(self.chat_id, "routing", mode, self.reply_meta_for_store())
             if self.is_approver():
                 # Remembered on disk: notices have to land here even when no session is loaded.
-                self.m.store.mark_owner_thread(self.chat_id, mode)
-                if not self.in_group():
+                if mode != "console":
+                    self.m.store.mark_owner_thread(self.chat_id, mode)
+                if not self.in_group() and mode != "console":
                     # Only his own chat starts a reply turn: what he says in a group is answered
                     # in the group, and anything sent to his chat about it is an update.
                     ownerroute.begin_turn(mode)
@@ -4486,7 +4495,14 @@ class GateSessionManager:
         choice = (out.task or "").strip().lower()
 
         chosen: Optional[Dict[str, Any]] = None
-        if choice.startswith("t") and choice[1:].isdigit():
+        console_task = (session.reply_meta or {}).get("console_task") if session.mode == "console" else None
+        if console_task:
+            # Typed in a session's view: the message continues that session's task, whatever the router thought.
+            cand = self.store.get_task(int(console_task))
+            if cand and cand["state"] != "closed":
+                chosen = cand
+                choice = ""
+        if chosen is None and choice.startswith("t") and choice[1:].isdigit():
             cand = self.store.get_task(int(choice[1:]))
             if cand and cand["state"] != "closed":
                 allowed = (approver or self.store.is_participant(cand["id"], sender)
@@ -4518,7 +4534,12 @@ class GateSessionManager:
             chosen = self.store.create_task(title)
             logger.info("[gate] new task T%s: %s", chosen["id"], title)
             from . import workstreams
-            workstreams.on_new_task(self.store, int(chosen["id"]), title, session.chat_id)
+            console_ws = str((session.reply_meta or {}).get("console_workstream") or "") if session.mode == "console" else ""
+            if console_ws and workstreams.ensure(self.store):
+                # Typed in a workstream's view: the new work is created in it (by his hand, so no later rule moves it).
+                workstreams.set_task(self.store, int(chosen["id"]), console_ws, "owner")
+            else:
+                workstreams.on_new_task(self.store, int(chosen["id"]), title, session.chat_id)
 
         if out.task_summary:
             self.store.set_task_summary(chosen["id"], out.task_summary)
@@ -7068,7 +7089,7 @@ class GateSessionManager:
     def _approver_chat_ids(self) -> set:
         """The owner's record. One thread, whatever surface a message came in on, so it no
         longer depends on which session happens to be loaded."""
-        out = {OWNER_THREAD}
+        out = {OWNER_THREAD, CONSOLE_CHAT}
         out.update(cid for cid, sess in self.sessions.items() if sess.is_approver())
         return out
 
