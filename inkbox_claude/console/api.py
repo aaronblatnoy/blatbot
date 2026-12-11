@@ -1331,7 +1331,7 @@ def _chat_labeler(store: Store) -> Callable[[str], str]:
             pid = key.split(":", 1)[1]
             if pid not in people_cache:
                 shown = _person_display(store, pid)
-                people_cache[pid] = "" if shown == pid else shown
+                people_cache[pid] = "" if shown == pid else _phone_name(store, shown)
             return people_cache[pid]
         if key in groups:
             if groups[key] == raw_group_titles.get(key):
@@ -1373,7 +1373,7 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
         kind = str(r.get("kind") or "message")
         said = {"from": "", "own": lane in ("owner", "console:owner"), "quote": "", "text": str(r.get("preview") or "")}
         if kind == "message":
-            said = _who_said(r.get("preview"), owner_lane=said["own"], lane_label=entry["label"])
+            said = _who_said(r.get("preview"), owner_lane=said["own"], lane_label=entry["label"], store=store)
         entry["events"].append({
             "id": r["id"], "status": status, "kind": kind, "kind_label": _INBOX_KIND_WORDS.get(kind, kind.title()),
             "surface": _surface_word(r.get("mode")), "where": label(str(r.get("chat_id") or "")),
@@ -1429,7 +1429,21 @@ def _is_owner_name(name: str) -> bool:
             and full[-1].startswith(parts[1]) and len(parts[1]) >= 1)
 
 
-def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "") -> Dict[str, Any]:
+def _phone_name(store: Any, name: Any) -> str:
+    """A name as the console shows it: a name with letters stays; a phone number is the Apple Contacts name of
+    whoever owns it (the name lookup of gate/contactnames), and nothing when nobody does. Never a number."""
+    text = " ".join(str(name or "").split())
+    if not text or re.search(r"[^\W\d_]", text):
+        return text
+    if len(re.sub(r"\D", "", text)) < 7:
+        return text
+    try:
+        return store.name_for_phone(text) if store is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "", store: Any = None) -> Dict[str, Any]:
     """One stored inbound message as a thread draws it: who said it (the name in a group message's routing
     note, else the person the chat is with), whether that is the owner, the one line of the message it
     replies to, and the words alone (no routing note, no replied-to block). The note and the block are the
@@ -1450,7 +1464,8 @@ def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "") -> Dict[
     else:
         own = owner_lane
         sender = "" if owner_lane else lane_label
-    return {"from": "" if own else sender, "own": own, "quote": quote[:200], "text": rest}
+    sender = "" if own else _phone_name(store, sender)
+    return {"from": sender, "own": own, "quote": quote[:200], "text": rest}
 
 
 _OUTBOX_KIND_WORDS = {"reply": "Reply", "schedule": "Schedule", "proactive": "On its own",

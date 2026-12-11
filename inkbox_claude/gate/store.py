@@ -2860,6 +2860,23 @@ class Store:
     # the name the platform or the person gave. Every other name is kept as an alternate
     # so search still finds them. Only the name, the handles it matched and when are kept.
 
+    def name_for_phone(self, number: str) -> str:
+        """The name a phone number is known by: the Apple Contacts name (contactnames) of the live person who owns
+        that number, else their shown name, and "" when nobody owns it or the only name they have is a number."""
+        norm = self.normalize_contact_value(number)
+        if not norm:
+            return ""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT person_id FROM contacts WHERE kind='phone' AND value=? AND person_id IS NOT NULL", (norm,)).fetchone()
+            live = self._resolve_person(row["person_id"]) if row else None
+            person = self._person_row(live) if live else None
+        for name in ((person or {}).get("contact_name"), (person or {}).get("display")):
+            name = " ".join(str(name or "").split())
+            if name and re.search(r"[^\W\d_]", name):     # a name has a letter; a number is not a name
+                return name
+        return ""
+
     def contact_name_handles(self) -> List[Dict[str, Any]]:
         """Every handle Blatbot has actually seen on a live person, for contactnames to
         look up: {person_id, kind, value, source, display, met_in}. The commander's own
