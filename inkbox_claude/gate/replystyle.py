@@ -49,6 +49,8 @@ RULE = (
     "- No blank lines.\n"
     "- When he asks to see his texts or iMessages, answer with texts_brief (a laid-out card), never a written list. "
     "Right after he asked about another app (LinkedIn, email, Telegram), 'my messages' means that app's messages.\n"
+    "- Missing something only he can give? The message is the question, never \"I can't ... without ...\"; see "
+    "WHEN YOU NEED SOMETHING FROM HIM below.\n"
     "Leave the rest out; it stays on the task, and a longer reply is cut to these lines anyway. Example:\n"
     "<b>Dana Ruiz</b> · Granola // Gmail · 12:24 PM · unanswered\n"
     "<blockquote>why are we using google hangout? … can we get an Acme directed gmail</blockquote>\n"
@@ -56,6 +58,9 @@ RULE = (
     "• Unread: <b>Lee Park</b> (Dec 7): a pension plan wants a note\n"
     "• Stale: Sam's vendor prep (call done)\n"
 )
+# The ask rule (askwords.py) travels with the reply rule into every run prompt.
+from . import askwords as _askwords  # noqa: E402
+RULE = RULE + _askwords.RULE
 
 _TAGS = {"b": "bold", "strong": "bold", "i": "italic", "em": "italic", "blockquote": "blockquote"}
 _TAG_RE = re.compile(r"</?\s*(b|strong|i|em|blockquote)\s*>", re.I)

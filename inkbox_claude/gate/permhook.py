@@ -219,10 +219,14 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         status = req.status or {}
         if not outcomes.ask_enabled():
             return "deny", "Asking Aaron is off. Finish with what you have and say plainly what is missing.", "ask"
-        if int(status.get("ask_count") or 0) >= outcomes.ASK_LIMIT:
-            return "deny", "You have already asked Aaron twice for this task. Finish with what you have.", "ask"
+        # Past ASK_LIMIT the ask is still made: it stays open as a card (manager.handle_ask) and nothing
+        # more is said. Each ask waits for his answer, so this cannot loop.
         if not str(args.get("question") or "").strip():
-            return "deny", "Give the question in one or two plain sentences.", "ask"
+            return "deny", "Give the question in one short line.", "ask"
+        from . import askwords
+        kinds = askwords.found(str(args.get("question") or ""))
+        if kinds:
+            return "deny", askwords.refusal(kinds), "ask"
         if args.get("kind") not in ("permission", "input"):
             return "deny", 'kind must be "permission" (a yes or no) or "input" (a detail or a choice).', "ask"
         # Always deferred: the run ends here with its session saved, Aaron is texted the

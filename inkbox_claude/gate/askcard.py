@@ -73,7 +73,7 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
         "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
-_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|always|more|less)$")
+_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|always|more|less|o[0-3])$")
 # A card whose own words say its call does nothing for the task (a placeholder, a no-op).
 _POINTLESS_RE = re.compile(r"\b(placeholder|no-op|does nothing|do(?:es)? not (?:help|serve|advance|move|check|"
                            r"answer|contribute)|nothing toward|unrelated to (?:the|your) (?:task|ask|request))\b", re.I)
@@ -1088,6 +1088,21 @@ def text_of_subject(args: Dict[str, Any]) -> str:
 # delivery: the reply line per channel, and the buttons
 # ---------------------------------------------------------------------------------------------
 
+def option_rows(rid: int, options: Any) -> list:
+    """Answer buttons for an ask whose answers are knowable (ask_aaron options): one button per answer,
+    two to a row. A tap is the same as typing that answer (_tap)."""
+    labels = [str(o).strip()[:40] for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
+    buttons_ = [{"text": label, "callback_data": f"ask:{int(rid)}:o{i}"} for i, label in enumerate(labels)]
+    return [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
+
+
+def options_of(req: Any) -> list:
+    """The answers a run offered with its question, "" when it offered none."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    opts = (status.get("ask") or {}).get("options")
+    return [str(o) for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
+
+
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True) -> list:
     """The card's buttons, one row: Approve, Reject (Always when offered), then More when part of
     the card is folded ("Hide" folds it again). An ask that needs his words (decide=False) has no
@@ -1162,7 +1177,7 @@ def parse_data(data: str) -> Tuple[Optional[int], str]:
 
 
 def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
-                always: bool = False, answer: bool = False) -> Tuple[str, Optional[list]]:
+                always: bool = False, answer: bool = False, options: Any = None) -> Tuple[str, Optional[list]]:
     """The ask as it goes out on `where`. On Telegram: only the card at rest (fold()) with Approve
     and Reject, plus a Details / Brief button when more of it is folded; an ask that needs his words
     (answer=True) gets no Approve / Reject. On iMessage: the whole of it as one text, no reply line
@@ -1171,7 +1186,8 @@ def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
         body = _HANDLE_RE.sub("", ownertext.unfold(str(text or "").rstrip())).rstrip()
         return plain_quote(body), None
     rest, full = fold(text)
-    markup = buttons(rid, always, more=more_label(rest) if full else "", decide=not answer)
+    markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if full else "",
+                                                 decide=not answer)
     return rest, (markup or None)
 
 
@@ -1299,7 +1315,8 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         markup = toggled(meta.get("telegram_buttons"), opened=choice == "more", label=label)
         if req.state != "pending":
             markup = [r for r in markup if not any(_DATA_RE.match(str(b.get("callback_data") or ""))
-                                                   and _DATA_RE.match(b["callback_data"]).group(2) in ("yes", "no", "always")
+                                                   and (_DATA_RE.match(b["callback_data"]).group(2) in ("yes", "no", "always")
+                                                        or _DATA_RE.match(b["callback_data"]).group(2).startswith("o"))
                                                    for b in r)]
         from .. import telegram as tg
         try:
@@ -1308,6 +1325,25 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             logger.warning("[cards] #%s could not %s the card: %s", rid, choice, type(exc).__name__)
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
+    if choice.startswith("o") and choice[1:].isdigit():
+        opts = options_of(req)
+        idx = int(choice[1:])
+        if idx >= len(opts) or req.state != "pending":
+            await say("This ask is no longer open.")
+            return {"result": "unknown"}
+        answer = opts[idx]
+        started = time.time()
+        out = await manager.decide_request(rid, "answer", actor="Aaron", source="telegram card", note=answer)
+        if out.get("ok"):
+            await say(ownertext.one_line(answer, 180))
+            if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
+                await _edit_tapped(t, answer)
+            return {"result": "answered", "answer": answer}
+        fresh = manager.store.get_request(rid) or req
+        said = str(out.get("error") or out.get("reply") or manager.already_text(fresh))
+        await say(ownertext.one_line(said, 180))
+        await _edit_tapped(t, said)
+        return {"result": "already"}
     started = time.time()
     remembered = None
     if choice == "always":

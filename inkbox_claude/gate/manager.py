@@ -2792,7 +2792,13 @@ class GateSession:
             body = (text or "").strip()
             if not body:
                 return False
-            return await self.send_to_sender(body, role="answer", extra_meta={"_owner_reply": True})
+            ctx = ""
+            rid = _request_id_from_note(note)
+            if rid:
+                origin = self.m.store.get_request(rid)
+                ctx = ownertext.strip_ids(getattr(origin, "original_message", "") or "")
+            return await self.send_to_sender(body, role="answer",
+                                             extra_meta={"_owner_reply": True, "_ask_context": ctx})
 
     def answers_in_run_words(self) -> bool:
         """An owner's answer goes out in the run's own words everywhere but a live call,
@@ -3192,7 +3198,22 @@ class GateSessionManager:
             keep = "•·" if owner_reply else ""
             text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) in keep else "",
                                              text).replace(" \n", "\n")
+        context = str(meta.pop("_ask_context", "") or "")
         if owner_reply:
+            # Missing something only he can give: the message is the question (askwords.py). Wording that
+            # says what Blatbot cannot do, or speaks of him in the third person, is rewritten into the ask
+            # here, never stripped; the run was already sent back once from send_message / ask_aaron.
+            from . import askwords
+            if not context:
+                running = runguard.current()
+                origin = self.store.get_request(running) if running is not None else None
+                context = ownertext.strip_ids(getattr(origin, "original_message", "") or "")
+            fixed = await askwords.ensure(text, context)
+            if fixed != text:
+                text = fixed
+                fb = meta.get("_fallback")
+                if isinstance(fb, dict):
+                    meta["_fallback"] = {**fb, "text": fixed}
             # A run's reply to Aaron, in its own words: cut to the essentials, the rest
             # behind More on Telegram (replystyle.py, 2026-12-10).
             from . import replystyle
@@ -3759,7 +3780,8 @@ class GateSessionManager:
             answer = askcard.wants_words(req)
             full = askcard.full_text(text) if where == "telegram" else ""
             plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held)
-            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer)
+            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer,
+                                               options=askcard.options_of(req) if answer else None)
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -4696,9 +4718,10 @@ class GateSessionManager:
             # His own request: no "You" header and none of his own words quoted back (2026-12-10, of a card
             # headed "You" that quoted a button's instruction): one clean line, the chat it is about in bold
             # when a button on his texts card started it.
-            from . import imsgbrief
+            from . import askwords, imsgbrief
             from .. import telegram
-            subject = imsgbrief.subject_of(getattr(req, "original_message", "") or "")
+            said = getattr(req, "original_message", "") or ""
+            subject = imsgbrief.subject_of(said) or askwords.subject_of(said)
             return (f"{telegram.BOLD[0]}{subject}.{telegram.BOLD[1]} " if subject else "") + ownertext.clean(q)
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=q, limit=200, handle=ownertext.reply_handle(req.id, answer=True))
@@ -4719,7 +4742,10 @@ class GateSessionManager:
         owner = _owner_request(self, req)
         self.task_note(req, "request", f"Asked Aaron: {question}", state="waiting_aaron")
         await self.send_to_approver(self.ask_question_text(req, question), kind="approval", ask=req.id)
-        self._arm_reminder(req)
+        if int(saved["ask_count"]) <= outcomes.ASK_LIMIT:
+            self._arm_reminder(req)
+        # Past the limit the question just stays open as a card: it can be answered later, and nothing
+        # more is said about it (no reminder, no note that it was asked before).
         if not owner:
             try:
                 await self.get(req.chat_id).send_to_sender(HANDOFF_LINE, role="access_wait")

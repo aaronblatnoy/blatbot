@@ -1326,8 +1326,11 @@ class Executor:
                     if run_outcomes or kind == "ask":
                         out["outcome"] = "deferred"
                     if kind == "ask":
+                        opts = pending.input.get("options")
                         out["ask"] = {"question": str(pending.input.get("question") or ""),
-                                      "kind": str(pending.input.get("kind") or "input")}
+                                      "kind": str(pending.input.get("kind") or "input"),
+                                      "options": [str(o).strip()[:40] for o in opts if str(o).strip()][:4]
+                                      if isinstance(opts, list) else []}
                     elif kind in ("send", "destructive"):
                         from .jevagent import recipients_of
                         about = ([", ".join(recipients_of(pending.input)) or "(no recipient in the call)"]
