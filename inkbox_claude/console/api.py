@@ -1415,8 +1415,59 @@ def message_texts(store: Store, inbox_ids: List[int], outbox_ids: List[int]) -> 
     def clean(text: str) -> str:
         if macfiles._PHI.search(text):
             return "[withheld]"
-        return cleantext.clean_text(text)
+        return cleantext.clean_text(text, code=True)
     return {k: {str(i): clean(t) for i, t in rows.items()} for k, rows in got.items()}
+
+
+MEDIA_MAX_BYTES = 25 * 1024 * 1024
+
+
+def media_lookup(ref: str) -> Dict[str, Any]:
+    """The stored photo a message's photo mark points at: {"path", "mime"} to serve it, {"phi": True} for a
+    file whose chat, name or place may concern patient data (never served), or {} when it is not kept.
+    The mark carries only a short hash of the file's name (cleantext.photo_ref); nothing else names a file."""
+    from .. import filestore
+    from ..gate import macfiles
+    if not re.fullmatch(r"ph-[0-9a-f]{12}", str(ref or "")):
+        return {}
+    try:
+        index = filestore.load_index()
+    except Exception:  # noqa: BLE001
+        return {}
+    for stored, ent in index.items():
+        paths = [str(ent.get("path") or "")] + [str(p) for p in ent.get("also_at") or []]
+        paths.append(filestore.file_path(stored, ent))
+        hit = next((p for p in paths if p and cleantext.photo_ref(p) == ref), "")
+        if not hit:
+            continue
+        mime = str(ent.get("content_type") or "").split(";")[0].strip().lower()
+        ext = os.path.splitext(hit)[1].lower()
+        if not (mime.startswith("image/") or ext in filestore.IMAGE_EXT):
+            return {}
+        label = " ".join(str(v or "") for v in (ent.get("chat"), ent.get("original_name"), stored, hit, ent.get("sender")))
+        if macfiles._PHI.search(label):
+            return {"phi": True}
+        real = next((p for p in paths if p and os.path.isfile(p) and cleantext.photo_ref(p) == ref), "")
+        if not real or os.path.getsize(real) > MEDIA_MAX_BYTES:
+            return {}
+        import mimetypes
+        return {"path": real, "mime": mime if mime.startswith("image/") else (mimetypes.guess_type(real)[0] or "image/jpeg")}
+    return {}
+
+
+def rename_task(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Aaron renames a session by hand: stored as it was typed (secrets masked), and never overwritten
+    by the generated name."""
+    try:
+        task_id = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise ValidationError("id must be a number") from None
+    title = cleantext.whole_words(cleantext.clean_text(str(payload.get("title") or "")), 12)
+    if not title:
+        raise ValidationError("title is required")
+    if not store.set_display_title(task_id, title, "owner"):
+        raise ValidationError("no such session")
+    return {"ok": True, "title": title}
 
 
 def followups_view(store: Store, limit: int = 100) -> Dict[str, Any]:

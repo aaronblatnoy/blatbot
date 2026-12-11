@@ -127,7 +127,11 @@ def is_inbox_command(text: str) -> bool:
 
 
 def _clean_result(text: str) -> str:
-    """Drop the STATUS line and trailing whitespace from an executor result."""
+    """Drop the STATUS line and trailing whitespace from an executor result; a confirmed call's raw tool
+    output ("Successfully updated RSVP ... (ID: ...)") becomes one plain sentence ("Accepted NYU: Startup
+    Bootcamp IV."): a tool result is not a message."""
+    from . import cleantext
+    text = cleantext.plain_write_result(text)
     lines = [ln for ln in text.strip().splitlines() if not ln.strip().upper().startswith("STATUS:")]
     return "\n".join(lines).strip()
 

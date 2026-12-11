@@ -1097,10 +1097,13 @@ class Store:
             if self._is_pg:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS waiting_on TEXT NOT NULL DEFAULT ''")
                 self._db.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS display_title TEXT NOT NULL DEFAULT ''")
+                self._db.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title_by TEXT NOT NULL DEFAULT ''")
             elif "waiting_on" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN waiting_on TEXT NOT NULL DEFAULT ''")
             if not self._is_pg and "display_title" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN display_title TEXT NOT NULL DEFAULT ''")
+            if not self._is_pg and "title_by" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
+                self._db.execute("ALTER TABLE tasks ADD COLUMN title_by TEXT NOT NULL DEFAULT ''")
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_task_latest ON requests(task_id, id DESC)")
             self._db.commit()
             # A failed inbox upgrade must still leave the gate able to take messages.
@@ -4840,6 +4843,31 @@ class Store:
                 for shown, tid in todo:
                     self._db.execute("UPDATE tasks SET display_title=? WHERE id=? AND COALESCE(display_title,'')=''", (shown, tid))
                 self._db.commit()
+
+    def title_by(self, task_id: int) -> str:
+        """Who named a session: "" (derived from its first message), "model" (the neutral generated title)
+        or "owner" (renamed by hand)."""
+        with self._lock:
+            row = self._db.execute("SELECT title_by FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+        return str((row["title_by"] if row else "") or "")
+
+    def set_display_title(self, task_id: int, title: str, by: str) -> bool:
+        """Store a session's name once. A hand-set name ("owner") is never overwritten; a generated one
+        ("model") is written only while the session has none, so it is never recomputed."""
+        from . import cleantext
+        title = cleantext.mask_secrets(" ".join(str(title or "").split()))
+        if not title:
+            return False
+        with self._lock:
+            row = self._db.execute("SELECT title_by FROM tasks WHERE id=?", (int(task_id),)).fetchone()
+            if not row:
+                return False
+            current = str(row["title_by"] or "")
+            if by != "owner" and current:
+                return False   # a name Aaron set, or one already generated, is kept
+            self._db.execute("UPDATE tasks SET display_title=?, title_by=? WHERE id=?", (title, by, int(task_id)))
+            self._db.commit()
+        return True
 
     def set_task_summary(self, task_id: int, summary: str) -> None:
         """The router's own plain-language description of where the task stands."""

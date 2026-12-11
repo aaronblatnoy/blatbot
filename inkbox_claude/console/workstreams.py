@@ -23,12 +23,12 @@ _IDS = re.compile(r"(?:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
                   r"\bconversation_id[=:]\s*\S+|\bchat id\s*\S+|#\d{3,}\b|\bT\d{2,}\b)", re.I)
 
 
-def _clean(text: Any) -> str:
+def _clean(text: Any, code: bool = False) -> str:
     from ..gate import cleantext, macfiles
     t = str(text or "")
     if macfiles._PHI.search(t):
         return "[withheld]"
-    return _IDS.sub("", cleantext.clean_text(t)).strip()
+    return _IDS.sub("", cleantext.clean_text(t, code=code)).strip()
 
 
 def _rows(store: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
@@ -95,6 +95,39 @@ def _out_text(text: str) -> tuple:
     return (m.group(1), m.group(2), m.group(3)) if m else ("", "", text)
 
 
+def waiting_text(request: Dict[str, Any], task_waiting_on: str = "") -> str:
+    """What a pending request waits on, in a few plain words: the held action ("Your yes to send to Sean"), a
+    question for Aaron, a usage limit that has to lift, then the task's own waiting-on, then the request's
+    own summary. Empty when nothing plain can be said."""
+    import json
+    try:
+        status = json.loads(request.get("status_json") or "{}")
+    except (TypeError, ValueError):
+        status = {}
+    if not isinstance(status, dict):
+        status = {}
+    confirm = status.get("confirm") or {}
+    ask = status.get("ask") or {}
+    access = status.get("access_request") or {}
+    hold = str(status.get("hold_reason") or "")
+    if hold.lower() == "usage limit":
+        return "The usage limit to lift"
+    if ask.get("question"):
+        return "Your answer to a question"
+    if confirm:
+        about = ", ".join(str(a) for a in (confirm.get("about") or []) if a)
+        if confirm.get("kind") == "destructive":
+            return "Your yes to change something"
+        return f"Your yes to send to {about}" if about else "Your yes to send"
+    if access.get("scopes") or (status.get("deferred") or {}).get("kind") == "access":
+        return "Your yes for access"
+    who = " ".join(str(task_waiting_on or "").split())
+    if who and who.lower() not in ("nobody", "none"):
+        return "Your reply" if who.lower() == "aaron" else f"{who}'s reply"
+    summary = cleantext.whole_sentences(_clean(request.get("summary")), 120)
+    return "" if summary == "[withheld]" else summary
+
+
 def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
     """One workstream's thread: its sessions, and every message in and out, ask and answer of
     those sessions in time order, each with the name of the chat it came through."""
@@ -131,10 +164,10 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
             row: Dict[str, Any] = {"session": tid, "session_title": title_of.get(tid, ""), "at": at, "chat": chat}
             if kind == "inbound":
                 last_in[tid] = at
-                row.update(dir="in", text=_clean(text))
+                row.update(dir="in", text=_clean(text, code=True))
             elif kind == "outbound":
                 to, surface, body = _out_text(text)
-                row.update(dir="out", text=_clean(body), surface=surface, chat=chat or (label(to) or to if to and to != "Aaron" else chat))
+                row.update(dir="out", text=_clean(body, code=True), surface=surface, chat=chat or (label(to) or to if to and to != "Aaron" else chat))
             elif kind == "done":
                 # The answer of a run that sent nothing through the outbox itself: its "-> " part.
                 if said_after.get(tid, 0) >= last_in.get(tid, 0) and said_after.get(tid, 0):
@@ -142,19 +175,24 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
                 body = text.split(" -> ", 1)[1] if " -> " in text else ""
                 if not body.strip():
                     continue
-                row.update(dir="out", text=_clean(body))
+                row.update(dir="out", text=_clean(body, code=True))
             else:
                 asked = text.split(": ", 1)[-1]
                 row.update(dir="ask", kind=_ASK_KINDS.get(kind, kind),
                            text=cleantext.failure_line(_clean(asked)) if kind == "failed" else cleantext.whole_sentences(_clean(asked), 240))
             if row.get("text"):
                 items.append(row)
-        pend = _rows(store, f"SELECT task_id, state, summary, created_at FROM requests WHERE state IN ('pending','waiting') "
+        pend = _rows(store, f"SELECT task_id, state, summary, status_json, created_at FROM requests WHERE state IN ('pending','waiting') "
                             f"AND task_id IN ({_in(ids)}) ORDER BY created_at", tuple(ids))
+        waiting_on = {int(t["id"]): str(t.get("waiting_on") or "") for t in _rows(
+            store, f"SELECT id, waiting_on FROM tasks WHERE id IN ({_in(ids)})", tuple(ids))}
         for r in pend:
+            said = waiting_text(r, waiting_on.get(int(r["task_id"]), ""))
+            if not said:
+                continue   # a waiting line always says what it waits on, or it is not drawn
             items.append({"session": int(r["task_id"]), "session_title": title_of.get(int(r["task_id"]), ""),
                           "at": float(r["created_at"] or 0), "chat": "", "dir": "ask", "kind": "Waiting",
-                          "waiting": True, "text": cleantext.whole_sentences(_clean(r["summary"]), 240)})
+                          "waiting": True, "text": said})
     items.sort(key=lambda i: i["at"])
     states = [s["mark"] for s in sessions]
     state = "waiting" if "waiting" in states else ("running" if "running" in states else "quiet")

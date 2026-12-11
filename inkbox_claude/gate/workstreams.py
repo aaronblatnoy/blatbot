@@ -402,13 +402,33 @@ def _previous_in_chat(store: Any, task_id: int, chat_label: str, within_s: float
 
 
 MODEL_SYSTEM = (
-    "You sort one piece of work into the line of work it belongs to. A line of work is a product, a "
+    "You sort one piece of work into the line of work it belongs to, and name it. A line of work is a product, a "
     "company or client, a class, a club, or a recurring duty; it is never the chat the work came through. "
     "You get the work's title, the chat it came through, and the existing lines of work with a few "
     "recent titles of each. Pick the existing line that fits. Only when none fits, name a new one in one "
     "to three plain words, the way the person would name it (a product's, firm's, class's or club's own "
-    "name). Never answer Misc, General, Other, or a chat's name. Answer only JSON: {\"workstream\": \"<name>\"}."
+    "name). Never answer Misc, General, Other, or a chat's name. Also give the work a short neutral title: three "
+    "to six words that describe the task in plain words, like \"Push prospecting email batch\" or \"Fix outreach "
+    "dashboard layout\". It describes the work; it never quotes the person, never repeats a typed secret, id or "
+    "number, and never carries profanity, insults or the person's tone. "
+    "Answer only JSON: {\"workstream\": \"<name>\", \"title\": \"<three to six words>\"}."
 )
+
+_PROFANE = re.compile(r"\b(?:fuck\w*|shit\w*|bitch\w*|asshole\w*|dick\w*|cunt\w*|nigg\w*|fag\w*|retard\w*|bastard\w*|damn\w*|crap\w*|piss\w*)\b", re.I)
+
+
+def neutral_title(raw: Any) -> str:
+    """The model's task title made safe to store: wrappers and secrets out, at most six whole words, no
+    quotes. Empty when it is not a usable title (too short, profane, or only a quotation of the work)."""
+    from . import cleantext
+    t = cleantext.clean_text(str(raw or "")).strip().strip("\"'“”‘’`")
+    t = " ".join(t.split())
+    if not t or _PROFANE.search(t) or cleantext.MASK in t:
+        return ""
+    t = cleantext.whole_words(t, 6)
+    if len(t.split()) < 2 or len(t) > 80:
+        return ""
+    return t[:1].upper() + t[1:]
 
 
 def _phi(text: str) -> bool:
@@ -416,15 +436,18 @@ def _phi(text: str) -> bool:
     return bool(macfiles._PHI.search(str(text or "")))
 
 
-async def refine(store: Any, task_id: int, title: str, chat_label: str = "") -> str:
-    """The model's answer for a new task, through the instance's own fast model. Never raises."""
+async def refine(store: Any, task_id: int, title: str, chat_label: str = "", *, apply_workstream: bool = True) -> str:
+    """The model's answer for a new task, through the instance's own fast model: its workstream and its
+    neutral three-to-six-word title, in one call. The title is stored once (tasks.display_title, title_by
+    "model") and never recomputed; a name Aaron set by hand is never overwritten. Never raises."""
     if not model_enabled():
         return ""
     try:
         if not ensure(store) or _phi(title) or _phi(chat_label):
             return ""
         current, current_by = task_workstream(store, task_id)
-        if current_by == "owner":
+        need_title = not store.title_by(task_id)
+        if current_by == "owner" and not need_title:
             return ""
         streams = []
         for ws in all_workstreams(store)[:40]:
@@ -438,6 +461,12 @@ async def refine(store: Any, task_id: int, title: str, chat_label: str = "") -> 
         raw = await asyncio.wait_for(ask_model(MODEL_SYSTEM, prompt), timeout=60)
         match = re.search(r"\{.*\}", raw, re.S)
         data = json.loads(match.group() if match else raw)
+        if need_title:
+            named = neutral_title(data.get("title"))
+            if named:
+                store.set_display_title(int(task_id), named, "model")
+        if not apply_workstream:
+            return ""
         name = clean_name(data.get("workstream"))
         known = {str(s["name"]).lower(): str(s["name"]) for s in streams}
         name = known.get(name.lower(), name)
