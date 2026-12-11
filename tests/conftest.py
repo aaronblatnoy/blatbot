@@ -41,6 +41,8 @@ for _name in ("GRAPHITI_URL", "DO_BRAIN_KEY", "MEMORY_GRAPH_URL", "MEMORY_GRAPH_
     os.environ.pop(_name, None)
 # The prepared-action completion check is a model call; tests that cover it turn it on.
 os.environ.setdefault("PREPARE_CHECK", "0")
+# Workstreams (gate/workstreams.py) sort every new task; the suite turns them on only where it tests them.
+os.environ.setdefault("WORKSTREAMS", "0")
 # The FYI copy is off by default since 2026-11-18; the old tests still exercise that path.
 os.environ.setdefault("GATE_FYI_INBOUND", "1")
 # What it texts the owner on its own is off by default since 2026-12-09 (gate/notify.py); the

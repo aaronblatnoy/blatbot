@@ -4434,6 +4434,8 @@ class GateSessionManager:
                 title = fallback
             chosen = self.store.create_task(title)
             logger.info("[gate] new task T%s: %s", chosen["id"], title)
+            from . import workstreams
+            workstreams.on_new_task(self.store, int(chosen["id"]), title, session.chat_id)
 
         if out.task_summary:
             self.store.set_task_summary(chosen["id"], out.task_summary)

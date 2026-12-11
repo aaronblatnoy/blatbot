@@ -1,0 +1,9 @@
+# Gondroid's workstreams (gate/workstreams.py), worked out on 2026-12-10 from its 12 tasks: the
+# Definite Optimists team's work on Migreat, and the bot's own setup. New lines of work are named by
+# the model as they appear.
+fallback: Migreat
+streams:
+  - name: Gondroid
+    words: [gondroid, connectors, connector, team brain]
+  - name: Migreat
+    words: [migreat, sales script, alex berd, shai, mike wilkes, stanley, plan b, plans, features, bootcamp]

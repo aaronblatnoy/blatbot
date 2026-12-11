@@ -1,0 +1,53 @@
+# Blatbot's workstreams: the lines of work its tasks and goals belong to (gate/workstreams.py).
+# Worked out on 2026-12-10 from the 550 tasks and 10 goals in the live store. Order matters: the first
+# workstream whose words appear in a task's title wins, then the chat the task came through.
+# Words match whole words, case does not matter. New lines of work appear on their own (the model
+# names them); this file only seeds and catches what the model is not asked about.
+fallback: Personal
+streams:
+  - name: Blatbot
+    titles: [goals, feed updates, prepared actions, blatbot suggestions, card check (test)]
+    words: [claude duet, dashboard for blatbot, your dashboard, web search, dreamcycles, dream cycle,
+            image capabilties, image capabilities, telegram mcp, blatbot github, blatbot website,
+            mention only, demoted, do you work in group chats, response policy, talk in that group,
+            on vacation, mogged, mogger, an op, you're selling, youre selling, your end, steer those,
+            session that's running, what gateway]
+  - name: TAMID Quant
+    words: [tamid quant, tamid-quant, tamid-quant-api, kalshi, bitcoin, quant project, do quant, marcos signs in]
+    chats: [TAMID QUANT]
+  - name: Orlando Derm
+    words: [orlando derm, advancedmd, derm, pomerado, clinicians, reputation-management, ring central]
+    chats: [Automating Jennifer & Co]
+  - name: SJBA
+    words: [sjba]
+  - name: Org Comm
+    words: [org comm, orgcomm, caterpillar]
+    chats: [Org Comm Group]
+  - name: School
+    words: [brightspace, homework, assignment, assignments, school, due today, "what's due", "what’s due",
+            l.l. bean, operations management, foundations of finance, professor, efl program,
+            modern israel project, fictions of gender, deliverable, overdue]
+  - name: Corgi
+    words: [corgi, anos, bullpen, crm, mark's, outbound, mds, thiel scale, tpa, mga, ornn, hedges, erik,
+            sean's role, pete redwood, on-cycle, private equity, apollo api, international trading, bigdough]
+    chats: [Corgi NYC Team Chat, Corgi NYC Dev Work Trials]
+  - name: TAMID
+    words: [tamid, coffee chat, coffee chats, interview, interviews, interviewees, interviewers, applicant,
+            applicants, application, applications, givesmart, club fest, exec board, director of fund,
+            resume, dismissal, attendance, absent, olivia baruch, friedman, entourage, whatsapp group,
+            romi, rabkin's board, edu interview, matsakh, adley, arnaudy, jonny fried, jonathan fried,
+            elizabeth gerber, marcos garay, andy samuels]
+    chats: [Presidents of Tamid & Entourage]
+  - name: Migreat
+    words: [migreat, immigration, immigrant, immgiraton, uscis, visa, visas, legal brain, docketwise,
+            mitratech, solstice, mavra, polymoon, argo, argonaut, gesher, logo, logos, lawyer, lawyers, upl,
+            israeli, l1, patents, treaty country, gtm, nda, docusign, soc 2, post quantum, sales script,
+            ocean, medorion, shai levi, alex, alex berd, varonis, yc, samwise, data.gov.il, brain.migreat.us,
+            fellowship, stanley, brand name, name ideas, domain, domains, legalos, worldlabs, deploy-lock,
+            "pr #286", mcp server for full, mcp access, 11 labs, hugging face, bedrock, zivan, catalog model]
+    chats: [FellowSIp of the Ring, "Aaron & Stanley, Blatbot"]
+  - name: black-sky
+    words: [black-sky, black sky, blacksky, blacsky, containers, ram, chrome on black sky]
+  - name: Calendar
+    words: [calendar, meeting time, meeting right now, meeting with, schedule a chat, is he available,
+            any time on tuesday, "record everyone’s times", when are we all, calendar invite]
