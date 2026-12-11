@@ -19,7 +19,7 @@ PW2 = "Mnop0192$x"         # made up
 
 def test_a_password_after_the_word_is_masked_however_it_is_written():
     for text in (f"protect it with a password. {PW} (or something better)",
-                 f"password-protected ({PW} or better)",
+                 f"password-protected ({PW} or better)", f"password-gated ({PW} or better)", f"password-locked {PW2}",
                  f"the password is {PW}", f"password: {PW}", f"password = '{PW}'", f'Password "{PW}"',
                  f"pw {PW}", f"login is {PW2}", f"my passcode: {PW2}"):
         out = c.mask_secrets(text)
