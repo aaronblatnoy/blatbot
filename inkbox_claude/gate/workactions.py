@@ -8,8 +8,11 @@ from pathlib import Path
 import re
 import shutil
 from typing import Any
+import logging
 
 from . import devwork, runguard
+
+logger = logging.getLogger(__name__)
 
 START_WORK = "mcp__host__start_work"
 START_AGENT = "mcp__host__start_agent"
@@ -64,9 +67,23 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
     fresh = manager.store.get_request(req.id)
     if fresh is None or fresh.state not in ("running", "approved"):
         return "This request cannot hold an agent launch. Nothing started."
+    args = dict(args)
+    repo = str(args.get("repo") or "").strip()
+    if repo:
+        # The repo on the card is a real one: the name or address the run gave is looked up on GitHub
+        # first. Not settled means no card, and the run asks Aaron with the real repos as buttons.
+        from . import reporesolve
+        try:
+            res = reporesolve.resolve_sync(repo, str(args.get("brief") or ""))
+        except Exception:  # noqa: BLE001 -- GitHub unreadable: ask rather than guess
+            logger.warning("[agent] could not look up %s on GitHub", repo, exc_info=True)
+            res = reporesolve.Resolution()
+        if not res.ok:
+            return reporesolve.ask_text(res, repo)
+        args["repo"] = res.slug
     saved = dict(fresh.status or {})
     if not saved.get("confirm"):
-        saved["confirm"] = {"tool": START_AGENT, "args": dict(args), "kind": "agent", "about": []}
+        saved["confirm"] = {"tool": START_AGENT, "args": args, "kind": "agent", "about": []}
         manager.store.set_state(req.id, fresh.state, status=saved)
         req.status = saved
     return "Held for the owner's yes. Nothing started. End now with nothing_to_send."
@@ -343,7 +360,13 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
     if not brief or not agent_available(repo or False):
         return {"ok": False, "error": "The agent system is unavailable."}
     if repo:
-        ask = devwork.match(f"dev {repo}: {brief}")
+        # Checked again here: only a repo GitHub returns is ever started on.
+        from . import reporesolve
+        res = await reporesolve.resolve(repo, brief)
+        if not res.ok:
+            logger.warning("[agent] #%s repo %r did not resolve (%s)", req.id, repo, res.choices)
+            return {"ok": False, "error": f"I could not tell which repo {repo} is, so nothing started"}
+        ask = devwork.match(f"dev {res.slug}: {brief}")
         if ask is None:
             return {"ok": False, "error": "Invalid repository or task."}
         # The generated repo prefix must not count as permission to touch Bullpen.
@@ -355,7 +378,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         if devwork.busy():
             return {"ok": False, "error": "Another dev task is already running."}
         result = await devwork.run(ask, req_id=req.id)
-        line = result.line() + (f" (tmux {result.session})" if result.session else "")
+        line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
         return {"ok": result.ok, "summary": line, "error": result.error, "files": []}
     work = workers.prepare(brief)
     saved = {**(req.status or {}), "agent_work": work.as_dict()}

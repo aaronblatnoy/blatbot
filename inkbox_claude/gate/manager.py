@@ -1932,6 +1932,22 @@ class GateSession:
         await self.send_to_sender(line, role="answer")
         return True
 
+    async def _dev_repo_settled(self, dev: Any) -> Any:
+        """The typed `dev <repo>: ...` with the repo looked up on GitHub first. The real repo when it
+        settles; None when it does not, and the message then goes the ordinary way, where the run asks
+        Aaron which repo with real repos as buttons (start_agent / change_code)."""
+        from . import reporesolve
+        try:
+            res = await reporesolve.resolve(dev.hint or dev.name, dev.task)
+        except Exception:  # noqa: BLE001
+            logger.warning("[gate %s] could not look up %s on GitHub", self.chat_id, dev.hint, exc_info=True)
+            return None
+        if not res.ok:
+            logger.info("[gate %s] dev repo %r not settled; handing the message to the run", self.chat_id, dev.hint)
+            return None
+        dev.owner, dev.name = res.slug.split("/", 1)
+        return dev
+
     async def _dev_work(self, dev: Any, approver: bool) -> bool:
         """Dev work from chat (gate/devwork.py). Only the verified approver, only in a
         direct chat. Sends a started line now and the merged PR link (or the failure)
@@ -1960,7 +1976,7 @@ class GateSession:
                 line = result.line()
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[gate %s] dev work crashed", chat_id)
-                line = f"Dev work failed: {type(exc).__name__}"
+                line = devwork.plain_failure("it stopped before it finished")
             try:
                 await self.m.send(chat_id, line, mode, meta, record=False, kind="reply")
                 self.m.store.add_message(record_id, "outbound", line, mode, reply_to=inbound_id, role="answer")
@@ -2123,6 +2139,8 @@ class GateSession:
         if not system_note:
             from . import devwork
             dev = devwork.match(body)
+            if dev is not None and approver and not self.in_group():
+                dev = await self._dev_repo_settled(dev)
             if dev is not None:
                 return await self._dev_work(dev, approver)
         if not system_note and approver:

@@ -220,33 +220,23 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-async def resolve_repo(hint: str, allowed: Tuple[str, ...]) -> Tuple[str, str]:
-    """(owner/name, "") or ("", the reason). Searches only owners this request may touch."""
-    hint = _clean_hint(hint)
-    if not hint:
+async def resolve_repo(hint: str, allowed: Tuple[str, ...], task: str = "") -> Tuple[str, str]:
+    """(owner/name, "") or ("", what the run does next). Only repos GitHub returns for the owners
+    this request may touch count; an address or service name is a hint (gate/reporesolve.py). When
+    several fit or none does, the run is told to ask Aaron with real repos as buttons."""
+    from . import reporesolve
+    hint = (hint or "").strip()
+    if not _clean_hint(hint) and not hint:
         return "", "Name the repo (owner/name, or just its name) in repo."
     owners = [o for o in await account_owners() if o.lower() not in _PATIENT_OWNERS]
     if allowed != ALL:
         owners = [o for o in owners if o.lower() in allowed]
     if not owners:
         return "", "No GitHub account or org this request may change could be read right now."
-    want_owner, _, want_name = hint.rpartition("/")
-    by_owner = {o: await owner_repos(o) for o in owners}
-    exact = [f"{o}/{n}" for o, names in by_owner.items() for n in names if n.lower() == want_name.lower()]
-    if want_owner:
-        same = [s for s in exact if s.split("/")[0].lower() == want_owner.lower()]
-        exact = same or exact
-    if not exact:
-        key = _norm(want_name)
-        exact = [f"{o}/{n}" for o, names in by_owner.items() for n in names
-                 if key and (key in _norm(n) or _norm(n) in key and len(_norm(n)) >= 4)]
-    exact = [s for s in exact if not patient_repo(s)]
-    if len(exact) == 1:
-        return exact[0], ""
-    if not exact:
-        return "", (f"No repo named {want_name} under {', '.join(owners)}. Check the name in the conversation "
-                    "or the app's own links and call change_code again with the right one.")
-    return "", "More than one repo matches: " + ", ".join(exact[:8]) + ". Call change_code again with one of them."
+    res = await reporesolve.resolve(hint, task, allowed=allowed)
+    if res.ok:
+        return res.slug, ""
+    return "", reporesolve.ask_text(res, hint)
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +264,7 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
         return "Describe the change, with every detail from the conversation, in change."
     if busy(request.id):
         return "This request already has a code change under way. End now; Aaron gets the PR to merge."
-    slug, why = await resolve_repo(str(args.get("repo") or ""), allowed)
+    slug, why = await resolve_repo(str(args.get("repo") or ""), allowed, change)
     if not slug:
         return why
     if patient_repo(slug):
