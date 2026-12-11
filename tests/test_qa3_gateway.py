@@ -223,3 +223,9 @@ def test_a_title_cut_inside_an_attachments_block_is_clean():
     assert c.clean_title("approve this [Attachments received \u2014 saved locally. Use the Read tool to view images/files:]\n- /x/a.jpg (image/jpeg)") == "Approve this"
     assert c.clean_title("approve this [Attachments received \u2014 saved locally") == "Approve this"
     assert c.clean_text("hi [Attachments received \u2014 saved locally. Use the Read") == "hi [attachment]"
+
+
+def test_a_title_flattened_with_the_attachments_listing_is_only_the_head_of_the_message():
+    raw = "approve this [Attachments received \u2014 saved locally. Use the Read tool to view images/files:] - /home/aaron/.inkbox-claude/media/whatsapp-756edfa5-32db"
+    assert c.clean_title(raw) == "Approve this"
+    assert c.clean_title("[Attachments received \u2014 saved locally. Use the Read tool:] - /x/a.jpg (image/jpeg)") == "Photo"

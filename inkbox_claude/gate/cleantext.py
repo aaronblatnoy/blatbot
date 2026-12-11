@@ -404,6 +404,8 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     """A short title from a task's first message or a run's summary: wrappers and secrets out, the
     first sentence, at most TITLE_WORDS whole words. A title that is already short and clean is kept as
     written; a long raw first message gives way to the task's generated summary when there is one."""
+    only_attachments = bool(re.match(r"\s*\[Attachments?\s+received", str(raw or ""), re.I))
+    raw = re.sub(r"\[Attachments?\s+received.*$", "", str(raw or ""), flags=re.I | re.S)   # a title is the head of the message: the attachments listing after it never is
     t = _HANDLE_LEAD.sub("", re.sub(r"\[(?:photo[^\]]*|attachment)\]", "", clean_text(raw))).strip()
     short = len(t.split()) <= TITLE_WORDS and len(t) <= 70
     summ = _HANDLE_LEAD.sub("", clean_text(summary)).strip()
@@ -412,12 +414,14 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     if (not t or not short) and summ:
         t = _first_sentence(summ)
     elif not t:
-        return ""
+        return PHOTO if only_attachments else ""
     elif not short:
         t = _first_sentence(uncut(t) if len(t) >= 150 and not t.endswith(_TERMINAL) else t)
     title = whole_words(t)
     if _PROFANE.search(title):
         return ""       # a name never carries the person's profanity; the session is "Task" until it is named
+    if not title and only_attachments:
+        return PHOTO
     return (title[:1].upper() + title[1:]) if title else ""
 
 
