@@ -900,8 +900,74 @@ def op_groups(args: Dict[str, Any]) -> Dict[str, Any]:
         db.close()
 
 
+NAMES_MAX = 400
+
+
+def e164(value: str) -> str:
+    """A phone number as +<country><number>, or "" when it is not one. A number with no country code
+    is a US number (10 digits, or 11 starting with 1); one written with a + or with another length
+    keeps the digits it has."""
+    s = str(value or "").strip()
+    if "@" in s:
+        return ""
+    digits = re.sub(r"\D", "", s)
+    if len(digits) < 7 or len(digits) > 15 or re.search(r"[A-Za-z]", s):
+        return ""
+    if s.startswith("+") or s.startswith("00"):
+        return "+" + (digits[2:] if s.startswith("00") else digits)
+    if len(digits) == 10:
+        return "+1" + digits
+    return "+" + digits
+
+
+def match_key(handle: str) -> str:
+    """The exact form two handles are compared in for naming a person: an email lower-cased, a phone as
+    E.164. Nothing looser (not the last seven digits, not a name)."""
+    h = str(handle or "").strip()
+    if "@" in h:
+        return h.lower()
+    return e164(h)
+
+
+def op_names(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Which Apple contact owns which of these handles. The gateway sends only handles it has seen on
+    someone; the answer is, per contact that owns at least one of them, the contact's display name and
+    the handles (of those asked about) it owns. Nothing else leaves the Contacts database: no notes,
+    addresses, birthdays, photos or the contact's other numbers. A handle owned by two contacts with
+    different names is not answered (never a guess); a contact whose name or handles may concern patient
+    data, or is on the do-not-share list, is left out as if it did not exist."""
+    wanted = [str(h) for h in (args.get("handles") or []) if str(h or "").strip()][:NAMES_MAX]
+    asked: Dict[str, List[str]] = {}
+    for h in wanted:
+        k = match_key(h)
+        if k:
+            asked.setdefault(k, []).append(h)
+    if not asked:
+        return {"ok": True, "text": "0 contact(s) matched", "matches": []}
+    contacts = Contacts()
+    denies = _denies()
+    per_key: Dict[str, List[int]] = {}
+    for idx, (name, hs) in enumerate(contacts.people):
+        if hidden_names([name, *hs], denies):
+            continue
+        for h in hs:
+            k = match_key(h)
+            if k in asked and idx not in per_key.setdefault(k, []):
+                per_key[k].append(idx)
+    ambiguous = {k for k, idxs in per_key.items() if len({contacts.people[i][0].casefold() for i in idxs}) > 1}
+    matches: Dict[int, List[str]] = {}
+    for k, idxs in per_key.items():
+        if k in ambiguous:
+            continue
+        for i in idxs:
+            matches.setdefault(i, [])
+            matches[i] += [h for h in asked[k] if h not in matches[i]]
+    out = [{"name": contacts.people[i][0], "handles": hs} for i, hs in sorted(matches.items())]
+    return {"ok": True, "text": f"{len(out)} contact(s) matched", "matches": out}
+
+
 OPS = {"chats": op_chats, "read": op_read, "search": op_search, "contact": op_contact, "brief": op_brief}
-INTERNAL_OPS = {"groups": op_groups, "thread": op_thread}
+INTERNAL_OPS = {"groups": op_groups, "thread": op_thread, "names": op_names}
 
 
 def handle(req: Dict[str, Any]) -> Dict[str, Any]:

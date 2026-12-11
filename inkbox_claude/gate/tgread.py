@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "America/New_York"
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -56,6 +59,12 @@ class Transport:
 
     async def read(self, chat: Any, since: Optional[float], until: Optional[float],
                     limit: int) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    async def phones(self, ids: List[str]) -> Dict[str, str]:
+        """{telegram user id: phone number} for those of `ids` whose phone Aaron's own
+        Telegram account exposes (a saved contact, or someone who shares it). Others are
+        simply absent."""
         raise NotImplementedError
 
 
@@ -113,6 +122,19 @@ async def list_chats(limit: int = 30) -> Dict[str, Any]:
     except ReaderError as exc:
         return {"error": str(exc)}
     return {"chats": list(rows)[: int(limit or 30)]}
+
+
+async def phones_for(ids: List[str]) -> Dict[str, str]:
+    """The phone numbers Aaron's Telegram account shows for these user ids (read-only; {} when the
+    reader is down). Used only to find the same person in Apple Contacts."""
+    ids = [str(i) for i in ids if str(i or "").strip().isdigit()]
+    if not ids:
+        return {}
+    try:
+        return dict(await _call(_get_transport().phones(ids)))
+    except ReaderError as exc:
+        logger.info("[tgread] phones unavailable: %s", str(exc)[:160])
+        return {}
 
 
 async def read_chat(chat: Any, since: Optional[str] = None, until: Optional[str] = None,
@@ -259,6 +281,31 @@ asyncio.run(main())
 """
 
 
+_PHONES_SCRIPT = r"""
+import sys, json, asyncio
+import server
+from telethon.tl.functions.contacts import GetContactsRequest
+
+async def main():
+    args = json.loads(sys.argv[1])
+    want = {int(i) for i in args.get("ids") or []}
+    c = await server.client()
+    out = {}
+    res = await c(GetContactsRequest(hash=0))
+    for u in getattr(res, "users", None) or []:
+        if getattr(u, "id", None) in want and getattr(u, "phone", None):
+            out[str(u.id)] = str(u.phone)
+    if len(out) < len(want):
+        async for d in c.iter_dialogs(limit=400):
+            u = d.entity
+            if getattr(u, "id", None) in want and getattr(u, "phone", None):
+                out[str(u.id)] = str(u.phone)
+    print(json.dumps({"phones": out}))
+
+asyncio.run(main())
+"""
+
+
 class SubprocessTransport(Transport):
     def __init__(self, telegram_user_dir: Optional[Path] = None):
         self.dir = telegram_user_dir or TELEGRAM_USER_DIR
@@ -316,3 +363,7 @@ class SubprocessTransport(Transport):
     async def read(self, chat: Any, since: Optional[float], until: Optional[float],
                     limit: int) -> Dict[str, Any]:
         return await self._run(_READ_SCRIPT, {"chat": chat, "since": since, "until": until, "limit": limit})
+
+    async def phones(self, ids: List[str]) -> Dict[str, str]:
+        data = await self._run(_PHONES_SCRIPT, {"ids": ids})
+        return {str(k): str(v) for k, v in (data.get("phones") or {}).items()}
