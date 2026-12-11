@@ -1056,7 +1056,16 @@ class Store:
                 # Aaron was last told about their record.
                 "persons": {"met_in": "TEXT NOT NULL DEFAULT '[]'",
                             "first_seen": "DOUBLE PRECISION NOT NULL DEFAULT 0",
-                            "told": "TEXT NOT NULL DEFAULT ''"},
+                            "told": "TEXT NOT NULL DEFAULT ''",
+                            # Names from Apple Contacts (contactnames.py): where the display
+                            # name came from ('hand' | 'apple' | 'platform' | ''), the other
+                            # names kept so search still finds them, the Contacts name and
+                            # the handles it matched, and when.
+                            "display_source": "TEXT NOT NULL DEFAULT ''",
+                            "alt_names": "TEXT NOT NULL DEFAULT '[]'",
+                            "contact_name": "TEXT NOT NULL DEFAULT ''",
+                            "contact_handles": "TEXT NOT NULL DEFAULT '[]'",
+                            "contact_matched_at": "DOUBLE PRECISION NOT NULL DEFAULT 0"},
             }.items():
                 if self._is_pg:
                     have = {r["column_name"] for r in self._db.execute(
@@ -1136,6 +1145,12 @@ class Store:
     COMMANDER_ROLE = "commander"
     COMMANDER_NOTE = ("Full control. Requests from everyone else come here for approval. "
                        "Held by one person and recognised only on that person's verified channels.")
+
+    # The lowest role: talking, and nothing that reads or writes Aaron's systems. Everyone
+    # holds at least one role; a new person (including one named from Apple Contacts) gets
+    # this one, and being in Contacts never raises it.
+    DEFAULT_ROLE = "general"
+    DEFAULT_ROLE_NOTE = "Known contact. Grants nothing: every request still needs Aaron's approval."
 
     def set_approver_handles(self, *, telegram_id: str = "", phone: str = "") -> None:
         """Record the commander's two verified handles for the write guards below.
@@ -2306,8 +2321,9 @@ class Store:
                                         new_names=role_names(role), new_scopes=new_scopes)
             if not (existing and existing["person_id"]):
                 self._db.execute(
-                    "INSERT INTO persons(id,display,role,scopes,note,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?)", (pid, person or key, "", "[]", "", now, now))
+                    "INSERT INTO persons(id,display,role,scopes,note,display_source,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?)", (pid, person or key, "", "[]", "",
+                                                "hand" if person else "", now, now))
                 if existing:
                     self._db.execute("UPDATE contacts SET person_id=?, updated_at=? WHERE id=?",
                                       (pid, now, existing["id"]))
@@ -2504,10 +2520,17 @@ class Store:
             return None
         return {
             "id": r["id"], "display": r["display"], "role": r["role"],
+            # A person holds no permissions of their own: only their roles do. The old
+            # direct-grant column is never read (migrate_direct_scopes moved it into roles).
             "scopes": json.loads(r["scopes"] or "[]"), "note": r["note"],
             "merged_into": r["merged_into"], "created_at": r["created_at"],
             "updated_at": r["updated_at"],
             "met_in": json.loads(r["met_in"] or "[]"), "first_seen": r["first_seen"] or 0,
+            "display_source": r["display_source"] or "",
+            "alt_names": json.loads(r["alt_names"] or "[]"),
+            "contact_name": r["contact_name"] or "",
+            "contact_handles": json.loads(r["contact_handles"] or "[]"),
+            "contact_matched_at": r["contact_matched_at"] or 0,
         }
 
     def _contact_rows(self, person_id: str) -> List[Dict[str, Any]]:
@@ -2536,9 +2559,10 @@ class Store:
             # already holding the commander role.
             self._guard_commander_write(pid, old_names=[], new_names=new_names, new_scopes=new_scopes)
             self._db.execute(
-                "INSERT INTO persons(id,display,role,scopes,note,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (pid, display.strip(), ", ".join(new_names), json.dumps(new_scopes), note, now, now),
+                "INSERT INTO persons(id,display,role,scopes,note,display_source,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (pid, display.strip(), ", ".join(new_names), json.dumps(new_scopes), note,
+                 "hand" if display.strip() else "", now, now),
             )
             self._db.commit()
         return self.get_person(pid)
@@ -2550,7 +2574,17 @@ class Store:
             raise KeyError(f"no such person: {person_id}")
         fields, values = [], []
         if display is not None:
-            fields.append("display=?"); values.append(display.strip())
+            # A name set by hand wins from now on; the name it replaces stays as an alternate.
+            current = self.get_person(live) or {}
+            new_display = display.strip()
+            fields.append("display=?"); values.append(new_display)
+            if new_display and new_display != (current.get("display") or ""):
+                alts = list(current.get("alt_names") or [])
+                if current.get("display") and current["display"] not in alts:
+                    alts.append(current["display"])
+                alts = [a for a in alts if a != new_display]
+                fields.append("display_source=?"); values.append("hand")
+                fields.append("alt_names=?"); values.append(json.dumps(alts))
         new_names = role_names(role) if role is not None else None
         if role is not None:
             fields.append("role=?"); values.append(", ".join(new_names))
@@ -2779,6 +2813,171 @@ class Store:
             self._db.commit()
         return {"ok": True, "kept": self.get_person(keep_live), "merged_person_was": before}
 
+    # -- names from Apple Contacts (contactnames.py) -----------------------
+    # A person's name comes from, in order: a name set by hand, the Apple Contacts name,
+    # the name the platform or the person gave. Every other name is kept as an alternate
+    # so search still finds them. Only the name, the handles it matched and when are kept.
+
+    def contact_name_handles(self) -> List[Dict[str, Any]]:
+        """Every handle Blatbot has actually seen on a live person, for contactnames to
+        look up: {person_id, kind, value, source, display, met_in}. The commander's own
+        person is left out, and so is any person with an approver handle."""
+        with self._lock:
+            cmdr = self._commander_person_id_locked()
+            rows = self._db.execute(
+                "SELECT c.person_id AS person_id, c.kind AS kind, c.value AS value, c.source AS source, "
+                "p.display AS display, p.met_in AS met_in FROM contacts c JOIN persons p ON p.id = c.person_id "
+                "WHERE c.person_id IS NOT NULL AND p.merged_into IS NULL "
+                "AND c.kind IN ('email','phone','telegram') ORDER BY c.person_id, c.kind, c.value"
+            ).fetchall()
+        out = []
+        for r in rows:
+            if cmdr and r["person_id"] == cmdr:
+                continue
+            if self._is_approver_handle(r["kind"], r["value"]):
+                continue
+            out.append({"person_id": r["person_id"], "kind": r["kind"], "value": r["value"],
+                        "source": r["source"] or "", "display": r["display"] or "",
+                        "met_in": json.loads(r["met_in"] or "[]")})
+        return out
+
+    def apply_contact_name(self, person_id: str, name: str, handles: List[str],
+                           *, at: Optional[float] = None) -> Dict[str, Any]:
+        """Record that Apple Contacts calls this person `name` (matched on `handles`). A name
+        set by hand stays the display name; otherwise the Contacts name becomes it and the
+        name it replaces is kept as an alternate. Never touches a role. Returns
+        {"changed", "display", "source"}."""
+        name = " ".join(str(name or "").split())
+        if not name:
+            return {"changed": False, "display": "", "source": ""}
+        now = float(at) if at is not None else time.time()
+        with self._lock:
+            live = self._resolve_person(person_id)
+            row = self._person_row(live) if live else None
+            if row is None:
+                return {"changed": False, "display": "", "source": ""}
+            alts = list(row.get("alt_names") or [])
+            display, source = row.get("display") or "", row.get("display_source") or ""
+            if not source:
+                # Older records: made by hand (never indexed) or named by the platform.
+                source = "platform" if float(row.get("first_seen") or 0) > 0 else "hand"
+            new_display = display
+            if source != "hand":
+                if display and display != name and display not in alts:
+                    alts.append(display)
+                new_display, source = name, "apple"
+            elif name != display and name not in alts:
+                alts.append(name)
+            alts = [a for a in alts if a and a != new_display]
+            old_handles = list(row.get("contact_handles") or [])
+            merged_handles = sorted(set(old_handles) | set(handles))
+            changed = (new_display != display or alts != list(row.get("alt_names") or [])
+                       or row.get("contact_name") != name or merged_handles != sorted(old_handles))
+            self._db.execute(
+                "UPDATE persons SET display=?, display_source=?, alt_names=?, contact_name=?, "
+                "contact_handles=?, contact_matched_at=?, updated_at=? WHERE id=?",
+                (new_display, source, json.dumps(alts), name, json.dumps(merged_handles), now,
+                 now if changed else row.get("updated_at") or now, live))
+            if new_display != display:
+                # A rename from Contacts is not news: Aaron is not told "X (was Y)" for each person.
+                told = self._db.execute("SELECT told FROM persons WHERE id=?", (live,)).fetchone()["told"]
+                if told:
+                    try:
+                        state = json.loads(told)
+                        state["display"] = new_display
+                        self._db.execute("UPDATE persons SET told=? WHERE id=?",
+                                         (json.dumps(state, sort_keys=True), live))
+                    except ValueError:
+                        pass
+            self._db.commit()
+        return {"changed": changed, "display": new_display, "source": source}
+
+    def _person_links_table(self) -> None:
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS person_links (id TEXT PRIMARY KEY, kept_id TEXT NOT NULL, "
+            "merged_id TEXT NOT NULL, contact_ids TEXT NOT NULL DEFAULT '[]', "
+            "handles TEXT NOT NULL DEFAULT '[]', reason TEXT NOT NULL DEFAULT '', "
+            "linked_at DOUBLE PRECISION NOT NULL DEFAULT 0, undone_at DOUBLE PRECISION NOT NULL DEFAULT 0)"
+            if self._is_pg else
+            "CREATE TABLE IF NOT EXISTS person_links (id TEXT PRIMARY KEY, kept_id TEXT NOT NULL, "
+            "merged_id TEXT NOT NULL, contact_ids TEXT NOT NULL DEFAULT '[]', "
+            "handles TEXT NOT NULL DEFAULT '[]', reason TEXT NOT NULL DEFAULT '', "
+            "linked_at REAL NOT NULL DEFAULT 0, undone_at REAL NOT NULL DEFAULT 0)")
+
+    def _role_scope_set(self, names: List[str]) -> set:
+        roles = {r["name"]: json.loads(r["scopes"] or "[]")
+                 for r in self._db.execute("SELECT * FROM roles").fetchall()}
+        out: set = set()
+        for n in names:
+            out |= set(roles.get(n, []))
+        return out
+
+    def link_by_contact(self, person_ids: List[str], handles: List[str],
+                        *, reason: str = "apple_contacts") -> Dict[str, Any]:
+        """Link the persons that one Apple contact owns handles of into one person, so history
+        and permissions follow the person. Rows are never deleted (link_people marks the others
+        merged_into the kept person) and every link is recorded in person_links so it can be
+        undone (unlink_person). Never on a name alone: the caller passes only persons that share
+        a handle the contact owns.
+
+        Linking never raises anyone: it is done only when every person involved holds the same
+        roles, or all of them hold roles that grant nothing. Anyone else is left as they are
+        and reported as "skipped". The commander's person is never linked."""
+        live = []
+        with self._lock:
+            cmdr = self._commander_person_id_locked()
+            for pid in person_ids:
+                lp = self._resolve_person(pid)
+                if lp and lp not in live:
+                    live.append(lp)
+            if len(live) < 2:
+                return {"action": "none", "kept": live[0] if live else None, "linked": []}
+            if cmdr and cmdr in live:
+                return {"action": "skipped", "why": "owner", "linked": []}
+            rows = {pid: self._person_row(pid) or {} for pid in live}
+            role_sets = {pid: tuple(sorted(role_names(rows[pid].get("role")) or [self.DEFAULT_ROLE]))
+                         for pid in live}
+            same_roles = len(set(role_sets.values())) == 1
+            all_nothing = all(not self._role_scope_set(list(rs)) for rs in role_sets.values())
+            if not (same_roles or all_nothing):
+                return {"action": "skipped", "why": "roles differ", "linked": []}
+            # Keep the person with the most contacts (then the oldest record).
+            counts = {pid: len(self._contact_rows(pid)) for pid in live}
+            live.sort(key=lambda pid: (-counts[pid], float(rows[pid].get("created_at") or 0), pid))
+        keep, others = live[0], live[1:]
+        linked = []
+        for other in others:
+            contact_ids = [c["id"] for c in self.get_person(other)["contacts"]]
+            self.link_people(keep, other)
+            with self._lock:
+                self._person_links_table()
+                self._db.execute(
+                    "INSERT INTO person_links(id,kept_id,merged_id,contact_ids,handles,reason,linked_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (self._new_id("l"), keep, other, json.dumps(contact_ids), json.dumps(sorted(set(handles))),
+                     reason, time.time()))
+                self._db.commit()
+            linked.append(other)
+        return {"action": "linked", "kept": keep, "linked": linked}
+
+    def unlink_person(self, merged_id: str) -> Dict[str, Any]:
+        """Undo a link made by link_by_contact: the person is live again and its contacts go back."""
+        with self._lock:
+            self._person_links_table()
+            link = self._db.execute(
+                "SELECT * FROM person_links WHERE merged_id=? AND undone_at=0 ORDER BY linked_at DESC LIMIT 1",
+                (merged_id,)).fetchone()
+            if link is None:
+                raise KeyError(f"no link to undo for {merged_id}")
+            now = time.time()
+            for cid in json.loads(link["contact_ids"] or "[]"):
+                self._db.execute("UPDATE contacts SET person_id=?, updated_at=? WHERE id=? AND person_id=?",
+                                 (merged_id, now, cid, link["kept_id"]))
+            self._db.execute("UPDATE persons SET merged_into=NULL, updated_at=? WHERE id=?", (now, merged_id))
+            self._db.execute("UPDATE person_links SET undone_at=? WHERE id=?", (now, link["id"]))
+            self._db.commit()
+        return {"ok": True, "person_id": merged_id, "kept_id": link["kept_id"]}
+
     # -- auto-indexing (peopleindex.py) -----------------------------------
     # A person Blatbot meets gets a record of their own: name, every handle seen,
     # where they were met, first-seen time, the introduction as a note. Never a role
@@ -2855,9 +3054,9 @@ class Store:
                 pid = self._new_id("p")
                 self._db.execute(
                     "INSERT INTO persons(id,display,role,scopes,note,met_in,first_seen,told,"
-                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "display_source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (pid, display or wanted[0][2], "", "[]", note,
-                     json.dumps([place] if place else []), seen, "", now, now),
+                     json.dumps([place] if place else []), seen, "", "platform", now, now),
                 )
                 for kind, _, raw in wanted:
                     self._upsert_contact_locked(kind, raw, person_id=pid, source=source, last_seen=seen)

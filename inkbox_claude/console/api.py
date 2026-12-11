@@ -326,6 +326,11 @@ def _person_model(store: Store, row: Dict[str, Any]) -> Dict[str, Any]:
         # Auto-indexing: where Blatbot met them and when (0 = a record made by hand).
         "met_in": row.get("met_in") or [],
         "first_seen": row.get("first_seen") or 0,
+        # Names from Apple Contacts: where the shown name came from ('hand' | 'apple' |
+        # 'platform'), the other names kept so search finds them, and the Contacts name.
+        "display_source": row.get("display_source") or "",
+        "alt_names": row.get("alt_names") or [],
+        "contact_name": row.get("contact_name") or "",
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
         # The front end acts only on this flag, never on a role name: it is this

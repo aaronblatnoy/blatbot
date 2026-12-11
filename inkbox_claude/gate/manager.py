@@ -3116,6 +3116,8 @@ class GateSessionManager:
             self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
             from . import dream as _dream
             self._dream_task = asyncio.get_running_loop().create_task(_dream.loop(self))
+            from . import contactnames as _contactnames
+            self._contact_names_task = asyncio.get_running_loop().create_task(_contactnames.loop(self))
             if self._outbox_enabled():
                 self._outbox_task = asyncio.get_running_loop().create_task(self._outbox_loop())
         except RuntimeError:
@@ -4178,6 +4180,8 @@ class GateSessionManager:
             logger.info("[gate] people index: %s %s (met in %s)", res["action"],
                         (res.get("person") or {}).get("display") or "?", met_in or "?")
             self._queue_people_notice()
+            from . import contactnames
+            contactnames.nudge(self)
         return res
 
     def index_introduction(self, text: str, *, addressed: bool, met_in: str) -> Optional[Dict[str, Any]]:
