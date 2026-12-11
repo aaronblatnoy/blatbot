@@ -197,7 +197,7 @@ def _drop_tools(text: str) -> str:
     return _TOOL_NAME.sub(swap, text)
 
 
-def strip_wrappers(text: Any) -> str:
+def strip_wrappers(text: Any, ids: bool = True) -> str:
     """Blatbot's own plumbing out of a text: routing headers, reply headers and counters, the
     image-description wrapper (a plain "Photo" stays), run receipts, raw tool names and its own prompts."""
     raw = str(text or "")
@@ -205,7 +205,7 @@ def strip_wrappers(text: Any) -> str:
         return ""
     try:
         from .ownertext import scrub
-        raw = scrub(raw)
+        raw = scrub(raw, ids=ids)
     except Exception:  # noqa: BLE001
         pass
     if _REPLY_FULL.search(raw):
@@ -232,9 +232,10 @@ def strip_wrappers(text: Any) -> str:
     return _BLANKS.sub("\n\n", raw).strip()
 
 
-def clean_text(text: Any) -> str:
-    """A text for the screen: wrappers out, then secrets masked. Never shortened."""
-    return mask_secrets(strip_wrappers(text))
+def clean_text(text: Any, ids: bool = True) -> str:
+    """A text for the screen: wrappers out, then secrets masked. Never shortened. `ids=False` keeps
+    anything that looks like an identifier (a field a page uses to find a row)."""
+    return mask_secrets(strip_wrappers(text, ids=ids))
 
 
 # ---------------------------------------------------------------- whole pieces
@@ -333,6 +334,10 @@ def failure_line(text: Any) -> str:
 # ---------------------------------------------------------------- a whole read model
 TITLE_KEYS = frozenset({"title", "session_title", "display_title"})
 FAILURE_KEYS = frozenset({"error", "last_error", "failure_reason", "result_line", "final_status", "last_outcome", "reason"})
+PROSE_KEYS = frozenset({"title", "session_title", "display_title", "summary", "note", "text", "preview", "result", "body",
+                        "question", "error", "last_error", "original_message", "detail", "waiting_on", "last_note", "reason",
+                        "why", "goal", "message", "prompt", "description", "answer", "reply", "headline"})
+_ID_KEY = re.compile(r"(?:^|_)ids?$|^(?:lane|session|client_id|kind|state|status|surface|mode|slug|chat|channel|sender_key|workstream)$", re.I)
 _SKIP_KEYS = frozenset({"id", "key", "tool", "tools", "scopes", "scope", "url", "href", "path", "token", "ticket", "cron", "tz", "timezone", "email", "phone"})
 
 
@@ -341,13 +346,13 @@ def clean_data(value: Any, key: str = "", failed: bool = False) -> Any:
     clean title, failure fields to one plain sentence, summaries and notes uncut, and every other string
     stripped of wrappers and masked. Numbers, ids and non-text values pass through."""
     if isinstance(value, str):
-        if not value or key in _SKIP_KEYS:
+        if not value or key in _SKIP_KEYS or _ID_KEY.search(key):
             return value
         if key in TITLE_KEYS:
             return clean_title(value) or mask_secrets(value)
         if key in FAILURE_KEYS or (failed and key == "text"):
             return failure_line(value) if value.strip() else value
-        t = clean_text(value)
+        t = clean_text(value, ids=key in PROSE_KEYS)
         if key in ("summary", "note", "waiting_on", "last_note", "headline", "goal", "preview", "result"):
             t = uncut(t)
         return t
