@@ -62,6 +62,7 @@ class DevAsk:
     name: str
     task: str
     text: str
+    hint: str = ""       # the repo as the asker wrote it (a bare name, owner/name or an address)
 
     @property
     def slug(self) -> str:
@@ -92,7 +93,19 @@ class DevResult:
             return f"Merged: {self.pr_url} {self.summary}".strip()
         if self.pr_url:
             return f"Not merged: {self.pr_url} {self.error}".strip()
-        return f"Dev work failed: {self.error}".strip()
+        return plain_failure(self.error)
+
+
+_RAW = re.compile(r"\bfatal:|\bERROR:|git@|tmux|\.log\b|/home/|Traceback|\bexit code\b|\bblatbot-(?:dev|code)-\d+", re.I)
+
+
+def plain_failure(error: str) -> str:
+    """The one line Aaron sees when a dev run does not finish: no git output, session name, run
+    number or path. The raw detail stays in the log."""
+    error = " ".join((error or "").split())
+    if not error or _RAW.search(error):
+        error = "it stopped before it finished"
+    return f"The change did not go through: {error.rstrip('.')}."
 
 
 def match(text: str) -> Optional[DevAsk]:
@@ -110,7 +123,7 @@ def match(text: str) -> Optional[DevAsk]:
         name = name[:-4]
     if not (_REPO_PART.match(owner) and _REPO_PART.match(name)) or name in (".", "..") or len(task) < 3:
         return None
-    return DevAsk(owner=owner, name=name, task=task, text=text)
+    return DevAsk(owner=owner, name=name, task=task, text=text, hint=m.group("repo").strip())
 
 
 def bullpen_blocked(ask: DevAsk) -> bool:
@@ -268,6 +281,11 @@ async def _default_branch(mirror: Path) -> str:
 async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
     """Mirror clone (kept between runs) + a fresh worktree on a new branch (or on `existing`, an
     open PR's branch being revised)."""
+    from . import reporesolve
+    # A slug GitHub does not return never gets as far as a clone, a worktree or a session.
+    if not await reporesolve.exists(ask.slug):
+        logger.warning("[dev %s] %s is not a repo GitHub returns", run_id, ask.slug)
+        raise RuntimeError(f"{ask.slug} is not a repo on GitHub")
     root = base_dir()
     (root / "repos").mkdir(parents=True, exist_ok=True)
     (root / "wt").mkdir(parents=True, exist_ok=True)
@@ -275,10 +293,12 @@ async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
     if not (mirror / ".git").exists():
         code, _, err = await _run(["git", "clone", "-q", f"git@github.com:{ask.slug}.git", str(mirror)], timeout=600)
         if code != 0:
-            raise RuntimeError(f"could not clone {ask.slug}: {err.strip()[:200]}")
+            logger.warning("[dev %s] clone of %s failed: %s", run_id, ask.slug, err.strip()[:300])
+            raise RuntimeError(f"{ask.slug} could not be copied to the server")
     code, _, err = await _run(["git", "fetch", "-q", "--prune", "origin"], cwd=str(mirror), timeout=300)
     if code != 0:
-        raise RuntimeError(f"could not fetch {ask.slug}: {err.strip()[:200]}")
+        logger.warning("[dev %s] fetch of %s failed: %s", run_id, ask.slug, err.strip()[:300])
+        raise RuntimeError(f"{ask.slug} could not be brought up to date")
     default = await _default_branch(mirror)
     wt = root / "wt" / run_id
     if existing:
@@ -291,7 +311,8 @@ async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
         code, _, err = await _run(["git", "worktree", "add", "-q", "-b", branch, str(wt), f"origin/{default}"],
                                   cwd=str(mirror))
     if code != 0:
-        raise RuntimeError(f"could not make a worktree: {err.strip()[:200]}")
+        logger.warning("[dev %s] worktree failed: %s", run_id, err.strip()[:300])
+        raise RuntimeError("a working copy could not be made")
     return mirror, wt, branch, default
 
 
@@ -447,7 +468,8 @@ def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any],
     elif pr:
         err = f"the PR is {str(pr.get('state', '')).lower()}, not merged"
     else:
-        err = f"Claude Code ended without a PR; log {log_path}"
+        logger.warning("[dev] no PR; log %s", log_path)
+        err = "it ended without opening a PR"
     logger.warning("[dev] not merged: %s", err)
     return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds)
 

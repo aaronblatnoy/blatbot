@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from inkbox_claude.gate import devwork, ownertext, prepare, runguard, workactions, workers
+from inkbox_claude.gate import devwork, ownertext, prepare, reporesolve, runguard, workactions, workers
 from inkbox_claude.gate.manager import GateSessionManager
 from test_prepare import manager, make_request, check, park
 
@@ -19,6 +19,10 @@ def fake_work(monkeypatch, tmp_path):
     monkeypatch.setenv('GATE_DEV_DIR', str(tmp_path / 'devwork'))
     monkeypatch.setattr(workers, 'available', lambda: True)
     monkeypatch.setattr(workactions, 'dev_available', lambda: True)
+
+    async def listing(allowed):
+        return {'fictional-owner': ['project', 'bullpen-demo']}
+    monkeypatch.setattr(reporesolve, '_listing', listing)
     runguard.reset()
     yield
     runguard.reset()

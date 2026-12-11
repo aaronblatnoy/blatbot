@@ -1,0 +1,158 @@
+"""The repo a dev ask means is one GitHub really returns.
+
+The exchange this guards: Mark Morrison reported three bugs on the outreach dashboard at
+https://corgi-crm.aaronblatnoy.workers.dev. corgi-crm is only the name of the Cloudflare Worker in front of the
+CRM; the code is in the Corgi-NYC org. Blatbot took the worker's name as a repo name, put the default owner
+in front of it, and tried to clone aaronblatnoy/corgi-crm, which does not exist. Aaron was sent git's raw
+error and a tmux session name.
+"""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from inkbox_claude.gate import agentmux, codework, devwork, reporesolve, workactions
+from test_prepare import manager, make_request  # noqa: F401
+
+URL = 'https://corgi-crm.aaronblatnoy.workers.dev'
+BUGS = (f'Fix three UI/data bugs reported in the team chat on the outreach dashboard at {URL} '
+        '(make it scroll down to company research).')
+LISTING = {
+    'aaronblatnoy': ['blatbot', 'mark-crm', 'notes'],
+    'Corgi-NYC': ['corgi-nyc-crm-frontend', 'corgi-nyc-crm-backend', 'corgi-nyc-crm-mcp', 'corgi-ui'],
+    'orlando-derm': ['portal'],
+}
+
+
+async def listing(allowed):
+    return {o: n for o, n in LISTING.items() if allowed == ('*',) or o.lower() in allowed}
+
+
+def resolve(hint, task='', **kw):
+    kw.setdefault('lister', listing)
+    return asyncio.run(reporesolve.resolve(hint, task, **kw))
+
+
+def test_the_worker_address_lands_on_the_front_end_repo_never_on_a_made_up_one():
+    for hint in ('corgi-crm', URL, 'corgi-crm.aaronblatnoy.workers.dev', 'aaronblatnoy/corgi-crm'):
+        res = resolve(hint, BUGS)
+        assert res.slug == 'Corgi-NYC/corgi-nyc-crm-frontend', hint
+    assert 'aaronblatnoy/corgi-crm' not in [res.slug]
+
+
+def test_the_address_inside_the_ask_is_enough_when_the_run_names_no_repo():
+    assert resolve('', BUGS).slug == 'Corgi-NYC/corgi-nyc-crm-frontend'
+
+
+def test_an_endpoint_ask_lands_on_the_back_end_and_the_pinned_table_is_only_a_hint():
+    res = resolve('corgi-crm', 'The /people endpoint returns wrong values from the database.')
+    assert res.slug == 'Corgi-NYC/corgi-nyc-crm-backend'
+    # without the table the names alone still find the same repos
+    assert resolve('corgi-crm', BUGS, aliases=[]).slug == 'Corgi-NYC/corgi-nyc-crm-frontend'
+
+
+def test_several_real_repos_and_no_telling_them_apart_is_a_question_with_buttons():
+    res = resolve('corgi-crm', 'Update the CRM.')
+    assert not res.ok
+    assert set(res.choices) == {f'Corgi-NYC/corgi-nyc-crm-{k}' for k in ('frontend', 'backend', 'mcp')}
+    said = reporesolve.ask_text(res, 'corgi-crm')
+    assert 'ask_aaron' in said and 'corgi-nyc-crm-mcp' in said and 'Nothing started' in said
+    assert 'cannot' not in said.lower() and "can't" not in said.lower()
+
+
+def test_nothing_matching_still_asks_and_offers_the_closest_real_names():
+    res = resolve('corgi-cmr', 'Fix it.')
+    assert not res.ok and res.choices and all(c in sum([[f'{o}/{n}' for n in v] for o, v in LISTING.items()], [])
+                                              for c in res.choices)
+    none = resolve('zzz-unknown', 'Fix it.')
+    assert not none.ok and not none.choices and 'ask_aaron' in reporesolve.ask_text(none, 'zzz-unknown')
+    assert len(resolve('crm', 'Fix it.').choices) <= reporesolve.MAX_CHOICES
+
+
+def test_an_exact_repo_that_exists_is_used_with_its_real_spelling_and_patient_repos_never_count():
+    assert resolve('AaronBlatnoy/BlatBot').slug == 'aaronblatnoy/blatbot'
+    assert resolve('portal').slug == ''
+    assert not resolve('orlando-derm/portal').ok
+
+
+def test_the_typed_dev_command_keeps_what_was_typed():
+    ask = devwork.match(f'dev corgi-crm: {BUGS}')
+    assert ask.slug == 'aaronblatnoy/corgi-crm' and ask.hint == 'corgi-crm'
+
+
+def test_a_slug_github_does_not_return_never_reaches_a_clone(monkeypatch, tmp_path):
+    monkeypatch.setenv('GATE_DEV_DIR', str(tmp_path / 'devwork'))
+    monkeypatch.setattr(reporesolve, 'exists', AsyncMock(return_value=False))
+    ran = []
+
+    async def _run(cmd, *a, **kw):
+        ran.append(cmd)
+        return 0, '', ''
+    monkeypatch.setattr(devwork, '_run', _run)
+    started = AsyncMock()
+    monkeypatch.setattr(agentmux, 'start', started)
+    result = asyncio.run(devwork.run(devwork.match(f'dev aaronblatnoy/corgi-crm: {BUGS}'), run_id='r1', req_id=1044))
+    assert not result.ok and ran == []
+    started.assert_not_called()
+    line = result.line()
+    for raw in ('fatal', 'ERROR', 'tmux', '1044', 'git@', 'Repository not found'):
+        assert raw not in line
+    assert line == 'The change did not go through: aaronblatnoy/corgi-crm is not a repo on GitHub.'
+
+
+def test_a_real_failure_is_one_plain_line_without_git_output_or_session_names():
+    raw = devwork.DevResult(ok=False, error='could not clone x/y: ERROR: Repository not found. fatal: Could not read '
+                                            'from remote repository. (tmux blatbot-dev-1044)')
+    assert raw.line() == 'The change did not go through: it stopped before it finished.'
+    assert devwork.DevResult(ok=False, error='stopped at the 45 minute limit').line() == (
+        'The change did not go through: stopped at the 45 minute limit.')
+    assert devwork.plain_failure('') .endswith('before it finished.')
+
+
+def test_an_approved_agent_on_an_unresolvable_repo_starts_nothing(manager, monkeypatch):
+    req, _ = make_request(manager)
+    req.status = {}
+    run = AsyncMock(return_value=devwork.DevResult(True, pr_url='https://example.org/pr/1', summary='Fixed.'))
+    monkeypatch.setattr(devwork, 'run', run)
+    monkeypatch.setattr(devwork, 'busy', lambda: False)
+    monkeypatch.setattr(workactions, 'agent_available', lambda repo=None: True)
+    monkeypatch.setattr(reporesolve, '_listing', listing)
+    out = asyncio.run(workactions.perform_agent(manager, req, {'brief': 'Update the CRM.', 'repo': 'corgi-crm'}))
+    assert not out['ok'] and 'tmux' not in json.dumps(out)
+    run.assert_not_called()
+    out = asyncio.run(workactions.perform_agent(manager, req, {'brief': BUGS, 'repo': 'corgi-crm'}))
+    run.assert_awaited_once()
+    assert run.call_args.args[0].slug == 'Corgi-NYC/corgi-nyc-crm-frontend'
+
+
+def test_the_card_names_the_real_repo_or_the_run_asks_first(manager, monkeypatch):
+    req, _ = make_request(manager)
+    manager.store.set_state(req.id, 'running', status={})
+    monkeypatch.setattr(reporesolve, '_listing', listing)
+    said = workactions.hold_agent(manager, req, {'brief': BUGS, 'repo': 'corgi-crm'})
+    assert 'Held' in said
+    fresh = manager.store.get_request(req.id)
+    assert fresh.status['confirm']['args']['repo'] == 'Corgi-NYC/corgi-nyc-crm-frontend'
+    manager.store.set_state(req.id, 'running', status={})
+    req.status = {}
+    said = workactions.hold_agent(manager, req, {'brief': 'Update the CRM.', 'repo': 'corgi-crm'})
+    assert 'ask_aaron' in said and 'corgi-nyc-crm-backend' in said and 'Held' not in said
+    assert not manager.store.get_request(req.id).status.get('confirm')
+
+
+def test_change_code_gets_the_same_lookup(monkeypatch):
+    codework._cache.clear()
+
+    async def owners():
+        return ['aaronblatnoy', 'Corgi-NYC']
+
+    async def repos(owner):
+        return LISTING[owner]
+    monkeypatch.setattr(codework, 'account_owners', owners)
+    monkeypatch.setattr(codework, 'owner_repos', repos)
+    assert asyncio.run(codework.resolve_repo('corgi-crm', codework.ALL, BUGS)) == (
+        'Corgi-NYC/corgi-nyc-crm-frontend', '')
+    slug, why = asyncio.run(codework.resolve_repo('corgi-crm', codework.ALL, 'Update the CRM.'))
+    assert not slug and 'ask_aaron' in why

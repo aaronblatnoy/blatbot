@@ -1,0 +1,10 @@
+# Deployed addresses and service names that are not repo names, and the repos that really hold them.
+# A name matches an address's first label (corgi-crm.aaronblatnoy.workers.dev -> corgi-crm) or a
+# service name as written. Only repos GitHub really returns count; one that no longer exists is
+# ignored. Several repos are told apart by the ask's own words (reporesolve.py).
+aliases:
+  - names: [corgi-crm, corgi-crm.aaronblatnoy.workers.dev]
+    repos:
+      - Corgi-NYC/corgi-nyc-crm-frontend
+      - Corgi-NYC/corgi-nyc-crm-backend
+      - Corgi-NYC/corgi-nyc-crm-mcp
