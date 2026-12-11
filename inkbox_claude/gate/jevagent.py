@@ -156,6 +156,11 @@ if _ccsessions.enabled():   # per instance: registered for Blatbot only (CLAUDE_
 if hosttools.mac_files_enabled():   # Blatbot only (same per-instance switch), never Gondroid
     VIRTUAL_TOOLS["mcp__host__mac_files"] = {"description": hosttools.MAC_FILES_DESCRIPTION,
                                              "schema": hosttools.MAC_FILES_SCHEMA}
+if hosttools.mac_control_enabled():   # Blatbot only; changing his Mac (macctl.py)
+    VIRTUAL_TOOLS[hosttools.MAC_FILES_WRITE_TOOL] = {"description": hosttools.MAC_FILES_WRITE_DESCRIPTION,
+                                                     "schema": hosttools.MAC_FILES_WRITE_SCHEMA}
+    VIRTUAL_TOOLS[hosttools.MAC_SHELL_TOOL] = {"description": hosttools.MAC_SHELL_DESCRIPTION,
+                                               "schema": hosttools.MAC_SHELL_SCHEMA}
 from . import workround as _workround
 if _workround.enabled():   # Blatbot only (his Claude sessions switch), never Gondroid
     VIRTUAL_TOOLS[_workround.TOOL] = {"description": _workround.DESCRIPTION, "schema": _workround.SCHEMA}
@@ -408,6 +413,10 @@ class ToolBox:
             return await hosttools.claude_session_send(args, self._owner_asked())
         if name == "mcp__host__mac_files":
             return await hosttools.mac_files(args, self._is_commander)
+        if name == hosttools.MAC_FILES_WRITE_TOOL:
+            return await hosttools.mac_files_write(args, self._is_commander)
+        if name == hosttools.MAC_SHELL_TOOL:
+            return await hosttools.mac_shell(args, self._is_commander)
         if name == "mcp__host__mac_messages":
             return await hosttools.mac_messages(args, self._is_commander)
         if name == "mcp__host__change_mac_work":
@@ -1647,7 +1656,7 @@ class JevAgent:
 
 
 
-_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file|change_mac_work"
+_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file|change_mac_work|mac_files_write|mac_shell"
                        r"|browser_click|browser_type|browser_fill_form|browser_select_option|browser_press_key|browser_drag|browser_drop|browser_file_upload|browser_handle_dialog)", re.I)
 
 
@@ -1672,6 +1681,10 @@ def is_destructive(name: str, args: Dict[str, Any]) -> bool:
     """A write the owner must confirm first: deleting, removing, cancelling, replacing.
     Also manage_event/update with a delete-like action argument."""
     short = name.split("__")[-1]
+    if short == "mac_files_write":
+        # Nothing it does is lost: delete moves to the Trash, a write over a file moves the old one there
+        # first, and a move or copy never replaces anything (macctl.py). Aaron's own ask runs it at once.
+        return False
     if _DESTRUCTIVE_RE.search(short):
         return True
     act = str(args.get("action") or "").lower()

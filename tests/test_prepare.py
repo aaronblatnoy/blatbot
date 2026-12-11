@@ -201,7 +201,7 @@ def test_conservative_read_detection(tool, args, read):
 def test_hook_captures_first_write_persistently_and_blocks_unsafe_host(manager, monkeypatch):
     req, _ = make_request(manager)
     for short in ['ask_aaron', 'request_access', 'set_followup', 'cancel_followup',
-                  'claude_session_send', 'mac_files', 'admin_settings']:
+                  'claude_session_send', 'mac_files', 'mac_files_write', 'mac_shell', 'admin_settings']:
         assert check(manager, req, f'mcp__host__{short}')[0] == 'deny'
     from inkbox_claude.gate.hosttools import CONNECTION_TOOLS
     for tool in CONNECTION_TOOLS:

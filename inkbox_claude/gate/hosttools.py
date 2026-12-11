@@ -444,6 +444,88 @@ async def mac_files(args: Dict[str, Any], is_commander: bool) -> str:
         return f"Could not read the Mac's files ({exc})."
 
 
+# Changing Aaron's Mac (gate/macctl.py). Aaron, 2026-12-10: "set up blatbot so that it can maniupate this computer
+# and our file structures." Owner only; the Mac refuses the same places mac_files does, plus ~/Documents for writes,
+# and runs commands in a kernel sandbox with no network.
+MAC_FILES_WRITE_TOOL = "mcp__host__mac_files_write"
+MAC_SHELL_TOOL = "mcp__host__mac_shell"
+MAC_CONTROL_TOOLS = (MAC_FILES_WRITE_TOOL, MAC_SHELL_TOOL)
+MAC_FILES_WRITE_DESCRIPTION = (
+    "CHANGE FILES AND FOLDERS ON AARON'S MAC (his home folder), live, over the Mac's own link. action=mkdir: make a "
+    "folder (path; parents too). action=write: write a text file (path, content; folders made as needed; an "
+    "existing file's old version goes to the Trash first). action=append: add text to the end of a file. "
+    "action=move: move or rename (path, to: a folder, a full path, or a bare new name for a rename in place). "
+    "action=copy: copy a file or folder (path, to). action=delete: move a file or folder to the Trash (never "
+    "erased; it can be put back). Nothing is ever replaced: a move or copy onto an existing name is refused. Use "
+    "it for 'make a folder for X', 'save this as a file on my desktop', 'rename the deck', 'move the PDFs into "
+    "the project folder', 'tidy my downloads', 'delete that file'. ~/agent-files is the place for working files. "
+    "It refuses ~/Documents (never written), ~/Library, hidden folders in home, .git folders, secrets, anything "
+    "that may hold patient data, and a document open in Office: say so plainly when it refuses. If the Mac is "
+    "asleep or offline it says so. Aaron only."
+)
+MAC_FILES_WRITE_SCHEMA = {"type": "object", "required": ["action", "path"], "properties": {
+    "action": {"type": "string", "enum": ["mkdir", "write", "append", "move", "copy", "delete"],
+               "description": "make a folder, write or add to a text file, move or rename, copy, or move to the Trash"},
+    "path": {"type": "string", "description": "the file or folder on the Mac: ~/agent-files/x, Desktop/notes.md, or a full path under his home"},
+    "to": {"type": "string", "description": "for move and copy: the destination folder or full path, or a bare new name to rename in place"},
+    "content": {"type": "string", "description": "for write and append: the complete text"}},
+    "additionalProperties": False}
+MAC_SHELL_DESCRIPTION = (
+    "RUN A COMMAND OR OPEN SOMETHING ON AARON'S MAC, live, over the Mac's own link. action=run: one shell command "
+    "line (command; zsh, no profile) in a folder under his home (cwd, default ~), with a timeout (timeout seconds, "
+    "default 60, at most 600); returns the exit code and the output (40,000 characters at most). It runs in a "
+    "sandbox: no network, no Apple Events, writes only in his home (never ~/Documents), and it cannot read hidden "
+    "folders in home, ~/Library, secrets or anything that may hold patient data. It never runs rm (delete with "
+    "mac_files_write), sudo, kill, open, osascript, curl, ssh, git push or the like. action=open: open a file in "
+    "its app (path) or start an app (app), always in the background and hidden: it never comes to the front. "
+    "Use it for 'run the tests in my project', 'what's the git status of X', 'count the files in', 'convert this "
+    "with ffmpeg', 'open the deck in Keynote'. Never to quit, restart or close his apps (there is no way to). If "
+    "the Mac is asleep or offline it says so. Aaron only."
+)
+MAC_SHELL_SCHEMA = {"type": "object", "required": ["action"], "properties": {
+    "action": {"type": "string", "enum": ["run", "open"], "description": "run a command, or open a file or app in the background"},
+    "command": {"type": "string", "description": "for run: the shell command line, exactly as it should run"},
+    "cwd": {"type": "string", "description": "for run: the folder to run it in (default ~), e.g. ~/agent-files/project"},
+    "timeout": {"type": "integer", "description": "for run: seconds before it is stopped (default 60, at most 600)"},
+    "path": {"type": "string", "description": "for open: the file to open in its app"},
+    "app": {"type": "string", "description": "for open: an app's name to start (or to open the file with)"}},
+    "additionalProperties": False}
+MAC_CONTROL_REFUSAL = "Only Aaron, as the verified commander, can change things on his Mac."
+
+
+def mac_control_enabled() -> bool:
+    """Blatbot only: on where mac_files is (his Claude sessions switch), unless MAC_CONTROL_ENABLED=0. The Mac
+    also has its own switch (control.on, install_ccsend.sh CONTROL=1); without it the Mac refuses every change."""
+    return mac_files_enabled() and str(os.environ.get("MAC_CONTROL_ENABLED", "1")).strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+async def mac_files_write(args: Dict[str, Any], is_commander: bool) -> str:
+    from . import macctl
+    if not mac_control_enabled():
+        return "Changing files on the Mac is not switched on for this assistant."
+    if not is_commander:
+        return MAC_CONTROL_REFUSAL
+    try:
+        return await asyncio.to_thread(macctl.report, args or {}, macctl.FILE_OPS)
+    except Exception as exc:   # a failure is reported, never swallowed
+        logger.exception("[gate] mac_files_write failed")
+        return f"Could not reach the Mac ({type(exc).__name__}); it may or may not have been changed."
+
+
+async def mac_shell(args: Dict[str, Any], is_commander: bool) -> str:
+    from . import macctl
+    if not mac_control_enabled():
+        return "Running commands on the Mac is not switched on for this assistant."
+    if not is_commander:
+        return MAC_CONTROL_REFUSAL
+    try:
+        return await asyncio.to_thread(macctl.report, args or {}, macctl.SHELL_OPS)
+    except Exception as exc:   # a failure is reported, never swallowed
+        logger.exception("[gate] mac_shell failed")
+        return f"Could not reach the Mac ({type(exc).__name__}); the command may or may not have run."
+
+
 # ---------------------------------------------------------------------------
 # Connections (gate/connections.py): Aaron adds, lists, tests and removes this assistant's own
 # connections in his own words, in any chat. Verified owner only; the tool itself refuses anyone
@@ -762,6 +844,16 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await mac_files(
             args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
+    @tool("mac_files_write", MAC_FILES_WRITE_DESCRIPTION, MAC_FILES_WRITE_SCHEMA)
+    async def _mac_files_write(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await mac_files_write(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
+    @tool("mac_shell", MAC_SHELL_DESCRIPTION, MAC_SHELL_SCHEMA)
+    async def _mac_shell(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await mac_shell(
+            args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
     from . import workround
 
     @tool("change_mac_work", workround.DESCRIPTION, workround.SCHEMA)
@@ -962,6 +1054,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         tools.append(_claude_session_send)
     if mac_files_enabled():    # Blatbot only, same switch
         tools.append(_mac_files)
+    if mac_control_enabled():   # Blatbot only; MAC_CONTROL_ENABLED=0 turns it off alone
+        tools += [_mac_files_write, _mac_shell]
     if mac_messages_enabled():   # Blatbot only, and only with MAC_MESSAGES_ENABLED=1
         tools += [_mac_messages, _imessage_send]
     if workround.enabled():   # Blatbot only (his Claude sessions switch), MAC_WORK_ENABLED=0 turns it off

@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # Systems that are Aaron's own accounts or the machinery itself: never handed to a role
 # from a text, whatever the plan says.
 PERSONAL_SYSTEMS = {
-    "aaron_stern", "mac_files", "mac_messages", "telegram_account", "claude_sessions", "github_personal",
+    "aaron_stern", "mac_files", "mac_computer", "mac_messages", "telegram_account", "claude_sessions", "github_personal",
     "dropbox", "quickbooks", "nyu_brightspace", "granola", "blatbot_inkbox", "server", "aws", "auth0",
     "runpod", "connections", "second_brain", "long_term_memory",
 }

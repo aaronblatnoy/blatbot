@@ -4,7 +4,8 @@
 # MESSAGES=1, read this Mac's Messages and send one text after Aaron's yes (macmessages.py). A launchd KeepAlive job keeps one ssh connection open OUT to black-sky (black-sky never
 # reaches in); requests arrive down it within a second or two and each result goes back up it.
 # Uses the same ssh key as the session snapshot push; no new secret.
-# Usage: [MESSAGES=1] bash deploy/mac/install_ccsend.sh   (from a checkout of this repo; any Mac signed in to his
+# With CONTROL=1, Blatbot may also change files here and run sandboxed commands (macctl.py).
+# Usage: [MESSAGES=1] [CONTROL=1] bash deploy/mac/install_ccsend.sh   (from a checkout of this repo; any Mac signed in to his
 # Apple ID). Messages and Contacts need Full Disk Access for the python it runs (CCSEND_PYTHON, default python3).
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -19,8 +20,11 @@ cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"
 cp "$HERE/../../inkbox_claude/gate/macfiles.py" "$DIR/macfiles.py"   # Blatbot reading this Mac's files (read-only)
 cp "$HERE/../../inkbox_claude/gate/ccwork.py" "$DIR/ccwork.py"   # a session's turns, a file it made (fetched with previews), continuing it
 cp "$HERE/../../inkbox_claude/gate/macmessages.py" "$DIR/macmessages.py"   # this Mac's Messages (reads; a send only after Aaron's yes)
+cp "$HERE/../../inkbox_claude/gate/macctl.py" "$DIR/macctl.py"   # changing this Mac: files, a sandboxed command, opening in the background
 # Messages is off unless this install says MESSAGES=1: the switch file is the Mac's own consent, apart from the gateway's.
 if [ "${MESSAGES:-0}" = "1" ]; then touch "$DIR/messages.on"; else rm -f "$DIR/messages.on"; fi
+# Changes (macctl.py) are off unless this install says CONTROL=1: the Mac's own consent, apart from the gateway's.
+if [ "${CONTROL:-0}" = "1" ]; then touch "$DIR/control.on"; else rm -f "$DIR/control.on"; fi
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

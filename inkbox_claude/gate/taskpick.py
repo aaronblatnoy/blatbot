@@ -302,6 +302,9 @@ class TaskPicker:
                     "circulate it ('circulate the Kalshi deck') (Aaron only).",
                     "Files on Aaron's own Mac (Desktop, Downloads, Documents, his project folders): list a folder, "
                     "find files by name or by the words in them, read a file's text (Aaron only; read-only).",
+                    "Aaron's own Mac (Aaron only): make folders, write, move, rename, copy and delete (to the Trash) "
+                    "his files; run a shell command there (sandboxed, no network); open a file or app in the "
+                    "background.",
                     "Aaron's second brain (his Obsidian vault of notes): search notes, read a note, list notes.",
                     "TAMID's Instagram and LinkedIn: account, recent posts, insights, audience; stage and publish posts.",
                     "TAMID's Google Analytics property: dimensions, metrics, key events, streams, access; change them.",
@@ -343,6 +346,9 @@ class TaskPicker:
                     "'find the invitation we sent'.",
                     "His own files: 'tighten slide 4 on the deck', 'make the OCSC deck punchier', 'fix the typo "
                     "on the title slide', 'shorten the memo' (the session that made it changes it).",
+                    "His Mac: 'make a folder for the Kalshi stuff', 'save this as notes.md on my desktop', 'move "
+                    "the PDFs into the project folder', 'clean up my downloads', 'run the tests in my repo', "
+                    "'what's the git status of migreat on my laptop'.",
                     "Migreat: 'check my migreat email', 'what's on my migreat calendar', 'find the deck in "
                     "the migreat drive', 'did the lawyer reply to my migreat address'.",
                     "Websites: 'who is on the board', 'update X's bio', 'add the event', 'who contacted us "

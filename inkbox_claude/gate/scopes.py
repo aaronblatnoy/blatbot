@@ -240,6 +240,9 @@ def _backend_up(need: str) -> bool:
         import os as _os
         from . import ccsessions
         return ccsessions.enabled() and str(_os.environ.get("MAC_FILES_ENABLED", "1")).strip().lower() not in ("0", "false", "no", "off")
+    if need == "mac_control_link":   # changing Aaron's Mac: Blatbot only (hosttools.mac_control_enabled)
+        from .hosttools import mac_control_enabled
+        return mac_control_enabled()
     if need == "mac_messages_link":   # Aaron's Messages on his Mac: Blatbot only, MAC_MESSAGES_ENABLED=1
         from .hosttools import mac_messages_enabled
         return mac_messages_enabled()
@@ -435,6 +438,8 @@ TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__change_mac_work": "CHANGE A DECK, DOCUMENT OR SHEET AARON MADE WITH CLAUDE ON HIS MAC from his bare words ('tighten slide 4 on the deck', 'make the OCSC deck punchier') and have the new version and a preview texted to him when the session is done. Pass instruction = his words exactly; it finds the file and the session itself. Aaron only.",
     "mcp__host__get_mac_work": "GET A DECK OR FILE AARON MADE WITH CLAUDE ON HIS MAC, as it is, fetched with a slide preview, to attach with send_message files=[...]: 'circulate the deck', 'send the group the Kalshi deck'. Look here before saying a deck is not in Drive. Aaron only.",
     "mcp__host__claude_session_read": "READ ONE OF AARON'S CLAUDE SESSIONS IN FULL: its replies and his asks after a point, and the files it wrote or changed. Read-only; Aaron only.",
+    "mcp__host__mac_files_write": "CHANGE FILES ON AARON'S OWN MAC, live: make a folder, write or append a text file, move, rename, copy, delete to the Trash. Nothing is replaced or erased; refuses Documents, secrets and possible patient data; Aaron only.",
+    "mcp__host__mac_shell": "RUN A COMMAND ON AARON'S OWN MAC (sandboxed: no network, writes only in his home) or open a file or app there in the background: for builds, tests, git status, conversions, counts. Never rm, kill, open -a, osascript or sends; Aaron only.",
     "mcp__host__mac_files": "READ FILES ON AARON'S OWN MAC, live (Desktop, Downloads, Documents, project folders): list a folder, find files by name or content, read one file's text. Read-only; refuses secrets and possible patient data; Aaron only.",
     "mcp__host__mac_messages": "READ AARON'S TEXTS (iMessage and SMS) ON HIS MAC, live: his recent chats, one chat's messages (by a contact's name, a group's name, a number or email), a search of his texts, a contact's numbers and emails. Read-only; patient data never shown; Aaron only.",
     "mcp__host__imessage_send": "SEND ONE TEXT AS AARON from his own Messages to one chat (a contact's name, a group, a number or email). Always held for his yes on the exact words; complete text only.",
