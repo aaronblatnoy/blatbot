@@ -370,7 +370,9 @@ def ask(who: str, words: object, *, group: str = "", would: object = "", note: o
     rest = [head]
     line = one_line(scrub(would))
     if line:
-        rest.append(line if line[-1] in ".?!…" else line + ".")
+        line = line if line[-1] in ".?!…" else line + "."
+        from . import blob
+        rest.append(blob.restructure(line))    # "I would a, b, c, d" is a lead line and bullets
     extra = clean(scrub(note))
     said = quote(scrub(words), limit=0)      # behind the tap: the whole of it (Telegram splits long text)
     more = []

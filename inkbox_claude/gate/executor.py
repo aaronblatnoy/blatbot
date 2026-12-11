@@ -984,6 +984,11 @@ class Executor:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
             if permhook.owner_task(req, self.manager, bool(from_owner)):
                 system_append += OWNER_STEPS_GUIDANCE
+            if run_outcomes:
+                from . import buildreq
+                system_append += "\n" + buildreq.PARTIAL_FAILURE_RULE
+                if buildreq.is_build_request(getattr(req, "original_message", "") or "", bool(from_owner)):
+                    system_append += "\n" + buildreq.RUN_RULE
             prompt_text = continuation or req.prompt
         if code_offered:
             system_append += "\n" + codework.guidance(getattr(self.manager, "store", None))
