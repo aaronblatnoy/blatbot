@@ -137,7 +137,7 @@ def _tmux_session(request: Request) -> str:
         return ""
 
 
-_SURFACE_WORDS = {"telegram": "Telegram", "imessage": "iMessage", "sms": "text", "text": "text",
+_SURFACE_WORDS = {"console": "Console", "telegram": "Telegram", "imessage": "iMessage", "sms": "text", "text": "text",
                   "email": "email", "voice": "phone"}
 
 
@@ -1322,7 +1322,7 @@ def _chat_labeler(store: Store) -> Callable[[str], str]:
 
     def label(key: str) -> str:
         key = str(key or "")
-        if key == "owner":
+        if key in ("owner", "console:owner"):
             return "Aaron"
         if key.startswith("person:"):
             pid = key.split(":", 1)[1]

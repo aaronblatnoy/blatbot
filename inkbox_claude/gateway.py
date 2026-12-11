@@ -5200,6 +5200,10 @@ class InkboxGateway:
         # a synthetic ``external:<source>:<key>`` with no mailbox/number behind
         # it. Drop the text cleanly (escalations then just time out and deny);
         # the agent's real work on these threads happens through tools.
+        if mode == "console":
+            # The owner's console conversation: the outbox row is the delivery. The console reads it back into
+            # the thread; nothing goes to Telegram or iMessage (his approval asks still do, on their own path).
+            return None
         if str(chat_id).startswith("external:"):
             logger.info(
                 "[bridge] dropping external-event text for %s: %s…",
