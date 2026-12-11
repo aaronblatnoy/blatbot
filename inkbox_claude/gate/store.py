@@ -1908,6 +1908,32 @@ class Store:
                 (f'%"card_for": "#{int(request_id)}"%',)).fetchone()
             return dict(row) if row else None
 
+    def headsup_row(self, request_id: int) -> Optional[Dict[str, Any]]:
+        """The Telegram heads-up sent to the owner when this request was taken on (gate/headsup.py)."""
+        n = int(request_id)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id,provider_message_id,sent_at FROM outbox WHERE mode='telegram' "
+                "AND provider_message_id IS NOT NULL AND (meta_json LIKE ? OR meta_json LIKE ?) "
+                "ORDER BY id DESC LIMIT 1", (f'%"headsup_for": {n},%', f'%"headsup_for": {n}}}%')).fetchone()
+            return dict(row) if row else None
+
+    def recent_headsups(self, since: float) -> List[Dict[str, Any]]:
+        """Heads-ups sent to the owner since then, as their outbox meta (headsup_for, headsup_chat)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT meta_json FROM outbox WHERE meta_json LIKE ? AND created_at>=? ORDER BY id DESC LIMIT 50",
+                ('%"headsup_for"%', float(since))).fetchall()
+        out = []
+        for row in rows:
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except ValueError:
+                continue
+            if meta.get("headsup_for") is not None:
+                out.append(meta)
+        return out
+
     def last_sent_outbox(self, target: str) -> Optional[Dict[str, Any]]:
         """The most recent message that went out to this target."""
         with self._lock:

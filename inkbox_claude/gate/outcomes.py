@@ -548,7 +548,12 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
             return "The feed outcome was already recorded. End the run."
         if len(text) > 1200:
             return "Keep the feed update to one short text, at most 1200 characters."
-        from . import notify
+        from . import headsup, notify
+        if "prepare" not in (request.status or {}) and headsup.covers_feed(manager, request):
+            # He already has this as the heads-up for the request Blatbot took on (gate/headsup.py).
+            if log is not None:
+                log["quiet"] = "already told by the heads-up for the request in that chat"
+            return "Already told directly. Nothing was sent. Stop now."
         if "prepare" not in (request.status or {}) and not notify.allowed("feeds"):
             # A heads-up that needs nothing from him is kept for the console, not texted
             # (gate/notify.py). Items that need him come as asks from prepared actions instead.
