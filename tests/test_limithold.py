@@ -238,3 +238,10 @@ def test_a_held_message_is_marked_in_the_inbox_view(tmp_path):
     lanes = api.inbox_view(store)["lanes"]
     events = [e for lane in lanes for e in lane["events"]]
     assert any(e["id"] == first and e.get("held") for e in events)
+
+
+def test_a_derived_session_name_never_carries_profanity():
+    from inkbox_claude.gate import cleantext
+    assert cleantext.clean_title("Nigga i don't read this technical shit @bh_blatbot") == ""
+    assert cleantext.clean_title("fuck bro blatbot youre selling") == ""
+    assert cleantext.clean_title("Push the prospecting email batch live") == "Push the prospecting email batch live"

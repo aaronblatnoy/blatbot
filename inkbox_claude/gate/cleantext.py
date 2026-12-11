@@ -416,6 +416,8 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     elif not short:
         t = _first_sentence(uncut(t) if len(t) >= 150 and not t.endswith(_TERMINAL) else t)
     title = whole_words(t)
+    if _PROFANE.search(title):
+        return ""       # a name never carries the person's profanity; the session is "Task" until it is named
     return (title[:1].upper() + title[1:]) if title else ""
 
 
