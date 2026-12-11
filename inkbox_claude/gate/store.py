@@ -4259,6 +4259,10 @@ class Store:
             raw, display = (p if isinstance(p, (tuple, list)) else (p, p))
             self.add_participant(tid, str(raw), str(display or raw))
         self.reindex_task(tid)
+        # Its workstream by rule at once (gate/workstreams.py); a conversation task is sorted again
+        # by the model right after, from the manager, which knows the chat.
+        from . import workstreams
+        workstreams.assign_by_rules(self, tid, title)
         return self.get_task(tid)  # type: ignore[return-value]
 
     def remember_person(self, person: "Person") -> None:

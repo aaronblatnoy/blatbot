@@ -897,6 +897,10 @@ def tasks(store: Store) -> List[Dict[str, Any]]:
         runs = _task_runs(by_task.get(int(row["id"]), []))
         row["runs"] = runs[:10]
         row["outcome"] = next((r["outcome"] for r in runs if r["outcome"] and r["outcome"].get("text")), None)
+    from . import workstreams as _ws
+    names = _ws.task_workstreams(store, [int(r["id"]) for r in rows])
+    for row in rows:
+        row["workstream"] = names.get(int(row["id"]), "")
     return rows
 
 

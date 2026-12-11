@@ -351,6 +351,35 @@ async def get_task(request: web.Request) -> web.StreamResponse:
     return _json(row) if row else _json({"error": f"no task {task_id}"}, status=404)
 
 
+async def get_workstreams(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    return _json(workstreams.listing(_manager(request).store))
+
+
+async def get_workstream(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    name = str(request.query.get("name") or "").strip()
+    if not name:
+        raise api.ValidationError("name the workstream")
+    row = workstreams.thread(_manager(request).store, name)
+    return _json(row) if row else _json({"error": "no such workstream"}, status=404)
+
+
+async def post_workstream_rename(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    return _json(workstreams.rename(_manager(request).store, await _payload(request)))
+
+
+async def post_workstream_move(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    return _json(workstreams.move(_manager(request).store, await _payload(request)))
+
+
+async def post_workstream_archive(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    return _json(workstreams.archive(_manager(request).store, await _payload(request)))
+
+
 async def get_health(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
     return _json(api.health(request.app["console.gateway"], manager.store))
@@ -788,6 +817,11 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/dismiss", _endpoint(post_request_dismiss, mutation=True)
     )
     app.router.add_get("/console/api/tasks", _endpoint(get_tasks))
+    app.router.add_get("/console/api/workstreams", _endpoint(get_workstreams))
+    app.router.add_get("/console/api/workstreams/thread", _endpoint(get_workstream))
+    app.router.add_post("/console/api/workstreams/rename", _endpoint(post_workstream_rename, mutation=True))
+    app.router.add_post("/console/api/workstreams/move", _endpoint(post_workstream_move, mutation=True))
+    app.router.add_post("/console/api/workstreams/archive", _endpoint(post_workstream_archive, mutation=True))
     app.router.add_get("/console/api/tasks/{id}", _endpoint(get_task))
     app.router.add_get("/console/api/schedules", _endpoint(get_schedules))
     app.router.add_get("/console/api/schedules/{id}/runs", _endpoint(get_schedule_runs))
@@ -877,6 +911,8 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/roles/set_memory", "/console/api/knowledge",
         "/console/api/scopes", "/console/api/scopes/breakdown", "/console/api/requests",
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
+        "/console/api/workstreams", "/console/api/workstreams/thread", "/console/api/workstreams/rename",
+        "/console/api/workstreams/move", "/console/api/workstreams/archive",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
