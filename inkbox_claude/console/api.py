@@ -1416,6 +1416,10 @@ def _is_owner_name(name: str) -> bool:
     """Whether a sender name in a routing note is the owner: his full or first name, or the short form a chat
     app shows ("Aaron B" for Aaron Blatnoy)."""
     n = " ".join(name.lower().replace(".", " ").split())
+    digits = re.sub(r"\D", "", n)
+    own_phone = re.sub(r"\D", "", os.getenv("INKBOX_APPROVER_PHONE") or "")
+    if len(digits) >= 7 and own_phone and (digits == own_phone or digits[-10:] == own_phone[-10:]) and not re.search(r"[a-z]", n):
+        return True   # a WhatsApp or iMessage group names a sender by number; the owner's own number is him
     names = _owner_names()
     if n in names:
         return True

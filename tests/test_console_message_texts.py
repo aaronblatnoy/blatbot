@@ -74,3 +74,14 @@ def test_the_owner_short_name_in_a_group_is_the_owner(tmp_path):
     events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
     assert events["circulate the notes"]["own"] is True
     assert events["not him"]["own"] is False and events["not him"]["from"] == "Aaron Smith"
+
+
+def test_the_owner_number_in_a_group_is_the_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKBOX_APPROVER_PHONE", "+1 (407) 555-0100")
+    store = Store(str(tmp_path / "t.db"))
+    tag = "[inkbox:group_whatsapp conversation_id=abc from={}]\n"
+    store.insert_inbox_event("whatsapp:g", "wa", "e1", "whatsapp", "[whatsapp group: G | from: +14075550100]\nmine", {})
+    store.insert_inbox_event("whatsapp:g", "wa", "e2", "whatsapp", "[whatsapp group: G | from: +14075550199]\nnot mine", {})
+    events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
+    assert events["mine"]["own"] is True
+    assert events["not mine"]["own"] is False
