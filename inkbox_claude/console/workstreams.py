@@ -179,7 +179,7 @@ def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
             else:
                 asked = text.split(": ", 1)[-1]
                 row.update(dir="ask", kind=_ASK_KINDS.get(kind, kind),
-                           text=cleantext.failure_line(_clean(asked)) if kind == "failed" else cleantext.whole_sentences(_clean(asked), 240))
+                           text=cleantext.failure_event_line(_clean(text)) if kind == "failed" else cleantext.whole_sentences(_clean(asked), 240))
             if row.get("text"):
                 items.append(row)
         pend = _rows(store, f"SELECT task_id, state, summary, status_json, created_at FROM requests WHERE state IN ('pending','waiting') "
