@@ -96,3 +96,16 @@ def test_a_run_failure_in_raw_words_comes_with_its_one_plain_line(tmp_path):
     rows = {r["preview"][:12]: r for r in api.outbox_view(store)["rows"]}
     assert rows["Dev work fai"]["failed_line"] == "Could not open that repository."
     assert rows["Sure, I sent"]["failed_line"] == ""
+
+def test_a_group_sender_known_only_by_number_shows_the_contacts_name_or_nothing(tmp_path):
+    store = Store(str(tmp_path / "t.db"))
+    store.set_trust("+14075550142", person="+14075550142", role="general")
+    pid = next(r for r in store.list_people() if any(c.get("value") for c in r["contacts"]))["id"]
+    store.apply_contact_name(pid, "Dana Reyes", ["phone:+14075550142"])
+    tag = "[whatsapp group: G | from: {}]\n"
+    store.insert_inbox_event("whatsapp:g", "wa", "e1", "whatsapp", tag.format("+14075550142") + "known number", {})
+    store.insert_inbox_event("whatsapp:g", "wa", "e2", "whatsapp", tag.format("+14075550777") + "unknown number", {})
+    events = {e["preview"]: e for lane in api.inbox_view(store)["lanes"] for e in lane["events"]}
+    assert events["known number"]["from"] == "Dana Reyes" and events["known number"]["own"] is False
+    assert events["unknown number"]["from"] == "" and events["unknown number"]["own"] is False
+    assert store.name_for_phone("+14075550777") == "" and store.name_for_phone("(407) 555-0142") == "Dana Reyes"
