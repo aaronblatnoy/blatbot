@@ -194,3 +194,32 @@ def test_a_failed_ledger_line_is_the_runs_result_in_plain_words():
         "The calendar service did not answer in time, so nothing was booked."
     for bad in ("I can't act on this request currently.", "fuck this is not working at all today", "x " * 80):
         assert c.failure_line(bad) == c.DID_NOT_FINISH, bad
+
+
+def test_a_photo_in_a_session_or_workstream_that_may_concern_patient_data_is_never_served(tmp_path, monkeypatch):
+    from inkbox_claude.console import api
+    from inkbox_claude.gate import workstreams as wsmod
+    from inkbox_claude.gate.store import Store
+    media = tmp_path / "media"
+    media.mkdir()
+    pic = media / "whatsapp-aaa-bbb-0.jpg"
+    pic.write_bytes(b"\xff\xd8\xff\xe0x")
+    monkeypatch.setenv("FILE_STORE_DIR", str(tmp_path / "files"))
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / "index.json").write_text(json.dumps({
+        "20261210-a.jpg": {"original_name": "photo.jpg", "chat": "Book Club", "content_type": "image/jpeg", "path": str(pic)}}))
+    store = Store(str(tmp_path / "g.db"))
+    wsmod.ensure(store)
+    task = store.create_task("approve this")
+    store.task_event(task["id"], "inbound", f"approve this\n- {pic} (image/jpeg)", chat_id="owner")
+    ref = c.photo_ref(str(pic))
+    wsmod.set_task(store, task["id"], "Book Club", "rule")
+    assert api.media_lookup(ref, store)["path"] == str(pic)
+    wsmod.set_task(store, task["id"], "Orlando Derm", "rule", force=True)
+    assert api.media_lookup(ref, store) == {"phi": True}
+
+
+def test_a_title_cut_inside_an_attachments_block_is_clean():
+    assert c.clean_title("approve this [Attachments received \u2014 saved locally. Use the Read tool to view images/files:]\n- /x/a.jpg (image/jpeg)") == "Approve this"
+    assert c.clean_title("approve this [Attachments received \u2014 saved locally") == "Approve this"
+    assert c.clean_text("hi [Attachments received \u2014 saved locally. Use the Read") == "hi [attachment]"

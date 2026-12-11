@@ -235,6 +235,7 @@ _BLANKS = re.compile(r"\n{3,}")
 
 
 _ATTACH_BLOCK = re.compile(r"\[Attachments? received[^\]\n]*\][ \t]*(?:\n[ \t]*-[ \t]*[^\n]*)*", re.I)
+_ATTACH_CUT = re.compile(r"\[Attachments?\s+received[^\]]*$", re.I)
 _ATTACH_LINE = re.compile(r"-[ \t]*(?P<path>[^\n]*?)[ \t]*\((?P<mime>[\w.+-]+/[\w.+-]+)\)[ \t]*$")
 
 
@@ -294,6 +295,7 @@ def strip_wrappers(text: Any, ids: bool = True, code: bool = False) -> str:
     if not raw:
         return ""
     raw = _ATTACH_BLOCK.sub(_attachments, raw)   # before the id scrub, which would mangle the file's name
+    raw = _ATTACH_CUT.sub("[attachment]", raw)    # a title or preview cut inside the block
     try:
         from .ownertext import scrub
         raw = scrub(raw, ids=ids)
@@ -402,7 +404,7 @@ def clean_title(raw: Any, summary: Any = "") -> str:
     """A short title from a task's first message or a run's summary: wrappers and secrets out, the
     first sentence, at most TITLE_WORDS whole words. A title that is already short and clean is kept as
     written; a long raw first message gives way to the task's generated summary when there is one."""
-    t = _HANDLE_LEAD.sub("", clean_text(raw)).strip()
+    t = _HANDLE_LEAD.sub("", re.sub(r"\[(?:photo[^\]]*|attachment)\]", "", clean_text(raw))).strip()
     short = len(t.split()) <= TITLE_WORDS and len(t) <= 70
     summ = _HANDLE_LEAD.sub("", clean_text(summary)).strip()
     if summ.startswith("Latest: Aaron asked for something") or summ.lower().startswith("nobody asked"):

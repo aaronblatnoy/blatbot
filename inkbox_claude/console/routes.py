@@ -184,7 +184,11 @@ async def get_media(request: web.Request) -> web.StreamResponse:
     """One kept photo for the thread's thumbnail: only an image the file store holds, found by the short
     handle on the message's photo mark. A file whose chat or name may concern patient data is never served
     (403, the console shows a lock); a photo that is not kept is 404 (the console shows a neutral photo mark)."""
-    found = api.media_lookup(request.query.get("ref", ""))
+    try:
+        store = _manager(request).store
+    except Exception:  # noqa: BLE001
+        store = None
+    found = api.media_lookup(request.query.get("ref", ""), store)
     if found.get("phi"):
         return _json({"error": "withheld"}, status=403)
     if not found.get("path"):

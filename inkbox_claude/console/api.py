@@ -1422,7 +1422,32 @@ def message_texts(store: Store, inbox_ids: List[int], outbox_ids: List[int]) -> 
 MEDIA_MAX_BYTES = 25 * 1024 * 1024
 
 
-def media_lookup(ref: str) -> Dict[str, Any]:
+def _phi_around(store: Any, name: str) -> bool:
+    """Whether the message a file arrived with sits in a chat, a session or a workstream whose name may concern
+    patient data: the file is then withheld whatever its own chat says."""
+    from ..gate import macfiles
+    if store is None or not name:
+        return False
+    try:
+        label = _chat_labeler(store)
+        with store._lock:
+            events = [dict(r) for r in store._db.execute(
+                "SELECT task_id, chat_id FROM task_events WHERE text LIKE ? LIMIT 8", (f"%{name}%",)).fetchall()]
+            for e in events:
+                names = [label(str(e.get("chat_id") or "")) if e.get("chat_id") else ""]
+                row = store._db.execute(
+                    "SELECT t.title, t.display_title, w.name AS ws FROM tasks t LEFT JOIN workstreams w ON w.id = t.workstream_id "
+                    "WHERE t.id=?", (int(e["task_id"]),)).fetchone() if e.get("task_id") else None
+                if row:
+                    names += [str(row["title"] or ""), str(row["display_title"] or ""), str(row["ws"] or "")]
+                if any(macfiles._PHI.search(n or "") for n in names):
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def media_lookup(ref: str, store: Any = None) -> Dict[str, Any]:
     """The stored photo a message's photo mark points at: {"path", "mime"} to serve it, {"phi": True} for a
     file whose chat, name or place may concern patient data (never served), or {} when it is not kept.
     The mark carries only a short hash of the file's name (cleantext.photo_ref); nothing else names a file."""
@@ -1445,7 +1470,7 @@ def media_lookup(ref: str) -> Dict[str, Any]:
         if not (mime.startswith("image/") or ext in filestore.IMAGE_EXT):
             return {}
         label = " ".join(str(v or "") for v in (ent.get("chat"), ent.get("original_name"), stored, hit, ent.get("sender")))
-        if macfiles._PHI.search(label):
+        if macfiles._PHI.search(label) or _phi_around(store, os.path.basename(hit)):
             return {"phi": True}
         real = next((p for p in paths if p and os.path.isfile(p) and cleantext.photo_ref(p) == ref), "")
         if not real or os.path.getsize(real) > MEDIA_MAX_BYTES:
