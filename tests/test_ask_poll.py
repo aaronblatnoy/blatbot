@@ -10,6 +10,7 @@ tapback and inline-reply answers stay. No network.
 
 from __future__ import annotations
 
+import pytest
 import asyncio
 import itertools
 import re
@@ -55,10 +56,10 @@ def make_manager(tmp_path):
 
 
 def pending_ask(m, *, name="Sam Lee", chat="imessage:group-1", original=GROUP_MSG, sender="+15595550100",
-                scopes=("tamid_drive_read",), state="pending"):
+                scopes=("tamid_drive_read",), state="pending", summary=None):
     return m.store.create_request(
         chat_id=chat, sender=sender, sender_name=name, mode="imessage", subject="",
-        original_message=original, summary=original, scopes=list(scopes), prompt=f"do it for {name}",
+        original_message=original, summary=summary or original, scopes=list(scopes), prompt=f"do it for {name}",
         state=state, task_id=m.store.create_task(f"task for {name}")["id"])
 
 
@@ -144,7 +145,9 @@ def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
     asyncio.run(aaron(m, "edit: only the shared folder", reply_to_message_id=provider_id_of(m, second.id)))
     revised = m.store.get_request(second.id)
     assert revised.revision == 1 and revised.prompt.endswith("only the shared folder")
-    assert sent[-1][1] == "Check ur shared with me" and "\n" not in sent[-1][1]
+    assert sent[-1][1].startswith("Answer B — Check ur shared with me")
+    assert '↩ B in iMessage group: Check ur shared with me folder' in sent[-1][1]
+    assert len(sent[-1][1]) <= 400
 
 
 def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tmp_path):
@@ -272,3 +275,17 @@ def test_a_session_made_after_a_restart_starts_on_the_threads_own_channel(tmp_pa
     fresh = m.get("whatsapp:group-9")
     assert fresh.mode == "whatsapp" and fresh.reply_meta["conversation_kind"] == "group"
     assert m.get("never-seen").mode == "email"
+
+
+@pytest.mark.parametrize("owner", [False, True])
+def test_plain_run_headline_names_the_work_and_nonowner_requester(tmp_path, owner):
+    m, sent = make_manager(tmp_path)
+    req = pending_ask(m, name="Mark Morrison", sender=m.approver_phone if owner else "+15595550100",
+                      original="Who has moved the needle most for outbound in the last 2 weeks?",
+                      summary="outbound movers, last 2 weeks")
+    asyncio.run(m.send_approval_text(req))
+    text = sent[-1][1]
+    expected = "Outbound movers, last 2 weeks" if owner else "Answer Mark Morrison — Outbound movers, last 2 weeks"
+    assert text.startswith(expected)
+    assert "Who has moved the needle most for outbound" in text
+    assert len(text) <= 400

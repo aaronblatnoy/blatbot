@@ -234,8 +234,9 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     from inkbox_claude import telegram
     lines = telegram.visible(text).splitlines()
     assert mode == "telegram" and lines[0].startswith(f"School {COURSE} — {QUIZ}")
-    assert len(lines) == 1
     from inkbox_claude.gate import askcard
+    assert len(telegram.visible(text)) <= askcard.CARD_REST_LIMIT
+    assert "1. Which part turns first" in telegram.visible(text)
     full = telegram.visible(meta["card_more"])
     assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in full
     assert "→ V = (.5*40+.5*80)/.1 = $600" in full

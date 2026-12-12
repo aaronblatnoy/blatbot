@@ -132,8 +132,9 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
     approver_msgs = [x for x in sent if x[2] == "imessage" and (x[3] or {}).get("ask_request_id") == pend[0].id]
     assert len(approver_msgs) == 1
     text = approver_msgs[0][1]
-    assert text == "Book chat"
-    assert "can we do tue 6pm?" not in text and "Say" not in text
+    assert text.startswith("Answer Cand Idate — Book chat")
+    assert len(text) <= 400
+    assert "↩ Cand Idate: can we do tue 6pm?" in text and "Say" not in text
     assert not re.search(r"via |Where:", text) and not re.search(r"(?m)^#\d+ yes", text)
     sender_msgs = [x for x in sent if x[2] == "email"]
     assert sender_msgs and "confirm that with Aaron" in sender_msgs[0][1]
@@ -184,7 +185,7 @@ def test_aaron_edit_reshows_then_runs_edited(tmp_path):
         await m.get("aaron").handle_inbound(f"#{rid} edit: P2 instead", "imessage", approver_meta())
         assert m.store.get_request(rid).prompt.endswith("--- AARON'S INSTRUCTIONS ---\nP2 instead")
         assert "q" in m.store.get_request(rid).prompt  # the source message is kept
-        assert any("\n" not in x[1] for x in sent if x[2] == "imessage")
+        assert any("↩ Cand Idate: q" in x[1] and len(x[1]) <= 400 for x in sent if x[2] == "imessage")
         assert "P2 instead" in m.store.get_request(rid).prompt
         await m.get("aaron").handle_inbound(f"#{rid} yes", "imessage", approver_meta())
         await asyncio.sleep(0.05)
@@ -1075,8 +1076,8 @@ def test_jev_first_stranger_request_waits_for_aaron(tmp_path):
     r = m.store.get_request(1)
     assert r.state == "pending" and r.scopes == ["calendar"]
     assert m.router.calls[-1]["action"] is True
-    assert any(s[2] == "imessage" and "can we chat tue 6pm?" in s[1]
-               and "If allowed" in s[1] and (s[3] or {}).get("ask_request_id") == 1
+    assert any(s[2] == "imessage" and "can we chat tue 6pm?" in s[1] and len(s[1]) <= 400
+               and (s[3] or {}).get("ask_request_id") == 1
                for s in sent)
 
 
@@ -2552,7 +2553,9 @@ def test_edit_single_pending_revises_without_running(tmp_path, command):
     revised = m.store.get_request(req.id)
     assert revised.state == "pending" and revised.revision == 1
     assert revised.prompt.endswith(command.split(":", 1)[1].strip())
-    assert "\n" not in sent[-1][1] and "Move Thursday" in sent[-1][1]
+    assert sent[-1][1].startswith("Answer Sarah Kim — Move Thursday")
+    assert "↩ Sarah Kim: hey can we push the meeting to 4" in sent[-1][1]
+    assert len(sent[-1][1]) <= 400
     assert m.executor.ran == []
 
 
@@ -2579,8 +2582,10 @@ def test_confirmation_fallback_is_plain(tmp_path):
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
     # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
-    assert "Calendar cancel Sam Rivera" in text and "\n" not in text
-    assert text.rstrip().endswith(" PM") and "Why" not in text
+    assert text.startswith("Calendar cancel Sam Rivera")
+    assert "↩ Sarah Kim: hey can we push the meeting to 4" in text
+    assert len(text) <= 400
+    assert text.splitlines()[0].endswith(" PM") and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
     assert sent[-1][3].get("ask_request_id") == req.id
@@ -2599,11 +2604,15 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
     asyncio.run(m.ask_confirmation(req, status))
     head = "Email Sarah Kim"
     tail = "Meeting: 4pm works."
-    assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
+    assert sent[-1][1].splitlines()[0] == head + " — " + tail
+    assert "↩ hey can we push the meeting to 4" in sent[-1][1]
+    assert len(sent[-1][1]) <= 400
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)
     asyncio.run(m.ask_confirmation(req, status))
-    assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
+    assert sent[-1][1].splitlines()[0] == head + " — " + tail
+    assert "↩ hey can we push the meeting to 4" in sent[-1][1]
+    assert len(sent[-1][1]) <= 400
     assert gm._draft_text({"internal_option": True}) == (
         "There's a message to send, but I couldn't lay out its parts plainly."
     )
