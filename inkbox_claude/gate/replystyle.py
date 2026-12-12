@@ -406,13 +406,15 @@ def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
 
 
 SUMMARY_SYSTEM = (
-    "You write the collapsed view of a long message from an assistant to its owner: an executive summary of the "
-    "WHOLE message, not its opening. Say the answer first, then the one or two facts that matter most. At most two "
-    "short sentences and 220 characters. Use only names, figures and dates that appear in the message, written "
-    "exactly as they are there; do not count, add up, average or estimate anything. No list, no bullets, no chain "
-    "of clauses joined by semicolons, no ellipsis, no 'see below' or 'details follow', no directions to the reader. "
-    "Plain text, no formatting. Reply with the summary only."
+    "You write the collapsed view of a long message from an assistant to its owner: a very short executive summary "
+    "of the WHOLE message, not its opening. One sentence with the answer; a second short sentence only if one more "
+    "fact truly matters. At most 35 words in all. Leave the rest out: the full message is one tap away. Use only "
+    "names, figures and dates that appear in the message, written exactly as they are there; do not count, add up, "
+    "average or estimate anything. No list of items, no brackets full of figures, no chain of clauses joined by "
+    "semicolons, no ellipsis, no 'see below' or 'details follow', no directions to the reader. Plain text, no "
+    "formatting. Reply with the summary only."
 )
+SUMMARY_WORDS = 45        # the prompt asks for 35; a summary past this is sent back once
 SUMMARY_ATTEMPTS = 2      # the second is told what was wrong with the first
 _NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
@@ -428,8 +430,8 @@ def _clean_summary(text: Any) -> str:
 
 def summary_problem(summary: str, full: str) -> str:
     """Why the model's summary cannot stand as the folded view, in words the model can act on; "" when it can.
-    It must be finished prose with no list mark or ellipsis, no blob by the rule every message to the owner
-    keeps (blob.is_blob: at most two sentences, 280 characters, no sentence listing four things), and every
+    It must be finished prose with no list mark or ellipsis, short (SUMMARY_WORDS) and no blob by the rule every
+    message to the owner keeps (blob: at most two sentences, 280 characters, no sentence listing four things), and every
     figure in it must appear in the reply itself: a total the model added up is a new fact, and a wrong one
     would be the first thing he reads."""
     if not summary:
@@ -439,8 +441,15 @@ def summary_problem(summary: str, full: str) -> str:
     if not re.search(r"[.!?)\]\u201d\"']$", summary):
         return "its last sentence was not finished"
     from . import blob
+    words, sents = len(summary.split()), blob.sentences(summary)
+    if words > SUMMARY_WORDS or len(summary) > blob.MAX_CHARS:
+        return f"it was {words} words long; the limit is 35, so keep the answer and at most one more fact"
+    if len(sents) > blob.MAX_SENTENCES:
+        return f"it had {len(sents)} sentences; the limit is two"
+    if any(blob.lists_items(x) for x in sents):
+        return "one sentence listed four or more things; name at most two"
     if blob.is_blob(summary):
-        return "it was more than two short sentences or 280 characters, or one sentence listed four or more things"
+        return "it was a block of text; write one or two short sentences"
     have = set(_figures(full))
     foreign = [n for n in _figures(summary) if n not in have]
     if foreign:
