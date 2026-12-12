@@ -417,8 +417,12 @@ def test_a_run_that_stopped_and_explained_is_reported_in_its_own_words():
                               'Closest: "Harbor Crew Chat". Please confirm which one.\n\n'
                               'STATUS: FAILED — could not find a chat matching "Harbor"'}
     msg = wording.failure_message("the request from the 11:24 PM call", status)
-    assert msg == "The request from the 11:24 didn't go through — the server hit an error."
+    assert msg == ('No chat named "Harbor" on Telegram.\n\nMissing: the actual name of the chat. '
+                   'Closest: "Harbor Crew Chat". Please confirm which one.')
     assert "something broke" not in msg and "try again" not in msg and "STATUS" not in msg
+    assert "didn't go through" not in msg and "hit an error" not in msg
+    # Its own words are the whole of it: no button offers to send them a second time.
+    assert [b["text"] for row in wording.failure_buttons(7, status) for b in row] == ["Try again"]
 
 
 def test_an_exception_still_gets_the_plain_failure_wording():

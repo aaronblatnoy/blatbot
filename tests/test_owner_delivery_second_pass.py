@@ -62,7 +62,11 @@ def test_owner_never_receives_handoff_or_echo_report(tmp_path, text):
     assert sent
 
 
-def test_stale_limit_suppressed_in_both_send_paths(tmp_path):
+def test_a_reply_that_mentions_the_usage_limit_is_delivered_on_both_send_paths(tmp_path):
+    """Was test_stale_limit_suppressed_in_both_send_paths, which required silence. That rule swallowed
+    every reply naming the limit once it had lifted: "sup blatbot." got no answer and no log line
+    (2026-12-12 02:40). Stale limit talk is kept out by cleaning a released request's prompt (the
+    fresh_prompt tests below), never by dropping what is sent."""
     manager, sent = make_manager(tmp_path)
     manager.executor.quota_state = lambda: {'state': 'ok'}
     session = manager.get('owner')
@@ -71,7 +75,30 @@ def test_stale_limit_suppressed_in_both_send_paths(tmp_path):
         await manager.send('owner', "Stuck behind the usage limit; apply the credits.", 'imessage', approver_meta())
         await session.deliver_run_text('Usage limit resets Dec 14.', 'Result')
     asyncio.run(run())
-    assert sent == []
+    texts = [s[1] for s in sent]
+    assert len(texts) == 2
+    assert 'usage limit' in texts[0].lower() and 'usage limit' in texts[1].lower()
+
+
+def test_a_greeting_reply_that_names_the_limit_reaches_the_owner(tmp_path):
+    manager, sent = make_manager(tmp_path)
+    manager.executor.quota_state = lambda: {'state': 'ok'}
+    asyncio.run(manager.send('owner', 'Sup. The usage limit is gone and nothing is running.', 'imessage', approver_meta()))
+    assert [s[1] for s in sent] == ['Sup. The usage limit is gone and nothing is running.']
+
+
+def test_note_stripping_never_leaves_the_owner_with_silence(tmp_path):
+    manager, sent = make_manager(tmp_path)
+    async def run():
+        # Only a working note: nothing would be left, so it goes as written instead of vanishing.
+        await manager.send('owner', "Told Aaron the fix isn't live.", 'imessage', approver_meta())
+        # An answer with a working note under it: the note line still comes out.
+        await manager.send('owner', "Not live yet.\nTold Aaron the fix isn't live.", 'imessage', approver_meta())
+    asyncio.run(run())
+    texts = [s[1] for s in sent]
+    assert len(texts) == 2
+    assert texts[0] == "Told Aaron the fix isn't live."
+    assert 'Not live yet.' in texts[1] and 'Told Aaron' not in texts[1]
 
 
 def test_release_clears_failed_transcript_and_marks_cold_run(tmp_path):
