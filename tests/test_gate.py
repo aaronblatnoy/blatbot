@@ -1161,7 +1161,7 @@ def test_message_during_a_running_request_does_not_start_a_second_one(tmp_path):
     assert len(m.executor.ran) == 1
     outbound = [t for _, t, *_ in sent]
     # The message went into the running request as a steer; nothing says "when this finishes".
-    assert "Got it, adding that." in outbound
+    assert "Got it, adding that." not in outbound
     assert not any(t.startswith(("Noted", "Stopped")) for t in outbound)
     assert len(m.executor.steers) == 1 and m.executor.steers[0][0] == 1
     assert "it's in the Fall 2026 responses sheet" in m.executor.steers[0][1]
@@ -1233,7 +1233,7 @@ def test_executor_feeds_a_steer_into_the_same_session_then_closes():
     asyncio.run(go())
 
 
-def test_failed_run_re_decides_the_message_that_arrived_meanwhile(tmp_path):
+def test_failed_run_keeps_an_accepted_steer_in_the_same_request(tmp_path):
     m, sent = make_manager(tmp_path)
     m.executor = HoldingExecutor()
     m.executor.result = {"ok": False, "error": "nothing found", "tool_calls": [], "raw": "STATUS: FAILED"}
@@ -1248,15 +1248,15 @@ def test_failed_run_re_decides_the_message_that_arrived_meanwhile(tmp_path):
         await s.handle_inbound("use the Fall 2026 responses sheet", "imessage", approver_meta())
         assert m.store.get_request(2) is None
         m.executor.release.set()
-        # The message was handed to the run as a steer; the run then failed, so it is decided
-        # again as a new turn. That turn makes model calls, so wait for it rather than for a beat.
+        # It was accepted as part of this ask, so failure must not turn it into a
+        # standalone question or silently launch another request.
         for _ in range(300):
-            await asyncio.sleep(0.1)
-            if m.store.get_request(2) is not None:
+            await asyncio.sleep(0.01)
+            if not m._run_tasks:
                 break
+        assert not m._run_tasks
     asyncio.run(go())
-    r2 = m.store.get_request(2)
-    assert r2 is not None and r2.original_message == "use the Fall 2026 responses sheet"
+    assert m.store.get_request(2) is None
     assert m.store.get_request(1).state == "failed"
 
 

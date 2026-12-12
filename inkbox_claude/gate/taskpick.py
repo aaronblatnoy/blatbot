@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +33,27 @@ NEW = "new_task"
 NO_TASK = "no_task"
 STEER_PARALLEL = "parallel"
 LEDGER_FLAT_SCORE_MAX = 40
+
+
+BURST_WINDOW_S = 90
+
+
+def burst_fragment(message: str) -> bool:
+    """Conservative syntax check for additions; independent asks still get judged."""
+    text = message.strip().lower()
+    if re.search(r"\b(?:hold off|stop|cancel|abort|pause)\b", text):
+        return False
+    if re.match(r"^(?:oh\s+and|also|and|actually|wait|sorry|i\s+mean)\b|^(?:\+|\.\.\.|…)", text):
+        return True
+    if not text or text.startswith("/") or len(text.split()) > 6:
+        return False
+    # Questions and imperative asks can stand alone, even when very short.
+    return not re.match(
+        r"^(?:what(?:'s|’s)?|who|when|where|why|how|which|can|could|would|will|"
+        r"is|are|do|does|did|have|has|should|show|find|search|research|check|open|"
+        r"send|write|draft|create|build|delete|remove|schedule|book|tell|run|"
+        r"help|please|use|get|give|make|update|add|fix|call|fetch|review|generate|"
+        r"translate|set|list|summarize|compare|explain|read|stop|cancel)\b", text)
 
 
 def enabled() -> bool:
@@ -1044,13 +1066,20 @@ class TaskPicker:
 
         `runs` are the in-progress requests this sender may steer, each a dict with id,
         asked, summary, asked_by, started, asked_seconds_ago, seconds_since_last_message
-        and doing_now. The gap in time is an input to weigh, never a cutoff.
+        and doing_now. Gaps are seconds since inbound arrival. Within 90 seconds,
+        fragments bypass judgment and independent asks need 0.85 parallel confidence.
 
         Returns {"choice": "R<id>" | "parallel", "steer_id": int | None, "confidence",
         "probabilities", "reason"}. A steer is returned only above GATE_STEER_MIN; below
         it, and whenever the call fails, the answer is parallel: a missed steer costs a
         duplicate answer, a wrong steer corrupts a run."""
         parallel = {"choice": STEER_PARALLEL, "steer_id": None, "confidence": 0.0, "probabilities": {}}
+        recent = [r for r in runs if r.get("burst_eligible", True)
+                  and 0 <= float(r.get("seconds_since_last_message", 1e9)) <= BURST_WINDOW_S]
+        latest = min(recent, key=lambda r: float(r["seconds_since_last_message"])) if recent else None
+        if latest is not None and burst_fragment(message):
+            return {"choice": f"R{latest['id']}", "steer_id": latest["id"], "confidence": 1.0,
+                    "probabilities": {}, "reason": "burst"}
         if not self.api_key or not runs:
             return dict(parallel, reason="disabled")
 
@@ -1069,6 +1098,7 @@ class TaskPicker:
                           else "accepted, not started yet (still being prepared)"),
                 "asked": ago(r.get("asked_seconds_ago")),
                 "last_message_on_this_work": ago(r.get("seconds_since_last_message")),
+                "seconds_since_last_message": float(r.get("seconds_since_last_message") or 0),
                 "doing_now": str(r.get("doing_now") or "")[:300],
             }
         options[STEER_PARALLEL] = (
@@ -1081,6 +1111,8 @@ class TaskPicker:
             "opens_by_naming_the_assistant": bool(addressed),
             "conversation_so_far": [f"[{m.get('kind')}] {str(m.get('text') or '')[:300]}" for m in history[-8:]],
             "new_message": message,
+            "burst_window": bool(recent),
+            "burst_prior": "Within 90 seconds, prefer adding to the latest ask unless clearly independent.",
         }
         body = {"state": state, "model": self.model, "questions": {"route": {
             "type": "choice",
@@ -1109,7 +1141,7 @@ class TaskPicker:
                     "The times are evidence, not a rule: a message seconds after an ask is more likely a "
                     "fragment or correction of it, a message long after is more likely new, but a short gap "
                     "never turns an independent question into part of another run.",
-                    f"When unsure, choose {STEER_PARALLEL}.",
+                    f"Outside the burst window, when unsure, choose {STEER_PARALLEL}; inside it, prefer the latest run.",
                 ],
             },
             "criteria": options,
@@ -1126,9 +1158,16 @@ class TaskPicker:
         conf = float(ans.get("confidence") or 0.0)
         probs = ans.get("probabilities") or {}
         floor = float(_settings.get("GATE_STEER_MIN"))
+        valid_steer = choice.startswith("R") and choice[1:].isdigit() and choice in options and conf >= floor
+        if latest is not None and not valid_steer and not (choice == STEER_PARALLEL and conf >= 0.85):
+            logger.info("steer judgment: burst parallel confidence %.2f below floor 0.85; adding to R%s",
+                        conf, latest["id"])
+            choice = latest
+            return {"choice": f"R{choice['id']}", "steer_id": choice["id"], "confidence": conf,
+                    "probabilities": probs, "reason": "burst parallel below 0.85"}
         top = sorted(probs.items(), key=lambda kv: -float(kv[1] or 0))[:4]
         gaps = {f"R{r['id']}": int(float(r.get("seconds_since_last_message") or 0)) for r in runs[:6]}
-        if choice.startswith("R") and choice[1:].isdigit() and choice in options and conf >= floor:
+        if valid_steer:
             logger.info("steer judgment: steer %s (conf %.2f, floor %.2f) gaps=%s top=%s",
                         choice, conf, floor, gaps, top)
             return {"choice": choice, "steer_id": int(choice[1:]), "confidence": conf,

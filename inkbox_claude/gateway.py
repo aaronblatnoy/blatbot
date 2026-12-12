@@ -2038,6 +2038,20 @@ class InkboxGateway:
         if u.get("for_other_bot") or telegram.for_other_bot(u.get("text") or ""):
             self._telegram_overhear(u)
             return
+        # A fragment of this sender's live ask is already addressed to us. Decide
+        # it before the group-reply model can mistake a bare product name for chatter.
+        if self.sessions is not None:
+            from .gate.taskpick import burst_fragment
+            cid, sender = f"tg:{chat_id}", f"telegram:{u['from_id']}"
+            store = self.sessions.store
+            runs = [r for r in store.running_requests_for_thread(cid) if r.sender == sender]
+            burst = store.sender_burst(None, sender, cid, runs, arrived_at=time.time(), record_id=cid)
+            reply_id = (u.get("reply_to") or {}).get("message_id")
+            quoted = f"tg:{chat_id}:{reply_id}" if reply_id else ""
+            if burst and 0 <= burst["gap"] <= 90 and (burst_fragment(u["text"]) or
+                                                       (quoted and quoted == burst["source_id"])):
+                await self._telegram_dispatch(u)
+                return
         picker = getattr(self.sessions, "task_picker", None) if self.sessions else None
         if picker is None:
             logger.debug("[bridge] telegram group: no judge available, staying quiet")
@@ -2203,8 +2217,11 @@ class InkboxGateway:
         if store is None:
             return
         try:
-            store.add_message(f"tg:{u['chat_id']}", "inbound",
-                              f"{u['name'] or u['from_id']}: {u['text']}", "telegram", role="overheard")
+            cid = f"tg:{u['chat_id']}"
+            mid = store.add_message(cid, "inbound", f"{u['name'] or u['from_id']}: {u['text']}",
+                                    "telegram", role="overheard")
+            store.record_inbound_arrival(mid, arrived_at=time.time(), sender=f"telegram:{u['from_id']}",
+                                         chat_id=cid, source_id=f"tg:{u['chat_id']}:{u.get('message_id') or ''}")
         except Exception as exc:
             logger.warning("[bridge] could not record overheard group message: %s", exc)
 
@@ -2333,8 +2350,10 @@ class InkboxGateway:
                 "conversation_kind": "group" if u["is_group"] else "direct",
                 "group_title": u.get("group_title") or "",
                 "addressed": bool(u.get("addressed"))}
+        if u.get("message_id"):
+            meta["message_id"] = f"tg:{chat_id}:{u['message_id']}"
         reply_to = u.get("reply_to") or {}
-        if reply_to.get("is_bot") and reply_to.get("message_id"):
+        if reply_to.get("message_id"):
             # A reply to one of the bot's own messages (an ask, when it is one).
             meta["reply_to_message_id"] = f"tg:{chat_id}:{reply_to['message_id']}"
         return meta

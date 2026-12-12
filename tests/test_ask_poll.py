@@ -236,7 +236,9 @@ def test_telegram_meta_keeps_the_message_a_reply_is_on():
          "reply_to": {"message_id": "55", "is_bot": True}}
     assert G._telegram_meta(u)["reply_to_message_id"] == "tg:777:55"
     u["reply_to"] = {"message_id": "56", "is_bot": False}
-    assert "reply_to_message_id" not in G._telegram_meta(u)
+    assert G._telegram_meta(u)["reply_to_message_id"] == "tg:777:56"
+    u["message_id"] = "57"
+    assert G._telegram_meta(u)["message_id"] == "tg:777:57"
 
 
 def test_every_kind_of_ask_has_no_number_line(tmp_path):

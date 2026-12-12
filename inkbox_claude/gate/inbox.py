@@ -157,7 +157,9 @@ class Inbox:
                         command = False
                     if (not groups or command or groups[-1][1] or
                             groups[-1][0][-1]["mode"] != event["mode"] or
-                            groups[-1][0][-1]["chat_id"] != event["chat_id"]):
+                            groups[-1][0][-1]["chat_id"] != event["chat_id"] or
+                            json.loads(groups[-1][0][-1]["meta_json"]).get("sender") !=
+                            json.loads(event["meta_json"]).get("sender")):
                         groups.append(([event], command))
                     else:
                         groups[-1][0].append(event)
@@ -171,6 +173,8 @@ class Inbox:
                     newest = events[-1]
                     try:
                         meta = json.loads(newest["meta_json"])
+                        meta["_inbox_arrived_at"] = newest["created_at"]
+                        meta["_inbox_event_ids"] = [event["id"] for event in events]
                         body = "\n\n".join(event["body"] for event in events)
                         kind = newest.get("kind", "message")
                         if kind == "timer":

@@ -2032,7 +2032,7 @@ class Store:
         """Newest inbox events with a short preview of the text, for the console."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT id,chat_id,lane,source,kind,mode,status,attempts,error,created_at,"
+                "SELECT id,chat_id,lane,source,kind,mode,status,attempts,error,created_at,meta_json,"
                 "started_at,finished_at,substr(body,1,2000) AS preview,length(body) AS chars "
                 "FROM inbox_events ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
         return [dict(r) for r in rows]
@@ -4262,6 +4262,88 @@ class Store:
             self._db.commit()
         return live
 
+    def record_inbound_arrival(self, mid: int, *, arrived_at: float, sender: str,
+                               chat_id: str, source_id: str = "") -> None:
+        """Keep arrival and identity on the message, not on the later-created request."""
+        with self._lock:
+            row = self._db.execute("SELECT context_json FROM messages WHERE id=?", (mid,)).fetchone()
+            context = json.loads(row["context_json"] or "{}")
+            context.update(sender=sender, source_id=source_id, source_chat=chat_id)
+            self._db.execute("UPDATE messages SET created_at=?, context_json=? WHERE id=?",
+                             (arrived_at, json.dumps(context), mid))
+            self._db.commit()
+
+    def sender_burst(self, mid: Optional[int], sender: str, chat_id: str,
+                     runs: List[Request], *, arrived_at: Optional[float] = None,
+                     record_id: str = "") -> Optional[Dict[str, Any]]:
+        if not sender:
+            return None
+        with self._lock:
+            current = ({"created_at": arrived_at, "chat_id": record_id} if arrived_at is not None else
+                       self._db.execute("SELECT created_at,chat_id FROM messages WHERE id=?", (mid,)).fetchone())
+            if not current:
+                return None
+            rows = self._db.execute(
+                "SELECT id,created_at,context_json FROM messages WHERE chat_id=? AND kind='inbound' "
+                "AND id<? AND created_at>=? ORDER BY id DESC",
+                (current["chat_id"], mid or 9223372036854775807, float(current["created_at"]) - 90)).fetchall()
+            for row in rows:
+                context = json.loads(row["context_json"] or "{}")
+                if context.get("sender") != sender or context.get("source_chat") != chat_id:
+                    continue
+                claim = self._db.execute("SELECT request_id FROM run_messages WHERE message_id=?",
+                                         (row["id"],)).fetchone()
+                target = next((r for r in runs if r.sender == sender and (
+                    r.inbound_id == row["id"] or (claim and claim["request_id"] == r.id))), None)
+                # The immediately previous message must belong to live work. Never skip
+                # an intervening independent message to attach to an older request.
+                if target is None:
+                    return None
+                return {"request": target, "gap": float(current["created_at"]) - float(row["created_at"]),
+                        "source_id": context.get("source_id", "")}
+        return None
+
+    def run_message_gap(self, mid: Optional[int], req: Request, now: float) -> float:
+        with self._lock:
+            current = self._db.execute("SELECT created_at FROM messages WHERE id=?", (mid,)).fetchone()
+            row = self._db.execute(
+                "SELECT MAX(m.created_at) AS at FROM messages m WHERE m.id<>? AND "
+                "(m.id=? OR m.id IN (SELECT message_id FROM run_messages WHERE request_id=?))",
+                (mid or 0, req.inbound_id or 0, req.id)).fetchone()
+        return max(0.0, float(current["created_at"] if current else now) -
+                   float(row["at"] if row and row["at"] is not None else req.created_at))
+
+    def merge_queued_message(self, rid: int, note: str) -> bool:
+        """Atomically merge before execution claims the request, including its hash."""
+        with self._lock:
+            row = self._db.execute("SELECT prompt,original_message FROM requests WHERE id=? AND state='approved'",
+                                   (rid,)).fetchone()
+            if not row:
+                return False
+            prompt = row["prompt"] + "\n\n" + note
+            cur = self._db.execute(
+                "UPDATE requests SET prompt=?,prompt_sha256=?,original_message=?,updated_at=? "
+                "WHERE id=? AND state='approved'",
+                (prompt, sha256(prompt), row["original_message"] + "\n\n" + note, time.time(), rid))
+            self._db.commit()
+            return cur.rowcount > 0
+
+    def mark_steered_message(self, mid: Optional[int], req: Request, *, inbox_ids: List[int]) -> None:
+        if not mid:
+            return
+        with self._lock:
+            row = self._db.execute("SELECT context_json FROM messages WHERE id=?", (mid,)).fetchone()
+            context = json.loads(row["context_json"] or "{}")
+            context.update(added_to=req.summary, request_id=req.id)
+            self._db.execute("UPDATE messages SET context_json=? WHERE id=?", (json.dumps(context), mid))
+            for event_id in inbox_ids:
+                event = self._db.execute("SELECT meta_json FROM inbox_events WHERE id=?", (event_id,)).fetchone()
+                if event:
+                    meta = json.loads(event["meta_json"] or "{}")
+                    meta.update(added_to=req.summary, request_id=req.id)
+                    self._db.execute("UPDATE inbox_events SET meta_json=? WHERE id=?", (json.dumps(meta), event_id))
+            self._db.commit()
+
     def claim_run_message(self, message_id: Optional[int], request_id: int) -> None:
         if not message_id:
             return
@@ -4271,16 +4353,17 @@ class Store:
                 "ON CONFLICT(message_id) DO NOTHING", (message_id, request_id))
             self._db.commit()
 
-    def inbound_for_run(self, req: Request, chat_id: str) -> List[Dict[str, Any]]:
-        """Only unconsumed follow-ups assigned to this run, never another ask."""
+    def inbound_for_run(self, req: Request, chat_id: str, *, unhandled_only: bool = False) -> List[Dict[str, Any]]:
+        """Follow-ups assigned to this run; retries exclude additions already accepted."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT m.id, m.text FROM messages m JOIN run_messages r ON r.message_id=m.id "
+                "SELECT m.id, m.text, m.context_json FROM messages m JOIN run_messages r ON r.message_id=m.id "
                 "WHERE m.chat_id=? AND m.kind='inbound' AND r.request_id=? AND m.id<>? "
                 "AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.inbound_id=m.id) "
                 "AND NOT EXISTS (SELECT 1 FROM messages a WHERE a.reply_to=m.id AND a.role='answer') "
                 "ORDER BY m.id", (chat_id, req.id, req.inbound_id or 0)).fetchall()
-        return [{"id": int(r["id"]), "text": r["text"]} for r in rows]
+        return [{"id": int(r["id"]), "text": r["text"]} for r in rows
+                if not unhandled_only or not json.loads(r["context_json"] or "{}").get("added_to")]
 
     def inbound_since(self, chat_id: str, since: float) -> List[Dict[str, Any]]:
         """Inbound messages ({id, text}) on this thread after a point in time, oldest first.
