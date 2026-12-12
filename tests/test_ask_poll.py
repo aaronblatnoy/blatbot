@@ -145,9 +145,9 @@ def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
     asyncio.run(aaron(m, "edit: only the shared folder", reply_to_message_id=provider_id_of(m, second.id)))
     revised = m.store.get_request(second.id)
     assert revised.revision == 1 and revised.prompt.endswith("only the shared folder")
-    assert sent[-1][1].startswith("Answer B — Check ur shared with me")
+    assert sent[-1][1].startswith("Answer B, revised — Check ur shared with me") and "With your change" in sent[-1][1]
+    assert "With your change: only the shared folder" in sent[-1][1]
     assert '↩ B in iMessage group: Check ur shared with me folder' in sent[-1][1]
-    assert len(sent[-1][1]) <= 400
 
 
 def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tmp_path):
@@ -198,7 +198,8 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == "Which folder?"
+    assert ask == ("Sam Lee, iMessage group\n\nWhich folder?\n\n"
+                   "“Check ur shared with me folder”")
     assert not re.search(r"(?m)^#\d+ and your answer", ask)
     resumed = []
 
@@ -291,3 +292,53 @@ def test_plain_run_headline_names_the_work_and_nonowner_requester(tmp_path, owne
     assert text.startswith(expected)
     assert "Who has moved the needle most for outbound" in text
     assert len(text) <= 400
+
+
+def _telegram_owner(tmp_path):
+    m, sent = make_manager(tmp_path)
+    m.approver_conv = ""
+    m.approver_telegram_id = "777"
+    return m, sent
+
+
+def test_more_on_a_strangers_ask_opens_their_whole_words(tmp_path, monkeypatch):
+    """The More button on a plain ask opens the card with the requester's whole message."""
+    from unittest.mock import AsyncMock
+    from inkbox_claude import telegram
+    from inkbox_claude.gate import askcard
+    m, sent = _telegram_owner(tmp_path)
+    words = "Check ur shared folder. " + "Detail sentence here please. " * 50 + "THE LAST WORDS"
+    req = pending_ask(m, original=words)
+    asyncio.run(m.send_approval_text(req))
+    text, meta = sent[-1][1], sent[-1][3]
+    shown = telegram.visible(text)
+    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Run", "Skip", "More"]
+    assert "THE LAST WORDS" not in shown and len(shown) <= askcard.CARD_REST_LIMIT
+    rows = m.store._db.execute("SELECT id, meta_json FROM outbox ORDER BY id").fetchall()
+    row = [r for r in rows if f'"ask_request_id": {req.id}' in (r["meta_json"] or "")][-1]
+    m.store.set_outbox_state(row["id"], "sent", provider_message_id="tg:777:91")
+    edit = AsyncMock()
+    monkeypatch.setattr(telegram, "edit_message", edit)
+    monkeypatch.setattr(telegram, "answer_tap", AsyncMock())
+    tap = {"id": "t", "data": f"ask:{req.id}:more", "chat_id": "777", "from_id": "777",
+           "chat_type": "private", "is_bot": False, "message_id": "91"}
+    assert asyncio.run(askcard.tap(m, tap))["result"] == "opened"
+    opened = telegram.visible(edit.call_args.args[2])
+    assert opened.startswith("Answer Sam Lee — ") and "I would read" in opened
+    assert opened.count("THE LAST WORDS") == 1 and opened.count("Check ur shared folder.") == 1
+
+
+def test_an_edited_ask_says_revised_and_shows_the_change_at_rest(tmp_path):
+    """After his edit the re-sent card is not the old card again: revised, with his change."""
+    from inkbox_claude import telegram
+    m, sent = _telegram_owner(tmp_path)
+    req = pending_ask(m)
+    asyncio.run(m.send_approval_text(req))
+    before = telegram.visible(sent[-1][1])
+    out = asyncio.run(m.decide_request(req.id, "edit", actor="Aaron", note="only the shared folder"))
+    assert out["ok"]
+    after = telegram.visible(sent[-1][1])
+    assert after != before and sent[-1][2] == "telegram"
+    assert after.startswith("Answer Sam Lee, revised — ")
+    assert "With your change: only the shared folder" in after
+    assert "I would read" in after and "↩ Sam Lee in iMessage group: Check ur shared with me folder" in after

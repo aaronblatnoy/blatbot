@@ -4072,7 +4072,7 @@ class GateSessionManager:
             extra["telegram_buttons"] = buttons
         if ask:
             # An ask goes to one place, never both (askcard.channel): on Telegram as a short card
-            # with Approve and Reject (and Details for the rest), on iMessage as one whole text.
+            # with its verb, Skip and Edit (and More for the rest), on iMessage as one whole text.
             from . import askcard
             req = self.store.get_request(int(ask))
             held_call = ((req.status or {}).get("confirm") or {}) if req is not None else {}
@@ -4082,7 +4082,9 @@ class GateSessionManager:
                 held_call["tool"], held_call.get("args") or {})
             answer = askcard.wants_words(req)
             reminder = text.startswith("Still waiting on you")
-            full = askcard.full_text(text) if where == "telegram" else ""
+            if reminder and "\n\n" in text:
+                # "Waiting — " says it; the card under it is the ask as it was.
+                text = text.partition("\n\n")[2]
             plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req, manager=self)
             options = askcard.options_of(req) if answer else None
             if answer and where == "telegram":
@@ -4092,8 +4094,10 @@ class GateSessionManager:
                 options = options or lifted
             if options:
                 extra["ask_options"] = [str(o) for o in options][:4]
-            text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer,
-                                               options=options, req=req, manager=self)
+            # The opened card (More) comes from the same render as the card at rest, so a More
+            # button always has something to open.
+            text, markup, full = askcard.render(text, int(ask), where, edit=held, always=always, answer=answer,
+                                                options=options, req=req, manager=self)
             if reminder:
                 text = "Waiting — " + text
                 plain_text = "Waiting — " + plain_text
@@ -5050,7 +5054,9 @@ class GateSessionManager:
         return f"{label[0].upper() + label[1:]} {said.get(req.state, 'is already ' + str(req.state))}."
 
     def ask_question_text(self, req: Request, question: str) -> str:
-        """A run's question to Aaron: whose ask it is, their words, then the question."""
+        """A run's question to Aaron about someone else's request: whose ask it is and the chat,
+        the question, then their words (behind More on Telegram, under it on iMessage). His own
+        request: one line, the question."""
         q = " ".join(str(question or "").replace("\u2014", ", ").split())
         if q and q[-1] not in ".?!":
             q += "."

@@ -373,13 +373,15 @@ def tidy_lines(raw: str) -> str:
 def ask(who: str, words: object, *, group: str = "", would: object = "", note: object = "",
         revised: bool = False, limit: int = 400, handle: str = "") -> str:
     """One ask, short (Aaron, 2026-12-10: "it's still wayyy too long"): who asked (and the group,
-    when it came from one) and what would happen, in one plain line. Their own words and any
-    longer note sit after DETAIL: on Telegram behind a tap, on iMessage below. No ids, no "via",
-    no "#N" line.
+    when it came from one) and what would happen, in one plain line, then the note (his change
+    after an edit, a question) under it. Their own words sit after DETAIL: on Telegram behind a
+    tap, on iMessage below. No ids, no "via", no "#N" line.
 
         Dana Whitfield, Book Club
 
         Blatbot would read the club's Drive and send email from its own account.
+
+        With your change: only the shared folder
         ---- after a tap ----
         “any follow ups we need to send?”
     """
@@ -397,15 +399,11 @@ def ask(who: str, words: object, *, group: str = "", would: object = "", note: o
         rest.append(blob.restructure(line))    # "I would a, b, c, d" is a lead line and bullets
     extra = clean(scrub(note))
     said = quote(scrub(words), limit=0)      # behind the tap: the whole of it (Telegram splits long text)
-    more = []
-    if line:
-        more = [x for x in (said, extra) if x]
-    else:
-        # A question for him: the question is what he answers, so it stays at rest.
-        if extra:
-            rest.append(extra)
-        if said:
-            more.append(said)
+    # The note stays at rest: a question is what he answers, and his change after an edit is what
+    # he confirms before a yes (it was behind the tap, so a revised card read like the old one).
+    if extra:
+        rest.append(extra)
+    more = [said] if said else []
     if handle:
         rest.append(handle.strip())
     text = "\n\n".join(rest)

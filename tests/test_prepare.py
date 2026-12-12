@@ -408,7 +408,7 @@ def test_edit_reprepares_on_same_number_then_asks_revised(manager):
     assert fresh.state == 'pending' and fresh.revision == 1
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('Email dana@example.org') and 'Looks good.' in text
+    assert telegram.visible(text).startswith('Email dana@example.org ✏️') and 'Looks good.' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert manager.caller.perform.await_count == 0
 
@@ -1059,7 +1059,7 @@ def test_a_later_message_folds_into_the_open_ask_on_the_same_number(manager, mon
     asyncio.run(prepare.finish(manager, again, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('Email md.one@example.org, md.two@example.org')
+    assert telegram.visible(text).startswith('Email md.one@example.org, md.two@example.org ✏️')
     assert not re.search(r'(?m)^#\d+ yes', text)
 
 

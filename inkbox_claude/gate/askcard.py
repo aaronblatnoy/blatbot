@@ -1187,11 +1187,25 @@ def action_verb(req: Any = None, text: str = "") -> str:
     return "Run"
 
 
+# An ask he edited carries his words under this marker in its prompt (manager.decide_request).
+_EDIT_MARK = "--- AARON'S INSTRUCTIONS ---"
+
+
+def revised(req: Any) -> bool:
+    """Whether this ask was re-sent after his edit: a held draft redone with his change, or a plain
+    ask whose instructions now carry it."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    return bool((status.get("prepare") or {}).get("revised")) or _EDIT_MARK in str(getattr(req, "prompt", "") or "")
+
+
 def headline(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -> str:
+    """The card's first line: the verb or kind, who it reaches, then " — " and what it is. A card
+    re-sent after his edit says so: ✏️ on a held draft, "revised" on a plain ask."""
     from . import cleantext, wording
     call = confirm or (getattr(req, "status", None) or {}).get("confirm") or {}
     args = call.get("args") or {}
     d = describe(req, call.get("tool") or "", args, about=call.get("about")) if call.get("tool") else None
+    edited = revised(req)
     if d:
         kind = {"email": "Email", "text": "Text", "message": "Message", "agent": "Build"}.get(d["kind"], str(d["kind"]).title())
         who = cleantext.clean_text(d.get("who") or "")
@@ -1207,7 +1221,7 @@ def headline(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -
             detail = ""
         if not detail and d["kind"] != "agent":
             detail = ", ".join(d.get("fields") or []) or wording.work_name(getattr(req, "summary", ""))
-        raw = f"{kind} {who}" + (f" — {detail}" if detail else "")
+        raw = f"{kind} {who}" + (" ✏️" if edited else "") + (f" — {detail}" if detail else "")
     elif req is not None:
         access = (getattr(req, "status", None) or {}).get("access_request") or {}
         if access:
@@ -1229,55 +1243,125 @@ def headline(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -
                 detail = next((ln for ln in lines[1:] if ln.strip()), "")
                 detail = re.sub(r"^I would\s+", "", detail, flags=re.I)
             detail = detail or wording.work_name(getattr(req, "summary", ""))
-            raw = f"{action_verb(req)} {recipient}".strip() + " — " + detail
+            raw = f"{action_verb(req)} {recipient}".strip() + (" ✏️" if edited else "") + " — " + detail
         else:
             raw = wording.work_name(getattr(req, "summary", ""))
+            mark = ", revised" if edited else ""
             if manager is not None and not manager._asked_by_owner(req):
                 who = manager._ask_who(req)
-                raw = f"Answer {who} — {raw}"
+                raw = f"Answer {who}{mark} — {raw}"
+            else:
+                raw += mark
     else:
         raw = cleantext.clean_text(telegram_visible(text)).splitlines()[0] if text else "Request"
     raw = " ".join(raw.split())
     return raw if len(raw) <= 90 else raw[:91].rsplit(" ", 1)[0].rstrip(" ,:;")
 
 
+# The lines on a stranger's ask that say what he would allow ("I would read your Drive ...") and,
+# after his edit, his change: never dropped to fit a card at rest (the action's words and the
+# trigger's words are shortened first).
+from inkbox_claude.instance import ASSISTANT as _ASSISTANT  # noqa: E402
+_KEEP_RE = re.compile(r"^(?:(?:I|%s) (?:would|also needs to)\b|With your change:)" % re.escape(_ASSISTANT))
+TRIGGER_REST_MIN = 60    # the trigger line at rest is never cut shorter than this to make room
+
+
+def _blocks(card: str) -> Tuple[str, List[Tuple[str, bool]]]:
+    """(the card's first line, the parts under it), each part with whether it sits right under the
+    first line (the rest of the first paragraph) rather than after a blank line."""
+    blocks = str(card or "").strip().split("\n\n")
+    first, _, tail = blocks[0].partition("\n")
+    parts = [(tail, True)] if tail.strip() else []
+    return first, parts + [(b, False) for b in blocks[1:] if b.strip()]
+
+
+def _join(head: str, parts: List[Tuple[str, bool]]) -> str:
+    out = _b(head)
+    for i, (text, glued) in enumerate(parts):
+        out += ("\n" if glued and i == 0 else "\n\n") + text
+    return out
+
+
 def with_headline(head: str, card: str) -> str:
-    """The card with its first part (the header) swapped for the headline; everything under it is
-    kept: the action's words and the trigger line (who asked, where, their words). Replacing the
+    """The card at rest with its first line (the header) swapped for the headline; everything under
+    it is kept: the action's words and the trigger line (who asked, where, their words). Replacing the
     whole card with the headline left a bare "Who has moved the needle" over Run / Skip (Aaron
-    2026-12-11: "this helps ZERO")."""
+    2026-12-11: "this helps ZERO"). Past CARD_REST_LIMIT the action's words go first (they are behind
+    More), then the trigger's words are cut; what he would allow and his change stay."""
     head = (head or "").strip()
     card = str(card or "").strip()
     if not head:
         return card
     from .. import telegram
-    _, _, body = card.partition("\n\n")
+    _, parts = _blocks(card)
     seen = telegram_visible(head).lower()
-    parts = [x for x in body.split("\n\n") if x.strip()
-             and (ownertext.TRIGGER in x or
-                  telegram_visible(x).strip().rstrip(".…").lower() not in seen)]
-    out = "\n\n".join([_b(head)] + parts)
-    if len(telegram_visible(out)) > CARD_REST_LIMIT:
-        # Keep the trigger in preference to action details, which remain behind More.
-        triggers = [p for p in parts if ownertext.TRIGGER in p]
-        parts = triggers or parts[-1:]
-        room = max(0, CARD_REST_LIMIT - len(telegram_visible(head)) - 2)
-        if parts:
-            tail = telegram_visible(parts[0])
-            if len(tail) > room:
-                when = re.search(r" · [^·\n]*$", tail)
-                suffix = when.group() if when else ""
-                tail = telegram.cut_words(tail[:-len(suffix)] if suffix else tail,
-                                          max(1, room - len(suffix))) + suffix
-            parts = [ownertext.TRIGGER + _i(tail)] if triggers else [tail]
-        out = "\n\n".join([_b(head)] + parts)
-    return out
+    parts = [(x, glued) for x, glued in parts if ownertext.TRIGGER in x
+             or telegram_visible(x).strip().rstrip(".…").lower() not in seen]
+    out = _join(head, parts)
+    if len(telegram_visible(out)) <= CARD_REST_LIMIT:
+        return out
+    triggers = [p for p in parts if ownertext.TRIGGER in p[0]]
+    keep = [p for p in parts if ownertext.TRIGGER not in p[0] and _KEEP_RE.match(telegram_visible(p[0]).strip())]
+    room = CARD_REST_LIMIT - len(telegram_visible(head))
+    trig_text = telegram_visible(triggers[0][0]).strip() if triggers else ""
+    trig_need = min(len(trig_text), TRIGGER_REST_MIN) + 2 if triggers else 0
+    kept: List[Tuple[str, bool]] = []
+    for text, glued in keep:
+        shown = telegram_visible(text).strip()
+        left = room - trig_need - sum(len(telegram_visible(k)) + 2 for k, _ in kept) - 2
+        if len(shown) > left:
+            # Only when they alone would leave no room for who asked: cut, never dropped.
+            text = telegram.cut_words(shown, max(1, left))
+        kept.append((text, glued))
+    chosen: List[Tuple[str, bool]] = list(kept)
+    if triggers:
+        left = room - sum(len(telegram_visible(k)) + 2 for k, _ in kept) - 2
+        tail = trig_text
+        if len(tail) > left:
+            when = re.search(r" · [^·\n]*$", tail)
+            suffix = when.group() if when else ""
+            tail = telegram.cut_words(tail[:-len(suffix)] if suffix else tail, max(1, left - len(suffix))) + suffix
+        chosen.append((ownertext.TRIGGER + _i(tail), False))
+    elif not kept and parts:
+        # No trigger and nothing to keep: the last part, cut to fit.
+        chosen = [(telegram.cut_words(telegram_visible(parts[-1][0]), max(1, room - 2)), False)]
+    return _join(head, [(t, False) for t, _ in chosen])
+
+
+def _norm(text: str) -> str:
+    return " ".join(telegram_visible(text).split()).rstrip(".…").casefold()
+
+
+def opened(head: str, card: str, *, dedupe: bool = True) -> str:
+    """The card opened (iMessage, and More on a plain ask): the headline in place of the first line,
+    then everything under it whole, the exact words and the trigger in full. A part that only
+    repeats the headline's detail goes (only on a held card, where that part is a field or the
+    action's words; dedupe=False keeps every part, as for a held message whose exact words follow
+    "Nothing has been sent yet:"), and an agent's brief that starts with the sentence the headline
+    already shows loses that sentence, so nothing is said twice."""
+    from .. import telegram
+    head = (head or "").strip()
+    card = str(card or "").strip()
+    if not head:
+        return card
+    detail = head.partition(" — ")[2]
+    want = _norm(detail)
+    m = telegram._QUOTE_RE.search(card) if want else None
+    if m:
+        # An agent's brief (the one expandable quote in the action) already led by the headline.
+        first = re.split(r"(?<=[.!?])\s", m.group(1).strip(), maxsplit=1)
+        if len(first) == 2 and first[0] and want.startswith(_norm(first[0])):
+            card = card[:m.start(1)] + first[1].lstrip() + card[m.end(1):]
+    _, parts = _blocks(card)
+    out = [(text, glued) for text, glued in parts
+           if not (dedupe and want and ownertext.TRIGGER not in text and _norm(text) == want)]
+    return _join(head, out)
 
 
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False) -> list:
-    """The card's buttons, one row: Approve, Reject (Always when offered), then More when part of
-    the card is folded ("Hide" folds it again). An ask that needs his words (decide=False) has no
-    Approve / Reject."""
+    """The card's buttons, one row: the action's verb, Skip, Edit (Always allow when offered), then
+    More when part of the card is folded ("Hide" folds it again). An ask that needs his words
+    (decide=False) has no verb or Skip."""
     row = []
     if decide:
         row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"},
@@ -1350,37 +1434,65 @@ def parse_data(data: str) -> Tuple[Optional[int], str]:
 
 
 def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
-                always: bool = False, answer: bool = False, options: Any = None, req: Any = None, manager: Any = None) -> Tuple[str, Optional[list]]:
-    """The ask as it goes out on `where`. On Telegram: only the card at rest (fold()) with Approve
-    and Reject, plus a Details / Brief button when more of it is folded; an ask that needs his words
-    (answer=True) gets no Approve / Reject. On iMessage: the whole of it as one text, no reply line
-    (a tapback or an inline reply answers it)."""
-    if not answer and req is not None and "prepare" not in (getattr(req, "status", None) or {}):
-        rest, full = fold(text)
-        if ownertext.TRIGGER not in rest:
-            trig = trigger(req, manager)
-            if trig:
-                rest += "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, headline(req, rest, manager=manager), opened=False))
-                text = rest + ("\n" + ownertext.CARD_FULL + "\n" + full if full else "")
+                always: bool = False, answer: bool = False, options: Any = None, req: Any = None,
+                manager: Any = None) -> Tuple[str, Optional[list]]:
+    """The ask as it goes out on `where`, and its buttons (render())."""
+    shown, markup, _ = render(text, rid, where, edit=edit, always=always, answer=answer, options=options,
+                              req=req, manager=manager)
+    return shown, markup
+
+
+def render(text: str, rid: int, where: str, *, edit: bool = True, always: bool = False,
+           answer: bool = False, options: Any = None, req: Any = None,
+           manager: Any = None) -> Tuple[str, Optional[list], str]:
+    """(the ask as it goes out on `where`, its buttons, the card opened for More or "").
+
+    On Telegram: the card at rest (a bold headline, the action's words when they add something, one
+    italic trigger line, at most CARD_REST_LIMIT characters) with the action's verb, Skip and Edit,
+    plus More when part of it is folded; More opens the whole card, the action's exact words and
+    the trigger (who asked, where, their whole words) each once. An ask that needs his words
+    (answer=True) is who asked and where, the question, and their words behind More, with no
+    verb or Skip. On iMessage, and any channel without buttons: the whole of it as one text, the
+    card opened under the headline, no reply line (a tapback or an inline reply answers it)."""
+    from .. import telegram
+    body = _HANDLE_RE.sub("", str(text or "").rstrip()).rstrip()
+    if answer:
+        if where != "telegram":
+            return plain_quote(ownertext.unfold(body)), None, ""
+        rest, full = fold(body)
+        markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if full else "",
+                                                     decide=False, edit=edit)
+        return rest, (markup or None), full
+    rest, full = fold(body)
+    held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
+    open_ = full or rest
+    head = headline(req, rest, manager=manager)
+    if req is not None and "prepare" not in (getattr(req, "status", None) or {}) and ownertext.TRIGGER not in rest:
+        trig = trigger(req, manager)
+        if trig:
+            # Their words, quoted after DETAIL on a plain ask, are the trigger's words: shown once, there.
+            base = open_ if held else ownertext.split_detail(body)[0]
+            rest += "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, head, opened=False))
+            open_ = base + "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, head, opened=True))
+            full = open_
     if where != "telegram":
-        body = fold(text)[0]
-        return (plain_card(with_headline(headline(req, body, manager=manager), body)) if not answer else ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or body, 120)), None
-    rest, full = fold(text)
-    full = full_text(text)
-    if not answer:
-        rest = with_headline(headline(req, rest, manager=manager), rest)
+        return plain_quote(opened(head, open_, dedupe=held)), None, ""
+    shown = with_headline(head, rest)
+    if held:
+        more = full
     else:
-        rest = ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or rest, 160)
-    markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if full else "",
-                                                 decide=not answer, verb=action_verb(req, rest), edit=edit)
-    return rest, (markup or None)
+        more = opened(head, open_, dedupe=False) if full else ""
+        if more and _norm(more) == _norm(shown):
+            more = ""                     # nothing is hidden: no button that opens the same card
+    markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if more else "",
+                                                 decide=True, verb=action_verb(req, shown), edit=edit)
+    return shown, (markup or None), more
 
 
 def full_text(text: str) -> str:
-    """The whole card for the Details tap ("" when nothing is folded), kept on the outbox row."""
-    if ownertext.CARD_FULL not in str(text or ""):
-        return ""
-    return fold(text)[1].partition(ownertext.TRIGGER)[0].rstrip()
+    """The whole card for the More tap ("" when nothing is folded), kept on the outbox row: the
+    action's exact words and the trigger, each once."""
+    return fold(text)[1]
 
 
 def wants_words(req: Any) -> bool:
@@ -1494,15 +1606,15 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "stale"}
     if choice in ("more", "less"):
         full = str(meta.get("card_more") or "")
-        # Old cards keep their callbacks, but never re-display a quoted trigger or
-        # an internal reply wrapper when opened after this wording change.
+        # Opened: the whole card, the trigger in full included. An older card whose trigger was an
+        # internal prompt (a reply wrapper) keeps its callback but never shows that trigger.
         if full:
-            full = full.partition(ownertext.TRIGGER)[0].rstrip()
             from . import cleantext
+            head_part, sep, trig_part = full.partition(ownertext.TRIGGER)
+            if sep and ("THE MESSAGE THIS REPLIES TO" in trig_part or ownertext.is_internal(telegram.visible(trig_part))):
+                full = head_part.rstrip()
             if "THE MESSAGE THIS REPLIES TO" in full:
                 full = cleantext.clean_text(full, code=True)
-            if not (req.status or {}).get("confirm") and not (req.status or {}).get("held_message"):
-                full = headline(req, full)
         if not full:
             await say("")
             return {"result": "unknown"}
@@ -1628,8 +1740,7 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     except ValueError:
         meta = {}
     always = any(b.get("callback_data", "").endswith(":always") for r in meta.get("telegram_buttons") or [] for b in r)
-    rest, markup = deliverable(text, int(rid), "telegram", always=always, req=req)
-    full = full_text(text)
+    rest, markup, full = render(text, int(rid), "telegram", always=always, req=req, manager=manager)
     await telegram.edit_message(m.group(1), m.group(2), rest, buttons=markup)
     meta = {k: v for k, v in meta.items() if k != "card_more"}
     meta["telegram_buttons"] = markup
@@ -1661,9 +1772,8 @@ async def dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str,
         text = await prepare.ask_text(manager, req, confirm)
     else:
         text = await held_card(manager, req, confirm)
-    tg, markup = deliverable(text, req.id, "telegram", req=req)
-    im, _ = deliverable(text, req.id, "imessage", req=req)
-    opened_text = full_text(text)
+    tg, markup, opened_text = render(text, req.id, "telegram", req=req, manager=manager)
+    im, _ = deliverable(text, req.id, "imessage", req=req, manager=manager)
     if telegram.is_card(tg):
         return {"telegram": telegram.visible(tg), "telegram_html": telegram.to_html(tg), "buttons": markup,
                 "telegram_opened": telegram.visible(opened_text),

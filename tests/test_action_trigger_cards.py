@@ -87,7 +87,7 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     # Opened: the whole message and the whole trigger, each exactly once, header once.
     assert opened.count(words.strip()) == 1
     assert opened.count('💬 Example Team Chat') == 1
-    assert opened.count('did this work for Pete?') == 0
+    assert opened.count('did this work for Pete?') == 1
     assert 'photo' not in opened          # only the message that asked
     assert 'Why' not in opened
     assert len(opened) <= 4096
@@ -125,7 +125,7 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
     assert shown.startswith('Email rob@example.org — Re: Thursday deck: Here it is.')
     assert '↩ Rob Lane: Thursday deck: Can you send the deck tonight?' in shown
     assert len(shown) <= askcard.CARD_REST_LIMIT
-    assert 'Can you send the deck tonight?' not in telegram.visible(askcard.full_text(card))
+    assert 'Thursday deck\n\nCan you send the deck tonight?' in telegram.visible(askcard.full_text(card))
     assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
 
@@ -152,11 +152,10 @@ def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
     req = _chat_req(manager)
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
     text, markup = askcard.deliverable(card, req.id, 'imessage')
-    assert markup is None and 'Definition of done' not in text
+    assert markup is None and 'Definition of done' in text
     assert text.startswith('Build corgi-crm — Verify the activities-tab fix')
     assert text.count('Verify the activities-tab fix') == 1
-    assert '↩ Dana Whitfield in Example Team Chat: can you move' in text
-    assert len(text) <= askcard.CARD_REST_LIMIT
+    assert '\n↩ Dana Whitfield in Example Team Chat: can you move the <b>3:30</b>' in text
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
 
@@ -171,14 +170,12 @@ def test_plain_asks_fold_their_words(manager):
     text = ownertext.ask('Dana Whitfield', 'please ' * 200, group='Book Club',
                          would='Blatbot would read the club Drive and send email')
     rest, markup = askcard.deliverable(text, 12, 'telegram')
-    assert telegram.visible(rest).startswith('Dana Whitfield, Book Club')
-    assert 'Blatbot would read the club Drive and send email.' in rest
-    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
-    assert _labels(markup) == ['Run', 'Skip', 'Edit']
+    assert telegram.visible(rest) == 'Dana Whitfield, Book Club\n\nBlatbot would read the club Drive and send email.'
+    assert _labels(markup) == ['Run', 'Skip', 'Edit', 'More']
     q = ownertext.ask('Dana Whitfield', 'words', note='Which day works? ' * 40)
     rest, markup = askcard.deliverable(q, 13, 'telegram', answer=True)
-    assert len(rest) <= askcard.REST_LIMIT and rest.startswith('Dana Whitfield Which day works?')
-    assert markup is None
+    assert len(rest) <= askcard.REST_LIMIT and rest.startswith('Dana Whitfield\n\nWhich day works?')
+    assert _labels(markup) == ['More']
 
 
 def test_which_lines_name_asks_not_numbers(manager):
@@ -262,10 +259,12 @@ def test_trigger_is_the_asking_messages_not_a_transcript(manager):
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
     rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
     assert rest.startswith('Telegram Example Team Chat — checking now')
-    assert '↩ Dana Whitfield: did this work for Pete?' in rest
     assert len(rest) <= askcard.CARD_REST_LIMIT
-    assert 'did this work for Pete?' not in askcard.full_text(card)
-    assert 'photo' not in rest and 'Understood' not in rest and 'respond within' not in rest
+    trig = rest.split('\n\n')[-1]
+    # One line: the messages that asked, joined, attachments as marks, then the time.
+    assert trig.startswith('↩ Dana Whitfield: did this work for Pete? if he cannot see it it does not exist')
+    assert '📷 Did we miss this? @example_owner' in trig and trig.endswith('PM') and '\n' not in trig
+    assert 'photo' not in rest and 'Understood' not in rest and 'Understood' not in rest and 'respond within' not in rest
 
 
 def test_group_trigger_names_chat_unless_headline_already_does(manager):
@@ -298,3 +297,34 @@ def test_headline_preserves_and_bounds_trigger_without_repeating_action():
     assert shown.endswith(' · Thu 12/10 3:06 PM')
     assert len(shown) <= askcard.CARD_REST_LIMIT
     assert askcard.with_headline(head, rest) == rest
+
+
+def test_imessage_shows_a_long_email_draft_whole(manager):
+    """iMessage has no More: an 1,800-character draft goes whole, in one text, before a yes."""
+    req = _chat_req(manager)
+    body = ('Hi Dana,\n\n' + ''.join(f'Sentence {i} of the draft goes here. ' for i in range(50))
+            + '\n\nBest,\nAaron')
+    assert len(body) >= 1800
+    card = _card(manager, req, 'mcp__example-mail__send_email',
+                 {'to': ['dana@example.org'], 'subject': 'Re: deck', 'body': body})
+    im, markup = askcard.deliverable(card, req.id, 'imessage')
+    assert markup is None and im.startswith('Email dana@example.org')
+    assert 'Sentence 49 of the draft goes here.' in im and 'Best,\nAaron' in im
+    assert im.count('Sentence 30 of the draft') == 1
+    assert '↩ Dana Whitfield in Example Team Chat: can you move' in im
+    rest, markup = askcard.deliverable(card, req.id, 'telegram')
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT and _labels(markup)[-1] == 'More'
+    assert 'Sentence 49 of the draft goes here.' in telegram.visible(askcard.full_text(card))
+
+
+def test_over_the_limit_the_permission_line_stays():
+    """A card too long at rest loses the action's words and has the trigger cut; what he would
+    allow is never dropped."""
+    head = 'Answer Dana Whitfield — Book chat'
+    would = 'I would ' + 'read and write your calendar, ' * 6 + 'and send email.'
+    card = (askcard._b('Dana Whitfield') + '\n\n' + 'x ' * 150 + '\n\n' + would + '\n\n'
+            + ownertext.TRIGGER + askcard._i('↩ Dana Whitfield: ' + 'please ' * 60 + '· 3:06 PM'))
+    shown = telegram.visible(askcard.with_headline(head, card))
+    assert len(shown) <= askcard.CARD_REST_LIMIT
+    assert shown.startswith(head) and would in shown
+    assert '↩ Dana Whitfield: please' in shown and shown.endswith(' · 3:06 PM')

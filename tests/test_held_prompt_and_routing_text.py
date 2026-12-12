@@ -48,12 +48,29 @@ def test_held_prompt_names_the_recipient_and_shows_no_ids(tmp_path):
     held = asyncio.run(m.hold_message(origin, GROUP, "Jacob is on the Fund track.", "whatsapp",
                                       dict(GROUP_META), chat_id=GROUP))
     prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
-    assert prompt.startswith("Message Presidents of Tamid & Entourage — Jacob is on the Fund track.")
+    assert prompt.startswith(
+        "Message Presidents of Tamid & Entourage — Jacob is on the Fund track.\n\n"
+        "To: Presidents of Tamid & Entourage\nOn: WhatsApp\n\n"
+        "I would send this to Presidents of Tamid & Entourage. Nothing has been sent yet:\n\nJacob is on the Fund track.")
     assert "↩ A: m" in prompt
-    assert len(prompt) <= 400
     assert not re.search(r"#\d+|Held message from", prompt)
     assert [meta for _, _, mode, meta in sent if mode == "imessage"][-1].get("ask_request_id") == held.id
     assert m.store.get_request(held.id).summary == "Send to Presidents of Tamid & Entourage"
+
+
+def test_a_long_held_message_is_whole_on_imessage(tmp_path):
+    """No buttons on iMessage, so no More: the exact held message is all there before a yes."""
+    m, sent = make_manager(tmp_path)
+    t = m.store.create_task("x")
+    origin = m.store.create_request(chat_id="c1", sender="a@b.com", sender_name="A", mode="email", subject="",
+                                    original_message="m", summary="s", scopes=[], prompt="p", state="running",
+                                    task_id=t["id"])
+    text = " ".join(f"Line {i} of the update for the group." for i in range(30))
+    sent.clear()
+    asyncio.run(m.hold_message(origin, GROUP, text, "whatsapp", dict(GROUP_META), chat_id=GROUP))
+    prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
+    assert prompt.startswith("Message Presidents of Tamid & Entourage — Line 0 of the update")
+    assert text in prompt and "Line 29 of the update for the group." in prompt
 
 
 def test_recipient_without_a_name_never_shows_a_uuid(tmp_path):
