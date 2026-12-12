@@ -3459,6 +3459,20 @@ class GateSessionManager:
             # No blob of text in anything he reads (2026-12-10): restructured here, never cut.
             from . import blob
             text = await blob.ensure(text)
+            if mode == "telegram" and not meta.get("telegram_buttons"):
+                # A quick reply (no run behind it) that ends in an offer gets the same button a run's
+                # reply gets (replystyle.prepare); it had none, so "Say the word and I'll restart the
+                # backend fix." reached him as a line of text (2026-12-12 03:38). With no request to
+                # hang the action on, the tap is his own words: the choice path in ownerdelivery.tap.
+                from . import replystyle
+                shown, action = replystyle.offer(text)
+                if action and shown.strip():
+                    text = shown
+                    meta["reply_action"] = action
+                    meta["reply_options"] = [action]
+                    meta["telegram_buttons"] = [[
+                        {"text": replystyle.short_label(action), "callback_data": "offer:o0"},
+                        {"text": "Not now", "callback_data": "offer:no"}]]
         context = str(meta.pop("_ask_context", "") or "")
         if owner_reply:
             # Missing something only he can give: the message is the question (askwords.py). Wording that
