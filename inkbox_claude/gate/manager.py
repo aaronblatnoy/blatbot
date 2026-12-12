@@ -38,6 +38,7 @@ from . import knowledge
 from . import outcomes
 from . import ownertext
 from . import runguard
+from . import stalebuttons
 
 # Manager.send's answer for a message held for Aaron's yes instead of sent.
 HELD_FOR_AARON = object()
@@ -5779,6 +5780,7 @@ class GateSessionManager:
         if len(named) + len(schedules) == 1 and schedules:
             self._which_choice = None
             await self.schedules.decide(schedules[0].id, choice["decision"] == "yes")
+            await stalebuttons.settle_which(self, choice.get("ids") or [], choice.get("schedules") or [])
             return True
         if len(named) != 1:
             return False
@@ -5787,6 +5789,8 @@ class GateSessionManager:
                                         source=session.mode or "imessage", note=choice.get("instruction", ""))
         if not out.get("ok") and out.get("error"):
             await self.send_to_approver(out["error"])
+        # He named it: the question's buttons (one per open ask) are answered, so none of them stays.
+        await stalebuttons.settle_which(self, choice.get("ids") or [], choice.get("schedules") or [])
         return True
 
     def _not_pending_text(self, number: int, pending: List[Request], session: GateSession) -> str:
@@ -5817,6 +5821,10 @@ class GateSessionManager:
         return " · ".join(wording.work_name(p.summary, 4) for p in pending[:6])
 
     async def _ask_which(self, session: GateSession, pending: List[Request], decision: str, proposals: Optional[list] = None) -> None:
+        older = self._which_choice
+        if older:
+            # A newer "which?" replaces the one before it: only the newest can be tapped.
+            await stalebuttons.settle_which(self, older.get("ids") or [], older.get("schedules") or [])
         self._which_choice = {"decision": decision, "ids": [p.id for p in pending], "at": time.time(),
                               "chat": getattr(session, "record_id", None) or session.chat_id,
                               "schedules": [p.id for p in proposals or []]}
@@ -6204,6 +6212,9 @@ class GateSessionManager:
     # wins a bare "yes"/"no"), for owner and non-owner senders alike.
 
     async def handle_followup_phrase(self, session: "GateSession", text: str) -> bool:
+        if session.mode == "telegram" and session.is_approver() and not session.in_group():
+            # He typed what an offered choice says: that reply stops offering it (the message goes on as usual).
+            await stalebuttons.typed_offer(self, text)
         if await self._handle_try_again(session, text):
             return True
         if await self._handle_send_what_you_have(session, text):
@@ -6289,6 +6300,7 @@ class GateSessionManager:
             # dedupe a retry against a different request -- there is simply nothing
             # to retry yet.
             return True
+        await stalebuttons.settle_follow(self, req.id)      # the failure's buttons: this is that action, taken
         if approved:
             asyncio.create_task(self.execute(new_req))
         else:
@@ -6308,6 +6320,7 @@ class GateSessionManager:
             # what the run found, so a failed run does not drop them.
             text_out += wording.steered_words(self.store.steered_into_run(req))
         await session.send_to_sender(text_out or "I don't have anything from that run.", role="answer")
+        await stalebuttons.settle_follow(self, req.id)      # the failure's buttons: this is that action, taken
         return True
 
     async def _handle_let_it_label(self, session: "GateSession", text: str, *, request: Optional[Request] = None) -> bool:
@@ -6333,6 +6346,7 @@ class GateSessionManager:
         if grown is None:
             # Already running again (a race); nothing left to widen or start.
             return True
+        await stalebuttons.settle_follow(self, req.id)
         if new_scopes:
             self.store.set_scopes(grown.id, list(req.scopes) + new_scopes)
             grown = self.store.get_request(grown.id)
@@ -6388,6 +6402,7 @@ class GateSessionManager:
         if grown is None:
             # Already running again (a race); nothing left to widen or start.
             return
+        await stalebuttons.settle_follow(self, req.id)
         if new_scopes:
             self.store.set_scopes(grown.id, list(req.scopes) + new_scopes)
             grown = self.store.get_request(grown.id)
@@ -7038,6 +7053,9 @@ class GateSessionManager:
         runguard.cancel(req.id)
         self.store.cancel_request(req.id, by=by)
         self.store.set_thread(req.chat_id, "idle")
+        # Stopped: its Stop / Keep running controls, and any follow-on offer made for it, mean nothing now.
+        await stalebuttons.settle_controls(self, req.id)
+        await stalebuttons.settle_offers(self, req.id)
         from . import agentmux, codework
         code_task = codework._tasks.get(req.id)
         if code_task and code_task is not asyncio.current_task():

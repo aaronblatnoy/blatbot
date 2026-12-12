@@ -8,7 +8,7 @@ import re
 import time
 from difflib import SequenceMatcher
 
-from . import replystyle
+from . import replystyle, stalebuttons
 
 _HANDOFF = re.compile(r"\b(?:I['’]ll|I will|let me)\s+(?:confirm|check|ask|discuss|verify|clear)\b[^.!?\n]{0,100}\b(?:with\s+)?Aaron\b", re.I)
 _LIMIT = re.compile(r"usage limit|apply (?:the )?credits|stuck behind.{0,30}limit", re.I)
@@ -95,33 +95,39 @@ async def tap(manager, tap):
     choices = [str(c) for c in (meta.get("reply_options") or []) if str(c).strip()]
     if chosen and int(chosen.group(1)) < len(choices):
         action = choices[int(chosen.group(1))]       # his tap on a choice the reply listed
+
+    async def dead(answer: str, result: str):
+        """A button that can no longer do anything is answered and taken off the message too (it used to
+        stay there, to be tapped again), and off its stored copy so More / Less cannot bring it back."""
+        await telegram.answer_tap(tap["id"], answer)
+        await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], html=True, force=True,
+                                  fallback=str(meta.get("reply_rest") or ""))
+        return {"result": result}
+
+    if manager.store.settings().get(key):
+        return await dead("Already handled.", "already")
     if not action or not (data in ("offer:go", "offer:no") or chosen) or not any(
             b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
-        await telegram.answer_tap(tap["id"], "This action is no longer available.")
-        return {"result": "unknown"}
+        return await dead("This action is no longer available.", "unknown")
     parent_id = meta.get("action_request_id") or meta.get("_request_id")
     parent = manager.store.get_request(parent_id) if parent_id else None
     task_id = manager.store.task_id_for_request(parent.id) if parent else None
     if data == "offer:go" and (not parent or not task_id or parent.state in ("rejected", "cancelled", "stopped") or not manager._asked_by_owner(parent)):
-        await telegram.answer_tap(tap["id"], "This action has no original request.")
-        return {"result": "unknown"}
+        return await dead("This action has no original request.", "unknown")
     if data == "offer:go" and meta.get("proof_capture"):
         from . import proof
         if not proof.missing(parent):
-            await telegram.answer_tap(tap["id"], "Proof is not ready to retry or is already delivered.")
-            return {"result": "unavailable"}
-    if manager.store.settings().get(key):
-        await telegram.answer_tap(tap["id"], "Already handled.")
-        return {"result": "already"}
+            return await dead("Proof is not ready to retry or is already delivered.", "unavailable")
     manager.store.set_setting(key, "1")  # before the first await: racing taps cannot execute twice
     await telegram.answer_tap(tap["id"])
-    # The message keeps its own words and only loses its buttons. It used to fall back to the
-    # literal "Not now." whenever the row carried no text, so tapping the action itself read as
-    # a refusal (Aaron 2026-12-12: "why when i clicked capture ... it says not now?").
+    # The message keeps its own words and only loses its action buttons (More / Less stays while something is
+    # folded). It used to fall back to the literal "Not now." whenever the row carried no text, so tapping the
+    # action itself read as a refusal (Aaron 2026-12-12: "why when i clicked capture ... it says not now?").
     label = next((str(b.get("text") or "") for r in meta.get("telegram_buttons", []) for b in r
                   if b.get("callback_data") == data), "")
     kept = str((row or {}).get("text") or meta.get("reply_rest") or "").strip()
-    await telegram.edit_message(owner, tap["message_id"], kept or label or "Not now", buttons=[], html=True)
+    await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], html=True, force=True,
+                              fallback=kept or label or "Not now")
     if chosen:
         # A choice the reply listed is his own answer, typed for him: the same chat, the same routing.
         session = manager.get(f"tg:{owner}")

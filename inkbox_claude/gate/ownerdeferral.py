@@ -165,6 +165,10 @@ async def resolve_owner_words(manager, session, text):
     if not pending:
         return False
     if len(pending) > 1:
+        older = manager._which_choice
+        if older:
+            from . import stalebuttons
+            await stalebuttons.settle_which(manager, older.get('ids') or [], older.get('schedules') or [])
         manager._which_choice = {'decision': 'yes', 'ids': [r.id for r in pending],
                                  'at': time.time(), 'chat': session.record_id, 'instruction': text}
         buttons = [[{'text': label(r)[:60], 'callback_data': f'which:{r.id}:yes'}] for r in pending]

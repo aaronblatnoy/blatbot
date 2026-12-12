@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-from . import wording
+from . import stalebuttons, wording
 
 
 async def tap(manager, tap):
@@ -22,46 +22,58 @@ async def tap(manager, tap):
     except (ValueError, TypeError):
         meta = {}
     data = tap.get("data")
+
+    async def dead(answer: str, result: str, drop=None):
+        """A button that can no longer do anything is answered and taken off the message too, and off its
+        stored copy (it used to stay, to be tapped again and bring "Already handled" back every time).
+        `drop` names the buttons that are dead when the others on the message are still good."""
+        await telegram.answer_tap(tap["id"], answer)
+        if row is not None:
+            await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], drop=drop,
+                                      html=bool(meta.get("_reply_shaped")), force=True,
+                                      fallback=str(meta.get("reply_rest") or ""))
+        return {"result": result}
+
+    if match:
+        _kind, _rid, _act = match.groups()
+        _used = f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}" + (":" + _rid if _kind == "control" else "")
+        if manager.store.settings().get(_used):
+            # Taken already (by this very button, or one of its siblings): nothing more to do, and nothing to offer.
+            return await dead("Already handled.", "already", _gone(_kind, _rid, data))
     if not match or not any(b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
-        await telegram.answer_tap(tap["id"], "This action is no longer available.")
-        return {"result": "unknown"}
+        return await dead("This action is no longer available.", "unknown", lambda b: b.get("callback_data") == data)
     kind, rid, action = match.groups()
     req = manager.store.get_schedule(int(rid)) if kind == "whichs" else manager.store.get_request(int(rid))
     used = f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}"
     if kind == "control":
         used += ":" + rid
     if not req or manager.store.settings().get(used):
-        await telegram.answer_tap(tap["id"], "Already handled.")
-        return {"result": "already"}
+        return await dead("Already handled.", "already", _gone(kind, rid, data))
     if kind == "control":
         from . import codework
         code = (req.status or {}).get("code") or {}
         if req.state not in ("running", "approved") and not codework.busy(req.id) and code.get("state") not in ("running", "starting") and req.id not in getattr(manager.executor, "late_runs", set()):
-            await telegram.answer_tap(tap["id"], "Already finished.")
-            return {"result": "already"}
+            return await dead("Already finished.", "already", _gone(kind, rid, data))
         manager.store.set_setting(used, "1")
         if action == "stop":
             await manager.stop_request(req)
         done = True
     elif kind == "whichs":
         if req.state != "proposed":
-            await telegram.answer_tap(tap["id"], "Already handled.")
-            return {"result": "already"}
+            return await dead("Already handled.", "already", _gone(kind, rid, data))
         manager.store.set_setting(used, "1")
         await manager.schedules.decide(req.id, action == "yes")
         done = True
     elif kind == "which":
         if req.state != "pending":
-            await telegram.answer_tap(tap["id"], "Already handled.")
-            return {"result": "already"}
+            return await dead("Already handled.", "already", _gone(kind, rid, data))
         manager.store.set_setting(used, "1")
         out = await manager.decide_request(req.id, action, actor="Aaron", source="telegram choice",
                                            note=meta.get("owner_instruction", ""))
         done = bool(out.get("ok"))
     else:
         if req.state != "failed" or not wording.within_retry_window(req.updated_at, time.time()):
-            await telegram.answer_tap(tap["id"], "This action is no longer available.")
-            return {"result": "stale"}
+            return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
         from .manager import GateSession
         session = GateSession(f"tg:{owner}", manager)
         session.mode = "telegram"
@@ -78,20 +90,29 @@ async def tap(manager, tap):
         done = await handler(session, phrase, request=req)
     await telegram.answer_tap(tap["id"], "" if done else "No longer available.")
     if done:
-        saved = manager.store.get_outbox(row["id"]) or {}
-        remaining = []
+        drop = stalebuttons.is_action
         if kind == "control":
-            for buttons in meta.get("telegram_buttons", []):
-                # Keep controls for the other requests on a multi-run status card.
-                other = [b for b in buttons if b.get("callback_data") != data and
-                         not (str(b.get("callback_data", "")).startswith("control:") and
-                              manager.store.settings().get(
-                                  f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}:" +
-                                  str(b["callback_data"]).split(":")[1]))]
-                if other:
-                    remaining.append(other)
-        await telegram.edit_message(owner, tap["message_id"], saved.get("text") or wording.work_name(getattr(req, "summary", "Work")),
-                                    buttons=remaining, html=bool(meta.get("_reply_shaped")))
+            # Keep controls for the other requests on a multi-run status card.
+            def drop(b, _data=data):
+                cb = str(b.get("callback_data") or "")
+                return cb == _data or (cb.startswith("control:") and bool(manager.store.settings().get(
+                    f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}:" + cb.split(":")[1])))
+        await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], drop=drop,
+                                  html=bool(meta.get("_reply_shaped")), force=True,
+                                  fallback=wording.work_name(getattr(req, "summary", "Work")))
     else:
+        # The handler found nothing it could still do (the retry window passed): the button is dead.
         manager.store.clear_setting(used)
+        if row is not None:
+            await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"],
+                                      drop=_gone(kind, rid, data), html=bool(meta.get("_reply_shaped")), force=True,
+                                      fallback=wording.work_name(getattr(req, "summary", "Work")))
     return {"result": "handled" if done else "stale"}
+
+
+def _gone(kind: str, rid: str, data: str):
+    """The buttons a dead tap takes off: a failure's, or a "which one" question's tapped option, or one Stop
+    control, each only for its own request; everything else on the message may still be used."""
+    if kind == "follow":
+        return lambda b: str(b.get("callback_data") or "").startswith(f"follow:{rid}:")
+    return lambda b: b.get("callback_data") == data
