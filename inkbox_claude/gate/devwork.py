@@ -292,6 +292,27 @@ async def _default_branch(mirror: Path) -> str:
     return out.strip().split("/", 1)[1] if code == 0 and "/" in out else "main"
 
 
+BRANCH = "blatbot/dev-"          # a run's branch: blatbot/dev-<run id>
+BRANCH_FLAT = "blatbot-dev-"      # the same in a repo that has a branch named `blatbot`
+
+
+def branch_names(run_id: str) -> list:
+    """Every name a run's branch can have, the usual one first."""
+    return [f"{BRANCH}{run_id}", f"{BRANCH_FLAT}{run_id}"]
+
+
+async def _new_branch(mirror: Path, run_id: str) -> str:
+    """The branch a new run works on: `blatbot/dev-<run id>`, or `blatbot-dev-<run id>` in a repo that has a
+    branch named `blatbot`. Git keeps a branch as a file, so `blatbot` and `blatbot/dev-...` cannot both
+    exist: in this bot's own repo (default branch `blatbot`) every run failed with "a working copy could
+    not be made" (2026-12-12, two of the owner's requests)."""
+    for ref in ("refs/heads/blatbot", "refs/remotes/origin/blatbot"):
+        code, _, _ = await _run(["git", "show-ref", "--verify", "--quiet", ref], cwd=str(mirror))
+        if code == 0:
+            return f"{BRANCH_FLAT}{run_id}"
+    return f"{BRANCH}{run_id}"
+
+
 async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
     """Mirror clone (kept between runs) + a fresh worktree on a new branch (or on `existing`, an
     open PR's branch being revised)."""
@@ -321,7 +342,7 @@ async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
         code, _, err = await _run(["git", "worktree", "add", "-q", "-B", branch, str(wt), f"origin/{branch}"],
                                   cwd=str(mirror))
     else:
-        branch = f"blatbot/dev-{run_id}"
+        branch = await _new_branch(mirror, run_id)
         code, _, err = await _run(["git", "worktree", "add", "-q", "-b", branch, str(wt), f"origin/{default}"],
                                   cwd=str(mirror))
     if code != 0:
