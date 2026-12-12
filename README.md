@@ -682,7 +682,7 @@ A private web console, reachable only over the tailnet. It exists so permissions
 
 | Page | Shows | Can change |
 |---|---|---|
-| Overview | the loop drawn with live counts: timers, external events (sources live), inbox, memory, runs, permissions, outbox, goals, people | nothing; each node opens its page |
+| Overview | the architecture drawn with live counts, its parts read from this API: timers, surfaces, watched sources, the event inbox, the decide step, runs, memory, permissions, tools, asks, the speaking switches, the outbox, goals and the dream | nothing; a node opens its parts and the way to its page |
 | Approvals | everything waiting on a yes: deferred tool calls, access asks, schedules | approve, decline, edit |
 | Runs | every task and run and how it ended; a task opens its ledger | nothing |
 | Proactive | each prepared action with its source, sender, the exact held write and its outcome; every watched source, grouped (mail, calendar, chats, work, school, code, ...), with its state (live, off, failing, not set up), a switch and a dry run, and the connections that are not sources with the reason behind a click; the learned notes; the source and kind pairs demoted to `tell` | feeds on and off, the prepare settings, meeting links and their lead time, learned notes (add, edit, retire) |
@@ -699,7 +699,7 @@ A private web console, reachable only over the tailnet. It exists so permissions
 
 Every change goes through the same commands the messaging surfaces use and publishes an event that redraws open pages. `access.py` returns 404 to any peer outside `100.64.0.0/10`, and refuses a mutation whose Origin is not in `CONSOLE_ALLOWED_ORIGINS`.
 
-Behind those pages the console API also serves the dream history and its undo (`/console/api/dreams`), the read-only memory graph (`/console/api/memory/graph`: fixed read-only queries against the graph store, patient-looking facts withheld and credential-shaped text masked), and the dry run and group post described under [Prepared actions](#prepared-actions).
+Behind those pages the console API also serves the parts of the architecture no other read lists (`GET /console/api/architecture`, read only: the decide graph's nodes as `decidegraph` compiles them, the run engines, the memory layers with the saved-text count, and the `notify.TOPICS` switches, each with whether it is active now; a part that cannot be read is left out and the rest still answer), the dream history and its undo (`/console/api/dreams`), the read-only memory graph (`/console/api/memory/graph`: fixed read-only queries against the graph store, patient-looking facts withheld and credential-shaped text masked), and the dry run and group post described under [Prepared actions](#prepared-actions).
 
 The inbox and outbox lists carry a 240 character preview (its line breaks kept, so a card stays a header, a body and a reply line) and the message's length (`chars`). `GET /console/api/messages/text?in=<ids>&out=<ids>` (read only, owner only like every console read, at most 200 ids per side) returns the whole text of those rows, `{"in": {id: text}, "out": {id: text}}`; text that may hold patient data comes back as `[withheld]` and credential-shaped text is masked. The page draws the whole message, folded at a sentence end when it is long.
 

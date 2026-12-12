@@ -1810,6 +1810,71 @@ def _request_summary(request: Request) -> Dict[str, Any]:
     }
 
 
+def _part_words(key: str) -> str:
+    """A graph node's code name as words: pick_task -> Pick task."""
+    words = str(key).replace("_", " ").strip()
+    return words[:1].upper() + words[1:]
+
+
+def architecture(_gateway: Any, store: Any) -> Dict[str, Any]:
+    """The parts of the gateway the console's Overview draws that no other read lists, and
+    whether each is active now: the decide step's graph nodes, the run engines, the memory
+    layers and the topics that decide whether an unprompted message is sent. Read only.
+    Every part is looked up from the code that runs it, so a new graph node, memory layer or
+    notify topic is listed without a console change. One part that cannot be read is left
+    out; the rest still answer."""
+    parts: List[Dict[str, Any]] = []
+
+    def add(group: str, key: str, name: str, active: Any, **extra: Any) -> None:
+        parts.append({"group": group, "key": key, "name": name, "active": bool(active), **extra})
+
+    def guarded(fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - one unreadable part never hides the others
+            pass
+
+    from ..gate import settings as gate_settings
+
+    def decide() -> None:
+        from ..gate import decidegraph
+        on = bool(gate_settings.get("GATE_DECIDE_GRAPH"))
+        for key in decidegraph.graph().get_graph().nodes:
+            if not str(key).startswith("__"):
+                add("decide", str(key), _part_words(key), on)
+        add("decide", "workstream_sort", "Workstream sort", True)
+
+    def runs() -> None:
+        import shutil
+        from ..gate import workers
+        engine = str(gate_settings.get("GATE_EXECUTOR") or "claude").lower()
+        add("runs", "executor", "Jev" if engine == "jev" else "Claude Code", True)
+        add("runs", "coding_agents", "Coding agents", shutil.which("tmux") is not None)
+        add("runs", "dev_work", "Dev work", True)
+        add("runs", "file_worker", "File worker", workers.available())
+        add("runs", "build_proof", "Build proof", True)
+
+    def memory() -> None:
+        from ..gate import hosttools, learned
+        add("memory", "task_ledger", "Task ledger", True)
+        add("memory", "brain_graph", "Brain graph", graphmem.enabled())
+        add("memory", "notes_vault", "Notes vault", hosttools.vault_dir().is_dir())
+        texts = getattr(store, "saved_texts_available", False)
+        add("memory", "saved_texts", "Saved texts", texts,
+            count=len(store.list_texts()) if texts else 0)
+        add("memory", "learned_notes", "Learned notes", learned.enabled())
+        add("memory", "owner_context", "Owner context", True)
+
+    def speaking() -> None:
+        from ..gate import notify
+        for topic, (switch, _what) in notify.TOPICS.items():
+            add("speaking", switch, _part_words(topic), notify.allowed(topic))
+
+    for fn in (decide, runs, memory, speaking):
+        guarded(fn)
+    return {"parts": parts}
+
+
 def home(gateway: Any, store: Store) -> Dict[str, Any]:
     """Everything the Home page shows, already shaped, counted, sorted and worded.
     No message bodies and no secrets: summaries, names, handles, channels, states,
