@@ -1118,7 +1118,38 @@ def options_of(req: Any) -> list:
     """The answers a run offered with its question, "" when it offered none."""
     status = (getattr(req, "status", None) or {}) if req is not None else {}
     opts = (status.get("ask") or {}).get("options")
+    if not isinstance(opts, list) and status.get("goal_ask"):
+        opts = status.get("choices")          # a goal's one question keeps its answers here
     return [str(o) for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
+
+
+_NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
+
+
+def lift_options(text: str) -> Tuple[str, list]:
+    """A question that ends in a numbered list of two to four short answers ("1. Probe it now
+    2. Not now"), as (the question without the list, the answers). Aaron 2026-12-12, of exactly
+    that text on Telegram: "if it asks for approval i want the damn button". Nothing else is
+    touched: a longer list, a list with no question above it, or numbers that do not run 1, 2, 3
+    are text and stay text."""
+    lines = str(text or "").rstrip().split("\n")
+    found: list = []
+    i = len(lines)
+    while i > 0:
+        m = _NUMBERED_RE.match(lines[i - 1])
+        if not m:
+            if not lines[i - 1].strip() and found and i > 1 and _NUMBERED_RE.match(lines[i - 2]):
+                i -= 1                          # a blank line between two items
+                continue
+            break
+        found.append((int(m.group(1)), m.group(2)))
+        i -= 1
+    found.reverse()
+    head = "\n".join(lines[:i]).rstrip()
+    if (not 2 <= len(found) <= 4 or [n for n, _ in found] != list(range(1, len(found) + 1))
+            or not head or any(len(item) > 80 for _, item in found)):
+        return str(text or ""), []
+    return head, [ownertext.one_line(item, 80) for _, item in found]
 
 
 def action_verb(req: Any = None, text: str = "") -> str:
@@ -1478,7 +1509,8 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         rest = str(t.get("text") or "")
         label = more_label(rest)
         markup = toggled(meta.get("telegram_buttons"), opened=choice == "more", label=label)
-        if req.state != "pending":
+        from . import goals as _goals
+        if req.state not in ("pending", _goals.ASKED_STATE):
             markup = [r for r in markup if not any(_DATA_RE.match(str(b.get("callback_data") or ""))
                                                    and (_DATA_RE.match(b["callback_data"]).group(2) in ("yes", "no", "always")
                                                         or _DATA_RE.match(b["callback_data"]).group(2).startswith("o"))
@@ -1499,14 +1531,21 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
         return {"result": "editing"}
     if choice.startswith("o") and choice[1:].isdigit():
-        opts = options_of(req)
+        from . import goals
+        # The answers the card showed (kept on its row), else the ask's own.
+        opts = [str(o) for o in (meta.get("ask_options") or []) if str(o).strip()] or options_of(req)
         idx = int(choice[1:])
-        if idx >= len(opts) or req.state != "pending":
+        goal_ask = req.state == goals.ASKED_STATE
+        if idx >= len(opts) or (req.state != "pending" and not goal_ask):
             await say("This ask is no longer open.")
             return {"result": "unknown"}
         answer = opts[idx]
         started = time.time()
-        out = await manager.decide_request(rid, "answer", actor="Aaron", source="telegram card", note=answer)
+        if goal_ask:
+            # A goal's one question is answered where his typed answer is (goals.decide).
+            out = await goals.decide(manager, req, answer)
+        else:
+            out = await manager.decide_request(rid, "answer", actor="Aaron", source="telegram card", note=answer)
         if out.get("ok"):
             await say(ownertext.one_line(answer, 180))
             if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:

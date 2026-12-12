@@ -83,7 +83,7 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
-                                 "photo_caption", "card_more", "telegram_reply_to"})
+                                 "photo_caption", "card_more", "telegram_reply_to", "ask_options"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -4063,8 +4063,16 @@ class GateSessionManager:
             reminder = text.startswith("Still waiting on you")
             full = askcard.full_text(text) if where == "telegram" else ""
             plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req, manager=self)
+            options = askcard.options_of(req) if answer else None
+            if answer and where == "telegram":
+                # Answers written into the text as "1. ... 2. ..." are buttons here, never text
+                # (Aaron 2026-12-12: "if it asks for approval i want the damn button"). iMessage keeps the text.
+                text, lifted = askcard.lift_options(text)
+                options = options or lifted
+            if options:
+                extra["ask_options"] = [str(o) for o in options][:4]
             text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer,
-                                               options=askcard.options_of(req) if answer else None, req=req, manager=self)
+                                               options=options, req=req, manager=self)
             if reminder:
                 text = "Waiting — " + text
                 plain_text = "Waiting — " + plain_text
