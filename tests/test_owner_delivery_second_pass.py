@@ -44,6 +44,61 @@ def test_a_reply_is_folded_only_when_egregiously_long_and_then_as_a_summary():
     assert meta['telegram_buttons'][-1] == [{'text': 'More', 'callback_data': replystyle.MORE_DATA}]
 
 
+_LONG_REPLY = ('<b>Migration</b>\nThe migration finished and every table matches. Two checks were slow. '
+               + ' '.join(f'Detail sentence number {i} about the run.' for i in range(12)) + '\n'
+               + '\n'.join(f'• Table {i}: rows match, indexes rebuilt, checks green' for i in range(20)))
+
+
+def test_the_folded_view_is_a_summary_of_the_whole_reply_not_its_opening():
+    """Aaron, 2026-12-12: "the collapsed should be more of a summary rather than a truncation"."""
+    summary = "All 20 tables migrated and match; only two checks ran slow, and indexes are rebuilt."
+    model = AsyncMock(return_value=summary)
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
+    assert replystyle.plain(text) == 'Migration\n\n' + summary          # header kept, then the summary
+    assert meta['reply_rest'] == text and 'Detail sentence number' not in text
+    assert replystyle.plain(meta['reply_full']).count('• Table') == 20   # the whole reply is still behind More
+    assert meta['telegram_buttons'][-1] == [{'text': 'More', 'callback_data': replystyle.MORE_DATA}]
+    asked = model.call_args.args
+    assert 'WHOLE message' in asked[0] and '• Table 19' in asked[1]      # it is given all of it
+
+
+def test_a_reply_that_is_not_folded_costs_no_summary():
+    model = AsyncMock(return_value="unused")
+    text, meta = asyncio.run(replystyle.prepare_summarized('Status.\n• One\n• Two', 'telegram', {}, model=model))
+    assert model.await_count == 0 and not meta.get('reply_full') and 'One' in text
+
+
+@pytest.mark.parametrize('bad', ['', 'x' * 500, 'It went fine and…', '• Tables match\n• Checks slow',
+                                 'It went fine and then'])
+def test_an_unusable_summary_leaves_the_opening_sentences(bad):
+    model = AsyncMock(return_value=bad)
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
+    shown = replystyle.plain(text)
+    assert shown.startswith('Migration\n\nThe migration finished and every table matches.') and '…' not in shown
+    assert meta['reply_full']
+
+
+def test_a_failed_or_slow_summary_never_blocks_or_loses_the_reply(monkeypatch):
+    async def boom(system, prompt):
+        raise RuntimeError('model down')
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=boom))
+    assert replystyle.plain(text).startswith('Migration\n\nThe migration finished') and meta['reply_full']
+
+    async def slow(system, prompt):
+        await asyncio.sleep(5)
+        return 'Too late.'
+    monkeypatch.setattr(replystyle, 'SUMMARY_TIMEOUT_S', 0.05)
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=slow))
+    assert replystyle.plain(text).startswith('Migration\n\nThe migration finished') and meta['reply_full']
+
+
+def test_a_long_reply_goes_whole_where_there_is_no_more_button():
+    model = AsyncMock(return_value="unused")
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'imessage', {}, model=model))
+    assert model.await_count == 0 and text.count('• Table') == 20 and 'Detail sentence number 11' in text
+    assert '<b>' not in text and not meta.get('telegram_buttons')
+
+
 def test_spacing_entities_and_nonblank_cap():
     source = '<b>Buyers tab</b>\nReady.\n' + '\n'.join(f'• Item {i}' for i in range(8))
     text, full = replystyle.shape(source)
