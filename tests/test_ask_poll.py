@@ -131,7 +131,7 @@ def test_a_heart_custom_thumbs_down_and_a_question_mark(tmp_path):
     assert m.store.get_request(no_req.id).state == "rejected"
     assert m.store.get_request(q_req.id).state == "pending", "a question mark is not an answer"
     said = [t for _, t, _, _ in sent if t.startswith("Dropped")]
-    assert said == ["Dropped Check ur shared. Nothing was done."]
+    assert said == ["Dropped B's “Check ur shared with me folder”. Nothing was done."]
 
 
 def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
@@ -158,7 +158,7 @@ def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tm
     asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
     asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
     assert m.store.get_request(req.id).state == "rejected"
-    assert sent[-1][1] == "Check ur shared was already dropped."
+    assert sent[-1][1] == "Sam Lee's “Check ur shared with me folder” was already dropped."
     assert not any(BANNED.search(t) for _, t, _, _ in sent)
 
 
