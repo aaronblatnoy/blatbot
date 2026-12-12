@@ -69,6 +69,9 @@ _DIRECTION_RE = re.compile(r"^(?:say\b.*\b(?:I['’]ll|I will)|start it now\?|sh
 _OFFER_RE = re.compile(r"(?:say the word(?:\s+and)?\s+(?:I['’]ll|I will)|want me to|would you like me to|shall I)\s+(.+?)[?.!]*$", re.I)
 
 
+_VAGUE_OFFER_RE = re.compile(r"\b(?:anything|something)\b", re.I)
+
+
 def spaced(text: str) -> str:
     """Every visible line is a separate phone-readable block."""
     return "\n\n".join(line.strip() for line in _blocks(text) if line.strip())
@@ -91,7 +94,9 @@ def offer(text: str) -> Tuple[str, str]:
     if not match:
         return text, ""
     action = plain(match.group(1)).strip(" ?.! ")
-    if not action:
+    if not action or _VAGUE_OFFER_RE.search(action):
+        # "Want me to check anything?" names nothing to do: it stays as written. Turned into a
+        # button it left "Hey!" over [Check anything].
         return text, ""
     return text[:match.start()].rstrip(), action[0].upper() + action[1:]
 

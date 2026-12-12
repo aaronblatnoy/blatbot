@@ -2805,7 +2805,8 @@ class GateSession:
                 (r["text"] for r in reversed(self.m.store.history(self.record_id, limit=20))
                  if r.get("kind") == "inbound"), text)
             return await ownerdeferral.open_ask(self, body)
-        if self.mode == "telegram" and self.is_approver() and not extra_meta:
+        if self.mode == "telegram" and self.is_approver() and not self.in_group() and not extra_meta:
+            # Not in a group: a tap is accepted in his private chat only, so there the buttons are dead.
             failed = self.m.store.last_failed_for_thread_or_person(self.chat_id, self._sender())
             if failed and text == wording.failure_message(wording.plain_title(self.m.store, failed), failed.status or {}):
                 extra_meta = {"telegram_buttons": wording.failure_buttons(failed.id, failed.status or {}),
@@ -2971,7 +2972,8 @@ class GateSession:
             rid = _request_id_from_note(note)
             failed = self.m.store.get_request(rid) if rid else None
             meta = {"telegram_buttons": wording.failure_buttons(rid, failed.status or {}),
-                    "failure_request_id": rid} if failed and self.is_approver() and role == "answer" else None
+                    "failure_request_id": rid} if (failed and self.is_approver() and not self.in_group()
+                                                   and role == "answer") else None
             return await self.send_to_sender(message, role=role, extra_meta=meta)
 
     async def deliver_run_text(self, text: str, note: str, inbound_id: Optional[int] = None) -> bool:
@@ -4702,7 +4704,11 @@ class GateSessionManager:
         held = (req.status or {}).get("held_message") or {}
         if held:
             return f"the message to {held.get('label') or 'someone'}"
-        return wording.work_name(req.summary or self._ask_words(req), 4)
+        # Whose ask and their words: a four-word work name ("Dropped Check ur shared.") says neither.
+        who = self._ask_who(req)
+        whose = "your" if who == "You" else f"{who}'s"
+        words = ownertext.one_line(self._ask_words(req), 60)
+        return f"{whose} “{words}”" if words else f"{whose} ask"
 
     def format_request(self, req: Request, revised: bool = False) -> str:
         # Scope labels are already verb phrases ("look up and manage your Stern calendar").
