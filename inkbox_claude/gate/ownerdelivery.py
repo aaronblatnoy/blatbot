@@ -99,7 +99,13 @@ async def tap(manager, tap):
         return {"result": "already"}
     manager.store.set_setting(key, "1")  # before the first await: racing taps cannot execute twice
     await telegram.answer_tap(tap["id"])
-    await telegram.edit_message(owner, tap["message_id"], row.get("text") or "Not now.", buttons=[], html=True)
+    # The message keeps its own words and only loses its buttons. It used to fall back to the
+    # literal "Not now." whenever the row carried no text, so tapping the action itself read as
+    # a refusal (Aaron 2026-12-12: "why when i clicked capture ... it says not now?").
+    label = next((str(b.get("text") or "") for r in meta.get("telegram_buttons", []) for b in r
+                  if b.get("callback_data") == data), "")
+    kept = str((row or {}).get("text") or meta.get("reply_rest") or "").strip()
+    await telegram.edit_message(owner, tap["message_id"], kept or label or "Not now", buttons=[], html=True)
     if data == "offer:go":
         session = manager.get(f"tg:{owner}")
         await session.handle_inbound(action, "telegram", {
