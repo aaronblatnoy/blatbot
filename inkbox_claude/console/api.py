@@ -859,6 +859,8 @@ async def retry_request_endpoint(manager: Any, payload: Dict[str, Any]) -> Dict[
         raise ValidationError(str(exc)) from exc
     if new_req is None:
         raise ValidationError("that request is already approved or running")
+    from ..gate import stalebuttons
+    await stalebuttons.settle_follow(manager, req.id)       # retried from the console: its failure's buttons are done
     if approved:
         asyncio.create_task(manager.execute(new_req))
         message = "Retrying now."

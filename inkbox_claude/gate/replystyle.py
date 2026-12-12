@@ -391,10 +391,21 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
     return plain(rest), meta
 
 
+def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
+    """The buttons a reply shows now: the action buttons its stored copy still holds (an offer that was
+    taken is gone from it, gate/stalebuttons.py) and, while something is folded, More (Less once opened)."""
+    rows = [r for r in ([b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
+                        for row in meta.get("telegram_buttons") or []) if r]
+    if meta.get("reply_full") and meta.get("reply_rest"):
+        rows.append([{"text": "Less" if opened else "More", "callback_data": LESS_DATA if opened else MORE_DATA}])
+    return rows
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     """The More / Less button on a reply: opens the whole reply in place, or folds it back.
     Only the owner, in his own chat, on a reply that has something folded."""
     from .. import telegram
+    from . import stalebuttons
 
     async def say(text: str = "") -> None:
         try:
@@ -407,23 +418,22 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             or t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
         await say("Only the owner can open this.")
         return {"result": "refused"}
-    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
-    try:
-        meta = json.loads((row or {}).get("meta_json") or "{}")
-    except ValueError:
-        meta = {}
-    full, rest = str(meta.get("reply_full") or ""), str(meta.get("reply_rest") or "")
-    if not full or not rest:
-        await say()
-        return {"result": "unknown"}
     opening = t.get("data") == MORE_DATA
-    actions = [[b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
-               for row in meta.get("telegram_buttons", [])]
-    button = [row for row in actions if row] + [[{"text": "Less" if opening else "More", "callback_data": LESS_DATA if opening else MORE_DATA}]]
-    try:
-        await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
-                                    buttons=button, html=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[reply] could not %s a reply: %s", "open" if opening else "fold", type(exc).__name__)
+    # One message is edited from one reading at a time: an offer taken a moment ago (its buttons
+    # taken out of the stored copy) can never come back with this edit.
+    async with stalebuttons.lock(t["chat_id"], t["message_id"]):
+        row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
+        meta = stalebuttons.meta_of(row)
+        full, rest = str(meta.get("reply_full") or ""), str(meta.get("reply_rest") or "")
+        if not full or not rest:
+            await say()
+            return {"result": "unknown"}
+        meta["reply_open"] = opening
+        stalebuttons._persist(manager, row or {}, meta)
+        try:
+            await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
+                                        buttons=reply_keyboard(meta, opening), html=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[reply] could not %s a reply: %s", "open" if opening else "fold", type(exc).__name__)
     await say()
     return {"result": "opened" if opening else "folded"}
