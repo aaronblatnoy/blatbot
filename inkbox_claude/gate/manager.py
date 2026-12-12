@@ -3518,7 +3518,7 @@ class GateSessionManager:
             # A run's reply to Aaron, in its own words: cut to the essentials, the rest
             # behind More on Telegram (replystyle.py, 2026-12-10).
             from . import replystyle
-            text, meta = replystyle.prepare(text, mode, meta)
+            text, meta = await replystyle.prepare_summarized(text, mode, meta)
         if is_owner and not exact and not meta.get("ask_request_id"):
             from . import replystyle, ownerdelivery
             text = replystyle.spaced(text)

@@ -19,6 +19,7 @@ rule, RULE below, which every run is given. Code then holds the line the rule dr
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -32,7 +33,8 @@ MAX_LINES = 8             # non-empty lines at rest: answer, quote, bullets, one
 MAX_CHARS = 700           # visible characters at rest
 FOLD_WHOLE_CHARS = 1000   # a reply is folded only when it is egregiously long: past this many visible characters ...
 FOLD_WHOLE_LINES = 14     # ... or this many non-blank lines. Anything shorter goes out whole.
-SUMMARY_CHARS = 320       # folded, it is the header and the answer in whole sentences, about this long
+SUMMARY_CHARS = 320       # folded, it is the header and a summary of the whole reply, about this long
+SUMMARY_TIMEOUT_S = 20.0  # the one fast model turn that writes that summary; past it the opening sentences go out
 LINE_CHARS = 180          # about two lines on a phone; a longer paragraph is cut at a sentence
 MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
@@ -388,7 +390,9 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
         if isinstance(fb, dict):
             meta["_fallback"] = {**fb, "text": plain(rest)}
         return rest, meta
-    return plain(rest), meta
+    # No More button here (iMessage, SMS, email): a folded view would be all he ever gets, so the whole
+    # reply goes out.
+    return plain(full or rest), meta
 
 
 def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
@@ -399,6 +403,67 @@ def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
     if meta.get("reply_full") and meta.get("reply_rest"):
         rows.append([{"text": "Less" if opened else "More", "callback_data": LESS_DATA if opened else MORE_DATA}])
     return rows
+
+
+SUMMARY_SYSTEM = (
+    "You write the collapsed view of a long message from an assistant to its owner. Summarize the WHOLE message, "
+    "not its opening: the answer, and the one or two facts that matter most. One or two complete sentences, at most "
+    "280 characters. Keep names, numbers and dates exactly as written. No list, no bullets, no ellipsis, no "
+    "'see below' or 'details follow', no directions to the reader, no fact that is not in the message. Plain text, "
+    "no formatting. Reply with the summary only."
+)
+
+
+def _valid_summary(text: Any) -> str:
+    """The model's summary when it can stand as the folded view: one short complete paragraph, no list, no
+    ellipsis; "" otherwise (the caller keeps the opening sentences)."""
+    out = " ".join(str(text or "").split()).strip().strip('"“”').strip()
+    out = _TAG_RE.sub("", out)
+    if not out or _visible_len(out) > SUMMARY_CHARS + 40:
+        return ""
+    if "•" in out or "…" in out or out.endswith("...") or not re.search(r"[.!?)\]”\"']$", out):
+        return ""
+    return html.escape(out, quote=False)
+
+
+async def summarize(full: str, *, model: Any = None) -> str:
+    """A summary of the whole of an egregiously long reply, for its folded view, by one fast tool-less model
+    turn (prepare.ask_model: Claude, GATE_FAST_MODEL). "" when it fails, runs long or answers with something
+    that cannot stand as a summary; nothing is ever sent late or lost for it."""
+    ask = model
+    if ask is None:
+        from .prepare import ask_model as ask
+    try:
+        out = await asyncio.wait_for(ask(SUMMARY_SYSTEM, plain(full)), SUMMARY_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[reply] no summary for the folded view (%s); its opening sentences go out", type(exc).__name__)
+        return ""
+    summary = _valid_summary(out)
+    if not summary:
+        logger.warning("[reply] the summary for the folded view was not usable; its opening sentences go out")
+    return summary
+
+
+async def prepare_summarized(text: str, mode: str, meta: Dict[str, Any], *, model: Any = None) -> Tuple[str, Dict[str, Any]]:
+    """prepare(), and when the reply is folded behind More its resting view is a SUMMARY of the whole reply
+    (its bold header kept above it), not the reply's opening sentences (Aaron 2026-12-12: "the collapsed should
+    be more of a summary rather than a truncation"). The whole reply behind More is unchanged. A reply that is
+    not folded costs no model turn; a summary that cannot be had leaves prepare()'s own resting view."""
+    out, meta = prepare(text, mode, meta)
+    full = meta.get("reply_full")
+    if mode != "telegram" or not full:
+        return out, meta
+    summary = await summarize(str(full), model=model)
+    if not summary:
+        return out, meta
+    blocks = [ln for ln in _blocks(str(full)) if ln.strip()]
+    head = blocks[0].strip() if blocks and _HEADER_ONLY_RE.fullmatch(blocks[0]) else ""
+    rest = spaced("\n".join(x for x in (head, summary) if x))
+    meta["reply_rest"] = rest
+    fb = meta.get("_fallback")
+    if isinstance(fb, dict):
+        meta["_fallback"] = {**fb, "text": plain(rest)}
+    return rest, meta
 
 
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
