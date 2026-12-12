@@ -299,7 +299,10 @@ class GateSession:
         # WhatsApp: the sender number is the WhatsApp account's own, verified when it was
         # registered and set by Inkbox on the event, not by the sender, so Aaron's number
         # identifies him on WhatsApp the way his user id does on Telegram.
-        if self.mode in ("whatsapp", "sms"):
+        # SMS is NOT here: an SMS sender number can be spoofed, like caller ID below, so a text from
+        # Aaron's number never makes its sender the approver. (It was added by mistake on 2026-12-12
+        # and reverted the same night.)
+        if self.mode == "whatsapp":
             return bool(self.m.approver_phone) and _digits(self._sender()) == _digits(self.m.approver_phone)
         # Phone: caller ID can be spoofed, so Aaron's number only counts as the
         # approver when GATE_VOICE_TRUST_APPROVER=1. Otherwise his spoken requests

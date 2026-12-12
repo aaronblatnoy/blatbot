@@ -153,7 +153,7 @@ def test_too_long_reply_is_refused_before_sending():
     assert gw.sent == []
 
 
-def test_owner_is_recognised_by_his_number_on_whatsapp_and_sms():
+def test_owner_is_recognised_by_his_number_only_on_whatsapp():
     manager = types.SimpleNamespace(approver_phone="+1 (555) 999-0000", approver_conv="",
                                     approver_telegram_id="", voice_trust_approver=False)
     session = GateSession("whatsapp:x", manager)
@@ -164,8 +164,6 @@ def test_owner_is_recognised_by_his_number_on_whatsapp_and_sms():
     assert not session.is_approver()
     session.mode = "sms"
     session.reply_meta = {"sender": "+15559990000"}
-    assert session.is_approver()
-    session.reply_meta = {"sender": "+15551112222"}
     assert not session.is_approver()
 
 
