@@ -1,0 +1,181 @@
+"""Headless build evidence, delivered back to the request's own chat."""
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import uuid
+from pathlib import Path
+
+TOOL = "mcp__host__send_proof"
+RULE = (
+    "BUILD PROOF. For a code change or visible build, capture the actual result before saying done. "
+    "Use send_proof with the live/local URL (headless Playwright only, never a visible browser), or "
+    "with screenshot/video paths you captured. For motion or an interaction/flow include a short "
+    "recording, with clicks/fills demonstrating the result; send_proof converts it to MP4. Inspect the "
+    "screenshot first. Caption: a short bold header and one line. Do not claim completion until proof "
+    "is attached. For a backend-only change, capture a meaningful API/test surface if available; "
+    "otherwise explain in the completion why there is no meaningful visible surface. Never invent a URL."
+)
+DESCRIPTION = RULE + " Sends only to the verified owner's originating chat."
+SCHEMA = {"type": "object", "properties": {
+    "url": {"type": "string"}, "image": {"type": "string"}, "video": {"type": "string"},
+    "caption": {"type": "string"}, "record_video": {"type": "boolean"},
+    "actions": {"type": "array", "items": {"type": "object", "properties": {
+        "selector": {"type": "string"}, "value": {"type": "string"},
+        "action": {"type": "string", "enum": ["click", "fill"]}}, "required": ["selector", "action"]}}
+}}
+
+
+def required(req) -> bool:
+    text = str(getattr(req, "original_message", "") or "") + " " + str(getattr(req, "prompt", "") or "")
+    status = getattr(req, "status", None) or {}
+    if status.get("code"):
+        return True
+    return bool(re.search(r"\b(build|implement|code|redesign|develop|fix|add|change|make|create|update)\b", text, re.I)
+                and re.search(r"\b(UI|frontend|page|website|app|dashboard|panel|animation|button|layout|screen|feature|MVP|code)\b", text, re.I))
+
+
+def motion(req) -> bool:
+    text = " ".join((str(getattr(req, "original_message", "") or ""),
+                     str(getattr(req, "prompt", "") or ""),
+                     str(((getattr(req, "status", None) or {}).get("code") or {}).get("change") or "")))
+    return bool(re.search(r"\b(animations?|animate|motion|flows?|interactive|interactions?|opening|transitions?|multi-step)\b", text, re.I))
+
+
+def missing(req) -> str:
+    evidence = (getattr(req, "status", None) or {}).get("proof") or {}
+    if not required(req):
+        return ""
+    if evidence.get("nonvisual") and not re.search(
+            r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b",
+            str(getattr(req, "original_message", "") or ""), re.I):
+        return ""
+    if not evidence.get("images"):
+        return "screenshot"
+    if motion(req) and not evidence.get("videos"):
+        return "short video"
+    return ""
+
+
+def pending(req) -> tuple[str, dict]:
+    what = missing(req)
+    return (f"<b>Build proof</b>\n\nThe {what} is still missing.",
+            {"reply_action": f"Capture and send the missing {what} of the result for: {req.original_message}",
+             "telegram_buttons": [[{"text": "Capture proof", "callback_data": "offer:go"},
+                                   {"text": "Not now", "callback_data": "offer:no"}]]})
+
+
+def keep(path: str, root: Path, *, video: bool = False) -> str:
+    """Verify local evidence and copy it before coding-worktree cleanup."""
+    source = Path(path).expanduser().resolve(strict=True)
+    if not source.is_file() or source.stat().st_size > (45_000_000 if video else 10_000_000):
+        raise ValueError("Proof file is missing or too large")
+    if video:
+        if source.suffix.lower() != ".mp4" or b"ftyp" not in source.read_bytes()[:32]:
+            raise ValueError("Video proof must be MP4")
+    else:
+        from PIL import Image
+        with Image.open(source) as image:
+            image.verify()
+    root.mkdir(parents=True, exist_ok=True)
+    dest = root / (uuid.uuid4().hex + source.suffix.lower())
+    shutil.copyfile(source, dest)
+    return str(dest)
+
+
+async def capture(url: str, root: Path, record: bool, actions: list) -> dict:
+    """A private headless context; no shared browser/profile or visible windows."""
+    if not re.match(r"^https?://", url):
+        raise ValueError("Give the HTTP(S) URL used by the build")
+    from playwright.async_api import async_playwright
+    root.mkdir(parents=True, exist_ok=True)
+    image = root / (uuid.uuid4().hex + ".png")
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        try:
+            context = await browser.new_context(viewport={"width": 1280, "height": 800},
+                                                **({"record_video_dir": str(root)} if record else {}))
+            page = await context.new_page()
+            await page.goto(url, wait_until="networkidle", timeout=30000)
+            for action in actions[:12]:
+                locator = page.locator(action["selector"])
+                if action["action"] == "fill":
+                    await locator.fill(action.get("value", ""), timeout=5000)
+                else:
+                    await locator.click(timeout=5000)
+            await page.screenshot(path=str(image), full_page=True)
+            video = page.video
+            if record:
+                await page.wait_for_timeout(3000)
+            await context.close()
+            result = {"images": [str(image)], "videos": []}
+            if record and video:
+                source = await video.path()
+                dest = root / (uuid.uuid4().hex + ".mp4")
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-y", "-i", source, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", str(dest), stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(proc.wait(), 45)
+                if proc.returncode:
+                    raise ValueError("Could not convert proof recording to MP4")
+                result["videos"] = [str(dest)]
+            return result
+        finally:
+            await browser.close()
+
+
+async def send(args, manager, request, log=None):
+    if not manager or not request or not manager._asked_by_owner(request):
+        return "Build proof is available only for the owner's own request."
+    from . import imagetool, outcomes, replystyle
+    root = imagetool.GENERATED_DIR / "proof"
+    try:
+        evidence = await capture(args["url"], root, bool(args.get("record_video")), args.get("actions") or []) if args.get("url") else {"images": [], "videos": []}
+        for key, video in (("image", False), ("video", True)):
+            if args.get(key):
+                evidence["videos" if video else "images"].append(keep(args[key], root, video=video))
+        if not evidence["images"]:
+            return "A screenshot is required. Give url or image."
+        if motion(request) and not evidence["videos"]:
+            return "This change has motion or a flow. Include a short video."
+        dest = outcomes.resolve(manager, request, "requester", None)
+        caption_lines = [line.strip() for line in str(args.get("caption") or "").splitlines() if line.strip()]
+        header = caption_lines[0] if caption_lines and re.fullmatch(r"<b>[^<>]{1,60}</b>", caption_lines[0]) else "<b>Build proof</b>"
+        description = (caption_lines[1] if header != "<b>Build proof</b>" and len(caption_lines) > 1 else
+                       caption_lines[-1] if caption_lines and caption_lines[-1] != header else "The result is shown here.")
+        caption = header + "\n\n" + replystyle.plain(replystyle._cut_line(description))
+        result = await manager.send(dest["target"], caption, dest["mode"], {
+            **dest["meta"], "generated_images": evidence["images"], "generated_videos": evidence["videos"],
+            "photo_caption": True, "_reply_shaped": True, "_build_proof": True},
+            chat_id=dest["record"], record=False)
+        if result is None or (isinstance(result, dict) and result.get("suppressed")):
+            return "Proof delivery was not confirmed. Try again before claiming completion."
+        fresh = manager.store.get_request(request.id) or request
+        old = (fresh.status or {}).get("proof") or {}
+        evidence = {k: list(dict.fromkeys(old.get(k, []) + evidence[k])) for k in ("images", "videos")}
+        manager.store.set_state(request.id, fresh.state, status={**(fresh.status or {}), "proof": evidence})
+        if log is not None:
+            log["proof"] = evidence
+        return "Proof delivered to the originating chat."
+    except Exception as exc:
+        return f"Proof not delivered ({type(exc).__name__}). Capture valid local media or retry the build URL."
+
+
+def main():
+    """CLI for detached coding agents: capture without a visible browser."""
+    import argparse
+    import json
+    parser = argparse.ArgumentParser()
+    parser.add_argument("url")
+    parser.add_argument("--video", action="store_true")
+    parser.add_argument("--out", default="proof.json")
+    args = parser.parse_args()
+    dest = Path(args.out).resolve()
+    result = asyncio.run(capture(args.url, dest.parent / ".proof", args.video, []))
+    dest.write_text(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

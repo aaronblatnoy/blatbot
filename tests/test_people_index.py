@@ -127,7 +127,7 @@ def _owner_texts(sent):
 
 def told(head, *lines):
     """The one People text in the house format (gate/ownertext.py)."""
-    body = lines[0] if len(lines) == 1 else "\n".join(lines)
+    body = lines[0] if len(lines) == 1 else "\n\n".join(lines)
     return f"{head}\n\n{body}\n\nNothing needed from you."
 
 

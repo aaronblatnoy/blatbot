@@ -220,7 +220,7 @@ async def test_several_goal_changes_within_minutes_are_one_message(tmp_path, mon
     assert channel.sent == []
     await asyncio.sleep(0.2)
     (target, said, mode, _), = channel.sent
-    assert mode == "telegram" and said.startswith("I'm keeping these as goals:\n- ")
+    assert mode == "telegram" and said.startswith("I'm keeping these as goals:\n\n- ")
     assert said.count("\n- ") == 3 and said.count("Undo") == 1 and said.endswith("Undo: drop that goal.")
     await m.close_all()
 

@@ -150,8 +150,9 @@ async def release(manager: Any, *, force: bool = False) -> int:
             if fresh is None or not is_held(fresh):
                 continue
             st = dict(fresh.status or {})
-            for key in ("hold_reason", "held_at", "held_reset"):
+            for key in ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary", "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok"):
                 st.pop(key, None)
+            st["released_from_limit"] = True
             manager.store.set_state(fresh.id, "approved", status=st)
             manager.task_note(fresh, "approved", "The usage limit lifted; running the held request.", state="running")
             ran += 1
@@ -186,8 +187,9 @@ async def probe_oldest(manager: Any) -> int:
     manager._limit_releasing = True
     req = held[0]
     status = dict(req.status or {})
-    for key in ("hold_reason", "held_at", "held_reset"):
+    for key in ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary", "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok"):
         status.pop(key, None)
+    status["released_from_limit"] = True
     status["quota_probe"] = True
     manager.store.set_state(req.id, "approved", status=status)
     try:
@@ -259,3 +261,11 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         logger.warning("[limit] could not update the notice: %s", type(exc).__name__)
     await say()
     return {"result": "run" if running else "dropped"}
+
+
+def fresh_prompt(prompt: str, original: str = "") -> str:
+    """Keep the actual request, omit quoted old quota state when starting the held run cold."""
+    import re
+    pattern = re.compile(r"usage limit|apply (?:the )?credits|stuck behind.{0,30}limit", re.I)
+    return "\n".join(line for line in prompt.splitlines()
+                     if not pattern.search(line) or line.strip() == original.strip())

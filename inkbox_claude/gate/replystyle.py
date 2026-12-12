@@ -35,28 +35,18 @@ MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
 
 RULE = (
-    "WRITING TO AARON. A message to Aaron (send_message to \"requester\" when he asked, or to \"aaron\") is "
-    "read on his phone. Write it like this:\n"
-    "- First line: the answer itself, in one short line. Never restate the question.\n"
-    "- Then at most five short bullets, each starting with \"• \", one fact each. No paragraph runs past two "
-    "lines.\n"
-    "- Bold with <b>...</b> only a person's name and at most one key value per line, never whole phrases.\n"
-    "- Quote a person only briefly, a dozen words at most, inside <blockquote>...</blockquote>, trimmed with "
-    "\"…\".\n"
-    "- No wrap-up (\"So ...\", \"In short ...\", \"Overall ...\"), no filler, no offers to do more, no list of "
-    "what you checked.\n"
-    "- Only these tags: <b>, <i>, <blockquote>. No markdown, no headers, no emojis, no em dashes.\n"
-    "- No blank lines.\n"
-    "- When he asks to see his texts or iMessages, answer with texts_brief (a laid-out card), never a written list. "
-    "Right after he asked about another app (LinkedIn, email, Telegram), 'my messages' means that app's messages.\n"
-    "- Missing something only he can give? The message is the question, never \"I can't ... without ...\"; see "
-    "WHEN YOU NEED SOMETHING FROM HIM below.\n"
-    "Leave the rest out; it stays on the task, and a longer reply is cut to these lines anyway. Example:\n"
-    "<b>Dana Ruiz</b> · Granola // Gmail · 12:24 PM · unanswered\n"
-    "<blockquote>why are we using google hangout? … can we get an Acme directed gmail</blockquote>\n"
-    "• Same ask as #2: Teams + an Acme email\n"
-    "• Unread: <b>Lee Park</b> (Dec 7): a pension plan wants a note\n"
-    "• Stale: Sam's vendor prep (call done)\n"
+    "WRITING TO AARON. Write short answers for his phone. Multi-part answers start with a short bold "
+    "header (<b>Buyers tab</b>), then the answer line, then at most five short bullets (•), one fact each. "
+    "Put a blank line between EVERY header, paragraph, section and bullet. Bold names and key values "
+    "with <b>; never expose internal IDs or PR numbers unless he explicitly asks. Use only <b>, <i>, "
+    "<blockquote>, no Markdown. Keep paragraphs under two phone lines and quotes under twelve words. "
+    "No wrap-up, filler, or list of what you checked. Never end with directions like 'say X and I will Y', "
+    "'Say the word', or 'Start it now?'. If proposing ANY next action, call ask_aaron with short options "
+    "instead of writing an offer: labels at most 22 characters, e.g. MVP slice / Full spec / Not now. "
+    "Do not repeat the question or a delivery report (Done for / Asked / Where / Sent to). "
+    "When asked to see texts/iMessages use texts_brief. 'My messages' after another app means that app. "
+    "Example:\n<b>Buyers tab</b>\n\nThe first version is ready.\n\n"
+    "• <b>Dana Ruiz</b> owns review.\n\n• Due <b>Dec 14, 9pm</b>.\n"
 )
 # The ask rule (askwords.py) travels with the reply rule into every run prompt.
 from . import askwords as _askwords  # noqa: E402
@@ -68,6 +58,37 @@ _BULLET_RE = re.compile(r"^\s*(?:[•·‣∙\-*]|\d{1,2}[.)])\s+")
 _WRAPUP_RE = re.compile(r"^\s*(?:<[^>]+>\s*)*(so[,\s]|so$|in short\b|overall\b|bottom line\b|net:|tl;?dr\b|"
                         r"in summary\b|to sum up\b|let me know\b|happy to\b|want me to\b)", re.I)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z<\"'(])")
+
+
+_DIRECTION_RE = re.compile(r"^(?:say\b.*\b(?:I['’]ll|I will)|start it now\?|shall I\b|would you like me to\b)", re.I)
+_OFFER_RE = re.compile(r"(?:say the word(?:\s+and)?\s+(?:I['’]ll|I will)|want me to|would you like me to|shall I)\s+(.+?)[?.!]*$", re.I)
+
+
+def spaced(text: str) -> str:
+    """Every visible line is a separate phone-readable block."""
+    return "\n\n".join(line.strip() for line in _blocks(text) if line.strip())
+
+
+def short_label(text: str) -> str:
+    """Keep whole meaningful words; the full action stays in the payload."""
+    label = re.split(r"[(:]|\.\.\.|…", plain(str(text)), 1)[0].strip(" ?.! ,")
+    label = re.sub(r"^(?:please |I['’]ll |I will |start the |build the |create the |the )", "", label, flags=re.I)
+    words = label.split()
+    while len(" ".join(words)) > 22 and len(words) > 1:
+        words.pop()
+    label = " ".join(words)
+    return label if label and len(label) <= 22 else "Continue"
+
+
+def offer(text: str) -> Tuple[str, str]:
+    """Extract only a trailing opt-in offer; never execute it without a tap."""
+    match = _OFFER_RE.search(text or "")
+    if not match:
+        return text, ""
+    action = plain(match.group(1)).strip(" ?.! ")
+    if not action:
+        return text, ""
+    return text[:match.start()].rstrip(), action[0].upper() + action[1:]
 
 
 def _u16(text: str) -> int:
@@ -179,43 +200,43 @@ def _blocks(text: str) -> List[str]:
     return lines
 
 
-def shape(text: str) -> Tuple[str, str]:
+def shape(text: str, *, buttons: bool = False) -> Tuple[str, str]:
     """(the reply at rest, the whole reply or "" when nothing was left out).
     At rest: the answer line, a quote, at most MAX_BULLETS bullets, no paragraph past two
     phone lines, no closing wrap-up, at most MAX_LINES lines and MAX_CHARS characters."""
     full_lines = _blocks(str(text or "").strip())
     # A closing wrap-up paragraph ("So ...") is dropped from both: it is never worth sending.
     while full_lines and (not full_lines[-1].strip() or
-                          (_WRAPUP_RE.match(full_lines[-1]) and len([ln for ln in full_lines if ln.strip()]) > 1)):
+                          ((_WRAPUP_RE.match(full_lines[-1]) or (buttons and _DIRECTION_RE.match(plain(full_lines[-1])))) and len([ln for ln in full_lines if ln.strip()]) > 1)):
         full_lines.pop()
-    full = "\n".join(full_lines).strip()
+    full = spaced("\n".join(full_lines))
     kept: List[str] = []
     bullets = lines = chars = 0
     dropped = False
     for line in full_lines:
         if not line.strip():
-            continue           # no blank lines: the reply reads as one block on a phone
+            continue           # separators never count toward the non-blank line cap
         is_bullet = bool(_BULLET_RE.match(line))
         if is_bullet and bullets >= MAX_BULLETS:
             dropped = True
             continue
-        cut = line if "\n" in line else _cut_line(line)
+        cut = _cut_line(re.sub(r"\s*\n\s*", " ", line))
         if "\n" in line and _visible_len(line) > LINE_CHARS:
             # A long quote keeps its opening words only.
             cut = "<blockquote>" + _cut_line(plain(line).strip("“”")) + "</blockquote>"
-        size = _visible_len(cut)
+        size = _visible_len(cut) + (2 if kept else 0)
         if lines >= MAX_LINES or (kept and chars + size > MAX_CHARS):
             dropped = True
             continue
         if cut != line:
             dropped = True
         kept.append(cut)
-        lines += 1
+        lines += len([ln for ln in cut.splitlines() if ln.strip()])
         chars += size
         bullets += 1 if is_bullet else 0
     while kept and not kept[-1].strip():
         kept.pop()
-    rest = "\n".join(kept).strip()
+    rest = spaced("\n".join(kept))
     if not rest:
         return full, ""
     return rest, (full if dropped and full != rest else "")
@@ -224,8 +245,13 @@ def shape(text: str) -> Tuple[str, str]:
 def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """A reply to Aaron made ready for its surface: shaped, then on Telegram with its
     formatting and a More button when something was left out; elsewhere plain."""
-    rest, full = shape(text)
     meta = dict(meta or {})
+    text, action = offer(text)
+    if action and not meta.get("telegram_buttons"):
+        meta["reply_action"] = action
+        meta["telegram_buttons"] = [[{"text": short_label(action), "callback_data": "offer:go"},
+                                     {"text": "Not now", "callback_data": "offer:no"}]]
+    rest, full = shape(text or "Choose the next step.", buttons=bool(meta.get("telegram_buttons")))
     meta["_reply_shaped"] = True
     if mode == "telegram":
         if full:
@@ -265,7 +291,9 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say()
         return {"result": "unknown"}
     opening = t.get("data") == MORE_DATA
-    button = [[{"text": "Less" if opening else "More", "callback_data": LESS_DATA if opening else MORE_DATA}]]
+    actions = [[b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
+               for row in meta.get("telegram_buttons", [])]
+    button = [row for row in actions if row] + [[{"text": "Less" if opening else "More", "callback_data": LESS_DATA if opening else MORE_DATA}]]
     try:
         await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
                                     buttons=button, html=True)

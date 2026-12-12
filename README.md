@@ -138,16 +138,18 @@ A request runs in Claude Code with only the tools of its granted scopes, in its 
 
 The run writes its answer to me itself, and nothing rewrites it: no second model phrases, summarises or "grounds" it (2026-12-10: "blobs of text are unacceptable. write well and concisely. maybe cut deepseek out of the equation and let runs type in the words"). When a run of mine ends without calling `send_message`, its own closing text is what I get, not a DeepSeek rewrite of it. Only a live phone call still has the answer phrased for speech.
 
-Every run is told how a reply to me reads (`gate/replystyle.py`, `RULE`): the answer in one line, then at most five short bullets, names and values in bold, a quote only a dozen words long in a blockquote, no paragraph past two lines, no restated question, no "So ..." wrap-up. Code holds that line at send: `replystyle.shape` keeps the answer, the quote and five bullets (at most 8 lines, 700 characters), cuts a long paragraph at its first sentence and drops a closing wrap-up. On Telegram `<b>`, `<i>` and `<blockquote>` become message entities, and whatever was cut sits behind a **More** button on the same message (Less folds it back). On iMessage, SMS and email the tags are removed and the short form goes out; the whole text stays on the task.
+Every run is told how a reply to me reads (`gate/replystyle.py`, `RULE`): a short bold header for a multi-part answer, the answer line, then at most five short bullets. Every header, paragraph, section and bullet has a blank line around it. Names and key values are bold; internal IDs and PR numbers stay out of owner messages. Quotes are at most a dozen words, paragraphs at most two phone lines, with no restated question or closing wrap-up. `replystyle.shape` preserves the spacing while enforcing **8 nonblank lines** and 700 visible characters; blank separators do not use the line allowance. On Telegram `<b>`, `<i>` and `<blockquote>` become message entities, and whatever was cut sits behind a **More** button on the same message (Less folds it back). On iMessage, SMS and email the tags are removed and the short form goes out; the whole text stays on the task.
 
 **When something is missing that only I can give, the message is the question** (2026-12-10, of "I can't draft the reply to Tyler without knowing who's actually recording tomorrow ... I've already asked twice ... so I'll stop here": "i don't like the wording of i can't do x, it would be better if it j asked me for the thing"). The rule travels with the reply rule into every run (`gate/askwords.py`, `RULE`): a fact, a choice, a file or a permission only I can supply is asked for in one short line in the ask format, the chat or subject in bold first (`**Judea and Samaria Podcast.** Who is recording tomorrow?`), with answer buttons when the answers are knowable (`ask_aaron` takes `options`, up to four; a tap on one is my answer, `askcard.option_rows`). Never "I can't ... without ...", "I'm unable to", "I don't have", "I won't", "I'll stop here", or an account of what it tried; spoken to me as "you", never "Aaron" or "his"; never that my answer "didn't resolve it" or that it "asked twice". An answer that did not settle it is asked again in fewer words or with choices; past `outcomes.ASK_LIMIT` the ask is still made and simply stays open as a card (no reminder, nothing said about it), since each ask waits for me. A real limit is a request for the one thing I can do ("Connect LinkedIn to let me read those"); with nothing I can do, one plain line of what happened. Code holds the line where every run message to me passes: `askwords.found` detects the wording (words inside a quoted blockquote are other people's and are not read); `send_message` and `ask_aaron` send the run back to rewrite it (twice at most), and a message that still gets through, such as a run's closing text, is rewritten into the ask in `manager.send` by one tool-less Claude turn held to the same detector (never stripped silently; if no clean rewrite comes back the message goes as written and the log says so). `tests/test_ask_not_cant.py` holds the exact message above.
 
-```
-Dana Ruiz · Granola // Gmail · 12:24 PM · unanswered
-| why are we using google hangout? … can we get an Acme directed gmail
-• Same ask as #2: Teams + an Acme email
-• Unread: Lee Park (Dec 7): a pension plan wants a note
-• Stale: Sam's vendor prep (call done)
+```html
+<b>Buyers tab</b>
+
+The first version is ready.
+
+• <b>Dana Ruiz</b> owns review.
+
+• Due <b>Dec 14, 9pm</b>.
 ```
 
 A reply to someone else that DeepSeek writes is checked against the retrieved results before it goes out: anything the results do not support is rewritten from the results, or flagged. A reply can say work is done only when the ledger shows it done. A web search result is a lead; the page is read before the run ends.
@@ -159,6 +161,20 @@ Owner-facing templates use short names and values, without reply wrappers, reque
 Failures use one line, for example `Screenshots didn't go through — Mac link timed out.`, with **Try again**, **Send what you have** when findings exist, and **Let it …** for a refused tool. These buttons use the same retry, partial-result and permission handlers as typed replies, bound to the request on the message. Telegram callbacks are owner-only, private-chat-only and checked against the delivered keyboard. iMessage/SMS receive one short line without typing instructions.
 
 Ask cards show the recipient and the real draft's subject and first concrete line (about 90 characters). Their affirmative button names the action: **Send**, **Build**, **Book**, **Post**, **Run**, etc.; **Skip**, supported **Edit**, and existing **Always allow** complete the controls. Existing `ask:` callback data remains valid. More opens the draft/action detail, without quoting the triggering prompt.
+
+### Owner delivery safeguards and build proof
+
+The December 11 delivery pass keeps the earlier short templates, card verbs and quota probe. Every owner delivery goes through the same spacing and identity guards. A third-party “I'll check with Aaron” note never goes to Aaron himself. A completion report that only repeats the message he received is omitted from his chat; its task record remains available.
+
+Runs propose next actions through `ask_aaron` options, with whole-word labels of at most **22 characters**. At send time, a trailing “Say the word and I'll …” or “Want me to …?” is also converted into an action button plus **Not now**, and removed from the text. Tapping the action submits the complete action as a new owner request in that chat, through normal routing and permissions. The callback verifies the owner, private chat, delivered keyboard and unused message. More/Less preserves action buttons.
+
+Released usage-limit holds start without the old session, failure text or task-ledger context; quoted limit lines are removed from the launch prompt while the owner's actual request is retained. If the executor's current quota state is `ok`, a stale limit/credits message is suppressed. Owner answers with near-identical text are deduplicated in the same chat for five minutes, including separate held/fresh requests. Changed numbers or negations are retained. The bounded delivery history survives restarts; failed transports release their reservation so a retry can send.
+
+Visible builds require evidence before reporting completion. The owner-only `send_proof` host tool accepts a URL or local image/video paths and sends proof to the originating chat. URL capture uses a fresh **headless Playwright** context. Optional click/fill actions demonstrate the flow; `record_video` records a few seconds and converts it to MP4 with `ffmpeg`. Telegram receives a photo with a bold header and one-line caption, followed by a playable `sendVideo` recording for motion/flows. iMessage receives attachments. Missing proof produces **Capture proof / Not now**, rather than a “done” report. Backend-only changes without a meaningful visible surface need no artificial screenshot.
+
+Detached coding agents have the same capture requirement in their prompt. They save `proof.json` in their own worktree, with `images` and `videos` containing absolute file paths, or `nonvisual` explaining a backend-only result. Validated media is copied before worktree cleanup, sent before the merge card, and a missing screenshot holds the completion for proof. The terminal's ordinary host runs receive the same `send_proof` contract.
+
+For URL capture, install Playwright and its headless Chromium (`python -m pip install playwright`, `python -m playwright install chromium`) plus `ffmpeg` on the gateway host. The existing Pillow dependency validates attached images. Without those capture dependencies, attaching already-captured media still works; a capture failure leaves proof missing and never fabricates completion. No visible browser is launched.
 
 ### When a run ends without choosing
 
@@ -757,7 +773,7 @@ The runner terminal is off until `CONSOLE_TERMINAL=1` is in the bot's env file (
 
 Standing instructions (tone, signature, house rules) go in `standing.md` next to the `.env`; it is read fresh every turn. Most other knobs are in the console's Settings and the database wins over the environment for them. Permissions live only in the console (or by text from me): everyone starts with none.
 
-Tests: `env -u GRAPHITI_URL python -m pytest -q` (unset it so tests never write to a live graph). The template-text change is checked against an isolated `origin/blatbot` checkout; see [validation and baseline failures](docs/template-text-validation.md).
+Tests: `env -u GRAPHITI_URL python -m pytest -q` (unset it so tests never write to a live graph). The template-text change is checked against an isolated `origin/blatbot` checkout; see [first-pass validation](docs/template-text-validation.md) and [owner-delivery validation and baseline failures](docs/owner-delivery-validation.md).
 
 ### Settings for the unprompted work
 

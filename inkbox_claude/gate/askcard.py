@@ -909,7 +909,7 @@ def _layout(header: str, action: Tuple[str, bool], extras: List[str], trig: Dict
         parts.append(ownertext.TRIGGER + _i(_trigger_line(trig, header, opened=opened)))
     elif note:
         parts.append(ownertext.TRIGGER + _i(note))
-    return "\n".join(parts)
+    return "\n\n".join(parts)
 
 
 async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_why: str = "",
@@ -1095,8 +1095,8 @@ def text_of_subject(args: Dict[str, Any]) -> str:
 def option_rows(rid: int, options: Any) -> list:
     """Answer buttons for an ask whose answers are knowable (ask_aaron options): one button per answer,
     two to a row. A tap is the same as typing that answer (_tap)."""
-    from . import cleantext
-    labels = [cleantext.whole_words(cleantext.clean_text(o), 6)[:40] for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
+    from . import replystyle
+    labels = [replystyle.short_label(o) for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
     buttons_ = [{"text": label, "callback_data": f"ask:{int(rid)}:o{i}"} for i, label in enumerate(labels)]
     return [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
 

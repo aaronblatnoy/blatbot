@@ -40,7 +40,7 @@ import re
 import shutil
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -86,6 +86,7 @@ class DevResult:
     where: str = ""
     elsewhere: str = ""
     finding: str = ""
+    proof: dict = field(default_factory=dict)
     detail: str = ""     # the end of the agent's own report, for whoever carries a finding on
 
     def line(self) -> str:
@@ -221,7 +222,13 @@ Do all of this yourself, without asking anything (nobody can answer):
 1. Read the repo's CLAUDE.md / README first if present. Find where the thing lives yourself
    (grep the code, read the config, the docs and the git history); never stop to ask where it is.
 2. Make the change, keeping it to what was asked. {PRIVACY_RULE}
-3. Run the repo's quick checks (tests, lint, type check) if there are any and fix what you broke.
+3. For a visible change, capture a screenshot of the actual live/local result using headless
+   Playwright (never a visible browser). For animation or interaction, also record a few seconds
+   with Playwright recordVideo and convert to MP4 with ffmpeg. Save proof.json in this worktree:
+   {{"images": ["absolute screenshot path"], "videos": ["absolute mp4 path"]}}.
+   Inspect the screenshot. For backend-only work with no meaningful visible surface, save
+   {{"nonvisual": "specific reason"}} instead. Do not call a visible build done without proof.
+   Run the repo's quick checks (tests, lint, type check) if there are any and fix what you broke.
 4. Commit on {branch} with a clear message and `git push -u origin {branch}`.
 5. {"The PR already exists; pushing updates it." if revising else f"Open a ready (not draft) PR into {default_branch} with `gh pr create`; its body says what changed and how it was checked."}
 6. Wait for the PR's checks (`gh pr checks --watch`, skip if the repo has none). If one fails, read why,
@@ -254,7 +261,11 @@ His request, in his words:
 Do all of this yourself, without asking anything (nobody can answer):
 1. Read the repo's CLAUDE.md / README first if present, then make the change. Keep it to
    what he asked.
-2. Run the repo's quick checks if there are any (tests, lint) and fix what you broke.
+2. Capture proof of visible changes with headless Playwright (never a visible browser): a screenshot,
+   plus a short MP4 recording for motion or interaction. Inspect the screenshot. Save proof.json in
+   this worktree as {{"images": ["absolute image path"], "videos": ["absolute MP4 path"]}}.
+   For backend-only work without a meaningful visible surface save {{"nonvisual": "specific reason"}}.
+   Run the repo's quick checks if there are any (tests, lint) and fix what you broke.
 3. Commit on {branch} with a clear message, then `git push -u origin {branch}`.
 4. Open a ready (not draft) PR into {default_branch} with `gh pr create`.
 5. Wait for the PR's checks (`gh pr checks --watch`, skip if the repo has none). If a check
@@ -402,6 +413,22 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         seconds = time.time() - started
         result = _conclude(ask, mode, final, last, pr, timed_out, seconds, branch, log_path)
         result.session = session
+        if result.ok:
+            from . import proof, imagetool
+            try:
+                evidence = json.loads((wt / "proof.json").read_text())
+                saved = {"images": [], "videos": []}
+                for key in saved:
+                    for path in evidence.get(key, [])[:4]:
+                        source = Path(path).resolve()
+                        if not source.is_relative_to(wt.resolve()):
+                            raise ValueError("Proof must come from this worktree")
+                        saved[key].append(proof.keep(str(source), imagetool.GENERATED_DIR / "proof", video=key == "videos"))
+                if evidence.get("nonvisual"):
+                    saved["nonvisual"] = str(evidence["nonvisual"])[:500]
+                result.proof = saved
+            except (ValueError, OSError, TypeError):
+                result.proof = {}
         if mode == "pr" and not result.ok:
             result.detail = (final or "").strip()[-1500:]
         await agentmux.finish(meta, result.line())

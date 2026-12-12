@@ -256,9 +256,9 @@ def test_pause_and_resume_every_schedule_are_one_message_each(tmp_path):
     asyncio.run(s.handle_inbound("resume every schedule", "imessage", approver_meta()))
     texts = [t for _, t, *_ in sent]
     assert texts == [
-        "Every schedule is paused (was running).\nTo undo: resume every schedule",
+        "Every schedule is paused (was running).\n\nTo undo: resume every schedule",
         "Every schedule is paused.",
-        "Every schedule is running (was paused).\nTo undo: pause every schedule",
+        "Every schedule is running (was paused).\n\nTo undo: pause every schedule",
     ]
 
 
@@ -489,7 +489,7 @@ def test_pending_requests_are_listed_without_reply_instructions(tmp_path):
     m.store.set_role("interns", [], "")
     aaron(m, "delete the interns role")
     aaron(m, "show pending requests")
-    assert last_text(sent).startswith("Waiting on you:\n#1: Delete the interns role? Nobody holds it.")
+    assert last_text(sent).startswith("Waiting on you:\n\nDelete the interns role? Nobody holds it.")
     assert not last_text(sent).endswith('Reply "#N yes" or "#N no" to answer one.')
 
 
@@ -653,7 +653,7 @@ def test_rename_a_schedule_and_its_reporting_and_fix_by_name(tmp_path):
     schedule = add_schedule(m.store)
     aaron(m, "rename the Corgi NYC digest schedule to morning digest")
     assert m.store.get_schedule(schedule.id).title == "morning digest"
-    assert last_text(sent) == ("The schedule is called morning digest (was Corgi NYC digest).\n"
+    assert last_text(sent) == ("The schedule is called morning digest (was Corgi NYC digest).\n\n"
                                "To undo: rename the morning digest schedule to Corgi NYC digest")
     aaron(m, "report every time for the morning digest schedule")
     assert m.store.get_schedule(schedule.id).report_every_time is True

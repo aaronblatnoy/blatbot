@@ -439,6 +439,26 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
                                    **({"deploy": result.deploy} if result.deploy else {})}}}
+    from . import proof
+    evidence = getattr(result, "proof", None) or {}
+    if evidence.get("images") and manager._asked_by_owner(fresh):
+        # Send before the merge card, in the chat where the owner asked for this build.
+        for i, image in enumerate(evidence["images"]):
+            await proof.send({"image": image,
+                              "video": (evidence.get("videos") or [None])[0] if i == 0 else None,
+                              "caption": "<b>Build proof</b>\nThe proposed change is shown here."},
+                             manager, fresh)
+        fresh = manager.store.get_request(req_id) or fresh
+        status["proof"] = (fresh.status or {}).get("proof", {})
+    backend_only = bool(evidence.get("nonvisual")) and not re.search(
+        r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b", change, re.I)
+    if manager._asked_by_owner(fresh) and not status.get("proof", {}).get("images") and not backend_only:
+        manager.store.set_state(req_id, "pending", status=status)
+        body, meta = proof.pending(manager.store.get_request(req_id))
+        await manager.get(fresh.chat_id).send_to_sender(body, role="notice", extra_meta=meta)
+        return
+    if backend_only:
+        status["proof"] = {"nonvisual": evidence["nonvisual"]}
     await manager.ask_confirmation(fresh, status)
 
 

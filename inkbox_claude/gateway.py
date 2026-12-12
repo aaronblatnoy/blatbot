@@ -2464,6 +2464,10 @@ class InkboxGateway:
             # owner's own account, in his own chat, on a card that is still open, exactly once.
             if self.sessions is None:
                 return web.json_response({"ok": True, "no_sessions": True})
+            if str(tap.get("data") or "").startswith("offer:"):
+                from .gate import ownerdelivery
+                out = await ownerdelivery.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("reply:"):
                 # More / Less on a reply to Aaron (gate/replystyle.py), not an ask.
                 from .gate import replystyle
@@ -5236,6 +5240,8 @@ class InkboxGateway:
             if meta.get("photo_caption") and len(photos) == 1 and not meta.get("telegram_buttons"):
                 # One screenshot with its one line, as a single message (the school routine's proof).
                 message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content)
+                for video in meta.get("generated_videos") or []:
+                    await telegram.send_video(tg_chat, str(video))
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             # Markdown is rendered as Telegram formatting at the send (tgformat.py), never stripped to plain or
             # left as symbols; words Aaron approved exactly go as written.
@@ -5246,6 +5252,8 @@ class InkboxGateway:
                 reply_to=str(meta.get("telegram_reply_to") or "") or None)
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
+            for video in meta.get("generated_videos") or []:
+                await telegram.send_video(tg_chat, str(video))
             for path in meta.get("generated_files") or []:
                 await telegram.send_document(tg_chat, str(path))
             turn = self._tg_turn.get(tg_chat)
@@ -5260,11 +5268,11 @@ class InkboxGateway:
                 raise ValueError(_message_too_long_reason("SMS", text, SMS_MAX_LENGTH))
             identity = await asyncio.to_thread(self._inkbox.get_identity, self.cfg.identity)
             kwargs: Dict[str, Any] = {"text": text}
-            if meta.get("media_urls") or meta.get("generated_images") or meta.get("generated_files"):
+            if meta.get("media_urls") or meta.get("generated_images") or meta.get("generated_files") or meta.get("generated_videos"):
                 from .tools import _upload_media_url
                 kwargs["media_urls"] = list(meta.get("media_urls") or []) + [
                     await asyncio.to_thread(_upload_media_url, identity, str(p))
-                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or [])]]
+                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or []), *(meta.get("generated_videos") or [])]]
             conversation_id = str(meta.get("conversation_id") or "").strip()
             if not conversation_id and not meta.get("_inkbox_tool") and str(chat_id).startswith("sms:"):
                 conversation_id = str(chat_id).split(":", 1)[1]
@@ -5292,11 +5300,11 @@ class InkboxGateway:
                 kwargs["conversation_id"] = conversation_id
             else:
                 kwargs["to"] = meta["imessage_to"]
-            if meta.get("media_urls") or meta.get("generated_images") or meta.get("generated_files"):
+            if meta.get("media_urls") or meta.get("generated_images") or meta.get("generated_files") or meta.get("generated_videos"):
                 from .tools import _upload_media_url
                 kwargs["media_urls"] = list(meta.get("media_urls") or []) + [
                     await asyncio.to_thread(_upload_media_url, identity, str(p))
-                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or [])]]
+                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or []), *(meta.get("generated_videos") or [])]]
             msg = await asyncio.to_thread(identity.send_imessage, **kwargs)
             # The id is kept on the outbox row, so a tapback or an inline reply on this
             # message can be traced back to it (an ask answered like a poll).
@@ -5310,10 +5318,10 @@ class InkboxGateway:
                       "subject": reply_subject, "body_text": content}
             if meta.get("_inkbox_tool"):
                 kwargs["attachments"] = meta.get("attachments")
-            if meta.get("generated_images") or meta.get("generated_files"):
+            if meta.get("generated_images") or meta.get("generated_files") or meta.get("generated_videos"):
                 from .media import file_to_email_attachment
                 kwargs["attachments"] = list(kwargs.get("attachments") or []) + [
                     await asyncio.to_thread(file_to_email_attachment, str(p))
-                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or [])]]
+                    for p in [*(meta.get("generated_images") or []), *(meta.get("generated_files") or []), *(meta.get("generated_videos") or [])]]
             msg = await asyncio.to_thread(identity.send_email, **kwargs)
             return {"id": str(getattr(msg, "id", ""))} if meta.get("_inkbox_tool") else None

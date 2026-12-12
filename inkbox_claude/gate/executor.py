@@ -821,6 +821,9 @@ class Executor:
         # Every unsolicited call is checked, including SDK-preapproved tools.
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
+        from . import proof
+        if from_owner or (self.manager is not None and getattr(self.manager, "_asked_by_owner", lambda _: False)(req)):
+            scoped_allowed.append(proof.TOOL)
         offered_work = workactions.offered_tools(req)
         from . import codework
         code_offered = codework.offered(self.manager, req, bool(from_owner))
@@ -1122,7 +1125,7 @@ class Executor:
         else:
             system_append = (EXECUTOR_SYSTEM_OUTCOMES if run_outcomes else EXECUTOR_SYSTEM) + f"\nNow: {now_line()}. Resolve 'today', 'tomorrow', weekday names and relative dates from this.\n"
             if permhook.owner_task(req, self.manager, bool(from_owner)):
-                system_append += OWNER_STEPS_GUIDANCE
+                system_append += OWNER_STEPS_GUIDANCE + "\n" + proof.RULE
             if run_outcomes:
                 from . import buildreq
                 system_append += "\n" + buildreq.PARTIAL_FAILURE_RULE
@@ -1138,6 +1141,12 @@ class Executor:
         from . import ledgerfiles
         if ledgerfiles.SEARCH_TOOL in scoped_allowed:
             system_append += "\n" + ledgerfiles.guidance()
+        if (req.status or {}).get("released_from_limit"):
+            context = ""
+            prior_work = ""
+            continuation = ""
+            from .limithold import fresh_prompt
+            prompt_text = fresh_prompt(req.prompt, req.original_message)
         if context.strip():
             system_append += (
                 "\n\nTASK LEDGER (read-only background on this person; the task text below is what to do):\n"
@@ -1183,6 +1192,11 @@ class Executor:
             system_append += (f"\nA browser profile this run may need is in use: {said}. Its tools wait a "
                               "while for it; if they still cannot read live, they hand you the assistant's own "
                               "recent read of it. Answer from that, saying how fresh it is.\n")
+        if (req.status or {}).get("released_from_limit"):
+            # Start cold: the old transcript and ledger carry the limit failure as if current.
+            context = ""
+            prior_work = ""
+            resume_session = ""
         saved_session = resume_session
         if saved_session is None and session_key is not None:
             try:
@@ -1434,6 +1448,8 @@ class Executor:
                 "finished_at": finished_at,
                 "cost_usd": getattr(result, "total_cost_usd", None) if result is not None else None,
             }
+            if outcome_log.get("proof"):
+                out["proof"] = outcome_log["proof"]
             if session_id:
                 out["session_id"] = session_id
                 out["session_saved_at"] = time.time()

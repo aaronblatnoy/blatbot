@@ -65,10 +65,11 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     text = manager.send_to_approver.call_args.args[0]
     # Opened: where it goes, the exact email, then the email that triggered it (no "Why:").
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    assert lines[:8] == ['📧 dana@example.org', 'Re: Review the outline', 'cc team@example.org', '',
+    assert lines[:9] == ['📧 dana@example.org', '', 'Re: Review the outline', 'cc team@example.org', '',
                          'The outline looks good.', '', 'Best,', 'Aaron']
     assert 'Could you review it today?' not in askcard.full_text(text)
-    assert lines[9].startswith('↩ Dana Whitfield')
+    assert lines[9] == ''
+    assert lines[10].startswith('↩ Dana Whitfield')
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
@@ -94,7 +95,7 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
     assert lines[0] == '📅 casey@example.org, jordan@example.org'
-    assert lines[1:6] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
+    assert lines[2:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
                           'Second round with the team.']
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
