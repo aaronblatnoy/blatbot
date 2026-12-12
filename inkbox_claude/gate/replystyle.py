@@ -406,41 +406,86 @@ def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
 
 
 SUMMARY_SYSTEM = (
-    "You write the collapsed view of a long message from an assistant to its owner. Summarize the WHOLE message, "
-    "not its opening: the answer, and the one or two facts that matter most. One or two complete sentences, at most "
-    "280 characters. Keep names, numbers and dates exactly as written. No list, no bullets, no ellipsis, no "
-    "'see below' or 'details follow', no directions to the reader, no fact that is not in the message. Plain text, "
-    "no formatting. Reply with the summary only."
+    "You write the collapsed view of a long message from an assistant to its owner: a very short executive summary "
+    "of the WHOLE message, not its opening. One sentence with the answer; a second short sentence only if one more "
+    "fact truly matters. At most 35 words in all. Leave the rest out: the full message is one tap away. Use only "
+    "names, figures and dates that appear in the message, written exactly as they are there; do not count, add up, "
+    "average or estimate anything. No list of items, no brackets full of figures, no chain of clauses joined by "
+    "semicolons, no ellipsis, no 'see below' or 'details follow', no directions to the reader. Plain text, no "
+    "formatting. Reply with the summary only."
 )
+SUMMARY_WORDS = 45        # the prompt asks for 35; a summary past this is sent back once
+SUMMARY_ATTEMPTS = 2      # the second is told what was wrong with the first
+_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
-def _valid_summary(text: Any) -> str:
-    """The model's summary when it can stand as the folded view: one short complete paragraph, no list, no
-    ellipsis; "" otherwise (the caller keeps the opening sentences)."""
-    out = " ".join(str(text or "").split()).strip().strip('"“”').strip()
-    out = _TAG_RE.sub("", out)
-    if not out or _visible_len(out) > SUMMARY_CHARS + 40:
-        return ""
-    if "•" in out or "…" in out or out.endswith("...") or not re.search(r"[.!?)\]”\"']$", out):
-        return ""
-    return html.escape(out, quote=False)
+def _figures(text: str) -> List[str]:
+    return [n.replace(",", "") for n in _NUM_RE.findall(text)]
+
+
+def _clean_summary(text: Any) -> str:
+    out = " ".join(str(text or "").split()).strip().strip('"\u201c\u201d').strip()
+    return _TAG_RE.sub("", out).strip()
+
+
+def summary_problem(summary: str, full: str) -> str:
+    """Why the model's summary cannot stand as the folded view, in words the model can act on; "" when it can.
+    It must be finished prose with no list mark or ellipsis, short (SUMMARY_WORDS) and no blob by the rule every
+    message to the owner keeps (blob: at most two sentences, 280 characters, no sentence listing four things), and every
+    figure in it must appear in the reply itself: a total the model added up is a new fact, and a wrong one
+    would be the first thing he reads."""
+    if not summary:
+        return "it was empty"
+    if "\u2022" in summary or "\u2026" in summary or summary.endswith("..."):
+        return "it had a list mark or an ellipsis"
+    if not re.search(r"[.!?)\]\u201d\"']$", summary):
+        return "its last sentence was not finished"
+    from . import blob
+    words, sents = len(summary.split()), blob.sentences(summary)
+    if words > SUMMARY_WORDS or len(summary) > blob.MAX_CHARS:
+        return f"it was {words} words long; the limit is 35, so keep the answer and at most one more fact"
+    if len(sents) > blob.MAX_SENTENCES:
+        return f"it had {len(sents)} sentences; the limit is two"
+    if any(blob.lists_items(x) for x in sents):
+        return "one sentence listed four or more things; name at most two"
+    if blob.is_blob(summary):
+        return "it was a block of text; write one or two short sentences"
+    have = set(_figures(full))
+    foreign = [n for n in _figures(summary) if n not in have]
+    if foreign:
+        return ("it used figures that are not written in the message (%s): use only figures that appear there, "
+                "and do not count or add" % ", ".join(dict.fromkeys(foreign)))
+    return ""
 
 
 async def summarize(full: str, *, model: Any = None) -> str:
-    """A summary of the whole of an egregiously long reply, for its folded view, by one fast tool-less model
-    turn (prepare.ask_model: Claude, GATE_FAST_MODEL). "" when it fails, runs long or answers with something
-    that cannot stand as a summary; nothing is ever sent late or lost for it."""
+    """A summary of the whole of an egregiously long reply, for its folded view, by a fast tool-less model
+    turn (prepare.ask_model: Claude, GATE_FAST_MODEL); a summary that is not usable (summary_problem) gets one
+    more turn that is told why. "" when it fails, runs past SUMMARY_TIMEOUT_S in all, or is still not usable;
+    nothing is ever sent late or lost for it."""
     ask = model
     if ask is None:
         from .prepare import ask_model as ask
+    text = plain(full)
+
+    async def attempts() -> str:
+        problem = ""
+        for n in range(SUMMARY_ATTEMPTS):
+            system = SUMMARY_SYSTEM if not problem else f"{SUMMARY_SYSTEM} Your last summary was not usable: {problem}."
+            out = _clean_summary(await ask(system, text))
+            problem = summary_problem(out, text)
+            if not problem:
+                return html.escape(out, quote=False)
+            logger.warning("[reply] summary %d for the folded view not usable (%s): %r", n + 1, problem, out[:200])
+        return ""
+
     try:
-        out = await asyncio.wait_for(ask(SUMMARY_SYSTEM, plain(full)), SUMMARY_TIMEOUT_S)
+        summary = await asyncio.wait_for(attempts(), SUMMARY_TIMEOUT_S)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[reply] no summary for the folded view (%s); its opening sentences go out", type(exc).__name__)
         return ""
-    summary = _valid_summary(out)
     if not summary:
-        logger.warning("[reply] the summary for the folded view was not usable; its opening sentences go out")
+        logger.warning("[reply] no usable summary for the folded view; its opening sentences go out")
     return summary
 
 

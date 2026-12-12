@@ -51,7 +51,7 @@ _LONG_REPLY = ('<b>Migration</b>\nThe migration finished and every table matches
 
 def test_the_folded_view_is_a_summary_of_the_whole_reply_not_its_opening():
     """Aaron, 2026-12-12: "the collapsed should be more of a summary rather than a truncation"."""
-    summary = "All 20 tables migrated and match; only two checks ran slow, and indexes are rebuilt."
+    summary = "Every table migrated and matches; only two checks ran slow, and indexes are rebuilt."
     model = AsyncMock(return_value=summary)
     text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
     assert replystyle.plain(text) == 'Migration\n\n' + summary          # header kept, then the summary
@@ -60,6 +60,7 @@ def test_the_folded_view_is_a_summary_of_the_whole_reply_not_its_opening():
     assert meta['telegram_buttons'][-1] == [{'text': 'More', 'callback_data': replystyle.MORE_DATA}]
     asked = model.call_args.args
     assert 'WHOLE message' in asked[0] and '• Table 19' in asked[1]      # it is given all of it
+    assert model.await_count == 1                                       # a usable summary costs one turn
 
 
 def test_a_reply_that_is_not_folded_costs_no_summary():
@@ -76,6 +77,47 @@ def test_an_unusable_summary_leaves_the_opening_sentences(bad):
     shown = replystyle.plain(text)
     assert shown.startswith('Migration\n\nThe migration finished and every table matches.') and '…' not in shown
     assert meta['reply_full']
+
+
+def test_a_summary_may_only_use_figures_that_are_in_the_reply():
+    """A total the model added up is a new fact; a wrong one would be the first thing he reads."""
+    counted = "All 20 tables migrated and match, and only two checks ran slow."      # "20" is nowhere in the reply
+    model = AsyncMock(return_value=counted)
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
+    assert model.await_count == 2 and 'All 20 tables' not in text
+    assert replystyle.plain(text).startswith('Migration\n\nThe migration finished and every table matches.')
+    assert 'figures that are not written in the message (20)' in model.call_args.args[0]   # the retry is told why
+    assert replystyle.summary_problem("Table 19 matches and table 7 was rebuilt.", replystyle.plain(_LONG_REPLY)) == ''
+    assert replystyle.summary_problem("It cost 1541 dollars.", "The run cost $1,541 in all.") == ''
+
+
+def test_the_second_summary_is_used_when_it_fixes_the_first():
+    good = "Every table migrated and matches; two checks ran slow."
+    model = AsyncMock(side_effect=["All 20 tables migrated and match.", good])
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
+    assert replystyle.plain(text) == 'Migration\n\n' + good and model.await_count == 2
+
+
+@pytest.mark.parametrize('blob_summary', [
+    'The migration finished. Every table matches. Two checks were slow. Indexes are rebuilt.',      # four sentences
+    'It moved users, orders, invoices, payments and refunds without a mismatch.',                   # a list in a sentence
+    'The migration finished and ' + 'every table matches and ' * 14 + 'that is all.',               # one endless sentence
+])
+def test_a_summary_that_is_itself_a_blob_is_not_used(blob_summary):
+    model = AsyncMock(return_value=blob_summary)
+    text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
+    assert replystyle.plain(text).startswith('Migration\n\nThe migration finished and every table matches.')
+    assert meta['reply_full'] and model.await_count == 2
+
+
+def test_the_retry_is_told_exactly_what_was_wrong():
+    full = replystyle.plain(_LONG_REPLY)
+    long = 'The migration finished and ' + 'every table matches and ' * 14 + 'that is all.'
+    assert replystyle.summary_problem(long, full).startswith('it was 63 words long; the limit is 35')
+    assert replystyle.summary_problem('It finished. Tables match. Checks were slow.', full) == 'it had 3 sentences; the limit is two'
+    assert 'listed four or more things' in replystyle.summary_problem(
+        'It moved users, orders, invoices, payments and refunds without a mismatch.', full)
+    assert replystyle.summary_problem('Every table migrated and matches; two checks ran slow.', full) == ''
 
 
 def test_a_failed_or_slow_summary_never_blocks_or_loses_the_reply(monkeypatch):
