@@ -3,6 +3,9 @@
   list             every server, where it is defined and which scopes grant it (no secret values)
   import [NAME..]  copy servers from Claude Code's config into the registry; --replace refreshes
                    ones already there
+  mac-sync         take in the MCP servers Aaron's Mac sends as JSON on stdin ({"servers": {...},
+                   "mac_home": "/Users/..."}); each becomes a connection of this bot (gate/macsync.py).
+                   --status shows what the last sync left; --dry-run maps and checks without saving
   check [--live]   build the old config (Claude Code's) and the new one (the registry, through the
                    claude_code adapter) and prove they are identical; --live also starts every
                    scoped server both ways and compares the tool names it serves
@@ -139,8 +142,56 @@ def _print_check(live: bool, as_json: bool) -> int:
     return 0 if report["ok"] else 1
 
 
+def _mac_status() -> int:
+    from .gate import macsync
+    rows = macsync.load()
+    print(f"{len(rows)} servers from the Mac in {macsync.servers_path()}")
+    for name, e in sorted(rows.items()):
+        detail = f"{len(e.get('tools') or {})} tools" if e.get("status") == "connected" else (e.get("error") or "")
+        print(f"{e.get('status', '?'):9} {name:24} {detail}")
+    return 0
+
+
+def _mac_sync(dry_run: bool) -> int:
+    from .gate import macsync
+    try:
+        payload = json.load(sys.stdin)
+        servers = payload.get("servers") if isinstance(payload, dict) else None
+        if not isinstance(servers, dict):
+            raise ValueError("no servers object")
+    except Exception as exc:  # noqa: BLE001
+        print(f"mac-sync: could not read the servers from stdin ({type(exc).__name__})", file=sys.stderr)
+        return 2
+    if dry_run:
+        from .gate import registry
+        mac_home = str(payload.get("mac_home") or "")
+        for name, cfg in sorted(servers.items()):
+            if not isinstance(cfg, dict):
+                continue
+            if registry.refused(name, cfg):
+                print(f"refused   {name} (patient data)")
+                continue
+            held = macsync._held_elsewhere(name)
+            mapped, why = macsync._map_cfg(name, cfg, mac_home)
+            print(f"kept      {name} ({held})" if held else (f"ok        {name}" if mapped else f"skipped   {name}: {why}"))
+        return 0
+    summary = macsync.ingest(servers, mac_home=str(payload.get("mac_home") or ""))
+    print(f"mac-sync: {len(summary['connected'])} connected, {len(summary['unchanged'])} unchanged, "
+          f"{len(summary['failed'])} failed, {len(summary['skipped'])} skipped, {len(summary['kept'])} kept "
+          f"(already set up here), {len(summary['refused'])} refused (patient data), {len(summary['removed'])} removed")
+    for key in ("connected", "unchanged", "kept", "refused", "removed"):
+        if summary[key]:
+            print(f"  {key}: {', '.join(summary[key])}")
+    for key in ("failed", "skipped"):
+        for name, why in sorted(summary[key].items()):
+            print(f"  {key}: {name}: {why}")
+    return 0
+
+
 def run(args: Any) -> int:
     cmd = args.connections_command
+    if cmd == "mac-sync":
+        return _mac_status() if getattr(args, "status", False) else _mac_sync(bool(getattr(args, "dry_run", False)))
     if cmd == "list":
         return _print_list()
     if cmd == "import":

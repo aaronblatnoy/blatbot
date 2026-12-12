@@ -938,6 +938,14 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _vault_list(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": vault_list(args, vault_prefixes)}]}
 
+    @tool("skill_list", SKILL_LIST_DESCRIPTION, SKILL_LIST_SCHEMA)
+    async def _skill_list(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(skill_list, args, _conn_owner)}]}
+
+    @tool("skill_read", SKILL_READ_DESCRIPTION, SKILL_READ_SCHEMA)
+    async def _skill_read(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(skill_read, args, _conn_owner)}]}
+
     @tool("telegram_find_chats", TELEGRAM_FIND_DESCRIPTION, TELEGRAM_FIND_SCHEMA)
     async def _telegram_find_chats(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await telegram_find_chats(args)}]}
@@ -1033,7 +1041,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
              _send_message, _send_proof, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron, _state_why,
-             _vault_search, _vault_read, _vault_list, _memory_search,
+             _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
@@ -1243,6 +1251,136 @@ VAULT_LIST_SCHEMA = {"type": "object", "properties": {
 
 def vault_dir() -> Path:
     return Path(os.getenv("BLATBOT_VAULT_DIR") or (Path.home() / "vault")).resolve()
+
+
+# ---------------------------------------------------------------------------
+# Skills: Aaron's Claude Code skills (~/.claude/skills). The sync agent on his Mac mirrors that
+# folder here on every change, so a skill he writes there is listed and readable at once; nothing
+# registers it. A skill is instructions: the run carries them out with the tools its scopes grant.
+# Read-only, confined to the folder.
+# ---------------------------------------------------------------------------
+
+SKILL_LIST_DESCRIPTION = (
+    "LIST AARON'S SKILLS (his saved procedures for recurring jobs, written as Claude Code skills on his Mac and "
+    "mirrored here: deck building, task rundowns, outreach, grading, AWS, Blatbot's own upkeep). Returns each "
+    "skill's name and what it is for; give words to narrow it. Read-only. Follow with skill_read."
+)
+SKILL_LIST_SCHEMA = {"type": "object", "properties": {
+    "query": {"type": "string", "description": "words the skill's name or description must contain; omit for all"},
+}}
+SKILL_READ_DESCRIPTION = (
+    "READ ONE OF AARON'S SKILLS IN FULL by name (as skill_list printed it): its steps and rules, to be carried out "
+    "with the tools this request was granted. Give `file` to read another file inside the skill (a reference, a "
+    "template, a script). Read-only."
+)
+SKILL_READ_SCHEMA = {"type": "object", "required": ["name"], "properties": {
+    "name": {"type": "string", "description": "the skill's name, e.g. visual-deck"},
+    "file": {"type": "string", "description": "a path inside the skill, e.g. references/style.md; omit for SKILL.md"},
+}}
+SKILL_MAX_BYTES = 200_000
+_SKILL_HIDDEN = {"synced", "_none"}
+
+
+def skills_dir() -> Path:
+    return Path(os.getenv("BLATBOT_SKILLS_DIR") or (Path.home() / ".claude" / "skills")).resolve()
+
+
+def _skill_front(path: Path) -> Dict[str, str]:
+    """name and description from a SKILL.md's front matter ({} when it has none)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    if not text.startswith("---"):
+        return {}
+    end = text.find("\n---", 3)
+    if end < 0:
+        return {}
+    block = text[3:end]
+    try:
+        import yaml
+        data = yaml.safe_load(block) or {}
+        if isinstance(data, dict):
+            return {str(k): " ".join(str(v).split()) for k, v in data.items() if v is not None}
+    except Exception:  # noqa: BLE001 - front matter with a stray colon: fall back to line reading
+        pass
+    out: Dict[str, str] = {}
+    for line in block.splitlines():
+        if ":" in line and not line.startswith((" ", "\t")):
+            k, v = line.split(":", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _skills() -> Dict[str, Path]:
+    """name -> folder, for every skill folder that has a SKILL.md (hidden and per-account folders skipped)."""
+    root = skills_dir()
+    out: Dict[str, Path] = {}
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return out
+    for d in children:
+        if d.name.startswith(".") or d.name in _SKILL_HIDDEN or not d.is_dir() or d.is_symlink():
+            continue
+        if (d / "SKILL.md").is_file():
+            out[d.name] = d
+    return out
+
+
+SKILLS_OWNER_ONLY_MESSAGE = "Aaron's skills are his alone: only a request he wrote himself can read them."
+
+
+def skill_list(args: Dict[str, Any], owner_asked: bool = False) -> str:
+    if not owner_asked:
+        return "ERROR: " + SKILLS_OWNER_ONLY_MESSAGE
+    words = [w for w in str(args.get("query") or "").lower().split() if w]
+    rows = []
+    for name, d in _skills().items():
+        desc = _skill_front(d / "SKILL.md").get("description", "")
+        hay = f"{name} {desc}".lower()
+        if all(w in hay for w in words):
+            rows.append(f"- {name}: {desc[:300]}" if desc else f"- {name}")
+    if not rows:
+        return "No skill matches." if words else "No skills are installed."
+    return "\n".join([f"{len(rows)} skills"] + rows)
+
+
+def skill_read(args: Dict[str, Any], owner_asked: bool = False) -> str:
+    if not owner_asked:
+        return "ERROR: " + SKILLS_OWNER_ONLY_MESSAGE
+    name = str(args.get("name") or "").strip().strip("/")
+    skills = _skills()
+    if name not in skills:
+        near = [n for n in skills if name and name.lower() in n.lower()]
+        return f"ERROR: no skill named {name!r}." + (f" Close: {', '.join(near)}." if near else " Use skill_list to see them.")
+    root = skills[name].resolve()
+    rel = str(args.get("file") or "SKILL.md").strip().lstrip("/")
+    target = (root / rel)
+    try:
+        resolved = target.resolve()
+        resolved.relative_to(root)
+    except (ValueError, OSError):
+        return "ERROR: that path is outside the skill."
+    if any(part.startswith(".") for part in resolved.relative_to(root).parts):
+        return "ERROR: hidden files are not readable."
+    if not resolved.is_file():
+        files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not any(
+            part.startswith(".") for part in p.relative_to(root).parts))[:60]
+        return f"ERROR: no file {rel!r} in skill {name}. Files: {', '.join(files)}"
+    if resolved.stat().st_size > SKILL_MAX_BYTES:
+        return f"ERROR: {rel} is larger than {SKILL_MAX_BYTES // 1000} KB."
+    try:
+        body = resolved.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return f"ERROR: {rel} is not a text file."
+    out = [f"# skill {name}: {rel}", "", body]
+    if rel == "SKILL.md":
+        others = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.name != "SKILL.md" and not any(
+            part.startswith(".") for part in p.relative_to(root).parts))[:40]
+        if others:
+            out += ["", "Other files in this skill (read one with `file`): " + ", ".join(others)]
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------------------

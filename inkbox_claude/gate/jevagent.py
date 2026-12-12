@@ -111,6 +111,8 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__vault_search": {"description": hosttools.VAULT_SEARCH_DESCRIPTION, "schema": hosttools.VAULT_SEARCH_SCHEMA},
     "mcp__host__vault_read": {"description": hosttools.VAULT_READ_DESCRIPTION, "schema": hosttools.VAULT_READ_SCHEMA},
     "mcp__host__vault_list": {"description": hosttools.VAULT_LIST_DESCRIPTION, "schema": hosttools.VAULT_LIST_SCHEMA},
+    "mcp__host__skill_list": {"description": hosttools.SKILL_LIST_DESCRIPTION, "schema": hosttools.SKILL_LIST_SCHEMA},
+    "mcp__host__skill_read": {"description": hosttools.SKILL_READ_DESCRIPTION, "schema": hosttools.SKILL_READ_SCHEMA},
     "mcp__host__admin_list_settings": {"description": hosttools.ADMIN_LIST_SETTINGS_DESCRIPTION, "schema": hosttools.ADMIN_LIST_SETTINGS_SCHEMA},
     "mcp__host__admin_get_setting": {"description": hosttools.ADMIN_GET_SETTING_DESCRIPTION, "schema": hosttools.ADMIN_GET_SETTING_SCHEMA},
     "mcp__host__admin_set_setting": {"description": hosttools.ADMIN_SET_SETTING_DESCRIPTION, "schema": hosttools.ADMIN_SET_SETTING_SCHEMA},
@@ -263,6 +265,15 @@ class _SessionProxy:
         return await self._w.request(lambda s: s.list_tools())
 
 
+def _synced_from_mac(server: str) -> bool:
+    """A server defined by the sync from Aaron's Mac: its definition can change while it is warm."""
+    try:
+        from . import macsync
+        return server in macsync.names()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class McpPool:
     """Process-wide warm pool of MCP server workers, keyed by server name."""
 
@@ -273,9 +284,12 @@ class McpPool:
     async def get(self, server: str, cfg: Dict[str, Any]) -> _SessionWorker:
         async with self._lock:
             w = self._workers.get(server)
-            if w is None or w.failed is not None or w.task.done():
+            if w is None or w.failed is not None or w.task.done() or (w.cfg != cfg and _synced_from_mac(server)):
                 if w is not None:
                     logger.info("mcp pool: relaunching %s", server)
+                    if w.failed is None and not w.task.done():
+                        # Its definition changed (a token or path synced from the Mac): stop the old one.
+                        await w.close()
                 w = _SessionWorker(server, cfg)
                 self._workers[server] = w
         await w.ready
@@ -387,6 +401,11 @@ class ToolBox:
         if rid is not None and runguard.is_cancelled(rid):
             # Aaron stopped this request: no further call of any kind is made for it.
             raise RuntimeError(runguard.refusal(rid))
+        if self._request is not None and not self._owner_asked():
+            from . import scopes as _sc
+            if name in _sc.owner_gated_tools():
+                # Aaron's skills and the servers mirrored from his Mac are his alone (default deny).
+                raise RuntimeError("That belongs to Aaron: only a request he wrote himself can use it.")
         if (self._request is not None and is_outbound_message(name, args or {})
                 and _holds_send(self._request, args or {},
                                 list(getattr(getattr(self._manager, "executor", None), "protected", []) or []))):
@@ -462,6 +481,10 @@ class ToolBox:
             return hosttools.vault_read(args)
         if name == "mcp__host__vault_list":
             return hosttools.vault_list(args)
+        if name == "mcp__host__skill_list":
+            return hosttools.skill_list(args, self._owner_asked())
+        if name == "mcp__host__skill_read":
+            return hosttools.skill_read(args, self._owner_asked())
         if name.startswith("mcp__host__admin_"):
             # Defense in depth: only ever actually runs for the verified commander,
             # whatever req.scopes said -- see ToolBox.__init__.

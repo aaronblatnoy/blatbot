@@ -246,6 +246,12 @@ def _backend_up(need: str) -> bool:
     if need == "mac_messages_link":   # Aaron's Messages on his Mac: Blatbot only, MAC_MESSAGES_ENABLED=1
         from .hosttools import mac_messages_enabled
         return mac_messages_enabled()
+    if need == "skills":
+        from .hosttools import skills_dir
+        try:
+            return skills_dir().is_dir() and any((d / "SKILL.md").is_file() for d in skills_dir().iterdir() if d.is_dir())
+        except OSError:
+            return False
     if need == "vault":
         from .vaultscopes import vault_dir
         root = vault_dir()
@@ -432,6 +438,8 @@ TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__vault_search": "SEARCH AARON'S SECOND BRAIN (his Obsidian vault of notes) for notes containing every word of a query: what he has written down about a project, a person, a decision, a preference. Read-only.",
     "mcp__host__vault_read": "READ ONE VAULT NOTE IN FULL by the path vault_search or vault_list printed, or by title. Read-only.",
     "mcp__host__vault_list": "LIST THE NOTES in Aaron's vault, all or under one folder (Projects, Areas, Daily, Reference, Inbox, Archive). Read-only.",
+    "mcp__host__skill_list": "LIST AARON'S SKILLS (his saved procedures for recurring jobs, mirrored from his Mac as he writes them), each with what it is for; give words to narrow. Read-only. Follow with skill_read.",
+    "mcp__host__skill_read": "READ ONE SKILL IN FULL by name (its steps and rules), then carry it out with the tools this request holds; `file` reads another file in the skill. Read-only.",
     "mcp__host__render_image": "DRAW AN IMAGE AS SVG CODE AND RENDER IT TO PNG (logos, icons, diagrams, cards, contact sheets of variants), then look at it, fix it and send it with send_message images. No image model: you write the vector shapes.",
     "mcp__host__claude_sessions": "WHAT AARON'S CLAUDE CODE SESSIONS ARE UP TO, on his Mac and on black-sky: machine, folder, last activity, working or idle, his latest ask, a short gist. Use for 'what's claude doing', 'what are my sessions up to'. Pass session=<id> for one in detail. Only reads them (claude_session_send passes a message in), Aaron only.",
     "mcp__host__claude_session_send": "PASS AARON'S MESSAGE INTO ONE OF HIS LIVE CLAUDE CODE SESSIONS (Mac or black-sky) as its next message: 'tell the session that ...', 'tell that claude ...', 'pass this to the migreat session'. session = id prefix or words that pick out one open session; message = his words as given, nothing added. Says whether it was delivered and why not. Aaron only.",
@@ -569,6 +577,23 @@ def needs_asking(scopes: List[str]) -> List[str]:
 # Connections Aaron added himself (gate/connections.py), merged into the dicts above in place.
 from . import connections as _connections  # noqa: E402
 _connections.apply()
+
+
+def owner_gated_tools() -> List[str]:
+    """Tools only Aaron's own request may use even if some scope list names them: his skills and the
+    servers mirrored from his Mac (gate/macsync.py). Checked again where a run is built and where a
+    tool is called, beneath the owner-only scopes that stop anyone else being granted them."""
+    _connections.apply()
+    try:
+        from . import macsync
+        mac = set(macsync.names())
+    except Exception:  # noqa: BLE001
+        mac = set()
+    out: List[str] = []
+    for name, spec in SCOPES.items():
+        if name == "skills_read" or (spec.get("connection") in mac):
+            out += [t for t in spec["tools"] if t not in out]  # type: ignore[union-attr]
+    return out
 
 
 def tools_for(scopes: List[str]) -> List[str]:

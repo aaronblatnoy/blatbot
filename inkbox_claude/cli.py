@@ -72,12 +72,15 @@ def main(argv: list[str] | None = None) -> int:
     scopes_p.add_argument("scopes_command", choices=["list", "check", "sync"])
     scopes_p.add_argument("--host-only", action="store_true",
                           help="sync local host tools without contacting external servers")
-    conn_p = sub.add_parser("connections", help="this bot's own connection registry: list, import, check")
-    conn_p.add_argument("connections_command", choices=["list", "import", "check"])
+    conn_p = sub.add_parser("connections", help="this bot's own connection registry: list, import, check, mac-sync")
+    conn_p.add_argument("connections_command", choices=["list", "import", "check", "mac-sync"])
     conn_p.add_argument("names", nargs="*", help="import: only these servers")
     conn_p.add_argument("--replace", action="store_true", help="import: refresh servers already in the registry")
     conn_p.add_argument("--live", action="store_true", help="check: start each scoped server both ways")
     conn_p.add_argument("--json", action="store_true", help="check: print the report as JSON")
+    conn_p.add_argument("--dry-run", action="store_true",
+                        help="mac-sync: map and check the servers without starting them or saving anything")
+    conn_p.add_argument("--status", action="store_true", help="mac-sync: show what the last sync left, then stop")
     uninstall_parser = sub.add_parser("uninstall", help="remove the background service and launcher")
     uninstall_parser.add_argument(
         "--purge", action="store_true",

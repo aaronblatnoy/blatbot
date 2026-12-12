@@ -207,6 +207,11 @@ def _reserved_names() -> set:
     names |= {str(v.get("server")) for v in sc._load_registry_scopes().values() if v.get("server")}
     names |= set(sc._registry_systems())
     names |= {"inkbox", "host", "playwright"}
+    try:
+        from . import macsync
+        names |= set(macsync.names())
+    except Exception:  # noqa: BLE001
+        pass
     return names
 
 
@@ -253,8 +258,16 @@ def launch_config(name: str) -> Dict[str, Any]:
 
 
 def mcp_servers() -> Dict[str, Dict[str, Any]]:
-    """Launch configs for every added connection that is usable now."""
-    return {n: launch_config(n) for n, e in load().items() if e.get("status") == "connected"}
+    """Launch configs for every added connection that is usable now, then the servers synced
+    from Aaron's Mac (gate/macsync.py), never shadowing one added here."""
+    out = {n: launch_config(n) for n, e in load().items() if e.get("status") == "connected"}
+    try:
+        from . import macsync
+        for n, cfg in macsync.mcp_servers().items():
+            out.setdefault(n, cfg)
+    except Exception:  # noqa: BLE001 - the Mac's servers must never break a run
+        logger.exception("[connections] could not read the servers synced from the Mac")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -420,10 +433,16 @@ _applied_mtime: Optional[float] = None
 
 
 def _mtime() -> float:
+    """The newest change to anything apply() merges: the console's connections and the Mac's servers."""
     try:
-        return os.stat(registry_path()).st_mtime
+        base = os.stat(registry_path()).st_mtime
     except OSError:
-        return 0.0
+        base = 0.0
+    try:
+        from . import macsync
+        return max(base, macsync.mtime())
+    except Exception:  # noqa: BLE001
+        return base
 
 
 def scope_names(name: str) -> Tuple[str, str]:
@@ -457,6 +476,7 @@ def apply(force: bool = False) -> None:
         sc.ASK.pop(s, None)
         sc.SYNONYMS.pop(s, None)
         sc.EXPLICIT_ONLY_SCOPES.discard(s)
+        sc.OWNER_ONLY_SCOPES.discard(s)
         while s in sc.READ_SCOPES:
             sc.READ_SCOPES.remove(s)
     for s in _merged["systems"]:
@@ -468,7 +488,12 @@ def apply(force: bool = False) -> None:
         sc.TOOL_SYSTEM.pop(t, None)
         sc.TOOL_DESCRIPTIONS.pop(t, None)
     _merged.update({"scopes": [], "systems": [], "tools": []})
-    for name, e in load().items():
+    try:
+        from . import macsync
+        mac_entries = macsync.entries()
+    except Exception:  # noqa: BLE001
+        mac_entries = {}
+    for name, e in {**mac_entries, **load()}.items():
         tools = e.get("tools") or {}
         if e.get("status") != "connected" or not tools or name in sc.SCOPE_TREE_SYSTEMS:
             continue
@@ -490,6 +515,11 @@ def apply(force: bool = False) -> None:
                                 + f": {e.get('about') or 'a connection Aaron added'}",
                                 "tools": list(tl), "read": is_read, "server": name, "include": [], "exclude": [],
                                 "connection": name}
+            if e.get("source") == "mac":
+                # Servers mirrored from Aaron's Mac are his alone: no role holds them, nobody else
+                # is asked for them, and a request not written by him is refused them.
+                sc.SCOPES[scope]["owner_only"] = True
+                sc.OWNER_ONLY_SCOPES.add(scope)
             sc.SCOPE_SYSTEM[scope] = sysname
             sc.LABELS[scope] = f"{'read' if is_read else 'change things in'} your {title}"
             sc.ASK[scope] = sc.LABELS[scope]
@@ -509,6 +539,11 @@ def apply(force: bool = False) -> None:
 def _register_known_secrets() -> None:
     """Every stored connection secret and sign-in token is masked in logs from the start."""
     from .. import logredact
+    try:
+        from . import macsync
+        macsync.register_secrets()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         for name in load():
             v = read_secret(name)
@@ -532,6 +567,11 @@ def capability_lines() -> List[str]:
         if e.get("status") == "connected" and e.get("tools"):
             out.append(f"{e.get('title') or name} (a connection Aaron added): {e.get('about') or 'its tools'}; "
                        "read it, and change it with Aaron's yes for anything destructive.")
+    try:
+        from . import macsync
+        out.extend(macsync.capability_lines())
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 

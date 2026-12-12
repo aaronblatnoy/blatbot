@@ -821,6 +821,12 @@ class Executor:
         # Every unsolicited call is checked, including SDK-preapproved tools.
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
+        if not (from_owner or (self.manager is not None
+                               and getattr(self.manager, "_asked_by_owner", lambda _: False)(req))):
+            # Aaron's skills and the servers mirrored from his Mac: his own requests only, whatever the scopes say.
+            from .scopes import owner_gated_tools
+            _gated = set(owner_gated_tools())
+            scoped_allowed = [t for t in scoped_allowed if t not in _gated]
         from . import proof
         if from_owner or (self.manager is not None and getattr(self.manager, "_asked_by_owner", lambda _: False)(req)):
             scoped_allowed.append(proof.TOOL)
