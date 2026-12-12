@@ -41,6 +41,7 @@ import httpx
 
 from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT, TOOL_DESCRIPTIONS, TOOL_PURPOSE, blocks_requester_send, sends_to_requester, tools_for
 from . import hosttools, imagetool, mcphttp
+from . import savedtexts as _savedtexts
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -111,6 +112,8 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__vault_search": {"description": hosttools.VAULT_SEARCH_DESCRIPTION, "schema": hosttools.VAULT_SEARCH_SCHEMA},
     "mcp__host__vault_read": {"description": hosttools.VAULT_READ_DESCRIPTION, "schema": hosttools.VAULT_READ_SCHEMA},
     "mcp__host__vault_list": {"description": hosttools.VAULT_LIST_DESCRIPTION, "schema": hosttools.VAULT_LIST_SCHEMA},
+    "mcp__host__saved_text_find": {"description": _savedtexts.FIND_DESCRIPTION, "schema": _savedtexts.FIND_SCHEMA},
+    "mcp__host__saved_text_save": {"description": _savedtexts.SAVE_DESCRIPTION, "schema": _savedtexts.SAVE_SCHEMA},
     "mcp__host__skill_list": {"description": hosttools.SKILL_LIST_DESCRIPTION, "schema": hosttools.SKILL_LIST_SCHEMA},
     "mcp__host__skill_read": {"description": hosttools.SKILL_READ_DESCRIPTION, "schema": hosttools.SKILL_READ_SCHEMA},
     "mcp__host__admin_list_settings": {"description": hosttools.ADMIN_LIST_SETTINGS_DESCRIPTION, "schema": hosttools.ADMIN_LIST_SETTINGS_SCHEMA},
@@ -481,6 +484,10 @@ class ToolBox:
             return hosttools.vault_read(args)
         if name == "mcp__host__vault_list":
             return hosttools.vault_list(args)
+        if name == "mcp__host__saved_text_find":
+            return await asyncio.to_thread(_savedtexts.tool_find, args, getattr(self._manager, "store", None), self._owner_asked())
+        if name == "mcp__host__saved_text_save":
+            return await asyncio.to_thread(_savedtexts.tool_save, args, getattr(self._manager, "store", None), self._owner_asked())
         if name == "mcp__host__skill_list":
             return hosttools.skill_list(args, self._owner_asked())
         if name == "mcp__host__skill_read":
@@ -1681,7 +1688,7 @@ class JevAgent:
 
 
 
-_WRITE_RE = re.compile(r"(send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file|change_mac_work|mac_files_write|mac_shell"
+_WRITE_RE = re.compile(r"(saved_text_save|send|create|update|modify|delete|manage|append|publish|place_call|move|set_|replace|import|insert|format|resize|run_script|reply|complete|fail|post_stored_file|change_mac_work|mac_files_write|mac_shell"
                        r"|browser_click|browser_type|browser_fill_form|browser_select_option|browser_press_key|browser_drag|browser_drop|browser_file_upload|browser_handle_dialog)", re.I)
 
 

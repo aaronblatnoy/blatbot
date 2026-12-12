@@ -1038,10 +1038,25 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _disconnect_connection(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await disconnect_connection(args, _conn_owner)}]}
 
+    from . import savedtexts
+
+    _saved_owner = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+
+    @tool("saved_text_find", savedtexts.FIND_DESCRIPTION, savedtexts.FIND_SCHEMA)
+    async def _saved_text_find(args: Dict[str, Any]) -> Dict[str, Any]:
+        text = await asyncio.to_thread(savedtexts.tool_find, args, getattr(manager, "store", None), _saved_owner)
+        return {"content": [{"type": "text", "text": text}]}
+
+    @tool("saved_text_save", savedtexts.SAVE_DESCRIPTION, savedtexts.SAVE_SCHEMA)
+    async def _saved_text_save(args: Dict[str, Any]) -> Dict[str, Any]:
+        text = await asyncio.to_thread(savedtexts.tool_save, args, getattr(manager, "store", None), _saved_owner)
+        return {"content": [{"type": "text", "text": text}]}
+
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
              _send_message, _send_proof, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron, _state_why,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search,
+             _saved_text_find, _saved_text_save,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
@@ -1390,13 +1405,17 @@ def skill_read(args: Dict[str, Any], owner_asked: bool = False) -> str:
 # may read, fixed by the executor before the run starts.
 # ---------------------------------------------------------------------------
 
+SAVED_TEXTS_MEMORY_NOTE = (
+    "An exact wording Aaron asked to keep is in saved texts, not in these facts: find it with "
+    "saved_text_find and quote it unchanged; when he says to save or remember an exact message or "
+    "template, call saved_text_save with his words for the title.")
 MEMORY_SEARCH_DESCRIPTION = (
     f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a knowledge graph built from every past conversation {_ASSISTANT} has had, "
     "on every channel): dated facts about people, what they asked for, what was agreed, decided, sent or done, "
     "and when. Use it to look back past the recent conversation, to find who someone is or what happened "
     "before. Facts carry the date they became true and, if they stopped being true, when. Read-only. Not "
     "Aaron's own written notes (that is the vault), and not a live system: check the system itself for "
-    "current state."
+    "current state. " + SAVED_TEXTS_MEMORY_NOTE
 )
 MEMORY_SEARCH_SCHEMA = {"type": "object", "required": ["query"], "properties": {
     "query": {"type": "string", "description": "what to look for, in plain words: a name, a topic, a question"},

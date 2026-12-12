@@ -454,6 +454,20 @@ Three layers, all read on demand, so nothing is locked into the prompt:
 
 The prompt carries a small block of recalled facts as background. Anything more, the run asks for with `memory_search`, under the same permission check as any tool.
 
+### Saved texts (`gate/savedtexts.py`)
+
+The graph turns what it is given into short facts, so the wording of a text is gone once it is written there. When I ask for something to be kept word for word (a message I send, a template, a bio, a signature) it goes into the `saved_texts` table of the gate database instead (id, title, text, created_at, updated_at, retired_at; SQLite and Postgres). The text is stored and returned byte for byte, never clipped or reformatted. Saving under a title that already exists keeps the old wording retired, never deleted. Saving also writes one short statement to the graph (the title and the date, never the wording) so the graph knows the text exists; if that write fails the save still stands.
+
+- **Recall.** On my private turns only (`GateSession.reads_all_tasks()`: me, not in a group), the texts that match the message are added to the router's memory and to the run prompt in a block headed `SAVED TEXTS (exact wording, quote them unchanged)`: at most 3 whole texts and 4,000 characters; one that does not fit is named by title and id, never clipped. A group turn, even with me speaking, and anyone else's chat never get it.
+- **Tools.** `saved_text_find` and `saved_text_save` (scopes `saved_texts_read` and `saved_texts_write`, both `owner_only`): my own requests only. The `memory_search` description says an exact wording lives in saved texts.
+- **Command line.** Run with the gateway's environment (`GATE_DB_PATH`, a SQLite file or a `postgresql://` address):
+
+```
+python -m inkbox_claude.gate.savedtexts add --title "LinkedIn note for TAMID alumni" < note.txt   # prints the id
+python -m inkbox_claude.gate.savedtexts list
+python -m inkbox_claude.gate.savedtexts show 12
+```
+
 ### Team memory
 
 Every episode in the graph carries an access label, written into its source description and read back from its name, and every read checks the label of every episode behind a fact (`gate/brainaccess.py`):
