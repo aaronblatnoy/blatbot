@@ -135,7 +135,7 @@ def test_card_headline_uses_real_draft():
         'to': 'Doug Rivelli', 'subject': 'Buyers tab status',
         'body': 'Hi Doug,\n\nLive under My desk, 3 buyers loaded.'}}}, summary='details note')
     text, _ = askcard.deliverable('Mark → Doug: details note', 3, 'telegram', req=req)
-    assert text.startswith('Email Doug Rivelli — Buyers tab status: Live under My desk')
+    assert askcard.telegram_visible(text).startswith('Email Doug Rivelli — Buyers tab status: Live under My desk')
     assert len(text) <= 90
 
 

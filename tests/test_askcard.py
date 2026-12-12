@@ -115,8 +115,9 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
                     source='corgi_chat', item=item)
     from inkbox_claude import telegram
     rest, _ = askcard.deliverable(text, 1, 'telegram')
-    assert rest == 'Telegram Deck Club — Sending it now.'
-    assert 'can you send the deck tonight?' not in rest
+    assert telegram.visible(rest).startswith('Telegram Deck Club — Sending it now.')
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
+    assert '↩ Dana Whitfield: can you send the deck tonight?' in telegram.visible(rest)
     assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
 
@@ -151,7 +152,7 @@ def test_cards_stay_short(manager):
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
     assert head.startswith('Build corgi-crm — Verify the activities-tab fix worked for Pete.')
-    assert '\n' not in head
+    assert '↩ Dana Whitfield: Review the outline' in head
     assert len(head) <= askcard.CARD_REST_LIMIT
     assert [b['text'] for row in markup for b in row] == ['Build', 'Skip', 'Edit', 'More']
     full = askcard.full_text(card)
@@ -198,7 +199,7 @@ def test_why_falls_back_to_the_item_and_the_runs_reads(manager):
 def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
-    assert tg == 'email → dana@example.org' and 'yes / no' not in tg
+    assert telegram.visible(tg) == 'email → dana@example.org' and 'yes / no' not in tg
     assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit']
     im, none = askcard.deliverable(text, 9, 'imessage')
     assert im == 'email → dana@example.org' and none is None
@@ -207,7 +208,7 @@ def test_deliverable_per_channel():
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
-    assert bare_tg == 'A message waiting for your yes' and markup
+    assert telegram.visible(bare_tg) == 'A message waiting for your yes' and markup
     assert [b['text'] for row in markup for b in row] == ['Run', 'Skip', 'Edit']
 
 

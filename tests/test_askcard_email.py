@@ -143,8 +143,11 @@ def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailb
     tg, markup = askcard.deliverable(text, req.id, 'telegram')
     html = telegram.to_html(tg)
     lines = html.split('\n')
-    assert len(lines) == 1 and lines[0].startswith('Email dana@example.org')
-    assert '<blockquote' not in html and '<i>' not in html
+    assert lines[0].startswith('<b>Email dana@example.org')
+    assert '↩ Dana Whitfield: Review the outline' in telegram.visible(tg)
+    assert len(telegram.visible(tg)) <= askcard.CARD_REST_LIMIT
+    assert '<blockquote' not in html and '<i>↩ Dana Whitfield' in html
+    assert '<b>x</b>' not in html
     assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
     full = askcard.full_text(text)
     assert 'Plain <b>x</b>' not in full and ARGS['body'] in full
@@ -226,8 +229,8 @@ def test_imessage_ask_gets_a_short_quoted_block(manager, mailbox):
     req, text = parked(manager)
     im, markup = askcard.deliverable(text, req.id, 'imessage')
     assert markup is None and QS not in im and QE not in im
-    assert im.startswith('Email dana@example.org') and '\n' not in im
-    assert 'Yes we accept.' not in im
+    assert im.startswith('Email dana@example.org') and len(im) <= askcard.CARD_REST_LIMIT
+    assert '↩ Dana Whitfield: Review the outline: Yes we accept.' in im
     assert not re.search(r'(?m)^#\d+ yes', im)
 
 
@@ -248,7 +251,7 @@ def test_every_card_of_a_job_names_its_trigger_and_the_email_is_read_once(manage
     assert len(texts) == 3 and len(mailbox['reads']) == 1
     assert 'we accept the offer' in trigger_of(texts[0])
     assert all('↩ Dana Whitfield' in trigger_of(t) for t in texts)
-    assert texts[2].startswith('Email riley@')
+    assert telegram.visible(texts[2]).startswith('Email riley@')
 
 
 def test_edit_redraft_reuses_the_kept_email(manager, mailbox):
@@ -292,9 +295,11 @@ def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, 
     before = json.dumps(manager.store.get_request(req.id).status, sort_keys=True)
     sends = manager.send_to_approver.call_count
     out = asyncio.run(askcard.dry_render(manager, req.id))
-    assert 'Dana Whitfield: Review the outline' not in out['telegram']
     assert out['telegram'].startswith('Email dana@example.org')
+    assert '↩ Dana Whitfield: Review the outline' in out['telegram']
+    assert len(out['telegram']) <= askcard.CARD_REST_LIMIT
     assert QS not in out['telegram'] and out['buttons']
-    assert '\n' not in out['imessage'] and 'Hi Aaron,' not in out['imessage']
+    assert '↩ Dana Whitfield: Review the outline: Hi Aaron,' in out['imessage']
+    assert len(out['imessage']) <= askcard.CARD_REST_LIMIT
     assert json.dumps(manager.store.get_request(req.id).status, sort_keys=True) == before
     assert manager.send_to_approver.call_count == sends

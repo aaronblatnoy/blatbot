@@ -57,8 +57,10 @@ def test_message_card_is_destination_message_source_and_their_words(manager):
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     html = telegram.to_html(rest)
     lines = html.split('\n')
-    assert len(lines) == 1 and lines[0].startswith('Telegram Example Team Chat — sure, moving it to Thurs 3:30')
-    assert '<i>' not in html and '<blockquote' not in html
+    assert lines[0].startswith('<b>Telegram Example Team Chat — sure, moving it to Thurs 3:30')
+    assert '↩ Dana Whitfield: can you move the &lt;b&gt;3:30&lt;/b&gt;' in html
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
+    assert '<i>' in html and '<blockquote' not in html
     shown = telegram.visible(rest)
     for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
         assert gone not in shown
@@ -79,7 +81,7 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     shown = telegram.visible(rest)
     assert len(shown) <= askcard.CARD_REST_LIMIT
     assert 'on it, the list is empty this week.' in shown and words.strip() not in shown
-    assert '↩' not in shown and 'Lee Park' not in shown
+    assert '↩ Dana Whitfield: did this work for Pete?' in shown and 'Lee Park' not in shown
     full = askcard.full_text(card)
     opened = telegram.visible(full)
     # Opened: the whole message and the whole trigger, each exactly once, header once.
@@ -96,9 +98,10 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     html = telegram.to_html(rest)
-    assert html.startswith('Build corgi-crm — Verify the activities-tab fix worked for Pete.')
+    assert html.startswith('<b>Build corgi-crm — Verify the activities-tab fix worked for Pete.')
+    assert '↩ Dana Whitfield in Example Team Chat: can you move' in telegram.visible(rest)
     assert '<blockquote' not in html
-    assert 'Definition of done' not in html and len(html) <= 90
+    assert 'Definition of done' not in html and len(telegram.visible(rest).splitlines()[0]) <= 90
     assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
     assert _labels(markup) == ['Build', 'Skip', 'Edit', 'More']
     full_html = telegram.to_html(askcard.full_text(card))
@@ -119,7 +122,9 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
                  {'to': ['rob@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Rob,\n\nHere it is.'})
     rest, _ = askcard.deliverable(card, req.id, 'telegram')
     shown = telegram.visible(rest)
-    assert shown == 'Email rob@example.org — Re: Thursday deck: Here it is.'
+    assert shown.startswith('Email rob@example.org — Re: Thursday deck: Here it is.')
+    assert '↩ Rob Lane: Thursday deck: Can you send the deck tonight?' in shown
+    assert len(shown) <= askcard.CARD_REST_LIMIT
     assert 'Can you send the deck tonight?' not in telegram.visible(askcard.full_text(card))
     assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
@@ -150,7 +155,8 @@ def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
     assert markup is None and 'Definition of done' not in text
     assert text.startswith('Build corgi-crm — Verify the activities-tab fix')
     assert text.count('Verify the activities-tab fix') == 1
-    assert '\n' not in text and '↩' not in text
+    assert '↩ Dana Whitfield in Example Team Chat: can you move' in text
+    assert len(text) <= askcard.CARD_REST_LIMIT
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
 
@@ -165,7 +171,9 @@ def test_plain_asks_fold_their_words(manager):
     text = ownertext.ask('Dana Whitfield', 'please ' * 200, group='Book Club',
                          would='Blatbot would read the club Drive and send email')
     rest, markup = askcard.deliverable(text, 12, 'telegram')
-    assert rest == 'Dana Whitfield, Book Club'
+    assert telegram.visible(rest).startswith('Dana Whitfield, Book Club')
+    assert 'Blatbot would read the club Drive and send email.' in rest
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
     assert _labels(markup) == ['Run', 'Skip', 'Edit']
     q = ownertext.ask('Dana Whitfield', 'words', note='Which day works? ' * 40)
     rest, markup = askcard.deliverable(q, 13, 'telegram', answer=True)
@@ -253,6 +261,40 @@ def test_trigger_is_the_asking_messages_not_a_transcript(manager):
     req = _chat_req(manager, item)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
     rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
-    assert rest == 'Telegram Example Team Chat — checking now'
+    assert rest.startswith('Telegram Example Team Chat — checking now')
+    assert '↩ Dana Whitfield: did this work for Pete?' in rest
+    assert len(rest) <= askcard.CARD_REST_LIMIT
     assert 'did this work for Pete?' not in askcard.full_text(card)
     assert 'photo' not in rest and 'Understood' not in rest and 'respond within' not in rest
+
+
+def test_group_trigger_names_chat_unless_headline_already_does(manager):
+    item = {**CHAT_ITEM, 'title': 'Mark Morrison: who has moved the needle most for outbound in the last 2 weeks?',
+            'detail': 'Corgi NYC Team Chat\n[14:05] Mark Morrison: who has moved the needle most for outbound?'}
+    req = _chat_req(manager, item)
+    trig = askcard.trigger(req, manager)
+    for header, expected in [
+        ('Build outbound report', '↩ Mark Morrison in Corgi NYC Team Chat:'),
+        ('Telegram Corgi NYC Team Chat', '↩ Mark Morrison:')]:
+        line = askcard._trigger_line(trig, header, opened=False)
+        assert line.startswith(expected)
+        assert 'who has moved the needle most for outbound' in line
+        assert line.count('Corgi NYC Team Chat') == (0 if header.startswith('Telegram') else 1)
+    card = _card(manager, req, 'mcp__host__start_agent', {'brief': 'Report on outbound movers.', 'repo': 'outbound'})
+    rest, _ = askcard.deliverable(card, req.id, 'telegram')
+    assert '↩ Mark Morrison in Corgi NYC Team Chat: who has moved the needle most for outbound' in telegram.visible(rest)
+    assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
+
+
+def test_headline_preserves_and_bounds_trigger_without_repeating_action():
+    head = 'Build outbound report'
+    trigger = ownertext.TRIGGER + askcard._i('↩ Mark Morrison in Corgi NYC Team Chat: ' + 'outbound ' * 90 + ' · Thu 12/10 3:06 PM')
+    card = askcard._b('outbound') + '\n\n' + head + '\n\n' + trigger
+    rest = askcard.with_headline(head, card)
+    shown = telegram.visible(rest)
+    assert shown.startswith(head)
+    assert shown.count(head) == 1
+    assert '↩ Mark Morrison in Corgi NYC Team Chat: outbound' in shown
+    assert shown.endswith(' · Thu 12/10 3:06 PM')
+    assert len(shown) <= askcard.CARD_REST_LIMIT
+    assert askcard.with_headline(head, rest) == rest
