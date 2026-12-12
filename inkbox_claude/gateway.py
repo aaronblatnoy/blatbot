@@ -2492,7 +2492,7 @@ class InkboxGateway:
                 from .gate import replystyle
                 out = await replystyle.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
-            if str(tap.get("data") or "").startswith(("follow:", "which:", "whichs:", "control:")):
+            if str(tap.get("data") or "").startswith(("follow:", "which:", "whichs:", "control:", "code:")):
                 from .gate import followbuttons
                 out = await followbuttons.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})

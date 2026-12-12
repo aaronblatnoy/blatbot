@@ -3360,6 +3360,17 @@ class GateSessionManager:
             if route and route.get("mode"):
                 s.mode = str(route["mode"])
                 s.reply_meta = dict(route.get("meta") or {})
+                owner_tg = str(getattr(self, "approver_telegram_id", "") or "")
+                if (s.mode == "telegram" and owner_tg and chat_id == f"tg:{owner_tg}"
+                        and s.reply_meta.get("sender") == f"telegram:{owner_tg}"
+                        and not knowledge.meta_is_group(s.reply_meta)):
+                    # The stored route keeps no Telegram user id, so after a restart his own private
+                    # chat did not count as his: an interrupted request of his was reported there
+                    # with no Try again (2026-12-12 04:44). A private chat's id is its one member's
+                    # user id, set by Telegram, and the stored sender is the id Telegram stamped on
+                    # his last message there.
+                    s.reply_meta.setdefault("telegram_user_id", owner_tg)
+                    s.reply_meta.setdefault("telegram_chat_id", owner_tg)
             self.sessions[chat_id] = s
         return s
 
@@ -4048,7 +4059,7 @@ class GateSessionManager:
                     logger.info("[gate] reported interrupted scheduled request #%s", req.id)
                     continue
                 failed = self.store.get_request(req.id) or req
-                line = wording.failure_message(req.summary, failed.status or {})
+                line = wording.failure_message(wording.plain_title(self.store, failed), failed.status or {})
                 session = self.get(req.chat_id)
                 note = f"Task #{req.id} failed: {req.summary}\nResult:\ninterrupted by a restart"
                 if not await session.notify_failure(line, note, inbound_id=req.inbound_id):

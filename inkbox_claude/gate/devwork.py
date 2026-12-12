@@ -88,6 +88,7 @@ class DevResult:
     finding: str = ""
     proof: dict = field(default_factory=dict)
     detail: str = ""     # the end of the agent's own report, for whoever carries a finding on
+    timed_out: bool = False   # stopped at the time limit (codework offers no Try again then)
 
     def line(self) -> str:
         if self.ok:
@@ -522,7 +523,7 @@ def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any],
         logger.warning("[dev] no PR; log %s", log_path)
         err = "it ended without opening a PR"
     logger.warning("[dev] not merged: %s", err)
-    return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds)
+    return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds, timed_out=bool(timed_out))
 
 
 def deploy_line(text: str) -> str:

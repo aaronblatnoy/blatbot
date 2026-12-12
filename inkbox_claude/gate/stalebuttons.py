@@ -1,10 +1,10 @@
 """An action button dies with the action it offered.
 
 Every inline button the gate sends on Telegram is either an ACTION (an offer, a failure follow-up, a
-"which one" choice, the usage-limit notice, a Stop control: ``offer:``, ``follow:``, ``which:``,
-``whichs:``, ``limit:``, ``control:``) or not (More / Less, a link, an ask card's own buttons, which
-gate/askcard.py settles itself). When an action is taken, by tapping its button or any other way, the
-message must stop offering it, in two places at once:
+"which one" choice, the usage-limit notice, a Stop control, Try again on a code change that did not reach
+a PR: ``offer:``, ``follow:``, ``which:``, ``whichs:``, ``limit:``, ``control:``, ``code:``) or not (More /
+Less, a link, an ask card's own buttons, which gate/askcard.py settles itself). When an action is taken,
+by tapping its button or any other way, the message must stop offering it, in two places at once:
 
 * on Telegram, where the message is edited to keep its words and its non-action buttons;
 * in the outbox row's ``meta_json["telegram_buttons"]``, the stored copy that More / Less
@@ -30,7 +30,7 @@ from . import replystyle
 
 logger = logging.getLogger(__name__)
 
-ACTION = re.compile(r"^(?:offer|follow|which|whichs|limit|control):")
+ACTION = re.compile(r"^(?:offer|follow|which|whichs|limit|control|code):")
 _locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 _tasks: set = set()
 

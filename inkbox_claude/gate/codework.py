@@ -437,12 +437,22 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
             except Exception:
                 logger.warning("[code] #%s could not carry the finding on", req_id, exc_info=True)
         manager.task_note(fresh, "failed", f"Code change in {slug} did not reach a PR: {result.error}")
+        # Everything Try again needs to start this same change again is kept on the request, so the
+        # button still works after a restart (retry below).
+        fresh = manager.store.get_request(req_id) or fresh
+        code = {**((fresh.status or {}).get("code") or {}), "repo": slug, "change": change, "state": "failed",
+                "error": result.error, "failed_at": time.time(), "branch": branch, "note": note, "hop": hop,
+                "timed_out": bool(getattr(result, "timed_out", False))}
+        manager.store.set_state(req_id, fresh.state, status={**(fresh.status or {}), "code": code})
         tail = f" {result.pr_url}" if result.pr_url else ""
         reason = whole(result.error).rstrip(".")
-        from . import ownerroute
+        from . import ownerroute, wording
+        # Named by its request, like every other failure line, so two of them are never the same line.
+        title = wording.plain_title(manager.store, fresh)
         # On his updates chat unless it answers what he just wrote in his own chat.
-        await manager.send_to_approver(f"The change in {slug} did not reach a PR: {reason}.{tail}",
-                                       unprompted=ownerroute.unprompted(manager, fresh))
+        await manager.send_to_approver(f"{title} didn't reach a PR — {reason}.{tail}",
+                                       unprompted=ownerroute.unprompted(manager, fresh),
+                                       buttons=retry_buttons(req_id, code))
         return
     summary = " ".join((result.summary or "").split()).rstrip(".")
     status = {**(fresh.status or {}),
@@ -477,6 +487,43 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     if backend_only:
         status["proof"] = {"nonvisual": evidence["nonvisual"]}
     await manager.ask_confirmation(fresh, status)
+
+
+RETRY_DATA = "code:{}:retry"
+
+
+def retry_buttons(req_id: int, code: Dict[str, Any]) -> list:
+    """Try again on a code change that did not reach a PR: the same change, started again by a tap
+    (followbuttons, owner only, in his private chat). None after a timeout, as for any failure
+    (wording.failure_buttons); a coding agent asks nobody, so there is no refusal to respect."""
+    if (code or {}).get("timed_out"):
+        return []
+    return [[{"text": "Try again", "callback_data": RETRY_DATA.format(int(req_id))}]]
+
+
+def can_retry(req: Any) -> bool:
+    """The code change of `req` failed, is not running again already, and is recent enough to retry."""
+    from . import wording
+    if req is None or getattr(req, "state", "") in ("rejected", "cancelled", "stopped") or busy(req.id):
+        return False
+    code = (req.status or {}).get("code") or {}
+    return (code.get("state") == "failed" and bool(code.get("repo")) and bool(code.get("change"))
+            and not patient_repo(str(code["repo"]))
+            and wording.within_retry_window(code.get("failed_at"), time.time()))
+
+
+def retry(manager: Any, req: Any) -> bool:
+    """Try again: the same change in the same repo (and, for a revision, the same branch and note),
+    started again exactly as it was. False when there is nothing it could still start."""
+    if not can_retry(req):
+        return False
+    code = (req.status or {}).get("code") or {}
+    from . import agentmux
+    session = agentmux.reserve("code", req.id)
+    launch(manager, req.id, str(code["repo"]), str(code["change"]), branch=str(code.get("branch") or ""),
+           note=str(code.get("note") or ""), session=session, hop=int(code.get("hop") or 0))
+    logger.info("[code] #%s trying the change in %s again (tmux %s)", req.id, code["repo"], session)
+    return True
 
 
 def would_line(args: Dict[str, Any]) -> str:
