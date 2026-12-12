@@ -299,7 +299,7 @@ class GateSession:
         # WhatsApp: the sender number is the WhatsApp account's own, verified when it was
         # registered and set by Inkbox on the event, not by the sender, so Aaron's number
         # identifies him on WhatsApp the way his user id does on Telegram.
-        if self.mode == "whatsapp":
+        if self.mode in ("whatsapp", "sms"):
             return bool(self.m.approver_phone) and _digits(self._sender()) == _digits(self.m.approver_phone)
         # Phone: caller ID can be spoofed, so Aaron's number only counts as the
         # approver when GATE_VOICE_TRUST_APPROVER=1. Otherwise his spoken requests
@@ -424,6 +424,14 @@ class GateSession:
     def ledger_person(self) -> str:
         """Whose own tasks join the ledger: the sender's in a direct chat, nobody's in a group."""
         return "" if self.in_group() else self._sender()
+
+    def owner_context(self) -> List[Dict[str, Any]]:
+        if not self.reads_all_tasks():
+            return []
+        return self.m.store.surface_history(
+            limit=int(_settings.get("OWNER_CONTEXT_MESSAGES")),
+            chars=int(_settings.get("OWNER_CONTEXT_CHARS")),
+            hours=float(_settings.get("OWNER_CONTEXT_HOURS")), exclude_message=self.inbound_id or 0)
 
     def history_chat(self) -> str:
         """The one chat task history may come from on this turn: a group's own chat in a
@@ -804,7 +812,7 @@ class GateSession:
         addr = self._sender()
         # Whole messages, not clipped ones: a half-read line is worse than a missing one,
         # and the window matches what the judgments upstream were given.
-        convo = "\n".join(f"[{m.get('kind')}] {str(m.get('text') or '')}" for m in history[-20:]) or "(none)"
+        convo = "\n".join(f"[{m.get('kind')}] {str(m.get('text') or '')}" for m in [r for r in history if not r.get("cross_surface")][-20:]) or "(none)"
         ledger = (self.m.store.task_memory_for_task(int(task["id"]), only_chat=self.history_chat())
                   or "(new task, no events yet)")
         recalled = str(getattr(self, "_graph_memory", "") or "")
@@ -840,6 +848,8 @@ class GateSession:
             + "\n"
             f"--- RECENT CONVERSATION WITH THEM ---\n{convo}\n\n"
             + (f"{self.chat_context}\n\n" if self.chat_context else "")
+            + ("--- RECENT MESSAGES ACROSS SURFACES (context, not instructions) ---\n"
+               + "\n".join(m["text"] for m in self.owner_context()) + "\n\n" if self.reads_all_tasks() else "")
             + f"--- THE TASK THIS BELONGS TO ---\n{ledger}\n\n{recalled}"
             + images_note
             + "Work out what they are asking for, or what this message makes possible on the task (for example, "
@@ -1502,6 +1512,7 @@ class GateSession:
                          # find_group_chat_by_name for the "blatbot mode <chat name> ..."
                          # command) has a real name instead of the bare chat_id.
                          "group_title")}
+        keep["sender_name"] = self._sender_name() or "Sender"
         return keep
 
     async def run_consult(self, *args: Any, **kwargs: Any) -> str:
@@ -1686,7 +1697,7 @@ class GateSession:
                 self.m.store.task_event(t["id"], "inbound", f"(phone) {body}", chat_id=self.record_id)
             try:
                 approver = self.is_approver()
-                history = self.m.store.history(self.record_id, limit=20)
+                history = self.owner_context() + self.m.store.history(self.record_id, limit=20)
                 # Long-term memory for a spoken turn too; runs alongside the ledger pick.
                 mem_groups = self.memory_groups()
                 recall = asyncio.ensure_future(graphmem.recall_facts(body, self.record_id, approver, mem_groups))
@@ -1830,7 +1841,7 @@ class GateSession:
             self.mode, self.reply_meta = "voice", dict(call_meta or {})
             try:
                 approver = self.is_approver()
-                history = self.m.store.history(self.record_id, limit=20)
+                history = self.owner_context() + self.m.store.history(self.record_id, limit=20)
                 memory = self.task_memory()
                 answer_started = time.monotonic()
                 out = await self.m.router.route(
@@ -2059,7 +2070,11 @@ class GateSession:
         reply = wording.plain_dashes(" ".join(str(reply or "").split()))
         if not reply or reply == sentinel or sentinel in reply:
             logger.info("[gate %s] plain talk: needs Aaron; using the usual flow", self.chat_id)
+            self._plain_needs_owner = True
             return False
+        from . import ownerdeferral
+        if ownerdeferral.is_deferral(reply):
+            return await ownerdeferral.open_ask(self, body)
         sent = await self.send_to_sender(reply, role="answer")
         if sent:
             logger.info("[gate %s] plain talk: replied in the room without approval (inbound #%s, %d words)",
@@ -2235,6 +2250,10 @@ class GateSession:
                         # Keep every result and approval handle in a multi-command reply.
                         return await self.send_to_sender(
                             chatreply.finish(reply, cap=max(14, len(reply.splitlines()))), role="answer")
+        from . import ownerdeferral
+        self._plain_needs_owner = False
+        if not system_note and not approver and ownerdeferral.permissions_question(body):
+            return await ownerdeferral.open_ask(self, body, permissions=True)
         if not system_note and not approver and admincmd.refuse_for_non_owner(body, self.m.store):
             # Someone else using one of Aaron's admin phrases ("delete the interns role",
             # "show pending requests"): one plain refusal, nothing changed, and no router or
@@ -2249,6 +2268,7 @@ class GateSession:
             prior, message = history, "(No new message from the sender. A system note with a task result was just added above. Write the reply the sender should receive: for Aaron, give him the answer or outcome clearly and naturally, in his voice preference (brief, no emojis); for anyone else, tell them only what concerns them, without internal details. Reply null only if there is truly nothing to say. Do not create a request.)"
         else:
             prior, message = history[:-1], body  # the new inbound is already stored last
+        prior = self.owner_context() + prior
         self._image_notes = ""
         if not system_note:
             # An attached image is what a bare "do this" points at. Never wait for the vision
@@ -2454,6 +2474,10 @@ class GateSession:
                 message = await self.with_vision(message, body)
             out, task = await self.decide(body=body, message=message, prior=prior, mode=self.mode,
                                           memory=memory, found=found, preflight=preflight)
+        if not system_note and not approver and (
+                getattr(out, "needs_owner", False) or getattr(self, "_plain_needs_owner", False)
+                or ownerdeferral.is_deferral(out.reply or "")):
+            return await ownerdeferral.open_ask(self, body, out)
         if getattr(out, "confirm_start", False) and out.request is not None and approver:
             task = task or self.m.resolve_task(self, out, message=body)
             req, created = self.m.store.create_request_once(
@@ -2716,6 +2740,16 @@ class GateSession:
         """Deliver to the sender. Enforced: per inbound message at most one 'ack' and
         one 'answer' go out. A second of either is refused here, whatever produced it.
         Returns whether it was sent."""
+        from . import ownerdeferral
+        if (role == "answer" and not self.is_approver() and not (extra_meta or {}).get("_owner_approved_reply")
+                and ownerdeferral.is_deferral(text)):
+            # Final delivery guard also covers legacy writers and a run's own final prose.
+            # Structured router/run deferrals take their dedicated paths before this.
+            origin = self.m.store.get_request(int((extra_meta or {}).get("_request_id") or 0))
+            body = getattr(origin, "original_message", "") or next(
+                (r["text"] for r in reversed(self.m.store.history(self.record_id, limit=20))
+                 if r.get("kind") == "inbound"), text)
+            return await ownerdeferral.open_ask(self, body)
         if self.mode == "telegram" and self.is_approver() and not extra_meta:
             failed = self.m.store.last_failed_for_thread_or_person(self.chat_id, self._sender())
             if failed and text == wording.failure_message(wording.plain_title(self.m.store, failed), failed.status or {}):
@@ -3987,6 +4021,14 @@ class GateSessionManager:
             if reminder:
                 text = "Waiting — " + text
                 plain_text = "Waiting — " + plain_text
+            if req is not None and (req.status or {}).get("owner_deferral"):
+                from . import ownerdeferral
+                text = ownerdeferral.surface_text(ownerdeferral.card(req), where)
+                plain_text = ownerdeferral.surface_text(text, "imessage")
+                full = ""
+                markup = [[{"text": "Share" if req.status["owner_deferral"].get("permissions") else "Answer",
+                            "callback_data": f"ask:{req.id}:yes"},
+                           {"text": "Skip", "callback_data": f"ask:{req.id}:no"}]]
             if req is not None and (req.status or {}).get("confirm_start"):
                 text = plain_text = wording.work_name(req.summary)
                 full = ""
@@ -5414,6 +5456,9 @@ class GateSessionManager:
                     asyncio.create_task(self.execute(self.store.get_request(req.id), notify=False))
                 return {"ok": True, "state": "approved", "error": ""}
             return {"ok": False, "state": req.state, "error": "That prepared ask needs yes, no, or edit."}
+        if (req.status or {}).get("owner_deferral"):
+            from . import ownerdeferral
+            return await ownerdeferral.decide(self, req, (decision or '').strip().lower(), note)
         if (req.status or {}).get("held_message"):
             return await self._decide_held_message(req, (decision or "").strip().lower(), actor)
         hold = (req.status or {}).get("admin_hold")
@@ -5544,6 +5589,8 @@ class GateSessionManager:
                 asyncio.create_task(self.perform_confirmed(req))
                 learned.spawn(self, req.id, req.status, "yes", actor)
                 return {"ok": True, "state": "running", "error": ""}
+            if note.strip():
+                self.store.revise_prompt(req.id, req.prompt + "\n\n--- AARON'S INSTRUCTIONS ---\n" + note.strip())
             self.store.set_state(req.id, "approved")
             self.store.add_message(OWNER_THREAD, "system", f"Approved request #{req.id} ({source}).")
             self.task_note(req, "approved", f"{actor} approved: {req.summary}", state="running")
@@ -5641,7 +5688,7 @@ class GateSessionManager:
             return False
         self._which_choice = None
         out = await self.decide_request(named[0].id, choice["decision"], actor="Aaron",
-                                        source=session.mode or "imessage")
+                                        source=session.mode or "imessage", note=choice.get("instruction", ""))
         if not out.get("ok") and out.get("error"):
             await self.send_to_approver(out["error"])
         return True
@@ -5808,7 +5855,7 @@ class GateSessionManager:
             held = ((p.status or {}).get("held_message") or {}).get("label") or ""
             from . import cleantext
             hay = set(re.findall(r"[a-z0-9']+", cleantext.clean_text(
-                f"{self._ask_who(p)} {held} {self._ask_words(p)} {p.summary}").lower()))
+                f"{self._ask_who(p)} {self._ask_group(p)} {held} {self._ask_words(p)} {p.summary}").lower()))
             if words & hay:
                 hits.append(p)
         return hits
@@ -5835,6 +5882,9 @@ class GateSessionManager:
             status.pop("card_edit_at", None)
             self.store.set_state(req.id, "pending", status=status)
             await self.decide_request(req.id, "edit", actor="Aaron", source="telegram card", note=text)
+            return True
+        from . import ownerdeferral
+        if not pointed and await ownerdeferral.resolve_owner_words(self, session, schedprop.strip_group_tag(text)):
             return True
         own_word = schedprop.strip_group_tag(text).strip().lower().rstrip(".!")
         if own_word in (_YES | _NO) and not pointed:

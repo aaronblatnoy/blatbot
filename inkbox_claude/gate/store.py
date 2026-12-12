@@ -1065,6 +1065,7 @@ class Store:
             self._db.execute("CREATE INDEX IF NOT EXISTS run_messages_request ON run_messages(request_id, message_id)")
             # Failure metadata is additive for both existing SQLite and Postgres stores.
             for table, columns in {
+                "messages": {"context_json": "TEXT NOT NULL DEFAULT '{}'"},
                 "schedules": {"failure_reset_at": "DOUBLE PRECISION NOT NULL DEFAULT 0",
                               "retry_at": "DOUBLE PRECISION"},
                 "schedule_runs": {"failure_class": "TEXT NOT NULL DEFAULT ''",
@@ -1104,6 +1105,7 @@ class Store:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN display_title TEXT NOT NULL DEFAULT ''")
             if not self._is_pg and "title_by" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tasks)")}:
                 self._db.execute("ALTER TABLE tasks ADD COLUMN title_by TEXT NOT NULL DEFAULT ''")
+            self._db.execute("CREATE INDEX IF NOT EXISTS messages_recent ON messages(created_at DESC, id DESC)")
             self._db.execute("CREATE INDEX IF NOT EXISTS requests_task_latest ON requests(task_id, id DESC)")
             self._db.commit()
             # A failed inbox upgrade must still leave the gate able to take messages.
@@ -2153,10 +2155,16 @@ class Store:
         from ..logredact import mask_credentials
         text = mask_credentials(text)
         with self._lock:
+            route = self._db.execute("SELECT meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()
+            meta = json.loads(route['meta_json'] or '{}') if route else {}
+            contact = meta.get('contact') or {}
+            name = (contact.get('name') or '') if isinstance(contact, dict) else ''
+            context = {'chat': meta.get('group_title') or meta.get('subject') or meta.get('sender_name') or name or 'Direct chat',
+                       'speaker': meta.get('sender_name') or name or ('Aaron' if chat_id == 'owner' else 'Sender')}
             cur = self._db.execute(
-                "INSERT INTO messages(chat_id,kind,mode,text,created_at,reply_to,role,schedule_id) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (chat_id, kind, mode, text, time.time(), reply_to, role, schedule_id),
+                "INSERT INTO messages(chat_id,kind,mode,text,created_at,reply_to,role,schedule_id,context_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (chat_id, kind, mode, text, time.time(), reply_to, role, schedule_id, json.dumps(context)),
             )
             self._db.commit()
             message_id = int(cur.lastrowid)
@@ -3635,6 +3643,43 @@ class Store:
                 (chat_id, limit),
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    def surface_history(self, *, limit: int = 40, chars: int = 6000,
+                        hours: float = 24, exclude_chat: str = "", exclude_message: int = 0) -> List[Dict[str, Any]]:
+        """Recent raw messages from existing chat logs. Caller MUST authorize the owner."""
+        from inkbox_claude.instance import ASSISTANT
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT m.*, t.meta_json FROM messages m LEFT JOIN threads t ON t.chat_id=m.chat_id "
+                "WHERE m.kind IN ('inbound','outbound') AND m.created_at>=? AND m.chat_id<>? AND m.id<>? "
+                "ORDER BY m.created_at DESC,m.id DESC LIMIT ?",
+                (time.time() - max(0, hours) * 3600, exclude_chat, exclude_message, max(0, limit))).fetchall()
+            result = []
+            used = 0
+            for raw in rows:
+                row = dict(raw)
+                meta = json.loads(row.get("meta_json") or "{}")
+                context = json.loads(row.get('context_json') or '{}')
+                if row['kind'] == 'inbound' and not context:
+                    event = self._db.execute(
+                        "SELECT meta_json FROM inbox_events WHERE chat_id=? AND body=? AND created_at>=? "
+                        "ORDER BY ABS(created_at-?) LIMIT 1",
+                        (row['chat_id'], row['text'], row['created_at'] - 300, row['created_at'])).fetchone()
+                    if event:
+                        meta = {**meta, **json.loads(event['meta_json'] or '{}')}
+                mode = row.get('mode') or 'chat'
+                surface = {'telegram': 'Telegram', 'imessage': 'iMessage', 'sms': 'SMS',
+                           'whatsapp': 'WhatsApp', 'email': 'Email', 'console': 'Console'}.get(mode, mode.title())
+                contact = meta.get('contact') or {}
+                name = (contact.get('name') or ' '.join(str(contact.get(k) or '') for k in ('given_name', 'family_name')).strip()) if isinstance(contact, dict) else ''
+                chat = context.get('chat') or meta.get('group_title') or meta.get('chat_name') or meta.get('subject') or meta.get('sender_name') or name or 'Direct chat'
+                speaker = ASSISTANT if row['kind'] == 'outbound' else (context.get('speaker') or meta.get('sender_name') or meta.get('from_name') or name or 'Sender')
+                line = f"[{surface} · {chat}] {speaker}: {row['text']}"
+                if used + len(line) + 1 > chars:
+                    break  # keep a contiguous window of whole messages
+                used += len(line) + 1
+                result.append({**row, 'text': line, 'cross_surface': True})
+        return list(reversed(result))
 
     # -- threads that span conversations (an email thread with several senders) --
     def thread_root(self, *, message_id: str = "", in_reply_to: str = "", references: Optional[List[str]] = None) -> str:

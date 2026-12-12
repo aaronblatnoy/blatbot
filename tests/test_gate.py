@@ -1075,7 +1075,8 @@ def test_jev_first_stranger_request_waits_for_aaron(tmp_path):
     r = m.store.get_request(1)
     assert r.state == "pending" and r.scopes == ["calendar"]
     assert m.router.calls[-1]["action"] is True
-    assert any(s[2] == "imessage" and "\n" not in s[1] and (s[3] or {}).get("ask_request_id") == 1
+    assert any(s[2] == "imessage" and "can we chat tue 6pm?" in s[1]
+               and "If allowed" in s[1] and (s[3] or {}).get("ask_request_id") == 1
                for s in sent)
 
 

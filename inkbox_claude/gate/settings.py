@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 # name, kind, default, group, label, help
 KNOBS: List[Dict[str, Any]] = [
+    {"name": "OWNER_CONTEXT_MESSAGES", "kind": "number", "default": 40, "min": 0, "max": 200, "group": "Speaking", "label": "Owner context message limit", "help": "Recent messages across surfaces, private owner turns only."},
+    {"name": "OWNER_CONTEXT_CHARS", "kind": "number", "default": 6000, "min": 0, "max": 30000, "group": "Speaking", "label": "Owner context character limit", "help": "Recent messages across surfaces, private owner turns only."},
+    {"name": "OWNER_CONTEXT_HOURS", "kind": "number", "default": 24, "min": 0, "max": 168, "group": "Speaking", "label": "Owner context hours", "help": "Recent messages across surfaces, private owner turns only."},
+
     {"name": "GATE_FEEDS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Watch for new events", "help": "Read connected systems and flag important changes."},
     {"name": "FEED_POLL_SECONDS", "kind": "number", "default": 300, "min": 60,

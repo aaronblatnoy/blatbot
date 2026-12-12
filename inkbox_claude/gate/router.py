@@ -207,6 +207,8 @@ class RouterOutput(BaseModel):
     # from them, what stays unknown. Never sent; it makes the reply a conclusion
     # instead of a list of hedges.
     reasoning: Optional[str] = None
+    needs_owner: bool = False
+    owner_action: Optional[str] = None
     confirm_start: bool = False
     reply: Optional[str] = None
     request: Optional[RouterRequest] = None
@@ -264,7 +266,9 @@ class Router:
             "Available task scopes (choose the minimal set):\n"
             f"{scope_lines}\n\n"
             "Respond with ONLY a JSON object, no prose, of the form:\n"
-            '{"reasoning": string or null, "reply": string or null, "request": null or {"prompt": string, "scopes": [string], "summary": string, "counterpart": string or null}, "schedule": null or {"title": string, "prompt": string, "cadence_kind": "once"|"every"|"daily"|"weekdays"|"weekly"|"cron", "cadence": object, "timezone": IANA timezone or null, "report_every_time": true|false|null, "until": ISO date or null, "scopes": [string], "start_now": true|false, "start_at": ISO local datetime or null, "stop_when": string or null}, "schedule_command": null or {"action": "list"|"last"|"change"|"pause"|"resume"|"run_now"|"stop"|"add_capability"|"approve"|"reject", "target": string or null, "changes": object}, "access_command": null or {"action": string, "person": string or null, "role": string or null, "abilities": string or null, "chat": string or null, "mode": string or null, "setting": string or null, "value": string or null}}\n'
+            '{"needs_owner": boolean, "owner_action": string or null, "reasoning": string or null, "reply": string or null, "request": null or {"prompt": string, "scopes": [string], "summary": string, "counterpart": string or null}, "schedule": null or {"title": string, "prompt": string, "cadence_kind": "once"|"every"|"daily"|"weekdays"|"weekly"|"cron", "cadence": object, "timezone": IANA timezone or null, "report_every_time": true|false|null, "until": ISO date or null, "scopes": [string], "start_now": true|false, "start_at": ISO local datetime or null, "stop_when": string or null}, "schedule_command": null or {"action": "list"|"last"|"change"|"pause"|"resume"|"run_now"|"stop"|"add_capability"|"approve"|"reject", "target": string or null, "changes": object}, "access_command": null or {"action": string, "person": string or null, "role": string or null, "abilities": string or null, "chat": string or null, "mode": string or null, "setting": string or null, "value": string or null}}\n'
+            "- needs_owner: true whenever a non-owner must wait for Aaron to check, decide, disclose, approve or authorize anything, including permission/role questions. Set this even if no tools are needed.\n"
+            "- owner_action: a short plain description of what you would do if he allows it. A deferral MUST set needs_owner=true; never merely refuse and offer to check later.\n"
             "- reply: what to send back to the sender now, or null to send nothing.\n"
             "- request.counterpart: the email (preferred), phone, or full name of the person the task is\n"
             "  about, when it concerns someone other than the sender; null otherwise.\n"

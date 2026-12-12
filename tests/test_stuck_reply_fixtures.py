@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -249,6 +251,10 @@ async def test_combined_scenario_chat_reply(env, monkeypatch):
 
 
 def test_cluster_disappears_from_stuck_after_its_reset_time_passes(env, monkeypatch):
+    # These are same-day fixtures; running the suite after midnight must not
+    # silently turn the prior hour's completed work into yesterday's work.
+    noon = datetime.now(ZoneInfo("America/New_York")).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+    monkeypatch.setattr(time, "time", lambda: noon)
     store, manager = env
     start = time.time() - 600
     reset_epoch = _minute_rounded(start + 600)

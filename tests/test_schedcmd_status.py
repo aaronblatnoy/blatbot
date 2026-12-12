@@ -10,6 +10,8 @@ GateSession.decide() itself on both the graph and legacy paths."""
 from __future__ import annotations
 
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 
 import pytest
@@ -225,7 +227,11 @@ async def test_nothing_stuck(env):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_today_lists_finished_things_newest_first(env):
+async def test_today_lists_finished_things_newest_first(env, monkeypatch):
+    # These are same-day fixtures; running the suite after midnight must not
+    # silently turn the prior hour's completed work into yesterday's work.
+    noon = datetime.now(ZoneInfo("America/New_York")).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+    monkeypatch.setattr(time, "time", lambda: noon)
     store, manager, task_id = env
     s1 = store.create_schedule(
         chat_id="owner", task_id=task_id, title="Morning brief", prompt="p", kind="daily",
@@ -251,10 +257,14 @@ async def test_today_lists_finished_things_newest_first(env):
 
 
 @pytest.mark.asyncio
-async def test_today_normalizes_a_first_person_result_and_excludes_a_failed_run(env):
+async def test_today_normalizes_a_first_person_result_and_excludes_a_failed_run(env, monkeypatch):
     """A failed run belongs under Stuck, never also under Done today, and a
     complete run's own first-person text is never shown as the scheduler's
     own words."""
+    # These are same-day fixtures; running the suite after midnight must not
+    # silently turn the prior hour's completed work into yesterday's work.
+    noon = datetime.now(ZoneInfo("America/New_York")).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+    monkeypatch.setattr(time, "time", lambda: noon)
     store, manager, task_id = env
     s1 = store.create_schedule(
         chat_id="owner", task_id=task_id, title="Morning brief", prompt="p", kind="daily",
