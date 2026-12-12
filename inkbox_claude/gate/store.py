@@ -1950,7 +1950,7 @@ class Store:
             return None
         with self._lock:
             row = self._db.execute(
-                "SELECT id,kind,meta_json,sent_at,target FROM outbox WHERE provider_message_id=? "
+                "SELECT id,kind,meta_json,sent_at,target,text FROM outbox WHERE provider_message_id=? "
                 "ORDER BY id DESC LIMIT 1", (str(provider_message_id).strip(),)).fetchone()
             return dict(row) if row else None
 
