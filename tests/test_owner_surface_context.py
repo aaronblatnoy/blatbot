@@ -31,7 +31,7 @@ def seed(m):
     return s
 
 
-@pytest.mark.parametrize('mode', ['telegram', 'imessage', 'sms', 'whatsapp', 'console'])
+@pytest.mark.parametrize('mode', ['telegram', 'imessage', 'whatsapp', 'console'])
 def test_owner_router_and_run_receive_other_surfaces(tmp_path, mode):
     m, _ = _manager(tmp_path, '')
     seed(m)
@@ -49,6 +49,23 @@ def test_owner_router_and_run_receive_other_surfaces(tmp_path, mode):
         assert '[Telegram · Corgi NYC Team Chat]' in prompt
         assert 'The launch is Friday.' in prompt
     asyncio.run(go())
+
+
+def test_a_text_from_the_owners_number_is_not_the_owner_and_sees_no_other_chats(tmp_path):
+    """An SMS sender number can be spoofed, so SMS is never an owner surface. This case was in the
+    list above for one night (2026-12-12), which handed every chat's recent messages, and approval
+    power, to whoever texts from Aaron's number."""
+    m, _ = _manager(tmp_path, '')
+    seed(m)
+    m.router.next = RouterOutput(reply='Hello.')
+    session, meta = owner_surface(m, 'sms')
+    asyncio.run(session.handle_inbound('What did Mark say?', 'sms', meta))
+    assert not session.is_approver()
+    assert session.owner_context() == []
+    raw = str(m.router.calls[-1]['history'])
+    assert 'launch' not in raw and 'Corgi NYC' not in raw
+    prompt = session.build_task_prompt('Tell me', [], m.store.create_task('private'))
+    assert 'launch' not in prompt and 'ACROSS SURFACES' not in prompt
 
 
 @pytest.mark.parametrize('owner_in_group', [False, True])
