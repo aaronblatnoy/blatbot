@@ -808,6 +808,12 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _send_message(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await outcomes.send_message(args, manager, request, outcome_log)}]}
 
+    from . import proof
+
+    @tool("send_proof", proof.DESCRIPTION, proof.SCHEMA)
+    async def _send_proof(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await proof.send(args, manager, request, outcome_log)}]}
+
     @tool("react_message", outcomes.REACT_DESCRIPTION, outcomes.REACT_SCHEMA)
     async def _react_message(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await outcomes.react_message(args, manager, request)}]}
@@ -1026,7 +1032,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _host_status, _set_followup, _cancel_followup, _request_access,
-             _send_message, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron, _state_why,
+             _send_message, _send_proof, _react_message, _nothing_to_send, _where_to_reach, _ask_aaron, _state_why,
              _vault_search, _vault_read, _vault_list, _memory_search,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,

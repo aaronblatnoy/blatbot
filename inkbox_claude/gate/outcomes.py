@@ -574,6 +574,8 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         if group and (request.status or {}).get("followup_id") and log is not None and log.get("sends"):
             return "A follow-up posts at most one message to a group. End the run."
     meta = dict(dest["meta"])
+    if dest["owner"]:
+        meta["_request_id"] = request.id
     if card_meta is not None:
         if not dest["owner"]:
             return "A card goes only to Aaron."

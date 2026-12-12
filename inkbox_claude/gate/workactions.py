@@ -379,7 +379,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
             return {"ok": False, "error": "Another dev task is already running."}
         result = await devwork.run(ask, req_id=req.id)
         line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
-        return {"ok": result.ok, "summary": line, "error": result.error, "files": []}
+        return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
     work = workers.prepare(brief)
     saved = {**(req.status or {}), "agent_work": work.as_dict()}
     manager.store.set_state(req.id, "running", status=saved)

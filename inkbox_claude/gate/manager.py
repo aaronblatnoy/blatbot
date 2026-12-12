@@ -1998,6 +1998,21 @@ class GateSession:
             try:
                 result = await devwork.run(dev, session=session)
                 line = result.line()
+                if result.ok:
+                    from types import SimpleNamespace
+                    from . import proof
+                    evidence = getattr(result, "proof", None) or {}
+                    view = SimpleNamespace(original_message=dev.task, prompt="", status={"code": {}, "proof": evidence})
+                    if evidence.get("images"):
+                        await self.m.send(chat_id, "<b>Build proof</b>\nThe result is shown here.", mode,
+                                          {**meta, "generated_images": evidence["images"],
+                                           "generated_videos": evidence.get("videos", []),
+                                           "photo_caption": True, "_build_proof": True}, record=False)
+                    # A typed dev command is always code work, including requests with terse names.
+                    view.status["code"] = {"repo": dev.slug}
+                    if proof.missing(view):
+                        line, buttons = proof.pending(view)
+                        meta.update(buttons)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[gate %s] dev work crashed", chat_id)
                 line = devwork.plain_failure("it stopped before it finished")
@@ -2886,7 +2901,7 @@ class GateSession:
             body = (text or "").strip()
             if not body:
                 return False
-            if self.is_approver() and re.search(r"usage limit|apply (?:the )?credits", body, re.I):
+            if self.is_approver() and re.search(r"usage limit|apply (?:the )?credits", body, re.I) and getattr(self.m.executor, "quota_state", lambda: {})().get("state") != "ok":
                 from . import limithold
                 held = limithold.held_requests(self.m.store)
                 if held:
@@ -2898,7 +2913,7 @@ class GateSession:
                 origin = self.m.store.get_request(rid)
                 ctx = ownertext.strip_ids(getattr(origin, "original_message", "") or "")
             return await self.send_to_sender(body, role="answer",
-                                             extra_meta={"_owner_reply": True, "_ask_context": ctx})
+                                             extra_meta={"_owner_reply": True, "_ask_context": ctx, "_request_id": rid})
 
     def answers_in_run_words(self) -> bool:
         """An owner's answer goes out in the run's own words everywhere but a live call,
@@ -3267,7 +3282,23 @@ class GateSessionManager:
         """Set directly only by tests, which need a fixed answer rather than a live one."""
         self._voice_trust_override = bool(value)
 
-    async def send(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
+    async def send(self, target: str, text: str, mode: str, meta: Dict[str, Any], **kwargs: Any) -> Any:
+        if not self._is_owner_target(target, meta or {}):
+            return await self._send(target, text, mode, meta, **kwargs)
+        import uuid
+        token = uuid.uuid4().hex
+        from . import ownerdelivery
+        delivery_target = ownerdelivery.recipient(target, mode, meta or {})
+        try:
+            return await self._send(target, text, mode, {**(meta or {}), "_delivery_token": token, "_delivery_target": delivery_target}, **kwargs)
+        except TimeoutError:
+            raise  # queued delivery is uncertain, so keep its duplicate reservation
+        except Exception:
+            from . import ownerdelivery
+            ownerdelivery.release(self, delivery_target, token)
+            raise
+
+    async def _send(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
                    chat_id: str = "", role: str = "notice", reply_to: Optional[int] = None,
                    record: bool = True, kind: str = "reply",
                    retry_on_failure: bool = True, hold_exempt: bool = False) -> Any:
@@ -3277,6 +3308,20 @@ class GateSessionManager:
         The one place every gateway send passes: a send made on behalf of a running
         request (runguard) to anyone but Aaron is not sent but held for his exact yes
         (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
+        meta = dict(meta or {})
+        is_owner = self._is_owner_target(target, meta)
+        if is_owner:
+            from . import ownerdelivery
+            quota = self.executor.quota_state() if hasattr(self.executor, "quota_state") else {}
+            if ownerdelivery.forbidden(text, quota):
+                return {"suppressed": True}
+        if is_owner and not meta.get("_build_proof"):
+            from . import proof
+            origin_id = meta.get("_request_id") or runguard.current()
+            origin = self.store.get_request(origin_id) if origin_id else None
+            if origin and proof.missing(origin) and re.search(r"\b(done|built|ready|implemented|finished|completed)\b", text, re.I):
+                text, proof_meta = proof.pending(origin)
+                meta.update(proof_meta)
         exact = bool(meta.get("_prepared_exact"))
         # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
         text = ownertext.unfold(text)
@@ -3308,7 +3353,7 @@ class GateSessionManager:
             keep = "•·" if owner_reply else ""
             text = chatreply.ORNAMENT_RE.sub(lambda o: o.group(0) if o.group(0) in keep else "",
                                              text).replace(" \n", "\n")
-        if not exact and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
+        if not exact and not owner_reply and self._is_owner_target(target, meta) and not meta.get("ask_request_id"):
             # No blob of text in anything he reads (2026-12-10): restructured here, never cut.
             from . import blob
             text = await blob.ensure(text)
@@ -3332,6 +3377,17 @@ class GateSessionManager:
             # behind More on Telegram (replystyle.py, 2026-12-10).
             from . import replystyle
             text, meta = replystyle.prepare(text, mode, meta)
+        if is_owner and not exact and not meta.get("ask_request_id"):
+            from . import replystyle, ownerdelivery
+            text = replystyle.spaced(text)
+            if mode not in ("telegram", "email"):
+                text = replystyle.plain(text)
+            if owner_reply and not meta.get("generated_images") and not meta.get("generated_files"):
+                origin_id = meta.get("_request_id") or runguard.current()
+                origin = self.store.get_request(origin_id) if origin_id else None
+                task = str(getattr(origin, "task_id", "") or "")
+                if ownerdelivery.duplicate(self, str(meta.get("_delivery_target") or target), text, task, str(meta.get("_delivery_token") or "")):
+                    return {"suppressed": True}
         running_for = runguard.current()
         if running_for is not None and runguard.is_cancelled(running_for):
             # A send made on behalf of a request Aaron has stopped: refused, right here,
@@ -5001,7 +5057,9 @@ class GateSessionManager:
         try:
             if chosen == "quiet" and not status.get("answered_requester"):
                 logger.info("[gate] #%s chose to send nothing: %s", req.id, status.get("quiet_reason") or "")
-            elif not from_aaron:
+            elif not (from_aaron or self._asked_by_owner(req) or any(
+                    self._is_owner_target(str(send.get("target") or ""), {})
+                    for send in status.get("sends") or [])):
                 # Someone else's request: Aaron approved it, so he still hears how it went,
                 # in the words that actually went out rather than the run's note to itself.
                 said = "\n".join(f"Sent to {s.get('to')} on {outcomes.SURFACE_WORDS.get(s.get('surface'), s.get('surface'))}: "
@@ -5208,6 +5266,15 @@ class GateSessionManager:
             await schoolwork.after_submit(self, req, status, ok)
             return
         if agent:
+            from . import proof
+            evidence = status.get("proof") or {}
+            for i, image in enumerate(evidence.get("images") or []):
+                await proof.send({"image": image, "video": (evidence.get("videos") or [None])[0] if i == 0 else None}, self, req)
+            fresh = self.store.get_request(req.id) or req
+            if ok and proof.missing(fresh):
+                body, meta = proof.pending(fresh)
+                await self.get(req.chat_id).send_to_sender(body, role="notice", extra_meta=meta)
+                return
             from .workactions import send_files
             await self.card_outcome(req.id, "Done." if ok else "Could not finish.")
             await send_files(self, result if ok else (result or "The agent could not finish."),

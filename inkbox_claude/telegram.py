@@ -399,7 +399,10 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int
     data = p.read_bytes()
     form = {"chat_id": str(chat_id)}
     if caption:
-        form["caption"] = caption[:1000]
+        from .gate import replystyle
+        form["caption"], entities = replystyle.entities(caption[:1000])
+        if entities:
+            form["caption_entities"] = json.dumps(entities)
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
         if r.status_code == 400 or len(data) > 10 * 1024 * 1024:
@@ -694,3 +697,23 @@ def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "chat_id": str(chat.get("id") or ""), "chat_type": str(chat.get("type") or ""),
             "message_id": str(msg.get("message_id") or ""), "text": str(msg.get("text") or ""),
             "data": str(cq.get("data") or "")}
+
+
+async def send_video(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+    """Send a local MP4 as playable video, never as a generic document."""
+    from pathlib import Path
+    if _intercept("sendVideo", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
+        return None
+    from .gate import replystyle
+    content, entities = replystyle.entities(caption)
+    form = {"chat_id": str(chat_id), "supports_streaming": "true", "caption": content,
+            "caption_entities": json.dumps(entities)}
+    p = Path(path)
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        response = await client.post(f"{API}/bot{token()}/sendVideo", data=form,
+                                     files={"video": (p.name, p.read_bytes(), "video/mp4")})
+        response.raise_for_status()
+        body = response.json()
+        if not body.get("ok"):
+            raise RuntimeError("Telegram refused the proof video")
+        return body.get("result", {}).get("message_id")

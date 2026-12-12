@@ -308,6 +308,8 @@ def strip_ids(text: object) -> str:
 
 def _strip_ids_plain(t: str) -> str:
     before = t
+    t = re.sub(r",?[ \t]*\b(?:PR|pull request)[ \t]*#?\d+\b", "", t, flags=re.I)
+    t = re.sub(r"(?<![\w/])#\d+\b:?[ \t]*", "", t)
     for rx in (_ID_PAREN_RE, _KEY_ID_RE, _ID_PHRASE_RE, _UUID_RE, _HEX_ID_RE, _TG_GROUP_ID_RE):
         t = rx.sub("", t)
     if t != before:

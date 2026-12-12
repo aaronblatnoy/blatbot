@@ -133,7 +133,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     owner_is(manager, OWNER)
     req = group_request(manager)
     run = AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-api/pull/9',
+        True, proof={'nonvisual': 'Backend member access list; no visible surface.'}, pr_url='https://github.com/club-org/tail-api/pull/9',
         summary='adding Dana Lee to the member list'))
     monkeypatch.setattr(devwork, 'run', run)
     manager._ask_who = lambda r: 'You'
@@ -158,7 +158,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('Merge club-org/tail-api, PR #9 — adding Dana Lee to the member list')
+    assert shown.startswith('Merge club-org/tail-api — adding Dana Lee to the member list')
     assert '\n↩ @blatbot me in that message' in shown and 'Why' not in shown
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
@@ -182,7 +182,7 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
     monkeypatch.setattr(codework, 'reach', lambda *a, **k: ('club-org',))
     req = group_request(manager, sender=MEMBER, text=ASK)
     monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-web/pull/3', summary='adding Dana Lee to the member list')))
+        True, proof={'nonvisual': 'Backend member access list; no visible surface.'}, pr_url='https://github.com/club-org/tail-web/pull/3', summary='adding Dana Lee to the member list')))
     manager._ask_who = lambda r: 'Dana Lee'
     manager._ask_words = lambda r: ASK
     manager._ask_group = lambda r: 'Club Quant'
@@ -195,7 +195,7 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         text = manager.send_to_approver.call_args.args[0]
         from inkbox_claude import telegram
         shown = telegram.visible(text)
-        assert shown.startswith('Merge club-org/tail-web, PR #3 — adding Dana Lee to the member list')
+        assert shown.startswith('Merge club-org/tail-web — adding Dana Lee to the member list')
         assert '\n↩ Dana Lee: can you add me to the member list' in shown and ASK.strip().split('\n')[0] in shown
         assert (await manager.decide_request(req.id, 'no'))['ok']
     asyncio.run(scenario())
@@ -207,7 +207,7 @@ def test_edit_revises_the_same_pr_and_asks_again(manager, monkeypatch, fake_gith
     owner_is(manager, OWNER)
     req = group_request(manager)
     run = AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
+        True, proof={'nonvisual': 'Backend member access list; no visible surface.'}, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
     monkeypatch.setattr(devwork, 'run', run)
 
     async def gh(args, timeout=60.0):
@@ -261,7 +261,7 @@ def test_deploy_command_comes_from_the_repo_docs_and_runs_only_after_the_yes(man
     owner_is(manager, OWNER)
     req = group_request(manager)
     monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list',
+        True, proof={'nonvisual': 'Backend member access list; no visible surface.'}, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list',
         deploy='npx vercel@latest deploy --prod --yes', branch='blatbot/dev-9')))
     deployed = AsyncMock(return_value=(True, 'Production: https://tail-api.example.org'))
     monkeypatch.setattr(devwork, 'deploy', deployed)
@@ -313,7 +313,7 @@ def test_a_restart_mid_change_picks_it_up_again(manager, monkeypatch, tmp_path):
     assert codework._active_file(req.id).exists()
 
     run = AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
+        True, proof={'nonvisual': 'Backend member access list; no visible surface.'}, pr_url='https://github.com/club-org/tail-api/pull/9', summary='adding Dana Lee to the member list'))
     monkeypatch.setattr(devwork, 'run', run)
 
     async def second_process():
@@ -369,3 +369,20 @@ def test_the_tmux_line_goes_only_on_its_own_requests_reply(manager, monkeypatch)
         return other, codework.add_session_line('On it.')
     other, own = asyncio.run(other_then_own())
     assert other == 'Something else entirely.' and own.endswith(line)
+
+
+def test_visible_build_without_proof_holds_completion(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    req = group_request(manager, text='Build the Buyers dashboard animation')
+    manager.store.set_state(req.id, 'done')
+    sender = AsyncMock()
+    manager.get = lambda *a: SimpleNamespace(send_to_sender=sender)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
+        True, pr_url='https://github.com/club-org/tail-web/pull/9', summary='adding the dashboard')))
+    merge = AsyncMock()
+    monkeypatch.setattr(manager, 'ask_confirmation', merge)
+    asyncio.run(codework.run_change(manager, req.id, 'club-org/tail-web', 'Build the Buyers dashboard animation'))
+    assert not merge.called
+    assert manager.store.get_request(req.id).state == 'pending'
+    assert 'screenshot' in sender.call_args.args[0]
+    assert sender.call_args.kwargs['extra_meta']['telegram_buttons'][0][0]['text'] == 'Capture proof'

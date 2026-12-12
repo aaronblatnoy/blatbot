@@ -39,7 +39,7 @@ def _lines(text):
 
 def test_target_form_goes_out_untouched():
     rest, full = replystyle.shape(TARGET)
-    assert rest == TARGET and full == ""
+    assert rest == replystyle.spaced(TARGET) and full == ""
 
 
 def test_blob_is_cut_to_the_essentials_with_the_rest_behind_more():
@@ -92,7 +92,7 @@ def test_prepare_telegram_adds_more_button_and_keeps_the_whole():
     assert meta["_reply_shaped"] and meta["reply_full"] and meta["reply_rest"] == text
     assert meta["telegram_buttons"][-1] == [{"text": "More", "callback_data": replystyle.MORE_DATA}]
     short, meta2 = replystyle.prepare(TARGET, "telegram", {})
-    assert "telegram_buttons" not in meta2 and short == TARGET
+    assert "telegram_buttons" not in meta2 and short == replystyle.spaced(TARGET)
     plain, meta3 = replystyle.prepare(TARGET, "imessage", {})
     assert "<b>" not in plain and "telegram_buttons" not in meta3
 
