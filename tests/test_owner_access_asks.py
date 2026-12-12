@@ -124,7 +124,7 @@ def test_someone_elses_request_in_the_same_group_still_asks(tmp_path):
         status = {"access_request": {"scopes": ["claude_sessions_read"], "why": "To see the session."}}
         assert await m.handle_access_ask(req, status) is None
         assert m.store.get_request(req.id).state == "pending"
-        assert any("Let Blatbot see what your Claude sessions are doing for this?" in t for t in to_aaron(sent))
+        assert any("Access for Sam Lee" in t for t in to_aaron(sent))
     asyncio.run(scenario())
 
 
@@ -152,8 +152,8 @@ def test_an_access_ask_ends_with_a_plain_yes_or_no_question_and_no_ids(tmp_path)
         question = ask.rstrip()
         assert not re.search(r"(?m)^#\d+ yes", ask)
         last = question.splitlines()[-1]
-        assert last.startswith("Let Blatbot ") and last.endswith(" for this?")
-        assert not IDS.search(question) and "—" not in ask
+        assert last.startswith("Access for Dana Whitfield") and "To see the meeting" in last
+        assert not IDS.search(question) and "\n" not in ask
     asyncio.run(scenario())
 
 

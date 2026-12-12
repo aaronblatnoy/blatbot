@@ -279,7 +279,7 @@ def test_completion_asks_full_exact_draft_and_attachments_on_same_handle(manager
     assert req.state == 'pending' and req.status['confirm']['prepared']
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('📧 dana@example.org\nRe: Review the outline\n\nThe outline looks good.')
+    assert telegram.visible(text).startswith('Email dana@example.org — Re: Review the outline: The outline looks good.')
     assert 'Re: Review the outline\ncc team@example.org\n\nThe outline looks good.' in telegram.visible(text)
     assert 'same thread' not in text
     assert '↩ Dana Whitfield: Review the outline\n\nCould you review it today?' in telegram.visible(text)
@@ -295,13 +295,13 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     req = asyncio.run(park(manager, req, tool='mcp__example__manage_event', args={'action': 'accept'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('📅 Dana Whitfield\nReview the outline\nanswer: accept\n')
+    assert telegram.visible(text).startswith('Calendar Dana Whitfield — Review the outline, answer: accept')
     assert req.status['confirm']['kind'] == 'write'
     # A call the card does not know is phrased in plain words instead.
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
     asyncio.run(park(manager, req2, tool='mcp__example__share_folder', args={'folder': 'f-1'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert telegram.visible(text).startswith('⚙️ Example · share folder\nI would accept the planning invite.')
+    assert telegram.visible(text).startswith('Share — accept the planning invite.')
     manager._phrase_confirmation.assert_awaited_once()
 
 
@@ -408,7 +408,7 @@ def test_edit_reprepares_on_same_number_then_asks_revised(manager):
     assert fresh.state == 'pending' and fresh.revision == 1
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('📧 dana@example.org ✏️\n') and 'Looks good.' in text
+    assert telegram.visible(text).startswith('Email dana@example.org') and 'Looks good.' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     assert manager.caller.perform.await_count == 0
 
@@ -551,13 +551,13 @@ def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
     manager.approver_phone = ''
     manager._threads_for = lambda *a: [OWNER_THREAD]
     asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
-    assert manager.send_fn.call_args.args[1] == exact
+    assert manager.send_fn.call_args.args[1] == 'Dana Whitfield'
     assert manager.send_fn.call_args.args[3]['_prepared_exact'] is True
     manager.approver_conv = ''
     manager.approver_telegram_id = 'fictional-owner'
     asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
     # On Telegram the words stay exact and buttons carry the decision.
-    assert manager.send_fn.call_args.args[1] == exact
+    assert manager.send_fn.call_args.args[1] == 'Dana Whitfield'
     assert manager.send_fn.call_args.args[2] == 'telegram'
     assert manager.send_fn.call_args.args[3]['telegram_buttons'][0][0]['callback_data'] == 'ask:12:yes'
 
@@ -869,7 +869,7 @@ def test_chat_ask_names_the_person_once_and_shows_only_the_words(manager):
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('💬 Dana Whitfield\nha, probably\n↩ ')
+    assert shown.startswith('Telegram Dana Whitfield — ha, probably')
     assert 'which part was the wildest' in shown and 'from your Telegram' not in text
     assert 'Dana Whitfield, Dana Whitfield' not in text
     assert 'To:' not in text and '4242' not in text
@@ -963,7 +963,7 @@ def test_task_handing_message_holds_the_email_and_the_ask_reads_as_an_email(mana
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('📧 md.one@example.org, md.two@example.org\n')
+    assert shown.startswith('Email md.one@example.org, md.two@example.org')
     assert 'Hi all,' in shown.split('Robin Vale')[0] and '\n↩ ' in shown
     opened = telegram.visible(ownertext.unfold(text))
     assert '\nOld CRM data export\ncc robin@example.org\n\n' in opened
@@ -983,7 +983,7 @@ def test_a_real_question_still_ends_with_a_held_chat_reply(manager, monkeypatch)
     asyncio.run(prepare.finish(manager, req, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('💬 Dana Whitfield\n10am, same link\n↩ ')
+    assert telegram.visible(text).startswith('Telegram Dana Whitfield — 10am, same link')
     assert 'from your Telegram' not in text
 
 
@@ -1058,7 +1058,7 @@ def test_a_later_message_folds_into_the_open_ask_on_the_same_number(manager, mon
     asyncio.run(prepare.finish(manager, again, {'ok': True, 'outcome': 'quiet'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('📧 md.one@example.org, md.two@example.org ✏️\n')
+    assert telegram.visible(text).startswith('Email md.one@example.org, md.two@example.org')
     assert not re.search(r'(?m)^#\d+ yes', text)
 
 

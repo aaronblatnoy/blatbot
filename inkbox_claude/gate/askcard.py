@@ -73,7 +73,7 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
         "(the invite after the confirming email); it is withdrawn if Aaron rejects that one")}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
-_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|always|more|less|o[0-3])$")
+_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|o[0-3])$")
 # A card whose own words say its call does nothing for the task (a placeholder, a no-op).
 _POINTLESS_RE = re.compile(r"\b(placeholder|no-op|does nothing|do(?:es)? not (?:help|serve|advance|move|check|"
                            r"answer|contribute)|nothing toward|unrelated to (?:the|your) (?:task|ask|request))\b", re.I)
@@ -977,6 +977,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         if p_item and str((getattr(req, "status", None) or {}).get("feed_source") or "") in prepare.CHAT_SOURCES else ""
     rest, full = no_ids(rest, chat), no_ids(full, chat)
     full = _fit_card(full)
+    rest = headline(req, rest, confirm)
     if full == rest:
         return rest
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
@@ -1094,7 +1095,8 @@ def text_of_subject(args: Dict[str, Any]) -> str:
 def option_rows(rid: int, options: Any) -> list:
     """Answer buttons for an ask whose answers are knowable (ask_aaron options): one button per answer,
     two to a row. A tap is the same as typing that answer (_tap)."""
-    labels = [str(o).strip()[:40] for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
+    from . import cleantext
+    labels = [cleantext.whole_words(cleantext.clean_text(o), 6)[:40] for o in (options if isinstance(options, list) else []) if str(o).strip()][:4]
     buttons_ = [{"text": label, "callback_data": f"ask:{int(rid)}:o{i}"} for i, label in enumerate(labels)]
     return [buttons_[i:i + 2] for i in range(0, len(buttons_), 2)]
 
@@ -1106,17 +1108,104 @@ def options_of(req: Any) -> list:
     return [str(o) for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
 
 
-def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True) -> list:
+def action_verb(req: Any = None, text: str = "") -> str:
+    status = getattr(req, "status", None) or {}
+    if status.get("confirm_start"):
+        return "Go"
+    if status.get("access_request") or (status.get("ask") or {}).get("kind") == "permission":
+        return "Allow"
+    call = status.get("confirm") or {}
+    tool = str(call.get("tool") or "").lower()
+    action = str((call.get("args") or {}).get("action") or "").lower()
+    if any(w in tool for w in ("delete", "remove")) or action in ("delete", "cancel"):
+        return "Delete" if action != "cancel" else "Cancel"
+    if "post" in tool:
+        return "Post"
+    if "share" in tool:
+        return "Share"
+    if "update" in tool or "edit" in tool or action in ("update", "edit"):
+        return "Update"
+    if status.get("held_message") or any(w in tool for w in ("send", "reply", "email", "message")):
+        return "Send"
+    if "event" in tool or "book" in tool:
+        return "Book"
+    if "merge" in tool:
+        return "Merge"
+    if "submit" in tool:
+        return "Submit"
+    if "build" in tool or "code_change" in tool:
+        return "Build"
+    if not tool and re.match(r"^(?:Email|Telegram|Text|WhatsApp)\b", text, re.I):
+        return "Send"
+    if not tool and re.search(r"\b(?:build|create|implement)\b", str(getattr(req, "summary", "") or text), re.I):
+        return "Build"
+    return "Run"
+
+
+def headline(req: Any, text: str, confirm: Any = None) -> str:
+    from . import cleantext, wording
+    call = confirm or (getattr(req, "status", None) or {}).get("confirm") or {}
+    args = call.get("args") or {}
+    d = describe(req, call.get("tool") or "", args, about=call.get("about")) if call.get("tool") else None
+    if d:
+        kind = {"email": "Email", "text": "Text", "message": "Message", "agent": "Build"}.get(d["kind"], str(d["kind"]).title())
+        who = cleantext.clean_text(d.get("who") or "")
+        subject = cleantext.clean_text(args.get("subject") or "")
+        content = cleantext.clean_text(_unmark(d.get("content") or ""))
+        content = re.sub(r"<[^>]+>", "", content)
+        concrete = next((line.strip() for line in content.splitlines() if line.strip() and
+                         not re.match(r"^(?:hi|dear|hey|hello)\b", line.strip(), re.I)), "")
+        detail = ": ".join(x for x in (subject, concrete) if x)
+        if d["kind"] in ("school", "calendar", "merge"):
+            detail = ", ".join(d.get("fields") or []) or concrete
+        if d["kind"] == "agent" and who.rstrip(".") == concrete.rstrip("."):
+            detail = ""
+        if not detail and d["kind"] != "agent":
+            detail = ", ".join(d.get("fields") or []) or wording.work_name(getattr(req, "summary", ""))
+        raw = f"{kind} {who}" + (f" — {detail}" if detail else "")
+    elif req is not None:
+        access = (getattr(req, "status", None) or {}).get("access_request") or {}
+        if access:
+            from . import schedprop
+            who = cleantext.clean_text(getattr(req, "sender_name", "") or "")
+            raw = "Access" + (" for " + who if who else "") + " — " + schedprop.short_labels(access.get("uncovered") or access.get("scopes") or [])
+            why = cleantext.clean_text(access.get("why") or "")
+            raw += (": " + why) if why else ""
+            raw = " ".join(raw.split())
+            return raw if len(raw) <= 90 else raw[:91].rsplit(" ", 1)[0]
+        held = (getattr(req, "status", None) or {}).get("held_message") or {}
+        if held:
+            raw = "Message " + cleantext.clean_text(held.get("label") or "") + " — " + cleantext.clean_text(held.get("text") or held.get("body") or "")
+        elif call:
+            recipient = cleantext.clean_text(args.get("to") or args.get("name") or args.get("title") or "")
+            detail = cleantext.clean_text(args.get("subject") or args.get("text") or args.get("body") or args.get("brief") or "")
+            if not detail:
+                lines = cleantext.clean_text(telegram_visible(text)).splitlines()
+                detail = next((ln for ln in lines[1:] if ln.strip()), "")
+                detail = re.sub(r"^I would\s+", "", detail, flags=re.I)
+            detail = detail or wording.work_name(getattr(req, "summary", ""))
+            raw = f"{action_verb(req)} {recipient}".strip() + " — " + detail
+        else:
+            raw = wording.work_name(getattr(req, "summary", ""))
+    else:
+        raw = cleantext.clean_text(telegram_visible(text)).splitlines()[0] if text else "Request"
+    raw = " ".join(raw.split())
+    return raw if len(raw) <= 90 else raw[:91].rsplit(" ", 1)[0].rstrip(" ,:;")
+
+
+def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False) -> list:
     """The card's buttons, one row: Approve, Reject (Always when offered), then More when part of
     the card is folded ("Hide" folds it again). An ask that needs his words (decide=False) has no
     Approve / Reject."""
     row = []
     if decide:
-        row = [{"text": "Approve", "callback_data": f"ask:{int(rid)}:yes"},
-               {"text": "Reject", "callback_data": f"ask:{int(rid)}:no"}]
+        row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"},
+               {"text": "Skip", "callback_data": f"ask:{int(rid)}:no"}]
+        if edit:
+            row.append({"text": "Edit", "callback_data": f"ask:{int(rid)}:edit"})
         if always:
             # Remembers this tool and kind of call (alwaysrules.py); never offered for the held class.
-            row.append({"text": "Always", "callback_data": f"ask:{int(rid)}:always"})
+            row.append({"text": "Always allow", "callback_data": f"ask:{int(rid)}:always"})
     if more:
         row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == 'Hide' else 'more'}"})
     return [row] if row else []
@@ -1180,23 +1269,30 @@ def parse_data(data: str) -> Tuple[Optional[int], str]:
 
 
 def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
-                always: bool = False, answer: bool = False, options: Any = None) -> Tuple[str, Optional[list]]:
+                always: bool = False, answer: bool = False, options: Any = None, req: Any = None) -> Tuple[str, Optional[list]]:
     """The ask as it goes out on `where`. On Telegram: only the card at rest (fold()) with Approve
     and Reject, plus a Details / Brief button when more of it is folded; an ask that needs his words
     (answer=True) gets no Approve / Reject. On iMessage: the whole of it as one text, no reply line
     (a tapback or an inline reply answers it)."""
     if where != "telegram":
-        body = _HANDLE_RE.sub("", ownertext.unfold(str(text or "").rstrip())).rstrip()
-        return plain_quote(body), None
+        body = fold(text)[0]
+        return (headline(req, body) if not answer else ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or body, 120)), None
     rest, full = fold(text)
+    full = full_text(text)
+    if not answer:
+        rest = headline(req, rest)
+    else:
+        rest = ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or rest, 160)
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if full else "",
-                                                 decide=not answer)
+                                                 decide=not answer, verb=action_verb(req, rest), edit=edit)
     return rest, (markup or None)
 
 
 def full_text(text: str) -> str:
     """The whole card for the Details tap ("" when nothing is folded), kept on the outbox row."""
-    return fold(text)[1]
+    if ownertext.CARD_FULL not in str(text or ""):
+        return ""
+    return fold(text)[1].partition(ownertext.TRIGGER)[0].rstrip()
 
 
 def wants_words(req: Any) -> bool:
@@ -1310,6 +1406,15 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "stale"}
     if choice in ("more", "less"):
         full = str(meta.get("card_more") or "")
+        # Old cards keep their callbacks, but never re-display a quoted trigger or
+        # an internal reply wrapper when opened after this wording change.
+        if full:
+            full = full.partition(ownertext.TRIGGER)[0].rstrip()
+            from . import cleantext
+            if "THE MESSAGE THIS REPLIES TO" in full:
+                full = cleantext.clean_text(full, code=True)
+            if not (req.status or {}).get("confirm") and not (req.status or {}).get("held_message"):
+                full = headline(req, full)
         if not full:
             await say("")
             return {"result": "unknown"}
@@ -1328,6 +1433,14 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             logger.warning("[cards] #%s could not %s the card: %s", rid, choice, type(exc).__name__)
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
+    if choice == "edit":
+        if req.state != "pending":
+            await say("Already resolved.")
+            return {"result": "already"}
+        manager.store.set_state(req.id, "pending", status={**(req.status or {}), "card_edit_at": time.time()})
+        await say("Editing")
+        await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
+        return {"result": "editing"}
     if choice.startswith("o") and choice[1:].isdigit():
         opts = options_of(req)
         idx = int(choice[1:])
@@ -1364,9 +1477,9 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     else:
         out = await manager.decide_request(rid, choice, actor="Aaron", source="telegram card")
     if out.get("ok"):
-        line = "Approved" if choice == "yes" else "Rejected"
+        line = "Started" if choice == "yes" else "Skipped"
         if remembered is not None:
-            line = "Approved, and always from now on: " + remembered["label"]
+            line = "Always allowed: " + remembered["label"]
         await say(ownertext.one_line(line, 180))
         if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
             await _edit_tapped(t, line + ("." if choice == "yes" else ". Nothing was done."))
@@ -1419,7 +1532,7 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     except ValueError:
         meta = {}
     always = any(b.get("callback_data", "").endswith(":always") for r in meta.get("telegram_buttons") or [] for b in r)
-    rest, markup = deliverable(text, int(rid), "telegram", always=always)
+    rest, markup = deliverable(text, int(rid), "telegram", always=always, req=req)
     full = full_text(text)
     await telegram.edit_message(m.group(1), m.group(2), rest, buttons=markup)
     meta = {k: v for k, v in meta.items() if k != "card_more"}
@@ -1452,8 +1565,8 @@ async def dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str,
         text = await prepare.ask_text(manager, req, confirm)
     else:
         text = await held_card(manager, req, confirm)
-    tg, markup = deliverable(text, req.id, "telegram")
-    im, _ = deliverable(text, req.id, "imessage")
+    tg, markup = deliverable(text, req.id, "telegram", req=req)
+    im, _ = deliverable(text, req.id, "imessage", req=req)
     opened_text = full_text(text)
     if telegram.is_card(tg):
         return {"telegram": telegram.visible(tg), "telegram_html": telegram.to_html(tg), "buttons": markup,

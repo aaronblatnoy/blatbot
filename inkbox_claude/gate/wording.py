@@ -76,6 +76,8 @@ def _tool_scope(tool: str) -> Optional[str]:
 
 
 def _system_for_tool(tool: str) -> Optional[str]:
+    if any(w in str(tool).lower() for w in ("mac_", "macos", "screenshot")):
+        return "Mac link"
     parts = str(tool).split("__")
     server = parts[1] if len(parts) >= 3 else (parts[0] if parts else "")
     return _TOOL_SYSTEM_NAMES.get(server)
@@ -150,6 +152,8 @@ def _classify(status: Dict[str, Any]) -> str:
     has no "ok" and no "error" column at all -- schedules.py folds the original error
     into its stored final_status precisely because there is nowhere else to put it --
     so for that shape final_status is still scanned, same as before."""
+    if status.get("quota_error"):
+        return "usage_limit"
     error_text = str(status.get("error") or "")
     final_status_text = str(status.get("final_status") or "")
     combined = f"{error_text} {final_status_text}"
@@ -184,34 +188,64 @@ def usage_limit_reset_text(status: Dict[str, Any]) -> Optional[str]:
     return _reset_time(text)
 
 
+def work_name(text: str, words: int = 5) -> str:
+    """A short public name, never a copied prompt or reply wrapper."""
+    from . import cleantext
+    text = cleantext.clean_title(text)
+    text = re.sub(r"^(?:please\s+)?(?:send me|show me|help me|can you|could you|i want you to)\s+", "", text, flags=re.I)
+    text = re.sub(r"[\"“”`#]+", "", text)
+    text = cleantext.whole_words(text, words).strip(" .:;!?-–—\"'")
+    return text[:1].upper() + text[1:] if text else "Request"
+
+
 def failure_in_words(status: Dict[str, Any]) -> str:
-    """One plain clause for why a run failed. Never the raw error string."""
+    """A bounded cause from the failed system and error category, never an error dump."""
     category = _classify(status)
+    cause_text = str(status.get("error") or status.get("final_status") or "")
+    failed_tools = [status.get("failed_tool"), status.get("tool")] + re.findall(r"mcp__[\w-]+__[\w-]+", cause_text)
+    candidates = [t for t in failed_tools if t] + list(reversed(status.get("tool_calls") or []))
+    system = next((_system_for_tool(t) for t in candidates if _system_for_tool(t)), "")
+    if not system and re.search(r"\bMac(?: link)?\b", cause_text, re.I):
+        system = "Mac link"
+    if category == "other" and _is_timeout(cause_text):
+        category = "timeout"
     if category == "usage_limit":
-        reset = usage_limit_reset_text(status)
-        if reset:
-            return f"it had hit a usage limit until {reset}"
-        return "it had hit a usage limit"
+        return "usage limit"
     if category == "buffer":
-        return "it ran out of room handling something too large"
+        return "input too large"
     if category == "timeout":
-        return "it took too long"
+        return f"{system or 'Request'} timed out"
     if category == "refusal":
-        return f"it is not allowed to {_denied_label(status)}"
+        return f"permission needed to {_denied_label(status)}"
     if category == "network":
-        for tool in reversed(status.get("tool_calls") or []):
-            system = _system_for_tool(tool)
-            if system:
-                return f"it could not reach {system}"
-        return "a service it needs did not respond"
-    return "something broke on my side"
+        return f"{system or 'Service'} connection failed"
+    error = str(status.get("error") or "")
+    if "restart" in error.lower():
+        return "interrupted by a restart"
+    kind = re.search(r"\b([A-Z][A-Za-z]*(?:Error|Exception))\b", error)
+    if kind:
+        label = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", kind[1]).lower()
+        return f"{system + ': ' if system else ''}{label}"
+    return f"{system + ' ' if system else ''}hit an error"
 
 
 def next_step(status: Dict[str, Any]) -> str:
-    """One next step the person can say to move the request forward."""
+    """Actions are carried by buttons, never instructions in the message."""
+    return ""
+
+
+def failure_buttons(rid: int, status: Dict[str, Any]) -> list:
+    if _classify(status) == "usage_limit":
+        from .limithold import buttons
+        return buttons()
+    if status.get("timed_out") or owner_refused(status):
+        return []
+    row = [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]
+    if has_partial_findings(status):
+        row.append({"text": "Send what you have", "callback_data": f"follow:{rid}:partial"})
     if _classify(status) == "refusal":
-        return f'Say "let it {_denied_label(status)}" and I will finish.'
-    return 'Say "try again" and I will.'
+        row.append({"text": f"Let it {_denied_label(status)}"[:60], "callback_data": f"follow:{rid}:allow"})
+    return [row]
 
 
 def has_partial_findings(status: Dict[str, Any]) -> bool:
@@ -245,48 +279,20 @@ def owner_refused(status: Dict[str, Any]) -> bool:
 
 
 def failure_message(summary: str, status: Dict[str, Any]) -> str:
-    """The whole message a person receives for a failed request: never
-    'That failed.', never an exception or SDK string, never markdown."""
-    if owner_refused(status):
-        # Offering "let it ..." back to the person who just said no would be absurd.
-        return f"Left as it was: {summary}. You said no, so I did not {_denied_label(status)}."
     if status.get("timed_out"):
-        # The run itself has not failed -- it outran the live-call budget and is
-        # still going in the background (see executor.py's _continue_after_timeout
-        # and manager.deliver_late_result). "it took too long, try again" would be
-        # wrong here: a retry would start a second run of the same ask while the
-        # first is still working. Say so instead; the real answer follows by text.
         return still_working_message()
     if _classify(status) == "usage_limit":
-        # Its own case, entirely: no "I couldn't finish <summary>" framing, no
-        # partial-findings offer, and never "try again" as an immediate fix (the
-        # session that would run it is the thing that is out).
-        text = f"{status.get('error') or ''} {status.get('final_status') or ''}"
-        reset = _reset_time(text)
-        if reset:
-            return f"The usage limit is reached; it lifts at {reset}. This runs once it has."
-        return "The usage limit is reached. This runs once it lifts."
-    own = run_own_explanation(status)
-    if own:
-        # The run itself stopped and said why (a name it could not match, a detail
-        # it needs). That account is the answer; "something broke" would hide it.
-        return own
-    msg = f"I couldn't finish {summary}: {failure_in_words(status)}. {next_step(status)}"
-    if has_partial_findings(status):
-        msg += ' I have part of it; say "send what you have".'
-    return msg
+        from .limithold import notice_line
+        return notice_line(usage_limit_reset_text(status))
+    name = work_name(summary)
+    if owner_refused(status):
+        return f"{name} — skipped."
+    return f"{name} didn't go through — {failure_in_words(status)}."
 
 
 def same_limit_message(status: Dict[str, Any]) -> str:
-    """Item C8: the one short line said or sent when a second, different ask fails
-    on the same usage-limit outage a thread was already told about once within the
-    suppression window. Not nothing (the old behavior), and not the full
-    failure_message again -- a short pointer back to the same limit, with the reset
-    time when the status gives one."""
-    reset = usage_limit_reset_text(status)
-    if reset:
-        return f"Same limit; it lifts at {reset}."
-    return "Same limit; it has not lifted yet."
+    from .limithold import notice_line
+    return notice_line(usage_limit_reset_text(status))
 
 
 def success_message(result: str) -> str:
@@ -394,9 +400,9 @@ def steered_line(request_id: int, sent: List[str]) -> str:
     the new message is what gets done."""
     sent = _sent_names(sent)
     if sent:
-        return (f"Stopped #{request_id} and switching to this. Already sent before the stop: "
+        return (f"Stopped and switching to this. Already sent before the stop: "
                 f"{'; '.join(sent)}.")
-    return f"Stopped #{request_id} and switching to this."
+    return f"Stopped and switching to this."
 _STOP_ID_AFTER_RE = re.compile(rf"^\s*#\s*(\d+)\s*[,:]?\s*{_STOP_WORDS}\s*[.!]*\s*$", re.I)
 _STOP_ID_BEFORE_RE = re.compile(rf"^\s*{_STOP_WORDS}\s*#\s*(\d+)\s*[.!]*\s*$", re.I)
 
@@ -436,12 +442,12 @@ def stopped_line(request_id: int, sent: List[str]) -> str:
     """The one line Aaron gets when a request is stopped."""
     sent = _sent_names(sent)
     if sent:
-        return f"Stopped #{request_id}. Already sent before the stop: {'; '.join(sent)}."
-    return f"Stopped #{request_id}. Nothing had been sent."
+        return f"Stopped. Already sent before the stop: {'; '.join(sent)}."
+    return f"Stopped. Nothing had been sent."
 
 
 def ask_stop_line(request_id: int) -> str:
-    return f"Stop #{request_id}? Reply \"stop #{request_id}\" to stop it."
+    return "Stop this work?"
 
 
 def progress_status_line(started_at: float, latest_step: Optional[str], summary: str) -> str:
@@ -1097,7 +1103,7 @@ def change_refused(why: str) -> str:
 
 
 def person_name_missing() -> str:
-    return "Say the name, like: add Sean Parnell to people"
+    return "Person name?"
 
 
 def person_line_plain(display: str, *, new: bool, was: Optional[str] = None) -> str:
@@ -1129,7 +1135,7 @@ def contact_absent(display: str, value: str) -> str:
 
 
 def contact_conflict(value: str, other: str) -> str:
-    return f"{value} already belongs to {other}. Say merge {other} into the person it should be, or pick another."
+    return f"{value} — already belongs to {other}."
 
 
 def people_synced_line(total: int, added: int, result: Dict[str, Any]) -> str:

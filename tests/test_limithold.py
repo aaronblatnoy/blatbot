@@ -70,9 +70,9 @@ def test_a_request_that_meets_the_limit_is_held_not_failed_and_aaron_is_told_onc
     assert run(limithold.hold(m, ask(m), LIMIT, FakeSession())) == "", "a later request in the window is held without a repeat"
     assert len(m.sent) == 1
     text, kw = m.sent[0]
-    assert "usage limit is reached" in text and "held" in text and "3:10pm" in text and "can't" not in text.lower()
-    assert kw["buttons"] == [[{"text": "Run them now", "callback_data": "limit:run"},
-                              {"text": "Drop them", "callback_data": "limit:drop"}]]
+    assert text.startswith("Held till ") and text.endswith("3:10pm — usage limit.")
+    assert kw["buttons"] == limithold.buttons()
+    assert kw["buttons"][0][0]["url"] == "https://claude.ai/settings/usage"
     assert "ask" not in kw, "not an ask: his next message is never read as its answer"
     # nothing at all went to the group's person: the only send is the owner's notice
     assert all("dana" not in t.lower() for t, _ in m.sent)

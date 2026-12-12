@@ -130,7 +130,7 @@ def test_a_heart_custom_thumbs_down_and_a_question_mark(tmp_path):
     assert m.store.get_request(no_req.id).state == "rejected"
     assert m.store.get_request(q_req.id).state == "pending", "a question mark is not an answer"
     said = [t for _, t, _, _ in sent if t.startswith("Dropped")]
-    assert said == ["Dropped B's “Check ur shared with me folder”. Nothing was done."]
+    assert said == ["Dropped Check ur shared. Nothing was done."]
 
 
 def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
@@ -144,7 +144,7 @@ def test_an_inline_reply_answers_the_ask_it_is_on(tmp_path):
     asyncio.run(aaron(m, "edit: only the shared folder", reply_to_message_id=provider_id_of(m, second.id)))
     revised = m.store.get_request(second.id)
     assert revised.revision == 1 and revised.prompt.endswith("only the shared folder")
-    assert sent[-1][1].startswith("B, iMessage group, revised") and "With your change" in sent[-1][1]
+    assert sent[-1][1] == "Check ur shared with me" and "\n" not in sent[-1][1]
 
 
 def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tmp_path):
@@ -155,7 +155,7 @@ def test_a_tapback_on_an_answered_ask_says_its_state_once_and_changes_nothing(tm
     asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
     asyncio.run(aaron(m, "x", reaction="dislike", reply_to_id=pid))
     assert m.store.get_request(req.id).state == "rejected"
-    assert sent[-1][1] == "Sam Lee's “Check ur shared with me folder” was already dropped."
+    assert sent[-1][1] == "Check ur shared was already dropped."
     assert not any(BANNED.search(t) for _, t, _, _ in sent)
 
 
@@ -165,12 +165,10 @@ def test_bare_yes_with_two_open_asks_is_asked_back_by_name_and_a_name_answers(tm
     pat = pending_ask(m, name="Pat Kim", chat="c2", original="send me the deck")
     sent.clear()
     asyncio.run(aaron(m, "yes"))
-    question = sent[-1][1]
-    assert question.startswith("Yes to which?\n\n")
-    assert "Sam Lee: “Check ur shared with me folder”" in question
-    assert "Pat Kim: “send me the deck”" in question and m.executor.ran == []
-    assert not re.search(r"(?m)^#\d+", question)
-    asyncio.run(aaron(m, "Pat"))
+    assert m.executor.ran == []
+    assert sent[-1][1] == "Nothing waiting here.", "Unasked requests from other chats never enter bare-yes disambiguation"
+    asyncio.run(m.send_approval_text(pat))
+    asyncio.run(aaron(m, "yes"))
     assert m.executor.ran == [pat.id] and m.store.get_request(sam.id).state == "pending"
 
 
@@ -197,8 +195,7 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == ("Sam Lee, iMessage group\n\nWhich folder?\n\n"
-                   "“Check ur shared with me folder”")
+    assert ask == "Which folder?"
     assert not re.search(r"(?m)^#\d+ and your answer", ask)
     resumed = []
 
@@ -259,12 +256,12 @@ def test_a_run_that_outran_the_live_budget_reads_still_working_not_could_not_fin
     other = m.result_notice(pending_ask(m), "Check ur shared with me folder", still, ok=False)
     assert other.startswith("Still working for Sam Lee, all good")
     failed = m.result_notice(req, "x", "It broke.", ok=False, own=True)
-    assert failed.startswith("Could not finish")
+    assert failed == "X didn't go through — hit an error."
 
 
 def test_a_stop_names_what_already_went_out_never_a_chat_id():
     line = gm.wording.stopped_line(843, ["iMessage to 8a931c27-94bb-485e-8e8a-6b4fa08f32f6"])
-    assert line == "Stopped #843. Already sent before the stop: iMessage to someone."
+    assert line == "Stopped. Already sent before the stop: iMessage to someone."
 
 
 def test_a_session_made_after_a_restart_starts_on_the_threads_own_channel(tmp_path):

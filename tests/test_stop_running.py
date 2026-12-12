@@ -44,7 +44,7 @@ def test_plain_no_during_a_running_request_cancels_it_and_nothing_more_is_sent(t
     assert req.state == "rejected" and req.status.get("cancelled") is True
     assert m.store.request_cancelled(1)
     outbound = [t for _, t, *_ in sent]
-    assert outbound == ["On it.", "Stopped #1. Nothing had been sent."]
+    assert outbound == ["On it.", "Stopped. Nothing had been sent."]
 
 
 def test_mid_score_judgment_asks_instead_of_killing(tmp_path):

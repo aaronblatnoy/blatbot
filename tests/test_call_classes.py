@@ -291,9 +291,9 @@ def test_always_rule_gives_other_people_nothing():
 
 def test_always_button_only_for_steps():
     text, markup = askcard.deliverable("card\n\n#5 yes / no", 5, "telegram", always=True)
-    assert [b["text"] for b in markup[0]] == ["Approve", "Reject", "Always"]
+    assert [b["text"] for b in markup[0]] == ["Run", "Skip", "Edit", "Always allow"]
     _t, markup = askcard.deliverable("card\n\n#5 yes / no", 5, "telegram")
-    assert [b["text"] for b in markup[0]] == ["Approve", "Reject"]
+    assert [b["text"] for b in markup[0]] == ["Run", "Skip", "Edit"]
     assert askcard.parse_data("ask:5:always") == (5, "always")
 
 

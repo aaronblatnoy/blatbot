@@ -24,8 +24,8 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 REASON = "usage limit"
-RUN_NOW = "Run them now"
-DROP = "Drop them"
+RUN_NOW = "Run now"
+DROP = "Drop"
 RUN_DATA = "limit:run"
 DROP_DATA = "limit:drop"
 TOLD_KEY = "USAGE_LIMIT_TOLD_WINDOW"
@@ -44,12 +44,31 @@ def is_held(req: Any) -> bool:
 
 def held_requests(store: Any) -> List[Any]:
     """Every request held for the usage limit, oldest first."""
-    return [r for r in store.pending() if is_held(r)]
+    return sorted((r for r in store.pending() if is_held(r)), key=lambda r: (r.created_at, r.id))
 
 
 def notice_line(reset: Optional[str]) -> str:
-    when = f" at {reset}" if reset else ""
-    return f"The usage limit is reached. Your requests are held and will run when it lifts{when}."
+    from .executor import quota_reset_epoch
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    import re
+    weekday = re.fullmatch(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm))(?:\s*\([^)]*\))?", str(reset or ""), re.I)
+    if weekday:
+        return f"Held till {weekday[1].title()} {weekday[2].replace(' ', '').lower()} — usage limit."
+    local_reset = reset if not reset or "(" in reset else reset + " (America/New_York)"
+    epoch = quota_reset_epoch(local_reset, time.time()) if reset else None
+    when = ""
+    if epoch:
+        dt = datetime.fromtimestamp(epoch, ZoneInfo("America/New_York"))
+        hour = dt.strftime("%I").lstrip("0")
+        minute = dt.strftime(":%M") if dt.minute else ""
+        when = f" till {dt.strftime('%a')} {hour}{minute}{dt.strftime('%p').lower()}"
+    return f"Held{when} — usage limit."
+
+
+def buttons() -> list:
+    return [[{"text": "Apply credits", "url": "https://claude.ai/settings/usage"},
+             {"text": RUN_NOW, "callback_data": RUN_DATA}, {"text": DROP, "callback_data": DROP_DATA}]]
 
 
 async def hold(manager: Any, req: Any, status: Dict[str, Any], session: Any = None) -> Optional[str]:
@@ -108,8 +127,7 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     except Exception:  # noqa: BLE001
         pass
     text = notice_line(reset)
-    buttons = [[{"text": RUN_NOW, "callback_data": RUN_DATA}, {"text": DROP, "callback_data": DROP_DATA}]]
-    await manager.send_to_approver(text, kind="notice", buttons=buttons)
+    await manager.send_to_approver(text, kind="notice", buttons=buttons())
     return text
 
 
@@ -139,6 +157,8 @@ async def release(manager: Any, *, force: bool = False) -> int:
             ran += 1
             try:
                 await manager.execute(manager.store.get_request(fresh.id) or fresh, notify=True)
+                if (manager.store.get_request(fresh.id) or fresh).state == "done":
+                    manager.executor.clear_quota()
             except Exception:  # noqa: BLE001
                 logger.exception("[gate] held request #%s failed to run", fresh.id)
     finally:
@@ -151,8 +171,44 @@ async def tick(manager: Any) -> int:
     if not held_requests(manager.store):
         return 0
     if manager.executor.quota_state().get("state") != "ok":
-        return 0
+        probe = getattr(manager.executor, "begin_quota_probe", None)
+        if getattr(manager, "_limit_releasing", False) or not callable(probe) or not probe():
+            return 0
+        return await probe_oldest(manager)
     return await release(manager)
+
+
+async def probe_oldest(manager: Any) -> int:
+    """Probe one held request while all other launches still see an exhausted account."""
+    held = held_requests(manager.store)
+    if not held or getattr(manager, "_limit_releasing", False):
+        return 0
+    manager._limit_releasing = True
+    req = held[0]
+    status = dict(req.status or {})
+    for key in ("hold_reason", "held_at", "held_reset"):
+        status.pop(key, None)
+    status["quota_probe"] = True
+    manager.store.set_state(req.id, "approved", status=status)
+    try:
+        await manager.execute(manager.store.get_request(req.id), notify=True)
+        fresh = manager.store.get_request(req.id)
+        if fresh.state == "done":
+            manager.executor.clear_quota()
+    except Exception:
+        logger.exception("[gate] quota probe failed")
+        # Keep the request recoverable even if execution failed outside its normal handler.
+        manager.store.set_state(req.id, "pending", status={**(req.status or {})})
+    finally:
+        fresh = manager.store.get_request(req.id)
+        if (fresh.status or {}).get("quota_probe"):
+            clean = dict(fresh.status)
+            clean.pop("quota_probe", None)
+            manager.store.set_state(req.id, fresh.state, status=clean)
+        manager._limit_releasing = False
+    if manager.executor.quota_state().get("state") == "ok":
+        return 1 + await release(manager)
+    return 1
 
 
 async def kick(manager: Any) -> None:

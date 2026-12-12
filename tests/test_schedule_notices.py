@@ -260,7 +260,7 @@ async def test_failed_notice_whole_string_first_miss(tmp_path):
     await asyncio.sleep(0)
     updated = m.store.get_schedule(schedule.id)
     when = schedcmd._clock_text(updated.next_run, updated.timezone)
-    assert sent[-1][1] == f"Price watch could not finish\n\nIt took too long.\n\nNext try: {when}"
+    assert sent[-1][1] == f"Price watch could not finish\n\nRequest timed out.\n\nNext try: {when}"
 
 
 @pytest.mark.asyncio

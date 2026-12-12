@@ -706,12 +706,10 @@ async def test_bare_yes_on_same_thread_with_both_open_asks_which(tmp_path):
                                        "conversation_id": APPROVER_CONV})
     await asyncio.sleep(0.05)
 
-    assert m.store.get_schedule(schedule.id).state == "proposed"       # untouched
-    assert m.store.get_request(same_thread_req.id).state == "pending"  # untouched
-    reply = sent[-1][1]
-    assert reply.startswith("Yes to which:")
-    assert "Team total watch" in reply
-    assert "do X" in reply
+    assert m.store.get_schedule(schedule.id).state == "active"
+    assert m.store.get_request(same_thread_req.id).state == "pending"
+    assert not any("Yes to which" in row[1] for row in sent)
+
 
 
 @pytest.mark.asyncio

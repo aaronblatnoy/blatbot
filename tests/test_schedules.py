@@ -290,7 +290,7 @@ async def test_failed_notice_falls_back_to_error_in_plain_words_when_no_result_l
                                  "denied": [], "held": False})
     text = manager.notices[-1][1]
     assert "connection refused" not in text
-    assert "did not respond" in text
+    assert "Service connection failed" in text
     assert "it failed" not in text
 
 
@@ -306,7 +306,7 @@ async def test_failed_notice_renders_a_timeout_as_it_took_too_long(env):
                                  "final_status": "", "finished_at": time.time(),
                                  "denied": [], "held": False})
     text = manager.notices[-1][1]
-    assert "It took too long" in text
+    assert "Request timed out" in text
     assert "timed out after 600s" not in text
 
 

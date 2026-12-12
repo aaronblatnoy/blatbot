@@ -206,7 +206,7 @@ def test_combined_scenario_home_rows(env, monkeypatch):
 
     assert buffer_row["sentence"] == (
         f"the request from the {wording.call_time_text(buffer_req.created_at)} call: "
-        "it ran out of room handling something too large.")
+        "input too large.")
     assert buffer_row["say"] == "try again"
 
     assert cluster_row["say"] is None
@@ -264,7 +264,7 @@ def test_cluster_disappears_from_stuck_after_its_reset_time_passes(env, monkeypa
 
     done = overview_mod.done_today_rows(store, now=reset_epoch + 60)
     # the four identical failures surface under Done today as one line, not four
-    collapsed = [d for d in done if d["sentence"].startswith("4 requests failed: it had hit a usage limit")]
+    collapsed = [d for d in done if d["sentence"].startswith("4 requests failed: usage limit")]
     assert len(collapsed) == 1
     assert collapsed[0]["actions"] == []
 

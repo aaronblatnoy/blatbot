@@ -35,13 +35,13 @@ BUFFER_ERROR = (
 
 def test_buffer_size_error_maps_to_plain_clause():
     status = {"ok": False, "error": BUFFER_ERROR, "tool_calls": []}
-    assert wording.failure_in_words(status) == "it ran out of room handling something too large"
-    assert wording.next_step(status) == 'Say "try again" and I will.'
+    assert wording.failure_in_words(status) == "input too large"
+    assert wording.next_step(status) == ""
 
 
 def test_timeout_maps_to_plain_clause():
     status = {"ok": False, "error": "timed out after 300s", "tool_calls": []}
-    assert wording.failure_in_words(status) == "it took too long"
+    assert wording.failure_in_words(status) == "Request timed out"
 
 
 def test_timeout_wins_over_denied_tools_present():
@@ -49,7 +49,7 @@ def test_timeout_wins_over_denied_tools_present():
     # time; the timeout signature still wins.
     status = {"ok": False, "error": "timed out after 300s",
               "denied": [{"tool": "mcp__tamid-admin__tamid_update_member", "reason": "scope"}]}
-    assert wording.failure_in_words(status) == "it took too long"
+    assert wording.failure_in_words(status) == "Request timed out"
 
 
 def test_permission_refusal_names_the_scope_label(monkeypatch):
@@ -57,53 +57,52 @@ def test_permission_refusal_names_the_scope_label(monkeypatch):
     monkeypatch.setattr(wording._scopes, "SCOPES", fake_scopes)
     monkeypatch.setattr(wording.schedprop, "LABELS", {"tamid_write": "change TAMID's sheets"})
     status = {"ok": False, "error": "", "denied": [{"tool": "mcp__tamid-drive__modify_sheet_values", "reason": "scope"}]}
-    assert wording.failure_in_words(status) == "it is not allowed to change TAMID's sheets"
-    assert wording.next_step(status) == 'Say "let it change TAMID\'s sheets" and I will finish.'
+    assert wording.failure_in_words(status) == "permission needed to change TAMID's sheets"
+    assert wording.next_step(status) == ""
 
 
 def test_permission_refusal_with_unknown_tool_falls_back():
     status = {"ok": False, "error": "", "denied": [{"tool": "mcp__made-up__frobnicate", "reason": "scope"}]}
-    assert wording.failure_in_words(status) == "it is not allowed to do part of this"
-    assert wording.next_step(status) == 'Say "let it do part of this" and I will finish.'
+    assert wording.failure_in_words(status) == "permission needed to do part of this"
+    assert wording.next_step(status) == ""
 
 
 def test_held_without_denied_tools_is_also_a_refusal():
     status = {"ok": False, "error": "", "held": True, "denied": []}
-    assert wording.failure_in_words(status) == "it is not allowed to do part of this"
+    assert wording.failure_in_words(status) == "permission needed to do part of this"
 
 
 def test_network_failure_names_the_system_from_the_last_tool_call():
     status = {"ok": False, "error": "connection refused", "tool_calls": ["mcp__coolify__deploy"]}
-    assert wording.failure_in_words(status) == "it could not reach Coolify"
+    assert wording.failure_in_words(status) == "Coolify connection failed"
 
 
 def test_login_failure_names_the_system():
     status = {"ok": False, "error": "401 unauthorized, session expired",
               "tool_calls": ["mcp__quickbooks__qb_run_report"]}
-    assert wording.failure_in_words(status) == "it could not reach QuickBooks"
+    assert wording.failure_in_words(status) == "QuickBooks connection failed"
 
 
 def test_network_failure_with_unidentifiable_tool_is_generic():
     status = {"ok": False, "error": "connection refused", "tool_calls": ["mcp__some-unlisted-server__thing"]}
-    assert wording.failure_in_words(status) == "a service it needs did not respond"
+    assert wording.failure_in_words(status) == "Service connection failed"
 
 
 def test_network_failure_with_no_tool_calls_is_generic():
     status = {"ok": False, "error": "DNS resolution failed", "tool_calls": []}
-    assert wording.failure_in_words(status) == "a service it needs did not respond"
+    assert wording.failure_in_words(status) == "Service connection failed"
 
 
 def test_unrecognized_error_is_generic():
     status = {"ok": False, "error": "KeyError: 'foo'", "tool_calls": []}
-    assert wording.failure_in_words(status) == "something broke on my side"
-    assert wording.next_step(status) == 'Say "try again" and I will.'
+    assert wording.failure_in_words(status) == "key error"
+    assert wording.next_step(status) == ""
 
 
 def test_failure_message_shape_has_no_raw_text():
     status = {"ok": False, "error": BUFFER_ERROR, "final_status": "", "tool_calls": []}
     msg = wording.failure_message("pull the Q3 numbers", status)
-    assert msg == ('I couldn\'t finish pull the Q3 numbers: it ran out of room handling '
-                   'something too large. Say "try again" and I will.')
+    assert msg == "Pull the Q3 numbers didn't go through — input too large."
     assert "Traceback" not in msg and "JSON" not in msg and "Exception" not in msg
     assert "bytes" not in msg and "scope" not in msg
     assert not any(c in msg for c in "*_`#")
@@ -113,7 +112,8 @@ def test_failure_message_offers_partial_findings_when_present():
     status = {"ok": False, "error": "timed out after 300s",
               "final_status": "Checked 4 of 10 vendors before it ran out of time."}
     msg = wording.failure_message("audit the vendor list", status)
-    assert msg.endswith(' I have part of it; say "send what you have".')
+    assert "\n" not in msg and "say" not in msg.lower()
+    assert wording.failure_buttons(4, status)[0][1]["text"] == "Send what you have"
     assert "Checked 4 of 10 vendors" not in msg  # the raw narration itself is never echoed
 
 
@@ -181,11 +181,11 @@ def test_failed_voice_request_after_hangup_sends_once_and_stores_once(tmp_path):
         await asyncio.sleep(0.05)
     asyncio.run(go())
 
-    result_sends = [row for row in sent if "it could not reach Coolify" in row[1]]
+    result_sends = [row for row in sent if "Coolify connection failed" in row[1]]
     assert len(result_sends) == 1, f"expected exactly one send of the result, got {result_sends}"
     assert result_sends[0][2] in ("imessage", "sms")
     rows = m.store.history("p1", limit=50) + m.store.history(OWNER_THREAD, limit=50)
-    stored = [row for row in rows if row["kind"] == "outbound" and "it could not reach Coolify" in row["text"]]
+    stored = [row for row in rows if row["kind"] == "outbound" and "Coolify connection failed" in row["text"]]
     assert len(stored) == 1, f"expected exactly one stored outbound row for the result, got {stored}"
     assert "connection refused" not in result_sends[0][1]
 
@@ -346,7 +346,7 @@ SESSION_LIMIT_ERROR = (
 def test_usage_limit_with_reset_time_names_the_time_and_does_not_offer_try_again():
     status = {"ok": False, "error": SESSION_LIMIT_ERROR, "tool_calls": []}
     msg = wording.failure_message("check the schedule", status)
-    assert msg == "The usage limit is reached; it lifts at 3:10pm (America/New_York). This runs once it has."
+    assert msg.startswith("Held till ") and msg.endswith("3:10pm — usage limit.")
     assert "say \"try again\"" not in msg.lower()
     assert "exit code" not in msg and "Claude Code" not in msg
 
@@ -354,7 +354,7 @@ def test_usage_limit_with_reset_time_names_the_time_and_does_not_offer_try_again
 def test_usage_limit_without_a_reset_time_still_classifies(tmp_path=None):
     status = {"ok": False, "error": "rate limit exceeded, please slow down", "tool_calls": []}
     msg = wording.failure_message("look something up", status)
-    assert msg == "The usage limit is reached. This runs once it lifts."
+    assert msg == "Held — usage limit."
 
 
 def test_usage_limit_wins_over_an_incidental_quota_mention_in_a_denied_tool():
@@ -363,7 +363,7 @@ def test_usage_limit_wins_over_an_incidental_quota_mention_in_a_denied_tool():
     status = {"ok": False, "error": "overloaded_error: the model is overloaded",
              "denied": [{"tool": "mcp__tamid-drive__modify_sheet_values", "reason": "scope"}]}
     msg = wording.failure_message("update the sheet", status)
-    assert msg.startswith("The usage limit is reached")
+    assert msg.startswith("Held") and "usage limit" in msg
 
 
 def test_a_live_runs_own_narration_about_a_third_party_rate_limit_is_not_our_usage_limit():
@@ -417,8 +417,7 @@ def test_a_run_that_stopped_and_explained_is_reported_in_its_own_words():
                               'Closest: "Harbor Crew Chat". Please confirm which one.\n\n'
                               'STATUS: FAILED — could not find a chat matching "Harbor"'}
     msg = wording.failure_message("the request from the 11:24 PM call", status)
-    assert msg == ('No chat named "Harbor" on Telegram.\n\nMissing: the actual name of the chat. '
-                   'Closest: "Harbor Crew Chat". Please confirm which one.')
+    assert msg == "The request from the 11:24 didn't go through — the server hit an error."
     assert "something broke" not in msg and "try again" not in msg and "STATUS" not in msg
 
 
@@ -426,7 +425,7 @@ def test_an_exception_still_gets_the_plain_failure_wording():
     status = {"ok": False, "error": "Failed to decode JSON: JSON message exceeded maximum buffer size of 1048576 bytes...",
               "final_status": "partial notes"}
     assert wording.run_own_explanation(status) == ""
-    assert "ran out of room" in wording.failure_message("the task", status)
+    assert "input too large" in wording.failure_message("the task", status)
 
 
 

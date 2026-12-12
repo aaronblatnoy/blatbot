@@ -47,10 +47,7 @@ def test_held_prompt_names_the_recipient_and_shows_no_ids(tmp_path):
     held = asyncio.run(m.hold_message(origin, GROUP, "Jacob is on the Fund track.", "whatsapp",
                                       dict(GROUP_META), chat_id=GROUP))
     prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
-    assert prompt == (
-        "A message waiting for your yes\n\n"
-        "To: Presidents of Tamid & Entourage\nOn: WhatsApp\n\n"
-        "I would send this to Presidents of Tamid & Entourage. Nothing has been sent yet:\n\nJacob is on the Fund track.")
+    assert prompt == "Message Presidents of Tamid & Entourage — Jacob is on the Fund track."
     assert [meta for _, _, mode, meta in sent if mode == "imessage"][-1].get("ask_request_id") == held.id
     assert m.store.get_request(held.id).summary == "Send to Presidents of Tamid & Entourage"
 

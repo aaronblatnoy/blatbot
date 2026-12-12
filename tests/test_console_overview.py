@@ -366,7 +366,7 @@ def test_a_failed_request_in_the_last_day_is_stuck(tmp_path):
     # Never the raw error string -- wording.failure_in_words' plain clause for a
     # timeout-shaped error.
     assert "vendor portal timed out" not in row["sentence"]
-    assert row["sentence"] == "Wire the vendor invoice.: it took too long."
+    assert row["sentence"] == "Wire the vendor invoice.: Request timed out."
     assert row["actions"] == [{"action": "retry", "label": "Try again",
                                "target": {"endpoint": "requests/retry", "id": request.id}},
                               {"action": "dismiss", "label": "Dismiss",
@@ -558,7 +558,7 @@ def test_realistic_voice_hand_off_request_produces_a_clean_sentence_everywhere(t
     assert "the request from the" in running_row["sentence"]
 
     failed_row = next(r for r in result["stuck"] if r["id"] == failed.id)
-    assert re.fullmatch(r"[Tt]he request from the .+ call: it ran out of room handling something too large\.", failed_row["sentence"])
+    assert re.fullmatch(r"[Tt]he request from the .+ call: input too large\.", failed_row["sentence"])
 
     done_row = next(r for r in result["done_today"] if r["id"] == done.id)
     assert "Rescheduled the orientation session to Friday" in done_row["sentence"]

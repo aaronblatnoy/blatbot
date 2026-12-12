@@ -40,7 +40,7 @@ def test_ask_sets_one_reminder_that_fires_with_the_handle_and_answer_cancels(tmp
     assert m.store.mark_followup_fired(rows[0]["id"])
     asyncio.run(m._run_followup(m.store.get_followup(rows[0]["id"])))
     texts = [t for _c, t, _m, _meta in sent]
-    assert len(texts) == 1 and texts[0].startswith("Still waiting on you\n\n")
+    assert len(texts) == 1 and texts[0].startswith("Waiting — ")
     assert "Which folder?" in texts[0] and not re.search(r"(?m)^#\d+ and your answer", texts[0])
     assert sent[-1][3].get("ask_request_id") == req.id
     assert m.store.get_followup(rows[0]["id"])["result"] == "Reminded Aaron."

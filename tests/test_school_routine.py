@@ -233,15 +233,14 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     target, text, mode, meta = cards[0]
     from inkbox_claude import telegram
     lines = telegram.visible(text).splitlines()
-    assert mode == "telegram" and lines[0] == f"🎓 {COURSE}"
-    assert lines[1] == QUIZ
-    # Short enough to show whole: the answers are on the card at rest, so there is no More.
-    shown = telegram.visible(text)
-    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in shown
-    assert "→ V = (.5*40+.5*80)/.1 = $600" in shown
-    assert shown.endswith("approving submits them.")               # the run's words, no "Why:"
+    assert mode == "telegram" and lines[0].startswith(f"School {COURSE} — {QUIZ}")
+    assert len(lines) == 1
+    from inkbox_claude.gate import askcard
+    full = telegram.visible(meta["card_more"])
+    assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in full
+    assert "→ V = (.5*40+.5*80)/.1 = $600" in full
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert labels == ["Approve", "Reject"]          # no Always: a submit is always held
+    assert labels == ["Submit", "Skip", "Edit", "More"]
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 
@@ -342,7 +341,7 @@ def test_reject_leaves_the_attempt_and_says_nothing_more(school):
     assert decide(school, rid, "no")["ok"]
     assert "submit" not in ops(school.page)
     assert sends(school.m) == []
-    assert school.edits[-1].startswith("Rejected.")
+    assert school.edits[-1].startswith("Skipped.")
     assert school.store.get_request(rid).state == "rejected"
 
 
@@ -503,9 +502,10 @@ def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap
     text = out[0][1]
     from inkbox_claude import telegram
     text = telegram.visible(text)
-    assert text.splitlines()[0] == f"🎓 {COURSE}" and "timed (30 minutes)" in text and "allows 2 attempt" in text
-    assert "Not started" in text and "in one go" in text
-    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Approve", "Reject", "More"]
+    assert text.startswith(f"School {COURSE} — {QUIZ}") and "30 minutes" in text
+    assert "attempt 1 of 2" in out[0][3]["card_more"]
+    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Skip", "Edit", "More"]
+
 
 
 def test_a_timer_too_short_to_answer_in_is_left_to_the_notice(school):
