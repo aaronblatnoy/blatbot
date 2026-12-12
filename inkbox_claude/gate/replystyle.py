@@ -242,7 +242,9 @@ def shape(text: str, *, buttons: bool = False) -> Tuple[str, str]:
     rest = spaced("\n".join(kept))
     if not rest:
         return full, ""
-    if dropped and _visible_len(full) - _visible_len(rest) < FOLD_MIN:
+    within_caps = (len([ln for ln in full.splitlines() if ln.strip()]) <= MAX_LINES
+                   and len([ln for ln in full_lines if _BULLET_RE.match(ln)]) <= MAX_BULLETS)
+    if dropped and within_caps and _visible_len(full) - _visible_len(rest) < FOLD_MIN:
         # Folding a few words behind More / Less costs a tap for nothing (Aaron 2026-12-12:
         # "more / less was not necessary for like two words"): the whole reply goes as it is.
         return full, ""
