@@ -21,7 +21,7 @@ What happens, by code, never by a model's choice:
   black-sky (network and gh allowed) plus agentmux's guard hook, and is told to make
   the change, push, open a ready PR, wait for checks and squash-merge when green.
   Aaron can attach with `tmux attach -t <name>` and type into it.
-* The run has a hard time limit (GATE_DEV_TIMEOUT_S, default 45 minutes); at the
+* The run has no time limit unless GATE_DEV_TIMEOUT_S sets one; at such a
   limit the agent is stopped and the run reports a failure.
 * The result is checked against GitHub (gh pr view on the branch), not taken from
   the model's word: Blatbot sends the PR link and a one-line summary, or the failure.
@@ -142,11 +142,14 @@ def base_dir() -> Path:
     return Path(os.getenv("GATE_DEV_DIR") or (Path.home() / "devwork"))
 
 
-def _timeout(env_var: str = "GATE_DEV_TIMEOUT_S", default: float = 45 * 60, *, value: Any = None) -> float:
+def _timeout(env_var: str = "GATE_DEV_TIMEOUT_S", default: float = float("inf"), *, value: Any = None) -> float:
+    """Seconds a run may take. A code change has no limit unless GATE_DEV_TIMEOUT_S sets one: it works
+    until it is done or really blocked (Aaron 2026-11-26: "time limits on agents shouldn't be a thing";
+    2026-12-12 a finished change was killed at 45:00 while it re-ran tests, one step from its PR)."""
     try:
         import math
         seconds = float(value if value is not None else os.getenv(env_var) or default)
-        return seconds if math.isfinite(seconds) and seconds > 0 else float(default)
+        return seconds if seconds > 0 and not math.isnan(seconds) else float(default)
     except (ValueError, TypeError):
         return float(default)
 
@@ -489,7 +492,7 @@ def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any],
                          finding=found.get("why", ""),
                          error=f"the change belongs in {found['elsewhere']}, not {ask.slug}")
     if timed_out:
-        err = f"stopped at the {int(_timeout() // 60)} minute limit"
+        err = f"stopped at the {int(min(_timeout(), 10**9) // 60)} minute limit"
     elif last.upper().startswith("FAILED:"):
         err = last.split(":", 1)[1].strip()
     elif pr:
