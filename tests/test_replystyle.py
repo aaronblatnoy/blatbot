@@ -42,23 +42,25 @@ def test_target_form_goes_out_untouched():
     assert rest == replystyle.spaced(TARGET) and full == ""
 
 
-def test_blob_is_cut_to_the_essentials_with_the_rest_behind_more():
+def test_a_blob_that_is_not_egregiously_long_goes_whole_without_its_wrap_up():
+    """Was test_blob_is_cut_to_the_essentials_with_the_rest_behind_more. Since 2026-12-12 a reply
+    is folded only when it is egregiously long; this one (about 800 characters) is not, so nothing
+    is cut and there is no More. Its closing "So ..." paragraph is still dropped."""
     rest, full = replystyle.shape(BLOB)
     plain = replystyle.plain(rest)
-    assert len(plain) <= replystyle.MAX_CHARS
-    assert all(len(replystyle.plain(ln)) <= replystyle.LINE_CHARS for ln in _lines(rest))
+    assert full == ""
     assert not any(ln.lstrip().lower().startswith("so ") for ln in _lines(rest))
-    assert "Dana Ruiz" in plain
-    assert full and "vendor" in full and not full.rstrip().lower().splitlines()[-1].startswith("so ")
+    assert "Dana Ruiz" in plain and "vendor" in plain
+    assert "…" not in plain.replace("google hangout? …", "")   # no cut-off; the quote's own ellipsis aside
 
 
-def test_hard_cap_on_bullets_lines_and_characters():
+def test_an_egregiously_long_reply_folds_to_a_summary_with_nothing_cut():
+    """Was test_hard_cap_on_bullets_lines_and_characters (five of twenty bullets at rest). Folded,
+    the reply is a very short executive summary: the answer line whole, never a partial list."""
     text = "Twenty things came in.\n" + "\n".join(f"• item {n} " + "word " * 12 for n in range(20))
     rest, full = replystyle.shape(text)
-    bullets = [ln for ln in _lines(rest) if ln.startswith("•")]
-    assert len(bullets) == replystyle.MAX_BULLETS
-    assert len(_lines(rest)) <= replystyle.MAX_LINES
-    assert len(replystyle.plain(rest)) <= replystyle.MAX_CHARS
+    assert replystyle.plain(rest) == "Twenty things came in."
+    assert "•" not in rest and "…" not in rest
     assert full.count("•") == 20
 
 
@@ -88,7 +90,8 @@ def test_plain_for_other_surfaces():
 
 
 def test_prepare_telegram_adds_more_button_and_keeps_the_whole():
-    text, meta = replystyle.prepare(BLOB, "telegram", {"telegram_chat_id": "1"})
+    long = "Twenty things came in.\n" + "\n".join(f"• item {n} " + "word " * 12 for n in range(20))
+    text, meta = replystyle.prepare(long, "telegram", {"telegram_chat_id": "1"})
     assert meta["_reply_shaped"] and meta["reply_full"] and meta["reply_rest"] == text
     assert meta["telegram_buttons"][-1] == [{"text": "More", "callback_data": replystyle.MORE_DATA}]
     short, meta2 = replystyle.prepare(TARGET, "telegram", {})
@@ -184,4 +187,5 @@ def test_owner_answer_from_a_claude_run_is_its_own_words_not_the_writer(tmp_path
     assert not any(c.get("action") is False for c in m.router.calls)
     answer = outbound[-1]
     assert answer.startswith("From email, the one that matters") and "<b>" not in answer
-    assert len(answer) <= replystyle.MAX_CHARS + 10 and "So \"from emails\"" not in answer
+    # Not egregiously long, so it is the run's whole answer: nothing cut, only the wrap-up gone.
+    assert "vendor" in answer and "So \"from emails\"" not in answer
