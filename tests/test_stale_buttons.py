@@ -24,7 +24,9 @@ from tests.test_followup_phrases import (APPROVER_CONV, RecordingExecutor, _fail
                                           make_legacy_manager)
 from tests.test_limithold import FakeManager, LIMIT, FakeSession, ask
 
-LONG = "Status.\n" + "\n".join(f"• Entry {i}" for i in range(8)) + "\nWant me to start the MVP slice?"
+# Egregiously long, so it folds behind More (a short reply goes out whole and has no More to keep).
+LONG = ("Status.\n" + "\n".join(f"• Entry {i} " + "word " * 12 for i in range(20))
+        + "\nWant me to start the MVP slice?")
 
 
 class Telegram:
@@ -226,7 +228,7 @@ def test_typing_what_a_choice_says_takes_the_choices_off(tmp_path, monkeypatch):
 def failure_message(m, req):
     """A failure notice long enough to fold, with Try again / Send what you have and More."""
     text, meta = replystyle.prepare(
-        "Screenshots didn't go through.\n" + "\n".join(f"• Step {i} done" for i in range(8)), "telegram",
+        "Screenshots didn't go through.\n" + "\n".join(f"• Step {i} done " + "word " * 12 for i in range(20)), "telegram",
         {"telegram_buttons": [[{"text": "Try again", "callback_data": f"follow:{req.id}:retry"},
                                {"text": "Send what you have", "callback_data": f"follow:{req.id}:partial"}]],
          "failure_request_id": req.id})
