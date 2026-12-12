@@ -241,7 +241,7 @@ def test_a_failed_agent_is_reported_plainly_and_nothing_is_held(manager, monkeyp
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
     asyncio.run(scenario())
-    assert manager.send_to_approver.call_args.args[0] == 'The change in club-org/tail-api did not reach a PR: tests failed.'
+    assert manager.send_to_approver.call_args.args[0] == "Add Dana Lee to the app member list didn't reach a PR — tests failed."
     assert not (manager.store.get_request(req.id).status or {}).get('confirm')
 
 
@@ -386,3 +386,168 @@ def test_visible_build_without_proof_holds_completion(manager, monkeypatch):
     assert manager.store.get_request(req.id).state == 'pending'
     assert 'screenshot' in sender.call_args.args[0]
     assert sender.call_args.kwargs['extra_meta']['telegram_buttons'][0][0]['text'] == 'Capture proof'
+
+
+# -- a change that did not reach a PR: named by its request, with Try again ---------------------------------
+# 2026-12-12 04:50: two different changes in one repo failed and the owner got the same bare line twice,
+# "The change in <repo> did not reach a PR: a working copy could not be made.", with no button on either.
+
+NO_COPY = 'a working copy could not be made'
+OWNER_TG = '42'
+
+
+def _change_request(m, summary):
+    tid = m.store.create_task(summary, [])['id']
+    return m.store.create_request(
+        chat_id=GROUP, sender=OWNER, sender_name='', mode='whatsapp', subject='',
+        original_message=f"[inkbox:group_whatsapp group='Club Quant'] {summary}", summary=summary,
+        scopes=['club_drive_read'], prompt=summary, state='running', task_id=tid)
+
+
+async def _start_and_finish(m, req, change):
+    await codework.start({'repo': 'tail-api', 'change': change}, m, req)
+    m.store.set_state(req.id, 'done')
+    await codework._tasks[req.id]
+
+
+class _Telegram:
+    def __init__(self, monkeypatch):
+        from inkbox_claude import telegram
+        self.edits, self.said = [], []
+
+        async def edit(chat_id, message_id, text, buttons=None, html=False):
+            self.edits.append((str(message_id), buttons or []))
+
+        async def answer(callback_id, text=''):
+            self.said.append(text)
+        monkeypatch.setattr(telegram, 'edit_message', edit)
+        monkeypatch.setattr(telegram, 'answer_tap', answer)
+
+
+def _delivered(m, call, mid):
+    """The failure line as it reached his private Telegram chat: its outbox row, holding its buttons."""
+    row = m.store.add_outbox('owner', f'tg:{OWNER_TG}', 'telegram', call.args[0],
+                             {'telegram_buttons': call.kwargs['buttons']}, 'notice')
+    m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:{mid}')
+
+
+def _tap(data, mid):
+    return {'id': 't', 'from_id': OWNER_TG, 'is_bot': False, 'chat_id': OWNER_TG, 'chat_type': 'private',
+            'message_id': mid, 'data': data}
+
+
+def _stored_buttons(m, mid):
+    meta = json.loads(m.store.outbox_by_provider_id(f'tg:{OWNER_TG}:{mid}')['meta_json'])
+    return [b['callback_data'] for r in meta.get('telegram_buttons') or [] for b in r]
+
+
+def test_two_failed_changes_are_two_lines_each_naming_its_request_with_try_again(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(False, error=NO_COPY)))
+    first = _change_request(manager, 'Add Dana Lee to the member list')
+    second = _change_request(manager, 'Fix the members endpoint')
+
+    async def scenario():
+        await _start_and_finish(manager, first, 'Add Dana Lee to the member list.')
+        await _start_and_finish(manager, second, 'Fix the members endpoint.')
+    asyncio.run(scenario())
+    one, two = manager.send_to_approver.call_args_list
+    assert one.args[0] == "Add Dana Lee to the member list didn't reach a PR — a working copy could not be made."
+    assert two.args[0] == "Fix the members endpoint didn't reach a PR — a working copy could not be made."
+    assert one.kwargs['buttons'] == [[{'text': 'Try again', 'callback_data': f'code:{first.id}:retry'}]]
+    assert two.kwargs['buttons'] == [[{'text': 'Try again', 'callback_data': f'code:{second.id}:retry'}]]
+    code = manager.store.get_request(first.id).status['code']
+    assert (code['repo'], code['change'], code['state'], code['error']) == (
+        'club-org/tail-api', 'Add Dana Lee to the member list.', 'failed', NO_COPY)
+
+
+def test_try_again_starts_the_same_change_once_and_never_while_one_is_running(manager, monkeypatch):
+    from inkbox_claude.gate import followbuttons, stalebuttons
+    owner_is(manager, OWNER)
+    manager.approver_telegram_id = OWNER_TG
+    tg = _Telegram(monkeypatch)
+    change = 'Add Dana Lee to the member list.'
+    req = _change_request(manager, 'Add Dana Lee to the member list')
+    calls, release = [], {}
+
+    async def run(ask, **kw):
+        calls.append((ask.slug, ask.task, kw.get('branch')))
+        if len(calls) == 2:
+            await release['go'].wait()
+        return devwork.DevResult(False, error=NO_COPY)
+    monkeypatch.setattr(devwork, 'run', run)
+    data = f'code:{req.id}:retry'
+    assert stalebuttons.is_action({'callback_data': data})
+
+    async def scenario():
+        release['go'] = asyncio.Event()
+        await _start_and_finish(manager, req, change)
+        _delivered(manager, manager.send_to_approver.call_args, '17')
+        # A change for this request is running again already: the tap starts nothing, and the button comes off.
+        codework.launch(manager, req.id, 'club-org/tail-api', change)
+        await asyncio.sleep(0)
+        assert codework.busy(req.id)
+        assert (await followbuttons.tap(manager, _tap(data, '17')))['result'] == 'stale'
+        assert len(calls) == 2 and _stored_buttons(manager, '17') == []
+        release['go'].set()
+        await codework._tasks[req.id]
+        # It failed again: a new line with its own Try again. Nothing of it is in memory any more (as after a
+        # restart): the tap works from what the request keeps.
+        _delivered(manager, manager.send_to_approver.call_args, '18')
+        assert not codework._tasks
+        assert (await followbuttons.tap(manager, _tap(data, '18')))['result'] == 'handled'
+        assert codework.busy(req.id)
+        # Tapped again while it runs: answered, nothing starts a second time.
+        assert (await followbuttons.tap(manager, _tap(data, '18')))['result'] == 'already'
+        await codework._tasks[req.id]
+    asyncio.run(scenario())
+    assert calls == [('club-org/tail-api', change, '')] * 3
+    assert _stored_buttons(manager, '18') == [] and tg.said[-1] == 'Already handled.'
+    assert all(buttons == [] for mid, buttons in tg.edits)
+    # Each failure was one message, each with its button; the tap itself said nothing new.
+    assert len(manager.send_to_approver.call_args_list) == 3
+
+
+def test_try_again_is_his_alone_in_his_private_chat(manager, monkeypatch):
+    from inkbox_claude.gate import followbuttons
+    owner_is(manager, OWNER)
+    manager.approver_telegram_id = OWNER_TG
+    tg = _Telegram(monkeypatch)
+    run = AsyncMock(return_value=devwork.DevResult(False, error=NO_COPY))
+    monkeypatch.setattr(devwork, 'run', run)
+    req = _change_request(manager, 'Add Dana Lee to the member list')
+    asyncio.run(_start_and_finish(manager, req, 'Add Dana Lee to the member list.'))
+    _delivered(manager, manager.send_to_approver.call_args, '17')
+    data = f'code:{req.id}:retry'
+    someone = {**_tap(data, '17'), 'from_id': '4242'}
+    in_a_group = {**_tap(data, '17'), 'chat_type': 'group', 'chat_id': '-100'}
+    for tap in (someone, in_a_group):
+        assert asyncio.run(followbuttons.tap(manager, tap))['result'] == 'refused'
+    assert run.await_count == 1 and _stored_buttons(manager, '17') == [data]
+    assert tg.said == ['Only the owner can answer this.'] * 2
+
+
+def test_no_try_again_after_the_coding_agent_ran_out_of_time(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
+        False, error='stopped at the 60 minute limit', timed_out=True)))
+    req = _change_request(manager, 'Fix the members endpoint')
+    asyncio.run(_start_and_finish(manager, req, 'Fix the members endpoint.'))
+    call = manager.send_to_approver.call_args
+    assert call.args[0] == "Fix the members endpoint didn't reach a PR — stopped at the 60 minute limit."
+    assert call.kwargs['buttons'] == []
+
+
+def test_a_finding_handed_on_is_still_no_failure_message(manager, monkeypatch):
+    from inkbox_claude.gate import handoff
+    owner_is(manager, OWNER)
+    monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
+        False, not_code='a row in the members table', finding='access is a database row',
+        error='not a code change in club-org/tail-api: a row in the members table')))
+    after = AsyncMock(return_value=True)
+    monkeypatch.setattr(handoff, 'after_finding', after)
+    req = _change_request(manager, 'Add Dana Lee to the member list')
+    asyncio.run(_start_and_finish(manager, req, 'Add Dana Lee to the member list.'))
+    assert after.await_count == 1 and not manager.send_to_approver.called
+    code = manager.store.get_request(req.id).status['code']
+    assert code['state'] == 'failed' and 'failed_at' not in code and 'error' not in code

@@ -361,5 +361,5 @@ def test_every_goal_message_is_an_update_or_an_ask(module):
 
 def test_the_code_change_outcome_is_marked_by_where_the_request_came_from():
     src = (ROOT / "gate/codework.py").read_text()
-    seg = src[src.index("did not reach a PR: {reason}"):][:300]
+    seg = src[src.index("didn't reach a PR — {reason}"):][:300]
     assert "unprompted=ownerroute.unprompted(manager, fresh)" in seg and "[:220]" not in src

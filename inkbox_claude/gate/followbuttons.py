@@ -15,7 +15,7 @@ async def tap(manager, tap):
             or tap.get("chat_type") != "private" or str(tap.get("chat_id")) != owner):
         await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
         return {"result": "refused"}
-    match = re.fullmatch(r"(follow|which|whichs|control):(\d+):(retry|partial|allow|yes|no|stop|keep)", tap.get("data", ""))
+    match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|stop|keep)", tap.get("data", ""))
     row = manager.store.outbox_by_provider_id(f"tg:{owner}:{tap['message_id']}")
     try:
         meta = json.loads((row or {}).get("meta_json") or "{}")
@@ -58,6 +58,13 @@ async def tap(manager, tap):
         if action == "stop":
             await manager.stop_request(req)
         done = True
+    elif kind == "code":
+        # A code change that did not reach a PR: the same change started again (codework.retry), once.
+        from . import codework
+        if action != "retry" or not codework.can_retry(req):
+            return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
+        manager.store.set_setting(used, "1")
+        done = codework.retry(manager, req)
     elif kind == "whichs":
         if req.state != "proposed":
             return await dead("Already handled.", "already", _gone(kind, rid, data))

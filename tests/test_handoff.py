@@ -263,7 +263,7 @@ def test_an_ordinary_failure_is_one_whole_sentence(manager, monkeypatch):
         await codework._tasks[req.id]
     asyncio.run(scenario())
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith("The change in club-org/tail-api did not reach a PR: the tests failed")
+    assert text.startswith("Add Dana Lee to the app member list didn't reach a PR — the tests failed")
     assert text.endswith("missing.") and "could not finish" not in text.lower()
 
 
