@@ -98,7 +98,7 @@ def test_amendment_steers_the_run_it_amends(setup):
         assert "be more aggressive" in m.executor.steers[-1][1]
         await finish(m)
     asyncio.run(go())
-    assert "Got it, adding that." not in [t for _, t, *_ in sent]
+    assert "Got it, adding that." in [t for _, t, *_ in sent]
 
 
 def test_stop_still_stops_and_is_never_judged(setup):

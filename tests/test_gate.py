@@ -1161,7 +1161,8 @@ def test_message_during_a_running_request_does_not_start_a_second_one(tmp_path):
     assert len(m.executor.ran) == 1
     outbound = [t for _, t, *_ in sent]
     # The message went into the running request as a steer; nothing says "when this finishes".
-    assert "Got it, adding that." not in outbound
+    # It is not a short burst follow-up, so the sender is told it was taken.
+    assert "Got it, adding that." in outbound
     assert not any(t.startswith(("Noted", "Stopped")) for t in outbound)
     assert len(m.executor.steers) == 1 and m.executor.steers[0][0] == 1
     assert "it's in the Fall 2026 responses sheet" in m.executor.steers[0][1]
@@ -1258,6 +1259,109 @@ def test_failed_run_keeps_an_accepted_steer_in_the_same_request(tmp_path):
     asyncio.run(go())
     assert m.store.get_request(2) is None
     assert m.store.get_request(1).state == "failed"
+
+
+class PromptRecordingExecutor(HoldingExecutor):
+    async def run(self, req, context="", model=None, **kw):
+        self.prompts = getattr(self, "prompts", [])
+        self.prompts.append((req.id, req.prompt))
+        return await super().run(req, context)
+
+
+def _steered_then_failed(tmp_path, *, final_status=None):
+    """Request 1 runs, a message is accepted into it as a steer, then the run fails."""
+    m, sent = make_manager(tmp_path)
+    m.executor = PromptRecordingExecutor()
+    m.executor.result = {"ok": False, "error": "nothing found", "tool_calls": [], "raw": "STATUS: FAILED"}
+    if final_status:
+        m.executor.result["final_status"] = final_status
+    m.router.next = RouterOutput(reply="On it.", task="new", task_title="Acceptance rate",
+                                 request=RouterRequest(prompt="compute it", scopes=["tamid_drive_read"], summary="Acceptance rate"))
+    async def go():
+        s = m.get("aaron")
+        await s.handle_inbound("what's my acceptance rate?", "imessage", approver_meta())
+        await m.executor.started.wait()
+        m.router.next = RouterOutput(reply="Got it.", task="T1",
+                                     request=RouterRequest(prompt="use the sheet", scopes=["tamid_drive_read"], summary="Acceptance rate from sheet"))
+        await s.handle_inbound("use the Fall 2026 responses sheet", "imessage", approver_meta())
+        m.executor.release.set()
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if not m._run_tasks:
+                break
+    asyncio.run(go())
+    assert m.store.get_request(1).state == "failed" and m.store.get_request(2) is None
+    return m, sent
+
+
+def test_failed_run_re_decides_the_message_that_arrived_meanwhile(tmp_path):
+    """A message handed to a run as a steer is not lost when that run fails. It was accepted as
+    part of this request, so it is not decided again as a turn of its own (see the test above);
+    the retry re-creates the request with the steered words in it: typed "try again" and the
+    Try again button both reach the new run's prompt."""
+    m, sent = _steered_then_failed(tmp_path)
+    steer_text = "use the Fall 2026 responses sheet"
+    assert steer_text in m.executor.steers[0][1]
+    m.executor.release.set()
+    m.executor.result = {"ok": True, "summary": "47%", "tool_calls": ["mcp__tamid-drive__read_sheet_values"],
+                         "raw": "47%\nSTATUS: OK"}
+    async def go():
+        await m.get("aaron").handle_inbound("try again", "imessage", approver_meta())
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if len(m.executor.prompts) >= 2 and not m._run_tasks:
+                break
+    asyncio.run(go())
+    retry = m.store.get_request(2)
+    assert retry is not None and retry.original_message == "what's my acceptance rate?"
+    assert retry.prompt.startswith(m.store.get_request(1).prompt) and steer_text in retry.prompt
+    assert [rid for rid, _ in m.executor.prompts] == [1, 2]
+    assert steer_text in m.executor.prompts[1][1] and steer_text not in m.executor.prompts[0][1]
+    assert m.executor.ran == [1, 2] and m.store.get_request(2).state == "done"   # the hash still matches
+
+
+def test_try_again_button_retry_carries_the_accepted_steer_once(tmp_path):
+    m, sent = _steered_then_failed(tmp_path)
+    steer_text = "use the Fall 2026 responses sheet"
+    m.executor.result = {"ok": True, "summary": "47%", "tool_calls": [], "raw": "47%\nSTATUS: OK"}
+    first = m.store.get_request(1)
+    retry = m.retry_request(first, approved=True)
+    assert retry.prompt.count(steer_text) == 1
+    # A second failure and another retry do not stack the same words again.
+    m.store.set_state(retry.id, "failed", status={"ok": False, "error": "nothing found"})
+    again = m.retry_request(m.store.get_request(retry.id), approved=True)
+    assert again.prompt.count(steer_text) == 1
+
+
+def test_a_steer_merged_before_the_run_started_is_not_added_twice_on_retry(tmp_path):
+    from inkbox_claude.gate import wording
+    m, _ = make_manager(tmp_path)
+    t = m.store.create_task("x")
+    req = m.store.create_request(chat_id="aaron", sender="+15550100001", sender_name="Aaron", mode="imessage",
+                                 subject="", original_message="compute it", summary="Acceptance rate",
+                                 scopes=["tamid_drive_read"], prompt="compute it", state="approved", task_id=t["id"])
+    inbound = m.store.add_message("aaron", "inbound", "use the sheet", "imessage")
+    assert m.store.merge_queued_message(req.id, wording.steer_note("Aaron", "use the sheet"))
+    m.store.claim_run_message(inbound, req.id)
+    m.store.mark_steered_message(inbound, req, inbox_ids=[])
+    m.store.set_state(req.id, "failed", status={"ok": False, "error": "nothing found"})
+    retry = m.retry_request(m.store.get_request(req.id), approved=True)
+    assert retry.prompt.count("use the sheet") == 1
+
+
+def test_send_what_you_have_carries_the_accepted_steer(tmp_path):
+    from inkbox_claude.gate import wording
+    m, sent = _steered_then_failed(tmp_path, final_status="found two of three items")
+    req = m.store.get_request(1)
+    assert wording.has_partial_findings(req.status)
+    async def go():
+        session = m.get("aaron")
+        session.inbound_id = m.store.add_message(session.record_id, "inbound", "send what you have", "imessage")
+        assert await m._handle_send_what_you_have(session, "send what you have", request=req)
+    asyncio.run(go())
+    out = sent[-1][1]
+    assert out.startswith("found two of three items")
+    assert "use the Fall 2026 responses sheet" in out
 
 
 def test_escalation_to_claude_produces_exactly_one_response(tmp_path):
@@ -2207,7 +2311,7 @@ def test_a_reply_that_commits_to_the_work_runs_it(tmp_path):
     p.judge_reply = judge_reply
     m.router.next = RouterOutput(reply="On it. I will pull the sheet and rank them.", task="new", task_title="x")
     async def go():
-        await m.get("aaron").handle_inbound("build the tab", "imessage", approver_meta())
+        await m.get("aaron").handle_inbound("yes", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go())
     assert m.store.get_request(1) is not None, "a reply that says it is doing the work must run it"

@@ -380,6 +380,26 @@ def steer_note(sender_name: str, body: str) -> str:
             f"task: carry on and take it into account. It does not widen what you are allowed "
             f"to use; if it needs a tool you were not given, say so in your result.\n\n{body}")
 
+def steered_additions(req: Any, texts: List[str]) -> str:
+    """What a retry of `req` must carry besides its prompt: each message the run accepted as an
+    addition while it ran (steer_note, the way the run itself was told), "" when there is none
+    or the prompt already has it (a message merged into the request before it started)."""
+    prompt = getattr(req, "prompt", "") or ""
+    notes = []
+    for text in texts:
+        body = schedprop.strip_group_tag(text).strip()
+        if body and body not in prompt:
+            notes.append(steer_note(getattr(req, "sender_name", ""), body))
+    return "\n\n" + "\n\n".join(notes) if notes else ""
+
+
+def steered_words(texts: List[str]) -> str:
+    """The same additions as the person's own words, set after a failed run's partial findings."""
+    bodies = [schedprop.strip_group_tag(t).strip() for t in texts]
+    bodies = [b for b in bodies if b]
+    return "\n\n" + "\n".join("You added: " + b for b in bodies) if bodies else ""
+
+
 _STOP_WORDS = r"(?:no+|stop|cancel|abort|nvm)"
 # The ways he actually says it (2026-11-18: "blatbot shut up" and "nope dno't do that"
 # were both filed as follow-ups while the run carried on). Whole message only, with

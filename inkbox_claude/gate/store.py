@@ -4365,6 +4365,18 @@ class Store:
         return [{"id": int(r["id"]), "text": r["text"]} for r in rows
                 if not unhandled_only or not json.loads(r["context_json"] or "{}").get("added_to")]
 
+    def steered_into_run(self, req: Request) -> List[str]:
+        """The words of every message this run accepted as an addition (handed to it while it
+        ran, or merged into it before it started), oldest first. They belong to its answer,
+        a failure included, so a retry of it has to carry them."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT m.text, m.context_json FROM messages m JOIN run_messages r ON r.message_id=m.id "
+                "WHERE r.request_id=? AND m.kind='inbound' AND m.id<>? "
+                "AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.inbound_id=m.id) "
+                "ORDER BY m.id", (req.id, req.inbound_id or 0)).fetchall()
+        return [r["text"] for r in rows if json.loads(r["context_json"] or "{}").get("added_to")]
+
     def inbound_since(self, chat_id: str, since: float) -> List[Dict[str, Any]]:
         """Inbound messages ({id, text}) on this thread after a point in time, oldest first.
         Overheard messages (role 'overheard': aimed at another bot, or ones the room's mode
