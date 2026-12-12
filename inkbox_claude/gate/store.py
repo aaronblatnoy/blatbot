@@ -2023,6 +2023,18 @@ class Store:
                 (f'%"card_for": "#{int(request_id)}"%',)).fetchone()
             return dict(row) if row else None
 
+    def telegram_rows_like(self, needle: str, limit: int = 20, window: int = 3000) -> List[Dict[str, Any]]:
+        """The newest delivered Telegram messages, among the last `window` outbox rows, whose meta holds
+        `needle` (newest first). A coarse text match: the caller reads each row's meta to be sure
+        (gate/stalebuttons.py finds the messages that still carry a button for one request)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,provider_message_id,text,meta_json,sent_at FROM outbox WHERE mode='telegram' "
+                "AND provider_message_id IS NOT NULL AND meta_json LIKE ? "
+                "AND id > (SELECT COALESCE(MAX(id),0) FROM outbox) - ? ORDER BY id DESC LIMIT ?",
+                (f"%{needle}%", int(window), int(limit))).fetchall()
+            return [dict(r) for r in rows]
+
     def headsup_row(self, request_id: int) -> Optional[Dict[str, Any]]:
         """The Telegram heads-up sent to the owner when this request was taken on (gate/headsup.py)."""
         n = int(request_id)

@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 MAX_BULLETS = 5           # bullets kept at rest
 MAX_LINES = 8             # non-empty lines at rest: answer, quote, bullets, one spare
 MAX_CHARS = 700           # visible characters at rest
-FOLD_MIN = 200            # visible characters More must hide to be worth a button
+FOLD_WHOLE_CHARS = 1000   # a reply is folded only when it is egregiously long: past this many visible characters ...
+FOLD_WHOLE_LINES = 14     # ... or this many non-blank lines. Anything shorter goes out whole.
+SUMMARY_CHARS = 320       # folded, it is the header and the answer in whole sentences, about this long
 LINE_CHARS = 180          # about two lines on a phone; a longer paragraph is cut at a sentence
 MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
@@ -43,7 +45,7 @@ RULE = (
     "Put a blank line between EVERY header, paragraph, section and bullet. Bold names and key values "
     "with <b>; never expose internal IDs or PR numbers unless he explicitly asks. Use only <b>, <i>, "
     "<blockquote>, no Markdown. Keep paragraphs under two phone lines and quotes under twelve words. "
-    "No wrap-up, filler, or list of what you checked. Never end with directions like 'say X and I will Y', "
+    "No wrap-up, filler, or list of what you checked. If an answer has to be long, its first paragraph must be the whole answer in one or two sentences, complete on its own: that is all he sees until he opens the rest. Never end with directions like 'say X and I will Y', "
     "'Say the word', or 'Start it now?'. If proposing ANY next action, call ask_aaron with short options "
     "instead of writing an offer: labels at most 22 characters, e.g. MVP slice / Full spec / Not now. "
     "Never write choices into text (a numbered list of answers, 'A, B, or C?'): choices and approvals are buttons, "
@@ -89,16 +91,35 @@ def short_label(text: str) -> str:
 
 
 def offer(text: str) -> Tuple[str, str]:
-    """Extract only a trailing opt-in offer; never execute it without a tap."""
-    match = _OFFER_RE.search(text or "")
+    """Extract only a trailing opt-in offer; never execute it without a tap. The offer is the end
+    of the last line. A line that is nothing but the offer goes whole, its bullet mark with it (a
+    lone "•" used to be left behind), and tags inside the sentence do not hide it."""
+    lines = str(text or "").rstrip().split("\n")
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if idx is None:
+        return text, ""
+    last = lines[idx]
+    bare = plain(last)
+    mark = _BULLET_RE.match(bare)
+    body = bare[mark.end():] if mark else bare
+    match = _OFFER_RE.search(body)
     if not match:
         return text, ""
-    action = plain(match.group(1)).strip(" ?.! ")
+    action = match.group(1).strip(" ?.! ")
     if not action or _VAGUE_OFFER_RE.search(action):
         # "Want me to check anything?" names nothing to do: it stays as written. Turned into a
         # button it left "Hey!" over [Check anything].
         return text, ""
-    return text[:match.start()].rstrip(), action[0].upper() + action[1:]
+    before = body[:match.start()].rstrip()
+    if before:
+        raw = _OFFER_RE.search(last)
+        # An untagged line is cut where the offer starts; a tagged one keeps its earlier words, plain.
+        lines[idx] = (last[:raw.start()].rstrip() if raw and "<" not in last
+                      else (mark.group(0) if mark else "") + html.escape(before, quote=False))
+        kept = lines[:idx + 1]
+    else:
+        kept = lines[:idx]
+    return "\n".join(kept).rstrip(), action[0].upper() + action[1:]
 
 
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
@@ -255,52 +276,72 @@ def _blocks(text: str) -> List[str]:
     return lines
 
 
+_HEADER_ONLY_RE = re.compile(r"\s*<(?:b|strong)>[^<]{1,80}</(?:b|strong)>:?\s*", re.I)
+
+
+def _summary(lines: List[str]) -> str:
+    """The folded view of an egregiously long reply, read as a very short executive summary: its
+    bold header when it has one, then the answer (the first paragraph, or the leading bullets) in
+    whole sentences up to about SUMMARY_CHARS. Nothing is cut mid-sentence and nothing ends in an
+    ellipsis; a first sentence longer than that stays whole."""
+    blocks = [re.sub(r"\s*\n\s*", " ", ln).strip() for ln in lines if ln.strip()]
+    out: List[str] = []
+    if len(blocks) > 1 and _HEADER_ONLY_RE.fullmatch(blocks[0]):
+        out.append(blocks.pop(0))
+    if not blocks:
+        return "\n".join(out)
+    if _BULLET_RE.match(blocks[0]):
+        # No answer line: the leading bullets that fit, whole, at least one.
+        size = 0
+        for block in blocks:
+            if not _BULLET_RE.match(block) or (size and size + _visible_len(block) > SUMMARY_CHARS):
+                break
+            out.append(block)
+            size += _visible_len(block)
+        return "\n".join(out)
+    first = blocks[0]
+    if _visible_len(first) > SUMMARY_CHARS:
+        kept = ""
+        for sentence in _SENTENCE_END_RE.split(first):
+            candidate = (kept + " " + sentence).strip()
+            if kept and _visible_len(candidate) > SUMMARY_CHARS:
+                break
+            kept = candidate
+        first = kept
+        # A sentence boundary can fall inside a tag pair: close what it left open.
+        for tag in ("blockquote", "i", "b"):
+            opened = len(re.findall(rf"<\s*{tag}\s*>", first, re.I)) - len(re.findall(rf"</\s*{tag}\s*>", first, re.I))
+            first += f"</{tag}>" * max(0, opened)
+    out.append(first)
+    return "\n".join(out)
+
+
 def shape(text: str, *, buttons: bool = False) -> Tuple[str, str]:
     """(the reply at rest, the whole reply or "" when nothing was left out).
-    At rest: the answer line, a quote, at most MAX_BULLETS bullets, no paragraph past two
-    phone lines, no closing wrap-up, at most MAX_LINES lines and MAX_CHARS characters."""
+
+    A reply goes out whole unless it is egregiously long (past FOLD_WHOLE_CHARS visible characters
+    or FOLD_WHOLE_LINES non-blank lines). Only then is it folded behind More, and what shows at
+    rest is a very short executive summary (_summary), never a cut-off: no ellipsis, no half a
+    paragraph, no first five of eight bullets. Aaron, 2026-12-12: "more / less was not necessary
+    for like two words"; "if you're cutting off like one line it doesn't make sense"; "there
+    shouldn't be any 'cutoffs' when it's 'less'. just like a very executive summary. but if it's
+    not egregiously long it's not that deep"; "don't be too aggressive with it." A closing wrap-up
+    paragraph ("So ...") is still dropped from both."""
     full_lines = _blocks(str(text or "").strip())
     # A closing wrap-up paragraph ("So ...") is dropped from both: it is never worth sending.
     while full_lines and (not full_lines[-1].strip() or
                           ((_WRAPUP_RE.match(full_lines[-1]) or (buttons and _DIRECTION_RE.match(plain(full_lines[-1])))) and len([ln for ln in full_lines if ln.strip()]) > 1)):
         full_lines.pop()
     full = spaced("\n".join(full_lines))
-    kept: List[str] = []
-    bullets = lines = chars = 0
-    dropped = False
-    for line in full_lines:
-        if not line.strip():
-            continue           # separators never count toward the non-blank line cap
-        is_bullet = bool(_BULLET_RE.match(line))
-        if is_bullet and bullets >= MAX_BULLETS:
-            dropped = True
-            continue
-        cut = _cut_line(re.sub(r"\s*\n\s*", " ", line))
-        if "\n" in line and _visible_len(line) > LINE_CHARS:
-            # A long quote keeps its opening words only.
-            cut = "<blockquote>" + _cut_line(plain(line).strip("“”")) + "</blockquote>"
-        size = _visible_len(cut) + (2 if kept else 0)
-        if lines >= MAX_LINES or (kept and chars + size > MAX_CHARS):
-            dropped = True
-            continue
-        if cut != line:
-            dropped = True
-        kept.append(cut)
-        lines += len([ln for ln in cut.splitlines() if ln.strip()])
-        chars += size
-        bullets += 1 if is_bullet else 0
-    while kept and not kept[-1].strip():
-        kept.pop()
-    rest = spaced("\n".join(kept))
-    if not rest:
+    lines = len([ln for ln in full.splitlines() if ln.strip()])
+    if _visible_len(full) <= FOLD_WHOLE_CHARS and lines <= FOLD_WHOLE_LINES:
         return full, ""
-    within_caps = (len([ln for ln in full.splitlines() if ln.strip()]) <= MAX_LINES
-                   and len([ln for ln in full_lines if _BULLET_RE.match(ln)]) <= MAX_BULLETS)
-    if dropped and within_caps and _visible_len(full) - _visible_len(rest) < FOLD_MIN:
-        # Folding a few words behind More / Less costs a tap for nothing (Aaron 2026-12-12:
-        # "more / less was not necessary for like two words"): the whole reply goes as it is.
+    rest = spaced(_summary(full_lines))
+    if not rest or _visible_len(rest) * 2 > _visible_len(full):
+        # No summary that is clearly shorter (one very long sentence, a long quote): it goes whole
+        # rather than cut.
         return full, ""
-    return rest, (full if dropped and full != rest else "")
+    return rest, full
 
 
 _BOOKKEEPING = re.compile(
@@ -350,10 +391,21 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
     return plain(rest), meta
 
 
+def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
+    """The buttons a reply shows now: the action buttons its stored copy still holds (an offer that was
+    taken is gone from it, gate/stalebuttons.py) and, while something is folded, More (Less once opened)."""
+    rows = [r for r in ([b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
+                        for row in meta.get("telegram_buttons") or []) if r]
+    if meta.get("reply_full") and meta.get("reply_rest"):
+        rows.append([{"text": "Less" if opened else "More", "callback_data": LESS_DATA if opened else MORE_DATA}])
+    return rows
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     """The More / Less button on a reply: opens the whole reply in place, or folds it back.
     Only the owner, in his own chat, on a reply that has something folded."""
     from .. import telegram
+    from . import stalebuttons
 
     async def say(text: str = "") -> None:
         try:
@@ -366,23 +418,22 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             or t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
         await say("Only the owner can open this.")
         return {"result": "refused"}
-    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
-    try:
-        meta = json.loads((row or {}).get("meta_json") or "{}")
-    except ValueError:
-        meta = {}
-    full, rest = str(meta.get("reply_full") or ""), str(meta.get("reply_rest") or "")
-    if not full or not rest:
-        await say()
-        return {"result": "unknown"}
     opening = t.get("data") == MORE_DATA
-    actions = [[b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
-               for row in meta.get("telegram_buttons", [])]
-    button = [row for row in actions if row] + [[{"text": "Less" if opening else "More", "callback_data": LESS_DATA if opening else MORE_DATA}]]
-    try:
-        await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
-                                    buttons=button, html=True)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[reply] could not %s a reply: %s", "open" if opening else "fold", type(exc).__name__)
+    # One message is edited from one reading at a time: an offer taken a moment ago (its buttons
+    # taken out of the stored copy) can never come back with this edit.
+    async with stalebuttons.lock(t["chat_id"], t["message_id"]):
+        row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}")
+        meta = stalebuttons.meta_of(row)
+        full, rest = str(meta.get("reply_full") or ""), str(meta.get("reply_rest") or "")
+        if not full or not rest:
+            await say()
+            return {"result": "unknown"}
+        meta["reply_open"] = opening
+        stalebuttons._persist(manager, row or {}, meta)
+        try:
+            await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
+                                        buttons=reply_keyboard(meta, opening), html=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[reply] could not %s a reply: %s", "open" if opening else "fold", type(exc).__name__)
     await say()
     return {"result": "opened" if opening else "folded"}

@@ -127,6 +127,8 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     except Exception:  # noqa: BLE001
         pass
     text = notice_line(reset)
+    from . import stalebuttons
+    await stalebuttons.settle_limit_notices(manager)      # only the newest notice offers Run now / Drop
     await manager.send_to_approver(text, kind="notice", buttons=buttons())
     return text
 
@@ -164,6 +166,10 @@ async def release(manager: Any, *, force: bool = False) -> int:
                 logger.exception("[gate] held request #%s failed to run", fresh.id)
     finally:
         manager._limit_releasing = False
+    if ran and not held_requests(manager.store):
+        # Every held request has run: the notice's Run now / Drop have nothing left to do.
+        from . import stalebuttons
+        await stalebuttons.settle_limit_notices(manager)
     return ran
 
 
@@ -255,10 +261,14 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     else:
         n = drop(manager)
         line = "Dropped." if n else "Nothing was held."
-    try:
-        await telegram.edit_message(t["chat_id"], t["message_id"], line, buttons=[], html=False)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[limit] could not update the notice: %s", type(exc).__name__)
+    # The notice says what happened and loses its buttons, here and in its stored copy; an older notice
+    # of an earlier window goes the same way.
+    from . import stalebuttons
+    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}") \
+        if hasattr(manager.store, "outbox_by_provider_id") else None
+    await stalebuttons.settle(manager, row, chat_id=t["chat_id"], message_id=t["message_id"], drop=lambda b: True,
+                              text=line, html=False, force=True)
+    await stalebuttons.settle_limit_notices(manager)
     await say()
     return {"result": "run" if running else "dropped"}
 
