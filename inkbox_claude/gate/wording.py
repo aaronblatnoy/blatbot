@@ -241,7 +241,8 @@ def failure_buttons(rid: int, status: Dict[str, Any]) -> list:
     if status.get("timed_out") or owner_refused(status):
         return []
     row = [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]
-    if has_partial_findings(status):
+    # When the message already is the run's own words there is nothing more to send.
+    if has_partial_findings(status) and not run_own_explanation(status):
         row.append({"text": "Send what you have", "callback_data": f"follow:{rid}:partial"})
     if _classify(status) == "refusal":
         row.append({"text": f"Let it {_denied_label(status)}"[:60], "callback_data": f"follow:{rid}:allow"})
@@ -287,6 +288,13 @@ def failure_message(summary: str, status: Dict[str, Any]) -> str:
     name = work_name(summary)
     if owner_refused(status):
         return f"{name} — skipped."
+    own = run_own_explanation(status)
+    if own:
+        # The run itself stopped and said why (a name it could not match, a detail it needs). That
+        # account is the answer; a generic "didn't go through — hit an error" hides it. This rule was
+        # dropped on 2026-12-11 and a ten-second run that had explained itself reached a group as
+        # "... didn't go through, hit an error." (2026-12-12 02:45). Restored.
+        return own
     return f"{name} didn't go through — {failure_in_words(status)}."
 
 

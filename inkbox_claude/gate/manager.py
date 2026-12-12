@@ -3393,13 +3393,23 @@ class GateSessionManager:
         if is_owner:
             from . import ownerdelivery
             quota = self.executor.quota_state() if hasattr(self.executor, "quota_state") else {}
-            if ownerdelivery.forbidden(text, quota):
+            # The stale usage-limit check is OFF: forbidden() gets no quota state. Applied to every message it
+            # silently swallowed any ordinary reply that mentioned the limit (Aaron 2026-12-12 02:40: "sup
+            # blatbot." got no answer at all, and nothing in the log). It may come back only scoped to the late
+            # answer of a request that was itself held for the limit, which nothing marks yet.
+            if ownerdelivery.forbidden(text, {}):
+                logger.warning("[gate] suppressed a %s to the owner (handoff / repeat report / stale limit): %r",
+                               kind, text[:160])
                 return {"suppressed": True}
         if is_owner and not meta.get("ask_request_id"):
             from . import replystyle
-            text = replystyle.clean_notes(text)
-            if not text.strip():
-                return {"suppressed": True}
+            cleaned = replystyle.clean_notes(text)
+            if cleaned.strip():
+                text = cleaned
+            else:
+                # Stripping working notes must never leave the owner with silence: the reply goes as written.
+                logger.warning("[gate] note stripping would have emptied a %s to the owner; sent as written: %r",
+                               kind, text[:160])
         # Proof is checked by the build completion path, never by unrelated prose.
         if is_owner and not meta.get("_request_id") and runguard.current():
             meta["_request_id"] = runguard.current()
@@ -3468,6 +3478,8 @@ class GateSessionManager:
                 origin = self.store.get_request(origin_id) if origin_id else None
                 task = str(getattr(origin, "task_id", "") or "")
                 if ownerdelivery.duplicate(self, str(meta.get("_delivery_target") or target), text, task, str(meta.get("_delivery_token") or "")):
+                    logger.warning("[gate] suppressed a near-duplicate %s to the owner (same answer within 5 min): %r",
+                                   kind, text[:160])
                     return {"suppressed": True}
         running_for = runguard.current()
         if running_for is not None and runguard.is_cancelled(running_for):
