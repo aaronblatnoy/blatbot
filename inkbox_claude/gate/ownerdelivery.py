@@ -91,7 +91,11 @@ async def tap(manager, tap):
     action = meta.get("reply_action")
     data = tap.get("data")
     key = f"OWNER_OFFER:{owner}:{tap['message_id']}"
-    if not action or data not in ("offer:go", "offer:no") or not any(
+    chosen = re.fullmatch(r"offer:o(\d)", str(data or ""))
+    choices = [str(c) for c in (meta.get("reply_options") or []) if str(c).strip()]
+    if chosen and int(chosen.group(1)) < len(choices):
+        action = choices[int(chosen.group(1))]       # his tap on a choice the reply listed
+    if not action or not (data in ("offer:go", "offer:no") or chosen) or not any(
             b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
         await telegram.answer_tap(tap["id"], "This action is no longer available.")
         return {"result": "unknown"}
@@ -118,6 +122,13 @@ async def tap(manager, tap):
                   if b.get("callback_data") == data), "")
     kept = str((row or {}).get("text") or meta.get("reply_rest") or "").strip()
     await telegram.edit_message(owner, tap["message_id"], kept or label or "Not now", buttons=[], html=True)
+    if chosen:
+        # A choice the reply listed is his own answer, typed for him: the same chat, the same routing.
+        session = manager.get(f"tg:{owner}")
+        await session.handle_inbound(action, "telegram", {
+            "sender": f"telegram:{owner}", "telegram_user_id": owner,
+            "telegram_chat_id": owner, "conversation_kind": "direct"})
+        return {"result": "started"}
     if data == "offer:go":
         req, created = manager.store.create_request_once(
             chat_id=parent.chat_id, sender=parent.sender, sender_name=parent.sender_name,

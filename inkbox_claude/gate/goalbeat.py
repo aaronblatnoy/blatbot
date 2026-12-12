@@ -398,13 +398,16 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
     req = store.create_request(chat_id=OWNER_THREAD, sender="Aaron", sender_name="Aaron", mode="imessage",
                                subject="", original_message=question, summary=f"Goal: {g['title']}",
                                scopes=[], prompt=question, state=goals.ASKED_STATE, task_id=_task_id(store))
-    store.set_state(req.id, goals.ASKED_STATE, status={"goal_ask": g["id"], "choices": choices})
+    opts = [ownertext.one_line(c, 80) for c in choices if str(c).strip()][:4]
+    store.set_state(req.id, goals.ASKED_STATE, status={"goal_ask": g["id"], "choices": opts})
     goals.link(store, g["id"], req.id, "ask")
     goals._set(store, g["id"], ask_request_id=req.id, status="blocked")
     goals.add_event(store, g["id"], "ask", question, request_id=req.id)
-    opts = [ownertext.one_line(c, 120) for c in choices if str(c).strip()][:5]
+    # The answers are buttons on Telegram (askcard.options_of reads them from the request); the text
+    # keeps them as a numbered list only for a channel with no buttons (send_to_approver lifts it).
     body = question + ("\n\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(opts, 1)) if opts else "")
-    await manager.send_to_approver(f"{g['title']}\n\n{body}",
+    from .. import telegram
+    await manager.send_to_approver(f"{telegram.BOLD[0]}{ownertext.one_line(g['title'])}.{telegram.BOLD[1]} {body}",
                                    kind="approval", ask=req.id)
     return req.id
 

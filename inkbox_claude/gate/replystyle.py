@@ -46,6 +46,8 @@ RULE = (
     "No wrap-up, filler, or list of what you checked. Never end with directions like 'say X and I will Y', "
     "'Say the word', or 'Start it now?'. If proposing ANY next action, call ask_aaron with short options "
     "instead of writing an offer: labels at most 22 characters, e.g. MVP slice / Full spec / Not now. "
+    "Never write choices into text (a numbered list of answers, 'A, B, or C?'): choices and approvals are buttons, "
+    "so they go through ask_aaron options. "
     "Do not repeat the question or a delivery report (Done for / Asked / Where / Sent to). "
     "When asked to see texts/iMessages use texts_brief. 'My messages' after another app means that app. "
     "Example:\n<b>Buyers tab</b>\n\nThe first version is ready.\n\n"
@@ -92,6 +94,51 @@ def offer(text: str) -> Tuple[str, str]:
     if not action:
         return text, ""
     return text[:match.start()].rstrip(), action[0].upper() + action[1:]
+
+
+_NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
+_QUESTION_WORDS = ("is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
+                   "have", "has", "what", "which", "who", "when", "where", "why", "how", "if", "whether")
+_OR_SPLIT_RE = re.compile(r",\s*(?:or\s+)?|\s+or\s+", re.I)
+
+
+def options_in(text: str) -> Tuple[str, List[str], bool]:
+    """Choices a reply to Aaron spells out in its own words, as (the text, the choices, whether the
+    choices were a numbered list that the buttons replace). He asked 2026-12-12 ("if it asks for approval
+    i want the damn button") after "... open it, check its status, or the Buyers tab build?" and a numbered
+    "1. Probe it now 2. Not now" arrived as plain text. Two shapes only, both ending the reply on a question:
+    a trailing numbered list of two to four short items, and a closing question that lists short
+    alternatives after a colon or as three or more ("open it, check its status, or the Buyers tab build?").
+    A longer list or anything else is the reply's own content and stays as it is."""
+    raw = str(text or "").rstrip()
+    lines = raw.split("\n")
+    found: List[Tuple[int, str]] = []
+    i = len(lines)
+    while i > 0:
+        m = _NUMBERED_RE.match(plain(lines[i - 1]))
+        if m:
+            found.append((int(m.group(1)), m.group(2)))
+            i -= 1
+        elif not lines[i - 1].strip() and found and i > 1 and _NUMBERED_RE.match(plain(lines[i - 2])):
+            i -= 1
+        else:
+            break
+    found.reverse()
+    head = "\n".join(lines[:i]).rstrip()
+    if (2 <= len(found) <= 4 and [n for n, _ in found] == list(range(1, len(found) + 1)) and head
+            and all(len(item) <= 80 for _, item in found) and "?" in plain(head)[-200:]):
+        return head, [item for _, item in found], True
+    last = plain(next((ln for ln in reversed(lines) if ln.strip()), ""))
+    if not last.endswith("?") or _NUMBERED_RE.match(last) or _BULLET_RE.match(last):
+        return raw, [], False
+    sentence = _SENTENCE_END_RE.split(last)[-1].rstrip("?").strip()
+    lead, colon, tail = sentence.rpartition(":")
+    tail = tail if colon else sentence
+    items = [p.strip(" .") for p in _OR_SPLIT_RE.split(tail) if p.strip(" .")]
+    if (2 <= len(items) <= 4 and (colon or len(items) >= 3) and all(len(p.split()) <= 6 for p in items)
+            and items[0].split()[0].lower() not in _QUESTION_WORDS and len(set(items)) == len(items)):
+        return raw, [it[0].upper() + it[1:] for it in items], False
+    return raw, [], False
 
 
 def _u16(text: str) -> int:
@@ -276,6 +323,14 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
             meta["action_request_id"] = meta["_request_id"]
         meta["telegram_buttons"] = [[{"text": short_label(action), "callback_data": "offer:go"},
                                      {"text": "Not now", "callback_data": "offer:no"}]]
+    if not meta.get("telegram_buttons") and meta.get("conversation_kind", "direct") == "direct":
+        shown, choices, _ = options_in(text)
+        if choices and mode == "telegram":
+            text = shown            # the buttons carry the list; iMessage and SMS keep it as written
+            meta["reply_options"] = choices
+            meta["telegram_buttons"] = [
+                [{"text": short_label(c), "callback_data": f"offer:o{i}"} for i, c in enumerate(choices) if i // 2 == row]
+                for row in range((len(choices) + 1) // 2)]
     rest, full = shape(text or "Choose the next step.", buttons=bool(meta.get("telegram_buttons")))
     meta["_reply_shaped"] = True
     if mode == "telegram":

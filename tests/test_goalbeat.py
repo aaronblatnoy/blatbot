@@ -196,7 +196,10 @@ def test_blocker_ask_is_sent_once(manager):
     asyncio.run(goalbeat.after_run(manager, manager.store.get_request(run.id), report))
     assert manager.send_to_approver.call_count == 1
     text = manager.send_to_approver.call_args.args[0]
-    assert text.startswith('Dana signs in\n\nWhich login') and '1. the shared admin' in text
+    assert 'Dana signs in.' in text and 'Which login' in text and '1. the shared admin' in text   # iMessage keeps the list
+    from inkbox_claude.gate import askcard
+    assert askcard.options_of(manager.store.get_request(goals.get(manager.store, g['id'])['ask_request_id'])) == [
+        'the shared admin', 'Dana adds me']                 # Telegram: the same answers are buttons
     g = goals.get(manager.store, g['id'])
     assert g['status'] == 'blocked' and g['ask_request_id']
     out = beat(manager)
