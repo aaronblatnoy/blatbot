@@ -843,7 +843,7 @@ Environment only, in the bot's `.env` (or its instance profile):
 | `MAC_MESSAGES_ENABLED` | off | read Messages and hold sends; Blatbot's profile turns it on, Gondroid's turns it off |
 | `MAC_WORK_DRY_RUN` | off | write deliveries to a file instead of sending them |
 | `GATE_DEV_DIR`, `GATE_DEV_OWNER`, `GATE_DEV_MODEL` | `~/devwork`, the owner's GitHub login, none | where dev and file work run, the owner a bare `dev <repo>` is tried under after the GitHub lookup, the model they use |
-| `GATE_DEV_TIMEOUT_S`, `GATE_DEPLOY_TIMEOUT_S` | 2700, 1200 | seconds before a dev run or a deploy is stopped |
+| `GATE_DEV_TIMEOUT_S`, `GATE_DEPLOY_TIMEOUT_S` | none, 1200 | seconds before a dev run or a deploy is stopped; a dev run has no limit unless one is set |
 | `GATE_AGENT_TMUX_KEEP_H`, `GATE_AGENT_TMUX_MAX` | 24, 8 | hours a finished coding agent's tmux session stays attachable; most sessions kept per bot |
 | `VERCEL_TOKEN`, `VERCEL_TEAM_ID` | none | deploy credentials a held merge's deploy step needs |
 | `CONNECTION_REGISTRY`, `CONNECTIONS_HOME` | `registry`, `<INKBOX_CLAUDE_HOME>/connections` | where a bot's connections come from, and where they live |
