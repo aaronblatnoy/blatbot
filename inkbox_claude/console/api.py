@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from inkbox_claude.instance import ASSISTANT as _ASSISTANT, ASSISTANT_UPPER as _ASSISTANT_UPPER, ASSISTANT_EMAIL as _ASSISTANT_EMAIL, SERVER_NAME as _SERVER_NAME  # noqa: F401
 import asyncio
+import json
 import os
 import re
 import time
@@ -1374,8 +1375,10 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
         said = {"from": "", "own": lane in ("owner", "console:owner"), "quote": "", "text": str(r.get("preview") or "")}
         if kind == "message":
             said = _who_said(r.get("preview"), owner_lane=said["own"], lane_label=entry["label"], store=store)
+        added_to = str(json.loads(r.get("meta_json") or "{}").get("added_to") or "")
         entry["events"].append({
-            "id": r["id"], "status": status, "kind": kind, "kind_label": _INBOX_KIND_WORDS.get(kind, kind.title()),
+            "id": r["id"], "status": status, "kind": kind,
+            "kind_label": f"Added to {added_to}" if added_to else _INBOX_KIND_WORDS.get(kind, kind.title()),
             "surface": _surface_word(r.get("mode")), "where": label(str(r.get("chat_id") or "")),
             "from": said["from"], "own": said["own"], "quote": said["quote"],
             "preview": _preview_lines(said["text"][:240]), "attempts": r.get("attempts") or 0,

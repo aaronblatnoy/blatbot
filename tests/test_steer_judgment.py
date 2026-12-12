@@ -1,6 +1,6 @@
 """A message that arrives while work from the same chat is in progress: the steer
-judgment (taskpick.judge_steer_or_parallel) decides whether it steers that work or runs
-in parallel. Stop, scope and sender rules stay code."""
+burst rule or judgment (taskpick.judge_steer_or_parallel) decides whether it steers
+that work or runs in parallel. Stop, scope and sender rules stay code."""
 import asyncio
 import logging
 
@@ -98,7 +98,7 @@ def test_amendment_steers_the_run_it_amends(setup):
         assert "be more aggressive" in m.executor.steers[-1][1]
         await finish(m)
     asyncio.run(go())
-    assert "Got it, adding that." in [t for _, t, *_ in sent]
+    assert "Got it, adding that." not in [t for _, t, *_ in sent]
 
 
 def test_stop_still_stops_and_is_never_judged(setup):
@@ -137,6 +137,9 @@ def test_several_runs_the_judgment_picks_which_one(setup):
         await wait_for(lambda: 1 in m.executor.started)
         await say(m, "Research a replacement dishwasher")
         await wait_for(lambda: 2 in m.executor.started)
+        with m.store._lock:
+            m.store._db.execute("UPDATE messages SET created_at=created_at-100")
+            m.store._db.commit()
         m.task_picker.steer_to(1)
         await say(m, "only nonstop, and Delta if possible")
         assert m.executor.steers[-1][0] == 1

@@ -26,7 +26,7 @@ from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
 from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, NO_AUTOMATIC_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
 from .scopes import DEFAULT_SCOPES, needs_asking
-from .store import Person, Request, Store, TaskRequired, task_key
+from .store import Person, Request, Store, TaskRequired, task_key, sha256
 from .schedules import ScheduleService, starts_unasked
 from . import schedprop
 from . import wording
@@ -1362,12 +1362,12 @@ class GateSession:
         from . import ownerroute
         token = ownerroute.begin_turn(None)
         try:
-            await self._handle_inbound(text, mode, meta, raise_errors=raise_errors)
+            await self._handle_inbound(text, mode, meta, raise_errors=raise_errors, arrived_at=time.time())
         finally:
             ownerroute.end_turn(token)
 
     async def _handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
-                              *, raise_errors: bool = False) -> None:
+                              *, raise_errors: bool = False, arrived_at: Optional[float] = None) -> None:
         from . import ownerroute
         async with self._lock:
             self.__dict__.pop("_ledger_memory", None)
@@ -1396,12 +1396,20 @@ class GateSession:
                     self.m.store.set_thread(self.chat_id, "idle")
                 return
             self.inbound_id = self.m.store.add_message(self.record_id, "inbound", body, mode)
+            self.m.store.record_inbound_arrival(
+                self.inbound_id, arrived_at=float(meta.get("_inbox_arrived_at") or arrived_at or time.time()),
+                sender=self._sender(), chat_id=self.chat_id, source_id=str(meta.get("message_id") or ""))
             from .. import imagememory
             imagememory.schedule(self.m.store, self.record_id, body, mode)   # background, never waits
             self._index_sender()
             self.deferred_ack = None
             self.referent_note = ""      # the ask card his words are about, set by referent.handle
             self.typing_start()
+            from . import runstatus
+            if await runstatus.answer(self, body):
+                self.typing_stop()
+                self.m.store.set_thread(self.chat_id, "idle")
+                return
             await self._read_chat_context(meta)
             if self.thread_key():
                 self.m.store.link_thread(self.thread_key(), self.record_id)
@@ -1412,6 +1420,9 @@ class GateSession:
             if t is not None:
                 self.m.store.task_event(t["id"], "inbound", body, chat_id=self.record_id)
             try:
+                burst = self._burst_target(body)
+                if burst is not None and await self._steer_into_run(burst, body, body):
+                    return
                 if self.mode != "voice" and await self._maybe_stop_running(body):
                     return
                 if self.is_approver() and self.mode != "voice" and await self.m.handle_approver_command(self, body):
@@ -2000,40 +2011,52 @@ class GateSession:
             return await self.send_to_sender("Dev work is already running. Ask again when it finishes.", role="answer")
         logger.info("[gate %s] dev work: %s", self.chat_id, dev.slug)
         from . import agentmux
-        session = agentmux.reserve("dev", time.strftime("%m%d-%H%M%S"))
+        task = self.task() or self.m.store.create_task(dev.task)
+        req, _ = self.m.store.create_request_once(
+            chat_id=self.chat_id, sender=self._sender(), sender_name="Aaron", mode=self.mode,
+            subject=dev.task, original_message=dev.task, summary=dev.task, scopes=["code_change"],
+            prompt=dev.task, state="running", task_id=task["id"], inbound_id=self.inbound_id,
+            bypass_dedupe=True)
+        session = agentmux.reserve("dev", req.id)
+        self.m.store.set_state(req.id, "running", status={"code": {
+            "repo": dev.slug, "state": "running", "tmux": session, "started_at": time.time()}})
         await self.send_to_sender(devwork.started_line(dev, session), role="ack")
         chat_id, mode, meta, record_id = self.chat_id, self.mode, dict(self.reply_meta or {}), self.record_id
         inbound_id = self.inbound_id
 
         async def finish() -> None:
             try:
-                result = await devwork.run(dev, session=session)
+                result = await devwork.run(dev, session=session, req_id=req.id)
+                fresh = self.m.store.get_request(req.id)
+                evidence = getattr(result, "proof", None) or {}
+                self.m.store.set_state(req.id, "done" if result.ok else "failed", status={
+                    **(fresh.status or {}), "proof": {"nonvisual": evidence["nonvisual"]} if evidence.get("nonvisual") else {}, "code": {
+                        **(fresh.status.get("code") or {}), "state": "done" if result.ok else "failed"}})
                 line = result.line()
                 if result.ok:
-                    from types import SimpleNamespace
                     from . import proof
                     evidence = getattr(result, "proof", None) or {}
-                    view = SimpleNamespace(original_message=dev.task, prompt="", status={"code": {}, "proof": evidence})
-                    if evidence.get("images"):
-                        await self.m.send(chat_id, "<b>Build proof</b>\nThe result is shown here.", mode,
-                                          {**meta, "generated_images": evidence["images"],
-                                           "generated_videos": evidence.get("videos", []),
-                                           "photo_caption": True, "_build_proof": True}, record=False)
-                    # A typed dev command is always code work, including requests with terse names.
-                    view.status["code"] = {"repo": dev.slug}
+                    view = self.m.store.get_request(req.id)
+                    for i, image in enumerate(evidence.get("images") or []):
+                        await proof.send({"image": image,
+                            "video": (evidence.get("videos") or [None])[0] if i == 0 else None}, self.m, view)
+                    view = self.m.store.get_request(req.id)
                     if proof.missing(view):
                         line, buttons = proof.pending(view)
                         meta.update(buttons)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[gate %s] dev work crashed", chat_id)
                 line = devwork.plain_failure("it stopped before it finished")
+                self.m.store.set_state(req.id, "failed", status={"code": {"repo": dev.slug, "state": "failed"}})
             try:
                 await self.m.send(chat_id, line, mode, meta, record=False, kind="reply")
                 self.m.store.add_message(record_id, "outbound", line, mode, reply_to=inbound_id, role="answer")
             except Exception:  # noqa: BLE001
                 logger.exception("[gate %s] could not deliver the dev work result: %s", chat_id, line)
 
-        asyncio.create_task(finish(), name=f"devwork-{chat_id}")
+        task = asyncio.create_task(finish(), name=f"devwork-{chat_id}")
+        self.m._run_tasks[req.id] = task
+        task.add_done_callback(lambda done: self.m._run_tasks.pop(req.id, None))
         return True
 
     async def _group_plain_talk(self, body: str) -> bool:
@@ -2121,10 +2144,25 @@ class GateSession:
         me = self._sender()
         return [r for r in runs if not r.sender or r.sender == me]
 
+    def _burst_target(self, body: str) -> Optional[Request]:
+        from .taskpick import burst_fragment
+        if wording.is_progress_question(body) or wording.parse_stop(body)[0]:
+            return None
+        runs = self._steerable_runs(self.m.store.running_requests_for_thread(self.chat_id))
+        burst = self.m.store.sender_burst(self.inbound_id, self._sender(), self.chat_id, runs)
+        if burst is None or not 0 <= burst["gap"] <= 90:
+            return None
+        reply = str(self.reply_meta.get("reply_to_message_id") or self.reply_meta.get("reply_to_id") or "")
+        from . import ownertext
+        fragment = ownertext.split_group_tag(body)[2]
+        if burst_fragment(fragment) or (reply and reply == burst["source_id"]):
+            return burst["request"]
+        return None
+
     def _steer_inputs(self, runs: List[Request]) -> List[Dict[str, Any]]:
         now = time.time()
-        last = getattr(self.m, "_last_steer_at", {}) or {}
         out = []
+        burst = self.m.store.sender_burst(self.inbound_id, self._sender(), self.chat_id, runs)
         for r in runs:
             created = float(r.created_at or now)
             try:
@@ -2135,7 +2173,8 @@ class GateSession:
                         "summary": r.summary or "", "asked_by": r.sender_name or r.sender or "",
                         "started": r.state == "running",
                         "asked_seconds_ago": now - created,
-                        "seconds_since_last_message": now - max(created, float(last.get(r.id) or 0)),
+                        "seconds_since_last_message": self.m.store.run_message_gap(self.inbound_id, r, now),
+                        "burst_eligible": bool(burst and burst["request"].id == r.id),
                         "doing_now": doing})
         return out
 
@@ -2145,9 +2184,12 @@ class GateSession:
         """Steer one of the runs in progress, or run this message in parallel?
 
         None: no judgment is wired, the older rules apply. Otherwise {"target": Request
-        or None}: None means parallel. Only runs this sender started are candidates; with
-        none, the answer is parallel with no model call. A failed or unsure judgment is
-        parallel (judge_steer_or_parallel's own fallback)."""
+        or None}: None means parallel. Only runs this sender started are candidates.
+        Burst fragments bypass the model; other messages use its confidence and the
+        stronger prior inside the burst window."""
+        target = self._burst_target(body)
+        if target is not None:
+            return {"target": target, "verdict": {"choice": f"R{target.id}", "reason": "burst"}}
         judge = self._steer_judge()
         if judge is None:
             return None
@@ -2342,7 +2384,8 @@ class GateSession:
                 return await self.send_to_sender(line, role="answer")
             if matched is not None and progress:
                 running = matched
-        # Steer or parallel: a judgment, not a fixed rule. A stop or cancellation keeps its
+        # Burst additions are deterministic; otherwise judge steer versus parallel.
+        # A stop or cancellation keeps its
         # own handling above and below; a progress question is answered from the rows.
         judged: Optional[Dict[str, Any]] = None
         no_steer = False
@@ -2679,16 +2722,15 @@ class GateSession:
         written into that run as one more user turn, the way a message sent to a running
         session is. The run keeps its own scopes, tools and permission checks; text that
         names a capability the run was not given is not injected (the caller then queues
-        it the ordinary way). True when it was delivered and acknowledged."""
+        it the ordinary way). True when delivered silently or merged before execution."""
         if wording.is_progress_question(body):
             return False
         if running.sender and running.sender != self._sender():
             return False
-        if self.STEER_WINDOW_S > 0 and time.time() - float(running.created_at or 0) > self.STEER_WINDOW_S:
+        if (self.STEER_WINDOW_S > 0 and time.time() - float(running.created_at or 0) > self.STEER_WINDOW_S
+                and self._burst_target(body) is None):
             return False
         steer = getattr(self.m.executor, "steer", None)
-        if steer is None:
-            return False
         try:
             wanted = set(schedprop._said_scopes(body))
         except Exception:
@@ -2698,7 +2740,9 @@ class GateSession:
                         self.chat_id, running.id, sorted(wanted - set(running.scopes or [])))
             return False
         note = wording.steer_note(running.sender_name, body)
-        if steer(running.id, note):
+        if self.m.store.merge_queued_message(running.id, note):
+            logger.info("[gate %s] merged message into queued #%s", self.chat_id, running.id)
+        elif steer is not None and steer(running.id, note):
             logger.info("[gate %s] steer: message handed to running #%s", self.chat_id, running.id)
         else:
             # Accepted but its run has not opened its input yet (still being prepared, or
@@ -2715,8 +2759,10 @@ class GateSession:
         t = self._peek_task(RouterOutput(task=f"T{self.m.store.task_id_for_request(running.id)}"))
         if t:
             self._ensure_inbound_on_task(t, body)
-        if acknowledge:
-            await self.send_to_sender(wording.STEER_ACK, role="ack")
+        self.m.store.claim_run_message(self.inbound_id, running.id)
+        self.m.store.mark_steered_message(self.inbound_id, running,
+                                         inbox_ids=self.reply_meta.get("_inbox_event_ids") or [])
+        logger.info("[gate %s] added to %s", self.chat_id, running.summary)
         return True
 
     def _progress_reply(self, running: Request) -> str:
@@ -3349,13 +3395,14 @@ class GateSessionManager:
             quota = self.executor.quota_state() if hasattr(self.executor, "quota_state") else {}
             if ownerdelivery.forbidden(text, quota):
                 return {"suppressed": True}
-        if is_owner and not meta.get("_build_proof"):
-            from . import proof
-            origin_id = meta.get("_request_id") or runguard.current()
-            origin = self.store.get_request(origin_id) if origin_id else None
-            if origin and proof.missing(origin) and re.search(r"\b(done|built|ready|implemented|finished|completed)\b", text, re.I):
-                text, proof_meta = proof.pending(origin)
-                meta.update(proof_meta)
+        if is_owner and not meta.get("ask_request_id"):
+            from . import replystyle
+            text = replystyle.clean_notes(text)
+            if not text.strip():
+                return {"suppressed": True}
+        # Proof is checked by the build completion path, never by unrelated prose.
+        if is_owner and not meta.get("_request_id") and runguard.current():
+            meta["_request_id"] = runguard.current()
         exact = bool(meta.get("_prepared_exact"))
         # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
         text = ownertext.unfold(text)
@@ -5294,22 +5341,30 @@ class GateSessionManager:
                 caller = self.jev_agent or self.caller
                 status = await caller.perform(c["tool"], c["args"])
         ok = bool(status.get("ok"))
-        if prepared:
-            status = {**(req.status or {}), **status}
-            if not ok:
+        if prepared or agent:
+            status = {**(self.store.get_request(req.id).status or {}), **status}
+            if not ok and prepared:
                 prepare.record(self.store, req.id, "failed")
         self.store.set_state(req.id, "done" if ok else "failed", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
         result = _clean_result(status.get("summary") or status.get("error") or "")
+        parent_id = (req.status or {}).get("action_parent_id")
+        parent = self.store.get_request(parent_id) if parent_id else None
+        keep_open = bool(req.schedule_id or (parent and parent.state in ("pending", "approved", "running")))
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
-                       state="open" if req.schedule_id else ("done" if ok else "failed"))
+                       state="open" if keep_open else ("done" if ok else "failed"))
         if c and c.get("tool") == schoolwork.SUBMIT_TOOL:
             # The result page's screenshot with one line, or exactly what went wrong.
             await schoolwork.after_submit(self, req, status, ok)
             return
         if agent:
             from . import proof
+            if status.get("code"):
+                status["code"]["state"] = "done" if ok else "failed"
+                self.store.set_state(req.id, "done" if ok else "failed", status=status)
             evidence = status.get("proof") or {}
+            status["proof"] = {"nonvisual": evidence["nonvisual"]} if evidence.get("nonvisual") else {}
+            self.store.set_state(req.id, "done" if ok else "failed", status=status)
             for i, image in enumerate(evidence.get("images") or []):
                 await proof.send({"image": image, "video": (evidence.get("videos") or [None])[0] if i == 0 else None}, self, req)
             fresh = self.store.get_request(req.id) or req
@@ -6860,7 +6915,7 @@ class GateSessionManager:
         session.reply_meta = dict(live.reply_meta)
         session.reply_meta["sender"] = req.sender
         session.room, session.chat_context = live.room, live.chat_context
-        session.deferred_ack = live.deferred_ack
+        session.deferred_ack = None if (req.status or {}).get("silent_action") else live.deferred_ack
         session.inbound_id = req.inbound_id
         session._lock = live._lock
         self._run_sessions[req.id] = session
@@ -6887,10 +6942,18 @@ class GateSessionManager:
             self._run_tasks[req.id] = task  # type: ignore[assignment]
             self._prepare_run_session(req, self.get(req.chat_id))
         fresh_ask = outer and not continuation and resume_session is None
-        if fresh_ask:
-            from . import goals as _goals
-            _goals.before_run(self, req)   # Aaron's own words may set a goal; never waits
         try:
+            if (fresh_ask and req.mode == "telegram" and not req.schedule_id
+                    and self._is_owner_request(req) and not self.get(req.chat_id).in_group()):
+                self._run_sessions[req.id].typing_start()
+                await asyncio.sleep(1.5)
+            # Preserve the executor's refusal of a tampered caller-supplied prompt.
+            # Only an intact snapshot may refresh to a legitimately merged brief.
+            if sha256(req.prompt) == req.prompt_sha256:
+                req = self.store.get_request(req.id) or req
+            if fresh_ask:
+                from . import goals as _goals
+                _goals.before_run(self, req)   # owner words may set a goal; never waits
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
             if outer:
@@ -6922,6 +6985,14 @@ class GateSessionManager:
         runguard.cancel(req.id)
         self.store.cancel_request(req.id, by=by)
         self.store.set_thread(req.chat_id, "idle")
+        from . import agentmux, codework
+        code_task = codework._tasks.get(req.id)
+        if code_task and code_task is not asyncio.current_task():
+            code_task.cancel()
+        for row in await asyncio.to_thread(agentmux.sessions):
+            if row.get("req_id") == req.id and row.get("state") == "running":
+                await asyncio.to_thread(agentmux.kill, row["name"])
+        codework._forget(req.id)
         task = self._run_tasks.pop(req.id, None)
         work_task = getattr(self, "_work_tasks", {}).get(req.id)
         if work_task is not None and work_task is not asyncio.current_task():
@@ -6943,6 +7014,8 @@ class GateSessionManager:
     async def _execute(self, req: Request, notify: bool = True, *, continuation: str = "",
                        resume_session: Optional[str] = None) -> str:
         self.store.set_state(req.id, "running")
+        if sha256(req.prompt) == req.prompt_sha256:
+            req = self.store.get_request(req.id) or req
         # The revision this run started from, as _fire recorded it on the request's own
         # status -- the `req` object here can be the one created before _fire wrote that
         # status (stale in memory), so re-read it from the store rather than trust req.status.
@@ -6956,6 +7029,7 @@ class GateSessionManager:
         slow_ack: Optional[asyncio.Task] = None
         if notify and req.mode in ("imessage", "telegram"):
             session.typing_start()
+        if notify and req.mode in ("imessage", "telegram") and not (req.status or {}).get("silent_action"):
             slow_ack = asyncio.create_task(self._ack_if_slow(session, req))
         tid = self.store.task_id_for_request(req.id)
         ledger_info: Dict[str, int] = {}
@@ -7104,6 +7178,10 @@ class GateSessionManager:
             held_line = await limithold.hold(self, req, status, session)
             if held_line is not None:
                 return "" if notify else held_line
+        for key in ("action_parent_id", "silent_action", "proof_capture", "code", "build_started"):
+            saved_status = (self.store.get_request(req.id) or req).status or {}
+            if key in saved_status and key not in status:
+                status[key] = saved_status[key]
         self.store.set_state(req.id, "done" if ok else "failed",
                              status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
@@ -7148,8 +7226,11 @@ class GateSessionManager:
             prior = self.store.recent_failed_statuses_for_thread(
                 req.chat_id, window_seconds=600, exclude_request_id=req.id)
             told_already = any(wording.is_usage_limit_failure(st) for st in prior)
+        parent_id = (req.status or {}).get("action_parent_id")
+        parent = self.store.get_request(parent_id) if parent_id else None
+        keep_open = bool(req.schedule_id or (parent and parent.state in ("pending", "approved", "running")))
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
-                       state="open" if req.schedule_id else ("done" if ok else "failed"))
+                       state="open" if keep_open else ("done" if ok else "failed"))
         if req.schedule_id and (req.status or {}).get("deferred"):
             if ((req.status or {}).get("deferred_decision") or {}).get("allow"):
                 await self.schedules.held_resolved(req, status)
@@ -7183,7 +7264,9 @@ class GateSessionManager:
                           and req.chat_id not in self._approver_chat_ids() and req.chat_id != OWNER_THREAD)
         note = f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}"
         # Messages live on the person's record, which for the owner spans every surface.
-        meanwhile = self.store.inbound_for_run(req, session.record_id)
+        # An accepted addition belongs to this request's answer, including a failure;
+        # only messages the run never accepted can become a separate follow-up.
+        meanwhile = self.store.inbound_for_run(req, session.record_id, unhandled_only=True)
         if from_owner_call:
             # Delivered once, directly, in the first person (wording.py's own text
             # already reads that way), never through this stale session's

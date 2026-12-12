@@ -9,7 +9,8 @@ from pathlib import Path
 
 TOOL = "mcp__host__send_proof"
 RULE = (
-    "BUILD PROOF. For a code change or visible build, capture the actual result before saying done. "
+    "BUILD PROOF. For a code change or visible build, automatically capture and send the actual result before saying done. "
+    "Do not ask the owner to tap a button to capture it. Only report missing proof after automatic capture fails. "
     "Use send_proof with the live/local URL (headless Playwright only, never a visible browser), or "
     "with screenshot/video paths you captured. For motion or an interaction/flow include a short "
     "recording, with clicks/fills demonstrating the result; send_proof converts it to MP4. Inspect the "
@@ -28,12 +29,24 @@ SCHEMA = {"type": "object", "properties": {
 
 
 def required(req) -> bool:
-    text = str(getattr(req, "original_message", "") or "") + " " + str(getattr(req, "prompt", "") or "")
     status = getattr(req, "status", None) or {}
-    if status.get("code"):
-        return True
-    return bool(re.search(r"\b(build|implement|code|redesign|develop|fix|add|change|make|create|update)\b", text, re.I)
-                and re.search(r"\b(UI|frontend|page|website|app|dashboard|panel|animation|button|layout|screen|feature|MVP|code)\b", text, re.I))
+    if status.get("proof_capture"):
+        return False
+    # Intent and inherited conversation text are not evidence of a build.
+    code = status.get("code") or {}
+    calls = status.get("tool_calls") or []
+    confirm = status.get("confirm") or {}
+    return bool(code.get("repo") or code.get("started_at") or
+                "mcp__host__change_code" in calls or
+                (confirm.get("tool") == "mcp__host__start_agent" and
+                 (confirm.get("args") or {}).get("repo") and status.get("build_started")))
+
+
+def running(req) -> bool:
+    status = getattr(req, "status", None) or {}
+    code = status.get("code") or {}
+    return code.get("state") in ("running", "starting") or (
+        getattr(req, "state", "") in ("approved", "running") and not code.get("state"))
 
 
 def motion(req) -> bool:
@@ -45,7 +58,7 @@ def motion(req) -> bool:
 
 def missing(req) -> str:
     evidence = (getattr(req, "status", None) or {}).get("proof") or {}
-    if not required(req):
+    if not required(req) or running(req):
         return ""
     if evidence.get("nonvisual") and not re.search(
             r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b",
@@ -60,8 +73,11 @@ def missing(req) -> str:
 
 def pending(req) -> tuple[str, dict]:
     what = missing(req)
+    if not what:
+        return "", {}
     return (f"<b>Build proof</b>\n\nThe {what} is still missing.",
-            {"reply_action": f"Capture and send the missing {what} of the result for: {req.original_message}",
+            {"_request_id": req.id, "action_request_id": req.id, "proof_capture": True,
+             "reply_action": f"Capture and send the missing {what} of the result for: {req.original_message}",
              "telegram_buttons": [[{"text": "Capture proof", "callback_data": "offer:go"},
                                    {"text": "Not now", "callback_data": "offer:no"}]]})
 
@@ -129,6 +145,10 @@ async def capture(url: str, root: Path, record: bool, actions: list) -> dict:
 async def send(args, manager, request, log=None):
     if not manager or not request or not manager._asked_by_owner(request):
         return "Build proof is available only for the owner's own request."
+    if (request.status or {}).get("proof_capture"):
+        request = manager.store.get_request((request.status or {}).get("action_parent_id"))
+        if not request or not manager._asked_by_owner(request) or running(request):
+            return "The original build is unavailable or still running."
     from . import imagetool, outcomes, replystyle
     root = imagetool.GENERATED_DIR / "proof"
     try:
@@ -148,7 +168,7 @@ async def send(args, manager, request, log=None):
         caption = header + "\n\n" + replystyle.plain(replystyle._cut_line(description))
         result = await manager.send(dest["target"], caption, dest["mode"], {
             **dest["meta"], "generated_images": evidence["images"], "generated_videos": evidence["videos"],
-            "photo_caption": True, "_reply_shaped": True, "_build_proof": True},
+            "photo_caption": True, "_reply_shaped": True, "_build_proof": True, "_request_id": request.id},
             chat_id=dest["record"], record=False)
         if result is None or (isinstance(result, dict) and result.get("suppressed")):
             return "Proof delivery was not confirmed. Try again before claiming completion."

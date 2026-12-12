@@ -433,6 +433,8 @@ Both are mine only (refused for anyone else in the tool, the permission hook and
 
 **What a send from my Messages never does.** Go out without my yes on the exact words (the permission hook always holds `imessage_send`; the Mac refuses a send the gateway did not mark confirmed). Go out twice: every send carries an idempotency key made from the request, the approval and the exact words, and the Mac records each key in `~/.local/share/blatbot-ccsend/imessage-sent.jsonl` before it sends, so a retry, a replay or a restart in the middle answers "already sent" (or, after a timeout, refuses to try again) instead of sending. Carry patient data (the words are checked on both sides). Bring Messages forward: when it is not running it is opened hidden (`open -g -j`), and it is never quit. One-time sign-in codes never leave the Mac in any read (`[sign-in code withheld]`). `MAC_MESSAGES_DRY_RUN=1` on the server runs everything up to the send (the Mac resolves the chat) and writes the would-be send to `~/blatbot/ccsessions/imessage-dryrun.jsonl` instead.
 
+**Messages sent in a burst stay together.** In the same chat, a sender's next message within 90 seconds adds to the request their previous message started, while it is queued or running, when it is a short qualifier (up to six words without its own ask), starts with a continuation cue (`also`, `and`, `oh and`, `actually`, `wait`, `sorry`, `I mean`, `+`, `...`), or replies to that previous message. “Show the prospecting emails … for corgi” followed 2.9 seconds later by “bullpen” is one request. This rule runs before model judgment. Longer or independent asks still get judged, with a 0.85 confidence floor for running separately inside the window; the gap uses message arrival times in seconds. Groups apply the rule separately to each sender. Owner Telegram runs wait 1.5 seconds before starting; additions to a queued request merge into its brief and prompt hash. A running request receives the addition through its existing steer input, with no separate reply, and answers the combined ask. The console labels the addition “Added to <work name>”.
+
 **A steered run's ask is not dropped.** When a message is judged part of a running request but names a capability that run lacks, the run is stopped and the message is done instead; if the stopped run had sent nothing, its ask is now carried into the new message ("open linkedin." then "see my messages" runs both, not only the second).
 
 **iMessage group names.** Inkbox's iMessage conversations carry no name, so the gateway reads each group's name from the Mac's Messages (`gate/groupnames.py`). It asks the Mac once for every group chat the assistant's own line is in (an internal `groups` request, not a tool operation), and matches each to an Inkbox conversation. The two sides see a group from different seats (Inkbox lists everyone but the assistant's line, the Mac everyone but me) and the Mac's member list can be short, so: the Mac counts everyone who wrote in a chat as a member, the assistant's line and every handle I use are removed from both sides and equal sets match; failing that, the chat holding the most of the thread's newest messages wins (at least two, compared as one-way fingerprints, so no words leave the Mac); failing that, the only chat one member short. The name is stored as the thread's `group_title`, so the Group chats page, `blatbot mode <chat name> ...` and the room note a run sees use it like a Telegram or WhatsApp group's title. Every known group gets its name 20 seconds after start and again every 15 minutes (a rename), and an arriving group message uses the last list without waiting on the Mac, except for a brief wait when no list was fetched yet. A group with no name in Messages keeps the member-based title, and a Mac that is away leaves the stored name as it is. It is on only where `mac_messages` is (Blatbot), and the Mac's copy of `macmessages.py` must be reinstalled with `install_ccsend.sh` for it.
@@ -883,3 +885,24 @@ That restarts Gondroid too. `/health` on the console port reports the inbox and 
 The bridge this is built on is [inkbox-ai/claude-code-plugin](https://github.com/inkbox-ai/claude-code-plugin) by [Inkbox](https://inkbox.ai). Their code is included here as a fork so the project runs as a whole, and all credit for the email, SMS, iMessage, WhatsApp, voice transport and tunnel belongs to them. The upstream repository does not currently state a license, so their code remains theirs and this fork makes no claim over it.
 
 The gate, the judgments, the permission hook, the agent, the reply writer, the ledger, the scopes, the memory layer and the GPT-Live bridge were written by [Aaron Blatnoy](https://github.com/aaronblatnoy).
+
+### Owner status and build proof
+
+In the owner's direct chat, short questions such as “are you working on this?”, “status?”,
+“is it running?”, “did you start?”, and “eta?” read gateway state before routing. They do
+not start a request or return a run's working notes. The reply shows queued/running work,
+elapsed time, a short current tool line when available, and Stop controls. Watch appears
+when a terminal/console URL is recorded. Detached coding agents and late runs remain
+visible; with no active work the reply says so and names the last finished request.
+
+Build proof belongs to the request that actually executed code work. Chat answers,
+permission messages, and proof-capture continuations do not create proof obligations.
+The coding run captures proof automatically before finishing; a retry button appears
+only when that completed build has missing or undelivered evidence. The button carries
+the original request ID and original ask. Accepted offers and proof retries bypass chat
+routing, retain the original task and scopes, and use typing without an acknowledgement.
+Legacy buttons without an original request cannot launch an unrelated task.
+
+Owner delivery removes internal reports such as “Told Aaron”, follow-up scheduling,
+and ledger notes, including from expanded replies. The writing rule requires the answer
+to the question first: Yes/No for yes/no questions, or the requested value.

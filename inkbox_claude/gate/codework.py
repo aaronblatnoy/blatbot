@@ -303,6 +303,11 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
 
 def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
            previous: str = "", session: str = "", hop: int = 0) -> None:
+    fresh = manager.store.get_request(req_id)
+    if fresh:
+        manager.store.set_state(req_id, fresh.state, status={**(fresh.status or {}),
+            "code": {"repo": slug, "change": change, "state": "running", "tmux": session,
+                     "started_at": time.time()}})
     task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
                                           previous=previous, session=session, hop=hop),
                                name=f"code-change-{req_id}")
@@ -413,6 +418,8 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     if runguard.is_cancelled(req_id) or fresh.state in ("rejected", "cancelled", "stopped"):
         return
     if not result.ok:
+        status = {**(fresh.status or {}), "code": {**((fresh.status or {}).get("code") or {}), "state": "failed"}}
+        manager.store.set_state(req_id, fresh.state, status=status)
         logger.warning("[code] #%s %s: %s", req_id, slug, result.error)
         if not branch and not result.pr_url:
             # Not a code change here (data, or another repo): the finding is the next step of the
@@ -439,6 +446,8 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
                                    **({"deploy": result.deploy} if result.deploy else {})}}}
+    manager.store.set_state(req_id, "pending", status=status)
+    fresh = manager.store.get_request(req_id) or fresh
     from . import proof
     evidence = getattr(result, "proof", None) or {}
     if evidence.get("images") and manager._asked_by_owner(fresh):
@@ -452,7 +461,10 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         status["proof"] = (fresh.status or {}).get("proof", {})
     backend_only = bool(evidence.get("nonvisual")) and not re.search(
         r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b", change, re.I)
-    if manager._asked_by_owner(fresh) and not status.get("proof", {}).get("images") and not backend_only:
+    if backend_only:
+        status["proof"] = {"nonvisual": evidence["nonvisual"]}
+    manager.store.set_state(req_id, "pending", status=status)
+    if manager._asked_by_owner(fresh) and proof.missing(manager.store.get_request(req_id)):
         manager.store.set_state(req_id, "pending", status=status)
         body, meta = proof.pending(manager.store.get_request(req_id))
         await manager.get(fresh.chat_id).send_to_sender(body, role="notice", extra_meta=meta)
