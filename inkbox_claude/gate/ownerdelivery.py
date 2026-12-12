@@ -1,6 +1,7 @@
 """Final guards shared by code-written and run-written owner deliveries."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -75,7 +76,7 @@ def release(manager, target: str, token: str) -> None:
 
 
 async def tap(manager, tap):
-    """An offer button is a new owner request in the same chat, once, never a permission bypass."""
+    """Execute a stored continuation under its original task, once, without chat routing."""
     from .. import telegram
     owner = str(getattr(manager, "approver_telegram_id", "") or "")
     if (not owner or str(tap.get("from_id")) != owner or tap.get("is_bot")
@@ -94,6 +95,17 @@ async def tap(manager, tap):
             b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
         await telegram.answer_tap(tap["id"], "This action is no longer available.")
         return {"result": "unknown"}
+    parent_id = meta.get("action_request_id") or meta.get("_request_id")
+    parent = manager.store.get_request(parent_id) if parent_id else None
+    task_id = manager.store.task_id_for_request(parent.id) if parent else None
+    if data == "offer:go" and (not parent or not task_id or parent.state in ("rejected", "cancelled", "stopped") or not manager._asked_by_owner(parent)):
+        await telegram.answer_tap(tap["id"], "This action has no original request.")
+        return {"result": "unknown"}
+    if data == "offer:go" and meta.get("proof_capture"):
+        from . import proof
+        if not proof.missing(parent):
+            await telegram.answer_tap(tap["id"], "Proof is not ready to retry or is already delivered.")
+            return {"result": "unavailable"}
     if manager.store.settings().get(key):
         await telegram.answer_tap(tap["id"], "Already handled.")
         return {"result": "already"}
@@ -101,8 +113,29 @@ async def tap(manager, tap):
     await telegram.answer_tap(tap["id"])
     await telegram.edit_message(owner, tap["message_id"], row.get("text") or "Not now.", buttons=[], html=True)
     if data == "offer:go":
-        session = manager.get(f"tg:{owner}")
-        await session.handle_inbound(action, "telegram", {
-            "sender": f"telegram:{owner}", "telegram_user_id": owner,
-            "telegram_chat_id": owner, "conversation_kind": "direct"})
+        req, created = manager.store.create_request_once(
+            chat_id=parent.chat_id, sender=parent.sender, sender_name=parent.sender_name,
+            mode=parent.mode, subject=parent.subject, original_message=action, summary=action,
+            scopes=list(parent.scopes), prompt=(action + "\nOriginal request: " + parent.original_message +
+                "\nExecute this accepted action now. No acknowledgement or progress messages; "
+                "deliver only its result. Do not start unrelated work."),
+            state="approved", task_id=task_id, bypass_dedupe=True)
+        manager.store.set_state(req.id, "approved", status={
+            "action_parent_id": parent.id, "silent_action": True,
+            "proof_capture": bool(meta.get("proof_capture"))})
+        if created:
+            asyncio.create_task(_run_action(manager, manager.store.get_request(req.id)),
+                                name=f"offer-action-{req.id}")
     return {"result": "started" if data == "offer:go" else "dismissed"}
+
+
+async def _run_action(manager, request):
+    await manager.execute(request)
+    if not (request.status or {}).get("proof_capture"):
+        return
+    from . import codework, proof
+    parent = manager.store.get_request(request.status["action_parent_id"])
+    # A proof retry resumes the held merge instead of stranding the original build.
+    if (parent and parent.state == "pending" and not proof.missing(parent) and
+            ((parent.status or {}).get("confirm") or {}).get("tool") == codework.MERGE_TOOL):
+        await manager.ask_confirmation(parent, parent.status)

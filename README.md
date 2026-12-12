@@ -874,3 +874,24 @@ That restarts Gondroid too. `/health` on the console port reports the inbox and 
 The bridge this is built on is [inkbox-ai/claude-code-plugin](https://github.com/inkbox-ai/claude-code-plugin) by [Inkbox](https://inkbox.ai). Their code is included here as a fork so the project runs as a whole, and all credit for the email, SMS, iMessage, WhatsApp, voice transport and tunnel belongs to them. The upstream repository does not currently state a license, so their code remains theirs and this fork makes no claim over it.
 
 The gate, the judgments, the permission hook, the agent, the reply writer, the ledger, the scopes, the memory layer and the GPT-Live bridge were written by [Aaron Blatnoy](https://github.com/aaronblatnoy).
+
+### Owner status and build proof
+
+In the owner's direct chat, short questions such as “are you working on this?”, “status?”,
+“is it running?”, “did you start?”, and “eta?” read gateway state before routing. They do
+not start a request or return a run's working notes. The reply shows queued/running work,
+elapsed time, a short current tool line when available, and Stop controls. Watch appears
+when a terminal/console URL is recorded. Detached coding agents and late runs remain
+visible; with no active work the reply says so and names the last finished request.
+
+Build proof belongs to the request that actually executed code work. Chat answers,
+permission messages, and proof-capture continuations do not create proof obligations.
+The coding run captures proof automatically before finishing; a retry button appears
+only when that completed build has missing or undelivered evidence. The button carries
+the original request ID and original ask. Accepted offers and proof retries bypass chat
+routing, retain the original task and scopes, and use typing without an acknowledgement.
+Legacy buttons without an original request cannot launch an unrelated task.
+
+Owner delivery removes internal reports such as “Told Aaron”, follow-up scheduling,
+and ledger notes, including from expanded replies. The writing rule requires the answer
+to the question first: Yes/No for yes/no questions, or the requested value.

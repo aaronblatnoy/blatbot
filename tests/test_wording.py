@@ -249,7 +249,7 @@ def test_progress_reply_during_a_run(tmp_path):
     asyncio.run(go())
     outbound = [t for _, t, *_ in sent]
     assert outbound[0] == "On it."
-    assert outbound[1].startswith("Yes. Started ") and "pull the report" in outbound[1]
+    assert "Yes — running," in outbound[1] and "pull the report" in outbound[1]
 
 
 class _HoldingExecutor:
