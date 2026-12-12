@@ -383,11 +383,14 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
             # The writer insists the sender wants something done while the judgment said no.
             # Silence reads as being ignored; ask the one question that resolves it.
             logger.info("[gate %s] writer still promised an action; asking instead of going silent", s.chat_id)
-            out.reply = "Do you want me to go ahead with that? Say yes and I will."
+            state = await _act_instead(state, config)
+            out.request = state["request"]
+            out.confirm_start = True
+            out.reply = wording.work_name(out.task_title or state["body"])
     # Both suppressions below exist because a result is coming. They key on the request
     # itself, not on the intent to act: when the gate asked instead of acting there is no
     # run behind the silence, and swallowing the question leaves the sender with nothing.
-    running = out.request is not None
+    running = out.request is not None and not out.confirm_start
     if running and out.reply and s.is_approver() and state["mode"] in ("imessage", "telegram"):
         # The typing indicator shows the work. The writer's acknowledgement is kept aside and
         # sent only if the run turns out to be slow (GateSessionManager._ack_if_slow).

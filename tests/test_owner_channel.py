@@ -342,7 +342,7 @@ async def test_an_imessage_message_is_in_the_telegram_chat_context(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_a_bare_yes_on_imessage_answers_the_card_sent_on_telegram(tmp_path, monkeypatch):
+async def test_a_bare_yes_only_answers_the_card_in_its_own_chat(tmp_path, monkeypatch):
     m, channel = build(tmp_path, monkeypatch)
     req = pending_request(m)
     await m.send_to_approver(f"text → Riley\n\nHi.\n\n#{req.id} yes / no", kind="approval", ask=req.id)
@@ -351,9 +351,9 @@ async def test_a_bare_yes_on_imessage_answers_the_card_sent_on_telegram(tmp_path
     im_session.mode, im_session.reply_meta = "imessage", approver_meta()
     tg_session = m.get(TG)
     tg_session.mode, tg_session.reply_meta = "telegram", {"telegram_chat_id": OWNER_TG, "telegram_user_id": OWNER_TG}
+    assert m._approval_just_asked(im_session) is None
+    assert m._approval_just_asked(tg_session).id == req.id
     for s in (im_session, tg_session):
-        found = m._approval_just_asked(s)
-        assert found is not None and found.id == req.id
         assert referent.newest_cards(m, referent.chat_target(m, s)) == [req.id]
     # Anything said after the card (on either chat) means the card is no longer the last thing.
     token = ownerroute.begin_turn("imessage")
@@ -361,7 +361,7 @@ async def test_a_bare_yes_on_imessage_answers_the_card_sent_on_telegram(tmp_path
         await m.send_to_approver("Something else.")
     finally:
         ownerroute.end_turn(token)
-    assert m._approval_just_asked(tg_session) is None
+    assert m._approval_just_asked(tg_session).id == req.id
     await m.close_all()
 
 

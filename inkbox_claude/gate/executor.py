@@ -542,6 +542,7 @@ class Executor:
         self._quota_reset_text: Optional[str] = None
         self._quota_window: Optional[str] = None
         self._quota_reset_at: Optional[float] = None
+        self._quota_probe_at: float = 0
         self._quota_loaded = False
         # request id -> messages that arrived while that request runs, fed into the same
         # session as further user turns (see steer()). None in the queue closes the input.
@@ -670,6 +671,7 @@ class Executor:
             self._quota_reset_text = saved.get("reset") or None
             self._quota_window = str(saved.get("window") or "") or None
             self._quota_reset_at = float(saved.get("reset_at") or 0) or None
+            self._quota_probe_at = float(saved.get("probe_at") or 0)
 
     def _persist_quota(self) -> None:
         store = self._quota_store()
@@ -678,7 +680,8 @@ class Executor:
         try:
             if self._quota_until is not None:
                 store.set_setting(QUOTA_STATE_KEY, json.dumps({"until": self._quota_until, "reset": self._quota_reset_text,
-                                                              "window": self._quota_window, "reset_at": self._quota_reset_at}))
+                                                              "window": self._quota_window, "reset_at": self._quota_reset_at,
+                                                              "probe_at": getattr(self, "_quota_probe_at", 0)}))
             else:
                 store.clear_setting(QUOTA_STATE_KEY)
         except Exception:  # noqa: BLE001
@@ -694,6 +697,7 @@ class Executor:
         until = min(max(until, now + 60), now + 6 * 3600)
         fresh = self._quota_until is None or self._quota_until <= now
         self._quota_until = until
+        self._quota_probe_at = now
         self._quota_reset_text = reset_time
         self._quota_reset_at = reset_at
         if fresh or not self._quota_window:
@@ -716,6 +720,20 @@ class Executor:
                 store.clear_setting("USAGE_LIMIT_TOLD_WINDOW")
             except Exception:  # noqa: BLE001
                 pass
+
+    def begin_quota_probe(self) -> bool:
+        """Reserve one attempt for the oldest held request every ten minutes.
+
+        Persist the attempt without releasing the cooldown, so restarts cannot hammer it.
+        A repeated quota error restores the hold through the ordinary run path.
+        """
+        self._load_quota()
+        now = time.time()
+        if now - getattr(self, "_quota_probe_at", 0) < 600:
+            return False
+        self._quota_probe_at = now
+        self._persist_quota()
+        return True
 
     def note_success(self) -> None:
         if self._quota_until is not None:
@@ -784,7 +802,7 @@ class Executor:
         if sha256(req.prompt) != req.prompt_sha256:
             return {"ok": False, "error": "prompt hash mismatch; refused to run", "tool_calls": []}
         quota = self.quota_state()
-        if quota["state"] == "exhausted":
+        if quota["state"] == "exhausted" and not (req.status or {}).get("quota_probe"):
             now = time.time()
             message = "Claude Code quota is exhausted; skipping launch."
             return {

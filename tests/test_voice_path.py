@@ -176,7 +176,7 @@ def test_failed_call_after_hangup_is_delivered_once_on_one_channel(tmp_path):
         await asyncio.sleep(0.05)
     asyncio.run(go())
 
-    delivered = [row for row in sent if "it could not reach Coolify" in row[1]]
+    delivered = [row for row in sent if "Coolify connection failed" in row[1]]
     assert len(delivered) == 1, f"expected exactly one delivery, got {delivered}"
     assert "connection refused" not in delivered[0][1]
 
@@ -273,7 +273,7 @@ def test_fragments_of_the_same_failed_ask_do_not_start_a_second_run(tmp_path):
     async def first():
         return await m.get("p1").voice_consult("deploy the app for me", _voice_meta())
     out1 = asyncio.run(first())
-    assert "it could not reach Coolify" in out1
+    assert "Coolify connection failed" in out1
     task_id = m.store.task_id_for_request(1)
     assert task_id is not None
 
@@ -284,7 +284,7 @@ def test_fragments_of_the_same_failed_ask_do_not_start_a_second_run(tmp_path):
     async def second():
         return await m.get("p1").voice_consult("go ahead and deploy it", _voice_meta())
     out2 = asyncio.run(second())
-    assert "it could not reach Coolify" in out2, "the failure is spoken once per ask"
+    assert "Coolify connection failed" in out2, "the failure is spoken once per ask"
 
     async def third():
         return await m.get("p1").voice_consult("did that work", _voice_meta())
@@ -342,7 +342,7 @@ def test_still_stuck_line_also_texts_the_failure_exactly_once(tmp_path):
     async def first():
         return await m.get("p1").voice_consult("deploy the app for me", _voice_meta())
     out1 = asyncio.run(first())
-    assert "it could not reach Coolify" in out1
+    assert "Coolify connection failed" in out1
     task_id = m.store.task_id_for_request(1)
 
     m.router.next = RouterOutput(reply="On it.", task=f"T{task_id}",
@@ -357,14 +357,14 @@ def test_still_stuck_line_also_texts_the_failure_exactly_once(tmp_path):
     out3 = asyncio.run(third())
     assert out3 == "Still stuck on that. I'll text you."
 
-    texted = [row for row in sent if row[2] in ("sms", "imessage") and "it could not reach Coolify" in row[1]]
+    texted = [row for row in sent if row[2] in ("sms", "imessage") and "Coolify connection failed" in row[1]]
     assert len(texted) == 1, f"expected exactly one text, got {texted}"
 
     # A fourth fragment folds again -- the text is not repeated.
     async def fourth():
         return await m.get("p1").voice_consult("please try again", _voice_meta())
     asyncio.run(fourth())
-    texted_again = [row for row in sent if row[2] in ("sms", "imessage") and "it could not reach Coolify" in row[1]]
+    texted_again = [row for row in sent if row[2] in ("sms", "imessage") and "Coolify connection failed" in row[1]]
     assert len(texted_again) == 1, "the failure must never be texted a second time"
 
 
@@ -430,7 +430,7 @@ def test_continuation_fragment_outside_the_window_still_folds(tmp_path):
         return await m.get("p1").voice_consult("deploy the app for me", _voice_meta())
     out2 = asyncio.run(second())
 
-    assert "it could not reach Coolify" in out2
+    assert "Coolify connection failed" in out2
     # No second run: the fragment folded into the existing failed request.
     assert m.executor.ran == [1]
 

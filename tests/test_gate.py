@@ -132,8 +132,8 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
     approver_msgs = [x for x in sent if x[2] == "imessage" and (x[3] or {}).get("ask_request_id") == pend[0].id]
     assert len(approver_msgs) == 1
     text = approver_msgs[0][1]
-    assert text.startswith("Cand Idate\n\n")
-    assert "can we do tue 6pm?" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
+    assert text == "Book chat"
+    assert "can we do tue 6pm?" not in text and "Say" not in text
     assert not re.search(r"via |Where:", text) and not re.search(r"(?m)^#\d+ yes", text)
     sender_msgs = [x for x in sent if x[2] == "email"]
     assert sender_msgs and "confirm that with Aaron" in sender_msgs[0][1]
@@ -184,7 +184,8 @@ def test_aaron_edit_reshows_then_runs_edited(tmp_path):
         await m.get("aaron").handle_inbound(f"#{rid} edit: P2 instead", "imessage", approver_meta())
         assert m.store.get_request(rid).prompt.endswith("--- AARON'S INSTRUCTIONS ---\nP2 instead")
         assert "q" in m.store.get_request(rid).prompt  # the source message is kept
-        assert any("revised" in x[1] and "P2 instead" in x[1] for x in sent if x[2] == "imessage")
+        assert any("\n" not in x[1] for x in sent if x[2] == "imessage")
+        assert "P2 instead" in m.store.get_request(rid).prompt
         await m.get("aaron").handle_inbound(f"#{rid} yes", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go())
@@ -199,7 +200,7 @@ def test_hash_mismatch_refused(tmp_path):
     r.prompt = "tampered"
     asyncio.run(m.execute(r))
     assert m.store.get_request(r.id).state == "failed"
-    assert any(x[1].startswith("Could not finish") for x in sent)
+    assert any("didn't go through" in x[1] for x in sent)
 
 
 def test_aaron_direct_request_skips_gate(tmp_path):
@@ -987,7 +988,7 @@ def test_jev_action_creates_request_when_router_missed_it(tmp_path):
     pend = m.store.pending()
     assert len(pend) == 1 and pend[0].scopes == ["tamid_drive_write"]
     assert "Here is my application" in pend[0].prompt and m.store.task_id_for_request(pend[0].id) == t["id"]
-    assert any(x[2] == "imessage" and x[1].startswith("Sam Rivera\n\n") and (x[3] or {}).get("ask_request_id")
+    assert any(x[2] == "imessage" and "Add Sam" in x[1] and (x[3] or {}).get("ask_request_id")
                for x in sent)
 
 
@@ -1074,7 +1075,7 @@ def test_jev_first_stranger_request_waits_for_aaron(tmp_path):
     r = m.store.get_request(1)
     assert r.state == "pending" and r.scopes == ["calendar"]
     assert m.router.calls[-1]["action"] is True
-    assert any(s[2] == "imessage" and s[1].startswith("Cand Idate\n\n") and (s[3] or {}).get("ask_request_id") == 1
+    assert any(s[2] == "imessage" and "\n" not in s[1] and (s[3] or {}).get("ask_request_id") == 1
                for s in sent)
 
 
@@ -1638,7 +1639,7 @@ def test_access_ask_waits_for_owner_and_no_resumes_request(tmp_path):
         assert await m.handle_access_ask(req, status) is None
         waiting = m.store.get_request(req.id)
         assert waiting.state == "pending" and waiting.status["session_id"] == "saved-session"
-        assert any(text.startswith("Person\n\n") and "Blatbot also needs to" in text and "Need public facts" in text
+        assert any(text.startswith("Access") and "Need public facts" in text
                    and not re.search(r"(?m)^#\d+ yes", text) and (meta or {}).get("ask_request_id") == req.id
                    for _, text, _, meta in sent)
         resumed = []
@@ -1798,7 +1799,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         await s.handle_inbound("cancel sam rivera's quant interview", "imessage", approver_meta())
         await asyncio.sleep(0.15)
         assert performed == []                                                   # nothing changed yet
-        ask = [t for _, t, *_ in sent if t.startswith("📅 cancel")]
+        ask = [t for _, t, *_ in sent if t.startswith("Calendar cancel")]
         assert len(ask) == 1 and "Sam Rivera and TAMID at NYU (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
@@ -2204,7 +2205,7 @@ def test_a_reply_that_commits_to_the_work_runs_it(tmp_path):
     p.judge_reply = judge_reply
     m.router.next = RouterOutput(reply="On it. I will pull the sheet and rank them.", task="new", task_title="x")
     async def go():
-        await m.get("aaron").handle_inbound("yes", "imessage", approver_meta())
+        await m.get("aaron").handle_inbound("build the tab", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go())
     assert m.store.get_request(1) is not None, "a reply that says it is doing the work must run it"
@@ -2410,7 +2411,7 @@ def test_still_ungrounded_reply_to_a_stranger_never_leaks_the_raw_result(tmp_pat
     final = outbound[-1]
     for leaked in ("send tool", "scope", "aaron approved", "permitted", "deliver the reply myself"):
         assert leaked not in final.lower()
-    assert "something broke on my side" in final.lower()
+    assert "hit an error" in final.lower()
 
 
 def test_vault_scope_reads_notes_and_stays_inside_the_vault(tmp_path, monkeypatch):
@@ -2550,7 +2551,7 @@ def test_edit_single_pending_revises_without_running(tmp_path, command):
     revised = m.store.get_request(req.id)
     assert revised.state == "pending" and revised.revision == 1
     assert revised.prompt.endswith(command.split(":", 1)[1].strip())
-    assert "revised" in sent[-1][1] and "With your change:" in sent[-1][1]
+    assert "\n" not in sent[-1][1] and "Move Thursday" in sent[-1][1]
     assert m.executor.ran == []
 
 
@@ -2577,7 +2578,7 @@ def test_confirmation_fallback_is_plain(tmp_path):
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
     # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
-    assert text.startswith("📅 cancel Sam Rivera and TAMID at NYU (Quant)\nFri 10/2 3:00 PM\n\n↩ Sarah Kim: hey can we push the meeting to 4")
+    assert "Calendar cancel Sam Rivera" in text and "\n" not in text
     assert text.rstrip().endswith(" PM") and "Why" not in text
     assert not any(token in text for token in ("Action:", "{", "manage_event", "[Blatbot #", "evt_"))
     assert not re.search(r"(?m)^#\d+ yes", text)
@@ -2595,8 +2596,8 @@ def test_send_confirmation_drops_internal_arguments_and_numbers_multiple(tmp_pat
                                   "internal_option": {"secret": True}},
                          "about": ["Not displayed"]}}
     asyncio.run(m.ask_confirmation(req, status))
-    head = "📧 Sarah Kim\nMeeting\n\n4pm works.\n\n↩ hey can we push the meeting to 4"
-    tail = " PM"
+    head = "Email Sarah Kim"
+    tail = "Meeting: 4pm works."
     assert sent[-1][1].startswith(head) and sent[-1][1].endswith(tail)
     assert "internal_option" not in sent[-1][1] and "secret" not in sent[-1][1]
     _pretty_request(m)

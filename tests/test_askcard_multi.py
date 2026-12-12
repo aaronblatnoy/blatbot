@@ -77,9 +77,9 @@ def test_each_write_is_its_own_card_naming_its_sibling(manager):
     assert first.state == invite.state == 'pending'
     texts = asks(manager)
     assert len(texts) == 2
-    assert texts[0].startswith('\ue003📧 dana@example.org') and not re.search(r'(?m)^#\d+ yes', texts[0])
+    assert texts[0].startswith('Email dana@example.org') and not re.search(r'(?m)^#\d+ yes', texts[0])
     assert 'Approve with the invite card.' in texts[0] and 'The invite card waits on this one.' in texts[0]
-    assert texts[1].startswith('\ue003📅 casey@example.org') and not re.search(r'(?m)^#\d+ yes', texts[1])
+    assert texts[1].startswith('Calendar casey@example.org') and not re.search(r'(?m)^#\d+ yes', texts[1])
     assert 'Why' not in texts[1] and 'Dana Whitfield' in texts[1]          # the trigger, not the run's sentence
     assert 'Approve with the email card.' in texts[1]
     assert 'It needs the email card to go out first, and is withdrawn if that one is rejected.' in texts[1]
@@ -91,7 +91,7 @@ def test_each_write_is_its_own_card_naming_its_sibling(manager):
 def test_three_writes_are_three_cards(manager):
     parent, members = finish_family(manager, third=True)
     assert len(members) == 3 and len(asks(manager)) == 3
-    assert asks(manager)[2].startswith('\ue003📧 riley@example.org')
+    assert asks(manager)[2].startswith('Email riley@example.org')
 
 
 def test_rejecting_the_needed_card_withdraws_the_one_that_needs_it(manager):

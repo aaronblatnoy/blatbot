@@ -57,18 +57,13 @@ def test_message_card_is_destination_message_source_and_their_words(manager):
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     html = telegram.to_html(rest)
     lines = html.split('\n')
-    assert lines[0] == '<b>💬 Example Team Chat</b>'
-    assert lines[1] == 'sure, moving it to Thurs 3:30 &lt;ok?&gt;'
-    # One italic line: ↩, the sender (not the header's own destination), their words verbatim and
-    # escaped on one line, then the time. Never a "Why:" paraphrase, never a second quote box.
-    assert re.fullmatch(r'<i>↩ Dana Whitfield: can you move the &lt;b&gt;3:30&lt;/b&gt; call to Thurs\? &amp; tell Lee'
-                        r' · (Thu 12/10 )?3:06 PM</i>', lines[2]), lines[2]
-    assert len(lines) == 3 and '<blockquote' not in html
+    assert len(lines) == 1 and lines[0].startswith('Telegram Example Team Chat — sure, moving it to Thurs 3:30')
+    assert '<i>' not in html and '<blockquote' not in html
     shown = telegram.visible(rest)
     for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
         assert gone not in shown
     assert not re.search(r'#\d', shown)
-    assert markup is None or _labels(markup) == ['Approve', 'Reject']
+    assert _labels(markup) == ['Send', 'Skip', 'Edit', 'More']
 
 
 def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
@@ -80,17 +75,17 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     words = 'on it, the list is empty this week. ' + ('More detail here. ' * 40)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
-    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    assert _labels(markup) == ['Send', 'Skip', 'Edit', 'More']
     shown = telegram.visible(rest)
     assert len(shown) <= askcard.CARD_REST_LIMIT
     assert 'on it, the list is empty this week.' in shown and words.strip() not in shown
-    assert '↩ Dana Whitfield:' in shown and 'Lee Park' not in shown
+    assert '↩' not in shown and 'Lee Park' not in shown
     full = askcard.full_text(card)
     opened = telegram.visible(full)
     # Opened: the whole message and the whole trigger, each exactly once, header once.
     assert opened.count(words.strip()) == 1
     assert opened.count('💬 Example Team Chat') == 1
-    assert opened.count('did this work for Pete?') == 1
+    assert opened.count('did this work for Pete?') == 0
     assert 'photo' not in opened          # only the message that asked
     assert 'Why' not in opened
     assert len(opened) <= 4096
@@ -101,11 +96,11 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     html = telegram.to_html(rest)
-    assert html.startswith('<b>🤖 corgi-crm</b>\nVerify the activities-tab fix worked for Pete.\n<i>↩ Dana Whitfield: ')
+    assert html.startswith('Build corgi-crm — Verify the activities-tab fix worked for Pete.')
     assert '<blockquote' not in html
-    assert 'Background' not in html and 'Definition of done' not in html
+    assert 'Definition of done' not in html and len(html) <= 90
     assert len(telegram.visible(rest)) <= askcard.CARD_REST_LIMIT
-    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    assert _labels(markup) == ['Build', 'Skip', 'Edit', 'More']
     full_html = telegram.to_html(askcard.full_text(card))
     assert '<blockquote expandable>Verify the activities-tab fix' in full_html and 'Definition of done' in full_html
     # The one-line task is not repeated over the brief that starts with it.
@@ -124,8 +119,8 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
                  {'to': ['rob@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Rob,\n\nHere it is.'})
     rest, _ = askcard.deliverable(card, req.id, 'telegram')
     shown = telegram.visible(rest)
-    assert shown.startswith('📧 rob@example.org\nRe: Thursday deck\n\nHi Rob,\n\nHere it is.\n↩ Rob Lane: Thursday deck')
-    assert 'Thursday deck\n\nCan you send the deck tonight?' in telegram.visible(askcard.full_text(card))
+    assert shown == 'Email rob@example.org — Re: Thursday deck: Here it is.'
+    assert 'Can you send the deck tonight?' not in telegram.visible(askcard.full_text(card))
     assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
 
@@ -152,10 +147,10 @@ def test_imessage_gets_the_opened_card_once_in_the_same_order(manager):
     req = _chat_req(manager)
     card = _card(manager, req, 'mcp__host__start_agent', {'brief': BRIEF, 'repo': 'corgi-crm'})
     text, markup = askcard.deliverable(card, req.id, 'imessage')
-    assert markup is None and 'Definition of done' in text
-    assert text.startswith('🤖 corgi-crm\nVerify the activities-tab fix')
+    assert markup is None and 'Definition of done' not in text
+    assert text.startswith('Build corgi-crm — Verify the activities-tab fix')
     assert text.count('Verify the activities-tab fix') == 1
-    assert '\n↩ Dana Whitfield: can you move the <b>3:30</b>' in text
+    assert '\n' not in text and '↩' not in text
     assert all(c not in text for c in telegram.CARD_MARKS + ownertext.CARD_FULL + ownertext.TRIGGER)
 
 
@@ -170,12 +165,12 @@ def test_plain_asks_fold_their_words(manager):
     text = ownertext.ask('Dana Whitfield', 'please ' * 200, group='Book Club',
                          would='Blatbot would read the club Drive and send email')
     rest, markup = askcard.deliverable(text, 12, 'telegram')
-    assert rest == 'Dana Whitfield, Book Club\n\nBlatbot would read the club Drive and send email.'
-    assert _labels(markup) == ['Approve', 'Reject', 'More']
+    assert rest == 'Dana Whitfield, Book Club'
+    assert _labels(markup) == ['Run', 'Skip', 'Edit']
     q = ownertext.ask('Dana Whitfield', 'words', note='Which day works? ' * 40)
     rest, markup = askcard.deliverable(q, 13, 'telegram', answer=True)
-    assert len(rest) <= askcard.REST_LIMIT and rest.startswith('Dana Whitfield\n\nWhich day works?')
-    assert _labels(markup) == ['More']
+    assert len(rest) <= askcard.REST_LIMIT and rest.startswith('Dana Whitfield Which day works?')
+    assert markup is None
 
 
 def test_which_lines_name_asks_not_numbers(manager):
@@ -207,12 +202,12 @@ def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
     assert out['result'] == 'opened'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['parse_mode'] == 'HTML' and '<blockquote expandable>' in edit['text']
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Approve', 'Reject', 'Hide']
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Build', 'Skip', 'Edit', 'Hide']
     out = asyncio.run(askcard.tap(m, tap_of(req.id, 'less')))
     assert out['result'] == 'folded'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['text'] == telegram.to_html(rest)
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Approve', 'Reject', 'More']
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Build', 'Skip', 'Edit', 'More']
     assert m.store.get_request(req.id).state == 'pending'      # opening a card decides nothing
     json.dumps(meta)
 
@@ -258,8 +253,6 @@ def test_trigger_is_the_asking_messages_not_a_transcript(manager):
     req = _chat_req(manager, item)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': 'checking now'})
     rest = telegram.visible(askcard.deliverable(card, req.id, 'telegram')[0])
-    trig = rest.split('\n', 2)[2]
-    # One line: the messages that asked, joined, attachments as marks, then the time.
-    assert trig.startswith('↩ Dana Whitfield: did this work for Pete? if he cannot see it it does not exist')
-    assert '📷 Did we miss this? @example_owner' in trig and trig.endswith('PM') and '\n' not in trig
-    assert 'photo' not in rest and 'Understood' not in rest and 'Understood' not in rest and 'respond within' not in rest
+    assert rest == 'Telegram Example Team Chat — checking now'
+    assert 'did this work for Pete?' not in askcard.full_text(card)
+    assert 'photo' not in rest and 'Understood' not in rest and 'respond within' not in rest

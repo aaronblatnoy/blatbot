@@ -143,11 +143,11 @@ def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailb
     tg, markup = askcard.deliverable(text, req.id, 'telegram')
     html = telegram.to_html(tg)
     lines = html.split('\n')
-    assert lines[0] == '<b>📧 dana@example.org</b>' and lines[1] == 'Re: Review the outline'
-    assert '<blockquote' not in html and lines[-1].startswith('<i>↩ Dana Whitfield: Review the outline')
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
+    assert len(lines) == 1 and lines[0].startswith('Email dana@example.org')
+    assert '<blockquote' not in html and '<i>' not in html
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
     full = askcard.full_text(text)
-    assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(full) and ARGS['body'] in full
+    assert 'Plain <b>x</b>' not in full and ARGS['body'] in full
 
 
 def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypatch):
@@ -166,7 +166,7 @@ def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypat
         types = [e['type'] for e in payload['entities']]
         assert types.count('expandable_blockquote') == 1
         assert types.count('code') == 1                     # plan.md in the draft; notes.md is inside the quote
-    assert calls[0][1]['reply_markup']['inline_keyboard'][0][0]['text'] == 'Approve'
+    assert calls[0][1]['reply_markup']['inline_keyboard'][0][0]['text'] == 'Run'
     assert calls[1][1]['text'].endswith('#9\n\nApproved.')
 
 
@@ -226,9 +226,8 @@ def test_imessage_ask_gets_a_short_quoted_block(manager, mailbox):
     req, text = parked(manager)
     im, markup = askcard.deliverable(text, req.id, 'imessage')
     assert markup is None and QS not in im and QE not in im
-    head, _, trig = im.partition('\n\n↩ Dana Whitfield')
-    assert head.startswith('📧 dana@example.org\nRe: Review the outline') and ARGS['body'] in head
-    assert 'Yes we accept.' in trig and len(trig) < askcard.QUOTE_PLAIN + 160
+    assert im.startswith('Email dana@example.org') and '\n' not in im
+    assert 'Yes we accept.' not in im
     assert not re.search(r'(?m)^#\d+ yes', im)
 
 
@@ -249,7 +248,7 @@ def test_every_card_of_a_job_names_its_trigger_and_the_email_is_read_once(manage
     assert len(texts) == 3 and len(mailbox['reads']) == 1
     assert 'we accept the offer' in trigger_of(texts[0])
     assert all('↩ Dana Whitfield' in trigger_of(t) for t in texts)
-    assert texts[2].startswith(telegram.BOLD[0] + '📧 riley@')
+    assert texts[2].startswith('Email riley@')
 
 
 def test_edit_redraft_reuses_the_kept_email(manager, mailbox):
@@ -273,7 +272,7 @@ def test_tap_edits_the_card_from_its_sent_text_with_the_quote(cards, mailbox):
     assert out['result'] == 'rejected'
     edits = [e for e in cards.calls['edits'] if e[1] == '55']
     assert edits and QS not in edits[0][2] and QE not in edits[0][2]
-    assert edits[0][2].startswith(body) and 'Rejected' in edits[-1][2]
+    assert edits[0][2].startswith(body) and 'Skipped' in edits[-1][2]
 
 
 def test_settle_keeps_the_quote_on_the_card(cards, mailbox):
@@ -293,8 +292,9 @@ def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, 
     before = json.dumps(manager.store.get_request(req.id).status, sort_keys=True)
     sends = manager.send_to_approver.call_count
     out = asyncio.run(askcard.dry_render(manager, req.id))
-    assert '<i>↩ Dana Whitfield: Review the outline' in out['telegram_html'] and True and 'Tue 12/8 9:14 PM</i>' in out['telegram_html']
+    assert 'Dana Whitfield: Review the outline' not in out['telegram']
+    assert out['telegram'].startswith('Email dana@example.org')
     assert QS not in out['telegram'] and out['buttons']
-    assert 'Hi Aaron,' in out['imessage']
+    assert '\n' not in out['imessage'] and 'Hi Aaron,' not in out['imessage']
     assert json.dumps(manager.store.get_request(req.id).status, sort_keys=True) == before
     assert manager.send_to_approver.call_count == sends

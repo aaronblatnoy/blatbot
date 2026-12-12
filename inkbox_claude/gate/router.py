@@ -207,6 +207,7 @@ class RouterOutput(BaseModel):
     # from them, what stays unknown. Never sent; it makes the reply a conclusion
     # instead of a list of hedges.
     reasoning: Optional[str] = None
+    confirm_start: bool = False
     reply: Optional[str] = None
     request: Optional[RouterRequest] = None
     # Which task this turn belongs to: an existing id from TASK MEMORY (e.g. "T12"),

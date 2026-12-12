@@ -415,7 +415,7 @@ def test_a_contact_that_belongs_to_someone_else_says_so_and_changes_nothing(tmp_
     say(store, "add Pat Kim to people")
     say(store, "add the email shared@example.com to Pat Kim")
     reply = say(store, "add the email shared@example.com to Jordan Lee")
-    assert reply.startswith("shared@example.com already belongs to Pat Kim.")
+    assert reply.startswith("shared@example.com — already belongs to Pat Kim.")
 
 
 def test_move_a_contact_between_people(tmp_path):

@@ -585,6 +585,16 @@ async def gather(manager: Any, now: Optional[float] = None,
     # left out: what other people ask in a group is not his to-do, and Blatbot never offers
     # to speak there for him.
     msgs: List[Tuple[float, str]] = []
+    # Identify our own offers by their stored request, not by a display-text prefix.
+    # A shorter card headline must never become a fresh signal for another offer.
+    offer_ids = {int(r["id"]) for r in _rows(store, "SELECT id FROM suggestions")}
+    offer_texts = set()
+    for row in _rows(store, "SELECT text,meta_json FROM outbox WHERE kind='proactive' ORDER BY id DESC LIMIT 100"):
+        try:
+            if int(json.loads(row.get("meta_json") or "{}").get("ask_request_id") or 0) in offer_ids:
+                offer_texts.add(str(row.get("text") or "").strip())
+        except (ValueError, TypeError):
+            pass
     try:
         threads = [OWNER_THREAD] + [c for c in store.owner_threads() if c != OWNER_THREAD][:6]
         for cid in threads:
@@ -597,8 +607,8 @@ async def gather(manager: Any, now: Optional[float] = None,
                     continue
                 who = "Blatbot" if m["kind"] == "outbound" else "Aaron"
                 text = ownertext.strip_group_tag(m["text"])
-                if m["kind"] == "outbound" and text.startswith(("Something I can do for you", "Still waiting on you",
-                                                                  "Expired with no answer")):
+                if m["kind"] == "outbound" and (text.strip() in offer_texts or text.startswith(
+                        ("Something I can do for you", "Still waiting on you", "Waiting — ", "Expired with no answer"))):
                     continue        # its own offers and reminders: shown, with his answers, above
                 msgs.append((float(m["created_at"]), f"{_ago(m['created_at'], now)} {who}: {_short(text, 260)}"))
     except Exception as exc:

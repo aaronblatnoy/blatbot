@@ -1938,6 +1938,17 @@ class GateSession:
         matched, request_id = wording.parse_stop(body)
         if not matched:
             return False
+        if request_id is None and body.strip().lower().rstrip(".!") in _NO:
+            pointed = self.m.ask_pointed_at(self.reply_meta or {})
+            if pointed or self.m._approval_just_asked(self) or self.m._question_just_asked(self) or self.m._question_just_asked(self, suggestion=True):
+                return False
+            row = next(iter(self.m._chat_asks(self)), None)
+            try:
+                sid = int(json.loads((row or {}).get("meta_json") or "{}").get("ask_schedule_id") or 0)
+            except (ValueError, TypeError):
+                sid = 0
+            if sid and (proposal := self.m.store.get_schedule(sid)) is not None and proposal.state == "proposed":
+                return False
         req = self._running_to_stop(request_id)
         if req is None:
             return False
@@ -2332,7 +2343,9 @@ class GateSession:
                     return await self.send_to_sender(line, role="answer")
                 if kind == "declined_or_cancelled" and conf >= 0.5 and running.id not in self.m._stop_asked:
                     self.m._stop_asked.add(running.id)
-                    return await self.send_to_sender(wording.ask_stop_line(running.id), role="answer")
+                    return await self.send_to_sender(wording.ask_stop_line(running.id), role="answer",
+                        extra_meta={"telegram_buttons": [[{"text": "Stop", "callback_data": f"control:{running.id}:stop"},
+                                                          {"text": "Keep running", "callback_data": f"control:{running.id}:keep"}]]})
             if not no_steer and await self._steer_into_run(running, body, message):
                 return True
             steer = False
@@ -2377,6 +2390,13 @@ class GateSession:
             if reply:
                 await self.send_to_sender(reply, role="ack")
             return bool(reply)
+        if not system_note and (wording.is_progress_question(body) or wording.is_fixed_progress_phrase(body)):
+            from . import limithold
+            held = [r for r in limithold.held_requests(self.m.store) if r.chat_id == self.chat_id]
+            if held:
+                reset = (held[0].status or {}).get("held_reset")
+                return await self.send_to_sender(limithold.notice_line(reset), role="answer",
+                    extra_meta={"telegram_buttons": limithold.buttons()})
         if not system_note and wording.is_fixed_progress_phrase(body):
             # Nothing is running, but something on this thread finished or failed
             # recently enough that a fixed, unambiguous check-in phrase ("status",
@@ -2419,6 +2439,18 @@ class GateSession:
                 message = await self.with_vision(message, body)
             out, task = await self.decide(body=body, message=message, prior=prior, mode=self.mode,
                                           memory=memory, found=found, preflight=preflight)
+        if getattr(out, "confirm_start", False) and out.request is not None and approver:
+            task = task or self.m.resolve_task(self, out, message=body)
+            req, created = self.m.store.create_request_once(
+                chat_id=self.chat_id, sender=self._sender(), sender_name=self._sender_name(), mode=self.mode,
+                subject="", original_message=body, summary=wording.work_name(out.task_title or body),
+                scopes=out.request.scopes, prompt=out.request.prompt, state="pending", task_id=task["id"],
+                inbound_id=self.inbound_id)
+            if created:
+                self.m.store.set_state(req.id, "pending", status={"confirm_start": True})
+                self.m.record_request_on_task(req, task, self)
+                await self.m.send_to_approver(req.summary, kind="approval", ask=req.id, channel=self.mode)
+            return True
         if not system_note and out.schedule is not None:
             if not approver:
                 out.request = None
@@ -2507,6 +2539,12 @@ class GateSession:
                 reply = await self._role_ask_in_context(body, force=True)
             reply = reply or accesscmd.handle(self.m.store, out.access_command, here=self._here())
             return await self.send_to_sender(chatreply.finish(reply), role="answer")
+        if out.request is None and approver and re.search(r"usage limit|apply (?:the )?credits", out.reply or "", re.I):
+            from . import limithold
+            held = limithold.held_requests(self.m.store)
+            if held:
+                return await self.send_to_sender(limithold.notice_line((held[0].status or {}).get("held_reset")),
+                    role="answer", extra_meta={"telegram_buttons": limithold.buttons()})
         if out.request is None:
             if out.reply:
                 return await self.send_to_sender(out.reply, role="answer")
@@ -2593,7 +2631,7 @@ class GateSession:
         status = req.status or {}
         if req.state == "done":
             return wording.success_message(_clean_result(status.get("summary") or ""))
-        return f"That one failed: {wording.failure_in_words(status)}."
+        return wording.failure_message(wording.plain_title(self.m.store, req), status)
 
     STEER_WINDOW_S = float(os.environ.get("GATE_STEER_WINDOW_S", "0") or 0)   # 0 = the whole run
 
@@ -2663,6 +2701,11 @@ class GateSession:
         """Deliver to the sender. Enforced: per inbound message at most one 'ack' and
         one 'answer' go out. A second of either is refused here, whatever produced it.
         Returns whether it was sent."""
+        if self.mode == "telegram" and self.is_approver() and not extra_meta:
+            failed = self.m.store.last_failed_for_thread_or_person(self.chat_id, self._sender())
+            if failed and text == wording.failure_message(wording.plain_title(self.m.store, failed), failed.status or {}):
+                extra_meta = {"telegram_buttons": wording.failure_buttons(failed.id, failed.status or {}),
+                              "failure_request_id": failed.id}
         given = self.m.store.responses_to(self.inbound_id or 0)
         if self.inbound_id and role in given:
             logger.warning("[gate %s] refused a second %s for inbound #%s: %r", self.chat_id, role, self.inbound_id, text)
@@ -2821,15 +2864,11 @@ class GateSession:
                 logger.info("[gate %s] inbound #%s already acknowledged; no still-working note",
                             self.chat_id, self.inbound_id)
                 return True
-            if owner_words and role == "answer":
-                # Aaron's own request, ended on the run's closing text: the same pipeline as any reply
-                # (reply style, id filter, whole sentences, ask-not-can't wording).
-                rid = _request_id_from_note(note)
-                origin = self.m.store.get_request(rid) if rid else None
-                ctx = ownertext.strip_ids(getattr(origin, "original_message", "") or "")
-                return await self.send_to_sender(message, role=role,
-                                                 extra_meta={"_owner_reply": True, "_ask_context": ctx})
-            return await self.send_to_sender(message, role=role)
+            rid = _request_id_from_note(note)
+            failed = self.m.store.get_request(rid) if rid else None
+            meta = {"telegram_buttons": wording.failure_buttons(rid, failed.status or {}),
+                    "failure_request_id": rid} if failed and self.is_approver() and role == "answer" else None
+            return await self.send_to_sender(message, role=role, extra_meta=meta)
 
     async def deliver_run_text(self, text: str, note: str, inbound_id: Optional[int] = None) -> bool:
         """Aaron's own request finished: its answer is the run's own final text, sent as the
@@ -2847,6 +2886,12 @@ class GateSession:
             body = (text or "").strip()
             if not body:
                 return False
+            if self.is_approver() and re.search(r"usage limit|apply (?:the )?credits", body, re.I):
+                from . import limithold
+                held = limithold.held_requests(self.m.store)
+                if held:
+                    return await self.send_to_sender(limithold.notice_line((held[0].status or {}).get("held_reset")),
+                        role="answer", extra_meta={"telegram_buttons": limithold.buttons()})
             ctx = ""
             rid = _request_id_from_note(note)
             if rid:
@@ -3235,7 +3280,7 @@ class GateSessionManager:
         exact = bool(meta.get("_prepared_exact"))
         # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
         text = ownertext.unfold(text)
-        if not exact:
+        if not exact and not self._is_owner_target(target, meta):
             text = wording.plain_dashes(text)
         if mode != "email" and not exact:
             # The name-and-title signature is for email only. The gateway strips it at
@@ -3782,6 +3827,13 @@ class GateSessionManager:
             return
         for req in stranded:
             try:
+                if (req.status or {}).get("quota_probe"):
+                    status = dict(req.status)
+                    status.pop("quota_probe", None)
+                    status.update(hold_reason="usage limit", held_at=req.created_at,
+                                  held_reset=self.executor.quota_state().get("reset_time") or "")
+                    self.store.set_state(req.id, "pending", status=status)
+                    continue
                 self.store.set_state(req.id, "failed",
                                      status={"ok": False, "error": "interrupted by a restart",
                                              "summary": "interrupted by a restart", "raw": "", "tool_calls": []})
@@ -3795,15 +3847,12 @@ class GateSessionManager:
                     await self.schedules.interrupted(req)
                     logger.info("[gate] reported interrupted scheduled request #%s", req.id)
                     continue
-                line = (f"That one stopped when I restarted, so it never finished: {req.summary}. "
-                        f"Nothing was reported back. Say the word and I will run it again.")
+                failed = self.store.get_request(req.id) or req
+                line = wording.failure_message(req.summary, failed.status or {})
                 session = self.get(req.chat_id)
-                if not await session.notify_after_request(line, inbound_id=req.inbound_id):
-                    await self.send_to_approver(ownertext.compose(
-                        "failed", "Stopped by a restart",
-                        facts=[("Asked", ownertext.scrub(ownertext.strip_group_tag(req.summary)))],
-                        body="It never finished and nothing was reported back.",
-                        tail="Say the word and I will run it again."), kind="notice")
+                note = f"Task #{req.id} failed: {req.summary}\nResult:\ninterrupted by a restart"
+                if not await session.notify_failure(line, note, inbound_id=req.inbound_id):
+                    await self.send_to_approver(line, kind="notice", failure=failed)
                 logger.info("[gate] told %s about interrupted request #%s", req.chat_id, req.id)
             except Exception:
                 logger.exception("[gate] could not report interrupted request #%s", req.id)
@@ -3813,7 +3862,7 @@ class GateSessionManager:
                                buttons: Optional[list] = None, channel: str = "", update_key: str = "",
                                quiet: Optional[bool] = None, unprompted: bool = False,
                                topic: str = "", images: Optional[List[str]] = None,
-                               extra_meta: Optional[Dict[str, Any]] = None) -> None:
+                               extra_meta: Optional[Dict[str, Any]] = None, failure: Optional[Request] = None) -> None:
         """A text to Aaron, on one of his own chats (ownerroute.pick): an ask on the asks
         channel, a reply to what he just said on the channel he said it on, anything else on
         the updates channel. `channel` pins it ("imessage" for a voice call's follow-up, the
@@ -3829,6 +3878,10 @@ class GateSessionManager:
         one of his turns. `topic` names what kind of unprompted message this is (gate/notify.py):
         when that topic's switch is off it is kept on the Outbox page and not sent."""
         text = ownertext.strip_ids(text)
+        if failure is not None:
+            failure = self.store.get_request(failure.id) or failure
+            buttons = wording.failure_buttons(failure.id, failure.status or {})
+            extra_meta = {**(extra_meta or {}), "failure_request_id": failure.id}
         from . import notify, ownerroute
         if topic and not notify.allowed(topic):
             notify.keep(self, topic, text, kind=kind, meta={"ask_request_id": int(ask)} if ask else None)
@@ -3870,10 +3923,18 @@ class GateSessionManager:
             always = held and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
                 held_call["tool"], held_call.get("args") or {})
             answer = askcard.wants_words(req)
+            reminder = text.startswith("Still waiting on you")
             full = askcard.full_text(text) if where == "telegram" else ""
-            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held)
+            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req)
             text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer,
-                                               options=askcard.options_of(req) if answer else None)
+                                               options=askcard.options_of(req) if answer else None, req=req)
+            if reminder:
+                text = "Waiting — " + text
+                plain_text = "Waiting — " + plain_text
+            if req is not None and (req.status or {}).get("confirm_start"):
+                text = plain_text = wording.work_name(req.summary)
+                full = ""
+                markup = [[{"text": "Go", "callback_data": f"ask:{req.id}:yes"}]]
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -3930,7 +3991,7 @@ class GateSessionManager:
         if not m:
             return False
         from .. import telegram
-        clean = chatreply.ORNAMENT_RE.sub("", wording.plain_dashes(text)).replace(" \n", "\n")
+        clean = chatreply.ORNAMENT_RE.sub("", text).replace(" \n", "\n")
         try:
             await telegram.edit_message(m.group(1), m.group(2), clean)
         except Exception as exc:
@@ -4291,6 +4352,8 @@ class GateSessionManager:
                       late: bool = False, same_limit: bool = False, own: bool = False) -> str:
         """How a finished request reads on Aaron's phone: what happened and for whom in
         the first line, what was asked and where on the label lines, then the result."""
+        if not ok and message != wording.still_working_message():
+            return wording.failure_message(title, (self.store.get_request(req.id) or req).status or {})
         group, tagged_from, _ = ownertext.split_group_tag(req.original_message or "")
         who = "" if own else ownertext.person(req.sender_name or tagged_from, req.sender)
         if not ok and not late and (message or "").strip() == wording.still_working_message():
@@ -4461,10 +4524,7 @@ class GateSessionManager:
         held = (req.status or {}).get("held_message") or {}
         if held:
             return f"the message to {held.get('label') or 'someone'}"
-        who = self._ask_who(req)
-        whose = "your" if who == "You" else f"{who}'s"
-        words = ownertext.one_line(self._ask_words(req), 60)
-        return f"{whose} “{words}”" if words else f"{whose} ask"
+        return wording.work_name(req.summary or self._ask_words(req), 4)
 
     def format_request(self, req: Request, revised: bool = False) -> str:
         # Scope labels are already verb phrases ("look up and manage your Stern calendar").
@@ -4904,7 +4964,7 @@ class GateSessionManager:
         body = await blob.ensure("\n\n".join(paras) or text)
         head = ownertext.one_line(who + (f", {self._ask_group(req)}" if self._ask_group(req) else ""))
         status_text = f"{head}\n\nNothing was posted to them. Where it ended:\n{body}"
-        await self.send_to_approver(status_text, kind="notice", update_key=f"result:{req.id}", topic="others")
+        await self.send_to_approver(status_text, kind="notice", update_key=f"result:{req.id}", topic="others", failure=req if not ok else None)
         self.task_note(req, "request", "Ended without choosing how to answer; the result went to Aaron only.",
                        state="waiting_aaron" if needs else "done")
         if not needs:
@@ -4947,7 +5007,7 @@ class GateSessionManager:
                 said = "\n".join(f"Sent to {s.get('to')} on {outcomes.SURFACE_WORDS.get(s.get('surface'), s.get('surface'))}: "
                                  f"{s.get('text') or ''}" for s in status.get("sends") or [])
                 await self.send_to_approver(self.result_notice(req, title, said or message, ok=ok),
-                                            kind="notice", update_key=f"result:{req.id}")
+                                            kind="notice", update_key=f"result:{req.id}", failure=req if not ok else None)
         finally:
             session.typing_stop()
         return True
@@ -5251,7 +5311,7 @@ class GateSessionManager:
                 self.store.set_state(req.id, "rejected")
                 self.store.set_thread(req.chat_id, "idle")
                 prepare.record(self.store, req.id, "declined")
-                await self.card_outcome(req.id, "Rejected. Nothing was sent.",
+                await self.card_outcome(req.id, "Skipped.",
                                         text_if_no_card="Left alone. Nothing was sent.")
                 await self.family_moved(req, False, "you rejected")
                 learned.spawn(self, req.id, req.status, "no", actor, note)
@@ -5432,7 +5492,7 @@ class GateSessionManager:
                 if req.schedule_id:
                     await self.schedules.held_ended(req, "declined")
                 else:
-                    await self.card_outcome(req.id, "Rejected. Nothing was done.",
+                    await self.card_outcome(req.id, "Skipped.",
                                             text_if_no_card="Left alone. Nothing was changed.")
             else:
                 await self.send_to_approver(f"Dropped {self.ask_label(req)}. Nothing was done.")
@@ -5504,6 +5564,12 @@ class GateSessionManager:
         open_ids = {p.id for p in self.store.pending()}
         candidates = [r for r in (self.store.get_request(i) for i in choice.get("ids") or [] if i in open_ids) if r]
         named = self._match_by_words(candidates, text)
+        schedules = [p for p in (self.store.get_schedule(i) for i in choice.get("schedules", []))
+                     if p and p.state == "proposed" and text.lower() in p.title.lower()]
+        if len(named) + len(schedules) == 1 and schedules:
+            self._which_choice = None
+            await self.schedules.decide(schedules[0].id, choice["decision"] == "yes")
+            return True
         if len(named) != 1:
             return False
         self._which_choice = None
@@ -5538,16 +5604,21 @@ class GateSessionManager:
     def _which_lines(self, pending: List[Request]) -> str:
         """Open asks, one per line, by name: who and their words, never a number (Aaron,
         2026-12-10: "we don't need #N with this cadence")."""
-        lines = []
-        for p in sorted(pending, key=lambda r: r.id, reverse=True)[:6]:
-            held = (p.status or {}).get("held_message") or {}
-            if held:
-                lines.append(f"The message to {held.get('label') or 'someone'}")
-                continue
-            who = self._ask_who(p)
-            words = ownertext.one_line(self._ask_words(p), 70)
-            lines.append(f"{who}: “{words}”" if words else who)
-        return "\n".join(lines)
+        return " · ".join(wording.work_name(p.summary, 4) for p in pending[:6])
+
+    async def _ask_which(self, session: GateSession, pending: List[Request], decision: str, proposals: Optional[list] = None) -> None:
+        self._which_choice = {"decision": decision, "ids": [p.id for p in pending], "at": time.time(),
+                              "chat": getattr(session, "record_id", None) or session.chat_id,
+                              "schedules": [p.id for p in proposals or []]}
+        head = ("Yes" if decision == "yes" else "No") + " to which?"
+        if session.mode == "telegram":
+            buttons = [[{"text": wording.work_name(p.summary, 4),
+                         "callback_data": f"which:{p.id}:{decision}"}] for p in pending]
+            buttons += [[{"text": wording.work_name(p.title, 4), "callback_data": f"whichs:{p.id}:{decision}"}]
+                        for p in proposals or []]
+            await session.send_to_sender(head, role="answer", extra_meta={"telegram_buttons": buttons})
+        else:
+            await session.send_to_sender(head + " " + " · ".join([self._which_lines(pending)] + [wording.work_name(p.title, 4) for p in proposals or []]), role="answer")
 
     # Tapbacks that answer an ask. Aaron, 2026-12-04: "is there a way for the imessages
     # permission requests to come in as polls". A thumbs up or a heart is yes, a thumbs down
@@ -5593,6 +5664,14 @@ class GateSessionManager:
             out["schedule"] = int(stamp["ask_schedule_id"])
         return out
 
+    def _chat_asks(self, session: GateSession) -> list:
+        """Only cards actually posted in this chat can answer a bare yes/no."""
+        from . import ownerroute
+        target = (ownerroute.targets(self).get(session.mode) or (session.chat_id, {}))[0] if not session.in_group() else session.chat_id
+        rows = self.store.recent_sent_outbox(target, 100)
+        return [r for r in rows if r.get("kind") in ("approval", "proactive")
+                and time.time() - float(r.get("sent_at") or 0) <= 3 * 3600]
+
     def _question_just_asked(self, session: GateSession, *, suggestion: bool = False) -> Optional[Request]:
         """The ask that is the last thing said in his chat, still open, from the last few
         hours: his next text answers it, as in any conversation. A run's question (any
@@ -5600,10 +5679,8 @@ class GateSessionManager:
         the suggestion pass (only a bare yes or no answers that)."""
         if session.in_group():
             return None
-        # His Telegram and iMessage chats are one conversation: the last thing said to him on
-        # either is what his next words answer.
-        from . import ownerroute
-        row = ownerroute.last_sent(self)
+        # Only a question posted on this surface can consume its next answer.
+        row = next(iter(self._chat_asks(session)), None)
         if (not row or row.get("kind") not in (("proactive",) if suggestion else ("approval", "proactive"))
                 or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
             return None
@@ -5632,10 +5709,8 @@ class GateSessionManager:
         _question_just_asked), and a group never counts."""
         if session.in_group():
             return None
-        # His Telegram and iMessage chats are one conversation: the last thing said to him on
-        # either is what his next words answer.
-        from . import ownerroute
-        row = ownerroute.last_sent(self)
+        # Only a question posted on this surface can consume its next answer.
+        row = next(iter(self._chat_asks(session)), None)
         if (not row or row.get("kind") != "approval"
                 or time.time() - float(row.get("sent_at") or 0) > 3 * 3600):
             return None
@@ -5664,7 +5739,9 @@ class GateSessionManager:
         hits = []
         for p in pending:
             held = ((p.status or {}).get("held_message") or {}).get("label") or ""
-            hay = set(re.findall(r"[a-z0-9']+", f"{self._ask_who(p)} {held} {self._ask_words(p)}".lower()))
+            from . import cleantext
+            hay = set(re.findall(r"[a-z0-9']+", cleantext.clean_text(
+                f"{self._ask_who(p)} {held} {self._ask_words(p)} {p.summary}").lower()))
             if words & hay:
                 hits.append(p)
         return hits
@@ -5684,10 +5761,38 @@ class GateSessionManager:
             if not pointed or not decision:
                 return False      # an ordinary tapback: it goes on as before
             return await self._answer_pointed(pointed, decision)
+        edits = [r for r in self.store.pending() if time.time() - float((r.status or {}).get("card_edit_at") or 0) < 900]
+        if edits and session.mode == "telegram" and not session.in_group() and session.is_approver():
+            req = max(edits, key=lambda r: (r.status or {}).get("card_edit_at", 0))
+            status = dict(req.status)
+            status.pop("card_edit_at", None)
+            self.store.set_state(req.id, "pending", status=status)
+            await self.decide_request(req.id, "edit", actor="Aaron", source="telegram card", note=text)
+            return True
+        own_word = schedprop.strip_group_tag(text).strip().lower().rstrip(".!")
+        if own_word in (_YES | _NO) and not pointed:
+            row = next(iter(self._chat_asks(session)), None)
+            try:
+                sid = int(json.loads((row or {}).get("meta_json") or "{}").get("ask_schedule_id") or 0)
+            except (ValueError, TypeError):
+                sid = 0
+            proposal = self.store.get_schedule(sid) if sid else None
+            if proposal is not None and proposal.state == "proposed":
+                await self.schedules.decide(sid, own_word in _YES)
+                return True
+        # The question this chat asked takes precedence even over a held draft elsewhere.
+        answer = wording.yes_or_no(schedprop.strip_group_tag(text))
+        if answer and not pointed and not re.match(r"^\s*#?\d+\b", text):
+            asked = self._approval_just_asked(session)
+            if asked is not None:
+                out = await self.decide_request(asked.id, answer, actor="Aaron", source=session.mode or "imessage")
+                if not out.get("ok") and out.get("error"):
+                    await self.send_to_approver(out["error"])
+                return True
         # What "that email" / "it" / "the draft" means is decided here, by code: the card he
         # replied to, or the newest card in his chat (gate/referent.py).
         from . import referent
-        if await referent.handle(self, session, schedprop.strip_group_tag(text)):
+        if own_word not in (_YES | _NO) and await referent.handle(self, session, schedprop.strip_group_tag(text)):
             return True
         own = schedprop.strip_group_tag(text).strip()
         if pointed and not re.match(r"^\s*#\d+", own):
@@ -5729,34 +5834,18 @@ class GateSessionManager:
             if chosen:
                 return True
         pending = self.store.pending()
-        # In a group the bridge puts its routing tag in front of what he wrote; a
-        # command is read from his own words. A bare yes/no there answers only what
-        # is open in that group, never a pending request from another chat.
         t = schedprop.strip_group_tag(text)
-        if (session.reply_meta or {}).get("conversation_kind") == "group":
-            here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
-            explicit = re.match(r"^\s*#?(\d+)\b", t)
-            if not explicit:
-                pending = [p for p in pending if p.chat_id == here]
-        else:
-            # A bare yes/no in his own chat, where every held message's prompt is asked,
-            # answers the most recently asked one, exactly like "#id yes". Never a new
-            # request (2026-11-18: his "Yes" to #531 started #532 instead of sending it).
-            bare = t.strip().lower().rstrip(".!")
-            # The most recently asked is the newest of everything open, held message or
-            # approval alike: his "yes" right after the prompt for #544 sent the older held
-            # message #534 instead (2026-11-18).
-            held = [p for p in pending if (p.status or {}).get("held_message")]
-            if held and bare in (_YES | _NO):
-                newest = max(pending, key=lambda p: p.id)
-                from . import schedcmd
-                here = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
-                if (newest.status or {}).get("held_message") or not schedcmd._open_proposals(self.store, here):
-                    out = await self.decide_request(newest.id, "yes" if bare in _YES else "no",
-                                                    actor="Aaron", source=session.mode or "imessage")
-                    if not out.get("ok") and out.get("error"):
-                        await self.send_to_approver(out["error"])
-                    return True
+        if t.strip().lower().rstrip(".!") in (_YES | _NO):
+            here = getattr(session, "record_id", None) or session.chat_id
+            posted = set()
+            for row in self._chat_asks(session):
+                try:
+                    posted.add(int(json.loads(row.get("meta_json") or "{}").get("ask_request_id") or 0))
+                except (ValueError, TypeError):
+                    pass
+            pending = [p for p in pending if p.id in posted]
+            from . import limithold
+            pending = [p for p in pending if not limithold.is_held(p)]
         m = re.match(r"^\s*#?(\d+)\s*[:\-]?\s*(.*)$", t, re.S)
         handle = re.match(r"^\s*#(\d+)\s*[:\-]?\s*(.*?)[.!]*\s*$", t, re.S)
         if handle and not any(p.id == int(handle.group(1)) for p in pending):
@@ -5788,10 +5877,7 @@ class GateSessionManager:
                 if pending[0].chat_id == chat_id:
                     # Both an open proposal and a pending approval on this same
                     # thread: genuinely ambiguous. Ask, resolve neither.
-                    other = self.ask_label(pending[0])
-                    await session.send_to_sender(
-                        f'Yes to which: starting "{this_thread_proposals[0].title}", or {other}?',
-                        role="answer")
+                    await self._ask_which(session, pending, "no" if t.lower() in _NO else "yes", this_thread_proposals)
                     return True
                 # The pending request is on a different thread; this thread's own
                 # proposal (handled further below) answers the bare yes/no instead.
@@ -5814,9 +5900,7 @@ class GateSessionManager:
             chat_id = getattr(session, "record_id", None) or getattr(session, "chat_id", "")
             this_thread_proposals = schedcmd._open_proposals(self.store, chat_id)
             if this_thread_proposals and (schedcmd.is_yes(t) or schedcmd.is_no(t)):
-                await session.send_to_sender(
-                    f'Yes to which: starting "{this_thread_proposals[0].title}", '
-                    f'or one of the {len(pending)} other things waiting on you?', role="answer")
+                await self._ask_which(session, pending, "no" if schedcmd.is_no(t) else "yes", this_thread_proposals)
                 return True
             word = " ".join(t.strip().lower().rstrip(".!").split())
             first = word.split(" ", 1)[0].rstrip(",") if word else ""
@@ -5834,10 +5918,7 @@ class GateSessionManager:
                     if not out.get("ok") and out.get("error"):
                         await self.send_to_approver(out["error"])
                     return True
-                self._which_choice = {"decision": decision, "ids": [p.id for p in pending], "at": time.time(),
-                                      "chat": getattr(session, "record_id", None) or session.chat_id}
-                await session.send_to_sender(("Yes" if decision == "yes" else "No") + " to which?\n\n"
-                                             + self._which_lines(pending), role="answer")
+                await self._ask_which(session, pending, decision)
                 return True
         if req is not None:
             # A run's question to him (ask_aaron): any text after "#id" is his answer. Every
@@ -5891,6 +5972,9 @@ class GateSessionManager:
         if reply is not None:
             if reply:
                 await session.send_to_sender(reply, role="answer")
+            return True
+        if t.strip().lower().rstrip(".!") in (_YES | _NO) and not session.in_group():
+            await session.send_to_sender("Nothing waiting here.", role="answer")
             return True
         return False
 
@@ -5953,7 +6037,7 @@ class GateSessionManager:
         allowed = set(t.get("scopes") or [])
         return bool(allowed) and set(req.scopes or []) <= allowed
 
-    async def _handle_try_again(self, session: "GateSession", text: str) -> bool:
+    async def _handle_try_again(self, session: "GateSession", text: str, *, request: Optional[Request] = None) -> bool:
         if not wording.is_try_again(text):
             return False
         chat_id = session.chat_id
@@ -5965,7 +6049,7 @@ class GateSessionManager:
         # owner's number that never verified as the approver writes its rows to
         # its own chat_id, while his texts land on the owner thread; this is a
         # lookup only, it grants no owner power.
-        req = self.store.last_failed_for_thread_or_person(chat_id, session._sender(), exclude_scheduled=True)
+        req = request or self.store.last_failed_for_thread_or_person(chat_id, session._sender(), exclude_scheduled=True)
         if req is None:
             return False
         now = time.time()
@@ -5977,7 +6061,7 @@ class GateSessionManager:
         # that "try again" plainly still means it even if something else was
         # said meanwhile.
         is_latest = last_out is None or last_out <= req.updated_at + 1
-        if not (is_latest or (now - req.updated_at) <= 1800):
+        if request is None and not (is_latest or (now - req.updated_at) <= 1800):
             return False
         approved = self._retry_approval(session, req)
         new_req = self.retry_request(req, approved=approved, inbound_id=session.inbound_id)
@@ -5994,24 +6078,24 @@ class GateSessionManager:
             await self.send_approval_text(new_req)
         return True
 
-    async def _handle_send_what_you_have(self, session: "GateSession", text: str) -> bool:
+    async def _handle_send_what_you_have(self, session: "GateSession", text: str, *, request: Optional[Request] = None) -> bool:
         if not wording.is_send_what_you_have(text):
             return False
-        req = self.store.last_failed_for_thread_or_person(session.chat_id, session._sender())
+        req = request or self.store.last_failed_for_thread_or_person(session.chat_id, session._sender())
         if req is None or not wording.within_retry_window(req.updated_at, time.time()):
             return False   # nothing recent it could mean; the message goes on as usual
         text_out = wording.send_what_you_have_text(req.status or {})
         await session.send_to_sender(text_out or "I don't have anything from that run.", role="answer")
         return True
 
-    async def _handle_let_it_label(self, session: "GateSession", text: str) -> bool:
+    async def _handle_let_it_label(self, session: "GateSession", text: str, *, request: Optional[Request] = None) -> bool:
         if not schedprop.looks_like_permission_grant(text):
             return False
         # Same restricted person lookup "try again" uses (item C4): a call's
         # failed request can live on a different thread record than the texted
         # reply granting it permission. is_approver() still gates everything
         # below exactly as it did -- this only widens how the request is found.
-        req = self.store.last_failed_for_thread_or_person(session.chat_id, session._sender())
+        req = request or self.store.last_failed_for_thread_or_person(session.chat_id, session._sender())
         if req is None or req.schedule_id:
             return False
         denied = wording.denied_scopes(req.status or {})
@@ -6605,7 +6689,7 @@ class GateSessionManager:
                 # Someone else's late result replaces its "Still working" notice in place on
                 # Telegram when that is still the newest message there.
                 await self.send_to_approver(self.result_notice(req, title, message, ok=ok, late=True, own=own),
-                                            kind="late_result", update_key="" if own else f"result:{req.id}")
+                                            kind="late_result", update_key="" if own else f"result:{req.id}", failure=req if not ok else None)
         except Exception:
             logger.exception("[gate] #%s late delivery failed", req.id)
         finally:
@@ -7011,14 +7095,14 @@ class GateSessionManager:
                     same_limit = wording.same_limit_message(status)
                     replied = await session.notify_failure(same_limit, note, inbound_id=req.inbound_id)
                     if not replied:
-                        await self.send_to_approver(same_limit)
+                        await self.send_to_approver(same_limit, failure=req)
                 else:
                     replied = await session.notify_failure(message, note, inbound_id=req.inbound_id,
                                                            owner_words=bool(wording.run_own_explanation(status)))
                     if not replied and not status.get("timed_out"):
                         # A run past its live budget still answers where it was asked; its
                         # "still working" note never moves to his private chat (2026-12-09).
-                        await self.send_to_approver(self.result_notice(req, title, message, ok=False, own=True))
+                        await self.send_to_approver(self.result_notice(req, title, message, ok=False, own=True), failure=req)
                 if meanwhile:
                     # Aaron said more while it ran (a hint, a correction): the failure
                     # above is the answer to the request itself; this is a separate,
@@ -7076,12 +7160,12 @@ class GateSessionManager:
                 same_limit = wording.same_limit_message(status)
                 if not in_room:
                     await self.send_to_approver(self.result_notice(req, title, "", ok=False, same_limit=True),
-                                                kind="notice", update_key=f"result:{req.id}", topic="others")
+                                                kind="notice", update_key=f"result:{req.id}", topic="others", failure=req if not ok else None)
                 await session.notify_failure(same_limit, note, inbound_id=req.inbound_id)
             else:
                 if not in_room and not status.get("timed_out"):
                     await self.send_to_approver(self.result_notice(req, title, message, ok=False), kind="notice",
-                                                update_key=f"result:{req.id}", topic="others")
+                                                update_key=f"result:{req.id}", topic="others", failure=req if not ok else None)
                 await session.notify_failure(message, note, inbound_id=req.inbound_id)
             if meanwhile:
                 # Someone was told "I will pick that up when this finishes". It has
@@ -7098,7 +7182,7 @@ class GateSessionManager:
         try:
             if not in_room:
                 await self.send_to_approver(self.result_notice(req, title, message, ok=ok), kind="notice",
-                                            update_key=f"result:{req.id}", topic="others")
+                                            update_key=f"result:{req.id}", topic="others", failure=req if not ok else None)
             await session.notify_after_request(note, inbound_id=req.inbound_id)
         finally:
             session.typing_stop()

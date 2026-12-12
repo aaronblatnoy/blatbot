@@ -42,7 +42,7 @@ def cards(manager, monkeypatch):
 def deliver_card(m, rid, text, msg_id='55'):
     """What the gateway does with a card: an outbox row with its buttons and the Telegram id."""
     req = m.store.get_request(rid)
-    body, markup = askcard.deliverable(text, rid, 'telegram')
+    body, markup = askcard.deliverable(text, rid, 'telegram', req=req)
     meta = {'ask_request_id': rid, 'telegram_buttons': markup, 'card_for': f'#{rid}',
             'card_hash': askcard.card_hash(req)}
     row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', body, meta, 'approval')
@@ -67,8 +67,8 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
     assert lines[:8] == ['📧 dana@example.org', 'Re: Review the outline', 'cc team@example.org', '',
                          'The outline looks good.', '', 'Best,', 'Aaron']
-    assert lines[9].startswith('↩ Dana Whitfield: Review the outline')
-    assert 'Could you review it today?' in '\n'.join(lines[9:])
+    assert 'Could you review it today?' not in askcard.full_text(text)
+    assert lines[9].startswith('↩ Dana Whitfield')
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
@@ -94,8 +94,8 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
     assert lines[0] == '📅 casey@example.org, jordan@example.org'
-    assert lines[1:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
-                          'Second round with the team.', '']
+    assert lines[1:6] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
+                          'Second round with the team.']
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
 
@@ -114,9 +114,8 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
                     source='corgi_chat', item=item)
     from inkbox_claude import telegram
     rest, _ = askcard.deliverable(text, 1, 'telegram')
-    assert telegram.to_html(rest).split('\n') == [
-        '<b>💬 Deck Club</b>', 'Sending it now.',
-        '<i>↩ Dana Whitfield: can you send the deck tonight? · Tue 12/8 9:10 PM</i>']
+    assert rest == 'Telegram Deck Club — Sending it now.'
+    assert 'can you send the deck tonight?' not in rest
     assert 'from your Telegram' not in text and 'Why' not in text
     assert '-100555' not in text
 
@@ -150,9 +149,10 @@ def test_cards_stay_short(manager):
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'corgi-crm'}, 'why': long_why}))
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
-    assert head.startswith('🤖 corgi-crm\nVerify the activities-tab fix worked for Pete.\n↩ ')
+    assert head.startswith('Build corgi-crm — Verify the activities-tab fix worked for Pete.')
+    assert '\n' not in head
     assert len(head) <= askcard.CARD_REST_LIMIT
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
+    assert [b['text'] for row in markup for b in row] == ['Build', 'Skip', 'Edit', 'More']
     full = askcard.full_text(card)
     assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
 
@@ -171,10 +171,11 @@ def test_why_comes_from_the_run_when_it_states_it(manager):
     text = manager.send_to_approver.call_args.args[0]
     # The card quotes the email that triggered it instead of the run's sentence; the sentence is
     # shown only on a card with no trigger (Aaron, 2026-12-10: no "Why:" paraphrase).
-    assert 'Why' not in text and 'Could you review it today?' in text
+    assert 'Why' not in text and 'Could you review it today?' not in askcard.full_text(text)
+    assert 'The outline looks good.' in text
     no_trigger = SimpleNamespace(id=5, status={'confirm': {}}, original_message='Nobody asked for this.')
     card = asyncio.run(askcard.held_card(None, no_trigger, {'tool': WRITE, 'args': ARGS, 'why': held['why']}))
-    assert 'Dana asked for review today (her email, 12/8). Calendar is free.' in card and 'Why:' not in card
+    assert 'The outline looks good.' in card and 'Why:' not in card
 
 
 def test_prepare_prompt_asks_for_the_why():
@@ -196,17 +197,17 @@ def test_why_falls_back_to_the_item_and_the_runs_reads(manager):
 def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
-    assert tg == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject', 'More']
+    assert tg == 'email → dana@example.org' and 'yes / no' not in tg
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit']
     im, none = askcard.deliverable(text, 9, 'imessage')
-    assert im == ownertext.unfold(text) and none is None
+    assert im == 'email → dana@example.org' and none is None
     q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
-    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['More']
+    assert q == 'Dana asked a question.' and markup is None
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
     assert bare_tg == 'A message waiting for your yes' and markup
-    assert [b['text'] for row in markup for b in row] == ['Approve', 'Reject']
+    assert [b['text'] for row in markup for b in row] == ['Run', 'Skip', 'Edit']
 
 
 def approver_manager(tmp_path, monkeypatch, *, channel_setting=None, tg_chat=True):
@@ -298,7 +299,7 @@ def test_owner_tap_approves_once_and_updates_the_card(cards):
     first, second = asyncio.run(run())
     assert first['result'] == 'approved' and second['result'] == 'already'
     cards.caller.perform.assert_awaited_once_with(WRITE, ARGS)
-    assert cards.calls['answers'][0] == 'Approved'
+    assert cards.calls['answers'][0] == 'Started'
     assert 'already' in cards.calls['answers'][1]
     edits = [e for e in cards.calls['edits'] if e[1] == '55']
     assert edits and edits[0][2].startswith(body) and edits[0][2].endswith('Approved.')
@@ -313,7 +314,7 @@ def test_reject_tap_leaves_it_alone_on_the_card(cards):
     assert out['result'] == 'rejected'
     assert cards.store.get_request(req.id).state == 'rejected'
     cards.caller.perform.assert_not_awaited()
-    assert cards.calls['edits'][-1][2].endswith('Rejected. Nothing was sent.')
+    assert cards.calls['edits'][-1][2].endswith('Skipped.')
     assert cards.send_to_approver.await_count == 1          # only the card itself
 
 

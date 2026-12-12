@@ -171,7 +171,7 @@ def test_unconfirmed_agent_body_never_starts_and_yes_is_once(manager, monkeypatc
         await park(manager, req, workactions.START_AGENT, args)
         from inkbox_claude import telegram
         assert telegram.visible(manager.send_to_approver.call_args.args[0]).startswith(
-            '🤖 Research five fictional companies.\n↩ ')
+            'Build Research five fictional companies.')
         assert (await manager.decide_request(req.id, 'yes'))['ok']
         await asyncio.sleep(0)
         await manager.perform_confirmed(manager.store.get_request(req.id))
@@ -195,7 +195,7 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
     said = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(said).startswith('🤖 fictional-owner/project\nBuild the export.')
+    assert telegram.visible(said).startswith('Build fictional-owner/project — Build the export.')
     assert 'Why' not in said and 'Build the export.' in ownertext.unfold(said)
     assert 'Nobody asked for this' not in said and not re.search(r'(?m)^#\d+ yes', said)
     manager.caller.perform.assert_not_called()

@@ -2469,6 +2469,10 @@ class InkboxGateway:
                 from .gate import replystyle
                 out = await replystyle.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
+            if str(tap.get("data") or "").startswith(("follow:", "which:", "whichs:", "control:")):
+                from .gate import followbuttons
+                out = await followbuttons.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("limit:"):
                 # Run them now / Drop them on the usage-limit notice (gate/limithold.py).
                 from .gate import limithold

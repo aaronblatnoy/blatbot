@@ -459,9 +459,9 @@ async def test_every_wording_offered_phrase_is_accepted(manager, tmp_path):
     tool = gm.SCOPES[scope_name]["tools"][0]
     status = _denied_status(tool)
     msg = wording.failure_message("the thing", status)
-    assert 'Say "try again" and I will.' not in msg or True  # sanity: refusal path picked below
+    assert "Say" not in msg
     # The refusal phrasing names a "let it <label>" phrase; extract and send it.
-    assert f'let it {schedprop.short_label(scope_name)}' in msg
+    assert wording.failure_buttons(1, status)[0][-1]['text'].lower() == f'let it {schedprop.short_label(scope_name)}'
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Aaron", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)
@@ -476,7 +476,7 @@ async def test_try_again_phrase_from_failure_message_is_accepted(manager, tmp_pa
     m.executor = RecordingExecutor()
     status = {"ok": False, "error": "it took too long", "final_status": "timed out"}
     msg = wording.failure_message("the thing", status)
-    assert "try again" in msg
+    assert wording.failure_buttons(1, status)[0][0]["text"] == "Try again"
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Aaron", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)
@@ -490,7 +490,7 @@ async def test_send_what_you_have_phrase_from_failure_message_is_accepted(manage
     m, sent = manager
     status = {"ok": False, "error": "it took too long", "final_status": "found two of three items"}
     msg = wording.failure_message("the thing", status)
-    assert 'send what you have' in msg
+    assert wording.failure_buttons(1, status)[0][1]['text'] == 'Send what you have'
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Aaron", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)
@@ -511,6 +511,7 @@ async def test_pending_approval_still_wins_bare_yes(manager, tmp_path):
                                    subject="", original_message="book the thing", summary="book the thing",
                                    scopes=["web"], prompt="book the thing", state="pending", task_id=t["id"])
     m.executor = RecordingExecutor()
+    await m.send_approval_text(pend)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("yes", mode="imessage", meta=approver_meta())
     row = m.store._db.execute("SELECT state FROM requests WHERE id=?", (pend.id,)).fetchone()
@@ -750,7 +751,7 @@ async def test_progress_question_after_failure_is_answered_from_the_row(manager,
                           mode="imessage", state="failed", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("any update?", mode="imessage", meta=approver_meta())
-    assert any("That one failed: it took too long." in s[1] for s in sent)
+    assert any("timed out" in s[1] and "didn't go through" in s[1] for s in sent)
     # No new request was created from this question.
     rows = m.store._db.execute("SELECT id FROM requests WHERE chat_id=?", (APPROVER_CONV,)).fetchall()
     assert [r["id"] for r in rows] == [req.id]
