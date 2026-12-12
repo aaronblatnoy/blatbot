@@ -103,6 +103,10 @@ async def get_overview(request: web.Request) -> web.StreamResponse:
     return _json(api.overview(request.app["console.gateway"], manager.store))
 
 
+async def get_architecture(request: web.Request) -> web.StreamResponse:
+    return _json(api.architecture(request.app["console.gateway"], _manager(request).store))
+
+
 async def get_home(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
     return _json(api.home(request.app["console.gateway"], manager.store))
@@ -842,6 +846,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.middlewares.append(clean_responses)
     app.router.add_get("/console/api/overview", _endpoint(get_overview))
     app.router.add_get("/console/api/home", _endpoint(get_home))
+    app.router.add_get("/console/api/architecture", _endpoint(get_architecture))
     app.router.add_get("/console/api/avatar", _endpoint(get_avatar))
     app.router.add_get("/console/api/media", _endpoint(get_media))
     app.router.add_post("/console/api/tasks/rename", _endpoint(post_task_rename, mutation=True))
@@ -974,7 +979,7 @@ def register(app: web.Application, gateway: Any) -> None:
                  "/console/api/connections/test", "/console/api/connections/remove"):
         app.router.add_route("OPTIONS", path, _options)
     for path in (
-        "/console/api/overview", "/console/api/home", "/console/api/people", "/console/api/people/sync",
+        "/console/api/overview", "/console/api/home", "/console/api/architecture", "/console/api/people", "/console/api/people/sync",
         "/console/api/people/directory", "/console/api/people/create", "/console/api/people/update",
         "/console/api/people/remove", "/console/api/people/contact/add", "/console/api/people/contact/remove",
         "/console/api/people/contact/move", "/console/api/people/contact/update", "/console/api/people/link",
