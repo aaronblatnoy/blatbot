@@ -399,9 +399,14 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
                        "run_id": run_id, "session": session, "hop": hop})
-    already = (await _open_pr(slug, f"blatbot/dev-{previous}")) if previous and not branch and not picked_up else {}
+    already, was = {}, ""
+    if previous and not branch and not picked_up:
+        for was in devwork.branch_names(previous):
+            already = await _open_pr(slug, was)
+            if already:
+                break
     if already:
-        result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=f"blatbot/dev-{previous}")
+        result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=was)
     else:
         try:
             result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch, session=session, req_id=req_id)
