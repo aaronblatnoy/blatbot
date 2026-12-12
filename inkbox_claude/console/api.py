@@ -1831,8 +1831,10 @@ def architecture(_gateway: Any, store: Any) -> Dict[str, Any]:
     def guarded(fn: Callable[[], None]) -> None:
         try:
             fn()
-        except Exception:  # noqa: BLE001 - one unreadable part never hides the others
-            pass
+        except Exception as exc:  # noqa: BLE001 - one unreadable part never hides the others
+            import logging
+            logging.getLogger(__name__).warning("[console] architecture: the %s parts could not be read (%s: %s)",
+                                                fn.__name__, type(exc).__name__, exc)
 
     from ..gate import settings as gate_settings
 

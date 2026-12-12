@@ -46,15 +46,17 @@ def test_speaking_parts_follow_the_notify_switches(tmp_path, monkeypatch):
         gate_settings.invalidate()
 
 
-def test_one_unreadable_part_leaves_the_others(tmp_path, monkeypatch):
+def test_one_unreadable_part_leaves_the_others(tmp_path, monkeypatch, caplog):
     store = Store(str(tmp_path / "console.db"))
     from inkbox_claude.gate import decidegraph
 
     def broken():
         raise RuntimeError("no graph")
     monkeypatch.setattr(decidegraph, "graph", broken)
-    groups = {p["group"] for p in api.architecture(None, store)["parts"]}
+    with caplog.at_level("WARNING"):
+        groups = {p["group"] for p in api.architecture(None, store)["parts"]}
     assert "decide" not in groups and {"runs", "memory", "speaking"} <= groups
+    assert "the decide parts could not be read (RuntimeError: no graph)" in caplog.text    # never dropped silently
 
 
 def test_route_is_registered_read_only():
