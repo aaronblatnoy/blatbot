@@ -45,6 +45,42 @@ def test_status_empty_and_last_finished(tmp_path, monkeypatch):
     assert not manager.executor.ran
 
 
+def test_status_after_a_failed_run_says_it_failed_and_why_with_the_failure_buttons(tmp_path, monkeypatch):
+    manager, sent = make_manager(tmp_path)
+    monkeypatch.setattr(agentmux, 'sessions', lambda: [])
+    req = ask(manager, text='Updated stats')
+    manager.store.set_state(req.id, 'failed', status={'ok': False, 'error': 'timed out after 300s',
+                                                      'final_status': 'found two of three'})
+    asyncio.run(manager.get('owner').handle_inbound('any update?', 'imessage', approver_meta()))
+    text = sent[-1][1]
+    assert 'No — nothing running.' in text and 'Last one failed: Updated stats — Request timed out.' in text
+    assert 'Last finished' not in text
+    row = sent[-1][3]['telegram_buttons'][0]
+    assert [b['text'] for b in row] == ['Try again', 'Send what you have']
+    assert row[0]['callback_data'] == f'follow:{req.id}:retry'
+    assert not manager.executor.ran
+
+
+def test_status_after_a_run_that_explained_itself_gives_its_own_words(tmp_path, monkeypatch):
+    manager, sent = make_manager(tmp_path)
+    monkeypatch.setattr(agentmux, 'sessions', lambda: [])
+    req = ask(manager, text='Email Dana')
+    manager.store.set_state(req.id, 'failed', status={'ok': False, 'final_status': 'No contact called Dana.\nSTATUS: FAILED'})
+    asyncio.run(manager.get('owner').handle_inbound('status?', 'imessage', approver_meta()))
+    assert 'Last one failed: Email Dana — No contact called Dana.' in sent[-1][1]
+    assert 'STATUS' not in sent[-1][1]
+
+
+def test_status_after_a_success_says_finished_and_has_no_failure_buttons(tmp_path, monkeypatch):
+    manager, sent = make_manager(tmp_path)
+    monkeypatch.setattr(agentmux, 'sessions', lambda: [])
+    req = ask(manager, text='Updated stats')
+    manager.store.set_state(req.id, 'done', status={'ok': True, 'summary': 'Stats are updated.'})
+    asyncio.run(manager.get('owner').handle_inbound('status?', 'imessage', approver_meta()))
+    assert 'Last finished: Updated stats.' in sent[-1][1] and 'failed' not in sent[-1][1]
+    assert 'telegram_buttons' not in sent[-1][3]
+
+
 def test_status_multiple_and_late_is_read_only(tmp_path, monkeypatch):
     manager, sent = make_manager(tmp_path)
     monkeypatch.setattr(agentmux, 'sessions', lambda: [])

@@ -6,6 +6,8 @@ import html
 import re
 import time
 
+from . import wording
+
 QUESTION = re.compile(
     r"(?:are you (?:still )?working(?: on (?:this|it|that))?|status|what(?:'s| is) (?:the )?status|"
     r"is (?:it|this|that) (?:still )?running|how(?:'s| is) it going|did you start(?: (?:it|this|that))?|"
@@ -23,6 +25,20 @@ def activity(pane):
         if re.match(r"(?:Read|Edit|Write|Bash|Grep|Glob|Search|Test|Running)\b", line):
             return " ".join(line.split()[:10])[:140]
     return ""
+
+
+def _finished_line(req, title):
+    """The last finished request, said as it ended: a failure says so and why, in the run's
+    own words when it explained itself, else the short cause (wording.failure_in_words)."""
+    status = req.status or {}
+    if req.state == 'failed':
+        if wording.owner_refused(status):
+            return f'Last one was skipped: {title}.'
+        cause = ' '.join(wording.run_own_explanation(status).split())[:160] or wording.failure_in_words(status)
+        return f'Last one failed: {title} — {html.escape(cause.rstrip(". "))}.'
+    from .manager import _clean_result
+    result = ' '.join(_clean_result(status.get('summary') or '').split())[:160]
+    return f'Last finished: {title}.' + (f'\n\n{html.escape(result)}' if result else '')
 
 
 async def answer(session, text):
@@ -62,11 +78,16 @@ async def answer(session, text):
     if not live:
         finished = next((r for r in requests if r.state in ('done', 'failed')), None)
         line = 'No — nothing running.'
+        buttons = []
         if finished:
-            title = finished.summary or finished.original_message
-            line += '\n\nLast finished: ' + html.escape(' '.join(title.split())[:120]) + '.'
-        await session.send_to_sender('<b>Status</b>\n\n' + line, role='answer',
-                                     extra_meta={'_reply_shaped': True})
+            title = html.escape(' '.join((finished.summary or finished.original_message).split())[:120])
+            line += '\n\n' + _finished_line(finished, title)
+            if finished.state == 'failed' and not wording.owner_refused(finished.status or {}):
+                buttons = wording.failure_buttons(finished.id, finished.status or {})
+        extra = {'_reply_shaped': True}
+        if buttons:
+            extra['telegram_buttons'] = buttons
+        await session.send_to_sender('<b>Status</b>\n\n' + line, role='answer', extra_meta=extra)
         return True
     lines, buttons = [], []
     for req in live:

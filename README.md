@@ -129,7 +129,7 @@ What happens to an event is decided in [Prepared actions](#prepared-actions). If
 
 A request runs in Claude Code with only the tools of its granted scopes, in its own session, saved in the database.
 
-- **Steered.** A message from the same person while the run is going is fed into that run, not queued as a second one. "Stop" ends it.
+- **Steered.** A message from the same person while the run is going is fed into that run, not queued as a second one. "Stop" ends it. A short follow-up inside the 90-second burst is taken in silently; any other steer (judged later in a long run, or from someone other than me) is acknowledged with `Got it, adding that.` A steer the run accepted belongs to that request's answer even if the run then fails: **Try again** (button or typed), `let it …` and the permission grant re-create the request with the steered words in its prompt (once, never repeated on a second retry), and **Send what you have** sends them after the findings.
 - **Paused for a yes.** A tool call outside what the person may do parks the session as a deferred call. My `#N yes`, minutes or days later, resumes that same session where it stopped, with everything it had already gathered.
 - **Sets its own timers.** Long or multi-step work calls `set_followup`, which puts a timer back into the inbox to fire a new run on the same task with the scopes already approved.
 - **Ends one of three ways.** `send_message` (on the surface it was asked on, else the one that person uses), `nothing_to_send`, or `ask_aaron`, which parks the run the same way a permission does and resumes on my answer.
@@ -156,7 +156,7 @@ A reply to someone else that DeepSeek writes is checked against the retrieved re
 
 ### Fixed messages and controls
 
-Owner-facing templates use short names and values, without reply wrappers, request numbers, quoted prompts, or instructions to type a command. A gate confirmation is a saved request, displayed as `Buyers tab build` with **Go**. Go and the next typed **yes/go** in that chat run that exact saved prompt. Bare yes/no answers the newest question posted in that chat; a card in another chat cannot claim it. If a choice is still needed, **Yes to which?** has a short named button for each item; typed names continue to work.
+Owner-facing templates use short names and values, without reply wrappers, request numbers, quoted prompts, or instructions to type a command. A gate confirmation is a saved request, displayed as `Buyers tab build` with **Go**. Go and the next typed **yes/go** in that chat run that exact saved prompt. Bare yes/no answers the newest question posted in that chat; a card in another chat cannot claim it. When something waits only in other chats, a bare yes/no there gets `Nothing waiting here.`; when nothing is pending anywhere and no tracked question was asked in this chat, the yes/no goes on to the router (it may be answering a free-text question). If a choice is still needed, **Yes to which?** has a short named button for each item; typed names continue to work.
 
 Failures use one line, for example `Screenshots didn't go through — Mac link timed out.`, with **Try again**, **Send what you have** when findings exist, and **Let it …** for a refused tool. A run that stopped on its own and said why (no exception, no refused tool, no limit) is the exception: its own closing words are the message, with **Try again** only, never the generic line (restored 2026-12-12 after a run that had explained itself reached a group as "… didn't go through, hit an error"). These buttons use the same retry, partial-result and permission handlers as typed replies, bound to the request on the message. Telegram callbacks are owner-only, private-chat-only and checked against the delivered keyboard. iMessage/SMS receive one short line without typing instructions.
 
@@ -895,7 +895,10 @@ In the owner's direct chat, short questions such as “are you working on this?�
 not start a request or return a run's working notes. The reply shows queued/running work,
 elapsed time, a short current tool line when available, and Stop controls. Watch appears
 when a terminal/console URL is recorded. Detached coding agents and late runs remain
-visible; with no active work the reply says so and names the last finished request.
+visible. The answer starts with Yes or No. With no active work it says `No — nothing running.` and names the last
+finished request: `Last finished: <name>.` after a success, and after a failure `Last one failed: <name> — <cause>.`
+(the run's own explanation when it gave one, else the short cause), with the same **Try again** / **Send what you
+have** / **Let it …** buttons the failure message carried on Telegram.
 
 Build proof belongs to the request that actually executed code work. Chat answers,
 permission messages, and proof-capture continuations do not create proof obligations.

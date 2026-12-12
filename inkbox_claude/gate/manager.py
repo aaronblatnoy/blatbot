@@ -2725,9 +2725,13 @@ class GateSession:
         written into that run as one more user turn, the way a message sent to a running
         session is. The run keeps its own scopes, tools and permission checks; text that
         names a capability the run was not given is not injected (the caller then queues
-        it the ordinary way). True when delivered silently or merged before execution."""
+        it the ordinary way). True when delivered or merged before execution. A short
+        follow-up within the sender's 90-second burst is taken in silently; any other steer
+        (a judged one later in a long run, or from someone other than the owner) is
+        acknowledged with wording.STEER_ACK."""
         if wording.is_progress_question(body):
             return False
+        burst_follow_up = self._burst_target(body) is not None
         if running.sender and running.sender != self._sender():
             return False
         if (self.STEER_WINDOW_S > 0 and time.time() - float(running.created_at or 0) > self.STEER_WINDOW_S
@@ -2766,6 +2770,8 @@ class GateSession:
         self.m.store.mark_steered_message(self.inbound_id, running,
                                          inbox_ids=self.reply_meta.get("_inbox_event_ids") or [])
         logger.info("[gate %s] added to %s", self.chat_id, running.summary)
+        if acknowledge and not burst_follow_up:
+            await self.send_to_sender(wording.STEER_ACK, role="ack")
         return True
 
     def _progress_reply(self, running: Request) -> str:
@@ -6029,6 +6035,7 @@ class GateSessionManager:
             if chosen:
                 return True
         pending = self.store.pending()
+        waiting_elsewhere = bool(pending)
         t = schedprop.strip_group_tag(text)
         if t.strip().lower().rstrip(".!") in (_YES | _NO):
             here = getattr(session, "record_id", None) or session.chat_id
@@ -6168,7 +6175,11 @@ class GateSessionManager:
             if reply:
                 await session.send_to_sender(reply, role="answer")
             return True
-        if t.strip().lower().rstrip(".!") in (_YES | _NO) and not session.in_group():
+        if t.strip().lower().rstrip(".!") in (_YES | _NO) and not session.in_group() and waiting_elsewhere:
+            # Something waits on him, but nothing here asked: that yes or no answers none of it,
+            # and asks from other chats are never listed. With nothing pending anywhere and no
+            # tracked question here, a typed "yes" may be answering the bot's own free-text
+            # question, so it goes on to the router as before.
             await session.send_to_sender("Nothing waiting here.", role="answer")
             return True
         return False
@@ -6280,6 +6291,10 @@ class GateSessionManager:
         if req is None or not wording.within_retry_window(req.updated_at, time.time()):
             return False   # nothing recent it could mean; the message goes on as usual
         text_out = wording.send_what_you_have_text(req.status or {})
+        if text_out:
+            # Words added to this request while it ran are part of its answer: they go out with
+            # what the run found, so a failed run does not drop them.
+            text_out += wording.steered_words(self.store.steered_into_run(req))
         await session.send_to_sender(text_out or "I don't have anything from that run.", role="answer")
         return True
 
@@ -6768,10 +6783,13 @@ class GateSessionManager:
         if fresh.state in ("approved", "running"):
             logger.info("[gate] retry of #%s refused: it is already %s", req.id, fresh.state)
             return None
+        # What was added to the failed run while it ran (a steer it accepted) is part of this
+        # request, so the retry carries it: it was acknowledged, so it must not be lost.
+        steered = wording.steered_additions(req, self.store.steered_into_run(req))   # "" or "\n\n<notes>"
         new_req, _created = self.store.create_request_once(
             chat_id=req.chat_id, sender=req.sender, sender_name=req.sender_name, mode=req.mode,
             subject=req.subject, original_message=req.original_message, summary=req.summary,
-            scopes=list(req.scopes), prompt=req.prompt, state="approved" if approved else "pending",
+            scopes=list(req.scopes), prompt=req.prompt + steered, state="approved" if approved else "pending",
             # A retry is started by a new message ("try again", "let it ..."): its result
             # answers that message. Tied to the original ask, which already got the
             # failure, the result would be dropped as a second answer.

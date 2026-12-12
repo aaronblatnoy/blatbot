@@ -751,7 +751,10 @@ async def test_progress_question_after_failure_is_answered_from_the_row(manager,
                           mode="imessage", state="failed", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("any update?", mode="imessage", meta=approver_meta())
-    assert any("No — nothing running." in s[1] and "Last finished: do the thing." in s[1] for s in sent)
+    # The Yes/No-first answer says it failed and why, never the success wording.
+    assert any("No — nothing running." in s[1] and "Last one failed: do the thing — Request timed out." in s[1]
+               for s in sent)
+    assert not any("Last finished" in s[1] for s in sent)
     # No new request was created from this question.
     rows = m.store._db.execute("SELECT id FROM requests WHERE chat_id=?", (APPROVER_CONV,)).fetchall()
     assert [r["id"] for r in rows] == [req.id]
