@@ -160,6 +160,22 @@ def test_owner_private_turn_gets_the_exact_text_in_router_input_and_run_prompt(t
     assert savedtexts.HEADER in prompt and NOTE in prompt           # byte for byte, trailing spaces included
 
 
+def test_a_follow_up_that_does_not_name_the_text_still_gets_it(tmp_path):
+    """2026-12-12: "circulate my linkedin message to brian", then "what was the text that i sent him.
+    it's in your memory." The second message names nothing; the first is matched along with it."""
+    follow_up = "what was the text that i sent him. it's in your memory."
+    m = owner_turn(tmp_path, approver_meta())
+    session = m.get("aaron")
+    block = session.saved_texts_block(follow_up)
+    assert savedtexts.HEADER in block and NOTE in block
+    # With nothing earlier in the chat that names it, the same words alone match nothing.
+    m2, _ = make_manager(tmp_path / "other")
+    m2.store.save_text(TITLE, NOTE)
+    fresh_session = m2.get("aaron")
+    fresh_session.mode, fresh_session.reply_meta = "imessage", approver_meta()
+    assert fresh_session.reads_all_tasks() and fresh_session.saved_texts_block(follow_up) == ""
+
+
 def test_a_group_turn_with_the_owner_speaking_gets_none(tmp_path):
     meta = dict(approver_meta(), group_title="Friends", conversation_kind="group")
     m = owner_turn(tmp_path, meta)

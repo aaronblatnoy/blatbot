@@ -484,7 +484,13 @@ class GateSession:
             return ""
         try:
             from . import savedtexts
-            return savedtexts.recall_block(self.m.store, query)
+            # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
+            # memory."), so his last few messages in this chat are matched along with it: the text he was
+            # just talking about stays in view.
+            recent = [str(r.get("text") or "")[:300] for r in self.m.store.history(self.record_id, limit=8)
+                      if r.get("kind") == "inbound"][-3:]
+            words = " ".join([str(query)] + [t for t in recent if t.strip() and t.strip() != str(query).strip()])
+            return savedtexts.recall_block(self.m.store, words)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[gate %s] saved texts unavailable: %s", self.chat_id, exc)
             return ""
