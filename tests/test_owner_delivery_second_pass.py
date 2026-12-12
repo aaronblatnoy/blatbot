@@ -110,6 +110,16 @@ def test_a_summary_that_is_itself_a_blob_is_not_used(blob_summary):
     assert meta['reply_full'] and model.await_count == 2
 
 
+def test_the_retry_is_told_exactly_what_was_wrong():
+    full = replystyle.plain(_LONG_REPLY)
+    long = 'The migration finished and ' + 'every table matches and ' * 14 + 'that is all.'
+    assert replystyle.summary_problem(long, full).startswith('it was 63 words long; the limit is 35')
+    assert replystyle.summary_problem('It finished. Tables match. Checks were slow.', full) == 'it had 3 sentences; the limit is two'
+    assert 'listed four or more things' in replystyle.summary_problem(
+        'It moved users, orders, invoices, payments and refunds without a mismatch.', full)
+    assert replystyle.summary_problem('Every table migrated and matches; two checks ran slow.', full) == ''
+
+
 def test_a_failed_or_slow_summary_never_blocks_or_loses_the_reply(monkeypatch):
     async def boom(system, prompt):
         raise RuntimeError('model down')
