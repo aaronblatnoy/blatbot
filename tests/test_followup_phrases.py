@@ -751,7 +751,7 @@ async def test_progress_question_after_failure_is_answered_from_the_row(manager,
                           mode="imessage", state="failed", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("any update?", mode="imessage", meta=approver_meta())
-    assert any("timed out" in s[1] and "didn't go through" in s[1] for s in sent)
+    assert any("No — nothing running." in s[1] and "Last finished: do the thing." in s[1] for s in sent)
     # No new request was created from this question.
     rows = m.store._db.execute("SELECT id FROM requests WHERE chat_id=?", (APPROVER_CONV,)).fetchall()
     assert [r["id"] for r in rows] == [req.id]
@@ -765,19 +765,20 @@ async def test_progress_question_after_success_is_answered_from_the_row(manager,
                     mode="imessage", state="done", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("status", mode="imessage", meta=approver_meta())
-    assert any("all set" in s[1] for s in sent)
+    assert any("No — nothing running." in s[1] and "Last finished: do the thing." in s[1] for s in sent)
     assert not any("Should not be used." in s[1] for s in sent)
 
 
 @pytest.mark.asyncio
-async def test_progress_question_outside_the_ten_minute_window_falls_through(manager, tmp_path):
+async def test_progress_question_outside_the_ten_minute_window_stays_deterministic(manager, tmp_path):
     m, sent = manager
     m.router.next = RouterOutput(reply="A fresh answer.", request=None)
     _finish_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Aaron",
                     mode="imessage", state="failed", age_seconds=20 * 60)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("status", mode="imessage", meta=approver_meta())
-    assert any("A fresh answer." in s[1] for s in sent)
+    assert any("No — nothing running." in s[1] for s in sent)
+    assert not any("A fresh answer." in s[1] for s in sent)
 
 
 @pytest.mark.asyncio

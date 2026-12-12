@@ -118,27 +118,37 @@ def test_dedupe_is_per_chat_persistent_and_preserves_changed_numbers(tmp_path, m
     assert not ownerdelivery.duplicate(manager, 'chat-a', text, 'task')
 
 
-def test_offer_tap_new_owner_request_once_and_rejects_foreign_taps(tmp_path, monkeypatch):
+def test_offer_tap_same_task_once_and_rejects_foreign_taps(tmp_path, monkeypatch):
     manager, _ = make_manager(tmp_path)
     manager.approver_telegram_id = '42'
+    parent = ask(manager, text='Build Buyers')
+    monkeypatch.setattr(manager, '_asked_by_owner', lambda req: True)
     action = 'Start the MVP slice for Buyers'
-    meta = {'reply_action': action, 'telegram_buttons': [[{'text': 'MVP slice', 'callback_data': 'offer:go'}]]}
+    meta = {'action_request_id': parent.id, 'reply_action': action,
+            'telegram_buttons': [[{'text': 'MVP slice', 'callback_data': 'offer:go'}]]}
     monkeypatch.setattr(manager.store, 'outbox_by_provider_id', lambda _: {'text': 'Ready.', 'meta_json': json.dumps(meta)})
-    inbound = AsyncMock()
-    monkeypatch.setattr(manager, 'get', lambda _: SimpleNamespace(handle_inbound=inbound))
+    execute = AsyncMock()
+    monkeypatch.setattr(manager, 'execute', execute)
     monkeypatch.setattr(telegram, 'answer_tap', AsyncMock())
     monkeypatch.setattr(telegram, 'edit_message', AsyncMock())
     tap = {'id': 'x', 'chat_id': '42', 'from_id': '42', 'chat_type': 'private', 'message_id': 6, 'data': 'offer:go'}
-    assert asyncio.run(ownerdelivery.tap(manager, {**tap, 'from_id': '7'}))['result'] == 'refused'
-    assert asyncio.run(ownerdelivery.tap(manager, tap))['result'] == 'started'
-    assert asyncio.run(ownerdelivery.tap(manager, tap))['result'] == 'already'
-    assert inbound.await_count == 1 and inbound.call_args.args[:2] == (action, 'telegram')
+    async def run():
+        assert (await ownerdelivery.tap(manager, {**tap, 'from_id': '7'}))['result'] == 'refused'
+        assert (await ownerdelivery.tap(manager, tap))['result'] == 'started'
+        assert (await ownerdelivery.tap(manager, tap))['result'] == 'already'
+        await asyncio.sleep(0)
+    asyncio.run(run())
+    assert execute.await_count == 1
+    child = execute.call_args.args[0]
+    assert manager.store.task_id_for_request(child.id) == manager.store.task_id_for_request(parent.id)
+    assert child.status['silent_action'] and child.status['action_parent_id'] == parent.id
+    assert child.inbound_id is None
 
 
 def test_proof_contract_screenshot_video_and_backend():
-    req = SimpleNamespace(original_message='Build a dashboard animation', prompt='', status={})
+    req = SimpleNamespace(original_message='Build a dashboard animation', prompt='', state='done', status={'code': {'repo': 'o/r', 'state': 'ready'}})
     assert proof.missing(req) == 'screenshot'
-    req.status = {'proof': {'images': ['image.png']}}
+    req.status['proof'] = {'images': ['image.png']}
     assert proof.missing(req) == 'short video'
     req.status['proof']['videos'] = ['movie.mp4']
     assert not proof.missing(req)
@@ -163,17 +173,18 @@ def test_proof_delivered_before_completion_and_requires_success(tmp_path, monkey
     assert meta['photo_caption'] and meta['generated_images']
     manager.send = AsyncMock(side_effect=RuntimeError("transport failed"))
     second = ask(manager, text='Build a page')
+    manager.store.set_state(second.id, 'done', status={'code': {'repo': 'o/r', 'state': 'ready'}})
     assert 'not delivered' in asyncio.run(proof.send({'image': str(image)}, manager, second))
     assert proof.missing(manager.store.get_request(second.id)) == 'screenshot'
 
 
-def test_missing_proof_replaces_done_with_buttons(tmp_path):
+def test_generic_delivery_never_invents_build_proof(tmp_path):
     manager, sent = make_manager(tmp_path)
     req = ask(manager, text='Build a dashboard')
     asyncio.run(manager.send('owner', 'Done. The dashboard is ready.', 'imessage',
                              {**approver_meta(), '_request_id': req.id, '_owner_reply': True}))
-    assert 'still missing' in sent[-1][1] and 'Done.' not in sent[-1][1]
-    assert sent[-1][3]['telegram_buttons'][0][0]['text'] == 'Capture proof'
+    assert sent[-1][1] == 'Done. The dashboard is ready.'
+    assert 'reply_action' not in sent[-1][3]
 
 
 def test_near_identical_changed_negation_is_not_suppressed(tmp_path):
@@ -297,4 +308,5 @@ def test_unconfirmed_media_is_not_completion_proof(tmp_path, monkeypatch):
     image = tmp_path / 'screen.png'
     Image.new('RGB', (32, 32)).save(image)
     assert 'not confirmed' in asyncio.run(proof.send({'image': str(image)}, manager, req))
+    manager.store.set_state(req.id, 'done', status={'code': {'repo': 'o/r', 'state': 'ready'}})
     assert proof.missing(manager.store.get_request(req.id)) == 'screenshot'

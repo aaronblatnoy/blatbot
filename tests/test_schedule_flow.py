@@ -619,7 +619,7 @@ async def test_router_gets_schedules_context_for_owner_with_schedules(tmp_path):
                             report_every_time=False, origin_mode="imessage", origin_chat_id="other-thread")
     router = _RecordingRouter(RouterOutput(reply="ok", request=None))
     m.router = router
-    await m.get(APPROVER_CONV).handle_inbound("how's it going", mode="imessage",
+    await m.get(APPROVER_CONV).handle_inbound("hello there", mode="imessage",
                                               meta={"sender": "+15550100001", "to": "+15550100001",
                                                     "conversation_id": APPROVER_CONV})
     assert router.calls, "route() was never called"
@@ -649,7 +649,7 @@ async def test_router_gets_no_schedules_context_when_store_is_empty(tmp_path):
     m, sent = make_manager(tmp_path)
     router = _RecordingRouter(RouterOutput(reply="ok", request=None))
     m.router = router
-    await m.get(APPROVER_CONV).handle_inbound("how's it going", mode="imessage",
+    await m.get(APPROVER_CONV).handle_inbound("hello there", mode="imessage",
                                               meta={"sender": "+15550100001", "to": "+15550100001",
                                                     "conversation_id": APPROVER_CONV})
     assert router.calls, "route() was never called"

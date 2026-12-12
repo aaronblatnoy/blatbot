@@ -377,6 +377,8 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
             return {"ok": False, "error": "That repository was not explicitly requested."}
         if devwork.busy():
             return {"ok": False, "error": "Another dev task is already running."}
+        manager.store.set_state(req.id, "running", status={**(req.status or {}),
+            "build_started": True, "code": {"repo": res.slug, "state": "running"}})
         result = await devwork.run(ask, req_id=req.id)
         line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
         return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}

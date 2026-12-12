@@ -1405,6 +1405,11 @@ class GateSession:
             self.deferred_ack = None
             self.referent_note = ""      # the ask card his words are about, set by referent.handle
             self.typing_start()
+            from . import runstatus
+            if await runstatus.answer(self, body):
+                self.typing_stop()
+                self.m.store.set_thread(self.chat_id, "idle")
+                return
             await self._read_chat_context(meta)
             if self.thread_key():
                 self.m.store.link_thread(self.thread_key(), self.record_id)
@@ -2006,40 +2011,52 @@ class GateSession:
             return await self.send_to_sender("Dev work is already running. Ask again when it finishes.", role="answer")
         logger.info("[gate %s] dev work: %s", self.chat_id, dev.slug)
         from . import agentmux
-        session = agentmux.reserve("dev", time.strftime("%m%d-%H%M%S"))
+        task = self.task() or self.m.store.create_task(dev.task)
+        req, _ = self.m.store.create_request_once(
+            chat_id=self.chat_id, sender=self._sender(), sender_name="Aaron", mode=self.mode,
+            subject=dev.task, original_message=dev.task, summary=dev.task, scopes=["code_change"],
+            prompt=dev.task, state="running", task_id=task["id"], inbound_id=self.inbound_id,
+            bypass_dedupe=True)
+        session = agentmux.reserve("dev", req.id)
+        self.m.store.set_state(req.id, "running", status={"code": {
+            "repo": dev.slug, "state": "running", "tmux": session, "started_at": time.time()}})
         await self.send_to_sender(devwork.started_line(dev, session), role="ack")
         chat_id, mode, meta, record_id = self.chat_id, self.mode, dict(self.reply_meta or {}), self.record_id
         inbound_id = self.inbound_id
 
         async def finish() -> None:
             try:
-                result = await devwork.run(dev, session=session)
+                result = await devwork.run(dev, session=session, req_id=req.id)
+                fresh = self.m.store.get_request(req.id)
+                evidence = getattr(result, "proof", None) or {}
+                self.m.store.set_state(req.id, "done" if result.ok else "failed", status={
+                    **(fresh.status or {}), "proof": {"nonvisual": evidence["nonvisual"]} if evidence.get("nonvisual") else {}, "code": {
+                        **(fresh.status.get("code") or {}), "state": "done" if result.ok else "failed"}})
                 line = result.line()
                 if result.ok:
-                    from types import SimpleNamespace
                     from . import proof
                     evidence = getattr(result, "proof", None) or {}
-                    view = SimpleNamespace(original_message=dev.task, prompt="", status={"code": {}, "proof": evidence})
-                    if evidence.get("images"):
-                        await self.m.send(chat_id, "<b>Build proof</b>\nThe result is shown here.", mode,
-                                          {**meta, "generated_images": evidence["images"],
-                                           "generated_videos": evidence.get("videos", []),
-                                           "photo_caption": True, "_build_proof": True}, record=False)
-                    # A typed dev command is always code work, including requests with terse names.
-                    view.status["code"] = {"repo": dev.slug}
+                    view = self.m.store.get_request(req.id)
+                    for i, image in enumerate(evidence.get("images") or []):
+                        await proof.send({"image": image,
+                            "video": (evidence.get("videos") or [None])[0] if i == 0 else None}, self.m, view)
+                    view = self.m.store.get_request(req.id)
                     if proof.missing(view):
                         line, buttons = proof.pending(view)
                         meta.update(buttons)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[gate %s] dev work crashed", chat_id)
                 line = devwork.plain_failure("it stopped before it finished")
+                self.m.store.set_state(req.id, "failed", status={"code": {"repo": dev.slug, "state": "failed"}})
             try:
                 await self.m.send(chat_id, line, mode, meta, record=False, kind="reply")
                 self.m.store.add_message(record_id, "outbound", line, mode, reply_to=inbound_id, role="answer")
             except Exception:  # noqa: BLE001
                 logger.exception("[gate %s] could not deliver the dev work result: %s", chat_id, line)
 
-        asyncio.create_task(finish(), name=f"devwork-{chat_id}")
+        task = asyncio.create_task(finish(), name=f"devwork-{chat_id}")
+        self.m._run_tasks[req.id] = task
+        task.add_done_callback(lambda done: self.m._run_tasks.pop(req.id, None))
         return True
 
     async def _group_plain_talk(self, body: str) -> bool:
@@ -3378,13 +3395,14 @@ class GateSessionManager:
             quota = self.executor.quota_state() if hasattr(self.executor, "quota_state") else {}
             if ownerdelivery.forbidden(text, quota):
                 return {"suppressed": True}
-        if is_owner and not meta.get("_build_proof"):
-            from . import proof
-            origin_id = meta.get("_request_id") or runguard.current()
-            origin = self.store.get_request(origin_id) if origin_id else None
-            if origin and proof.missing(origin) and re.search(r"\b(done|built|ready|implemented|finished|completed)\b", text, re.I):
-                text, proof_meta = proof.pending(origin)
-                meta.update(proof_meta)
+        if is_owner and not meta.get("ask_request_id"):
+            from . import replystyle
+            text = replystyle.clean_notes(text)
+            if not text.strip():
+                return {"suppressed": True}
+        # Proof is checked by the build completion path, never by unrelated prose.
+        if is_owner and not meta.get("_request_id") and runguard.current():
+            meta["_request_id"] = runguard.current()
         exact = bool(meta.get("_prepared_exact"))
         # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
         text = ownertext.unfold(text)
@@ -5323,22 +5341,30 @@ class GateSessionManager:
                 caller = self.jev_agent or self.caller
                 status = await caller.perform(c["tool"], c["args"])
         ok = bool(status.get("ok"))
-        if prepared:
-            status = {**(req.status or {}), **status}
-            if not ok:
+        if prepared or agent:
+            status = {**(self.store.get_request(req.id).status or {}), **status}
+            if not ok and prepared:
                 prepare.record(self.store, req.id, "failed")
         self.store.set_state(req.id, "done" if ok else "failed", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
         result = _clean_result(status.get("summary") or status.get("error") or "")
+        parent_id = (req.status or {}).get("action_parent_id")
+        parent = self.store.get_request(parent_id) if parent_id else None
+        keep_open = bool(req.schedule_id or (parent and parent.state in ("pending", "approved", "running")))
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
-                       state="open" if req.schedule_id else ("done" if ok else "failed"))
+                       state="open" if keep_open else ("done" if ok else "failed"))
         if c and c.get("tool") == schoolwork.SUBMIT_TOOL:
             # The result page's screenshot with one line, or exactly what went wrong.
             await schoolwork.after_submit(self, req, status, ok)
             return
         if agent:
             from . import proof
+            if status.get("code"):
+                status["code"]["state"] = "done" if ok else "failed"
+                self.store.set_state(req.id, "done" if ok else "failed", status=status)
             evidence = status.get("proof") or {}
+            status["proof"] = {"nonvisual": evidence["nonvisual"]} if evidence.get("nonvisual") else {}
+            self.store.set_state(req.id, "done" if ok else "failed", status=status)
             for i, image in enumerate(evidence.get("images") or []):
                 await proof.send({"image": image, "video": (evidence.get("videos") or [None])[0] if i == 0 else None}, self, req)
             fresh = self.store.get_request(req.id) or req
@@ -6889,7 +6915,7 @@ class GateSessionManager:
         session.reply_meta = dict(live.reply_meta)
         session.reply_meta["sender"] = req.sender
         session.room, session.chat_context = live.room, live.chat_context
-        session.deferred_ack = live.deferred_ack
+        session.deferred_ack = None if (req.status or {}).get("silent_action") else live.deferred_ack
         session.inbound_id = req.inbound_id
         session._lock = live._lock
         self._run_sessions[req.id] = session
@@ -6959,6 +6985,14 @@ class GateSessionManager:
         runguard.cancel(req.id)
         self.store.cancel_request(req.id, by=by)
         self.store.set_thread(req.chat_id, "idle")
+        from . import agentmux, codework
+        code_task = codework._tasks.get(req.id)
+        if code_task and code_task is not asyncio.current_task():
+            code_task.cancel()
+        for row in await asyncio.to_thread(agentmux.sessions):
+            if row.get("req_id") == req.id and row.get("state") == "running":
+                await asyncio.to_thread(agentmux.kill, row["name"])
+        codework._forget(req.id)
         task = self._run_tasks.pop(req.id, None)
         work_task = getattr(self, "_work_tasks", {}).get(req.id)
         if work_task is not None and work_task is not asyncio.current_task():
@@ -6995,6 +7029,7 @@ class GateSessionManager:
         slow_ack: Optional[asyncio.Task] = None
         if notify and req.mode in ("imessage", "telegram"):
             session.typing_start()
+        if notify and req.mode in ("imessage", "telegram") and not (req.status or {}).get("silent_action"):
             slow_ack = asyncio.create_task(self._ack_if_slow(session, req))
         tid = self.store.task_id_for_request(req.id)
         ledger_info: Dict[str, int] = {}
@@ -7143,6 +7178,10 @@ class GateSessionManager:
             held_line = await limithold.hold(self, req, status, session)
             if held_line is not None:
                 return "" if notify else held_line
+        for key in ("action_parent_id", "silent_action", "proof_capture", "code", "build_started"):
+            saved_status = (self.store.get_request(req.id) or req).status or {}
+            if key in saved_status and key not in status:
+                status[key] = saved_status[key]
         self.store.set_state(req.id, "done" if ok else "failed",
                              status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
@@ -7187,8 +7226,11 @@ class GateSessionManager:
             prior = self.store.recent_failed_statuses_for_thread(
                 req.chat_id, window_seconds=600, exclude_request_id=req.id)
             told_already = any(wording.is_usage_limit_failure(st) for st in prior)
+        parent_id = (req.status or {}).get("action_parent_id")
+        parent = self.store.get_request(parent_id) if parent_id else None
+        keep_open = bool(req.schedule_id or (parent and parent.state in ("pending", "approved", "running")))
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
-                       state="open" if req.schedule_id else ("done" if ok else "failed"))
+                       state="open" if keep_open else ("done" if ok else "failed"))
         if req.schedule_id and (req.status or {}).get("deferred"):
             if ((req.status or {}).get("deferred_decision") or {}).get("allow"):
                 await self.schedules.held_resolved(req, status)

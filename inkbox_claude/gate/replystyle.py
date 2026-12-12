@@ -36,6 +36,8 @@ MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
 
 RULE = (
+    "Answer the question asked in the first answer line: Yes or No for a yes/no question, or the requested value. "
+    "Never narrate bookkeeping: no Told Aaron, Sent Aaron, follow-up scheduling, or ledger notes. "
     "WRITING TO AARON. Write short answers for his phone. Multi-part answers start with a short bold "
     "header (<b>Buyers tab</b>), then the answer line, then at most five short bullets (•), one fact each. "
     "Put a blank line between EVERY header, paragraph, section and bullet. Bold names and key values "
@@ -247,13 +249,29 @@ def shape(text: str, *, buttons: bool = False) -> Tuple[str, str]:
     return rest, (full if dropped and full != rest else "")
 
 
+_BOOKKEEPING = re.compile(
+    r"^(?:(?:I(?:'ve| have)?|We)\s+)?(?:"
+    r"(?:told|sent|notified|informed|replied to)\s+(?:Aaron|the owner)\b|"
+    r"(?:follow[- ]?up|reminder|check[- ]?back)\s+(?:set|scheduled|armed|created)\b|"
+    r"(?:set|scheduled|armed|created)\s+(?:a |the )?(?:follow[- ]?up|reminder|check[- ]?back)\b|"
+    r"(?:noted|recorded|logged|saved|updated)\s+(?:it |this |that )?(?:in |to )?(?:the )?(?:ledger|task ledger|audit log)\b)", re.I)
+
+
+def clean_notes(text: str) -> str:
+    """Working notes never survive in the answer or its expanded More text."""
+    return "\n".join(line for line in str(text or "").splitlines()
+                     if not _BOOKKEEPING.search(_BULLET_RE.sub("", plain(line)).strip()))
+
+
 def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """A reply to Aaron made ready for its surface: shaped, then on Telegram with its
     formatting and a More button when something was left out; elsewhere plain."""
     meta = dict(meta or {})
-    text, action = offer(text)
+    text, action = offer(clean_notes(text))
     if action and not meta.get("telegram_buttons"):
         meta["reply_action"] = action
+        if meta.get("_request_id"):
+            meta["action_request_id"] = meta["_request_id"]
         meta["telegram_buttons"] = [[{"text": short_label(action), "callback_data": "offer:go"},
                                      {"text": "Not now", "callback_data": "offer:no"}]]
     rest, full = shape(text or "Choose the next step.", buttons=bool(meta.get("telegram_buttons")))

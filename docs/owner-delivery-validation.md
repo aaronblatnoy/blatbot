@@ -76,3 +76,41 @@ Three date-sensitive failures also reproduce individually on untouched `origin/b
 Final full-suite result: **3,450 passed, 27 skipped, 48 failed** in 101.67 seconds. Comparing the failure IDs against the 45 original baseline failures plus the three reproduced date-sensitive failures gives an exact match, with no new failures. The broader card/routing run passed 323 tests, with only the three documented gate failures plus one stale timestamp assertion subsequently corrected and covered by the final full run. `git diff --check` is clean.
 
 The worktree's Git metadata is outside the writable sandbox. Changes were committed in a temporary repository based on the exact branch HEAD and exported as `/tmp/blatbot-card-context.bundle`; the original worktree retains the edits, and no branch was pushed.
+
+
+## Status and proof validation (fix/status-and-proof, December 12)
+
+Status questions are handled from request, late-run and detached coding-agent state
+before routing or task selection. Tests cover empty, queued, running, old/late, and
+multiple requests, plus current tool text, Watch links and independent Stop controls.
+Typed dev work now has its own durable request ID. Code work records its provenance;
+proof is checked by build completion paths and never inferred from the wording of a
+chat answer or inherited prompt context.
+
+Proof retry buttons carry the original request ID and original ask. Their requests
+retain that task and its scopes, run with typing and no acknowledgement, and attach
+evidence to the parent build. Successful proof retry restores a held merge approval.
+Unbound legacy buttons fail closed. Local image tests verify parent evidence updates;
+mocked browser/transport tests verify capture and failed-delivery handling.
+
+The owner delivery filter drops bookkeeping lines before either the short or expanded
+reply is generated. Existing status assertions were updated to the requested direct
+Yes/No contract; schedule-context tests use a greeting so they still exercise routing.
+The steer/burst methods, ownerdelivery.tap's edit line, and the entire replystyle.shape
+function were compared with HEAD and are unchanged. Syntax and diff checks passed.
+
+Focused feature/deferral tests: **104 passed**. Status, follow-up, schedule and wording
+regressions: **200 passed**. Live Telegram and deployed build URLs were not exercised.
+
+Final full-suite command used the existing project Python 3.12 interpreter with the
+cached Pillow/Playwright paths described above: `python -m pytest -q --tb=short`.
+Result: **3,513 passed, 27 skipped, 45 failed**, in 115.93 seconds. Comparing all failure
+node IDs against this document gives exactly the 45 original baseline failures and
+**zero unexpected failures**. All three previously documented midnight-sensitive
+cases passed in this run. The final source passed `git diff --check` and compilation.
+
+The worktree remains based on `1bb350c189200b2af8ece0d820cee30369d9c423`.
+Its Git index is outside the writable sandbox: staging failed with `index.lock:
+Operation not permitted`. The identical changed files are committed in a temporary
+checkout and exported to `/tmp/blatbot-status-and-proof.bundle`. No branch was pushed;
+the original worktree retains the edits and its branch pointer is unchanged.

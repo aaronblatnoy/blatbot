@@ -28,11 +28,15 @@ async def tap(manager, tap):
     kind, rid, action = match.groups()
     req = manager.store.get_schedule(int(rid)) if kind == "whichs" else manager.store.get_request(int(rid))
     used = f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}"
+    if kind == "control":
+        used += ":" + rid
     if not req or manager.store.settings().get(used):
         await telegram.answer_tap(tap["id"], "Already handled.")
         return {"result": "already"}
     if kind == "control":
-        if req.state not in ("running", "approved"):
+        from . import codework
+        code = (req.status or {}).get("code") or {}
+        if req.state not in ("running", "approved") and not codework.busy(req.id) and code.get("state") not in ("running", "starting") and req.id not in getattr(manager.executor, "late_runs", set()):
             await telegram.answer_tap(tap["id"], "Already finished.")
             return {"result": "already"}
         manager.store.set_setting(used, "1")
@@ -75,8 +79,19 @@ async def tap(manager, tap):
     await telegram.answer_tap(tap["id"], "" if done else "No longer available.")
     if done:
         saved = manager.store.get_outbox(row["id"]) or {}
+        remaining = []
+        if kind == "control":
+            for buttons in meta.get("telegram_buttons", []):
+                # Keep controls for the other requests on a multi-run status card.
+                other = [b for b in buttons if b.get("callback_data") != data and
+                         not (str(b.get("callback_data", "")).startswith("control:") and
+                              manager.store.settings().get(
+                                  f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}:" +
+                                  str(b["callback_data"]).split(":")[1]))]
+                if other:
+                    remaining.append(other)
         await telegram.edit_message(owner, tap["message_id"], saved.get("text") or wording.work_name(getattr(req, "summary", "Work")),
-                                    buttons=[], html=False)
+                                    buttons=remaining, html=bool(meta.get("_reply_shaped")))
     else:
         manager.store.clear_setting(used)
     return {"result": "handled" if done else "stale"}
