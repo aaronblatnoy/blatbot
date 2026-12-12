@@ -2012,6 +2012,8 @@
   "mcp__host__read_stored_file": "Local host capability.",
   "mcp__host__render_image": "Local host capability.",
   "mcp__host__search_stored_files": "Local host capability.",
+  "mcp__host__skill_list": "Local host capability.",
+  "mcp__host__skill_read": "Local host capability.",
   "mcp__host__telegram_find_chats": "Local host capability.",
   "mcp__host__telegram_list_chats": "Local host capability.",
   "mcp__host__telegram_read_chat": "Local host capability.",

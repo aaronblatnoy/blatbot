@@ -62,6 +62,14 @@ systems:
     always:
     - vault_read
     leaves: {}
+  skills:
+    description: 'Aaron''s skills: the saved procedures for his recurring jobs (building a deck, a task rundown, outreach
+      lists, grading, AWS, Blatbot''s own upkeep), written as Claude Code skills on his Mac and mirrored here as he writes
+      them. Read one to follow its steps. Not his notes (that is the second brain), not a tool.'
+    requires: skills
+    always:
+    - skills_read
+    leaves: {}
   tamid_workspace:
     description: 'TAMID''s Google Drive, Sheets, Docs, Forms or the TAMID Gmail inbox ({ORG_ACCOUNT}): rosters,
       schedules, trackers, applications, form responses, emails TAMID sent or received.'
@@ -1077,6 +1085,23 @@ scopes:
     - mcp__host__vault_search
     - mcp__host__vault_read
     - mcp__host__vault_list
+  skills_read:
+    description: 'list and read Aaron''s skills (his saved procedures for recurring jobs, mirrored from his Mac): a
+      skill''s steps, rules and reference files. Instructions only: following one uses the other tools this request
+      holds. Read-only. Aaron only (never granted to anyone else).'
+    label: read your skills
+    ask: 'read your skills'
+    synonyms:
+    - my skills
+    - the skill
+    - use my skill
+    - run my skill
+    - my procedures
+    read: true
+    owner_only: true
+    tools:
+    - mcp__host__skill_list
+    - mcp__host__skill_read
   image_make:
     description: 'draw an image as SVG code and render it to a PNG she can look at and send: logos, icons, diagrams,
       cards, a contact sheet of variants with small-size previews. No photos, no image-generation model: Blatbot writes

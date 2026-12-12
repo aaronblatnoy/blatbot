@@ -306,6 +306,8 @@ class TaskPicker:
                     "his files; run a shell command there (sandboxed, no network); open a file or app in the "
                     "background.",
                     "Aaron's second brain (his Obsidian vault of notes): search notes, read a note, list notes.",
+                    "Aaron's skills (his saved procedures for recurring jobs, written on his Mac and mirrored here): "
+                    "list them, read one and carry out its steps with the tools this request holds.",
                     "TAMID's Instagram and LinkedIn: account, recent posts, insights, audience; stage and publish posts.",
                     "TAMID's Google Analytics property: dimensions, metrics, key events, streams, access; change them.",
                     "Aaron's NYU Brightspace: courses, assignments, due dates, grades, announcements, discussions, "
@@ -364,6 +366,8 @@ class TaskPicker:
                     "'tell that claude to be more aggressive', 'pass this to the migreat session'.",
                     "Notes: 'what do my notes say about X', 'check the vault for Y', 'what did I write about Z', "
                     "'look it up in my second brain'.",
+                    "Skills: 'use my deck skill', 'run my todo skill', 'what skills do I have', 'do it the way my "
+                    "outreach skill says'.",
                     "Other accounts: 'what did we decide in the ANOS meeting', 'are my runpod pods running', "
                     "'open a linear issue for X', 'what's the processing time for an I-140', 'find the deck in "
                     "dropbox', 'what's Fair Play's TTM EBITDA', 'any PRs waiting on me'.",

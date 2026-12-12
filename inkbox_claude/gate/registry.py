@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 SOURCE_REGISTRY = "registry"                # this bot's own servers.json
 SOURCE_CLAUDE_CODE = "claude_code_config"   # Claude Code's own config, ~/.claude.json
 SOURCE_ADDED = "added"                      # added by Aaron (gate/connections.py)
+SOURCE_MAC = "mac_sync"                     # mirrored from Aaron's Mac (gate/macsync.py)
 
 MODE_ENV = "CONNECTION_REGISTRY"
 
@@ -529,6 +530,20 @@ def entries() -> List[Dict[str, Any]]:
         row = _row(name, cfg, SOURCE_ADDED, index, {"title": e.get("title") or name, "logo": e.get("logo") or ""})
         row["status"] = e.get("status") or row["status"]
         rows.append(row)
+    seen |= {r["name"] for r in rows}
+    try:
+        from . import macsync
+        for name, e in sorted(macsync.load().items()):
+            if name in seen:
+                continue
+            defn = e.get("definition") or {}
+            row = _row(name, defn, SOURCE_MAC, index, {"title": e.get("title") or name, "logo": ""})
+            # The Mac's servers are scoped by default when they connect; a failed or skipped one says why.
+            row["status"] = "connected" if e.get("status") == "connected" else (e.get("status") or "skipped")
+            row["error"] = e.get("error") or ""
+            rows.append(row)
+    except Exception:  # noqa: BLE001 - the listing never fails on the Mac's servers
+        logger.exception("[registry] could not list the servers synced from the Mac")
     return rows
 
 
