@@ -3981,9 +3981,9 @@ class GateSessionManager:
             answer = askcard.wants_words(req)
             reminder = text.startswith("Still waiting on you")
             full = askcard.full_text(text) if where == "telegram" else ""
-            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req)
+            plain_text, _ = askcard.deliverable(text, int(ask), "imessage", edit=held, answer=answer, req=req, manager=self)
             text, markup = askcard.deliverable(text, int(ask), where, edit=held, always=always, answer=answer,
-                                               options=askcard.options_of(req) if answer else None, req=req)
+                                               options=askcard.options_of(req) if answer else None, req=req, manager=self)
             if reminder:
                 text = "Waiting — " + text
                 plain_text = "Waiting — " + plain_text

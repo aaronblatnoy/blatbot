@@ -729,6 +729,13 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     "rest_words": the same cut for the card at rest}; {} when nothing did that can be shown."""
     from . import prepare
     status = (getattr(req, "status", None) or {}) if req is not None else {}
+    held = status.get("held_message") or {}
+    if held:
+        # This request's original_message is an internal hold description. The actual
+        # triggering words belong to the request that produced the outbound message.
+        origin_id = held.get("for_request")
+        origin = manager.store.get_request(origin_id) if manager is not None and origin_id else None
+        return trigger(origin, manager) if origin is not None and origin.id != getattr(req, "id", None) else {}
     p = status.get("prepare") or {}
     item = p.get("item") or {}
     source = str(status.get("feed_source") or "")
@@ -763,6 +770,7 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
             words, when = _media(said), item.get("when")
         where = chat if chat and chat != who else ""
         res = out(_source_line(who, where, short_when(when)), words, keep_end=True, lines=lines)
+        res["chat"] = where
         if len(senders) > 1 if msgs else False:
             res["senders"] = senders      # their lines already name who said each
         return res
@@ -825,7 +833,9 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     if ownertext.is_internal(said):
         return {}
     who = "You" if own else (asker or ownertext.person(getattr(req, "sender_name", ""), getattr(req, "sender", "")))
-    return out(_source_line(who, group, short_when(getattr(req, "created_at", 0) or 0)), words)
+    res = out(_source_line(who, group, short_when(getattr(req, "created_at", 0) or 0)), words)
+    res["chat"] = group
+    return res
 
 
 def _action(d: Dict[str, Any], content: str, fields: List[str], *, opened: bool) -> Tuple[str, bool]:
@@ -888,6 +898,9 @@ def _trigger_line(trig: Dict[str, Any], header: str, *, opened: bool) -> str:
             prefix = who
         elif not any(words.startswith(f"{n}: ") for n in senders_in(trig)):
             prefix = who + ": "
+    chat = str(trig.get("chat") or "")
+    if chat and chat.casefold() not in telegram_visible(header).casefold():
+        prefix = (who + " in " + chat + ": ") if who else (chat + ": ")
     body = prefix + words
     if not mark and words:
         mark = "↩"
@@ -977,7 +990,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         if p_item and str((getattr(req, "status", None) or {}).get("feed_source") or "") in prepare.CHAT_SOURCES else ""
     rest, full = no_ids(rest, chat), no_ids(full, chat)
     full = _fit_card(full)
-    rest = headline(req, rest, confirm)
+    rest = with_headline(headline(req, rest, confirm), rest)
     if full == rest:
         return rest
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
@@ -1109,6 +1122,7 @@ def options_of(req: Any) -> list:
 
 
 def action_verb(req: Any = None, text: str = "") -> str:
+    text = telegram_visible(text)
     status = getattr(req, "status", None) or {}
     if status.get("confirm_start"):
         return "Go"
@@ -1142,7 +1156,7 @@ def action_verb(req: Any = None, text: str = "") -> str:
     return "Run"
 
 
-def headline(req: Any, text: str, confirm: Any = None) -> str:
+def headline(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -> str:
     from . import cleantext, wording
     call = confirm or (getattr(req, "status", None) or {}).get("confirm") or {}
     args = call.get("args") or {}
@@ -1187,10 +1201,46 @@ def headline(req: Any, text: str, confirm: Any = None) -> str:
             raw = f"{action_verb(req)} {recipient}".strip() + " — " + detail
         else:
             raw = wording.work_name(getattr(req, "summary", ""))
+            if manager is not None and not manager._asked_by_owner(req):
+                who = manager._ask_who(req)
+                raw = f"Answer {who} — {raw}"
     else:
         raw = cleantext.clean_text(telegram_visible(text)).splitlines()[0] if text else "Request"
     raw = " ".join(raw.split())
     return raw if len(raw) <= 90 else raw[:91].rsplit(" ", 1)[0].rstrip(" ,:;")
+
+
+def with_headline(head: str, card: str) -> str:
+    """The card with its first part (the header) swapped for the headline; everything under it is
+    kept: the action's words and the trigger line (who asked, where, their words). Replacing the
+    whole card with the headline left a bare "Who has moved the needle" over Run / Skip (Aaron
+    2026-12-11: "this helps ZERO")."""
+    head = (head or "").strip()
+    card = str(card or "").strip()
+    if not head:
+        return card
+    from .. import telegram
+    _, _, body = card.partition("\n\n")
+    seen = telegram_visible(head).lower()
+    parts = [x for x in body.split("\n\n") if x.strip()
+             and (ownertext.TRIGGER in x or
+                  telegram_visible(x).strip().rstrip(".…").lower() not in seen)]
+    out = "\n\n".join([_b(head)] + parts)
+    if len(telegram_visible(out)) > CARD_REST_LIMIT:
+        # Keep the trigger in preference to action details, which remain behind More.
+        triggers = [p for p in parts if ownertext.TRIGGER in p]
+        parts = triggers or parts[-1:]
+        room = max(0, CARD_REST_LIMIT - len(telegram_visible(head)) - 2)
+        if parts:
+            tail = telegram_visible(parts[0])
+            if len(tail) > room:
+                when = re.search(r" · [^·\n]*$", tail)
+                suffix = when.group() if when else ""
+                tail = telegram.cut_words(tail[:-len(suffix)] if suffix else tail,
+                                          max(1, room - len(suffix))) + suffix
+            parts = [ownertext.TRIGGER + _i(tail)] if triggers else [tail]
+        out = "\n\n".join([_b(head)] + parts)
+    return out
 
 
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False) -> list:
@@ -1269,18 +1319,25 @@ def parse_data(data: str) -> Tuple[Optional[int], str]:
 
 
 def deliverable(text: str, rid: int, where: str, *, edit: bool = True,
-                always: bool = False, answer: bool = False, options: Any = None, req: Any = None) -> Tuple[str, Optional[list]]:
+                always: bool = False, answer: bool = False, options: Any = None, req: Any = None, manager: Any = None) -> Tuple[str, Optional[list]]:
     """The ask as it goes out on `where`. On Telegram: only the card at rest (fold()) with Approve
     and Reject, plus a Details / Brief button when more of it is folded; an ask that needs his words
     (answer=True) gets no Approve / Reject. On iMessage: the whole of it as one text, no reply line
     (a tapback or an inline reply answers it)."""
+    if not answer and req is not None and "prepare" not in (getattr(req, "status", None) or {}):
+        rest, full = fold(text)
+        if ownertext.TRIGGER not in rest:
+            trig = trigger(req, manager)
+            if trig:
+                rest += "\n\n" + ownertext.TRIGGER + _i(_trigger_line(trig, headline(req, rest, manager=manager), opened=False))
+                text = rest + ("\n" + ownertext.CARD_FULL + "\n" + full if full else "")
     if where != "telegram":
         body = fold(text)[0]
-        return (headline(req, body) if not answer else ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or body, 120)), None
+        return (plain_card(with_headline(headline(req, body, manager=manager), body)) if not answer else ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or body, 120)), None
     rest, full = fold(text)
     full = full_text(text)
     if not answer:
-        rest = headline(req, rest)
+        rest = with_headline(headline(req, rest, manager=manager), rest)
     else:
         rest = ownertext.one_line((getattr(req, "status", None) or {}).get("ask", {}).get("question") or rest, 160)
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if full else "",

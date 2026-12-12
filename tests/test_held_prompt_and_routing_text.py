@@ -5,6 +5,7 @@ email-only signature is stripped before a non-email message is stored or sent.""
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -47,7 +48,10 @@ def test_held_prompt_names_the_recipient_and_shows_no_ids(tmp_path):
     held = asyncio.run(m.hold_message(origin, GROUP, "Jacob is on the Fund track.", "whatsapp",
                                       dict(GROUP_META), chat_id=GROUP))
     prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
-    assert prompt == "Message Presidents of Tamid & Entourage — Jacob is on the Fund track."
+    assert prompt.startswith("Message Presidents of Tamid & Entourage — Jacob is on the Fund track.")
+    assert "↩ A: m" in prompt
+    assert len(prompt) <= 400
+    assert not re.search(r"#\d+|Held message from", prompt)
     assert [meta for _, _, mode, meta in sent if mode == "imessage"][-1].get("ask_request_id") == held.id
     assert m.store.get_request(held.id).summary == "Send to Presidents of Tamid & Entourage"
 

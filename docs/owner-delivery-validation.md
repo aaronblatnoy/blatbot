@@ -59,3 +59,20 @@ The existing formatting assertions were updated to require blank-line spacing an
 - `tests/test_qa3_gateway.py::test_a_bot_with_no_picture_gets_a_stand_in_image`
 - `tests/test_registry.py::test_connections_api_carries_the_registry_and_keeps_its_old_keys`
 - `tests/test_schedule_executor.py::test_access_continuation_uses_saved_session_and_keeps_prompt_hash`
+
+
+## Card context validation (fix/card-context, December 12)
+
+Cards at rest now keep a bold headline, additional action text and their italic trigger. Group triggers name the chat when the headline does not, and plain run headlines name non-owner requesters. The regression coverage checks trigger retention, the 400-visible-character limit, action deduplication, group context, owner/non-owner wording, and button detection with bold headlines. Held outbound messages use the originating request's trigger rather than their internal hold description.
+
+The requested focused command with `/Users/aaron_7nh0yzm/blatbot-src/.venv/bin/python` passed **128 tests**. The full-suite interpreter needs Pillow and Playwright from the cached paths in `/tmp/blatbot-test-env/lib/python3.12/site-packages/proof.pth`; these were supplied via `PYTHONPATH`, without changing the project's virtualenv.
+
+Three date-sensitive failures also reproduce individually on untouched `origin/blatbot` (`3a9618c2bedfcee2952447de7ff34804f77a1248`) near local midnight. They assume recent events occurred today, so they are additional baseline failures at this time of day, beyond the 45 above:
+
+- `tests/test_schedcmd_status.py::test_today_lists_finished_things_newest_first`
+- `tests/test_schedcmd_status.py::test_today_normalizes_a_first_person_result_and_excludes_a_failed_run`
+- `tests/test_stuck_reply_fixtures.py::test_cluster_disappears_from_stuck_after_its_reset_time_passes`
+
+Final full-suite result: **3,450 passed, 27 skipped, 48 failed** in 101.67 seconds. Comparing the failure IDs against the 45 original baseline failures plus the three reproduced date-sensitive failures gives an exact match, with no new failures. The broader card/routing run passed 323 tests, with only the three documented gate failures plus one stale timestamp assertion subsequently corrected and covered by the final full run. `git diff --check` is clean.
+
+The worktree's Git metadata is outside the writable sandbox. Changes were committed in a temporary repository based on the exact branch HEAD and exported as `/tmp/blatbot-card-context.bundle`; the original worktree retains the edits, and no branch was pushed.

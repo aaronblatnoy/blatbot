@@ -541,6 +541,7 @@ def test_prepared_command_not_folded_into_running_request():
 
 
 def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
+    from inkbox_claude.gate import askcard
     # Exercise the real send path, not just a mock at the confirmation boundary.
     exact = 'Dana Whitfield\n\n“Review this?”\n\n**Keep** — these exact words.\n\nBest,\nAaron'
     manager.send = GateSessionManager.send.__get__(manager)
@@ -551,13 +552,13 @@ def test_verbatim_owner_ask_reaches_both_owner_transports(manager):
     manager.approver_phone = ''
     manager._threads_for = lambda *a: [OWNER_THREAD]
     asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
-    assert manager.send_fn.call_args.args[1] == 'Dana Whitfield'
+    assert askcard.telegram_visible(manager.send_fn.call_args.args[1]) == exact
     assert manager.send_fn.call_args.args[3]['_prepared_exact'] is True
     manager.approver_conv = ''
     manager.approver_telegram_id = 'fictional-owner'
     asyncio.run(GateSessionManager.send_to_approver(manager, exact, kind='approval', ask=12, exact=True))
     # On Telegram the words stay exact and buttons carry the decision.
-    assert manager.send_fn.call_args.args[1] == 'Dana Whitfield'
+    assert askcard.telegram_visible(manager.send_fn.call_args.args[1]) == exact
     assert manager.send_fn.call_args.args[2] == 'telegram'
     assert manager.send_fn.call_args.args[3]['telegram_buttons'][0][0]['callback_data'] == 'ask:12:yes'
 

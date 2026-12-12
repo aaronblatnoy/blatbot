@@ -151,9 +151,11 @@ def test_an_access_ask_ends_with_a_plain_yes_or_no_question_and_no_ids(tmp_path)
         ask = [t for t in to_aaron(sent) if "Dana Whitfield" in t][-1]
         question = ask.rstrip()
         assert not re.search(r"(?m)^#\d+ yes", ask)
-        last = question.splitlines()[-1]
+        last = question.splitlines()[0]
         assert last.startswith("Access for Dana Whitfield") and "To see the meeting" in last
-        assert not IDS.search(question) and "\n" not in ask
+        assert not IDS.search(question)
+        assert "↩ Dana Whitfield: any follow ups?" in ask
+        assert len(ask) <= 400
     asyncio.run(scenario())
 
 
