@@ -476,6 +476,25 @@ class GateSession:
             self.m.store, self.record_id, is_approver=self.is_approver(),
             is_group=knowledge.meta_is_group(meta), handles=self.handles())
 
+    def saved_texts_block(self, query: str) -> str:
+        """The saved texts (gate/savedtexts.py) matching this turn's message, verbatim, for the
+        owner's private turns only: the same gate as his ledger (reads_all_tasks), so a group turn,
+        even with him speaking, and anyone else's chat never carries them. "" when none match."""
+        if not self.reads_all_tasks() or not str(query or "").strip():
+            return ""
+        try:
+            from . import savedtexts
+            # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
+            # memory."), so his last few messages in this chat are matched along with it: the text he was
+            # just talking about stays in view.
+            recent = [str(r.get("text") or "")[:300] for r in self.m.store.history(self.record_id, limit=8)
+                      if r.get("kind") == "inbound"][-3:]
+            words = " ".join([str(query)] + [t for t in recent if t.strip() and t.strip() != str(query).strip()])
+            return savedtexts.recall_block(self.m.store, words)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[gate %s] saved texts unavailable: %s", self.chat_id, exc)
+            return ""
+
     def thread_key(self) -> str:
         """The email thread this message belongs to. Prefers the RFC reply chain
         (Message-ID / In-Reply-To / References), which survives across mailboxes;
@@ -1735,6 +1754,9 @@ class GateSession:
                     found = await self.lookup_tasks(history[:-1], body, memory)
                 self._graph_memory = graphmem.block(await recall, mem_groups)
                 self._recall = None
+                saved = self.saved_texts_block(body)
+                if saved:
+                    self._graph_memory = f"{self._graph_memory}\n\n{saved}" if self._graph_memory else saved
                 if self._graph_memory:
                     memory = f"{memory}\n\n{self._graph_memory}"
                 memory = self._ledger_memory
@@ -2364,8 +2386,11 @@ class GateSession:
         if recall is not None:
             self._graph_memory = graphmem.block(await recall, mem_groups)
             self._recall = None
-            if self._graph_memory:
-                memory = f"{memory}\n\n{self._graph_memory}"
+        saved = "" if system_note else self.saved_texts_block(body)
+        if saved:
+            self._graph_memory = f"{self._graph_memory}\n\n{saved}" if self._graph_memory else saved
+        if self._graph_memory:
+            memory = f"{memory}\n\n{self._graph_memory}"
         task: Optional[Dict[str, Any]] = None
         runs = [] if system_note else self.m.store.running_requests_for_thread(self.chat_id)
         running, matched = self._select_running(runs, preflight, body)

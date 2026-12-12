@@ -434,7 +434,7 @@ def blocks_requester_send(req, tool_name: str, args: dict, protected: list) -> b
 # descriptions. Tools not listed fall back to the server's description.
 TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__rows_where": "COUNT OR FILTER ROWS of a result ALREADY GATHERED (a sheet read, a calendar list, search hits) by a text they contain, optionally within one column. Exact counts; the matching rows come back. Use it after a read, never instead of one.",
-    "mcp__host__memory_search": f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a graph of dated facts from every past conversation, any channel): who someone is, what they asked for, what was agreed, decided or done, and when. Use it to look back past the recent conversation. Read-only; not Aaron's written notes and not live state.",
+    "mcp__host__memory_search": f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a graph of dated facts from every past conversation, any channel): who someone is, what they asked for, what was agreed, decided or done, and when. Use it to look back past the recent conversation. Read-only; not Aaron's written notes and not live state. An exact wording Aaron asked to keep is in saved texts, not in these facts: find it with saved_text_find and quote it unchanged; when he says to save or remember an exact message or template, call saved_text_save with his words for the title.",
     "mcp__host__vault_search": "SEARCH AARON'S SECOND BRAIN (his Obsidian vault of notes) for notes containing every word of a query: what he has written down about a project, a person, a decision, a preference. Read-only.",
     "mcp__host__vault_read": "READ ONE VAULT NOTE IN FULL by the path vault_search or vault_list printed, or by title. Read-only.",
     "mcp__host__vault_list": "LIST THE NOTES in Aaron's vault, all or under one folder (Projects, Areas, Daily, Reference, Inbox, Archive). Read-only.",
@@ -569,6 +569,10 @@ if _ledgerfiles.registered() and _ledgerfiles.SCOPE in SCOPES:
     TOOL_PURPOSE.update(_ledgerfiles.PURPOSE)
 
 
+from . import savedtexts as _savedtexts  # noqa: E402
+TOOL_PURPOSE.update(_savedtexts.PURPOSE)
+
+
 def needs_asking(scopes: List[str]) -> List[str]:
     """The scopes in `scopes` that are not every run's by default."""
     return [s for s in (scopes or []) if s not in DEFAULT_SCOPES]
@@ -577,6 +581,10 @@ def needs_asking(scopes: List[str]) -> List[str]:
 # Connections Aaron added himself (gate/connections.py), merged into the dicts above in place.
 from . import connections as _connections  # noqa: E402
 _connections.apply()
+
+
+# Owner-only scopes whose tools are held to his own requests even if some scope list names them.
+OWNER_GATED_SCOPES = ("skills_read", "saved_texts_read", "saved_texts_write")
 
 
 def owner_gated_tools() -> List[str]:
@@ -591,7 +599,7 @@ def owner_gated_tools() -> List[str]:
         mac = set()
     out: List[str] = []
     for name, spec in SCOPES.items():
-        if name == "skills_read" or (spec.get("connection") in mac):
+        if name in OWNER_GATED_SCOPES or (spec.get("connection") in mac):
             out += [t for t in spec["tools"] if t not in out]  # type: ignore[union-attr]
     return out
 

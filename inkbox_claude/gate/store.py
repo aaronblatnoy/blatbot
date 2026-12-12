@@ -930,6 +930,53 @@ CREATE INDEX IF NOT EXISTS followups_due ON followups(status, due_at);
 """
 
 
+# Texts Aaron asked to keep word for word (gate/savedtexts.py). Created after the core schema on
+# both backends, like the timer table above, so the gate still starts if only this table fails.
+SAVED_TEXTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS saved_texts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL,
+  retired_at REAL
+);
+CREATE INDEX IF NOT EXISTS saved_texts_title ON saved_texts(retired_at, title);
+"""
+
+SAVED_TEXTS_SCHEMA_PG = """
+CREATE TABLE IF NOT EXISTS saved_texts (
+  id BIGSERIAL PRIMARY KEY,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at DOUBLE PRECISION NOT NULL,
+  updated_at DOUBLE PRECISION NOT NULL,
+  retired_at DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS saved_texts_title ON saved_texts(retired_at, title);
+"""
+
+# Words that say nothing about which saved text a message means.
+_SAVED_STOPWORDS = frozenset((
+    "the a an and or of to in on at for from with about that this these those what was were is are be been it its "
+    "my me you your our i we he him his she her they them their there here can could would should will just "
+    "please did does do done have has had how when where which who whom whose why not no yes any some all "
+    "text message sent send said saying wrote write written memory remember remembered saved save exact exactly "
+    "word wording one ones").split())
+
+
+def _saved_words(query: str) -> List[str]:
+    out: List[str] = []
+    for w in re.findall(r"\w+", str(query or "").lower()):
+        if len(w) >= 3 and w not in _SAVED_STOPWORDS and w not in out:
+            out.append(w)
+    return out
+
+
+def _saved_title_key(title: str) -> str:
+    return " ".join(str(title or "").split()).lower()
+
+
 class Store:
     def __init__(self, path: str):
         self._is_pg = is_postgres_target(path)
@@ -946,6 +993,7 @@ class Store:
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
         self.followups_available = True
+        self.saved_texts_available = True
         # The commander's two verified handles. Set once by the manager via
         # set_approver_handles() after it reads the environment/config; the
         # store itself never reads the environment and never logs these values.
@@ -1154,6 +1202,18 @@ class Store:
                 except Exception:
                     pass
                 logging.getLogger(__name__).warning("[gate] follow-up storage unavailable: %s", exc)
+            # Saved texts: a failure here must not stop the gate taking messages.
+            try:
+                self._db.executescript(SAVED_TEXTS_SCHEMA_PG if self._is_pg else SAVED_TEXTS_SCHEMA)
+                self._db.commit()
+                self.saved_texts_available = True
+            except Exception as exc:
+                self.saved_texts_available = False
+                try:
+                    self._db.rollback()
+                except Exception:
+                    pass
+                logging.getLogger(__name__).warning("[gate] saved-text storage unavailable: %s", exc)
             n_tasks = self._db.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"]
             n_fts = self._db.execute("SELECT COUNT(*) AS n FROM task_fts").fetchone()["n"]
         if n_fts < n_tasks:
@@ -5273,6 +5333,89 @@ class Store:
                 f"SELECT 1 FROM task_participants WHERE task_id=? AND key IN ({marks}) LIMIT 1", (task_id, *keys)
             ).fetchone()
         return bool(r)
+
+    # ---- saved texts (gate/savedtexts.py): exact wording, never clipped or reformatted ----
+
+    def _saved_row(self, r: Any) -> Dict[str, Any]:
+        return {"id": int(r["id"]), "title": r["title"], "text": r["text"],
+                "created_at": float(r["created_at"]), "updated_at": float(r["updated_at"]),
+                "retired_at": None if r["retired_at"] is None else float(r["retired_at"])}
+
+    def save_text(self, title: str, text: str, now: Optional[float] = None) -> Dict[str, Any]:
+        """Keep `text` exactly as given under `title`. The same title (spacing and case aside) already
+        holding other text retires that row and starts a new one, so the old wording is never lost;
+        the same title with the same text changes nothing. Returns the live row, plus `replaced_id`
+        (the row retired, or None) and `unchanged`."""
+        title = " ".join(str(title or "").split())
+        text = str(text if text is not None else "")
+        if not title:
+            raise ValueError("a saved text needs a title")
+        if not text.strip():
+            raise ValueError("a saved text needs text")
+        now = time.time() if now is None else float(now)
+        key = _saved_title_key(title)
+        with self._lock:
+            try:
+                live = [r for r in self._db.execute(
+                    "SELECT * FROM saved_texts WHERE retired_at IS NULL ORDER BY id").fetchall()
+                    if _saved_title_key(r["title"]) == key]
+                for r in live:
+                    if r["text"] == text:
+                        self._db.commit()
+                        out = self._saved_row(r)
+                        out.update(replaced_id=None, unchanged=True)
+                        return out
+                for r in live:
+                    self._db.execute("UPDATE saved_texts SET retired_at=? WHERE id=?", (now, int(r["id"])))
+                cur = self._db.execute(
+                    "INSERT INTO saved_texts(title,text,created_at,updated_at,retired_at) VALUES(?,?,?,?,NULL)",
+                    (title, text, now, now))
+                new_id = int(cur.lastrowid)
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return {"id": new_id, "title": title, "text": text, "created_at": now, "updated_at": now,
+                "retired_at": None, "replaced_id": int(live[-1]["id"]) if live else None, "unchanged": False}
+
+    def list_texts(self, include_retired: bool = False) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM saved_texts" + ("" if include_retired else " WHERE retired_at IS NULL")
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY updated_at DESC, id DESC").fetchall()
+        return [self._saved_row(r) for r in rows]
+
+    def get_text(self, text_id: int) -> Optional[Dict[str, Any]]:
+        """One saved text by id, retired ones included (so an old wording can still be read)."""
+        with self._lock:
+            r = self._db.execute("SELECT * FROM saved_texts WHERE id=?", (int(text_id),)).fetchone()
+        return self._saved_row(r) if r else None
+
+    def search_texts(self, query: str, limit: int = 10, strict: bool = False) -> List[Dict[str, Any]]:
+        """Live saved texts whose title or text holds the query's words (case-insensitive), title
+        matches first, then the most words matched, then the newest. `strict` is for a whole
+        message used as the query: a text must match in its title, or in its body on two words."""
+        words = _saved_words(query)
+        if not words:
+            return []
+        scored = []
+        for row in self.list_texts():
+            title, body = row["title"].lower(), row["text"].lower()
+            in_title = sum(1 for w in words if w in title)
+            in_body = sum(1 for w in words if w in body)
+            if in_title == 0 and in_body == 0:
+                continue
+            if strict and in_title == 0 and in_body < 2:
+                continue
+            scored.append((-in_title, -(in_title + in_body), -row["updated_at"], -row["id"], row))
+        scored.sort(key=lambda t: t[:4])
+        return [t[4] for t in scored[:max(1, int(limit))]]
+
+    def retire_text(self, text_id: int, now: Optional[float] = None) -> bool:
+        with self._lock:
+            cur = self._db.execute("UPDATE saved_texts SET retired_at=? WHERE id=? AND retired_at IS NULL",
+                                   (time.time() if now is None else float(now), int(text_id)))
+            self._db.commit()
+            return (cur.rowcount or 0) > 0
 
     def add_followup(self, *, task_id: int, request_id: int, chat_id: str,
                      requester: str, scopes: List[str], due_at: float, note: str) -> Tuple[Optional[int], List[Dict[str, Any]]]:
