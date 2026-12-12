@@ -47,6 +47,8 @@ class DecideState(TypedDict, total=False):
     p_actionable: float
     # the reply writer's outputs (DeepSeek)
     reply: Optional[str]
+    needs_owner: bool
+    owner_action: Optional[str]
     reply_verdict: Dict[str, Any]
     task_title: Optional[str]
     task_summary: Optional[str]
@@ -217,7 +219,8 @@ async def write_reply(state: DecideState, config: RunnableConfig) -> Dict[str, A
     picker = s.m.task_picker
     verdict = (await picker.judge_reply(reply=out.reply, message=state["message"])
                if out.reply and hasattr(picker, "judge_reply") else {})
-    return {"reply_verdict": verdict, "reply": out.reply, "task_title": out.task_title, "task_summary": out.task_summary,
+    return {"needs_owner": out.needs_owner or bool(verdict.get("needs_owner")),
+            "owner_action": out.owner_action, "reply_verdict": verdict, "reply": out.reply, "task_title": out.task_title, "task_summary": out.task_summary,
             "schedule": out.schedule, "schedule_command": out.schedule_command,
             "access_command": out.access_command}
 
@@ -341,7 +344,8 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
         # and the offer is not sent (the typing indicator shows the work).
         logger.info("[gate %s] reply offered to look it up; doing it instead", s.chat_id)
         state = await _act_instead(state, config)
-    out = RouterOutput(reply=state.get("reply"), task=state["task_choice"], task_title=state.get("task_title"),
+    out = RouterOutput(needs_owner=state.get("needs_owner", False), owner_action=state.get("owner_action"),
+                       reply=state.get("reply"), task=state["task_choice"], task_title=state.get("task_title"),
                        task_summary=state.get("task_summary"), schedule=state.get("schedule"),
                        schedule_command=state.get("schedule_command"),
                        access_command=state.get("access_command"),
@@ -377,6 +381,8 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
                                       action_task="(NOTE: no request has been created and none will run for this "
                                                   "message; do not say you are doing, submitting or checking anything. "
                                                   "Answer from what is known, or ask what is needed.)")
+        out.needs_owner = out.needs_owner or out2.needs_owner
+        out.owner_action = out.owner_action or out2.owner_action
         if out2.reply and not gm._promises_action(out2.reply):
             out.reply = out2.reply
         else:
@@ -412,6 +418,8 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
             s.m.store.set_task_summary(task["id"], out.task_summary)
     elif state["pick"] == "none" and not state["needs_action"]:
         out.task = None
+    if out.needs_owner and not s.is_approver() and out.request is None:
+        out.request = state.get("request")
     # _act_instead may attach a task late; hand it back so the caller does not crash.
     return {"out": out, "task": task}
 

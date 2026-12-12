@@ -819,6 +819,10 @@ class TaskPicker:
                                      "'let me check', 'submitting now', 'I'll look').",
                              "false": "It answers, asks, acknowledges, or offers ('want me to...?') without claiming "
                                       "work is underway."}},
+            "needs_owner": {"type": "noul", "instructions": {
+                "question": "Does the reply defer checking, deciding, disclosing or approving something to Aaron, including saying it is his to disclose or decide?"},
+                "criteria": {"true": "Aaron must give permission or decide, or the assistant says it will check with him.",
+                             "false": "No deferral to Aaron."}},
             "ack": {"type": "noul", "instructions": {
                 "question": "Is `draft_reply` ONLY a brief acknowledgement that work is underway, with no facts, no "
                             "answer and no question in it?"},
@@ -836,7 +840,8 @@ class TaskPicker:
         p1 = float((a.get("promises") or {}).get("noul") or 0.0)
         p2 = float((a.get("ack") or {}).get("noul") or 0.0)
         logger.info("reply judgment: p(promises)=%.2f p(ack)=%.2f", p1, p2)
-        return {"promises_action": p1 >= 0.5, "is_acknowledgement": p2 >= 0.5, "reason": "ok"}
+        return {"needs_owner": float((a.get("needs_owner") or {}).get("noul") or 0.0) >= 0.5,
+                "promises_action": p1 >= 0.5, "is_acknowledgement": p2 >= 0.5, "reason": "ok"}
 
     async def judge_actionable(self, *, message: str, history: List[Dict[str, Any]],
                                task: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

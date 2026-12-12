@@ -51,7 +51,8 @@ async def tap(manager, tap):
             await telegram.answer_tap(tap["id"], "Already handled.")
             return {"result": "already"}
         manager.store.set_setting(used, "1")
-        out = await manager.decide_request(req.id, action, actor="Aaron", source="telegram choice")
+        out = await manager.decide_request(req.id, action, actor="Aaron", source="telegram choice",
+                                           note=meta.get("owner_instruction", ""))
         done = bool(out.get("ok"))
     else:
         if req.state != "failed" or not wording.within_retry_window(req.updated_at, time.time()):
