@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 MAX_BULLETS = 5           # bullets kept at rest
 MAX_LINES = 8             # non-empty lines at rest: answer, quote, bullets, one spare
 MAX_CHARS = 700           # visible characters at rest
+FOLD_MIN = 200            # visible characters More must hide to be worth a button
 LINE_CHARS = 180          # about two lines on a phone; a longer paragraph is cut at a sentence
 MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
@@ -238,6 +239,10 @@ def shape(text: str, *, buttons: bool = False) -> Tuple[str, str]:
         kept.pop()
     rest = spaced("\n".join(kept))
     if not rest:
+        return full, ""
+    if dropped and _visible_len(full) - _visible_len(rest) < FOLD_MIN:
+        # Folding a few words behind More / Less costs a tap for nothing (Aaron 2026-12-12:
+        # "more / less was not necessary for like two words"): the whole reply goes as it is.
         return full, ""
     return rest, (full if dropped and full != rest else "")
 
