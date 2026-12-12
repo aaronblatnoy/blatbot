@@ -13,12 +13,44 @@ from test_gate import make_manager, approver_meta, telegram_meta
 from test_limithold import FakeManager, ask, LIMIT
 
 
+def test_a_reply_is_folded_only_when_egregiously_long_and_then_as_a_summary():
+    """Aaron, 2026-12-12: "if you're cutting off like one line it doesn't make sense"; "there
+    shouldn't be any 'cutoffs' when it's 'less'. just like a very executive summary. but if it's
+    not egregiously long it's not that deep"; "don't be too aggressive with it"."""
+    # The reply that prompted this: one 385-character paragraph was shown as 176 characters + More.
+    para = ("Still not built. Checked just now: brain.migreat.us doesn't resolve at all (DNS error), and none of "
+            "the 7 migreat repos has a viewer, a password gate or a PR that mentions one. The first attempt put "
+            "the change in migreat-backend instead of a new frontend repo, it failed there, and nothing has been "
+            "started since. No repo exists for it anywhere in the org yet.")
+    assert 350 < len(para) < 420
+    rest, full = replystyle.shape(para)
+    assert full == "" and replystyle.plain(rest) == para
+    assert not replystyle.prepare(para, 'telegram', {})[1].get('telegram_buttons')
+    # A list past the old five-bullet cap is not long: all of it shows.
+    source = 'Status.\n' + '\n'.join(f'• Entry {i}' for i in range(10))
+    rest, full = replystyle.shape(source)
+    assert full == "" and rest.count('•') == 10
+    # Egregiously long: folded, and what shows is whole sentences with nothing cut off.
+    long = ('<b>Migration</b>\nThe migration finished and every table matches. Two checks were slow. '
+            + ' '.join(f'Detail sentence number {i} about the run.' for i in range(12)) + '\n'
+            + '\n'.join(f'• Table {i}: rows match, indexes rebuilt, checks green' for i in range(20)))
+    rest, full = replystyle.shape(long)
+    shown = replystyle.plain(rest)
+    assert full and shown.startswith('Migration\n\nThe migration finished and every table matches.')
+    assert shown.endswith('.') and '…' not in shown and '•' not in shown
+    assert len(shown) <= replystyle.SUMMARY_CHARS + len('Migration') + 2
+    assert replystyle.plain(full).count('• Table') == 20
+    text, meta = replystyle.prepare(long, 'telegram', {})
+    assert meta['telegram_buttons'][-1] == [{'text': 'More', 'callback_data': replystyle.MORE_DATA}]
+
+
 def test_spacing_entities_and_nonblank_cap():
     source = '<b>Buyers tab</b>\nReady.\n' + '\n'.join(f'• Item {i}' for i in range(8))
     text, full = replystyle.shape(source)
     assert '\n\n' in text and '\nReady.\n\n' in text
-    assert len([s for s in text.splitlines() if s.strip()]) == 7  # header + answer + 5 bullets
-    assert full.count('•') == 8
+    # Ten short lines are not egregiously long: header, answer and all eight bullets, no More.
+    assert len([s for s in text.splitlines() if s.strip()]) == 10 and text.count('•') == 8
+    assert full == ""
     plain, entities = replystyle.entities(text)
     assert plain.startswith('Buyers tab\n\nReady.')
     assert entities[0] == {'type': 'bold', 'offset': 0, 'length': 10}
@@ -293,7 +325,7 @@ def test_failed_transport_does_not_eat_retry(tmp_path, monkeypatch):
 
 
 def test_more_keeps_action_buttons(tmp_path, monkeypatch):
-    text, meta = replystyle.prepare('Status.\n' + '\n'.join(f'• Entry {i}' for i in range(8)) +
+    text, meta = replystyle.prepare('Status.\n' + '\n'.join(f'• Entry {i} ' + 'word ' * 12 for i in range(20)) +
                                     "\nWant me to start the MVP slice?", 'telegram', {})
     manager = SimpleNamespace(approver_telegram_id='42', store=SimpleNamespace(
         outbox_by_provider_id=lambda _: {'meta_json': json.dumps(meta)}))
@@ -317,11 +349,16 @@ def test_dedupe_uses_transport_chat_not_internal_alias(tmp_path):
     assert len(sent) == 1
 
 
-def test_multiline_quote_cannot_bypass_nonblank_line_cap():
+def test_a_quote_is_never_cut_and_only_a_long_reply_folds():
+    """Was test_multiline_quote_cannot_bypass_nonblank_line_cap (a 12-line quote cut to fit 8
+    lines). Thirteen lines are not egregiously long, so the quote shows whole."""
     source = '<b>Update</b>\n<blockquote>' + '\n'.join(['word'] * 12) + '</blockquote>'
     rest, full = replystyle.shape(source)
-    assert len([line for line in rest.splitlines() if line.strip()]) <= 8
-    assert '<blockquote>' in rest and full
+    assert full == "" and '<blockquote>' in rest and rest.count('word') == 12
+    # A long quote with nothing shorter to say in its place is sent whole, not cut.
+    source = '<b>Update</b>\n<blockquote>' + '\n'.join(['word word word word word'] * 60) + '</blockquote>'
+    rest, full = replystyle.shape(source)
+    assert full == "" and rest.count('word') == 300
 
 
 def test_unconfirmed_media_is_not_completion_proof(tmp_path, monkeypatch):
