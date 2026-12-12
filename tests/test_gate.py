@@ -133,7 +133,7 @@ def test_stranger_request_goes_to_aaron_and_waits(tmp_path):
     assert len(approver_msgs) == 1
     text = approver_msgs[0][1]
     assert text.startswith("Answer Cand Idate — Book chat")
-    assert len(text) <= 400
+    assert "can we do tue 6pm?" in text and gm.schedprop.short_labels(["calendar", "email_send"]) in text
     assert "↩ Cand Idate: can we do tue 6pm?" in text and "Say" not in text
     assert not re.search(r"via |Where:", text) and not re.search(r"(?m)^#\d+ yes", text)
     sender_msgs = [x for x in sent if x[2] == "email"]
@@ -185,7 +185,8 @@ def test_aaron_edit_reshows_then_runs_edited(tmp_path):
         await m.get("aaron").handle_inbound(f"#{rid} edit: P2 instead", "imessage", approver_meta())
         assert m.store.get_request(rid).prompt.endswith("--- AARON'S INSTRUCTIONS ---\nP2 instead")
         assert "q" in m.store.get_request(rid).prompt  # the source message is kept
-        assert any("↩ Cand Idate: q" in x[1] and len(x[1]) <= 400 for x in sent if x[2] == "imessage")
+        assert any("revised" in x[1] and "P2 instead" in x[1] and "↩ Cand Idate: q" in x[1]
+                   for x in sent if x[2] == "imessage")
         assert "P2 instead" in m.store.get_request(rid).prompt
         await m.get("aaron").handle_inbound(f"#{rid} yes", "imessage", approver_meta())
         await asyncio.sleep(0.05)
@@ -2657,9 +2658,9 @@ def test_edit_single_pending_revises_without_running(tmp_path, command):
     revised = m.store.get_request(req.id)
     assert revised.state == "pending" and revised.revision == 1
     assert revised.prompt.endswith(command.split(":", 1)[1].strip())
-    assert sent[-1][1].startswith("Answer Sarah Kim — Move Thursday")
+    assert "revised" in sent[-1][1] and "With your change:" in sent[-1][1]
+    assert sent[-1][1].startswith("Answer Sarah Kim, revised — Move Thursday")
     assert "↩ Sarah Kim: hey can we push the meeting to 4" in sent[-1][1]
-    assert len(sent[-1][1]) <= 400
     assert m.executor.ran == []
 
 

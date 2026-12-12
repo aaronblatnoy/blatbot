@@ -150,7 +150,7 @@ def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailb
     assert '<b>x</b>' not in html
     assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
     full = askcard.full_text(text)
-    assert 'Plain <b>x</b>' not in full and ARGS['body'] in full
+    assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(full) and ARGS['body'] in full
 
 
 def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypatch):
@@ -229,8 +229,9 @@ def test_imessage_ask_gets_a_short_quoted_block(manager, mailbox):
     req, text = parked(manager)
     im, markup = askcard.deliverable(text, req.id, 'imessage')
     assert markup is None and QS not in im and QE not in im
-    assert im.startswith('Email dana@example.org') and len(im) <= askcard.CARD_REST_LIMIT
-    assert '↩ Dana Whitfield: Review the outline: Yes we accept.' in im
+    head, _, trig = im.partition('\n\n↩ Dana Whitfield')
+    assert head.startswith('Email dana@example.org') and ARGS['body'] in head
+    assert 'Yes we accept.' in trig and len(trig) < askcard.QUOTE_PLAIN + 160
     assert not re.search(r'(?m)^#\d+ yes', im)
 
 
@@ -299,7 +300,7 @@ def test_dry_render_reads_the_email_for_an_older_ask_and_saves_nothing(manager, 
     assert '↩ Dana Whitfield: Review the outline' in out['telegram']
     assert len(out['telegram']) <= askcard.CARD_REST_LIMIT
     assert QS not in out['telegram'] and out['buttons']
-    assert '↩ Dana Whitfield: Review the outline: Hi Aaron,' in out['imessage']
-    assert len(out['imessage']) <= askcard.CARD_REST_LIMIT
+    assert '<i>↩ Dana Whitfield: Review the outline' in out['telegram_html'] and 'Tue 12/8 9:14 PM</i>' in out['telegram_html']
+    assert 'Hi Aaron,' in out['imessage']
     assert json.dumps(manager.store.get_request(req.id).status, sort_keys=True) == before
     assert manager.send_to_approver.call_count == sends

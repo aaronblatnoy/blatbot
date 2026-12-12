@@ -67,9 +67,9 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
     assert lines[:9] == ['📧 dana@example.org', '', 'Re: Review the outline', 'cc team@example.org', '',
                          'The outline looks good.', '', 'Best,', 'Aaron']
-    assert 'Could you review it today?' not in askcard.full_text(text)
     assert lines[9] == ''
-    assert lines[10].startswith('↩ Dana Whitfield')
+    assert lines[10].startswith('↩ Dana Whitfield: Review the outline')
+    assert 'Could you review it today?' in '\n'.join(lines[10:])
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
@@ -173,11 +173,12 @@ def test_why_comes_from_the_run_when_it_states_it(manager):
     text = manager.send_to_approver.call_args.args[0]
     # The card quotes the email that triggered it instead of the run's sentence; the sentence is
     # shown only on a card with no trigger (Aaron, 2026-12-10: no "Why:" paraphrase).
-    assert 'Why' not in text and 'Could you review it today?' not in askcard.full_text(text)
+    assert 'Why' not in text and 'Could you review it today?' in text
     assert 'The outline looks good.' in text
     no_trigger = SimpleNamespace(id=5, status={'confirm': {}}, original_message='Nobody asked for this.')
     card = asyncio.run(askcard.held_card(None, no_trigger, {'tool': WRITE, 'args': ARGS, 'why': held['why']}))
-    assert 'The outline looks good.' in card and 'Why:' not in card
+    assert 'Dana asked for review today (her email, 12/8). Calendar is free.' in card and 'Why:' not in card
+    assert 'The outline looks good.' in card
 
 
 def test_prepare_prompt_asks_for_the_why():
@@ -199,12 +200,12 @@ def test_why_falls_back_to_the_item_and_the_runs_reads(manager):
 def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
-    assert telegram.visible(tg) == 'email → dana@example.org' and 'yes / no' not in tg
-    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit']
+    assert telegram.visible(tg) == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
     im, none = askcard.deliverable(text, 9, 'imessage')
-    assert im == 'email → dana@example.org' and none is None
+    assert im == ownertext.unfold(text) and none is None
     q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
-    assert q == 'Dana asked a question.' and markup is None
+    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['More']
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
