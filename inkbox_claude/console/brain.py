@@ -44,7 +44,9 @@ def episodes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
         found = E.of_fact(store, str(query.get("fact") or ""))
         return {"episodes": [_row(e, index) for e in found], "next": ""}
     if q and str(query.get("meaning") or "") in ("1", "true", "yes"):
-        found = E.by_meaning(store, q, limit=limit)
+        from ..gate import brainreads
+        with brainreads.reading("recall", skip=True):   # the owner looking from the console is nobody's read
+            found = E.by_meaning(store, q, limit=limit)
         return {"episodes": [_row(e, index) for e in found], "next": ""}
     page = E.find(store, q=q, person=str(query.get("person") or "")[:120], chat=str(query.get("chat") or "")[:120],
                   since=query.get("since"), until=query.get("until"), cursor=query.get("cursor"), limit=limit)

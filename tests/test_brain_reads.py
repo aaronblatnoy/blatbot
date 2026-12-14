@@ -89,3 +89,10 @@ def test_the_console_shows_who_a_fact_was_shown_to_without_chat_keys(world, audi
             seen = await (await c.get("/console/api/memory/viewas?kind=chat&id=" + got["reads"][0]["chat"] + "&q=club")).json()
             assert seen["facts"][0]["shown"] == 1
     asyncio.run(go())
+
+
+def test_a_meaning_search_from_the_console_is_nobodys_read(world, audit):
+    from inkbox_claude.console import brain
+    store, people, facts = world
+    brain.episodes(store, {"q": "club", "meaning": "1"})
+    assert brainreads.shown([f["uuid"] for f in facts]) == {}
