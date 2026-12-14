@@ -79,7 +79,7 @@ def test_each_write_is_its_own_card_naming_its_sibling(manager):
     assert len(texts) == 2
     assert askcard.telegram_visible(texts[0]).startswith('Reply to Dana Whitfield') and not re.search(r'(?m)^#\d+ yes', texts[0])
     assert 'Approve with the invite card.' in texts[0] and 'The invite card waits on this one.' in texts[0]
-    assert askcard.telegram_visible(texts[1]).startswith('Calendar casey@example.org') and not re.search(r'(?m)^#\d+ yes', texts[1])
+    assert askcard.telegram_visible(texts[1]).startswith('Invite casey@example.org to ') and not re.search(r'(?m)^#\d+ yes', texts[1])
     assert 'Why' not in texts[1] and 'Dana Whitfield' in texts[1]          # the trigger, not the run's sentence
     assert 'Approve with the email card.' in texts[1]
     assert 'It needs the email card to go out first, and is withdrawn if that one is rejected.' in texts[1]

@@ -495,12 +495,20 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             if title:
                 fields.append(title)
             fields.append(f"answer: {word}")
-            return {"kind": "calendar", "who": who, "fields": fields, "content": ""}
+            # The headline's slots (cardtemplates): what he answers, to which event, from whom.
+            return {"kind": "calendar", "who": who, "fields": fields, "content": "", "title": title,
+                    "answer": {"accept": "Accept", "decline": "Decline", "maybe": "Answer maybe to"}.get(word, "Answer"),
+                    "person": "" if who == "the organizer" else who}
         if action in ("delete", "cancel"):
             if known_when:
                 fields.append(ownertext.one_line(known_when))
-            return {"kind": "calendar", "who": "cancel " + (title or "the event"), "fields": fields, "content": ""}
+            return {"kind": "calendar", "who": "cancel " + (title or "the event"), "fields": fields, "content": "",
+                    "title": title, "when": [ownertext.one_line(known_when)] if known_when else []}
         who = _names(args.get("attendees") or args.get("attendee_emails"), limit=5) or "your calendar"
+        people = [n or a for n, a in _addresses(args.get("attendees") or args.get("attendee_emails"))][:5]
+        start = args.get("start_time") or args.get("start")
+        starts = when_text(start) if start else ""
+        when = [starts, starts.rsplit(" ", 2)[0] if starts.count(" ") >= 2 else ""] if starts else []
         if title:
             fields.append(title)
         span = _span(args.get("start_time") or args.get("start"), args.get("end_time") or args.get("end"))
@@ -513,7 +521,8 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             fields.append("Meet: " + ("yes" if meet else "no"))
         if action == "update":
             fields.append("changes the existing event")
-        return {"kind": "calendar", "who": who, "fields": fields, "content": text_of("description")}
+        return {"kind": "calendar", "who": who, "fields": fields, "content": text_of("description"), "title": title,
+                "when": when, "people": ", ".join(p for p in people if p)}
 
     # --- coursework ------------------------------------------------------------------------
     from . import schoolwork
@@ -1973,58 +1982,24 @@ def lift_options(text: str) -> Tuple[str, list]:
     return head, [ownertext.one_line(item, 80) for _, item in found]
 
 
-def action_verb(req: Any = None, text: str = "") -> str:
-    text = telegram_visible(text)
+def action_verb(req: Any = None, text: str = "", *, held: bool = False) -> str:
+    """The label of the button that says yes: fixed by the card's kind (cardtemplates.TEMPLATES), never
+    matched from words in a tool's name. A card with no request to read takes its kind from its own
+    headline's fixed opening words."""
+    from . import cardtemplates
+    if req is None:
+        return cardtemplates.verb(cardtemplates.kind_from_headline(telegram_visible(text)))
     status = getattr(req, "status", None) or {}
-    if status.get("confirm_start"):
-        return "Go"
-    if status.get("access_request") or (status.get("ask") or {}).get("kind") == "permission":
-        return "Allow"
-    if status.get("owner_deferral"):
-        # Someone else's ask he is asked to allow: answering them (or, for their roles, sharing them).
-        return "Share" if status["owner_deferral"].get("permissions") else "Answer"
     call = status.get("confirm") or {}
-    tool = str(call.get("tool") or "").lower()
-    action = str((call.get("args") or {}).get("action") or "").lower()
-    if any(w in tool for w in ("delete", "remove")) or action in ("delete", "cancel"):
-        return "Delete" if action != "cancel" else "Cancel"
-    if mail_draft(tool):
-        return "Save draft"      # a draft in his own mailbox: nothing is sent
-    if "post" in tool:
-        return "Post"
-    if "share" in tool:
-        return "Share"
-    if "update" in tool or "edit" in tool or action in ("update", "edit"):
-        return "Update"
-    if status.get("held_message") or any(w in tool for w in ("send", "reply", "email")) or (
-            "message" in tool and _says_to_someone(call)):
-        return "Send"
-    if "event" in tool or "book" in tool:
-        return "Book"
-    if "merge" in tool:
-        return "Merge"
-    if "submit" in tool:
-        return "Submit"
-    if "build" in tool or "code_change" in tool:
-        return "Build"
-    if not tool and re.match(r"^(?:Email|Telegram|Text|WhatsApp|Reply to|Forward to)\b", text, re.I):
-        return "Send"
-    if not tool and re.search(r"\b(?:build|create|implement)\b", str(getattr(req, "summary", "") or text), re.I):
-        return "Build"
-    return "Run"
-
-
-def _recipients_of(args: Dict[str, Any]) -> List[str]:
-    from .jevagent import recipients_of as _recipients
-    return _recipients(args or {})
-
-
-def _says_to_someone(call: Dict[str, Any]) -> bool:
-    """Whether a held call with "message" in its name puts words in front of someone: a tool that
-    reads messages (a page's console messages, a chat's messages) is not a send, so its card is
-    never headed "Send" (2026-12-14: a read of a console was headed "Send")."""
-    from .jevagent import is_outbound_message
-    return is_outbound_message(str(call.get("tool") or ""), call.get("args") or {})
+    tool = str(call.get("tool") or "")
+    args = call.get("args") or {}
+    d = describe(req, tool, args, about=call.get("about")) if tool else None
+    kind = cardtemplates.kind_of(req, call, d)
+    if kind == "request" and held:
+        # A held card laid out for a call its request does not hold (a preview of a prepared step): the
+        # card's own headline, which its template wrote, says its kind.
+        kind = cardtemplates.kind_from_headline(telegram_visible(text))
+    return cardtemplates.verb(kind, cardtemplates.generic_slots(tool, args) if kind == "tool" else None)
 
 
 # An ask he edited carries his words under this marker in its prompt (manager.decide_request).
@@ -2054,7 +2029,11 @@ _BUTTON_WORD_RE = re.compile(r"\s+(?:button|link)$", re.I)
 
 
 def step_headline(tool: Any, args: Any, phrase: Any = "") -> str:
-    """The headline of a held step no card layout knows, in a few plain words: "Click Send Reset Link",
+    """No card uses this any more: a browser step's headline is cardtemplates.web_headline and any other
+    call's is the generic pattern (cardtemplates.generic_headline). Kept for its pinned test until the
+    owner decides on it.
+
+    The headline of a held step no card layout knows, in a few plain words: "Click Send Reset Link",
     "Type the email address", "Open example.org". Built from the call's own input where it gives the
     thing acted on, else from the verb phrase of the step's own sentence ("I would click ... to ..."),
     else from the tool's action in words ("List deployments"). Never a value it types, never "Run"."""
@@ -2091,17 +2070,6 @@ def step_headline(tool: Any, args: Any, phrase: Any = "") -> str:
     return (words[:1].upper() + words[1:]) if words else ""
 
 
-def _with_detail(prefix: str, *details: str) -> str:
-    """`prefix — detail` with the first of `details` that fits whole within HEADLINE_MAX; just
-    `prefix` when none does. A detail is never cut to fit."""
-    prefix = " ".join(str(prefix or "").split())
-    for detail in details:
-        detail = " ".join(str(detail or "").split())
-        if detail and len(f"{prefix} — {detail}") <= HEADLINE_MAX:
-            return f"{prefix} — {detail}"
-    return prefix
-
-
 def _one_line_only(text: str) -> str:
     """The text when it is one line (its whole self, a whole phrase), else ""."""
     lines = [ln for ln in str(text or "").splitlines() if ln.strip()]
@@ -2109,107 +2077,110 @@ def _one_line_only(text: str) -> str:
 
 
 def headline(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -> str:
-    """The card's first line: the verb or kind, who it reaches, then " — " and what it is, only
-    when that is a whole phrase that fits: an email's subject, a calendar or merge's fields, an
-    agent's first sentence, a message that is one short line. When the natural detail does not fit
-    whole the headline goes without it (the words are right under it); never a sentence cut at a
-    length. A card re-sent after his edit says so: ✏️ on a held draft, "revised" on a plain ask."""
-    from . import cleantext, wording
-    call = confirm or (getattr(req, "status", None) or {}).get("confirm") or {}
+    """The card's first line, from its kind's template (cardtemplates.TEMPLATES): the kind's own verb,
+    then what it acts on and who it reaches, then " — " and what it is only when that is a whole phrase
+    that fits (an email's subject is its own line, never up here). Every slot is filled from the held
+    call, the request or the card's own words, never cut; a template no slot can fill comes back with
+    its empty slot showing, and the check where the card is laid out (render_card) rebuilds it from the
+    generic pattern. A card re-sent after his edit says so: ✏️ on a held draft, "revised" on a plain ask."""
+    kind, slots = template_slots(req, text, confirm, manager=manager)
+    if not kind:
+        return cleantext_line(text)
+    from . import cardtemplates
+    out = cardtemplates.fill(kind, slots)
+    if not out:
+        out = cardtemplates.TEMPLATES[kind].headline[0].replace("{edited}", "").replace("{revised}", "")
+    return " ".join(out.split())
+
+
+def cleantext_line(text: str) -> str:
+    """A card with no request to read: its own first line (a preview, an older caller)."""
+    from . import cleantext
+    return cleantext.clean_text(telegram_visible(text)).splitlines()[0] if str(text or "").strip() else "Request"
+
+
+def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = None) -> Tuple[str, Dict[str, Any]]:
+    """(the card's template kind, the values of its headline's slots), from the held call (describe), the
+    request's status and the card's own words. ("", {}) for a card with no request to read."""
+    from . import cardtemplates, cleantext, wording
+    if req is None:
+        return "", {}
+    status = getattr(req, "status", None) or {}
+    call = confirm or status.get("confirm") or {}
+    tool = str(call.get("tool") or "")
     args = call.get("args") or {}
-    d = describe(req, call.get("tool") or "", args, manager=manager, about=call.get("about")) if call.get("tool") else None
+    d = describe(req, tool, args, manager=manager, about=call.get("about")) if tool else None
+    kind = cardtemplates.kind_of(req, call, d)
     edited = revised(req)
-    if d:
-        kind = {"email": "Email", "text": "Text", "message": "Message", "agent": "Build"}.get(d["kind"], str(d["kind"]).title())
-        if d.get("draft"):
-            kind = "Draft"
+    mark = " ✏️" if edited else ""
+    revised_mark = ", revised" if edited else ""
+    name = wording.work_name(getattr(req, "summary", "")) if getattr(req, "summary", "") else ""
+    if d and kind != "held message":
         who = cleantext.clean_text(d.get("who") or "")
-        prefix = f"{kind} {who}" + (" ✏️" if edited else "")
-        subject = cleantext.clean_text(args.get("subject") or "")
         content = cleantext.clean_text(_unmark(d.get("content") or ""))
         content = re.sub(r"<[^>]+>", "", content)
         concrete = next((line.strip() for line in content.splitlines() if line.strip() and
-                         not re.match(r"^(?:hi|dear|hey|hello)\b", line.strip(), re.I)
-                         # an email's own salutation line ("Dana,") is not what it says
-                         and not (d["kind"] == "email" and re.match(r"^[^\s,.!?:;]+(?: [^\s,.!?:;]+){0,3},$",
-                                                                     line.strip()))), "")
+                         not re.match(r"^(?:hi|dear|hey|hello)\b", line.strip(), re.I)), "")
         fields = [cleantext.clean_text(f) for f in d.get("fields") or [] if f]
-        message = d["kind"] in _MESSAGE_KINDS and d["kind"] != "email" and bool(content.strip())
-        if d["kind"] == "email":
-            # The owner's rule (2026-12-12): "Reply to <name>", then the subject, then the body.
-            # What it is and to whom, by name; nothing else up here (the subject is its own line).
-            kind = {"reply": "Reply to", "forward": "Forward to"}.get(d.get("email_kind"), "Email")
-            if d.get("draft"):
-                kind = {"reply": "Draft reply to", "forward": "Draft forward to"}.get(d.get("email_kind"), "Draft to")
-            name = cleantext.clean_text(d.get("to_name") or "") or who
-            return " ".join((f"{kind} {name}" + (" ✏️" if edited else "")).split())
-        if d["kind"] in ("school", "calendar", "merge"):
-            # As many of its fields as fit, each whole.
-            details = [", ".join(fields[:n]) for n in range(len(fields), 0, -1)] + [concrete]
-        elif d["kind"] == "agent":
-            first = first_sentence(content)
-            details = [] if who.rstrip(".") == first.rstrip(".") else [first]
-        elif message:
-            # A message is whole right under this line: up here only when it is one line, all of it.
-            details = [_one_line_only(content)]
-        else:
+        joined = [", ".join(fields[:n]) for n in range(len(fields), 0, -1)]
+        if kind.startswith("email"):
+            # The owner's rule (2026-12-12): "Reply to <name>"; the subject is its own line under it.
+            return kind, {"person": cleantext.clean_text(d.get("to_name") or "") or who, "edited": mark}
+        if kind == "message":
+            return kind, {"channel": cardtemplates.MESSAGE_CHANNELS.get(str(d["kind"]), "Message"), "person": who,
+                          "line": _one_line_only(content), "edited": mark}
+        if kind == "post":
+            return kind, {"place": who, "line": _one_line_only(content), "edited": mark}
+        if kind == "reaction":
+            return kind, {"emoji": content.strip(), "person": who, "edited": mark}
+        if kind.startswith("calendar"):
+            return kind, {"title": cleantext.clean_text(d.get("title") or ""), "when": d.get("when") or [],
+                          "people": cleantext.clean_text(d.get("people") or ""), "answer": d.get("answer") or "Answer",
+                          "person": cleantext.clean_text(d.get("person") or ""), "edited": mark}
+        if kind == "merge":
+            return kind, {"repo": who, "change": joined + [concrete], "edited": mark}
+        if kind == "agent":
+            target = cleantext.clean_text(str(args.get("repo") or args.get("target") or "").strip())
+            return kind, {"target": target, "work": first_sentence(str(args.get("brief") or "").strip()),
+                          "edited": mark}
+        if kind == "school":
+            return kind, {"work": fields[0] if fields else "", "course": who,
+                          "due": [", ".join(fields[1:n]) for n in range(len(fields), 1, -1)], "edited": mark}
+        if kind == "submit":
             details = [concrete, first_sentence(concrete)]
-        if not any(details) and d["kind"] != "agent" and not message:
-            details = [", ".join(fields), wording.work_name(getattr(req, "summary", ""))]
-        raw = _with_detail(prefix, *details)
-    elif req is not None:
-        access = (getattr(req, "status", None) or {}).get("access_request") or {}
-        if access:
-            from . import schedprop
-            who = cleantext.clean_text(getattr(req, "sender_name", "") or "")
-            labels = schedprop.short_labels(access.get("uncovered") or access.get("scopes") or [])
-            why = cleantext.clean_text(access.get("why") or "")
-            return _with_detail("Access" + (" for " + who if who else ""),
-                                f"{labels}: {why}" if why else labels, labels)
-        held = (getattr(req, "status", None) or {}).get("held_message") or {}
-        if held:
-            words = cleantext.clean_text(held.get("text") or held.get("body") or "")
-            raw = _with_detail("Message " + cleantext.clean_text(held.get("label") or ""), _one_line_only(words))
-        elif call and call.get("tool") and (action_verb(req) == "Run" or (action_verb(req) == "Send" and not (
-                _recipients_of(args) or cleantext.clean_text(args.get("name") or args.get("title") or "")))):
-            # Also a held send that names nobody: "Send" alone says neither what goes nor to whom.
-            # A step no layout knows, with no verb of its own: what it does to what, never "Run"
-            # alone, never "Run — <the value it types>" (step_headline).
-            body = str(text or "").partition(ownertext.TRIGGER)[0]
-            blocks = [b for b in cleantext.clean_text(telegram_visible(body)).split("\n\n") if b.strip()]
-            under = blocks[0].partition("\n")[2] if blocks else ""
-            under = under if under.strip() else (blocks[1] if len(blocks) > 1 else "")
-            raw = (step_headline(call.get("tool"), args, under) or wording.work_name(getattr(req, "summary", ""))) \
-                + (" ✏️" if edited else "")
-        elif call:
-            recipient = cleantext.clean_text(args.get("to") or args.get("name") or args.get("title") or "")
-            prefix = f"{action_verb(req)} {recipient}".strip() + (" ✏️" if edited else "")
-            arg = cleantext.clean_text(args.get("subject") or args.get("text") or args.get("body") or args.get("brief") or "")
-            if arg:
-                details = [_one_line_only(arg), first_sentence(arg)]
-            else:
-                # The card's own words under its first line (a phrased call), when they are one whole line.
-                body = str(text or "").partition(ownertext.TRIGGER)[0]
-                blocks = [b for b in cleantext.clean_text(telegram_visible(body)).split("\n\n") if b.strip()]
-                under = blocks[0].partition("\n")[2] if blocks else ""
-                under = under if under.strip() else (blocks[1] if len(blocks) > 1 else "")
-                details = [re.sub(r"^I would\s+", "", _one_line_only(under), flags=re.I)]
             if not any(details):
-                details = [wording.work_name(getattr(req, "summary", ""))]
-            raw = _with_detail(prefix, *details)
-        elif (getattr(req, "status", None) or {}).get("owner_deferral"):
-            raw = deferral_headline(req, manager) + (", revised" if edited else "")
-        else:
-            raw = wording.work_name(getattr(req, "summary", ""))
-            mark = ", revised" if edited else ""
-            if manager is not None and not manager._asked_by_owner(req):
-                who = manager._ask_who(req)
-                raw = _with_detail(f"Answer {who}{mark}", raw)
-            else:
-                raw += mark
-    else:
-        raw = cleantext.clean_text(telegram_visible(text)).splitlines()[0] if text else "Request"
-    return " ".join(raw.split())
+                details = [", ".join(fields), name]
+            return kind, {"work": who, "detail": details, "edited": mark}
+        if kind == "data change":
+            return kind, {"what": who, "connection": cardtemplates.connection_title(tool), "edited": mark}
+    if kind == "access":
+        from . import schedprop
+        access = status.get("access_request") or {}
+        return kind, {"person": cleantext.clean_text(getattr(req, "sender_name", "") or ""),
+                      "scopes": schedprop.short_labels(access.get("uncovered") or access.get("scopes") or []),
+                      "why": cleantext.clean_text(access.get("why") or "")}
+    if kind == "held message":
+        held = status.get("held_message") or {}
+        words = cleantext.clean_text(held.get("text") or held.get("body") or "")
+        return kind, {"person": cleantext.clean_text(held.get("label") or ""), "line": _one_line_only(words),
+                      "edited": mark}
+    if kind in ("web", "page read"):
+        slots = cardtemplates.web_slots(tool, args)
+        slots["edited"] = mark
+        return kind, slots
+    if kind == "tool":
+        slots = cardtemplates.generic_slots(tool, args)
+        slots["edited"] = mark
+        return kind, slots
+    if kind in ("deferral", "roles"):
+        return kind, {**deferral_slots(req, manager), "revised": revised_mark}
+    if kind == "start":
+        return kind, {"request": name}
+    # A plain ask (his own request, or someone else's): what was asked, and who asked when it is not him.
+    person = ""
+    if manager is not None and not manager._asked_by_owner(req):
+        person = manager._ask_who(req)
+    return kind, {"person": person, "request": name, "revised": revised_mark}
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -2224,10 +2195,9 @@ def thin_name(name: Any) -> bool:
     return len(words) < 3 or bool(_DANGLING_RE.search(str(name or "").strip()))
 
 
-def deferral_headline(req: Any, manager: Any = None) -> str:
-    """A deferral's headline: what he would allow and for whom. "Answer Sam Rivera — <what they
-    asked>", or, when their words are too thin to name anything, who asks and where:
-    "Answer Sam Rivera in Weekend Hikers". A permissions question: "Share roles with Sam Rivera"."""
+def deferral_slots(req: Any, manager: Any = None) -> Dict[str, str]:
+    """A deferral's headline slots: who asks, the group they asked in, and what they asked, only when
+    their words name something (thin_name: a fragment like "That was for" names nothing)."""
     from . import cleantext, wording
     d = (getattr(req, "status", None) or {}).get("owner_deferral") or {}
     who = group = ""
@@ -2240,14 +2210,17 @@ def deferral_headline(req: Any, manager: Any = None) -> str:
                                                                        getattr(req, "sender", "")))
     group = cleantext.clean_text(group or (d.get("chat") if d.get("chat") not in (None, "", d.get("who"), "Direct chat")
                                            else ""))
-    place = f" in {group}" if group else ""
-    if d.get("permissions"):
-        return f"Share roles with {who}{place}"
     name = wording.work_name(getattr(req, "summary", "")) if getattr(req, "summary", "") else ""
-    if not name or thin_name(name):
-        return f"Answer {who}{place}"
-    named = _with_detail(f"Answer {who}", name)
-    return named if " — " in named else f"Answer {who}{place}"
+    return {"person": who, "place": group, "request": "" if not name or thin_name(name) else name}
+
+
+def deferral_headline(req: Any, manager: Any = None) -> str:
+    """A deferral's headline (cardtemplates "deferral" / "roles"): "Answer Sam Rivera — <what they
+    asked>", or, when their words are too thin to name anything, "Answer Sam Rivera in Weekend Hikers";
+    a permissions question: "Share roles with Sam Rivera in Weekend Hikers"."""
+    from . import cardtemplates
+    kind = "roles" if ((getattr(req, "status", None) or {}).get("owner_deferral") or {}).get("permissions") else "deferral"
+    return cardtemplates.fill(kind, deferral_slots(req, manager))
 
 
 def _blocks(card: str) -> Tuple[str, List[Tuple[str, bool]]]:
@@ -2334,21 +2307,22 @@ def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = Tr
     (decide=False) has no verb or Skip. An email card that can be put in his drafts as held
     (draft=True, offers_draft) has Draft right after the verb (Send / Draft / Skip / Edit), and its
     buttons go ROW_MAX to a row, the rest on the next row in the same order."""
+    from .cardtemplates import ALWAYS, DRAFT, EDIT, HIDE, SKIP
     row = []
     if decide:
         row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"}]
         if draft:
             # The owner's rule (2026-12-12): Draft is an option for emails.
-            row.append({"text": "Draft", "callback_data": f"ask:{int(rid)}:draft"})
-        row.append({"text": "Skip", "callback_data": f"ask:{int(rid)}:no"})
+            row.append({"text": DRAFT, "callback_data": f"ask:{int(rid)}:draft"})
+        row.append({"text": SKIP, "callback_data": f"ask:{int(rid)}:no"})
         if edit:
-            row.append({"text": "Edit", "callback_data": f"ask:{int(rid)}:edit"})
+            row.append({"text": EDIT, "callback_data": f"ask:{int(rid)}:edit"})
         if always:
             # Remembers this tool and kind of call, or this kind of message to exactly these people
             # (alwaysrules.py); never offered for merges, deploys, deletes, access, spending or settings.
-            row.append({"text": "Always allow", "callback_data": f"ask:{int(rid)}:always"})
+            row.append({"text": ALWAYS, "callback_data": f"ask:{int(rid)}:always"})
     if more:
-        row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == 'Hide' else 'more'}"})
+        row.append({"text": more, "callback_data": f"ask:{int(rid)}:{'less' if more == HIDE else 'more'}"})
     if draft and decide:
         return [row[i:i + ROW_MAX] for i in range(0, len(row), ROW_MAX)]
     return [row] if row else []
@@ -2375,13 +2349,14 @@ def offers_draft(req: Any) -> bool:
 
 def toggled(markup: Any, *, opened: bool, label: str) -> list:
     """The same buttons with the More button swapped for Hide (opened) or back."""
+    from . import cardtemplates
     out = []
     for row in markup or []:
         new_row = []
         for b in row:
             m = _DATA_RE.match(str(b.get("callback_data") or ""))
             if m and m.group(2) in ("more", "less"):
-                b = {"text": "Hide" if opened else label,
+                b = {"text": cardtemplates.HIDE if opened else label,
                      "callback_data": f"ask:{m.group(1)}:{'less' if opened else 'more'}"}
             new_row.append(b)
         out.append(new_row)
@@ -2401,7 +2376,8 @@ def fold(text: str) -> Tuple[str, str]:
 
 
 def more_label(rest: str = "") -> str:
-    return "More"
+    from .cardtemplates import MORE
+    return MORE
 
 
 def pointless(card: str) -> str:
@@ -2487,6 +2463,12 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if opens else "",
                                                      decide=False, edit=edit)
         return rest, (markup or None), full, follow
+    if req is not None and (getattr(req, "status", None) or {}).get("confirm_start"):
+        # The "start" template: your request's name and one Go button, on every surface.
+        from . import cardtemplates, wording
+        name = cardtemplates.fill("start", {"request": wording.work_name(getattr(req, "summary", "") or "")})
+        go = [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(rid)}:yes"}]]
+        return name, (go if where == "telegram" else None), "", []
     rest, full = fold(body)
     held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
     drafted = bool(req is not None and getattr(req, "state", "") == "drafted"
@@ -2495,6 +2477,18 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     # A held card's first line is the headline held_card already gave it.
     built = telegram.visible(rest.split("\n", 1)[0]).strip() if ownertext.CARD_FULL in body else ""
     head = built or headline(req, rest, manager=manager)
+    if req is not None:
+        # The one check every ask passes where it is laid out for delivery, on every surface: a headline
+        # that is only a verb, only a filler or has an empty slot is rebuilt from the generic pattern
+        # (cardtemplates.checked) and logged with the request; the card still goes out.
+        from . import cardtemplates
+        fixed = cardtemplates.checked(head, req=req, call=(getattr(req, "status", None) or {}).get("confirm"),
+                                      log=not _READ_ONLY.get())
+        if fixed != head:
+            head = fixed
+            if built and full:
+                full = _join(head, _blocks(full)[1])
+            open_ = full or rest
     if req is not None and "prepare" not in (getattr(req, "status", None) or {}) and ownertext.TRIGGER not in rest:
         trig = trigger(req, manager)
         if trig:
@@ -2531,7 +2525,7 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     shown, more, follow = split_follow(shown, more, on_more=more_follow)
     opens = opens or bool(more_follow)
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
-                                                 decide=True, verb=action_verb(req, shown), edit=edit,
+                                                 decide=True, verb=action_verb(req, shown, held=held), edit=edit,
                                                  draft=offers_draft(req))
     return shown, (markup or None), more, follow
 
@@ -3266,6 +3260,11 @@ async def _card_source(manager: Any, req: Any) -> Dict[str, Any]:
             text = await prepare.ask_text(manager, req, held_call)
         else:
             text = await held_card(manager, req, held_call)
+    elif status.get("held_message"):
+        from .manager import held_message_card
+        text = held_message_card(status["held_message"])
+    elif status.get("access_request") and hasattr(manager, "access_card_text"):
+        text = manager.access_card_text(req)
     elif hasattr(manager, "format_request"):
         text = manager.format_request(req)
     else:

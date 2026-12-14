@@ -295,13 +295,13 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     req = asyncio.run(park(manager, req, tool='mcp__example__manage_event', args={'action': 'accept'}))
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(text).startswith('Calendar Dana Whitfield — Review the outline, answer: accept')
+    assert telegram.visible(text).startswith('Accept Review the outline from Dana Whitfield')
     assert req.status['confirm']['kind'] == 'write'
     # A call the card does not know is phrased in plain words instead.
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
     asyncio.run(park(manager, req2, tool='mcp__example__share_folder', args={'folder': 'f-1'}))
     text = manager.send_to_approver.call_args.args[0]
-    assert telegram.visible(text).startswith('Share — accept the planning invite.')
+    assert telegram.visible(text).startswith('Share folder on Example\n\nI would accept the planning invite.')
     manager._phrase_confirmation.assert_awaited_once()
 
 

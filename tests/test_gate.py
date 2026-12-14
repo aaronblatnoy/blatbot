@@ -1906,7 +1906,7 @@ def test_destructive_call_asks_the_owner_and_runs_only_on_yes(tmp_path):
         await s.handle_inbound("cancel sam rivera's quant interview", "imessage", approver_meta())
         await asyncio.sleep(0.15)
         assert performed == []                                                   # nothing changed yet
-        ask = [t for _, t, *_ in sent if t.startswith("Calendar cancel")]
+        ask = [t for _, t, *_ in sent if t.startswith("Cancel ")]
         assert len(ask) == 1 and "Sam Rivera and Lakeside at HVC (Quant)" in ask[0]
         assert m.store.get_request(1).state == "pending"
         await s.handle_inbound("#1 yes", "imessage", approver_meta())
@@ -2686,7 +2686,7 @@ def test_confirmation_fallback_is_plain(tmp_path):
     asyncio.run(m.ask_confirmation(req, status))
     text = sent[-1][1]
     # What it will do, then who asked and their words (2026-12-10), on iMessage as plain text.
-    assert text.startswith("Calendar cancel Sam Rivera")
+    assert text.startswith("Cancel Sam Rivera")
     assert "↩ Sarah Kim: hey can we push the meeting to 4" in text
     assert len(text) <= 400
     assert text.splitlines()[0].endswith(" PM") and "Why" not in text

@@ -3373,6 +3373,18 @@ def _draft_text(args: Dict[str, Any]) -> str:
     return out or "There's a message to send, but I couldn't lay out its parts plainly."
 
 
+def held_message_card(held: Dict[str, Any]) -> str:
+    """A held message's card words (the "held message" template's words part): to whom, on what, then
+    exactly what would go. The console builds the same card from this."""
+    label = str(held.get("label") or "someone")
+    mode = str(held.get("mode") or "")
+    facts = [("To", label), ("On", ownertext.SURFACE.get(mode.lower(), mode))]
+    if held.get("attachments"):
+        facts.append(("Attachments", ", ".join(str(a) for a in held["attachments"])))
+    return ownertext.compose("held", "A message waiting for your yes", facts=facts,
+                             body=f"I would send this to {label}. Nothing has been sent yet:\n\n{held.get('text') or ''}")
+
+
 class GateSessionManager:
     # The mail connection a held email is saved to his drafts with when it is held (gate/draftcopy.py).
     # The gateway wires the real one (referent.MailConnection); with none, nothing is saved at hold time.
@@ -4589,13 +4601,7 @@ class GateSessionManager:
             state="pending", task_id=self.store.task_id_for_request(origin.id), bypass_dedupe=True)
         self.store.set_state(req.id, "pending", status={"held_message": held})
         logger.info(f"[gate] #%s: %s message to %s held for {_OWNER_FIRST} as #%s", origin.id, mode, target, req.id)
-        facts = [("To", label), ("On", ownertext.SURFACE.get(str(mode or "").lower(), str(mode or "")))]
-        if files:
-            facts.append(("Attachments", ", ".join(files)))
-        await self.send_to_approver(ownertext.compose(
-            "held", "A message waiting for your yes", facts=facts,
-            body=f"I would send this to {label}. Nothing has been sent yet:\n\n{text}"),
-            kind="approval", ask=req.id)
+        await self.send_to_approver(held_message_card(held), kind="approval", ask=req.id)
         return req
 
     @results.recorded
@@ -5788,17 +5794,9 @@ class GateSessionManager:
             self.store.set_state(req.id, "pending", status=saved, raw_output=status.get("raw"))
             self.store.set_thread(req.chat_id, THREAD_AWAITING_OWNER)
             labels = ", ".join(ASK.get(s) or LABELS.get(s, s) for s in uncovered).replace("\u2014", ":")
-            who = (req.sender_name or req.sender or "Someone").replace("\u2014", ":")
-            summary = (req.summary or "the task").replace("\u2014", ":")
-            why = str(ask.get("why") or "No reason given").replace("\u2014", ":")
             self.task_note(req, "request", f"Waiting on {_OWNER_FIRST} for access to {labels}.", state=TASK_WAITING_OWNER)
-            would = f"{_ASSISTANT} also needs to {labels}"
-            if why and why != "No reason given":
-                would = f"{would}. {why}"
-            await self.send_to_approver(ownertext.ask(
-                self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would,
-                note=wording.access_question(labels), handle=ownertext.reply_handle(req.id)),
-                kind="approval", ask=req.id)
+            req = self.store.get_request(req.id) or req
+            await self.send_to_approver(self.access_card_text(req), kind="approval", ask=req.id)
             self._arm_reminder(req)
             if not _owner_request(self, req):
                 try:
@@ -5810,6 +5808,19 @@ class GateSessionManager:
         saved.pop("access_request", None)
         self.store.set_state(req.id, "running", status=saved)
         return "Access granted: " + ", ".join(LABELS.get(s, s) for s in covered) + ". Continue the task from where you stopped; do not repeat finished steps."
+
+    def access_card_text(self, req: Request) -> str:
+        """An access ask's card words (the "access" template's words part): what else it needs and why,
+        then the question; their words behind More. The console builds the same card from this."""
+        ask = (req.status or {}).get("access_request") or {}
+        uncovered = ask.get("uncovered") or ask.get("scopes") or []
+        labels = ", ".join(ASK.get(s) or LABELS.get(s, s) for s in uncovered).replace("\u2014", ":")
+        why = str(ask.get("why") or "No reason given").replace("\u2014", ":")
+        would = f"{_ASSISTANT} also needs to {labels}"
+        if why and why != "No reason given":
+            would = f"{would}. {why}"
+        return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would,
+                             note=wording.access_question(labels), handle=ownertext.reply_handle(req.id))
 
     async def _phrase_confirmation(self, req: Request, short: str, shown: Dict[str, Any], about: List[str]) -> str:
         """One or two plain sentences saying what the change would do, for the owner."""

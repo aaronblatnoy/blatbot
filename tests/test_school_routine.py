@@ -233,7 +233,7 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     target, text, mode, meta = cards[0]
     from inkbox_claude import telegram
     lines = telegram.visible(text).splitlines()
-    assert mode == "telegram" and lines[0].startswith(f"School {COURSE} — {QUIZ}")
+    assert mode == "telegram" and lines[0].startswith(f"Submit {QUIZ} for {COURSE}")
     from inkbox_claude.gate import askcard
     assert "…" not in telegram.visible(text)
     assert "1. Which part turns first" in telegram.visible(text)
@@ -503,7 +503,7 @@ def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap
     text = out[0][1]
     from inkbox_claude import telegram
     text = telegram.visible(text)
-    assert text.startswith(f"School {COURSE} — {QUIZ}") and "30 minutes" in text
+    assert text.startswith(f"Submit {QUIZ} for {COURSE}") and "30 minutes" in text
     assert "attempt 1 of 2" in out[0][3]["card_more"]
     assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Skip", "Edit", "More"]
 
