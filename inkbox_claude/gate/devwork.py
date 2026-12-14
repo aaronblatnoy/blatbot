@@ -106,7 +106,7 @@ class DevResult:
 def _limited(limit: dict, model: str, started: float, session: str) -> "DevResult":
     """The result of an agent that stopped on its model's usage limit."""
     from . import agentmodel
-    limit = {**limit, "model": limit.get("model") or model}
+    limit = {**limit, "model": limit.get("model") or ""}
     return DevResult(ok=False, error=agentmodel.run_line(limit), seconds=time.time() - started, session=session,
                      model=model, limit=limit)
 

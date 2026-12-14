@@ -153,8 +153,9 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def limit_in(text: Any, ran_on: str = "", *, screen: bool = False) -> Optional[Dict[str, str]]:
     """The usage limit the agent CLI reported in `text` ("You've hit your Fable limit · resets Dec 18, 1pm"):
-    {"model": the model that limit is for, "reset": when it lifts, as the CLI said it, "raw": the sentence},
-    or None. A limit that names no model ("You've hit your usage limit") is `ran_on`'s."""
+    {"model": the model that limit is for ("" when it names none: "You've hit your weekly limit" is the
+    account's, for every model), "what": the limit's own word ("Fable", "weekly"), "reset": when it lifts, as
+    the CLI said it, "raw": the sentence}, or None."""
     body = _ANSI_RE.sub("", str(text or ""))
     if screen:
         # Read off an agent's screen or last words: only the CLI's own line counts, which begins a line (after
@@ -170,28 +171,30 @@ def limit_in(text: Any, ran_on: str = "", *, screen: bool = False) -> Optional[D
         return None
     what = m.group("what").lower()
     found = re.search(r"claude-(?:fable|opus|sonnet|haiku)-\d[a-z0-9.\-]*|\b(?:fable|opus|sonnet|haiku)\b", what)
-    model = normalize(found.group(0)) if found else normalize(ran_on)
+    model = normalize(found.group(0)) if found else ""
     reset = re.sub(r"[\s│|┃]+$", "", " ".join(str(m.group("reset") or "").split())).rstrip(".")[:60]
     raw = " ".join(m.group(0).split()).rstrip(" .")
-    return {"model": model, "reset": reset, "raw": raw}
+    return {"model": model, "what": " ".join(what.split()), "reset": reset, "raw": raw}
 
 
-def limit_line(model: str, reset: str = "") -> str:
-    """The limit in one plain line: "Fable limit reached, resets Dec 18, 1pm"."""
-    name = label(model) or "Usage"
+def limit_line(model: str, reset: str = "", what: str = "") -> str:
+    """The limit in one plain line: "Fable limit reached, resets Dec 18, 1pm"; a limit that is the account's
+    own ("weekly") says that: "Weekly limit reached, resets Dec 18, 3am"."""
+    name = label(model) or (what.strip().capitalize() if what.strip() else "Usage")
     return f"{name} limit reached" + (f", resets {reset}" if reset else "")
 
 
 def run_line(limit: Dict[str, Any]) -> str:
     """The same, as the reason an agent did not run (kept on the request)."""
-    return limit_line(str(limit.get("model") or ""), str(limit.get("reset") or ""))
+    return limit_line(str(limit.get("model") or ""), str(limit.get("reset") or ""), str(limit.get("what") or ""))
 
 
 def offer(limit: Dict[str, Any]) -> str:
-    """The model the button runs the work on, "" when there is no other one to run it on (the model that hit
-    its limit is the bot's own main model)."""
+    """The model the button runs the work on, "" when there is no other one to run it on: the limit is the
+    account's own (it names no model: another model would meet it too) or the bot's main model's."""
+    hit = normalize(limit.get("model"))
     other = default_model()
-    return other if other != (normalize(limit.get("model")) or "") else ""
+    return other if hit and other != hit else ""
 
 
 def buttons(req_id: int, limit: Dict[str, Any]) -> list:
