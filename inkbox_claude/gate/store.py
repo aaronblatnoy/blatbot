@@ -1017,6 +1017,8 @@ class Store:
         graphmem.set_chat_lookup(self.message_chats)
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
+        from . import brainoverrides
+        brainoverrides.set_person_chats_lookup(self.memory_chats_for_person)
         self.followups_available = True
         self.saved_texts_available = True
         # The commander's two verified handles. Set once by the manager via

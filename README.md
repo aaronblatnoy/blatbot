@@ -591,6 +591,19 @@ I asked for "a lot of visibility / control over permissions for the brain" (2026
 - **Console reads.** `GET /console/api/memory/readers` (people, roles, teams and group chats, ids and names), `GET /console/api/memory/viewas?kind=owner|person|role|team|chat&id=&q=`; `/memory/graph/facts` and `/memory/episode` carry `access` (`mark`, `teams`, `chats`) and `readers` (`people`, `roles`, `teams`, `chats`) on each fact and episode. Chats are opaque handles; nothing that may concern patient data is shown.
 - **Fails closed.** A reader that cannot be resolved, a failed chat lookup or a Graphiti error lists nobody and View as returns nothing.
 
+### Control: overrides, forget, grants and undo (`gate/brainoverrides.py`)
+
+From the same marks, I can change who reads a fact or an episode, forget one, change a role's or a person's memory grants, and undo any of it. The graph is never touched: an override is a row in `brain-access.db` in the state folder, read by the memory rule on every recall.
+
+- **A fact's override sets who reads it,** replacing the provenance rule: owner only; a team (people holding `memory:team:<team>`); or named people (their direct chats) and named chats (a group's own turn). A widened fact still never reaches anyone else when its words may concern patient information or credentials (`memtopics.withheld`).
+- **An episode's override only narrows.** Every fact learned from it, and the episode itself (`episodes.allowed`), keep the default rule and must also pass the episode's audience. A fact's own override is the more specific one and wins over an episode's audience (an episode's forget still wins).
+- **Forget** (a second click confirms) leaves a fact, or every fact learned from an episode, out of every recall, mine included, and an episode out of every read but mine. Undoing it brings it back.
+- **Grants.** A role's `memory:` entries are set on the role; a person's through a role that grants exactly what is added, and by taking off the roles that grant what is removed (the review lists anything else those roles carried). A change is shown first (what it adds and takes away, and for whom) and applied only with that review's token.
+- **Every change is audited** with what was there before and after (ids only, never a fact's words), and undo puts "before" back; it is refused when the same thing changed again since (undo the later change first).
+- **Fails closed.** An unreadable override file, or a named person whose chats cannot be looked up, gives anyone but me nothing; my own recall goes on without the overrides.
+- **Graphiti only.** Overrides and forget apply to the Graphiti backend (the per-fact provenance they act on); a bot on the local or team-brain backend has none.
+- **Console.** `POST /console/api/memory/access/set` (`target` fact or episode, `id`, `mode` default, owner, team or readers, `team`, `people`, `chats`), `POST /memory/access/forget` (with `confirm: "forget"`), `GET /memory/access/changes`, `POST /memory/access/undo` (`id`), `GET /memory/grants` (`kind` role or person, `id`), `POST /memory/grants/preview` and `/memory/grants/apply` (with the preview's `token`). Facts and episodes carry `override` (with the `audit` id of the change that can still be undone).
+
 ### Subject grants
 
 A person can be let into one subject area of what Blatbot already knows, read-only, beyond their own chats: `memory:topic:<subject>` on a role they hold. The subjects (for example, one business and the software it runs on, as systems) and their rules live in `gate/memtopics.py` and the private folder.
