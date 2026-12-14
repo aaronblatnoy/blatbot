@@ -332,6 +332,16 @@ def _post(path: str, payload: Dict[str, Any], timeout: float) -> Any:
     return json.loads(raw) if raw else None
 
 
+def _get(path: str, timeout: float) -> Any:
+    """A read from the Graphiti service's read routes (GET); raises on any failure."""
+    if _under_tests():
+        raise RuntimeError("no live memory service during tests")
+    req = urllib.request.Request(base_url() + path, headers={"Accept": "application/json"}, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw else None
+
+
 def _log_error(what: str, exc: BaseException) -> None:
     """At most one line a minute: a memory outage must not flood the gateway log."""
     global _last_error_log
@@ -604,10 +614,12 @@ def _ledger_chats(fact: Dict[str, Any]) -> List[str]:
 
 
 def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FACTS,
-           timeout: float = RECALL_TIMEOUT, groups: Any = _ALL) -> List[Dict[str, Any]]:
+           timeout: float = RECALL_TIMEOUT, groups: Any = _ALL, as_of: str = "") -> List[Dict[str, Any]]:
     """Facts matching the query that this reader may see. Blocking; [] on any failure.
     `groups` is readable_groups()'s answer (None = every chat); left out, the owner reads
-    every chat and everyone else their own chat."""
+    every chat and everyone else their own chat. `as_of` (an ISO date or time) asks the graph for
+    what was true at that moment (Graphiti's SearchFilters on valid_at / invalid_at); a service
+    without the filter ignores it and answers as before."""
     q = " ".join(str(query or "").split())[:1000]
     if not enabled() or not q:
         return []
@@ -631,7 +643,11 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
             return []
     try:
         fetch = max_facts if groups is None else max(max_facts, min(max_facts * FETCH_FACTOR, MAX_FETCH))
-        res = _post("/search", {"query": q, "max_facts": fetch, "group_ids": [SHARED_GROUP]}, timeout)
+        body: Dict[str, Any] = {"query": q, "max_facts": fetch, "group_ids": [SHARED_GROUP]}
+        when = _as_of(as_of)
+        if when:
+            body["as_of"] = when
+        res = _post("/search", body, timeout)
         facts = [f for f in ((res or {}).get("facts") or [])
                  if isinstance(f, dict) and str(f.get("fact") or "").strip()]
         retired = retired_ids()
@@ -657,6 +673,44 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
     except Exception as exc:  # noqa: BLE001 - fails closed: no facts
         _log_error("search", exc)
         return []
+
+
+def _as_of(value: Any) -> str:
+    """An ISO moment from a date (YYYY-MM-DD, taken as the end of that day, UTC) or a full time; "" otherwise."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            return datetime.fromisoformat(text + "T23:59:59+00:00").isoformat()
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).isoformat()
+    except ValueError:
+        return ""
+
+
+# ---- the graph's own reads beyond search (the console's history and entity views) ---------------------------------
+# These go to the Graphiti service's read routes (/entity-edge/<id>/history, /entity/<id>, /episode/<id>). They
+# answer the owner's console only: nothing here filters by reader, so no run or chat ever calls them.
+
+def fact_history(fact_id: str, timeout: float = 8.0) -> List[Dict[str, Any]]:
+    """Every fact between the same two entities as one fact, oldest first, with when each became true, stopped
+    being true (invalid_at) and stopped being believed (expired_at). Raises on any failure."""
+    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
+    if not fid or not enabled() or backend() != "graphiti":
+        return []
+    res = _get(f"/entity-edge/{fid}/history", timeout) or {}
+    return [f for f in res.get("history") or [] if isinstance(f, dict) and f.get("group_id") == SHARED_GROUP]
+
+
+def entity(entity_id: str, timeout: float = 8.0) -> Dict[str, Any]:
+    """One entity as the graph keeps it: its summary, labels and attributes. Raises on any failure."""
+    eid = re.sub(r"[^0-9A-Za-z-]", "", str(entity_id or ""))[:64]
+    if not eid or not enabled() or backend() != "graphiti":
+        return {}
+    res = _get(f"/entity/{eid}?limit=1", timeout) or {}
+    node = res.get("entity") or {}
+    return node if node.get("group_id") == SHARED_GROUP else {}
 
 
 def render(facts: List[Dict[str, Any]]) -> str:

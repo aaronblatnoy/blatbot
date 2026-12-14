@@ -612,6 +612,25 @@ From the same marks, I can change who reads a fact or an episode, forget one, ch
 Every search through `graphmem.search` writes one row to `brain-reads.db` in the state folder: when, the chat it was for, whether that reader was me, the request when a run asked (`memory_search` and `memory_episodes` carry it), the kind of read (a turn's recall, a run's tool, episodes by meaning, my own background reads for suggestions and goals) and the ids of the facts it returned. Ids only: never a fact's words, never the query. The console's View as is nobody's read and is not recorded. Writing never blocks or fails a recall; rows older than 180 days are dropped as new ones come in.
 
 - **Console.** Facts carry `shown` (how many reads returned them); `GET /console/api/memory/reads?fact=<id>` lists each read that returned one fact, newest first: who (the chat's name, mine by my name), whether a group, when, the kind and the request. Chats only as opaque handles.
+
+### More of Graphiti: history, entities, "as of" (`graphmem.fact_history`, `graphmem.entity`)
+
+The Graphiti service (Coolify service `blatbot-graphiti`, `server.py` in its compose) now serves Graphiti's own reads beside `/messages` and `/search`; none of them changes anything:
+
+| Route | What it gives |
+|---|---|
+| `POST /search` | as before, plus optional filters: `center_node_uuid`, `node_labels`, `edge_types`, `valid_after`, `valid_before`, `created_after`, `created_before`, and `as_of` (true at that moment: begun, and not yet ended) |
+| `POST /search/nodes` | entities by hybrid search (reciprocal rank fusion), optional `node_labels` |
+| `GET /episodes?group_id=&last_n=&before=` | a group's newest episodes before a time |
+| `GET /episode/<uuid>` | one episode whole, with the facts and entities learned from it |
+| `GET /entity-edge/<uuid>` | one fact with its two entities and its episodes' names |
+| `GET /entity-edge/<uuid>/history` | every fact between the same two entities, oldest first, with `valid_at`, `invalid_at`, `expired_at` |
+| `GET /entity/<uuid>` | one entity's summary, labels and attributes, and its facts |
+| `GET /communities?group_id=` | the group's community nodes, if any were built (none are built today) |
+
+- **In recall.** `memory_search` takes `as_of` (a date): only facts that were true that day, for "what was the case back then", through the same read rule as every search. A service without the filter ignores it.
+- **On the console.** An opened fact shows its history (each version, the current one marked, when each began and ended); an entity's summary and labels open from its panel (`GET /console/api/memory/fact/history?id=`, `/memory/entity?id=`). These are the owner's console reads only: nothing here filters by reader, so no run or chat calls them.
+- **Borrowed.** The read routes follow Graphiti's own HTTP server and MCP server (getzep/graphiti, Apache-2.0): `/entity-edge/<uuid>` and `/episodes` from `server/graph_service/routers/retrieve.py`, node search with `NODE_HYBRID_SEARCH_RRF` and `SearchFilters` from `mcp_server/graphiti_mcp_server.py`. The compose the service ran before this change is kept beside the bot's other backups so it can be put back.
 - **Console.** `POST /console/api/memory/access/set` (`target` fact or episode, `id`, `mode` default, owner, team or readers, `team`, `people`, `chats`), `POST /memory/access/forget` (with `confirm: "forget"`), `GET /memory/access/changes`, `POST /memory/access/undo` (`id`), `GET /memory/grants` (`kind` role or person, `id`), `POST /memory/grants/preview` and `/memory/grants/apply` (with the preview's `token`). Facts and episodes carry `override` (with the `audit` id of the change that can still be undone).
 
 ### Subject grants

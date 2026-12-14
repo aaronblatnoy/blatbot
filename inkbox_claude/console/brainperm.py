@@ -489,3 +489,44 @@ def undo(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     done = brainoverrides.mark_undone(aid, "console", now, row["before"], row["target"])
     brainreaders.clear_cache()
     return {"ok": True, "audit": done}
+
+
+# ---- the graph's depth: a fact's history and an entity's page (gate/graphmem.fact_history, .entity) -------------
+#   GET /console/api/memory/fact/history   id: every fact between the same two entities, oldest first, each with
+#                                          when it became true, stopped being true and stopped being believed
+#   GET /console/api/memory/entity         id: one entity's summary and labels as the graph keeps them
+def fact_history_view(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    from . import memgraph
+    fid = str(query.get("id") or "").strip()
+    if not _FACT_ID.fullmatch(fid):
+        raise _validation("unknown fact")
+    try:
+        rows = graphmem.fact_history(fid)
+    except Exception:  # noqa: BLE001 - a service without the route, or one that does not answer
+        return {"history": [], "available": False}
+    out = []
+    for f in rows:
+        text, hidden = memgraph.clean_fact(f.get("fact"))
+        out.append({"id": f.get("uuid"), "rel": str(f.get("name") or "")[:60], "fact": text if not hidden else memgraph.WITHHELD,
+                    "valid": str(f.get("valid_at") or ""), "invalid": str(f.get("invalid_at") or ""),
+                    "expired": str(f.get("expired_at") or ""), "learned": str(f.get("created_at") or ""),
+                    "current": not f.get("invalid_at") and not f.get("expired_at"), "this": f.get("uuid") == fid})
+    return {"history": out, "available": True}
+
+
+def entity_view(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    from . import memgraph
+    from .api import graph_names
+    eid = str(query.get("id") or "").strip()
+    if not _FACT_ID.fullmatch(eid):
+        raise _validation("unknown entity")
+    try:
+        node = graphmem.entity(eid)
+    except Exception:  # noqa: BLE001
+        return {"available": False}
+    if not node:
+        return {"available": True, "found": False}
+    summary, hidden = memgraph.clean_fact(node.get("summary"))
+    name = graph_names(store, {"nodes": [{"name": node.get("name") or ""}]})["nodes"][0]["name"]
+    return {"available": True, "found": True, "name": name, "summary": memgraph.WITHHELD if hidden else summary,
+            "labels": [str(x) for x in node.get("labels") or [] if str(x) != "Entity"][:12]}
