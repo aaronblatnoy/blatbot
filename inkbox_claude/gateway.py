@@ -2595,6 +2595,11 @@ class InkboxGateway:
                 from .gate import followbuttons
                 out = await followbuttons.tap(self.sessions, tap)
                 return web.json_response({"ok": True, "tap": out.get("result", "")})
+            if str(tap.get("data") or "").startswith("tick:"):
+                # Approve / Disapprove on a proof that names a checklist box (gate/proofreview.py).
+                from .gate import proofreview
+                out = await proofreview.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("set:"):
                 # Turn on / Switch to ... / Not now on a setting card (gate/settingcard.py).
                 from .gate import settingcard
@@ -5377,19 +5382,23 @@ class InkboxGateway:
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
             photos = list(meta.get("generated_images") or [])
-            if meta.get("photo_caption") and len(photos) == 1 and not meta.get("telegram_buttons"):
+            # Buttons that belong on the photo or clip itself (Approve / Disapprove on a proof,
+            # gate/proofreview.py); any other buttons go on a text message as before.
+            on_media = meta.get("telegram_buttons") if meta.get("photo_buttons") else None
+            if meta.get("photo_caption") and len(photos) == 1 and (on_media or not meta.get("telegram_buttons")):
                 # One screenshot with its one line, as a single message (the school routine's proof).
-                message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content)
+                message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content, buttons=on_media)
                 for video in meta.get("generated_videos") or []:
                     await telegram.send_video(tg_chat, str(video))
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             videos, docs = list(meta.get("generated_videos") or []), list(meta.get("generated_files") or [])
             if (meta.get("photo_caption") and not photos and len(videos) + len(docs) == 1
-                    and not meta.get("telegram_buttons") and len(content) <= telegram.CAPTION_MAX):
+                    and (on_media and videos or not meta.get("telegram_buttons"))
+                    and len(content) <= telegram.CAPTION_MAX):
                 # One clip or file with its caption, as a single message (a local tool's proof,
                 # gate/localproof.py). A caption too long for one goes the usual way below, whole.
                 if videos:
-                    message_id = await telegram.send_video(tg_chat, str(videos[0]), caption=content)
+                    message_id = await telegram.send_video(tg_chat, str(videos[0]), caption=content, buttons=on_media)
                 else:
                     message_id = await telegram.send_document(tg_chat, str(docs[0]), caption=content)
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None

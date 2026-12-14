@@ -10,19 +10,27 @@ proof path does (gate/proof.py: one photo or clip with its caption) and keeps th
 How a local tool reaches it. The same way the console link does (CONSOLE_LINK_SOCKET): a Unix socket
 the gateway opens with mode 600, so only the bot's own user on this machine can connect. Loopback TCP is
 never used: the public tunnel arrives on 127.0.0.1, so a "loopback only" HTTP route would be reachable
-from outside. No secret is added. The socket serves one route (POST /proof) on an app of its own; the
-public app has no such route. A request that did not arrive on the socket is refused (404).
+from outside. No secret is added. The socket serves two routes (POST /proof, POST /reviews) on an app of its
+own; the public app has no such route. A request that did not arrive on the socket is refused (404).
 
 Where it goes. Only ever the owner's own private chat (Telegram, or his iMessage chat when he has no
 Telegram chat with the bot). A request that names any other destination is refused, and none is read.
 
     socket   GATE_LOCAL_SOCKET, default $INKBOX_CLAUDE_HOME/local.sock ("off" turns it off)
-    request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file"}
+    request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file",
+                           "tick": {"deliverable": "<title start>", "box": "<box start>"}}   (tick is optional)
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
+    request  POST /reviews {}   the proofs that carry a tick target, newest first, with their state and
+                                his comments (gate/proofreview.py)
+
+A proof with a `tick` (a photo or a clip, on Telegram) goes with Approve and Disapprove under it: Approve
+ticks that box of that deliverable in the checklist bot as the owner's own account (gate/proofreview.py).
 
 From a shell (the replacement proof scripts call this):
 
     python localproof.py <file> "<caption>" [--about "<what it shows, and the work it belongs to>"] [--kind clip]
+                         [--deliverable "<title start>" --box "<box start>"]
+    python localproof.py --reviews
 
 The client half (send_local, main) is standard library only, so the file runs on its own as a script.
 """
@@ -41,6 +49,7 @@ from typing import Any, Dict, Optional
 
 SOCKET_ENV = "GATE_LOCAL_SOCKET"
 ROUTE = "/proof"
+REVIEWS_ROUTE = "/reviews"
 OWNER = "owner"
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 VIDEO_SUFFIXES = (".mp4",)
@@ -77,17 +86,29 @@ class _UnixHTTP(HTTPConnection):
         self.sock = s
 
 
-def send_local(path: str, caption: str, *, about: str = "", kind: str = "",
+def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
                sock: Optional[str] = None, timeout: float = 120.0) -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
+    payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
+                               "about": about or "", "kind": kind or ""}
+    if tick:
+        payload["tick"] = dict(tick)
+    return _post(ROUTE, payload, sock, timeout)
+
+
+def reviews_local(sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """The proofs with a tick target, as the gateway keeps them. Never raises."""
+    return _post(REVIEWS_ROUTE, {}, sock, timeout)
+
+
+def _post(route: str, payload: Dict[str, Any], sock: Optional[str], timeout: float) -> Dict[str, Any]:
     where = sock or socket_path()
     if not where:
         return {"ok": False, "error": "the gateway's local socket is off"}
-    body = json.dumps({"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
-                       "about": about or "", "kind": kind or ""}).encode()
+    body = json.dumps(payload).encode()
     try:
         conn = _UnixHTTP(where, timeout=timeout)
-        conn.request("POST", ROUTE, body=body, headers={"Content-Type": "application/json"})
+        conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         raw = resp.read()
         conn.close()
@@ -108,13 +129,25 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "",
 def main(argv: Optional[list] = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description="Send one proof file to the owner through the gateway.")
-    parser.add_argument("path")
-    parser.add_argument("caption")
+    parser.add_argument("path", nargs="?")
+    parser.add_argument("caption", nargs="?")
     parser.add_argument("--about", default="", help="what it shows, and the work it belongs to")
     parser.add_argument("--kind", default="", choices=("",) + KINDS)
+    parser.add_argument("--deliverable", default="", help="start of the checklist deliverable's title")
+    parser.add_argument("--box", default="", help="start of the box's text; with --deliverable, adds Approve/Disapprove")
+    parser.add_argument("--reviews", action="store_true", help="print the proofs with a tick target and exit")
     parser.add_argument("--socket", default="")
     args = parser.parse_args(argv)
-    out = send_local(args.path, args.caption, about=args.about, kind=args.kind, sock=args.socket or None)
+    if args.reviews:
+        out = reviews_local(sock=args.socket or None)
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
+    if args.path is None or args.caption is None:
+        parser.error("give the file and its caption")
+    if bool(args.deliverable.strip()) != bool(args.box.strip()):
+        parser.error("--deliverable and --box go together")
+    tick = {"deliverable": args.deliverable, "box": args.box} if args.deliverable.strip() else None
+    out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick, sock=args.socket or None)
     # The same line the old scripts printed: ok, the message id, and the reason when it failed.
     print(bool(out.get("ok")), out.get("message_id"), "" if out.get("ok") else out.get("error", ""))
     return 0 if out.get("ok") else 1
@@ -174,8 +207,14 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     kind = kind_for(source, str(payload.get("kind") or ""))
     caption = str(payload.get("caption") or "").strip()
     about = " ".join(str(payload.get("about") or "").split())
-    from . import imagetool, proof
+    from . import imagetool, proof, proofreview
     from .manager import OWNER_THREAD
+    try:
+        tick = proofreview.target_of(payload)
+    except proofreview.Refused as exc:
+        raise Refused(str(exc)) from exc
+    if tick is not None and kind not in ("photo", "clip"):
+        raise Refused("a tick target goes with a photo or a clip")
     root = imagetool.GENERATED_DIR / "proof"
     try:
         if kind == "photo":
@@ -189,13 +228,29 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- a bad file is the caller's to fix
         raise Refused(f"the file could not be used as a {kind} ({exc})") from exc
     target, mode, meta = _owner_chat(manager)
+    if tick is not None and mode != "telegram":
+        raise Refused("Approve and Disapprove need the owner's Telegram chat with the bot")
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
         "proof_about": about, "proof_source": "local", "proof_kind": kind,
     })
-    result = await manager.send(target, caption, mode, meta, chat_id=OWNER_THREAD, kind="reply", hold_exempt=True)
+    token = ""
+    if tick is not None:
+        token = proofreview.new_item(manager.store, tick, caption=caption, about=about, kind=kind,
+                                     chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")))
+        meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
+                     "proof_tick": token})
+    try:
+        result = await manager.send(target, caption, mode, meta, chat_id=OWNER_THREAD, kind="reply",
+                                    hold_exempt=True)
+    except Exception:
+        if token:
+            proofreview.failed_to_send(manager.store, token)
+        raise
     if result is None or (isinstance(result, dict) and result.get("suppressed")):
+        if token:
+            proofreview.failed_to_send(manager.store, token)
         return {"ok": False, "error": "the gateway did not confirm the send"}
     message_id = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
     row = None
@@ -203,8 +258,18 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         row = manager.store.sent_outbox_by_provider_id(message_id) if message_id else None
     except Exception:  # noqa: BLE001
         row = None
-    return {"ok": True, "message_id": message_id.rsplit(":", 1)[-1] if message_id else None,
-            "outbox_id": (row or {}).get("id")}
+    short_id = message_id.rsplit(":", 1)[-1] if message_id else None
+    if token:
+        proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
+    out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id")}
+    if token:
+        out["buttons"] = ["Approve", "Disapprove"]
+    return out
+
+
+def reviews(manager: Any) -> Dict[str, Any]:
+    from . import proofreview
+    return {"ok": True, "reviews": proofreview.summary(manager.store)}
 
 
 def arrived_on(request: Any, path: str) -> bool:
@@ -217,7 +282,7 @@ def arrived_on(request: Any, path: str) -> bool:
 
 
 def app(manager: Any, path: str):
-    """The socket's own app: one route, nothing else."""
+    """The socket's own app: the proof route and the read-back of proof reviews, nothing else."""
     from aiohttp import web
 
     async def handle(request: "web.Request") -> "web.Response":
@@ -237,8 +302,14 @@ def app(manager: Any, path: str):
             return web.json_response({"ok": False, "error": f"the send failed ({type(exc).__name__})"}, status=500)
         return web.json_response(out, status=200 if out.get("ok") else 502)
 
+    async def handle_reviews(request: "web.Request") -> "web.Response":
+        if not arrived_on(request, path):
+            raise web.HTTPNotFound()
+        return web.json_response(reviews(manager))
+
     application = web.Application(client_max_size=64 * 1024)
     application.router.add_post(ROUTE, handle)
+    application.router.add_post(REVIEWS_ROUTE, handle_reviews)
     return application
 
 
