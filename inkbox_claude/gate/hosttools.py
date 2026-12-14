@@ -1458,6 +1458,8 @@ MEMORY_SEARCH_DESCRIPTION = (
 MEMORY_SEARCH_SCHEMA = {"type": "object", "required": ["query"], "properties": {
     "query": {"type": "string", "description": "what to look for, in plain words: a name, a topic, a question"},
     "max_facts": {"type": "integer", "description": "how many facts at most (default 15, up to 40)"},
+    "as_of": {"type": "string", "description": "optional date (YYYY-MM-DD): only facts that were true on that day, "
+                                               "for 'what was the case back then'"},
 }}
 
 
@@ -1476,7 +1478,8 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
         n = max(1, min(int(args.get("max_facts") or 15), 40))
     except (TypeError, ValueError):
         n = 15
-    facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups)
+    facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups,
+                            as_of=str(args.get("as_of") or "")[:40])
     text = graphmem.render(facts)
     from . import memtopics
     subjects = memtopics.subjects_in(groups) if groups is not None else []
