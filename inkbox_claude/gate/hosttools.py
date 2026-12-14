@@ -939,12 +939,16 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     @tool("memory_search", MEMORY_SEARCH_DESCRIPTION, MEMORY_SEARCH_SCHEMA)
     async def _memory_search(args: Dict[str, Any]) -> Dict[str, Any]:
-        text = await asyncio.to_thread(memory_search, args, memory_groups)
+        from . import brainreads
+        with brainreads.reading("tool", getattr(request, "id", None)):
+            text = await asyncio.to_thread(memory_search, args, memory_groups)
         return {"content": [{"type": "text", "text": text}]}
 
     @tool("memory_episodes", MEMORY_EPISODES_DESCRIPTION, MEMORY_EPISODES_SCHEMA)
     async def _memory_episodes(args: Dict[str, Any]) -> Dict[str, Any]:
-        text = await asyncio.to_thread(memory_episodes, args, memory_groups, getattr(manager, "store", None))
+        from . import brainreads
+        with brainreads.reading("episodes", getattr(request, "id", None)):
+            text = await asyncio.to_thread(memory_episodes, args, memory_groups, getattr(manager, "store", None))
         return {"content": [{"type": "text", "text": text}]}
 
     @tool("vault_list", VAULT_LIST_DESCRIPTION, VAULT_LIST_SCHEMA)

@@ -55,7 +55,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from . import brainaccess, brainoverrides
+from . import brainaccess, brainoverrides, brainreads
 
 logger = logging.getLogger(__name__)
 
@@ -646,10 +646,14 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
                     facts = [f for f in facts if not brainoverrides.is_forgotten(f, overrides)]
             except Exception as exc:  # noqa: BLE001
                 _log_error("overrides", exc)
-            return facts[:max_facts]
+            facts = facts[:max_facts]
+            brainreads.record(chat_id, True, [f.get("uuid") for f in facts])
+            return facts
         # Provenance check: the search covers every chat, so each fact is kept only when a
         # message it was learned from was said in a chat this reader may read.
-        return readable_by(facts, groups, q)[:max_facts]
+        kept = readable_by(facts, groups, q)[:max_facts]
+        brainreads.record(chat_id, False, [f.get("uuid") for f in kept])
+        return kept
     except Exception as exc:  # noqa: BLE001 - fails closed: no facts
         _log_error("search", exc)
         return []

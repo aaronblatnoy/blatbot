@@ -1330,7 +1330,10 @@ async def _proposal_context(manager: Any, now: float) -> Dict[str, Any]:
         if graphmem.enabled():
             for q in (f"{_OWNER_FIRST}'s ongoing responsibilities and recurring work", f"deadlines {_OWNER_FIRST} keeps track of",
                       f"things {_OWNER_FIRST} asked to stay on top of"):
-                for f in await graphmem.recall_facts(q, OWNER_THREAD, True):
+                from . import brainreads
+                with brainreads.reading("background"):
+                    found = await graphmem.recall_facts(q, OWNER_THREAD, True)
+                for f in found:
                     line = ownertext.one_line(f.get("fact") or f.get("text") or "", 200)
                     if line and line not in facts and not _PATIENT.search(line):
                         facts.append(line)

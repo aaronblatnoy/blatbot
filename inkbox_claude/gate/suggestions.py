@@ -620,7 +620,9 @@ async def gather(manager: Any, now: Optional[float] = None,
         from . import graphmem
         if graphmem.enabled() and msgs:
             query = " ".join(line.split(": ", 1)[-1] for _, line in msgs[-8:])[:600]
-            facts = await graphmem.recall_facts(query, OWNER_THREAD, True)
+            from . import brainreads
+            with brainreads.reading("background"):
+                facts = await graphmem.recall_facts(query, OWNER_THREAD, True)
             memory = [_short(f.get("fact") or f.get("text") or "", 200) for f in facts][:10]
     except Exception as exc:
         logger.debug("[suggest] memory unavailable: %s", exc)

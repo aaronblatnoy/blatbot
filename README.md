@@ -606,6 +606,12 @@ From the same marks, I can change who reads a fact or an episode, forget one, ch
 - **Every change is audited** with what was there before and after (ids only, never a fact's words), and undo puts "before" back; it is refused when the same thing changed again since (undo the later change first).
 - **Fails closed.** An unreadable override file, or a named person whose chats cannot be looked up, gives anyone but me nothing; my own recall goes on without the overrides.
 - **Graphiti only.** Overrides and forget apply to the Graphiti backend (the per-fact provenance they act on); a bot on the local or team-brain backend has none.
+
+### Who each fact was shown to (`gate/brainreads.py`)
+
+Every search through `graphmem.search` writes one row to `brain-reads.db` in the state folder: when, the chat it was for, whether that reader was me, the request when a run asked (`memory_search` and `memory_episodes` carry it), the kind of read (a turn's recall, a run's tool, episodes by meaning, my own background reads for suggestions and goals) and the ids of the facts it returned. Ids only: never a fact's words, never the query. The console's View as is nobody's read and is not recorded. Writing never blocks or fails a recall; rows older than 180 days are dropped as new ones come in.
+
+- **Console.** Facts carry `shown` (how many reads returned them); `GET /console/api/memory/reads?fact=<id>` lists each read that returned one fact, newest first: who (the chat's name, mine by my name), whether a group, when, the kind and the request. Chats only as opaque handles.
 - **Console.** `POST /console/api/memory/access/set` (`target` fact or episode, `id`, `mode` default, owner, team or readers, `team`, `people`, `chats`), `POST /memory/access/forget` (with `confirm: "forget"`), `GET /memory/access/changes`, `POST /memory/access/undo` (`id`), `GET /memory/grants` (`kind` role or person, `id`), `POST /memory/grants/preview` and `/memory/grants/apply` (with the preview's `token`). Facts and episodes carry `override` (with the `audit` id of the change that can still be undone).
 
 ### Subject grants

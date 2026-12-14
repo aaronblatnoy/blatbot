@@ -153,6 +153,8 @@ def view_as(store: Any, kind: str, ref: str, query: str, limit: int = graphmem.M
     groups = groups_of(store, kind, ref)
     if groups is not None and not groups:
         return {"facts": [], "reads": "nothing"}
-    facts = graphmem.search(query, f"viewas:{kind}", groups is None, max_facts=max(1, min(40, int(limit))),
-                            timeout=8.0, groups=groups)
+    from . import brainreads
+    with brainreads.reading("recall", skip=True):     # a look from the console is nobody's read
+        facts = graphmem.search(query, f"viewas:{kind}", groups is None, max_facts=max(1, min(40, int(limit))),
+                                timeout=8.0, groups=groups)
     return {"facts": facts, "reads": "everything" if groups is None else "some"}

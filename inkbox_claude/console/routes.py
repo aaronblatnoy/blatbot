@@ -799,6 +799,11 @@ async def post_memory_grants_preview(request: web.Request) -> web.StreamResponse
     return await _brain_call(brainperm.grants_preview, _manager(request).store, await _payload(request))
 
 
+async def get_memory_reads(request: web.Request) -> web.StreamResponse:
+    from . import brainperm
+    return await _brain_call(brainperm.reads_view, _manager(request).store, dict(request.query))
+
+
 async def post_memory_grants_apply(request: web.Request) -> web.StreamResponse:
     from . import brainperm
     return await _brain_call(brainperm.grants_apply, _manager(request).store, await _payload(request))
@@ -1056,6 +1061,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/memory/access/changes", _endpoint(get_memory_access_changes))
     app.router.add_post("/console/api/memory/access/undo", _endpoint(post_memory_access_undo, mutation=True))
     app.router.add_get("/console/api/memory/grants", _endpoint(get_memory_grants))
+    app.router.add_get("/console/api/memory/reads", _endpoint(get_memory_reads))
     app.router.add_post("/console/api/memory/grants/preview", _endpoint(post_memory_grants_preview, mutation=True))
     app.router.add_post("/console/api/memory/grants/apply", _endpoint(post_memory_grants_apply, mutation=True))
     app.router.add_get("/console/api/memory/episodes", _endpoint(get_memory_episodes))
@@ -1120,7 +1126,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/workstreams/move", "/console/api/workstreams/archive",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/run/dry", "/console/api/owner/message",

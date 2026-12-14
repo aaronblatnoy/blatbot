@@ -70,7 +70,43 @@ def annotate_facts(store: Any, view: Dict[str, Any]) -> Dict[str, Any]:
         f["readers"] = _refs(who.get(str(g["uuid"])) or {v: [] for v in brainreaders.PLURAL.values()})
         f["override"] = override_of("fact", str(g["uuid"]))
         out.append(f)
+    _shown(out)
     return dict(view, facts=out)
+
+
+def _shown(facts: List[Dict[str, Any]]) -> None:
+    """How many recorded reads returned each fact (gate/brainreads.py), as `shown`."""
+    from ..gate import brainreads
+    try:
+        counts = brainreads.shown([f.get("id") for f in facts])
+    except Exception:  # noqa: BLE001 - the marks still show without it
+        counts = {}
+    for f in facts:
+        f["shown"] = counts.get(str(f.get("id")), 0)
+
+
+def reads_view(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    """Who one fact was shown to and when: each read that returned it, newest first, by the name of the chat it
+    was for (the owner by his name), with the kind of read and the request. Never the chat's key."""
+    from ..gate import brainreads
+    from ..gate.episodes import Names
+    fid = str(query.get("fact") or "").strip()
+    if not _FACT_ID.fullmatch(fid):
+        raise _validation("unknown fact")
+    try:
+        limit = max(1, min(200, int(query.get("limit") or 50)))
+    except ValueError:
+        limit = 50
+    rows = brainreads.reads_of(fid, limit)
+    label = _labeler(store)
+    names = Names(store)
+    out = []
+    for r in rows:
+        chat = r["chat"]
+        group = bool(chat) and names.is_group(chat)
+        out.append({"at": r["at"], "who": label(chat) or "", "owner": r["owner"], "group": group,
+                    "chat": chat_ref(chat) if chat else "", "source": r["source"], "request": r["request"]})
+    return {"reads": out}
 
 
 def episode_access(store: Any, ep: Dict[str, Any]) -> Dict[str, Any]:
@@ -111,6 +147,7 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
                     "access": _access(graphmem.fact_label(f), label),
                     "readers": _refs(who.get(str(f.get("uuid"))) or {v: [] for v in brainreaders.PLURAL.values()}),
                     "override": override_of("fact", str(f.get("uuid") or ""))})
+    _shown(out)
     return {"facts": out, "reads": got["reads"]}
 
 
