@@ -87,7 +87,8 @@ Q_EP_FACTS = ("MATCH (e:Episodic {uuid: $id, group_id: $g})-[:MENTIONS]->(a:Enti
               "toString(r.invalid_at) AS invalid, a.uuid AS a_id, a.name AS a, b.uuid AS b_id, b.name AS b")
 Q_FACT_EPS = ("MATCH ()-[r:RELATES_TO {uuid: $id, group_id: $g}]->() WITH r LIMIT 1 "
               "MATCH (e:Episodic) WHERE e.uuid IN r.episodes RETURN e.name AS name, toString(e.valid_at) AS at")
-ALL_QUERIES = (Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
+Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids RETURN r.uuid AS id, r.fact AS fact"
+ALL_QUERIES = (Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
                Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS)
 
 # ---- who a node is: the relations that say so, then the shape of its name --------------------------------
@@ -409,3 +410,13 @@ def fact_episode_names(fact_id: str) -> List[str]:
         return []
     rows = _run(Q_FACT_EPS, {"g": group(), "id": str(fact_id)[:80]})
     return [str(r["name"]) for r in sorted(rows, key=lambda r: str(r.get("at") or ""), reverse=True) if r.get("name")]
+
+
+def fact_texts(ids: List[str]) -> Dict[str, str]:
+    """Some facts' words by id, cleaned as facts() cleans them (the console's list of access changes)."""
+    ids = [str(i)[:80] for i in ids if i][:200]
+    out: Dict[str, str] = {}
+    for r in _run(Q_FACT_TEXTS, {"g": group(), "ids": ids}) if ids else []:
+        text, hidden = clean_fact(r.get("fact"))
+        out[str(r["id"])] = text if not hidden else WITHHELD
+    return out

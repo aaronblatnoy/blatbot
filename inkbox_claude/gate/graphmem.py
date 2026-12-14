@@ -55,7 +55,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from . import brainaccess
+from . import brainaccess, brainoverrides
 
 logger = logging.getLogger(__name__)
 
@@ -547,15 +547,24 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
         if not subjects:
             raise
         chats = {}   # no provenance: only the subject rule can admit a fact
+    # The owner's own overrides (gate/brainoverrides.py) are read before anything is kept: a failure to
+    # read them raises, and the caller gives this reader nothing.
+    overrides = brainoverrides.all_overrides()
     # Every fact then passes the access labels of all its episodes (gate/brainaccess.py): a team
     # member reads only the team's episodes, and nobody else reads any of them.
-    return [{k: f[k] for k in FACT_KEYS if k in f} for f in facts
-            if brainaccess.fact_allowed(
-                f, chats, allowed, group_for,
-                any(i in chats and (group_for(chats[i]) in allowed or ALL_CHATS in allowed)
-                    for i in _episode_ids(f))
-                or any(c and (group_for(c) in allowed or ALL_CHATS in allowed) for c in _ledger_chats(f))
-                or memtopics.readable_on_subject(f, subjects, query))]
+    out = []
+    for f in facts:
+        keep = brainaccess.fact_allowed(
+            f, chats, allowed, group_for,
+            any(i in chats and (group_for(chats[i]) in allowed or ALL_CHATS in allowed)
+                for i in _episode_ids(f))
+            or any(c and (group_for(c) in allowed or ALL_CHATS in allowed) for c in _ledger_chats(f))
+            or memtopics.readable_on_subject(f, subjects, query))
+        if overrides:
+            keep = brainoverrides.decide(f, allowed, keep, overrides)
+        if keep:
+            out.append({k: f[k] for k in FACT_KEYS if k in f})
+    return out
 
 
 def fact_label(fact: Dict[str, Any]) -> Dict[str, Any]:
@@ -629,6 +638,14 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
         if retired:
             facts = [f for f in facts if str(f.get("uuid") or "") not in retired]
         if groups is None:
+            # What the owner told it to forget (gate/brainoverrides.py) is left out of his recall too. Should
+            # the overrides not be readable, his recall goes on without them.
+            try:
+                overrides = brainoverrides.all_overrides()
+                if overrides:
+                    facts = [f for f in facts if not brainoverrides.is_forgotten(f, overrides)]
+            except Exception as exc:  # noqa: BLE001
+                _log_error("overrides", exc)
             return facts[:max_facts]
         # Provenance check: the search covers every chat, so each fact is kept only when a
         # message it was learned from was said in a chat this reader may read.

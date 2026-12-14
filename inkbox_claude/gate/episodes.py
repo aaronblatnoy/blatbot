@@ -58,7 +58,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import brainaccess, graphmem
+from . import brainaccess, brainoverrides, graphmem
 
 logger = logging.getLogger(__name__)
 
@@ -726,12 +726,16 @@ def allowed(ep: Dict[str, Any], groups: Any) -> bool:
             if not chat:
                 return False
             base = graphmem.group_for(chat) in allowed_set or graphmem.ALL_CHATS in allowed_set
-            return brainaccess.fact_allowed({"episodes": [name]}, {mid: chat}, allowed_set, graphmem.group_for, base)
-        if ep.get("kind") == "whatsapp":
+            ok = brainaccess.fact_allowed({"episodes": [name]}, {mid: chat}, allowed_set, graphmem.group_for, base)
+        elif ep.get("kind") == "whatsapp":
             chat = brainaccess.ledger_chat(name) or ""
             base = bool(chat) and (graphmem.group_for(chat) in allowed_set or graphmem.ALL_CHATS in allowed_set)
-            return brainaccess.fact_allowed({"episodes": [name]}, {}, allowed_set, graphmem.group_for, base)
-        return brainaccess.fact_allowed({"episodes": [name]}, {}, allowed_set, graphmem.group_for, False)
+            ok = brainaccess.fact_allowed({"episodes": [name]}, {}, allowed_set, graphmem.group_for, base)
+        else:
+            ok = brainaccess.fact_allowed({"episodes": [name]}, {}, allowed_set, graphmem.group_for, False)
+        # The owner's own override on this episode narrows it further, and a forgotten one reads as nothing
+        # (gate/brainoverrides.py).
+        return brainoverrides.episode_decide(name, allowed_set, ok)
     except Exception as exc:  # noqa: BLE001 - an unresolved rule never widens access
         logger.info("[episodes] access check failed closed: %s", type(exc).__name__)
         return False
