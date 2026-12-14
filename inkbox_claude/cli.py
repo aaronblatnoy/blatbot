@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("restart", help="restart the background bridge gateway")
     sub.add_parser("status", help="show whether the background gateway is running")
     scopes_p = sub.add_parser("scopes", help="list, check or sync the capability registry (scopes.yaml in the private folder)")
-    scopes_p.add_argument("scopes_command", choices=["list", "check", "sync"])
+    scopes_p.add_argument("scopes_command", choices=["list", "check", "sync", "annotations"])
     scopes_p.add_argument("--host-only", action="store_true",
                           help="sync local host tools without contacting external servers")
     conn_p = sub.add_parser("connections", help="this bot's own connection registry: list, import, check, mac-sync")
