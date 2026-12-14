@@ -389,13 +389,24 @@ async def edit_message(chat_id: str, message_id: str, text: str, buttons: Option
             raise
 
 
+async def edit_buttons(chat_id: str, message_id: str, buttons: Optional[list]) -> None:
+    """Replace only the buttons under one message (a photo's caption is left exactly as it is)."""
+    try:
+        await _call("editMessageReplyMarkup", {"chat_id": str(chat_id), "message_id": int(message_id),
+                                               "reply_markup": {"inline_keyboard": buttons or []}})
+    except RuntimeError as exc:
+        if "message is not modified" not in str(exc):
+            raise
+
+
 async def answer_tap(callback_id: str, text: str = "") -> None:
     """Acknowledge a button tap (Telegram shows `text` as a short notice on the owner's screen)."""
     await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
 
 
-async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
     """One local image as a Telegram photo (a document when it is too big or too tall for a photo).
+    With `buttons` (rows of {"text", "callback_data"}) they go under the photo itself.
     Returns the message id when Telegram gives one."""
     from pathlib import Path as _P
     p = _P(path)
@@ -406,7 +417,10 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int
             # Telegram caps a caption. It is never cut to fit (it used to lose everything past 1000
             # characters, silently): the photo goes alone and its words follow whole, right under it.
             caption, after = "", caption
-    if _intercept("sendPhoto", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
+    shadowed = {"chat_id": str(chat_id), "path": str(path), "caption": caption}
+    if buttons:
+        shadowed["reply_markup"] = {"inline_keyboard": buttons}
+    if _intercept("sendPhoto", shadowed) is not None:
         if after:
             await send_message(str(chat_id), after, html=True)
         return None
@@ -416,6 +430,8 @@ async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int
         form["caption"], entities = replystyle.entities(caption)
         if entities:
             form["caption_entities"] = json.dumps(entities)
+    if buttons:
+        form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
         if r.status_code == 400 or len(data) > 10 * 1024 * 1024:
@@ -747,15 +763,20 @@ def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "data": str(cq.get("data") or "")}
 
 
-async def send_video(chat_id: str, path: str, caption: str = "") -> Optional[int]:
-    """Send a local MP4 as playable video, never as a generic document."""
+async def send_video(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
+    """Send a local MP4 as playable video, never as a generic document. With `buttons` they go under it."""
     from pathlib import Path
-    if _intercept("sendVideo", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
+    shadowed = {"chat_id": str(chat_id), "path": str(path), "caption": caption}
+    if buttons:
+        shadowed["reply_markup"] = {"inline_keyboard": buttons}
+    if _intercept("sendVideo", shadowed) is not None:
         return None
     from .gate import replystyle
     content, entities = replystyle.entities(caption)
     form = {"chat_id": str(chat_id), "supports_streaming": "true", "caption": content,
             "caption_entities": json.dumps(entities)}
+    if buttons:
+        form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
     p = Path(path)
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(f"{API}/bot{token()}/sendVideo", data=form,

@@ -94,7 +94,8 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
-                                 "photo_caption", "card_more", "card_more_follow", "telegram_reply_to", "ask_options"})
+                                 "photo_caption", "photo_buttons", "card_more", "card_more_follow", "telegram_reply_to",
+                                 "ask_options"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -6692,6 +6693,11 @@ class GateSessionManager:
         meta = session.reply_meta or {}
         pointed = self.ask_pointed_at(meta) if not session.in_group() else {}
         if not meta.get("reaction") and not pointed:
+            # What should change, after Disapprove on a proof: kept with that proof (gate/proofreview.py).
+            # Only a reply on it, or his next message when it answers the question; anything else goes on.
+            from . import proofreview
+            if await proofreview.comment(self, session, text):
+                return True
             # A setting card's button label, typed right after the card ("Turn on", "Not now"): the tap.
             from . import settingcard
             if await settingcard.typed(self, session, text):
