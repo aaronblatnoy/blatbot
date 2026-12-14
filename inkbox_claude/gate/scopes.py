@@ -36,6 +36,7 @@ from . import scopefile as _scopefile
 _HERE = Path(__file__).resolve().parent
 REGISTRY_PATH = _scopefile.registry_path()
 RESOLVED_PATH = _scopefile.resolved_path(REGISTRY_PATH)
+ANNOTATIONS_PATH = _scopefile.annotations_path(REGISTRY_PATH)
 
 
 def load_registry() -> Dict[str, object]:
@@ -64,6 +65,53 @@ def _load_resolved_raw() -> Dict[str, Dict[str, str]]:
 # Tool descriptions captured at sync time, so a run can describe its tools to the
 # planner without launching a single MCP server. Empty string = not captured.
 TOOL_DESCRIPTIONS: Dict[str, str] = {t: d for srv in _load_resolved_raw().values() for t, d in srv.items() if d}
+
+
+# The MCP annotations a server gave its tools (destructiveHint / readOnlyHint), captured at sync time
+# next to the registry: {full tool name: {"destructiveHint": bool, "readOnlyHint": bool}}, only the
+# hints the server stated. callclass.classify reads them: a destructive hint always holds the call.
+HINT_KEYS = ("destructiveHint", "readOnlyHint")
+
+
+def hints_of(annotations: Any) -> Dict[str, bool]:
+    """The stated hints of one tool's annotations, whatever shape they came in (the SDK's model, with
+    either attribute spelling, or a plain dict with the spec's or the Python names)."""
+    if annotations is None:
+        return {}
+    if hasattr(annotations, "model_dump"):
+        try:
+            annotations = annotations.model_dump(by_alias=True, exclude_none=True)
+        except Exception:  # noqa: BLE001
+            annotations = {}
+    if not isinstance(annotations, dict):
+        annotations = {k: getattr(annotations, k, None) for k in
+                       ("destructiveHint", "readOnlyHint", "destructive_hint", "read_only_hint")}
+    out: Dict[str, bool] = {}
+    for key, snake in (("destructiveHint", "destructive_hint"), ("readOnlyHint", "read_only_hint")):
+        value = annotations.get(key)
+        value = annotations.get(snake) if value is None else value
+        if isinstance(value, bool):
+            out[key] = value
+    return out
+
+
+def load_hints() -> Dict[str, Dict[str, bool]]:
+    """Tool -> its stated hints, as last recorded. Empty when never recorded or unreadable."""
+    try:
+        with open(ANNOTATIONS_PATH, encoding="utf-8") as fh:
+            raw = json.load(fh) or {}
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+    out: Dict[str, Dict[str, bool]] = {}
+    for server, tools in (raw.items() if isinstance(raw, dict) else []):
+        for tool, h in (tools.items() if isinstance(tools, dict) else []):
+            stated = hints_of(h)
+            if stated:
+                out[str(tool)] = stated
+    return out
+
+
+TOOL_HINTS: Dict[str, Dict[str, bool]] = load_hints()
 
 
 def match_tools(server: str, available: List[str], include: List[str], exclude: List[str]) -> List[str]:

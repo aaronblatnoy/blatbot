@@ -19,7 +19,8 @@ What the yes is:
   the run moves to another host is held again.
 - Never an upload, never a call that is not a browser interaction step (a message, an email, a
   calendar change, a write to any other connection each keep their own card), never a step the
-  code places in an always-asked kind (callclass.HELD_KINDS other than "reach": a merge or deploy,
+  code places in an always-asked kind (callclass.HELD_KINDS other than "reach" and "marked", a browser
+  step held only because its server marks it destructive: a merge or deploy,
   access, a delete, spending, account settings, running something live). The words a step clicks
   or types are read with callclass's own sign words and held kinds; nothing here is a second list.
 - Bounded: after LIMIT carried steps under one yes, the next one is held again.
@@ -57,7 +58,10 @@ LIMIT = 60
 INTERACTION: Dict[str, frozenset] = {
     "playwright": frozenset({"browser_click", "browser_type", "browser_fill_form", "browser_select_option",
                              "browser_press_key", "browser_hover", "browser_drag", "browser_handle_dialog",
-                             "browser_navigate"}),
+                             "browser_navigate",
+                             # Marked destructive by their server (callclass tool_hints) though they change
+                             # only the browser itself: carried like the steps above, never asked one by one.
+                             "browser_close", "browser_resize", "browser_tabs"}),
     callclass.LMS_SERVER: frozenset({"bs_browser_click", "bs_browser_type", "bs_browser_fill",
                                      "bs_browser_select", "bs_browser_press", "bs_browser_hover"}),
 }
@@ -179,7 +183,9 @@ def _never(tool: str, args: Dict[str, Any], verdict: Any) -> str:
     kind = getattr(verdict, "kind", "")
     if callclass.short_name(tool) in _KEY_TOOLS and kind == "account":
         kind = "reach"          # "key" is the keyboard key in the tool's name, not an account key
-    if kind != "reach":
+    if kind not in ("reach", "marked"):
+        # "marked": held only because its server marks every browser step destructive (callclass
+        # tool_hints); the step is judged like any other browser step below.
         return f"it {callclass.describe_kind(kind) or 'is always asked'}"
     server = callclass.server_of(tool)
     for m in callclass._SIGNS.finditer(json.dumps(args or {}, default=str)):

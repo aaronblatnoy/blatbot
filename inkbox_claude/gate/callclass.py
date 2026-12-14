@@ -43,6 +43,7 @@ HELD_KINDS = {
     "spend": "spends money or starts paid compute",
     "account": "changes account or security settings",
     "run": "runs, starts or changes something in a live system",
+    "marked": "is marked destructive by the server it runs on",
 }
 
 
@@ -454,13 +455,45 @@ def lms_refusal(tool: str, args: Optional[Dict[str, Any]] = None, *, ref_name: O
     return ""
 
 
+# ---------------------------------------------------------------------------------------------
+# what the tool's own server says about it (MCP tool annotations)
+# ---------------------------------------------------------------------------------------------
+# An MCP server may mark a tool destructiveHint or readOnlyHint (the hints are recorded at sync,
+# gate/scopes.py TOOL_HINTS). They only ever add caution:
+#   - destructiveHint: true holds the call for the owner, whatever its name says;
+#   - readOnlyHint: true makes a call a read only when its name has no verb at all, so the name
+#     cannot say either way, and nothing about it is destructive or reaches anyone.
+# A hint never releases a call the name or arguments place in the held class or name as a change.
+
+def tool_hints(tool: str) -> Dict[str, bool]:
+    """The annotations the tool's server gave it ({"destructiveHint": True, ...}); {} when none."""
+    try:
+        from .scopes import TOOL_HINTS
+        return dict(TOOL_HINTS.get(str(tool or "")) or {})
+    except Exception:  # noqa: BLE001  no hints is the old behavior, never an error
+        return {}
+
+
 def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
              owner_only: Optional[Callable[[List[str]], bool]] = None,
              read_tools: Iterable[str] = (), read_scope_tools: Iterable[str] = (),
-             allowed_hosts: Iterable[str] = ()) -> Verdict:
+             allowed_hosts: Iterable[str] = (), hints: Optional[Dict[str, bool]] = None) -> Verdict:
     """The class of one call. `owner_only(recipients)` says whether every recipient is the owner
     himself; `read_tools` are tools known to only read (feeds); `read_scope_tools` the tools of
-    registry scopes that are read-only through and through."""
+    registry scopes that are read-only through and through; `hints` the tool's MCP annotations
+    (default: as recorded at sync)."""
+    hints = tool_hints(tool) if hints is None else dict(hints)
+    verdict = _classify(tool, args, owner_task=owner_task, owner_only=owner_only, read_tools=read_tools,
+                        read_scope_tools=read_scope_tools, allowed_hosts=allowed_hosts,
+                        read_only_hint=hints.get("readOnlyHint") is True and hints.get("destructiveHint") is not True)
+    if hints.get("destructiveHint") is True and not verdict.held:
+        return Verdict(HELD, "marked", f"{short_name(tool)} is marked destructive by {server_of(tool) or 'its server'}")
+    return verdict
+
+
+def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
+              owner_only: Optional[Callable[[List[str]], bool]], read_tools: Iterable[str],
+              read_scope_tools: Iterable[str], allowed_hosts: Iterable[str], read_only_hint: bool) -> Verdict:
     from .jevagent import is_destructive, is_outbound_message, recipients_of
     args = dict(args or {})
     owner_only = owner_only or (lambda _r: False)
@@ -527,6 +560,10 @@ def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bo
 
     if set(toks) & _OWN_WORDS or verb_is(toks, {"save", "remember", "capture", "draft", "label", "pin"}):
         return Verdict(STEP, "own", f"{short} changes something in the owner's own space")
+    if not _verb(toks) and read_only_hint and not action:
+        # The name says neither read nor change, and nothing above found a send, a delete or a held
+        # kind: the server's own readOnlyHint decides (the only place a hint can make a read).
+        return Verdict(READ, "hint", f"{short} is marked read-only by {server or 'its server'}")
     return Verdict(STEP, "write", f"{short} changes something", sure=bool(_verb(toks)))
 
 

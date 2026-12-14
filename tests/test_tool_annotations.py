@@ -1,0 +1,178 @@
+"""MCP tool annotations (destructiveHint / readOnlyHint) in the call classes (gate/callclass.py).
+
+A destructive hint always holds the call; a read-only hint makes a call a read only when its name says
+neither read nor change; no hint ever releases a call the name or arguments hold or name as a change."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from inkbox_claude import scopes_cli
+from inkbox_claude.gate import callclass, carry, connections, permhook, scopes
+from inkbox_claude.gate.callclass import HELD, READ, STEP
+
+OWNER = "owner@example.com"
+DESTRUCTIVE = {"destructiveHint": True, "readOnlyHint": False}
+READ_ONLY = {"readOnlyHint": True, "destructiveHint": False}
+
+
+def owner_handle(value, protected):
+    return str(value).strip().lower() == OWNER
+
+
+class FakeStore:
+    def settings(self):
+        return {}
+
+    def get_request(self, _rid):
+        return None
+
+
+class FakeManager:
+    def __init__(self, owner=True):
+        self.store = FakeStore()
+        self.owner = owner
+
+    def _asked_by_owner(self, _req):
+        return self.owner
+
+
+def req():
+    return SimpleNamespace(id=7, status={}, schedule_id=None, chat_id="owner", scopes=[], mode="telegram",
+                           sender="telegram:1", prompt="", original_message="", summary="")
+
+
+@pytest.fixture
+def hints(monkeypatch):
+    table: dict = {}
+    monkeypatch.setattr(scopes, "TOOL_HINTS", table)
+    return table
+
+
+def decide(name, args, *, from_owner=True):
+    return permhook.decide(req(), name, args, [name], from_owner=from_owner, protected=[OWNER],
+                           manager=FakeManager(owner=from_owner), confirm_sends=True, owner_handle=owner_handle)
+
+
+# ---- reading the hints ---------------------------------------------------------------------------
+
+class _Model:
+    """The SDK's annotations model: python attribute names, the spec's names as aliases."""
+
+    def __init__(self, **kw):
+        self.kw = kw
+
+    def model_dump(self, by_alias=False, exclude_none=False):
+        names = {"destructive_hint": "destructiveHint", "read_only_hint": "readOnlyHint", "title": "title"}
+        return {(names[k] if by_alias else k): v for k, v in self.kw.items() if not (exclude_none and v is None)}
+
+
+def test_hints_are_read_in_every_shape():
+    assert scopes.hints_of(_Model(destructive_hint=True, read_only_hint=False, title="Click")) == DESTRUCTIVE
+    assert scopes.hints_of({"readOnlyHint": True}) == {"readOnlyHint": True}
+    assert scopes.hints_of({"read_only_hint": True, "destructive_hint": None}) == {"readOnlyHint": True}
+    assert scopes.hints_of(SimpleNamespace(destructive_hint=True)) == {"destructiveHint": True}
+    assert scopes.hints_of(None) == {} and scopes.hints_of({"title": "x"}) == {}
+
+
+def test_hints_load_from_the_file_next_to_the_registry(tmp_path, monkeypatch):
+    path = tmp_path / "scopes.annotations.json"
+    path.write_text(json.dumps({"crm": {"mcp__crm__list_people": {"destructiveHint": True},
+                                        "mcp__crm__snapshot": {"title": "only a title"}}}))
+    monkeypatch.setattr(scopes, "ANNOTATIONS_PATH", path)
+    assert scopes.load_hints() == {"mcp__crm__list_people": {"destructiveHint": True}}
+    path.write_text("not json")
+    assert scopes.load_hints() == {}
+
+
+def test_a_sync_keeps_what_an_unreached_server_had(tmp_path, monkeypatch):
+    path = tmp_path / "scopes.annotations.json"
+    path.write_text(json.dumps({"old": {"mcp__old__wipe": {"destructiveHint": True}}}))
+    monkeypatch.setattr(scopes, "ANNOTATIONS_PATH", path)
+    scopes_cli._write_hints({"crm": {"mcp__crm__delete_person": {"destructiveHint": True}}})
+    kept = json.loads(path.read_text())
+    assert set(kept) == {"old", "crm"}
+
+
+# ---- a destructive hint always holds -------------------------------------------------------------
+
+def test_a_destructive_hint_holds_a_call_whose_name_reads(hints):
+    hints["mcp__crm__list_people"] = DESTRUCTIVE
+    v = callclass.classify("mcp__crm__list_people", {})
+    assert v.cls == HELD and v.kind == "marked"
+    assert decide("mcp__crm__list_people", {})[0] == "defer"
+    assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
+
+
+def test_a_destructive_hint_holds_a_step_in_the_owners_own_task(hints):
+    hints["mcp__crm__update_note"] = DESTRUCTIVE
+    assert callclass.classify("mcp__crm__update_note", {}, hints={}).cls == STEP
+    assert decide("mcp__crm__update_note", {})[0] == "defer"
+
+
+def test_a_destructive_hint_keeps_the_names_own_held_kind(hints):
+    hints["mcp__crm__delete_person"] = DESTRUCTIVE
+    v = callclass.classify("mcp__crm__delete_person", {})
+    assert v.cls == HELD and v.kind == "delete"
+
+
+def test_a_destructive_hint_is_never_released_by_a_read_only_hint(hints):
+    hints["mcp__crm__people"] = {"destructiveHint": True, "readOnlyHint": True}
+    assert callclass.classify("mcp__crm__people", {}).cls == HELD
+
+
+def test_without_hints_nothing_changes(hints):
+    assert callclass.classify("mcp__crm__list_people", {}).cls == READ
+    assert callclass.classify("mcp__crm__frobnicate", {}).cls == STEP
+
+
+# ---- a read-only hint only where the name is unsure ----------------------------------------------
+
+def test_a_read_only_hint_makes_a_verbless_name_a_read(hints):
+    hints["mcp__crm__people_overlap"] = READ_ONLY
+    v = callclass.classify("mcp__crm__people_overlap", {})
+    assert v.cls == READ and v.kind == "hint"
+    assert decide("mcp__crm__people_overlap", {}, from_owner=False)[0] == "allow"
+
+
+@pytest.mark.parametrize("tool,args,cls", [
+    ("mcp__crm__create_person", {}, STEP),                     # the name says it writes
+    ("mcp__crm__update_record", {}, STEP),
+    ("mcp__crm__delete_person", {}, HELD),                     # the name holds it
+    ("mcp__crm__merge_records", {}, HELD),
+    ("mcp__mail__send_gmail_message", {"to": "a@example.com", "body": "hi"}, HELD),
+    ("mcp__crm__people", {"action": "delete"}, HELD),          # an action argument that deletes
+    ("mcp__crm__records", {"action": "create"}, STEP),         # an action argument that writes
+    ("mcp__crm__grant_role", {}, HELD),
+])
+def test_a_read_only_hint_never_releases_a_named_change(hints, tool, args, cls):
+    hints[tool] = READ_ONLY
+    assert callclass.classify(tool, args).cls == cls
+
+
+def test_a_read_only_hint_on_a_named_write_still_asks_for_someone_else(hints):
+    hints["mcp__mail__send_gmail_message"] = READ_ONLY
+    assert decide("mcp__mail__send_gmail_message", {"to": "a@example.com", "body": "hi"})[0] == "defer"
+
+
+# ---- browser steps a server marks destructive are carried like the rest --------------------------
+
+def test_a_marked_browser_step_can_be_carried_and_other_marked_calls_cannot():
+    marked = callclass.Verdict(HELD, "marked", "x")
+    assert carry._never("mcp__playwright__browser_click", {"element": "Next"}, marked) == ""
+    assert carry._never("mcp__playwright__browser_close", {}, marked) == ""
+    assert carry._never("mcp__playwright__browser_click", {"element": "Delete account"}, marked) != ""
+    assert carry._never("mcp__crm__list_people", {}, marked) != ""
+
+
+# ---- added connections ----------------------------------------------------------------------------
+
+def test_an_added_connection_puts_a_hinted_tool_in_the_read_scope_only_when_its_name_is_unsure():
+    assert connections._hinted_read("people_overlap", "crm", READ_ONLY)
+    assert not connections._hinted_read("create_person", "crm", READ_ONLY)
+    assert not connections._hinted_read("delete_person", "crm", READ_ONLY)
+    assert not connections._hinted_read("people_overlap", "crm", {"readOnlyHint": True, "destructiveHint": True})
+    assert not connections._hinted_read("people_overlap", "crm", {})

@@ -106,8 +106,8 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 SECRET_RE = re.compile(r"^[A-Za-z0-9._~+/=:@%-]{8,512}$")
 LINK_TTL_S = 30 * 60
 
-# Short-name verbs that only read. A tool also counts as read when the server marks it
-# readOnlyHint. Everything else is the write scope.
+# Short-name verbs that only read. A tool whose name has no verb also counts as read when the server
+# marks it readOnlyHint (and not destructiveHint). Everything else is the write scope.
 _READ_VERBS = {"get", "list", "search", "read", "fetch", "query", "find", "retrieve", "describe", "view", "show",
                "lookup", "count", "whoami", "check", "status", "browse", "inspect", "preview", "resolve", "explain",
                "summarize", "recent", "info", "docs", "doc", "documentation", "lookup", "who", "me"}
@@ -410,14 +410,26 @@ async def list_tools(name: str, timeout: float = 90.0) -> Dict[str, Dict[str, An
                 await session.initialize()
                 listed = await session.list_tools()
                 out: Dict[str, Dict[str, Any]] = {}
+                from .scopes import hints_of
                 for t in listed.tools:
-                    ann = getattr(t, "annotations", None)
-                    ro = bool(getattr(ann, "readOnlyHint", False)) if ann is not None else False
+                    hints = hints_of(getattr(t, "annotations", None))
                     out[f"mcp__{name}__{t.name}"] = {
                         "description": " ".join((t.description or "").split())[:400],
-                        "read": ro or is_read_name(t.name, name)}
+                        "read": is_read_name(t.name, name) or _hinted_read(t.name, name, hints)}
+                    if hints:
+                        out[f"mcp__{name}__{t.name}"]["hints"] = hints
                 return out
     return await asyncio.wait_for(go(), timeout)
+
+
+def _hinted_read(short: str, server: str, hints: Dict[str, bool]) -> bool:
+    """A server's readOnlyHint puts a tool in the read scope only when its name says neither read nor
+    change (callclass decides the same way per call) and nothing marks it destructive."""
+    if hints.get("readOnlyHint") is not True or hints.get("destructiveHint") is True:
+        return False
+    from . import callclass
+    verdict = callclass.classify(f"mcp__{server}__{short}", {}, hints=hints)
+    return verdict.read and verdict.kind == "hint"
 
 
 def is_read_name(short: str, server: str = "") -> bool:
@@ -490,6 +502,7 @@ def apply(force: bool = False) -> None:
     for t in _merged["tools"]:
         sc.TOOL_SYSTEM.pop(t, None)
         sc.TOOL_DESCRIPTIONS.pop(t, None)
+        sc.TOOL_HINTS.pop(t, None)
     _merged.update({"scopes": [], "systems": [], "tools": []})
     try:
         from . import macsync
@@ -535,6 +548,8 @@ def apply(force: bool = False) -> None:
             sc.TOOL_SYSTEM[t] = sysname
             if v.get("description"):
                 sc.TOOL_DESCRIPTIONS[t] = v["description"]
+            if isinstance(v.get("hints"), dict) and v["hints"]:
+                sc.TOOL_HINTS[t] = sc.hints_of(v["hints"])     # what its server says about it (callclass)
             _merged["tools"].append(t)
     _applied_mtime = m
 

@@ -9,7 +9,8 @@ to the owner, not to the program, so it lives in the instance's private folder. 
      memory and managing connections, nothing else.
 
 The resolved tool list (scopes.resolved.json, written by `inkbox-claude scopes sync`) sits next to
-whichever registry is used.
+whichever registry is used, and so do the tools' MCP annotations (scopes.annotations.json, written by
+the same sync, or alone by `inkbox-claude scopes annotations`).
 
 `python -m inkbox_claude.gate.scopefile` prints how many scopes the registry holds and its path,
 without starting anything else.
@@ -38,6 +39,11 @@ def registry_path() -> Path:
 def resolved_path(registry: Path | None = None) -> Path:
     """The synced tool list that belongs to `registry` (default: the one in use)."""
     return (registry or registry_path()).with_name("scopes.resolved.json")
+
+
+def annotations_path(registry: Path | None = None) -> Path:
+    """The tools' MCP annotations (destructiveHint, readOnlyHint) recorded for `registry`."""
+    return (registry or registry_path()).with_name("scopes.annotations.json")
 
 
 def main() -> int:
