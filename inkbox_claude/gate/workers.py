@@ -173,14 +173,17 @@ def _copy_input(source: str | Path, target: Path, roots: tuple[Path, ...]) -> No
 
 def prepare(
     brief: str, files: Iterable[str | Path] = (), *,
-    allowed_roots: Iterable[str | Path] = (), work_id: str | None = None,
+    allowed_roots: Iterable[str | Path] = (), work_id: str | None = None, model: str = "",
 ) -> WorkResult:
-    """Allocate and persist before scheduling. A rejected input becomes a durable failure."""
+    """Allocate and persist before scheduling. A rejected input becomes a durable failure. `model` is the
+    model the worker runs on (gate/agentmodel.py); empty is the bot's main model."""
     work_id = work_id or uuid.uuid4().hex
     directory = _directory(work_id)
     directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     directory.mkdir(mode=0o700)  # An existing id may never reuse another worker's files.
-    row = {**WorkResult(id=work_id).as_dict(), "brief": brief, "inputs": []}
+    from . import agentmodel
+    row = {**WorkResult(id=work_id).as_dict(), "brief": brief, "inputs": [],
+           "model": agentmodel.normalize(model) or agentmodel.default_model()}
     try:
         if not isinstance(brief, str) or not brief.strip():
             raise ValueError("A worker needs a nonempty brief")
@@ -266,6 +269,7 @@ def _command(row: dict[str, Any]) -> list[str]:
         "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
         "--setenv", "XDG_CACHE_HOME", str(directory / "tmp" / "cache"),
         "--", devwork._bin("claude"), "-p", _prompt(row), "--output-format", "json",
+        *(["--model", str(row["model"])] if row.get("model") else []),
         "--permission-mode", "dontAsk", "--no-session-persistence", "--no-chrome",
         "--setting-sources", "", "--settings", json.dumps(config),
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
@@ -357,6 +361,10 @@ async def start(
         code, text, error = await devwork._run(
             _command(row), cwd=str(_directory(work_id)), timeout=_timeout())
         if code != 0:
+            from . import agentmodel
+            limit = agentmodel.limit_in(error, row.get("model", "")) or agentmodel.limit_in(text, row.get("model", ""))
+            if limit:      # the account's limit for this model, not a crash (the caller says so plainly)
+                raise ValueError(f"Worker failed: {limit['raw']}")
             raise ValueError(f"Worker failed (exit {code}): {error.strip()[:300]}")
         try:
             payload = json.loads(text)

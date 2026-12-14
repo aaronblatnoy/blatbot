@@ -2107,6 +2107,17 @@ class GateSession:
                     **(fresh.status or {}), "proof": {"nonvisual": evidence["nonvisual"]} if evidence.get("nonvisual") else {}, "code": {
                         **(fresh.status.get("code") or {}), "state": "done" if result.ok else "failed"}})
                 line = result.line()
+                if getattr(result, "limit", None):
+                    # The account hit this model's usage limit: said plainly with its reset time, with one
+                    # button to run the change on the main model (it comes back as a PR to merge).
+                    from . import agentmodel
+                    view = self.m.store.get_request(req.id)
+                    self.m.store.set_state(req.id, "failed", status={**(view.status or {}), "code": {
+                        **((view.status or {}).get("code") or {}), "repo": dev.slug, "change": dev.task,
+                        "state": "failed", "failed_at": time.time()}})
+                    await agentmodel.tell_limit(self.m, self.m.store.get_request(req.id), {**result.limit, "via": "code"})
+                    results.record(self.m.store, req.id)
+                    return
                 if result.ok:
                     from . import proof
                     evidence = getattr(result, "proof", None) or {}
@@ -3411,7 +3422,7 @@ class GateSessionManager:
         # manager=self on all three: lets the executor/agent reach manager.store and
         # manager.schedules for Blatbot's own ADMIN_* tools (gate/hosttools.py). Every
         # one of those calls still checks is_commander itself before doing anything.
-        self.executor = Executor(mcp_server=mcp_server, cwd=exec_cwd, model=cfg.claude_model or "sonnet",
+        self.executor = Executor(mcp_server=mcp_server, cwd=exec_cwd, model=cfg.claude_model or "opus",
                                  protected=protected, manager=self)
         # GATE_EXECUTOR=jev runs requests through the typed-judgment agent
         # (Jev picks tools, code fills arguments, DeepSeek writes prose only when
@@ -5942,6 +5953,16 @@ class GateSessionManager:
         if c and c.get("tool") == schoolwork.SUBMIT_TOOL:
             # The result page's screenshot with one line, or exactly what went wrong.
             await schoolwork.after_submit(self, req, status, ok)
+            return
+        if agent and status.get("limit"):
+            # The account hit this model's usage limit: said plainly, with when it resets, on the chat the
+            # request came from, with one button to run it on the main model (gate/agentmodel.py).
+            from . import agentmodel
+            if status.get("code"):
+                status["code"]["state"] = "failed"
+                self.store.set_state(req.id, "failed", status=status)
+            await self.card_outcome(req.id, agentmodel.run_line(status["limit"]) + ".")
+            await agentmodel.tell_limit(self, req, status["limit"])
             return
         if agent:
             from . import proof

@@ -108,8 +108,10 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("merge", ("Merge {repo}{edited} — {change}", "Merge {repo}{edited}"),
              {"repo": "the repository (and PR)", "change": "what the change does, then deploy when it deploys",
               "edited": _EDITED}, "Merge", words="the pull request"),
-    Template("agent", ("Build {target}{edited} — {work}", "Build {target}{edited}", "Build {work}{edited}"),
+    Template("agent", ("Build {target}{model}{edited} — {work}", "Build {target}{model}{edited}",
+                       "Build {work}{model}{edited}"),
              {"target": "the repository the agent works in", "work": "the first sentence of its brief",
+              "model": "{model}: \" · Fable\" the model it runs on, one value (gate/agentmodel.py), empty before one is decided",
               "edited": _EDITED}, "Build", words="the brief, whole behind More"),
     # --- school -----------------------------------------------------------------------------------
     Template("school", ("Submit {work} for {course}{edited} — {due}", "Submit {work} for {course}{edited}"),
@@ -182,7 +184,7 @@ BUTTON_VERBS: Dict[str, str] = {
 # ---------------------------------------------------------------------------------------------
 
 _SLOT_RE = re.compile(r"\{(\w+)\}")
-_OPTIONAL = frozenset({"edited", "revised"})        # a mark, empty unless he edited the ask
+_OPTIONAL = frozenset({"edited", "revised", "model"})   # a mark, empty unless he edited the ask / a model is decided
 SlotValue = Union[str, Sequence[str], None]
 
 

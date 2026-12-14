@@ -65,6 +65,7 @@ class DevAsk:
     task: str
     text: str
     hint: str = ""       # the repo as the asker wrote it (a bare name, owner/name or an address)
+    model: str = ""      # the model he named for this agent (gate/agentmodel.py); "" means the bot's main model
 
     @property
     def slug(self) -> str:
@@ -91,6 +92,8 @@ class DevResult:
     proof: dict = field(default_factory=dict)
     detail: str = ""     # the end of the agent's own report, for whoever carries a finding on
     timed_out: bool = False   # stopped at the time limit (codework offers no Try again then)
+    model: str = ""      # the model the agent ran on
+    limit: dict = field(default_factory=dict)   # the usage limit it hit: {model, reset, raw} (gate/agentmodel.py)
 
     def line(self) -> str:
         if self.ok:
@@ -98,6 +101,14 @@ class DevResult:
         if self.pr_url:
             return f"Not merged: {self.pr_url} {self.error}".strip()
         return plain_failure(self.error)
+
+
+def _limited(limit: dict, model: str, started: float, session: str) -> "DevResult":
+    """The result of an agent that stopped on its model's usage limit."""
+    from . import agentmodel
+    limit = {**limit, "model": limit.get("model") or model}
+    return DevResult(ok=False, error=agentmodel.run_line(limit), seconds=time.time() - started, session=session,
+                     model=model, limit=limit)
 
 
 _RAW = re.compile(r"\bfatal:|\bERROR:|git@|tmux|\.log\b|/home/|Traceback|\bexit code\b|\bblatbot-(?:dev|code)-\d+", re.I)
@@ -412,9 +423,13 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
     The agent always runs inside its own tmux session (agentmux.py), never as a hidden process:
     `session` is a name from agentmux.reserve() (one is reserved here when none is given). When that
     session already ran and a gateway restart cut the wait short, the wait picks it up again."""
-    from . import agentmux
+    from . import agentmux, agentmodel
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
     started = time.time()
+    # The model he named (in code, from his words and the launch call), else GATE_DEV_MODEL when the
+    # instance sets one, else the bot's main model: never the CLI's own default.
+    model = (agentmodel.normalize(ask.model) or agentmodel.from_words(ask.text)
+             or agentmodel.normalize(os.getenv("GATE_DEV_MODEL")) or agentmodel.default_model())
     async with _lock:
         log_dir = base_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -434,18 +449,22 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[dev %s] prepare failed: %s", run_id, exc)
                 return DevResult(ok=False, error=str(exc), seconds=time.time() - started, session=session)
-            logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s", run_id, ask.slug, branch, default, wt,
-                        session)
+            logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s, model %s", run_id, ask.slug, branch, default,
+                        wt, session, model)
             prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
                       if mode == "pr" else _prompt(ask, branch, default))
             try:
                 from . import profilehold
                 meta = await agentmux.start(
-                    name=session, cwd=str(wt), prompt=prompt, env=_env(), model=(os.getenv("GATE_DEV_MODEL") or "").strip(),
+                    name=session, cwd=str(wt), prompt=prompt, env=_env(), model=model,
                     mode=mode, default=default,
                     info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
-                          "mirror": str(mirror), "wt": str(wt), "branch": branch},
+                          "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model},
                     connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
+            except agentmux.UsageLimit as exc:
+                logger.warning("[dev %s] %s", run_id, exc)
+                await _cleanup(mirror, wt)
+                return _limited(exc.limit, model, started, session)
             except agentmux.AgentMuxError as exc:
                 logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
                 await _cleanup(mirror, wt)
@@ -455,6 +474,15 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         outcome = await agentmux.wait(meta, timeout=_timeout())
         final = outcome["final"]
         timed_out = outcome["timed_out"]
+        if outcome.get("limit"):
+            # The account's limit for this model: told plainly with its reset time, never run on another
+            # model without his tap (gate/agentmodel.py).
+            log_path.write_text(f"tmux session {session} (usage limit)\n\n{final}\n\n--- screen ---\n"
+                                f"{agentmux.capture(session, 200)}")
+            result = _limited(outcome["limit"], str(meta.get("model") or model), started, session)
+            await agentmux.finish(meta, result.error)
+            await _cleanup(mirror, wt)
+            return result
         log_path.write_text(f"tmux session {session} ({outcome['how']})\n\n{final}\n\n--- screen ---\n"
                             f"{agentmux.capture(session, 200)}")
         last = _last_line(final)
@@ -462,6 +490,7 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         seconds = time.time() - started
         result = _conclude(ask, mode, final, last, pr, timed_out, seconds, branch, log_path)
         result.session = session
+        result.model = str(meta.get("model") or model)
         if result.ok:
             from . import proof, imagetool
             try:

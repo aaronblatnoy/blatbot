@@ -528,7 +528,7 @@ def builtins() -> List[Dict[str, Any]]:
             "folder": str(user_home() / "blatbot"), "builtin": True, "owner": owner,
             "memory": _memory_choice(bval("MEMORY_BACKEND", "graphiti"), bool(bval("GRAPHITI_URL", ""))),
             "agent": "jev" if bexec == "jev" else "claude_code",
-            "model": bval("DEEPSEEK_MODEL", "deepseek-chat") if bexec == "jev" else bval("CLAUDE_MODEL", "sonnet"),
+            "model": bval("DEEPSEEK_MODEL", "deepseek-chat") if bexec == "jev" else bval("CLAUDE_MODEL", "opus"),
             "machine": SERVER_NAME}]
     from .profile import deploy_file
     second = deploy_file("instances", SECOND + ".yaml") if SECOND else None
@@ -547,7 +547,7 @@ def builtins() -> List[Dict[str, Any]]:
                         "memory": "brain" if gval("MEMORY_BACKEND") == _team_brain() else
                                   _memory_choice(gval("MEMORY_BACKEND"), bool(graph_url())),
                         "agent": "jev" if gexec == "jev" else "claude_code",
-                        "model": (gval("DEEPSEEK_MODEL") or "deepseek-chat") if gexec == "jev" else (gval("CLAUDE_MODEL") or "sonnet"),
+                        "model": (gval("DEEPSEEK_MODEL") or "deepseek-chat") if gexec == "jev" else (gval("CLAUDE_MODEL") or "opus"),
                         "machine": SERVER_NAME})
         except Exception:  # noqa: BLE001
             pass
@@ -573,7 +573,7 @@ def created() -> List[Dict[str, Any]]:
                         "owner": str(meta.get("owner") or ""), "created_at": float(meta.get("created_at") or 0),
                         "profile": str(path), "memory": str(meta.get("memory") or "none"),
                         "graph_used": bool(meta.get("graph_used")),
-                        "agent": str(meta.get("agent") or "claude_code"), "model": str(meta.get("model") or "sonnet"),
+                        "agent": str(meta.get("agent") or "claude_code"), "model": str(meta.get("model") or "opus"),
                         "machine": str(meta.get("machine") or SERVER_NAME)})
         except Exception:  # noqa: BLE001 - one bad file never hides the others
             continue

@@ -537,7 +537,7 @@ def ask_options(opts: Any) -> List[str]:
     return [str(o).strip() for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
 
 class Executor:
-    def __init__(self, *, mcp_server: Any, cwd: str, model: str = "sonnet",
+    def __init__(self, *, mcp_server: Any, cwd: str, model: str = "opus",
                  timeout_s: float = DEFAULT_TIMEOUT_S, voice_timeout_s: float = VOICE_TIMEOUT_S,
                  protected: Optional[List[str]] = None, manager: Any = None):
         self.mcp_server = mcp_server

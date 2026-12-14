@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional
 DRIVERS: Dict[str, Dict[str, Any]] = {
     "claude_code": {
         "title": "Claude Code", "logo": "claude.ai", "executor": "claude",
-        "model_var": "CLAUDE_MODEL", "models": ["sonnet", "opus", "haiku", "fable"], "default_model": "sonnet",
+        "model_var": "CLAUDE_MODEL", "models": ["sonnet", "opus", "haiku", "fable"], "default_model": "opus",
         "keys": [], "signin": "claude", "holds_writes": True,
     },
     "jev": {

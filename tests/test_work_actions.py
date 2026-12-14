@@ -192,10 +192,11 @@ def test_ordinary_agent_hold_survives_executor_completion(manager, monkeypatch):
     manager._run_executor = run_executor
     asyncio.run(manager._execute(req, notify=False))
     fresh = manager.store.get_request(req.id)
-    assert fresh.state == 'pending' and fresh.status['confirm']['args'] == args
+    # The held call also carries the model the agent runs on (the bot's main model when none was named).
+    assert fresh.state == 'pending' and fresh.status['confirm']['args'] == {**args, 'model': 'opus'}
     said = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
-    assert telegram.visible(said).startswith('Build fictional-owner/project — Build the export.')
+    assert telegram.visible(said).startswith('Build fictional-owner/project · Opus — Build the export.')
     assert 'Why' not in said and 'Build the export.' in ownertext.unfold(said)
     assert 'Nobody asked for this' not in said and not re.search(r'(?m)^#\d+ yes', said)
     manager.caller.perform.assert_not_called()

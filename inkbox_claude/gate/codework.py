@@ -401,7 +401,9 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     if fresh is None:
         return
     task = change if not note else f"{change}\n\nRevise the open PR with this note from {_OWNER_FIRST}:\n{note}"
-    ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""))
+    from . import agentmodel
+    ask = devwork.DevAsk(owner=owner, name=name, task=task, text=(fresh.original_message or ""),
+                         model=agentmodel.decide(manager, fresh))
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
                        "run_id": run_id, "session": session, "hop": hop})
@@ -432,7 +434,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         status = {**(fresh.status or {}), "code": {**((fresh.status or {}).get("code") or {}), "state": "failed"}}
         manager.store.set_state(req_id, fresh.state, status=status)
         logger.warning("[code] #%s %s: %s", req_id, slug, result.error)
-        if not branch and not result.pr_url:
+        if not branch and not result.pr_url and not getattr(result, "limit", None):
             # Not a code change here (data, or another repo): the finding is the next step of the
             # same work, carried on and held for the owner's yes, never a failure message.
             from . import handoff
@@ -450,6 +452,11 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
                 "error": result.error, "failed_at": time.time(), "branch": branch, "note": note, "hop": hop,
                 "timed_out": bool(getattr(result, "timed_out", False))}
         manager.store.set_state(req_id, fresh.state, status={**(fresh.status or {}), "code": code})
+        if getattr(result, "limit", None):
+            # The account hit this model's usage limit: said plainly with its reset time, one button to run
+            # the same change on the main model (gate/agentmodel.py); never started on it silently.
+            await agentmodel.tell_limit(manager, fresh, {**result.limit, "via": "code"})
+            return
         tail = f" {result.pr_url}" if result.pr_url else ""
         reason = whole(result.error).rstrip(".")
         from . import ownerroute, wording
@@ -508,21 +515,22 @@ def retry_buttons(req_id: int, code: Dict[str, Any]) -> list:
     return [[{"text": "Try again", "callback_data": RETRY_DATA.format(int(req_id))}]]
 
 
-def can_retry(req: Any) -> bool:
-    """The code change of `req` failed, is not running again already, and is recent enough to retry."""
+def can_retry(req: Any, windowed: bool = True) -> bool:
+    """The code change of `req` failed, is not running again already, and is recent enough to retry
+    (`windowed` False: any age, for the button after a usage limit, which never depended on the reset)."""
     from . import wording
     if req is None or getattr(req, "state", "") in ("rejected", "cancelled", "stopped") or busy(req.id):
         return False
     code = (req.status or {}).get("code") or {}
     return (code.get("state") == "failed" and bool(code.get("repo")) and bool(code.get("change"))
             and not patient_repo(str(code["repo"]))
-            and wording.within_retry_window(code.get("failed_at"), time.time()))
+            and (not windowed or wording.within_retry_window(code.get("failed_at"), time.time())))
 
 
-def retry(manager: Any, req: Any) -> bool:
+def retry(manager: Any, req: Any, windowed: bool = True) -> bool:
     """Try again: the same change in the same repo (and, for a revision, the same branch and note),
     started again exactly as it was. False when there is nothing it could still start."""
-    if not can_retry(req):
+    if not can_retry(req, windowed):
         return False
     code = (req.status or {}).get("code") or {}
     from . import agentmux
