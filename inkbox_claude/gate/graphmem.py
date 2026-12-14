@@ -254,27 +254,36 @@ def readable_groups(store: Any, chat_id: str, *, is_approver: bool, is_group: bo
         pid = who.get("person_id") or ""
         if who.get("conflict") or not pid or pid == store.commander_person_id():
             return [own]
-        groups = [own] + [group_for(c) for c in store.memory_chats_for_person(pid)]
-        grants = list(who.get("memory") or [])
-        teams = [brainaccess.grant_team(g) for g in grants if brainaccess.known(brainaccess.grant_team(g))]
-        if teams:
-            # A team member reads the team's memory and nothing wider: memory:all, memory:groups
-            # and subject grants do not apply to them (gate/brainaccess.py).
-            groups += [brainaccess.key(t) for t in teams]
-            groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(pid)]
-            groups += [g for g in (groups_from_grants([x for x in grants if str(x).strip().lower()
-                                   .startswith(MEMORY_PREFIX + "chat:")], []) or [])]
-            return list(dict.fromkeys(groups))
-        extra = groups_from_grants(grants, store.memory_group_chats())
-        if extra is None:
-            # memory:all on someone other than the owner: every chat by provenance, but never a
-            # team's episodes or the owner-only ledgers (gate/brainaccess.py).
-            extra = [ALL_CHATS]
-        groups += extra
-        return list(dict.fromkeys(groups))
+        return groups_for_grants(store, list(who.get("memory") or []), own=own, person_id=pid)
     except Exception as exc:  # noqa: BLE001 - unresolved identity must never widen access
         _log_error("reader lookup", exc)
         return [own]
+
+
+def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id: str = "") -> List[str]:
+    """What a reader holding these `memory:` entries reads: their own chat (own, a group_for key) and,
+    for a person on record, every direct chat of theirs, plus what the entries open. readable_groups()
+    answers with this once it knows who is talking; the console's reader views (gate/brainreaders.py)
+    call it for a person, a role or a team, so both use the one rule. Raises on a store error (the
+    callers fail closed)."""
+    groups = ([own] if own else []) + ([group_for(c) for c in store.memory_chats_for_person(person_id)] if person_id else [])
+    teams = [brainaccess.grant_team(g) for g in grants if brainaccess.known(brainaccess.grant_team(g))]
+    if teams:
+        # A team member reads the team's memory and nothing wider: memory:all, memory:groups
+        # and subject grants do not apply to them (gate/brainaccess.py).
+        groups += [brainaccess.key(t) for t in teams]
+        if person_id:
+            groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(person_id)]
+        groups += [g for g in (groups_from_grants([x for x in grants if str(x).strip().lower()
+                               .startswith(MEMORY_PREFIX + "chat:")], []) or [])]
+        return list(dict.fromkeys(groups))
+    extra = groups_from_grants(grants, store.memory_group_chats())
+    if extra is None:
+        # memory:all on someone other than the owner: every chat by provenance, but never a
+        # team's episodes or the owner-only ledgers (gate/brainaccess.py).
+        extra = [ALL_CHATS]
+    groups += extra
+    return list(dict.fromkeys(groups))
 
 
 def groups_for_request(store: Any, req: Any, from_owner: bool) -> Optional[List[str]]:
@@ -547,6 +556,36 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
                     for i in _episode_ids(f))
                 or any(c and (group_for(c) in allowed or ALL_CHATS in allowed) for c in _ledger_chats(f))
                 or memtopics.readable_on_subject(f, subjects, query))]
+
+
+def fact_label(fact: Dict[str, Any]) -> Dict[str, Any]:
+    """One fact's access mark, from its episodes' access labels (brainaccess.classify, the labels
+    readable_by checks): "owner" when any episode is owner only (a ledger with no team, a Claude
+    session, a message whose chat is unknown, anything else) or the lookup fails, "team" when any is a
+    team's, else "chat". With the teams and chats named. Read-only; never raises."""
+    names = [str(n) for n in fact.get("episodes") or []]
+    try:
+        chats = _chats_of(_episode_ids(fact))
+    except Exception:  # noqa: BLE001 - unknown provenance reads as the owner's alone
+        return {"mark": "owner", "teams": [], "chats": []}
+    teams: List[str] = []
+    seen: List[str] = []
+    owner = not names
+    for n in names:
+        m = re.fullmatch(r"msg-(\d{1,11})", n)
+        try:
+            kind, team, detail = brainaccess.classify(n, chats.get(int(m.group(1))) if m else None)
+        except Exception:  # noqa: BLE001
+            owner = True
+            continue
+        if team and team not in teams:
+            teams.append(team)
+        if kind == "msg" and detail:
+            if detail not in seen:
+                seen.append(detail)
+        elif not (kind in ("tg", "mail") and team):
+            owner = True
+    return {"mark": "owner" if owner else ("team" if teams else "chat"), "teams": teams, "chats": seen}
 
 
 def _ledger_chats(fact: Dict[str, Any]) -> List[str]:

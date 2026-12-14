@@ -580,7 +580,16 @@ Every episode in the graph carries an access label, written into its source desc
 
 A team is held through a role carrying `memory:team:<team>` (the team's name and role come from the private folder). The isolation goes both ways: a person holding it reads only the team's episodes they may read (their own chats with the bot, the team's mailbox, the team's Telegram chats they are in), and `memory:all`, `memory:groups` and subject grants do not widen that; anyone else, including someone holding `memory:all`, reads no team episode and no ledger episode. A fact learned from a team episode and a private one goes to neither side. Inside a group chat only that group's own conversation is read, as before. Taking someone off the role takes their access away at the next sweep (the account ledger rewrites the team's chat list every sweep). An unknown episode, chat or setting gives anyone but the owner nothing.
 
-To see what someone would get: `scripts/brain_search.py --as <person> "query"` (with `~/blatbot/.env` loaded).
+To see what someone would get: `scripts/brain_search.py --as <person> "query"` (with `~/blatbot/.env` loaded), or View as on the console (below).
+
+### Who can read it, on the console (`gate/brainreaders.py`)
+
+I asked for "a lot of visibility / control over permissions for the brain" (2026-12-14). Every fact and episode on the console's Memory page shows its access mark and who can read it, and View as shows what any reader's recall returns. None of it is a second copy of the rules: a reader's memory groups come from `graphmem.groups_for_grants` (the core of `readable_groups`, which every live turn uses), a fact's readers from `graphmem.readable_by` (the filter every live recall uses), an episode's from `episodes.allowed`, and View as runs `graphmem.search` itself.
+
+- **Readers.** Me (everything); each person on record, as when they talk to the bot directly (their direct chats plus their roles' `memory:` entries; my own record reads as me); each role, as someone holding only that role with no chats of their own; each team, as someone holding only the team's role; each group chat, as that group's own turn.
+- **The mark.** `graphmem.fact_label`: owner (an episode only I read, or any doubt), team (an episode is a team's) or chat (the chats it was learned in), from the same episode labels `readable_by` checks.
+- **Console reads.** `GET /console/api/memory/readers` (people, roles, teams and group chats, ids and names), `GET /console/api/memory/viewas?kind=owner|person|role|team|chat&id=&q=`; `/memory/graph/facts` and `/memory/episode` carry `access` (`mark`, `teams`, `chats`) and `readers` (`people`, `roles`, `teams`, `chats`) on each fact and episode. Chats are opaque handles; nothing that may concern patient data is shown.
+- **Fails closed.** A reader that cannot be resolved, a failed chat lookup or a Graphiti error lists nobody and View as returns nothing.
 
 ### Subject grants
 

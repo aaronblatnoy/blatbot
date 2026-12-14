@@ -747,8 +747,25 @@ async def get_memory_graph_search(request: web.Request) -> web.StreamResponse:
 
 
 async def get_memory_graph_facts(request: web.Request) -> web.StreamResponse:
-    from . import memgraph
-    return await _graph_call(_named(request, memgraph.facts), request.query.get("id", ""), _limit(request, memgraph.MAX_FACTS, 400))
+    from . import brainperm, memgraph
+    store = _manager(request).store
+    named = _named(request, memgraph.facts)
+
+    def run(node_id: str, limit: int):
+        # Each fact with its access mark and who can read it (brainperm.annotate_facts, the gate's own rules).
+        return brainperm.annotate_facts(store, named(node_id, limit))
+    return await _graph_call(run, request.query.get("id", ""), _limit(request, memgraph.MAX_FACTS, 400))
+
+
+# ---- who can read the brain (console/brainperm.py), read-only ----------------------------------------------------
+async def get_memory_readers(request: web.Request) -> web.StreamResponse:
+    from . import brainperm
+    return await _brain_call(brainperm.readers_view, _manager(request).store)
+
+
+async def get_memory_viewas(request: web.Request) -> web.StreamResponse:
+    from . import brainperm
+    return await _brain_call(brainperm.view_as, _manager(request).store, dict(request.query))
 
 
 # ---- the brain's episodes and files (console/brain.py), read-only --------------------------------------------------
@@ -996,6 +1013,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/memory/graph", _endpoint(get_memory_graph))
     app.router.add_get("/console/api/memory/graph/search", _endpoint(get_memory_graph_search))
     app.router.add_get("/console/api/memory/graph/facts", _endpoint(get_memory_graph_facts))
+    app.router.add_get("/console/api/memory/readers", _endpoint(get_memory_readers))
+    app.router.add_get("/console/api/memory/viewas", _endpoint(get_memory_viewas))
     app.router.add_get("/console/api/memory/episodes", _endpoint(get_memory_episodes))
     app.router.add_get("/console/api/memory/episode", _endpoint(get_memory_episode))
     app.router.add_get("/console/api/memory/brain/facets", _endpoint(get_memory_brain_facets))
@@ -1058,7 +1077,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/workstreams/move", "/console/api/workstreams/archive",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/run/dry", "/console/api/owner/message",
