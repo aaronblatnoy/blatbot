@@ -335,12 +335,12 @@ def facts(node_id: str, limit: int = MAX_FACTS) -> Dict[str, Any]:
     if not one:
         raise KeyError("no such entity")
     rows = _run(Q_FACTS, {"g": g, "id": node_id, "limit": max(1, min(400, int(limit)))})
-    ep_ids = sorted({e for r in rows for e in (r.get("eps") or [])[:3]})
+    ep_ids = sorted({e for r in rows for e in (r.get("eps") or [])})
     episodes: Dict[str, Dict[str, str]] = {}
     for i in range(0, len(ep_ids), 200):
         for e in _run(Q_EPISODES, {"ids": ep_ids[i:i + 200]}):
             episodes[e["id"]] = {"channel": _channel(str(e.get("name") or ""), str(e.get("descr") or "")),
-                                 "at": _iso(e.get("at"))}
+                                 "at": _iso(e.get("at")), "name": str(e.get("name") or "")}
     out, withheld = [], 0
     for r in rows:
         text, hidden = clean_fact(r.get("fact"))
@@ -349,11 +349,15 @@ def facts(node_id: str, limit: int = MAX_FACTS) -> Dict[str, Any]:
             continue
         if not text or name_blocked(str(r.get("other") or "")):
             continue
-        src = next((episodes[e] for e in (r.get("eps") or []) if e in episodes), None)
+        found = [episodes[e] for e in (r.get("eps") or []) if e in episodes]
+        src = {k: found[0][k] for k in ("channel", "at")} if found else None
         out.append({"id": r["id"], "rel": str(r.get("rel") or "")[:60], "fact": text, "out": bool(r.get("out")),
                     "other": {"id": r.get("other_id"), "name": " ".join(str(r.get("other") or "").split())},
                     "valid": _iso(r.get("valid")), "invalid": _iso(r.get("invalid")), "learned": _iso(r.get("created")),
-                    "source": src})
+                    "source": src,
+                    # Where it was learned, as the read rule needs it (the console's access marks, brainreaders.py);
+                    # taken off before the view leaves the gateway.
+                    "_episodes": [e["name"] for e in found if e["name"]], "_group": g})
     hints = _hints(g, [node_id])
     name = " ".join(str(one[0]["name"]).split())
     return {"id": node_id, "name": name, "type": classify(name, hints.get(node_id)), "facts": out, "withheld": withheld}

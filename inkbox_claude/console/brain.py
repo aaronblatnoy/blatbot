@@ -61,6 +61,8 @@ def episode(store: Any, ref: str) -> Optional[Dict[str, Any]]:
     out.pop("_row", None)
     out["files"] = [E.public_file(f) for f in E.files_of(ep, index, names)]
     out["facts"] = [] if ep.get("withheld") else _fact_names(store, E.facts_of(ep))
+    from .brainperm import episode_access
+    out.update(episode_access(store, ep))      # its access mark and who can read it (episodes.allowed)
     before, after = E.conversation(store, ep, 3)
     return {"episode": out, "before": [_row(e, index) for e in before], "after": [_row(e, index) for e in after]}
 

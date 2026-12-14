@@ -1,0 +1,158 @@
+"""Who can read what in long-term memory, for the console: each fact's access mark and its readers,
+and what one reader's recall returns for a query ("view as").
+
+Nothing here decides access. A reader's memory groups come from graphmem.groups_for_grants (the core of
+graphmem.readable_groups, the rule every live turn uses), a fact's readers from graphmem.readable_by
+(the filter every live recall uses), an episode's readers from episodes.allowed (the rule every episode
+read uses), and "view as" runs graphmem.search itself. So what the console shows is what the bot does.
+
+Readers:
+  owner              every chat (readable_groups gives the approver None);
+  person:<id>        a person on record, as when they talk to the bot directly: their direct chats plus
+                     their roles' `memory:` entries (the owner's own record reads as the owner);
+  role:<name>        someone holding only that role, with no chats of their own;
+  team:<team>        someone holding only the team's role (`memory:team:<team>`);
+  chat:<chat id>     a group chat: that group's own conversation (readable_groups with is_group).
+
+Any error resolving a reader gives that reader nothing (fails closed). Read-only.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import brainaccess, graphmem
+
+KINDS = ("owner", "person", "role", "team", "chat")
+LOCKED_ROLES = ("commander",)
+CACHE_S = 60.0
+
+_lock = threading.Lock()
+_cache: Dict[str, Any] = {"at": -1e9, "key": None, "table": []}
+
+
+def groups_of(store: Any, kind: str, ref: str = "") -> Optional[List[str]]:
+    """One reader's memory groups (None = every chat). [] for anything unknown or on any error."""
+    kind, ref = str(kind or ""), str(ref or "").strip()
+    try:
+        if kind == "owner":
+            return None
+        if kind == "person":
+            person = store.get_person(ref) if ref else None
+            if not person or not person.get("id"):
+                return []
+            pid = str(person["id"])
+            if pid == (store.commander_person_id() or ""):
+                return None
+            return graphmem.groups_for_grants(store, store.memory_grants_for_person(pid), person_id=pid)
+        if kind == "role":
+            role = next((r for r in store.roles() if r["name"] == ref.lower()), None)
+            if role is None:
+                return []
+            if role["name"] in LOCKED_ROLES:
+                return None
+            grants = [s for s in role.get("scopes") or [] if graphmem.is_memory_scope(s)]
+            return graphmem.groups_for_grants(store, grants)
+        if kind == "team":
+            if not brainaccess.known(ref):
+                return []
+            return graphmem.groups_for_grants(store, [brainaccess.grant(ref)])
+        if kind == "chat":
+            return [graphmem.group_for(ref)] if ref else []
+    except Exception as exc:  # noqa: BLE001 - an unresolved reader reads nothing
+        graphmem._log_error("reader view", exc)
+        return []
+    return []
+
+
+def readers(store: Any) -> Dict[str, List[Dict[str, str]]]:
+    """Everyone the console can show as a reader: people on record (the owner's own record left out:
+    he reads everything), roles, teams and group chats. Ids and names only."""
+    commander = ""
+    try:
+        commander = store.commander_person_id() or ""
+    except Exception:  # noqa: BLE001
+        commander = ""
+    people = [{"id": p["id"], "name": str(p.get("display") or "")} for p in store.list_people()
+              if p.get("id") and p["id"] != commander]
+    roles = [{"id": r["name"], "name": r["name"]} for r in store.roles() if r["name"] not in LOCKED_ROLES]
+    teams = [{"id": t, "name": t} for t in brainaccess.TEAMS]
+    chats = [{"id": c, "name": ""} for c in store.memory_group_chats()]
+    return {"people": people, "roles": roles, "teams": teams, "chats": chats}
+
+
+def _table(store: Any) -> List[Tuple[str, str, Optional[List[str]]]]:
+    """(kind, id, groups) for every reader, cached a minute (people and roles change rarely)."""
+    now = time.monotonic()
+    with _lock:
+        if _cache["key"] is store and now - float(_cache["at"]) < CACHE_S:
+            return _cache["table"]
+    found = readers(store)
+    table = [(kind, r["id"], groups_of(store, kind, r["id"]))
+             for kind, rows in (("person", found["people"]), ("role", found["roles"]),
+                                ("team", found["teams"]), ("chat", found["chats"]))
+             for r in rows]
+    with _lock:
+        _cache.update(at=now, key=store, table=table)
+    return table
+
+
+def clear_cache() -> None:
+    with _lock:
+        _cache["at"] = -1e9
+
+
+PLURAL = {"person": "people", "role": "roles", "team": "teams", "chat": "chats"}
+
+
+def who_reads_facts(store: Any, facts: List[Dict[str, Any]]) -> Dict[str, Dict[str, List[str]]]:
+    """fact uuid -> {"people": [...], "roles": [...], "teams": [...], "chats": [...]} (ids): every reader
+    graphmem.readable_by keeps the fact for. The owner is not listed (he reads everything)."""
+    facts = [f for f in facts if f.get("uuid")]
+    out: Dict[str, Dict[str, List[str]]] = {str(f["uuid"]): {v: [] for v in PLURAL.values()} for f in facts}
+    if not facts:
+        return out
+    for kind, ref, groups in _table(store):
+        if groups is not None and not groups:
+            continue
+        try:
+            kept = facts if groups is None else graphmem.readable_by(facts, groups)
+        except Exception as exc:  # noqa: BLE001 - this reader reads nothing
+            graphmem._log_error("reader view", exc)
+            continue
+        for f in kept:
+            out.setdefault(str(f.get("uuid")), {v: [] for v in PLURAL.values()})[PLURAL[kind]].append(ref)
+    return out
+
+
+def who_reads_episode(store: Any, ep: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The readers episodes.allowed admits for one whole episode, by kind (ids)."""
+    from . import episodes
+    out: Dict[str, List[str]] = {v: [] for v in PLURAL.values()}
+    for kind, ref, groups in _table(store):
+        if groups is not None and not groups:
+            continue
+        if episodes.allowed(ep, groups):
+            out[PLURAL[kind]].append(ref)
+    return out
+
+
+def episode_label(ep: Dict[str, Any]) -> Dict[str, Any]:
+    """One episode's access mark, as graphmem.fact_label reads a fact learned from it alone."""
+    name = str(ep.get("graph") or "")
+    if ep.get("kind") == "meeting" or not name:
+        return {"mark": "owner", "teams": [], "chats": []}
+    return graphmem.fact_label({"episodes": [name]})
+
+
+def view_as(store: Any, kind: str, ref: str, query: str, limit: int = graphmem.MAX_FACTS) -> Dict[str, Any]:
+    """What one reader's recall returns for a query: graphmem.search with that reader's groups."""
+    if kind not in KINDS:
+        return {"facts": [], "reads": "nothing"}
+    groups = groups_of(store, kind, ref)
+    if groups is not None and not groups:
+        return {"facts": [], "reads": "nothing"}
+    facts = graphmem.search(query, f"viewas:{kind}", groups is None, max_facts=max(1, min(40, int(limit))),
+                            timeout=8.0, groups=groups)
+    return {"facts": facts, "reads": "everything" if groups is None else "some"}

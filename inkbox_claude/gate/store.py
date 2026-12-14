@@ -3248,6 +3248,15 @@ class Store:
             row = self._person_row(person_id) or {}
             return sorted(self._role_scope_set(role_names(row.get("role"))))
 
+    def memory_grants_for_person(self, person_id: str) -> List[str]:
+        """The `memory:` entries one person holds through their roles: what resolve_handles hands
+        the memory rule (gate/graphmem.py) when this person is talking."""
+        with self._lock:
+            pid = self._resolve_person(person_id)
+        if not pid:
+            return []
+        return [s for s in self.role_scopes_for_person(pid) if graphmem.is_memory_scope(s)]
+
     def migrate_direct_scopes(self, backup_dir: Optional[str] = None) -> Dict[str, Any]:
         """One-time and idempotent: every direct per-person grant becomes a role.
 
