@@ -1,0 +1,4 @@
+# callclass: short forms of the owner's own servers
+server_short:
+  cobaltiq:
+  - iq

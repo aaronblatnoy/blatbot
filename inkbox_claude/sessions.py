@@ -1,0 +1,1548 @@
+"""Contact-keyed Claude Code sessions.
+
+One :class:`ContactSession` per remote party, spanning every channel
+(email + SMS + iMessage + voice) — the same person texting and then
+emailing lands in the same Claude Code conversation. Each session owns
+one ``ClaudeSDKClient`` (a dedicated Claude Code subprocess) and a
+serial turn queue; Claude session ids are persisted so conversations
+survive bridge restarts.
+"""
+
+from __future__ import annotations
+
+from inkbox_claude.instance import OWNER_NAME as _OWNER_NAME, OWNER_FIRST as _OWNER_FIRST, private  # noqa: F401
+
+from inkbox_claude.instance import ASSISTANT as _ASSISTANT, ASSISTANT_UPPER as _ASSISTANT_UPPER, ASSISTANT_EMAIL as _ASSISTANT_EMAIL, SERVER_NAME as _SERVER_NAME  # noqa: F401
+import asyncio
+import json
+import logging
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Optional
+
+try:
+    from .delivery_policy import sms_tool_failure_kind
+    from .hosted_sms_guard import (
+        reserve_hosted_sms_attempt,
+        settle_hosted_sms_attempt,
+    )
+except ImportError:  # pragma: no cover - direct local import/test fallback
+    from delivery_policy import sms_tool_failure_kind
+    from hosted_sms_guard import (
+        reserve_hosted_sms_attempt,
+        settle_hosted_sms_attempt,
+    )
+
+try:
+    from claude_agent_sdk import (
+        AssistantMessage,
+        ClaudeAgentOptions,
+        ClaudeSDKClient,
+        PermissionResultAllow,
+        PermissionResultDeny,
+        ResultMessage,
+        TextBlock,
+    )
+
+    CLAUDE_SDK_AVAILABLE = True
+except ImportError:  # pragma: no cover - doctor reports this cleanly
+    AssistantMessage = ClaudeAgentOptions = ClaudeSDKClient = None  # type: ignore
+    PermissionResultAllow = PermissionResultDeny = ResultMessage = TextBlock = None  # type: ignore
+    CLAUDE_SDK_AVAILABLE = False
+
+try:
+    from .config import BridgeConfig
+    from .escalation import (
+        PendingInteraction,
+        format_permission_request,
+        format_poll,
+        summarize_tool_call,
+        parse_permission_reply,
+        parse_poll_reply,
+    )
+    from .prompts import build_channel_prompt, frame_inbound
+except ImportError:  # pragma: no cover - direct local import/test fallback
+    from config import BridgeConfig
+    from escalation import (
+        PendingInteraction,
+        format_permission_request,
+        format_poll,
+        summarize_tool_call,
+        parse_permission_reply,
+        parse_poll_reply,
+    )
+    from prompts import build_channel_prompt, frame_inbound
+
+logger = logging.getLogger(__name__)
+
+# Inkbox tools that WRITE to shared cloud data. Kept out of the auto-approved
+# set so they route through _can_use_tool and text the human for approval.
+GATED_INKBOX_TOOLS = frozenset({
+    "mcp__inkbox__inkbox_create_contact",
+    "mcp__inkbox__inkbox_update_contact",
+    "mcp__inkbox__inkbox_delete_contact",
+})
+
+# Outbound sends. For a non-approver session these are auto-allowed ONLY when
+# the target is the party already in the conversation (a reply) or the
+# approver; anything else (a third party) escalates.
+SEND_TOOLS = frozenset({
+    "mcp__inkbox__inkbox_send_email",
+    "mcp__inkbox__inkbox_send_sms",
+    "mcp__inkbox__inkbox_send_imessage",
+    "mcp__inkbox__inkbox_place_call",
+})
+
+# Reads of OTHER people's data (address book, transcripts, conversations).
+# Escalate for non-approver sessions; a stranger must not be able to pull
+# the contact list or someone else's thread.
+PRIVATE_READ_TOOLS = frozenset({
+    "mcp__inkbox__inkbox_list_emails",
+    "mcp__inkbox__inkbox_get_email",
+    "mcp__inkbox__inkbox_list_calls",
+    "mcp__inkbox__inkbox_get_call_transcript",
+    "mcp__inkbox__inkbox_list_text_conversations",
+    "mcp__inkbox__inkbox_list_imessage_conversations",
+    "mcp__inkbox__inkbox_get_imessage_conversation",
+    "mcp__inkbox__inkbox_get_text_conversation",
+    "mcp__inkbox__inkbox_lookup_contact",
+    "mcp__inkbox__inkbox_list_contacts",
+    "mcp__inkbox__inkbox_get_contact",
+})
+
+# The only auto-allowed tools for a session whose remote party is NOT the
+# approver. Enough to schedule (look at the calendar, search the web, reply);
+# everything else, including any filesystem read, escalates.
+# The calendar tools come from the owner's own calendar connection, named in the private folder.
+STRANGER_AUTO_ALLOWED = frozenset({
+    "WebSearch",
+    "TodoWrite",
+    *[str(t) for t in (private("sessions", "stranger_calendar_tools", []) or [])],
+})
+
+# gateway.send_to_contact(chat_id, text, mode, meta) signature.
+SendFn = Callable[[str, str, str, Dict[str, Any]], Awaitable[Any]]
+# gateway.send_typing(chat_id, mode, meta) signature.
+TypingFn = Callable[[str, str, Dict[str, Any]], Awaitable[Any]]
+# gateway.health_report() signature.
+HealthFn = Callable[[], Awaitable[str]]
+# gateway._note_send_rejection(chat_id, mode, meta, content, exc) signature —
+# hands a synchronously-rejected reply to the shared delivery-failure loop.
+SendRejectedFn = Callable[[str, str, Dict[str, Any], str, Exception], Awaitable[None]]
+
+TYPING_REFRESH_SECONDS = 40.0
+TYPING_MAX_SECONDS = 600.0
+
+
+@dataclass
+class _Turn:
+    """One unit of work for a session's single Claude client.
+
+    Everything that drives a turn — inbound messages and capture turns alike —
+    goes through one queue and one worker, so two turns can never hit the
+    subprocess at once. A normal turn (``future is None``) sends its reply on
+    the channel the human last used. A capture turn (``future`` set) hands the
+    reply text back to the awaiting caller instead and never auto-replies —
+    used by voice consults, post-call actions, and delivery-failure notices.
+    """
+
+    text: str
+    future: Optional["asyncio.Future[Any]"] = None
+    a2a_context: Optional[Dict[str, Any]] = None
+    capture_tools: bool = False
+    hosted_sms_context: Optional[Dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
+class ToolDeliveryResult:
+    """Sanitized host-native outcome for one messaging tool attempt."""
+
+    mode: str
+    target: str
+    sent: bool
+    error_kind: str
+
+
+@dataclass(frozen=True)
+class CapturedTurnResult:
+    """Capture-turn text plus host-native messaging-tool outcomes."""
+
+    text: str
+    tool_deliveries: tuple[ToolDeliveryResult, ...]
+    aborted: bool = False
+
+# Leading slash-commands the human can text to steer the conversation itself.
+# The bridge acts on these locally — they never reach Claude as a turn.
+RESET_COMMANDS = frozenset({"/clear", "/new"})  # start a fresh conversation
+STOP_COMMANDS = frozenset({"/stop", "/cancel"})  # abort whatever's in flight
+RESUME_COMMANDS = frozenset({"/resume"})        # pick a past session to reopen
+STATUS_COMMANDS = frozenset({"/status"})        # report what the bridge is doing
+USAGE_COMMANDS = frozenset({"/usage"})          # report Claude usage this convo
+HEALTH_COMMANDS = frozenset({"/health"})        # probe Inkbox + Claude reachability
+
+# How many recent sessions to offer when the human texts /resume.
+RESUME_LIST_LIMIT = 5
+
+
+def _control_command(text: str) -> Optional[str]:
+    """Classify a message as a bridge control command, if it is one.
+
+    Args:
+        text (str): The raw inbound message text.
+
+    Returns:
+        Optional[str]: "reset", "stop", "resume", "status", "usage", or "health"
+            when the whole message is exactly that command, else None (forwarded).
+    """
+    token = text.strip().lower()
+    if token in RESET_COMMANDS:
+        return "reset"
+    if token in STOP_COMMANDS:
+        return "stop"
+    if token in RESUME_COMMANDS:
+        return "resume"
+    if token in STATUS_COMMANDS:
+        return "status"
+    if token in USAGE_COMMANDS:
+        return "usage"
+    if token in HEALTH_COMMANDS:
+        return "health"
+    return None
+
+
+def _send_error_reason(exc: Exception) -> str:
+    """Pull a human reason out of a send exception.
+
+    Inkbox API errors carry a ``detail`` dict whose ``message`` is already a
+    clear, actionable sentence (e.g. the spam-filter rejection). Fall back to
+    the string form for anything else.
+
+    Args:
+        exc (Exception): The exception raised by the send.
+
+    Returns:
+        str: A human-readable failure reason.
+    """
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict):
+        message = detail.get("message") or detail.get("error")
+        if message:
+            return str(message)
+    return str(exc)
+
+
+def _exception_text(exc: Exception) -> str:
+    """Flatten an exception plus SDK stderr into text for classification."""
+    parts = [str(exc)]
+    stderr = getattr(exc, "stderr", None)
+    if stderr:
+        parts.append(str(stderr))
+    return "\n".join(p for p in parts if p)
+
+
+def _is_missing_resume_error(exc: Exception) -> bool:
+    return "No conversation found with session ID" in _exception_text(exc)
+
+
+def _turn_error_notice(exc: Exception) -> str:
+    """Build the text the human sees when a Claude turn cannot start/finish."""
+    if _is_missing_resume_error(exc):
+        return (
+            "Claude Code couldn't find the old conversation I tried to resume. "
+            "I cleared that stale session; send your message again to start fresh, "
+            "or text /health to check the bridge."
+        )
+    return (
+        "Sorry — Claude Code hit an error while working on that. "
+        "Text /health to check the bridge, or /clear to start fresh."
+    )
+
+
+def _transcript_dir(project_dir: Optional[str]) -> Optional[Path]:
+    """Locate Claude Code's transcript folder for a project.
+
+    Claude Code stores one JSONL transcript per session under
+    ``<config>/projects/<slugified project path>``.
+
+    Args:
+        project_dir (Optional[str]): Project working directory.
+
+    Returns:
+        Optional[Path]: The transcript directory, or None without a project.
+    """
+    if not project_dir:
+        return None
+    base = Path(os.getenv("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
+    # The slug is the absolute path with every separator turned into a dash.
+    slug = str(Path(project_dir).resolve()).replace("/", "-")
+    return base / "projects" / slug
+
+
+def _clean_summary(text: str) -> str:
+    # Drop the leading channel tag the bridge prepends ("[iMessage from ...]").
+    text = text.strip()
+    if text.startswith("["):
+        end = text.find("]")
+        if end != -1:
+            text = text[end + 1:].strip()
+    # Collapse whitespace and keep it short enough for a text message.
+    return " ".join(text.split())[:80]
+
+
+def _session_digest(path: Path) -> Optional[Dict[str, Any]]:
+    """Summarize one transcript file into {id, summary, mtime}.
+
+    Args:
+        path (Path): Path to a ``<session id>.jsonl`` transcript.
+
+    Returns:
+        Optional[Dict[str, Any]]: Digest, or None if the file can't be read.
+    """
+    summary = ""
+    try:
+        with path.open() as fh:
+            for raw in fh:
+                try:
+                    entry = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                # Prefer an explicit compaction summary when one exists.
+                if entry.get("type") == "summary" and entry.get("summary"):
+                    summary = str(entry["summary"])
+                    break
+                # Otherwise fall back to the first real user message.
+                if entry.get("type") == "user":
+                    content = (entry.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = " ".join(
+                            b.get("text", "") for b in content
+                            if isinstance(b, dict) and b.get("type") == "text"
+                        )
+                    text = _clean_summary(str(content or ""))
+                    # Skip injected system reminders and other tool noise.
+                    if text and not text.startswith("<"):
+                        summary = text
+                        break
+    except OSError:
+        return None
+    return {"id": path.stem, "summary": summary or "(no summary)", "mtime": path.stat().st_mtime}
+
+
+def list_recent_sessions(
+    project_dir: Optional[str],
+    limit: int = RESUME_LIST_LIMIT,
+    exclude_id: Optional[str] = None,
+) -> list[Dict[str, Any]]:
+    """List a project's most recent Claude Code sessions, newest first.
+
+    Args:
+        project_dir (Optional[str]): Project working directory.
+        limit (int): Max sessions to return.
+        exclude_id (Optional[str]): Session id to omit (e.g. the live one).
+
+    Returns:
+        list[Dict[str, Any]]: Digests {id, summary, mtime}, newest first.
+    """
+    tdir = _transcript_dir(project_dir)
+    if tdir is None or not tdir.is_dir():
+        return []
+    files = sorted(tdir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    out: list[Dict[str, Any]] = []
+    for path in files:
+        if path.stem == exclude_id:
+            continue
+        digest = _session_digest(path)
+        if digest is not None:
+            out.append(digest)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _format_resume_list(sessions: list[Dict[str, Any]]) -> str:
+    # A numbered, one-line-each menu sized for a text message.
+    lines = ["Recent conversations — reply with a number to resume:"]
+    for i, s in enumerate(sessions, 1):
+        when = datetime.fromtimestamp(s["mtime"]).strftime("%b %d %H:%M")
+        lines.append(f"{i}. ({when}) {s['summary']}")
+    return "\n".join(lines)
+
+
+def _parse_index(reply: str, count: int) -> Optional[int]:
+    # Pull the first integer out of the reply ("2", "#2", "option 2").
+    match = re.search(r"\d+", reply or "")
+    if not match:
+        return None
+    choice = int(match.group())
+    return choice - 1 if 1 <= choice <= count else None
+
+
+def _state_path() -> Path:
+    root = Path(os.getenv("INKBOX_CLAUDE_HOME") or Path.home() / ".inkbox-claude")
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "sessions.json"
+
+
+class ContactSession:
+    """One Claude Code conversation bound to one remote human."""
+
+    def __init__(
+        self,
+        chat_id: str,
+        cfg: BridgeConfig,
+        send_fn: SendFn,
+        mcp_server: Any,
+        mcp_tool_names: list[str],
+        identity_info: Dict[str, str],
+        resume_session_id: Optional[str] = None,
+        on_session_id: Optional[Callable[[str, str], None]] = None,
+        on_clear: Optional[Callable[[str], None]] = None,
+        typing_fn: Optional[TypingFn] = None,
+        health_fn: Optional[HealthFn] = None,
+        on_send_rejected: Optional[SendRejectedFn] = None,
+        system_prompt_extra: str = "",
+        manager: Optional["SessionManager"] = None,
+    ):
+        self.chat_id = chat_id
+        self.manager = manager
+        self.cfg = cfg
+        self.send_fn = send_fn
+        self.typing_fn = typing_fn
+        self.health_fn = health_fn
+        self.on_send_rejected = on_send_rejected
+        self.mcp_server = mcp_server
+        self.mcp_tool_names = mcp_tool_names
+        self.identity_info = identity_info
+        self.resume_session_id = resume_session_id
+        self.on_session_id = on_session_id
+        self.on_clear = on_clear
+        # Extra session-scoped system prompt (e.g. the external-event
+        # directive) — appended after the channel prompt at client start.
+        self.system_prompt_extra = system_prompt_extra
+
+        self.mode = "email"  # last inbound modality; selects the reply channel
+        self.reply_meta: Dict[str, Any] = {}
+        self.pending: Optional[PendingInteraction] = None
+        self.always_allowed: set[str] = set()
+        # Per-turn gate state (reset at the start of every Claude turn).
+        self._turn_allowed: set[str] = set()   # "always" grants for non-approver sessions
+        self._denied_this_turn = False          # one deny ends all asking for the turn
+        self._handoff_this_turn = False         # gateway already told the owner + will answer the sender
+        self._inbound_text = ""                 # raw text of the message that started the turn
+
+        self._client: Optional[ClaudeSDKClient] = None
+        self._queue: asyncio.Queue[_Turn] = asyncio.Queue()
+        self._worker: Optional[asyncio.Task] = None
+        self._resume_task: Optional[asyncio.Task] = None  # /resume pick in flight
+        self._turn_active = False     # a Claude turn is mid-flight
+        self._interrupting = False    # a new message asked us to abort it
+        self._current_turn: Optional[_Turn] = None  # the turn the worker is running
+        # Set when an Inkbox tool successfully delivers to the same channel
+        # and recipient as the inbound turn. The tool's message is the reply;
+        # do not follow it with Claude's usually-redundant "sent it" result.
+        self._current_channel_tool_delivery = False
+        self._current_tool_deliveries: list[ToolDeliveryResult] = []
+        self._current_hosted_sms_context: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------------
+    # Inbound routing
+    # ------------------------------------------------------------------
+
+    async def handle_inbound(self, text: str, mode: str, meta: Dict[str, Any]) -> None:
+        """Route one inbound message: answer a pending escalation, or queue a turn.
+
+        Args:
+            text (str): The human's message text.
+            mode (str): Channel it arrived on (email/sms/imessage/voice).
+            meta (dict): Reply-routing metadata (conversation ids, subject, ...).
+
+        Returns:
+            None
+        """
+        self.mode = mode
+        self.reply_meta = dict(meta or {})
+
+        # The approver answering somebody else's outstanding escalation.
+        if await self._consume_approver_reply(text):
+            return
+
+        # Bridge control commands (/clear, /new, /stop) steer the conversation
+        # itself — handle them here instead of forwarding them to Claude.
+        command = _control_command(text)
+        if command == "reset":
+            await self._reset_session()
+            return
+        if command == "stop":
+            await self._stop_turn()
+            return
+        if command == "resume":
+            await self._begin_resume()
+            return
+        # /status and /usage just report back — they don't disturb a running turn.
+        if command == "status":
+            await self._report_status()
+            return
+        if command == "usage":
+            await self._report_usage()
+            return
+        if command == "health":
+            await self._report_health()
+            return
+
+        # A reply while an escalation is outstanding answers the escalation —
+        # it does not start a new agent turn.
+        if self.pending is not None and not self.pending.future.done():
+            logger.info("[session %s] reply consumed by pending %s", self.chat_id, self.pending.kind)
+            self.pending.future.set_result(text)
+            return
+
+        # Tag the message with its channel + sender so Claude knows where it
+        # is and who it's talking to (the static system prompt can't).
+        self._inbound_text = text
+        await self._queue.put(_Turn(text=frame_inbound(mode, meta, text)))
+
+        # Texting again while Claude is mid-turn behaves like hitting Esc and
+        # typing a new message: interrupt the running turn so the worker drops
+        # to this fresh message instead of making the human wait it out. Only
+        # interrupt a normal turn — a capture turn (voice consult, post-call,
+        # delivery-failure recovery) runs to completion and this message just
+        # queues behind it.
+        running_normal = self._current_turn is not None and self._current_turn.future is None
+        if self._turn_active and self._client is not None and running_normal:
+            logger.info("[session %s] new message interrupts the running turn", self.chat_id)
+            self._interrupting = True
+            try:
+                await self._client.interrupt()
+            except Exception:
+                logger.debug("[session %s] interrupt failed", self.chat_id, exc_info=True)
+
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._drain())
+
+    async def _drain(self) -> None:
+        while not self._queue.empty():
+            turn = await self._queue.get()
+            try:
+                await self._run_turn(turn)
+            except Exception as exc:
+                # An interrupt aborts the turn on purpose — the next queued
+                # message takes over, so it is not an error to report.
+                if self._interrupting:
+                    logger.info("[session %s] turn interrupted by a new message", self.chat_id)
+                    continue
+                logger.exception("[session %s] turn failed", self.chat_id)
+                await self.close()
+                try:
+                    await self._reply(_turn_error_notice(exc))
+                except Exception:
+                    logger.exception("[session %s] could not send the error notice", self.chat_id)
+
+    # ------------------------------------------------------------------
+    # Control commands (/clear, /new, /stop)
+    # ------------------------------------------------------------------
+
+    async def _reset_session(self) -> None:
+        """Start a fresh conversation: drop the resumed Claude session id and
+        tear down the client so the next turn opens a brand-new session.
+
+        Returns:
+            None
+        """
+        await self._abort_in_flight()
+        # Forget the resumed conversation everywhere — in memory, the live
+        # client, the persisted map, and any session-scoped tool grants.
+        self.resume_session_id = None
+        await self.close()
+        if self.on_clear is not None:
+            self.on_clear(self.chat_id)
+        self.always_allowed.clear()
+        await self._reply("Started a fresh conversation — previous context cleared.")
+
+    async def _stop_turn(self) -> None:
+        """Interrupt the running turn (if any) and drop anything queued,
+        keeping the conversation context intact.
+
+        Returns:
+            None
+        """
+        had_work = (
+            self._turn_active or self.pending is not None or not self._queue.empty()
+        )
+        await self._abort_in_flight()
+        await self._reply("Stopped." if had_work else "Nothing to stop — I'm idle.")
+
+    async def _abort_in_flight(self) -> None:
+        """Cancel whatever the session is currently doing: a parked
+        escalation, a running turn, and any queued-but-unstarted messages.
+
+        Returns:
+            None
+        """
+        # Unblock a parked permission/poll so its turn can unwind (None reads
+        # as "no answer" — the same as a timeout).
+        if self.pending is not None and not self.pending.future.done():
+            self.pending.future.set_result(None)
+            self.pending = None
+        # Interrupt a turn that's actively running, like pressing Esc.
+        if self._turn_active and self._client is not None:
+            self._interrupting = True
+            try:
+                await self._client.interrupt()
+            except Exception:
+                logger.debug("[session %s] interrupt failed", self.chat_id, exc_info=True)
+        # Discard messages queued but not yet started. Settle any capture-turn
+        # futures (consult / post-call / failure recovery) so their awaiters
+        # don't hang waiting on work we just dropped.
+        while not self._queue.empty():
+            try:
+                turn = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if turn.future is not None and not turn.future.done():
+                if turn.capture_tools:
+                    turn.future.set_result(CapturedTurnResult(
+                        text="",
+                        tool_deliveries=(),
+                        aborted=True,
+                    ))
+                else:
+                    turn.future.set_result("")
+
+    async def _begin_resume(self) -> None:
+        """List recent sessions and let the human pick one to reopen.
+
+        Returns:
+            None
+        """
+        sessions = list_recent_sessions(
+            self.cfg.project_dir, exclude_id=self.resume_session_id
+        )
+        if not sessions:
+            await self._reply("No other recent conversations to resume.")
+            return
+        # Run the numbered pick in the background so the inbound webhook can
+        # return promptly while we wait (up to the escalation timeout) for the
+        # human's choice. Keep a reference so the task isn't GC'd.
+        self._resume_task = asyncio.create_task(self._run_resume_pick(sessions))
+
+    async def _run_resume_pick(self, sessions: list[Dict[str, Any]]) -> None:
+        try:
+            reply = await self._escalate("resume", _format_resume_list(sessions))
+            if reply is None:
+                await self._reply("No pick — staying in the current conversation.")
+                return
+            index = _parse_index(reply, len(sessions))
+            if index is None:
+                await self._reply(
+                    f"Didn't catch a number from 1-{len(sessions)} — staying put. "
+                    "Send /resume to try again."
+                )
+                return
+            chosen = sessions[index]
+            # Swap in the chosen session and tear down the client so the next
+            # turn continues it; persist it so it survives bridge restarts.
+            await self.close()
+            self.resume_session_id = chosen["id"]
+            if self.on_session_id is not None:
+                self.on_session_id(self.chat_id, chosen["id"])
+            self.always_allowed.clear()
+            await self._reply(f"Resumed: {chosen['summary']}")
+        except Exception:
+            logger.exception("[session %s] resume pick failed", self.chat_id)
+
+    # ------------------------------------------------------------------
+    # Status / usage reports (/status, /usage)
+    # ------------------------------------------------------------------
+
+    async def _report_status(self) -> None:
+        """Text back what the bridge is doing for this contact right now.
+
+        Returns:
+            None
+        """
+        if self._turn_active:
+            state = "I'm working on your last message right now."
+        elif self.pending is not None and not self.pending.future.done():
+            state = f"I'm waiting on your reply to a {self.pending.kind}."
+        elif not self._queue.empty():
+            state = "I'm about to start on your message."
+        else:
+            state = "I'm idle and ready for your next message."
+        convo = "an ongoing conversation" if self.resume_session_id else "a fresh conversation"
+        await self._reply(f"{state} We're in {convo}.")
+
+    async def _report_usage(self) -> None:
+        """Text back Claude subscription usage, mirroring Claude Code's /usage.
+
+        Returns:
+            None
+        """
+        try:
+            from .claude_usage import usage_report
+        except ImportError:  # pragma: no cover - direct local import/test fallback
+            from claude_usage import usage_report
+        # The fetch is a blocking HTTP call — keep it off the event loop.
+        await self._reply(await asyncio.to_thread(usage_report))
+
+    async def _report_health(self) -> None:
+        """Text back Inkbox + Claude reachability (the gateway probes it).
+
+        Returns:
+            None
+        """
+        if self.health_fn is None:
+            await self._reply("Health check unavailable.")
+            return
+        await self._reply(await self.health_fn())
+
+    # ------------------------------------------------------------------
+    # Claude Code turn
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _phone_key(value: Any) -> str:
+        """Normalize a phone-like target for same-recipient comparisons."""
+        raw = str(value or "").strip()
+        digits = re.sub(r"\D", "", raw)
+        return digits or raw.lower()
+
+    def mark_tool_delivery(self, mode: str, target: str) -> None:
+        """Record a successful tool send that already answered this turn.
+
+        Only a send on the inbound channel to the inbound counterparty counts.
+        Cross-channel sends and sends to third parties still need the normal
+        automatic reply so the human hears that the action completed.
+        """
+        if not self._turn_active:
+            return
+
+        normalized_mode = str(mode or "").strip().lower()
+        target = str(target or "").strip()
+        self._current_tool_deliveries.append(ToolDeliveryResult(
+            mode=normalized_mode,
+            target=target,
+            sent=True,
+            error_kind="none",
+        ))
+        if normalized_mode == "sms":
+            self._settle_hosted_sms_attempt("success")
+        if normalized_mode != self.mode:
+            return
+        matched = False
+        if self.mode == "email":
+            current = str(
+                self.reply_meta.get("to") or self.reply_meta.get("sender") or ""
+            ).strip()
+            matched = bool(target and current and target.lower() == current.lower())
+        elif self.mode == "sms":
+            conversation_id = str(self.reply_meta.get("conversation_id") or "").strip()
+            current = str(
+                self.reply_meta.get("to") or self.reply_meta.get("sender") or ""
+            ).strip()
+            matched = bool(
+                (conversation_id and target == conversation_id)
+                or (target and current and self._phone_key(target) == self._phone_key(current))
+            )
+        elif self.mode == "imessage":
+            conversation_id = str(self.reply_meta.get("conversation_id") or "").strip()
+            matched = bool(conversation_id and target == conversation_id)
+
+        if matched:
+            self._current_channel_tool_delivery = True
+            logger.info(
+                "[session %s] current-channel %s tool delivered the reply",
+                self.chat_id,
+                self.mode,
+            )
+
+    def mark_tool_failure(self, mode: str, target: str, error: Any) -> None:
+        """Record a failed host-native tool attempt without retaining its payload."""
+        if not self._turn_active:
+            return
+        error_kind = sms_tool_failure_kind(error)
+        self._current_tool_deliveries.append(ToolDeliveryResult(
+            mode=str(mode or "").strip().lower(),
+            target=str(target or "").strip(),
+            sent=False,
+            error_kind=error_kind,
+        ))
+        if str(mode or "").strip().lower() == "sms":
+            self._settle_hosted_sms_attempt(error_kind)
+
+    def preflight_hosted_sms(self, target: str) -> Optional[Dict[str, str]]:
+        """Reserve a trusted hosted SMS attempt before the provider is called."""
+        context = self._current_hosted_sms_context
+        if not self._turn_active or not isinstance(context, dict):
+            return None
+        expected = str(context.get("remote_phone") or "").strip()
+        if not expected or str(target or "").strip() != expected:
+            return {
+                "kind": "terminal",
+                "message": (
+                    "Hosted-call SMS target does not match the authoritative "
+                    "caller; send blocked."
+                ),
+            }
+        try:
+            reserved = reserve_hosted_sms_attempt(
+                str(context.get("call_id") or ""),
+                int(context.get("attempt") or 1),
+                expected,
+            )
+        except Exception:
+            logger.exception(
+                "[session %s] hosted SMS reservation failed; send blocked",
+                self.chat_id,
+            )
+            return {
+                "kind": "terminal",
+                "message": "Hosted-call SMS safety state is unavailable; send blocked.",
+            }
+        if not reserved:
+            return {
+                "kind": "duplicate",
+                "message": (
+                    "This hosted-call SMS attempt was already used; duplicate "
+                    "send blocked."
+                ),
+            }
+        return None
+
+    def _settle_hosted_sms_attempt(self, state: str) -> None:
+        context = self._current_hosted_sms_context
+        if not isinstance(context, dict):
+            return
+        try:
+            settle_hosted_sms_attempt(
+                str(context.get("call_id") or ""),
+                int(context.get("attempt") or 1),
+                state,
+            )
+        except Exception:
+            logger.exception(
+                "[session %s] hosted SMS settlement journal failed",
+                self.chat_id,
+            )
+
+    async def _run_turn(self, turn: _Turn) -> None:
+        self._interrupting = False  # fresh turn starts un-interrupted
+        self._current_channel_tool_delivery = False
+        self._current_tool_deliveries: list[ToolDeliveryResult] = []
+        self._current_hosted_sms_context = (
+            dict(turn.hosted_sms_context)
+            if isinstance(turn.hosted_sms_context, dict)
+            else None
+        )
+        self._current_turn = turn
+        typing_task: Optional[asyncio.Task] = None
+        retried_missing_resume = False
+        a2a_token = None
+        if turn.a2a_context is not None:
+            try:
+                from .tools import A2A_TURN_CONTEXT
+            except ImportError:  # pragma: no cover
+                from tools import A2A_TURN_CONTEXT
+            a2a_token = A2A_TURN_CONTEXT.set(turn.a2a_context)
+        try:
+            while True:
+                try:
+                    client = await self._ensure_client()
+                    # Keep a typing indicator alive on the human's channel for
+                    # the whole turn, then always tear it down — even if the
+                    # turn raises.
+                    self._turn_active = True
+                    self._turn_allowed.clear()
+                    self._denied_this_turn = False
+                    self._handoff_this_turn = False
+                    typing_task = asyncio.create_task(self._typing_loop())
+                    await client.query(turn.text)
+
+                    chunks: list[str] = []
+                    final: Optional[str] = None
+                    async for message in client.receive_response():
+                        if isinstance(message, AssistantMessage):
+                            for block in message.content:
+                                if isinstance(block, TextBlock):
+                                    chunks.append(block.text)
+                        elif isinstance(message, ResultMessage):
+                            final = message.result
+                            if message.session_id and self.on_session_id:
+                                self.resume_session_id = message.session_id
+                                self.on_session_id(self.chat_id, message.session_id)
+                    reply = (final or "\n\n".join(chunks)).strip()
+                    break
+                except Exception as exc:
+                    if (
+                        retried_missing_resume
+                        or not self.resume_session_id
+                        or not _is_missing_resume_error(exc)
+                    ):
+                        raise
+                    retried_missing_resume = True
+                    if typing_task is not None:
+                        typing_task.cancel()
+                        try:
+                            await typing_task
+                        except asyncio.CancelledError:
+                            pass
+                        typing_task = None
+                    self._turn_active = False
+                    await self._clear_stale_resume()
+        except Exception as exc:
+            # A capture turn must always settle its waiter — surface the error
+            # there. A normal turn re-raises so _drain shows the human a notice.
+            if turn.future is not None and not turn.future.done():
+                if turn.capture_tools and self._interrupting:
+                    turn.future.set_result(CapturedTurnResult(
+                        text="",
+                        tool_deliveries=tuple(self._current_tool_deliveries),
+                        aborted=True,
+                    ))
+                else:
+                    turn.future.set_exception(exc)
+                return
+            raise
+        finally:
+            if a2a_token is not None:
+                A2A_TURN_CONTEXT.reset(a2a_token)
+            self._turn_active = False
+            self._current_turn = None
+            self._current_hosted_sms_context = None
+            if typing_task is not None:
+                typing_task.cancel()
+                try:
+                    await typing_task
+                except asyncio.CancelledError:
+                    pass
+
+        # Route the result. Capture turns hand the text back to their waiter and
+        # never auto-reply (the caller speaks/queues/swallows it). Normal turns
+        # reply on the channel the human last used — unless a new message
+        # interrupted this one, in which case the partial answer is dropped.
+        if turn.future is not None:
+            if not turn.future.done():
+                if turn.capture_tools:
+                    turn.future.set_result(CapturedTurnResult(
+                        text=reply,
+                        tool_deliveries=tuple(self._current_tool_deliveries),
+                        aborted=self._interrupting,
+                    ))
+                else:
+                    turn.future.set_result(
+                        reply or "I finished that, but didn't have anything to say back."
+                    )
+            return
+        if self._interrupting:
+            return
+        if self._handoff_this_turn and self._approver_routing_active():
+            # Whatever Claude wrote this turn was shaped by the refusal and may
+            # be addressed to the owner. Drop it; the sender gets the fixed note.
+            logger.info("[session %s] handoff turn: sending fixed note, dropping model text", self.chat_id)
+            await self._deliver_reply(turn, self.HANDOFF_NOTE)
+            return
+        if self._current_channel_tool_delivery:
+            logger.info(
+                "[session %s] suppressing automatic %s reply after tool delivery",
+                self.chat_id,
+                self.mode,
+            )
+            return
+        if reply:
+            await self._deliver_reply(turn, reply)
+
+    async def _clear_stale_resume(self) -> None:
+        """Forget a stale Claude resume id and reset conversation-scoped state."""
+        logger.warning(
+            "[session %s] Claude resume id %s is stale; retrying fresh",
+            self.chat_id,
+            self.resume_session_id,
+        )
+        self.resume_session_id = None
+        if self.on_clear is not None:
+            self.on_clear(self.chat_id)
+        self.always_allowed.clear()
+        await self.close()
+
+    async def _deliver_reply(self, turn: _Turn, reply: str) -> None:
+        """Send a normal turn's reply, feeding a rejection to the failure loop.
+
+        A synchronous send rejection (carrier spam filter, opt-out, invalid
+        recipient, too-long) comes back as an API error, not a webhook. Hand
+        it to the gateway's shared delivery-failure loop so it can wake the
+        agent with the rule to fix — sharing one capped budget with the async
+        delivery-failure webhooks, so a reply that keeps failing goes quiet
+        after the cap instead of looping.
+
+        Args:
+            turn (_Turn): The turn whose reply is being sent.
+            reply (str): Claude's reply text.
+
+        Returns:
+            None
+        """
+        try:
+            await self._reply(reply)
+        except Exception as exc:
+            reason = _send_error_reason(exc)
+            logger.warning("[session %s] reply send rejected: %s", self.chat_id, reason)
+            if self.on_send_rejected is not None:
+                await self.on_send_rejected(
+                    self.chat_id, self.mode, self.reply_meta, reply, exc
+                )
+
+    async def run_consult(
+        self,
+        query: str,
+        *,
+        a2a_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Run one Claude Code turn and RETURN its text (don't send it).
+
+        Used by the Realtime voice bridge, post-call actions, and delivery-
+        failure recovery: the caller wants Claude to act, then to receive the
+        reply text rather than have it auto-sent. Runs on the same resumed
+        session as this contact's texts, so it shares context across channels.
+
+        Goes through the session's single queue/worker like a normal turn, so it
+        can never run concurrently with one — it just carries a future the worker
+        resolves instead of replying on a channel.
+
+        Args:
+            query (str): Plain-English request for Claude.
+
+        Returns:
+            str: Claude's reply text, or a short fallback if it produced none.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+        await self._queue.put(
+            _Turn(text=query, future=future, a2a_context=a2a_context)
+        )
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._drain())
+        return await future
+
+    async def run_consult_detailed(
+        self,
+        query: str,
+        *,
+        hosted_sms_context: Optional[Dict[str, Any]] = None,
+    ) -> CapturedTurnResult:
+        """Run a capture turn and return sanitized host-native tool outcomes."""
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[CapturedTurnResult] = loop.create_future()
+        await self._queue.put(_Turn(
+            text=query,
+            future=future,
+            capture_tools=True,
+            hosted_sms_context=hosted_sms_context,
+        ))
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.create_task(self._drain())
+        return await future
+
+    async def _typing_loop(self) -> None:
+        """Refresh the channel's typing indicator until the turn ends.
+
+        Returns:
+            None: Runs until cancelled by :meth:`_run_turn` or the safety cap.
+        """
+        if self.typing_fn is None:
+            return
+        if self.reply_meta.get("typing") is False:
+            return
+        elapsed = 0.0
+        try:
+            while elapsed < TYPING_MAX_SECONDS:
+                # Only iMessage has a typing bubble; stay quiet while an
+                # escalation is parked waiting on the human to reply.
+                if self.mode == "imessage" and self.pending is None:
+                    try:
+                        await self.typing_fn(self.chat_id, self.mode, self.reply_meta)
+                    except Exception:
+                        logger.debug("[session %s] typing ping failed", self.chat_id, exc_info=True)
+                await asyncio.sleep(TYPING_REFRESH_SECONDS)
+                elapsed += TYPING_REFRESH_SECONDS
+        except asyncio.CancelledError:
+            return
+
+    async def _ensure_client(self) -> ClaudeSDKClient:
+        if self._client is not None:
+            return self._client
+        if not CLAUDE_SDK_AVAILABLE:
+            raise RuntimeError(
+                "claude-agent-sdk is not installed; run: pip install claude-agent-sdk"
+            )
+
+        try:
+            from .tools import CURRENT_SESSION
+        except ImportError:  # pragma: no cover - direct local import/test fallback
+            from tools import CURRENT_SESSION
+        # Bind this session before the client connects: the client's internal
+        # tool-dispatch tasks inherit this context, so the Inkbox tools can
+        # read the session's live mode (e.g. to pick an outbound call line).
+        CURRENT_SESSION.set(self)
+
+        # Session-scoped extras (e.g. the external-event directive) ride on
+        # the system prompt so they carry harness authority for every turn.
+        prompt_append = build_channel_prompt(
+            project_dir=self.cfg.project_dir,
+            identity_handle=self.identity_info.get("handle", ""),
+            email_address=self.identity_info.get("email", ""),
+            phone_number=self.identity_info.get("phone", ""),
+        )
+        if self.system_prompt_extra:
+            prompt_append = f"{prompt_append}\n\n{self.system_prompt_extra}"
+
+        options = ClaudeAgentOptions(
+            cwd=self.cfg.project_dir or None,
+            model=self.cfg.claude_model or None,
+            system_prompt={
+                "type": "preset",
+                "preset": "claude_code",
+                "append": prompt_append,
+            },
+            setting_sources=["user", "project"],
+            strict_mcp_config=True,
+            permission_mode="default",
+            # Auto-allowed tools run without a text; everything else lands in
+            # _can_use_tool. The approver's own session gets the configured
+            # read set plus Inkbox tools; anyone else gets the stranger set,
+            # with sends decided per-target in the hook.
+            allowed_tools=self._allowed_tools(),
+            mcp_servers={"inkbox": self.mcp_server},
+            can_use_tool=self._can_use_tool,
+            resume=self.resume_session_id or None,
+        )
+        self._client = ClaudeSDKClient(options=options)
+        try:
+            await self._client.connect()
+        except Exception:
+            self._client = None
+            raise
+        logger.info(
+            "[session %s] Claude Code session started (resume=%s)",
+            self.chat_id, self.resume_session_id or "fresh",
+        )
+        return self._client
+
+    # ------------------------------------------------------------------
+    # Escalation (permission prompts + AskUserQuestion polls)
+    # ------------------------------------------------------------------
+
+    HANDOFF_NOTE = (
+        f"Thanks! I'll confirm that with {_OWNER_FIRST} and get back to you shortly.\n\n"
+        f"{_ASSISTANT}\nExecutive Assistant to {_OWNER_NAME}"
+    )
+
+    async def _handoff_to_approver(self, tool_name: str, input_data: Dict[str, Any]) -> None:
+        """Deterministically tell the owner what a stranger wants. Once per turn."""
+        if self._handoff_this_turn:
+            return
+        self._handoff_this_turn = True
+        meta = self.reply_meta or {}
+        contact = meta.get("contact") or {}
+        sender = str(meta.get("sender") or self.chat_id)
+        wanted = summarize_tool_call(tool_name, input_data)
+        snippet = re.sub(r"\s+", " ", self._inbound_text or "").strip()
+        if len(snippet) > 400:
+            snippet = snippet[:400] + "..."
+        from .gate import ownertext
+        name = ""
+        if isinstance(contact, dict):
+            name = " ".join(str(contact.get(k) or "") for k in ("given_name", "family_name")).strip()
+        text = ownertext.compose(
+            "ask", f"{ownertext.person(name, sender)} needs you",
+            facts=[("Where", ownertext.where(self.mode)), ("I wanted to", wanted)],
+            body=ownertext.quote(snippet),
+            tail="I told them I'll confirm with you. Tell me here what to do.")
+        conv = self.cfg.approver_imessage_conversation_id
+        try:
+            if conv:
+                await self.send_fn(f"imessage:{conv}", text, "imessage", {"conversation_id": conv})
+            else:
+                await self.send_fn(self.cfg.approver_phone, text, "sms", {"to": self.cfg.approver_phone})
+        except Exception:
+            logger.exception("[session %s] failed to hand off to approver", self.chat_id)
+
+    def _allowed_tools(self) -> list[str]:
+        """Tools that run without asking, for this session's remote party."""
+        if self._approver_routing_active():
+            base = [t for t in self.cfg.auto_allowed_tools if t in STRANGER_AUTO_ALLOWED]
+            base += [t for t in STRANGER_AUTO_ALLOWED if t not in base and t.startswith("mcp__")]
+            return base
+        return list(self.cfg.auto_allowed_tools) + [
+            t for t in self.mcp_tool_names if t not in GATED_INKBOX_TOOLS
+        ]
+
+    def _send_target_is_in_conversation(self, tool_name: str, input_data: Dict[str, Any]) -> bool:
+        """True when a send tool targets the current remote party or the approver."""
+        meta = self.reply_meta or {}
+        conv = str(input_data.get("conversation_id") or "").strip()
+        if conv:
+            if conv == str(meta.get("conversation_id") or ""):
+                return True
+            if conv == self.cfg.approver_imessage_conversation_id:
+                return True
+            return False
+        to = input_data.get("to")
+        targets = to if isinstance(to, list) else [to]
+        targets = [str(t or "").strip().lower() for t in targets if t]
+        if not targets:
+            return False
+        own = {str(meta.get("sender") or "").strip().lower(), str(meta.get("to") or "").strip().lower()}
+        own.discard("")
+        approver = self._digits(self.cfg.approver_phone)
+        for t in targets:
+            if t in own:
+                continue
+            d = self._digits(t)
+            if approver and d and (d == approver or d.endswith(approver[-10:])):
+                continue
+            return False
+        return True
+
+    async def _can_use_tool(self, tool_name: str, input_data: Dict[str, Any], context: Any):
+        stranger = self._approver_routing_active()
+
+        # The approver's own session never prompts. The owner is the human in the
+        # loop; the project deny list (Bash, Write, Edit, Gmail send, sharing,
+        # Apps Script) is still enforced by Claude Code underneath this hook.
+        if not stranger and self.cfg.approver_phone and tool_name != "AskUserQuestion":
+            return PermissionResultAllow()
+
+        # After a handoff, Claude may not message the sender itself this turn;
+        # the gateway sends the fixed note so nothing meant for the owner leaks.
+        if stranger and self._handoff_this_turn and tool_name in SEND_TOOLS:
+            return PermissionResultDeny(
+                message="The system is replying to the sender for you this turn. Send nothing; reply with an empty message."
+            )
+        # Replies to the person you are talking to (or to the approver) are free.
+        if stranger and tool_name in SEND_TOOLS:
+            if self._send_target_is_in_conversation(tool_name, input_data):
+                return PermissionResultAllow()
+
+        # A stranger's session never prompts anyone. Anything outside the free
+        # set is refused on the spot and Claude is told to hand off to the owner
+        # over iMessage. The owner then acts in his own session, where the stock
+        # single-session prompts apply. (Ticket routing across sessions is
+        # kept behind INKBOX_APPROVER_TICKETS for experiments; default off.)
+        if stranger and not self.cfg.approver_tickets_enabled:
+            await self._handoff_to_approver(tool_name, input_data)
+            return PermissionResultDeny(
+                message=(
+                    f"Not permitted in this conversation; only {_OWNER_FIRST} can do that. The system "
+                    f"has already notified {_OWNER_FIRST} and will send the sender a short note that "
+                    f"you will confirm with {_OWNER_FIRST}. Do not retry, do not try other tools, do "
+                    "not send anything, and do not explain this. Reply with an empty message."
+                )
+            )
+
+        # One deny from the approver ends all asking for the rest of the turn.
+        if stranger and self._denied_this_turn and tool_name != "AskUserQuestion":
+            return PermissionResultDeny(
+                message=(
+                    f"{_OWNER_FIRST} already declined a request in this turn. Do not retry or try "
+                    "a different tool; tell the sender you are not able to do that."
+                )
+            )
+
+        # Replies to the person you are talking to (or to the approver) are free.
+        if stranger and tool_name in SEND_TOOLS:
+            if self._send_target_is_in_conversation(tool_name, input_data):
+                return PermissionResultAllow()
+
+        if stranger and tool_name in self._turn_allowed:
+            return PermissionResultAllow()
+
+        # AskUserQuestion → numbered poll on the human's channel.
+        if tool_name == "AskUserQuestion":
+            questions = list(input_data.get("questions") or [])
+            reply = await self._escalate("poll", format_poll(questions), questions=questions)
+            if reply is None:
+                return PermissionResultDeny(
+                    message="The human did not answer the poll in time; proceed with your best judgment."
+                )
+            answers = parse_poll_reply(reply, questions)
+            return PermissionResultAllow(updated_input={**input_data, "answers": answers})
+
+        # Session-scoped "always" grants plus the configured read-only set.
+        if tool_name in self.always_allowed:
+            return PermissionResultAllow()
+
+        reply = await self._escalate(
+            "permission",
+            format_permission_request(tool_name, input_data),
+            tool_name=tool_name,
+        )
+        if reply is None:
+            return PermissionResultDeny(
+                message=(
+                    f"No reply from the human within "
+                    f"{int(self.cfg.permission_timeout_s)}s — not approved."
+                )
+            )
+
+        decision = parse_permission_reply(reply)
+        if decision == "always":
+            if stranger:
+                # For a stranger, "always" means the rest of this turn only.
+                self._turn_allowed.add(tool_name)
+            else:
+                self.always_allowed.add(tool_name)
+            return PermissionResultAllow()
+        if decision == "allow":
+            return PermissionResultAllow()
+        if stranger:
+            self._denied_this_turn = True
+            return PermissionResultDeny(
+                message=(
+                    f"{_OWNER_FIRST} declined this. Do not retry or try a different tool; "
+                    "tell the sender you are not able to do that and stop."
+                )
+            )
+        return PermissionResultDeny(
+            message=(
+                f'The human replied "{reply.strip()}" — treating that as not approved. '
+                "If their reply contains new instructions, follow those instead."
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Approver routing: escalations go to the configured human, not the sender
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _digits(value: Any) -> str:
+        return re.sub(r"\D", "", str(value or ""))
+
+    def _is_approver(self) -> bool:
+        """True when this session's remote party is the configured approver."""
+        want = self._digits(self.cfg.approver_phone)
+        if not want:
+            return False
+        meta = self.reply_meta or {}
+        conv = str(meta.get("conversation_id") or "")
+        if self.cfg.approver_imessage_conversation_id:
+            # Spoof-resistant mode: only the real iMessage thread counts as
+            # the approver. Email From: headers and SMS sender ids can be
+            # forged; an Inkbox iMessage conversation id cannot.
+            return self.mode == "imessage" and conv == self.cfg.approver_imessage_conversation_id
+        candidates: list = [meta.get("sender"), meta.get("to")]
+        contact = meta.get("contact") or {}
+        if isinstance(contact, dict):
+            for key in ("phone", "phone_number", "phones", "phone_numbers"):
+                val = contact.get(key)
+                if isinstance(val, list):
+                    candidates.extend(val)
+                else:
+                    candidates.append(val)
+        for c in candidates:
+            d = self._digits(c)
+            if d and (d == want or d.endswith(want[-10:])):
+                return True
+        return False
+
+    def _approver_routing_active(self) -> bool:
+        return bool(self.manager is not None and self.cfg.approver_phone and not self._is_approver())
+
+    async def _consume_approver_reply(self, text: str) -> bool:
+        """If this is the approver answering an outstanding request, resolve it.
+
+        Returns:
+            bool: True when the message was consumed as an approval reply.
+        """
+        if self.manager is None or not self._is_approver():
+            return False
+        pending = self.manager.pending_approvals
+        if not pending:
+            return False
+        # If the approver's OWN session is waiting on an inline prompt, a bare
+        # answer belongs to that prompt; only a ticket prefix can redirect it.
+        if self.pending is not None and not self.pending.future.done():
+            m0 = re.match(r"^\s*([0-9a-f]{4})\b", text.strip(), re.I)
+            if not (m0 and m0.group(1).lower() in pending):
+                return False
+        m = re.match(r"^\s*([0-9a-f]{4})\b[\s:,-]*(.*)$", text.strip(), re.S | re.I)
+        target: Optional["ContactSession"] = None
+        answer = text
+        if m and m.group(1).lower() in pending:
+            target = pending[m.group(1).lower()]
+            answer = m.group(2).strip() or text
+        elif len(pending) == 1 and parse_permission_reply(text) is not None:
+            # A bare 1/2/3 (or yes/no/always) answers the only open ticket.
+            # Anything else is a normal message to the approver's own session.
+            target = next(iter(pending.values()))
+        if target is None or target.pending is None or target.pending.future.done():
+            return False
+        logger.info("[session %s] approver reply routed to session %s", self.chat_id, target.chat_id)
+        target.pending.future.set_result(answer)
+        return True
+
+    async def _escalate(
+        self,
+        kind: str,
+        prompt_text: str,
+        questions: Optional[list] = None,
+        tool_name: str = "",
+    ) -> Optional[str]:
+        """Send an escalation text and wait for the next inbound reply.
+
+        Args:
+            kind (str): "permission" or "poll".
+            prompt_text (str): Pre-formatted message for the human.
+            questions (Optional[list]): AskUserQuestion questions, for polls.
+            tool_name (str): Tool being gated, for permission requests.
+
+        Returns:
+            Optional[str]: The human's reply text, or None on timeout.
+        """
+        loop = asyncio.get_running_loop()
+        self.pending = PendingInteraction(
+            kind=kind,
+            prompt_text=prompt_text,
+            future=loop.create_future(),
+            questions=list(questions or []),
+            tool_name=tool_name,
+        )
+        ticket = ""
+        if self._approver_routing_active():
+            ticket = uuid.uuid4().hex[:4]
+            self.manager.pending_approvals[ticket] = self
+            who = str((self.reply_meta or {}).get("sender") or self.chat_id)
+            approver_text = (
+                f"[blatbot approval {ticket}] {kind} request from {who} via {self.mode}:\n\n"
+                f"{prompt_text}\n\n"
+                f"Reply '{ticket} 1' allow, '{ticket} 2' always, '{ticket} 3' deny."
+            )
+            try:
+                conv = self.cfg.approver_imessage_conversation_id
+                if conv:
+                    await self.send_fn(
+                        f"imessage:{conv}", approver_text, "imessage", {"conversation_id": conv}
+                    )
+                else:
+                    await self.send_fn(
+                        self.cfg.approver_phone, approver_text, "sms", {"to": self.cfg.approver_phone}
+                    )
+            except Exception:
+                logger.exception("[session %s] failed to reach approver", self.chat_id)
+                self.manager.pending_approvals.pop(ticket, None)
+                self.pending = None
+                return None
+        else:
+            await self._reply(prompt_text)
+        try:
+            return await asyncio.wait_for(
+                self.pending.future, timeout=self.cfg.permission_timeout_s
+            )
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.pending = None
+            if ticket and self.manager is not None:
+                self.manager.pending_approvals.pop(ticket, None)
+
+    async def _reply(self, text: str) -> None:
+        await self.send_fn(self.chat_id, text, self.mode, self.reply_meta)
+
+    async def close(self) -> None:
+        if self._client is not None:
+            try:
+                await self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None
+
+
+class SessionManager:
+    """Owns every ContactSession and the chat_id → claude session_id map."""
+
+    def __init__(
+        self,
+        cfg: BridgeConfig,
+        send_fn: SendFn,
+        mcp_server: Any,
+        mcp_tool_names: list[str],
+        identity_info: Dict[str, str],
+        typing_fn: Optional[TypingFn] = None,
+        health_fn: Optional[HealthFn] = None,
+        on_send_rejected: Optional[SendRejectedFn] = None,
+    ):
+        self.cfg = cfg
+        self.send_fn = send_fn
+        self.typing_fn = typing_fn
+        self.health_fn = health_fn
+        self.on_send_rejected = on_send_rejected
+        self.mcp_server = mcp_server
+        self.mcp_tool_names = mcp_tool_names
+        self.identity_info = identity_info
+        self.sessions: Dict[str, ContactSession] = {}
+        # ticket -> session whose escalation is waiting on the approver
+        self.pending_approvals: Dict[str, ContactSession] = {}
+        self._session_ids: Dict[str, str] = self._load_state()
+
+    def _load_state(self) -> Dict[str, str]:
+        try:
+            return json.loads(_state_path().read_text())
+        except Exception:
+            return {}
+
+    def _persist(self) -> None:
+        try:
+            path = _state_path()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._session_ids, indent=2) + "\n")
+            os.replace(tmp, path)
+        except Exception:
+            logger.exception("failed to persist session state")
+
+    def _save_session_id(self, chat_id: str, session_id: str) -> None:
+        self._session_ids[chat_id] = session_id
+        self._persist()
+
+    def _clear_state(self, chat_id: str) -> None:
+        """Forget a contact's persisted Claude session id (for /clear, /new)."""
+        if self._session_ids.pop(chat_id, None) is not None:
+            self._persist()
+
+    def get(self, chat_id: str, system_prompt_extra: str = "") -> ContactSession:
+        """Fetch or lazily create the session for one remote party.
+
+        Args:
+            chat_id (str): Contact id, or raw address/number fallback.
+            system_prompt_extra (str): Optional extra system-prompt text bound
+                to the session if this call creates it (existing sessions keep
+                the prompt they started with).
+
+        Returns:
+            ContactSession: The (possibly new) session for that contact.
+        """
+        session = self.sessions.get(chat_id)
+        if session is None:
+            session = ContactSession(
+                chat_id=chat_id,
+                cfg=self.cfg,
+                manager=self,
+                send_fn=self.send_fn,
+                mcp_server=self.mcp_server,
+                mcp_tool_names=self.mcp_tool_names,
+                identity_info=self.identity_info,
+                resume_session_id=self._session_ids.get(chat_id),
+                on_session_id=self._save_session_id,
+                on_clear=self._clear_state,
+                typing_fn=self.typing_fn,
+                health_fn=self.health_fn,
+                on_send_rejected=self.on_send_rejected,
+                system_prompt_extra=system_prompt_extra,
+            )
+            self.sessions[chat_id] = session
+        return session
+
+    async def close_all(self) -> None:
+        for session in self.sessions.values():
+            await session.close()

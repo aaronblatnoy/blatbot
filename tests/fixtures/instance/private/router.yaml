@@ -1,0 +1,5 @@
+# router: made-up settings for the tests
+access_examples: '"read the Lakeside calendar", "Cobalt access"'
+speech_hints: "'tommy', 'lakeside',\n  'to meet' near club talk means Lakeside; 'S J B A' means LKBA; "
+example_person: Desmond
+plain_talk_sentinel: NEEDS_OWNER

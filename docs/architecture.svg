@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="706" viewBox="0 0 1240 706" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="How the work flows, the same picture as the console&#x27;s Overview: timers, surfaces and watched sources feed one event inbox; Decide starts runs; runs read and write memory, act within permissions and reach tools through them; an action that needs the owner&#x27;s yes is held as an ask; the work and the action his yes performs produce a result (a merge, a draft, an email or a message sent, a calendar change, a file, a record changed, an agent started, coursework submitted, or an answer); the result is recorded on the task in memory and then someone is told through the outbox, which delivers to the surfaces. Goals start checks, the dream tidies memory, runs set timers, and the speaking switches decide whether an unprompted message goes out.">
+<defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#20234a" stroke-width="1"/></pattern><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b8fe6"/></marker></defs>
+<rect width="1240" height="706" rx="18" fill="#161936"/>
+<rect width="1240" height="706" rx="18" fill="url(#grid)"/>
+<rect x="0.5" y="0.5" width="1239" height="705" rx="18" fill="none" stroke="#2a2d55"/>
+<path id="e-timers" data-from="timers" data-to="inbox" d="M244 90 C 266 90 262 230 284 230" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-surfaces" data-from="surfaces" data-to="inbox" d="M244 260 C 266 260 262 260 284 260" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-sources" data-from="sources" data-to="inbox" d="M244 442 C 266 442 262 318 284 318" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-decide" data-from="inbox" data-to="decide" d="M480 260 H 520" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-run" data-from="decide" data-to="runs" d="M716 260 H 756" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-recall" data-from="memory" data-to="decide" d="M756 120 H 640.0 Q 618.0 120 618.0 142 V 190" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-memory" data-from="memory" data-to="runs" d="M864.0 150 V 190" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)" marker-start="url(#ah)"/>
+<path id="e-dream" data-from="dream" data-to="memory" d="M480 90 H 756" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-goals" data-from="goals" data-to="runs" d="M716 442 C 738 442 734 320 756 320" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-perm" data-from="runs" data-to="permissions" d="M864.0 342 V 382" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-tools" data-from="permissions" data-to="tools" d="M756 474 H 744.0 Q 736.0 474 736.0 482 V 574 Q 736.0 582 728.0 582 H 716" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-held" data-from="permissions" data-to="asks" d="M972 442 H 1012" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-result" data-from="runs" data-to="results" d="M972 260 H 1012" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-yes" data-from="asks" data-to="results" d="M1116.0 382 V 342" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-record" data-from="results" data-to="memory" d="M1056 190 V 102 Q 1056 90 1044 90 H 972" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-results-outbox" data-from="results" data-to="outbox" d="M1220 234 H 1222 Q 1232 234 1232 244 V 576 Q 1232 586 1222 586 H 1220" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-speak" data-from="speaking" data-to="outbox" d="M972 602 H 1012" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-settimer" data-from="runs" data-to="timers" d="M950 190 V 186 Q 950 176 960 176 H 982.0 Q 992.0 176 992.0 166 V 16 Q 992.0 6 982.0 6 H 142.0 Q 132.0 6 132.0 16 V 30" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<path id="e-deliver" data-from="outbox" data-to="surfaces" d="M1116.0 662 V 678 Q 1116.0 692 1102.0 692 H 22 Q 8 692 8 678 V 274 Q 8 260 20 260" fill="none" stroke="#8b8fe6" stroke-width="2.2" marker-end="url(#ah)"/>
+<g id="n-timers"><rect x="20" y="30" width="224" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="38" y="64" fill="#eceefb" font-size="16" font-weight="600">Timers</text>
+<text x="38" y="92" fill="#a3a7cf" font-size="12.5">follow-ups, schedules</text>
+</g>
+<g id="n-surfaces"><rect x="20" y="190" width="224" height="152" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="38" y="224" fill="#eceefb" font-size="16" font-weight="600">Surfaces</text>
+<text x="38" y="252" fill="#a3a7cf" font-size="12.5">Telegram, iMessage, SMS,</text>
+<text x="38" y="270" fill="#a3a7cf" font-size="12.5">email, voice, console</text>
+</g>
+<g id="n-sources"><rect x="20" y="382" width="224" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="38" y="416" fill="#eceefb" font-size="16" font-weight="600">Watched sources</text>
+<text x="38" y="444" fill="#a3a7cf" font-size="12.5">mail, calendar, coursework,</text>
+<text x="38" y="462" fill="#a3a7cf" font-size="12.5">code, webhooks</text>
+</g>
+<g id="n-dream"><rect x="284" y="30" width="196" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="302" y="64" fill="#eceefb" font-size="16" font-weight="600">Dream</text>
+<text x="302" y="92" fill="#a3a7cf" font-size="12.5">nightly memory review</text>
+</g>
+<g id="n-inbox"><rect x="284" y="190" width="196" height="152" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="302" y="224" fill="#eceefb" font-size="16" font-weight="600">Event inbox</text>
+<text x="302" y="252" fill="#a3a7cf" font-size="12.5">one lane per chat</text>
+</g>
+<g id="n-decide"><rect x="520" y="190" width="196" height="152" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="538" y="224" fill="#eceefb" font-size="16" font-weight="600">Decide</text>
+<text x="538" y="252" fill="#a3a7cf" font-size="12.5">typed judgments,</text>
+<text x="538" y="270" fill="#a3a7cf" font-size="12.5">reply writer</text>
+</g>
+<g id="n-goals"><rect x="520" y="382" width="196" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="538" y="416" fill="#eceefb" font-size="16" font-weight="600">Goals</text>
+<text x="538" y="444" fill="#a3a7cf" font-size="12.5">heartbeat checks</text>
+</g>
+<g id="n-tools"><rect x="520" y="542" width="196" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="538" y="576" fill="#eceefb" font-size="16" font-weight="600">Tools</text>
+<text x="538" y="604" fill="#a3a7cf" font-size="12.5">connections</text>
+</g>
+<g id="n-memory"><rect x="756" y="30" width="216" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="774" y="64" fill="#eceefb" font-size="16" font-weight="600">Memory</text>
+<text x="774" y="92" fill="#a3a7cf" font-size="12.5">task ledger, graph, notes</text>
+</g>
+<g id="n-runs"><rect x="756" y="190" width="216" height="152" rx="14" fill="#23275a" stroke="#8b8fe6" stroke-width="1.4"/>
+<text x="774" y="224" fill="#eceefb" font-size="16" font-weight="600">Runs and sessions</text>
+<text x="774" y="252" fill="#a3a7cf" font-size="12.5">Claude Code, coding</text>
+<text x="774" y="270" fill="#a3a7cf" font-size="12.5">agents, dev work</text>
+</g>
+<g id="n-permissions"><rect x="756" y="382" width="216" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="774" y="416" fill="#eceefb" font-size="16" font-weight="600">Permissions</text>
+<text x="774" y="444" fill="#a3a7cf" font-size="12.5">the hook on every call</text>
+</g>
+<g id="n-speaking"><rect x="756" y="542" width="216" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="774" y="576" fill="#eceefb" font-size="16" font-weight="600">Speaking</text>
+<text x="774" y="604" fill="#a3a7cf" font-size="12.5">switches for unprompted</text>
+<text x="774" y="622" fill="#a3a7cf" font-size="12.5">messages</text>
+</g>
+<g id="n-results"><rect x="1012" y="190" width="208" height="152" rx="14" fill="#1b1e40" stroke="#7fd3c4" stroke-width="1.4"/>
+<text x="1030" y="224" fill="#eceefb" font-size="16" font-weight="600">Results</text>
+<text x="1030" y="252" fill="#a3a7cf" font-size="12.5">merge, draft, email,</text>
+<text x="1030" y="270" fill="#a3a7cf" font-size="12.5">message, calendar, file,</text>
+<text x="1030" y="288" fill="#a3a7cf" font-size="12.5">record, agent, coursework,</text>
+<text x="1030" y="306" fill="#a3a7cf" font-size="12.5">answer</text>
+</g>
+<g id="n-asks"><rect x="1012" y="382" width="208" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="1030" y="416" fill="#eceefb" font-size="16" font-weight="600">Asks</text>
+<text x="1030" y="444" fill="#a3a7cf" font-size="12.5">held for the owner&#x27;s yes</text>
+</g>
+<g id="n-outbox"><rect x="1012" y="542" width="208" height="120" rx="14" fill="#1b1e40" stroke="#3b3f72" stroke-width="1.4"/>
+<text x="1030" y="576" fill="#eceefb" font-size="16" font-weight="600">Outbox</text>
+<text x="1030" y="604" fill="#a3a7cf" font-size="12.5">sent, queued, held</text>
+</g>
+</svg>

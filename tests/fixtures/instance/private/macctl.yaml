@@ -1,0 +1,24 @@
+phi_any:
+- derm
+- riverton
+- rvc[-_ ]
+- rcm
+- advancedmd
+- availity
+- billing
+- fax[-_ ]
+- patient
+- hipaa
+- remit
+- insurance
+- eligibility
+- prior[-_ ]?auth
+- srt[-_]
+- medical
+- clinic
+- chart[-_ ]?note
+- superbill
+- cpt[-_ ]?code
+- icd[-_ ]?10
+- payer
+- clinicare

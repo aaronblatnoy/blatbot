@@ -1,0 +1,4 @@
+# feeds: the owner's work mailbox setting (moved out of the public code)
+work_account_env: GATE_COBALT_GOOGLE_ACCOUNT
+work_account_default: owner@cobalt.example
+owner_github: robinvale

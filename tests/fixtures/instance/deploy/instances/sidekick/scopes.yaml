@@ -1,0 +1,101 @@
+# Sidekick's scope registry: the team brain (memory search), the files kept from the team chats
+# (stored_files, granted to every run while LEDGER_FILES is on) and the public web. Nothing of
+# Robin's personal systems (no Drive, Gmail, Lakeside, Brightspace, vault, server, Coolify,
+# Telegram account), no Inkbox mailbox or phone. Add scopes here only if Robin asks.
+version: 1
+where_things_live:
+- 'What was said or shared in the Bright Ventures chats (who said what and when, decisions, plans, files and
+  their contents): the team brain, searched with memory search. It is the team''s shared record.'
+- 'Files posted in the team chats (documents, PDFs, decks, writeups, debriefs, transcripts, photos, voice
+  notes), by people and by other bots such as Tinker: the stored files, found with search_stored_files, read
+  with read_stored_file, and posted back into the chat with post_stored_file. Every file posted is kept.'
+- 'The public web is only for things outside the team: other organizations, people''s public profiles,
+  articles, general facts.'
+systems:
+  long_term_memory:
+    description: 'The Bright Ventures team brain: every message and file from the team''s Telegram chats, with
+      who said it and when, as dated facts plus the raw entries. For anything said or shared in the team chats.'
+    requires: graphiti
+    always:
+    - memory_read
+    leaves: {}
+  stored_files:
+    description: 'Every file posted in the team''s Telegram chats (documents, PDFs, decks, writeups, transcripts,
+      photos, voice notes), by people and by other bots, kept as the original with its text. For any ask about a
+      document, a writeup or anything that was posted.'
+    always:
+    - stored_files
+    leaves: {}
+  public_web:
+    description: 'The public internet, for facts that live OUTSIDE the team''s chats: another organization''s
+      site, a person''s public profile, an article, a general fact.'
+    always:
+    - web
+    leaves: {}
+  connections:
+    description: 'This assistant''s own connections, managed by Robin: add a new service or MCP server to it (''connect
+      notion'', ''add the linear mcp'', ''hook up X'', ''give yourself access to Y''), list what it is connected to,
+      test one, or remove one he added. Not using a connected service (that is the service''s own system), not the
+      web.'
+    always:
+    - connections_manage
+    leaves: {}
+scopes:
+  connections_manage:
+    description: 'add, list, test or remove this assistant''s own connections (MCP servers and services such as Notion
+      or Linear). A key or sign-in goes through a one-time link, never the chat. Robin''s own requests only: never
+      granted to anyone else and never asked for on anyone else''s behalf.'
+    label: 'manage your connections'
+    ask: 'manage your connections'
+    synonyms:
+    - connect notion
+    - add an mcp
+    - hook up
+    - add a connection
+    - remove a connection
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__connections_list
+    - mcp__host__connection_add
+    - mcp__host__connection_test
+    - mcp__host__disconnect_connection
+  memory_read:
+    description: 'search the Bright Ventures team brain (every message and file from the team''s Telegram
+      chats, with who said it and when). Read-only.'
+    label: search the team brain
+    ask: 'search the team brain'
+    synonyms:
+    - what did we say
+    - what was said
+    - team brain
+    read: true
+    tools:
+    - mcp__host__memory_search
+  stored_files:
+    description: 'find, read and post the files posted in the team''s Telegram chats (every one is kept, with
+      who sent it, when, and its text). Posting goes only into the chat the request came from.'
+    label: find and post the team's stored files
+    ask: 'find, read and post the files posted in the team chats'
+    synonyms:
+    - send the file
+    - circulate the writeup
+    - the document
+    - the deck
+    read: false
+    tools:
+    - mcp__host__search_stored_files
+    - mcp__host__read_stored_file
+    - mcp__host__post_stored_file
+  web:
+    description: search the public web and open web pages, only when the answer lives OUTSIDE the team's chats.
+    label: read public web pages
+    ask: 'search and read public web pages'
+    synonyms:
+    - look it up online
+    - search the web
+    read: true
+    tools:
+    - WebSearch
+    - WebFetch

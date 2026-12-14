@@ -1,0 +1,5 @@
+subjects:
+  riverton_derm:
+    label: Riverton Derm and AdvancedMD
+    match: riverton[\s_-]*derm|riverton dermatology|\brvc\b|rvc[\s_-](?:fax|gateway|portal|admin)|advanced[\s_-]?md|\bamd[\s_-]?(?:gateway|gateways|plugin|mcp|session|sessions|office|connector|portal|api)\b|\bamd\b.{0,40}\b(?:patient|appointment|office key|eligib|gateway)|clinic billing associates|\bdba\b.{0,30}\bbilling|clinicare|availity|fax[\s_-]?tagger|lost[\s_-]patient|elmwood|lake pine office|office (?:key )?100001|amd-gw|(?:eligibility|authori[sz]ation|prior[\s_-]auth)\s+(?:validator|workflow|check|checks|gateway|sheet|portal).{0,80}(?:payer|insurance|derm|practice|amd|advancedmd|availity)
+    names: '\b(?:riverton[\s-]*derm(?:atology)?|advanced[\s-]?md|rvc|clinic billing(?: associates)?)\b'

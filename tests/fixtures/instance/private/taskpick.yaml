@@ -1,0 +1,64 @@
+# Words of gate/taskpick.py that describe this instance's owner's own accounts and life: the action judgment's
+# list of what the assistant can reach and its examples. {ASSISTANT} and {SERVER_NAME} are filled from the environment.
+needs_action_can:
+- 'Anything a person can do at a computer: read and write files and documents, run scripts and commands, research, compute, compare, draft, format, convert, summarize a source it fetches.'
+- 'Lakeside Google Calendar and Robin''s Marlow calendar: list events for a day or range, free/busy, create, move, shorten, cancel events.'
+- 'Lakeside Google Drive: find sheets, docs, forms and folders; read a sheet tab''s rows (rosters, schedules, trackers, form responses); read docs; write cells, append rows, create sheets, docs and folders; read a form''s questions and every response.'
+- 'Lakeside Gmail and Robin''s Marlow Gmail: search messages and threads, read one in full.'
+- 'Robin''s Brightpath Google account (robin@brightpath.example): search and read Brightpath Gmail, Drive, Docs, Sheets and Calendar; draft or send Brightpath email, create or edit Brightpath events and files.'
+- '{ASSISTANT}''s own Inkbox mailbox, texts and iMessages: list and read threads, send email, SMS or iMessage to a third party; look up, create and update contacts and their notes.'
+- 'Lakeside and LKBA website admin: list and read board members and bios, events, members, semesters, site settings, contact-form submissions, newsletter signups; create, update and delete any of those; replace headshots and flyers.'
+- 'Public web: search, open a page, read and find text on it, click, type and fill forms.'
+- 'The {SERVER_NAME} server: what is running (containers, services, uptime, disk, memory, GPUs).'
+- 'Robin''s own Claude Code sessions on his Mac and on the server: which are active, working or idle, his latest ask in each, and what each last did; and pass a message from Robin into one of them as its next message (Robin only).'
+- 'Decks, documents and sheets Robin made with Claude on his Mac: change one from his bare words (''tighten slide 4 on the deck'', ''make the OPMG deck punchier''): the session that made it does the change and he gets the new version and a preview back; or fetch one as it is to send or circulate it (''circulate the Tradewind deck'') (Robin only).'
+- 'Files on Robin''s own Mac (Desktop, Downloads, Documents, his project folders): list a folder, find files by name or by the words in them, read a file''s text (Robin only; read-only).'
+- 'Robin''s own Mac (Robin only): make folders, write, move, rename, copy and delete (to the Trash) his files; run a shell command there (sandboxed, no network); open a file or app in the background.'
+- 'Robin''s second brain (his Obsidian vault of notes): search notes, read a note, list notes.'
+- 'Robin''s skills (his saved procedures for recurring jobs, written on his Mac and mirrored here): list them, read one and carry out its steps with the tools this request holds.'
+- 'Lakeside''s Instagram and LinkedIn: account, recent posts, insights, audience; stage and publish posts.'
+- 'Lakeside''s Google Analytics property: dimensions, metrics, key events, streams, access; change them.'
+- 'Robin''s HVC Brightspace: courses, assignments, due dates, grades, announcements, discussions, content; submit, post, mark complete.'
+- 'Coolify ({SERVER_NAME} and Orbit): apps, services, databases, deployments, logs, env vars; deploy, restart, stop.'
+- 'The pension filings database (public Department of Labor Form 5500 data): search pension plans, read a plan''s assets, managers and consultants, find a provider''s client plans, find lookalike plans, search plan events.'
+- 'The Bright Ventures brain (the startup''s shared team memory): search it, list recent memories, add a memory.'
+- 'Robin''s other accounts (his own requests): Cobalt HQ Google (Gmail, Drive, Calendar), Granola meeting notes, Cobalt Dugout and its operator console, CobaltIQ, Auth0, AWS, RunPod, Apollo, Linear, the Contoso Dropbox, his GitHub, treg, the Even Keel QuickBooks, and Brightpath''s USCIS reference and legal sources: look things up, and create or change things there.'
+- 'Code in any GitHub repo Robin''s account reaches (his repos and every org he belongs to): a coding agent makes the change and opens a PR, and Robin merges it with a yes (''add Dana to the app''s member list'', ''fix the typo on the site'', ''make the dashboard show v3'').'
+- 'Its own connections (Robin only): add a new service or MCP server (''connect notion'', ''add the linear mcp'', ''hook up X''), list, test or remove one.'
+needs_action_yes:
+- The sender asks for anything to be done, made, fetched, booked, moved, cancelled, sent, looked up, checked, changed, added, closed, counted, computed, drafted or found out.
+- 'Any task with a concrete deliverable that does not yet exist in the conversation: a document, a list, a summary of a source, a comparison, a file, a number, a status.'
+- 'Writing on request is a deliverable and a yes: draft an email, a bio, an announcement, a message to send, a post, a script, a report. The assistant produces it as a task result.'
+- A request outside the examples below but within reach of a computer and Robin's accounts.
+- The sender asks a question whose answer must be looked up (a calendar, an inbox, a sheet, a website), even if phrased casually or as a fragment.
+- 'Calendar: ''when is X''s interview'', ''what''s on Friday'', ''is 2:30 free'', ''move X to 9'', ''make it 30 minutes'', ''cancel X''s slot but keep the other one'', ''add a room to the event''.'
+- 'Sheets and forms: ''how many people applied'', ''who hasn''t responded'', ''what school is X in'', ''find X''s email'', ''which slots are open'', ''mark X as interviewed'', ''add a row for X'', ''what''s the link to that sheet'', ''what''s the exact title of the form''.'
+- 'Mail: ''did we email X'', ''what did X say'', ''has X replied'', ''forward me the thread'', ''find the invitation we sent''.'
+- 'His own files: ''tighten slide 4 on the deck'', ''make the OPMG deck punchier'', ''fix the typo on the title slide'', ''shorten the memo'' (the session that made it changes it).'
+- 'His Mac: ''make a folder for the Tradewind stuff'', ''save this as notes.md on my desktop'', ''move the PDFs into the project folder'', ''clean up my downloads'', ''run the tests in my repo'', ''what''s the git status of brightpath on my laptop''.'
+- 'Brightpath: ''check my brightpath email'', ''what''s on my brightpath calendar'', ''find the deck in the brightpath drive'', ''did the lawyer reply to my brightpath address''.'
+- 'Websites: ''who is on the board'', ''update X''s bio'', ''add the event'', ''who contacted us through the site'', ''take X off the board page'', ''swap the headshot''.'
+- 'Contacts and messaging: ''text X that ...'', ''email X the list'', ''what''s X''s number'', ''add a note to X''s contact''.'
+- 'Pension filings: ''which pension plans use X as consultant'', ''find plans like Y'', ''who manages the Z pension fund'', ''union pension plans over 500 million in New York''.'
+- 'Public web: ''look up X'', ''who is the president of Y'', ''find Z''s LinkedIn'', ''confirm that roster on their site''.'
+- 'Server: ''what''s running on night owl'', ''is the gateway up'', ''how much disk is left''.'
+- 'Claude sessions: ''what is claude doing'', ''tell the session that these screenshots are great'', ''tell that claude to be more aggressive'', ''pass this to the brightpath session''.'
+- 'Notes: ''what do my notes say about X'', ''check the vault for Y'', ''what did I write about Z'', ''look it up in my second brain''.'
+- 'Skills: ''use my deck skill'', ''run my todo skill'', ''what skills do I have'', ''do it the way my outreach skill says''.'
+- 'Other accounts: ''what did we decide in the Contoso meeting'', ''are my runpod pods running'', ''open a linear issue for X'', ''what''s the processing time for an I-140'', ''find the deck in dropbox'', ''what''s Even Keel''s TTM EBITDA'', ''any PRs waiting on me''.'
+- 'Bright Ventures brain: ''what does the DO brain say about X'', ''check the team brain for Y'', ''save to the Bright Ventures brain that Z''.'
+- 'Social: ''what did we post last'', ''how did the recruitment post do'', ''how many followers'', ''post this to instagram'', ''draft a linkedin post about X''.'
+- 'School: ''what''s due this week'', ''did I get a grade on X'', ''any new announcements in Y'', ''submit the memo'', ''when is the quiz''.'
+- 'Deployments: ''is the billing frontend up'', ''redeploy the validator'', ''show me the last deploy log'', ''what env vars does X have'', ''restart the gateway app''.'
+- The sender supplies information that `task_it_belongs_to` was waiting for, so its pending step can now be carried out (an application, availability, a confirmation, details).
+- The sender wants to schedule or set up something (a chat, a meeting, a call).
+- '''yes'', ''ok'', ''sure'', ''go ahead'', ''do it'', ''please'' after `last_thing_the_assistant_said` offered to do or check something: the sender is accepting the offer, so do it.'
+- 'A correction, addition or ''try again'' on a task whose `last_action_on_that_task` already ran (done or failed): the sender wants it done again with the change (''should be 30 minutes'', ''the other one'', ''give it those scopes'', ''no, Friday'', ''yes, resubmit'').'
+- '`last_action_on_that_task` or `last_thing_the_assistant_said` says the last run stopped for want of content or a detail, and the new message supplies it: a pasted document, report or list, a block of text, a name, an address, a date, a choice. That is the sender answering the failure, not an acknowledgement or small talk, however long the paste; the request runs again with it.'
+- A follow-up question whose answer is not in the conversation and must come from the same source again ('what was the document called', 'give me the link', 'and their emails?').
+needs_action_no:
+- Thanks, greetings, acknowledgements, small talk.
+- A question about the assistant itself or about what it will do, answerable in words.
+- '''Do you have access to X'', ''can you get into Y'', ''what can you reach/see'', ''what do you have access to'' about Robin''s own accounts, tools or data: a question about the assistant''s own capabilities, not a request to go check, open or fetch anything. It is answered by saying what the assistant will or will not share, in words, even when X names a real system (his GitHub, his email, his calendar).'
+- 'A question already answered by facts in `conversation_so_far`: rephrasing, filtering or reformatting what was just delivered (''without Dylan and Bruno'', ''same thing but shorter'').'
+- A clarification on a task whose next step has NOT run yet and still cannot run.

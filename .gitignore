@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+venv/
+*.egg-info/
+dist/
+.pytest_cache/
+
+# Local state and personal data: never commit
+*.db
+*.db-*
+*.log
+standing.md
+.env.*
+.claude/
+
+# Scratch and browser dumps: never commit
+.playwright-mcp/
+telegram-mcp*
+standing.md.*

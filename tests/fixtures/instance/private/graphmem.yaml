@@ -1,0 +1,5 @@
+# graphmem: made-up settings for the tests
+crew_brain_url: https://bright-ventures-brain.robinvale.workers.dev
+team_brain_backend: team_brain
+team_brain_url: https://bright-ventures-brain.robinvale.workers.dev
+legacy_env: {}

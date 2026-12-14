@@ -1,0 +1,10 @@
+# goals: made-up settings for the tests
+patient_words:
+- riverton
+- \brvc\b
+other_assistants:
+- sidekick
+example_goal: '"no Cobalt email to me waits more than a day unanswered",
+
+  measured by "unanswered Cobalt emails older than a day"'
+needs_owner_key: needs_owner

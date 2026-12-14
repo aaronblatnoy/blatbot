@@ -1,0 +1,123 @@
+# connections: the owner's patient-data blocks, connection names and a note (moved out of the public code)
+blocked_words:
+- riverton
+- \brvc\b
+blocked_endpoints:
+- 203.0.113.46:8795
+- 203.0.113.46:8796
+github_note: ' Not Cobalt''s GitHub.'
+builtin_meta:
+  lakeside-drive:
+    title: Lakeside Google
+    logo: google.com
+  marlow-drive:
+    title: Marlow Google
+    logo: google.com
+  cobalt-google:
+    title: Cobalt Google
+    logo: google.com
+  brightpath-google:
+    title: Brightpath Google
+    logo: google.com
+  lakeside-admin:
+    title: Lakeside website
+    logo: lakeside-club.example.org
+  lkba-admin:
+    title: LKBA website
+    logo: hvc.example.edu
+  lakeside-instagram:
+    title: Instagram
+    logo: instagram.com
+  lakeside-linkedin:
+    title: LinkedIn
+    logo: linkedin.com
+  analytics-admin:
+    title: Google Analytics
+    logo: analytics.google.com
+  analytics-mcp:
+    title: Analytics reports
+    logo: analytics.google.com
+  apollo:
+    title: Apollo
+    logo: apollo.io
+  auth0:
+    title: Auth0
+    logo: auth0.com
+  cobalt-dugout-contoso:
+    title: Dugout Contoso
+    logo: cobalt.example.com
+  cobalt-operators:
+    title: Dugout operators
+    logo: cobalt.example.com
+  cobaltiq:
+    title: CobaltIQ
+    logo: cobalt.example.com
+  dropbox:
+    title: Dropbox
+    logo: dropbox.com
+  github:
+    title: GitHub
+    logo: github.com
+  linear:
+    title: Linear
+    logo: linear.app
+  brightpath-legal:
+    title: Brightpath legal
+    logo: brightpath.example
+  brightpath-uscis:
+    title: USCIS
+    logo: uscis.gov
+  quickbooks:
+    title: QuickBooks
+    logo: quickbooks.intuit.com
+  brightspace:
+    title: Brightspace
+    logo: d2l.com
+  coolify:
+    title: Coolify
+    logo: coolify.io
+  coolify-orbit:
+    title: Coolify Orbit
+    logo: coolify.io
+  coolify-cobalt:
+    title: Coolify Cobalt
+    logo: coolify.io
+  playwright:
+    title: Web
+    logo: playwright.dev
+  github-cobalt:
+    title: Cobalt GitHub
+    logo: github.com
+  vercel-cobalt:
+    title: Cobalt Vercel
+    logo: vercel.com
+  crew-brain:
+    title: Team brain
+    logo: cloudflare.com
+  pension-filings:
+    title: Pension filings
+    logo: dol.gov
+  dol:
+    title: Form 5500
+    logo: dol.gov
+  granola:
+    title: Granola
+    logo: granola.ai
+  cobalt-crm:
+    title: Cobalt CRM
+    logo: cobalt.example.com
+  cobalt-dugout:
+    title: Dugout
+    logo: cobalt.example.com
+  brightpath-mcp:
+    title: Brightpath memory
+    logo: brightpath.example
+  aws-mcp:
+    title: AWS
+    logo: aws.amazon.com
+  runpod:
+    title: RunPod
+    logo: runpod.io
+  treg:
+    title: Treg
+    logo: treg.to

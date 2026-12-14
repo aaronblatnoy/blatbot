@@ -1,0 +1,4 @@
+session: ~/blatbot/telegram-user/robin.session
+state: ~/sidekick-bridge/state.json
+skip_bot: sidekick_bot
+container_prefix: sidekick-

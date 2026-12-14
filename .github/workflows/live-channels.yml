@@ -1,0 +1,142 @@
+name: Live channels e2e
+
+# Boots a REAL bridge (tunnel + webhooks + Claude Code sessions) with this
+# checkout, then drives it from a remote Inkbox identity over email + SMS.
+# Two legs, serialized (they share the AUT identity):
+#   * mock — the sessions "think" against a local deterministic model server
+#            (tests/live/mock_anthropic.py): free, proves the whole pipe.
+#   * real — a real Claude model: proves reasoning + tool use end to end.
+
+on:
+  workflow_call:
+    inputs:
+      timeout_s:
+        description: "Per-question reply timeout (seconds)"
+        required: false
+        type: string
+        default: "150"
+      orchestrated:
+        description: "True when the full-stack workflow owns the shared live lock"
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      timeout_s:
+        description: "Per-question reply timeout (seconds)"
+        required: false
+        default: "150"
+
+# Only one holder of the AUT identity's Inkbox tunnel at a time — the voice
+# suite shares this group, so live runs queue instead of fighting the tunnel.
+concurrency:
+  group: ${{ inputs.orchestrated && format('inkbox-live-child-{0}', github.run_id) || 'inkbox-live-aut-tunnel' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        leg: [mock, real]
+    env:
+      INKBOX_API_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_API_KEY }}
+      INKBOX_VOICEMAIL_DETECTION: "disabled"
+      INKBOX_SIGNING_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_SIGNING_KEY }}
+      CLAUDE_PROJECT_DIR: ${{ github.workspace }}
+      # A stray permission escalation should fail a test fast, not park the
+      # session for the default 10 minutes.
+      INKBOX_PERMISSION_TIMEOUT_S: "30"
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install bridge
+        run: |
+          tests/ci/retry_install.sh pip install \
+            "inkbox==0.5.9" \
+            -e . pytest
+
+      - name: Install Claude Code CLI
+        run: tests/ci/retry_install.sh npm install -g @anthropic-ai/claude-code
+
+      - name: Derive AUT identity handle
+        run: |
+          HANDLE=$(python3 - <<'PY'
+          import os
+          from inkbox import Inkbox
+          c = Inkbox(api_key=os.environ["INKBOX_API_KEY"])
+          print(c.mailboxes.list()[0].email_address.split("@", 1)[0])
+          PY
+          )
+          echo "INKBOX_IDENTITY=$HANDLE" >> "$GITHUB_ENV"
+
+      - name: Start mock model server
+        if: matrix.leg == 'mock'
+        run: |
+          nohup python3 tests/live/mock_anthropic.py 8089 > /tmp/mock_anthropic.log 2>&1 &
+          for i in $(seq 1 10); do
+            curl -fsS --connect-timeout 1 --max-time 3 http://127.0.0.1:8089/ > /dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          echo "mock model server never came up"; exit 1
+
+      - name: Point sessions at the mock model
+        if: matrix.leg == 'mock'
+        run: |
+          echo "ANTHROPIC_BASE_URL=http://127.0.0.1:8089" >> "$GITHUB_ENV"
+          echo "ANTHROPIC_API_KEY=sk-mock-not-used" >> "$GITHUB_ENV"
+
+      - name: Point sessions at the real model
+        if: matrix.leg == 'real'
+        run: echo "ANTHROPIC_API_KEY=${{ secrets.ANTHROPIC_API_KEY }}" >> "$GITHUB_ENV"
+
+      - name: Start bridge gateway
+        run: |
+          nohup inkbox-claude run > /tmp/gateway.log 2>&1 &
+          echo $! > /tmp/gateway.pid
+          for i in $(seq 1 36); do
+            if grep -q "\[bridge\] ready" /tmp/gateway.log; then
+              echo "gateway ready"; exit 0
+            fi
+            if ! kill -0 "$(cat /tmp/gateway.pid)" 2>/dev/null; then
+              echo "gateway process died during startup"; exit 1
+            fi
+            sleep 5
+          done
+          echo "gateway never became ready"; exit 1
+
+      - name: Live channel tests (${{ matrix.leg }} model)
+        env:
+          REMOTE_INKBOX_API_KEY: ${{ secrets.REMOTE_INKBOX_API_KEY }}
+          CLAUDE_CODE_INKBOX_API_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_API_KEY }}
+          LIVE_EMAIL_TIMEOUT: ${{ inputs.timeout_s || '150' }}
+          LIVE_REAL_MODEL: ${{ matrix.leg == 'real' && '1' || '' }}
+          LIVE_CONTACT_CRUD: ${{ matrix.leg == 'real' && '1' || '' }}
+          # The delivery-failure retry tests read the gateway log for the loop's
+          # wake-up lines, and the carrier test forges a signed
+          # text.delivery_failed webhook at the gateway's local listener.
+          # Exported under AUT_* names so no other suite's skip gate keys on them.
+          GATEWAY_LOG: /tmp/gateway.log
+          AUT_INKBOX_SIGNING_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_SIGNING_KEY }}
+          AUT_WEBHOOK_URL: http://127.0.0.1:8767/webhook
+        run: python3 -m pytest tests/live -v
+
+      - name: Stop bridge gateway
+        if: always()
+        run: |
+          [ -f /tmp/gateway.pid ] && kill "$(cat /tmp/gateway.pid)" 2>/dev/null || true

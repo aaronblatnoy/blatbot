@@ -1,0 +1,10 @@
+# Words of gate/wording.py: what the owner's own servers are called in plain words.
+tool_system_names:
+  lakeside-admin: the Lakeside website admin
+  lkba-admin: the LKBA website admin
+  lakeside-drive: Lakeside's Google Workspace
+  marlow-drive: Robin's Marlow Google account
+  lakeside-instagram: Lakeside's Instagram
+  lakeside-linkedin: Lakeside's LinkedIn
+  analytics-admin: Lakeside's Google Analytics
+  coolify-orbit: the Orbit Coolify instance

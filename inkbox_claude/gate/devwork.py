@@ -1,0 +1,655 @@
+"""Dev work from chat: the owner asks, Claude Code makes the change and merges the PR.
+
+The owner types, in his own direct chat with Blatbot:
+
+    dev <repo>: <what to change>
+
+for example "dev blatbot: make the stop reply say which request stopped" or
+"dev some-owner/some-repo: fix the typo in the README". "dev work <repo>: ..." and
+"claude code <repo>: ..." work the same. A repo without an owner is taken under
+GATE_DEV_OWNER (default: the owner's account, from the instance's private file).
+
+What happens, by code, never by a model's choice:
+
+* Only the verified approver (is_approver(): his iMessage conversation id or his
+  Telegram user id) may start it, and only in a direct chat. Anyone else typing the
+  phrase gets one refusal line and nothing runs.
+* Blatbot answers with one "started" line naming the agent's tmux session, then runs
+  Claude Code inside that session (agentmux.py; never headless, never without tmux) in
+  a fresh git worktree under ~/devwork/wt/<id>, on a new branch cut from the repo's
+  default branch. Claude Code runs with the user's normal Claude Code settings on
+  the server (network and gh allowed) plus agentmux's guard hook, and is told to make
+  the change, push, open a ready PR, wait for checks and squash-merge when green.
+  The owner can attach with `tmux attach -t <name>` and type into it.
+* The run has no time limit unless GATE_DEV_TIMEOUT_S sets one; at such a
+  limit the agent is stopped and the run reports a failure.
+* The result is checked against GitHub (gh pr view on the branch), not taken from
+  the model's word: Blatbot sends the PR link and a one-line summary, or the failure.
+* Repos whose name carries the guarded word (the instance's private file) run only when
+  his message for that task names it too (standing rule: no work on those repos on the
+  server unless he asks for it then).
+* One run at a time; a second ask while one runs is told so and nothing starts.
+"""
+
+from __future__ import annotations
+
+from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, SERVER_NAME as _SERVER_NAME, private  # noqa: F401
+import asyncio
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+_CMD_RE = re.compile(
+    r"^\s*(?:dev(?:\s+work)?|claude\s+code)\s+(?:in\s+|on\s+)?"
+    r"(?P<repo>[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?)\s*:\s*(?P<task>\S.*)$",
+    re.I | re.S)
+
+_REPO_PART = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+_lock = asyncio.Lock()
+
+
+@dataclass
+class DevAsk:
+    owner: str
+    name: str
+    task: str
+    text: str
+    hint: str = ""       # the repo as the asker wrote it (a bare name, owner/name or an address)
+
+    @property
+    def slug(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+
+@dataclass
+class DevResult:
+    ok: bool
+    pr_url: str = ""
+    summary: str = ""
+    error: str = ""
+    seconds: float = 0.0
+    deploy: str = ""
+    branch: str = ""
+    session: str = ""
+    # What the coding agent found when the change was not a code change in this repo: the data or
+    # settings change that does it and where that lives (NOT_CODE), or the repo it belongs in
+    # (ELSEWHERE). codework hands either on as the next step of the same work (handoff.py).
+    not_code: str = ""
+    where: str = ""
+    elsewhere: str = ""
+    finding: str = ""
+    proof: dict = field(default_factory=dict)
+    detail: str = ""     # the end of the agent's own report, for whoever carries a finding on
+    timed_out: bool = False   # stopped at the time limit (codework offers no Try again then)
+
+    def line(self) -> str:
+        if self.ok:
+            return f"Merged: {self.pr_url} {self.summary}".strip()
+        if self.pr_url:
+            return f"Not merged: {self.pr_url} {self.error}".strip()
+        return plain_failure(self.error)
+
+
+_RAW = re.compile(r"\bfatal:|\bERROR:|git@|tmux|\.log\b|/home/|Traceback|\bexit code\b|\bblatbot-(?:dev|code)-\d+", re.I)
+
+
+def plain_failure(error: str) -> str:
+    """The one line the owner sees when a dev run does not finish: no git output, session name, run
+    number or path. The raw detail stays in the log."""
+    error = " ".join((error or "").split())
+    if not error or _RAW.search(error):
+        error = "it stopped before it finished"
+    return f"The change did not go through: {error.rstrip('.')}."
+
+
+def match(text: str) -> Optional[DevAsk]:
+    """The dev-work phrase, or None. Pure text matching, no model."""
+    m = _CMD_RE.match(text or "")
+    if not m:
+        return None
+    repo = m.group("repo").strip().rstrip(".")
+    task = m.group("task").strip()
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+    else:
+        owner, name = (os.getenv("GATE_DEV_OWNER") or _DEV_OWNER), repo
+    if name.endswith(".git"):
+        name = name[:-4]
+    if not (_REPO_PART.match(owner) and _REPO_PART.match(name)) or name in (".", "..") or len(task) < 3:
+        return None
+    return DevAsk(owner=owner, name=name, task=task, text=text, hint=m.group("repo").strip())
+
+
+_DEV_OWNER = private("devwork", "dev_owner", "")
+# A repo whose name carries this word runs only when his message names it (empty: no repo is guarded).
+GUARDED_WORD = private("devwork", "guarded_word", "")
+# The SSH form of a GitHub repository address.
+_GH_SSH = "git" + "@github.com"
+
+
+def repo_guard_blocked(ask: DevAsk) -> bool:
+    """A guarded repo runs on the server only when his message names the guarded word."""
+    if not GUARDED_WORD or GUARDED_WORD not in ask.name.lower():
+        return False
+    return GUARDED_WORD not in ask.text.lower()
+
+
+def busy() -> bool:
+    return _lock.locked()
+
+
+def base_dir() -> Path:
+    return Path(os.getenv("GATE_DEV_DIR") or (Path.home() / "devwork"))
+
+
+def _timeout(env_var: str = "GATE_DEV_TIMEOUT_S", default: float = float("inf"), *, value: Any = None) -> float:
+    """Seconds a run may take. A code change has no limit unless GATE_DEV_TIMEOUT_S sets one: it works
+    until it is done or really blocked (the owner's rule, 2026-11-26: no time limits on agents;
+    2026-12-12 a finished change was killed at 45:00 while it re-ran tests, one step from its PR)."""
+    try:
+        import math
+        seconds = float(value if value is not None else os.getenv(env_var) or default)
+        return seconds if seconds > 0 and not math.isnan(seconds) else float(default)
+    except (ValueError, TypeError):
+        return float(default)
+
+
+def _bin(name: str) -> str:
+    home = Path.home()
+    for cand in (home / ".local/bin" / name, home / "bin" / name, Path("/usr/local/bin") / name,
+                 Path("/usr/bin") / name):
+        if cand.exists():
+            return str(cand)
+    return shutil.which(name) or name
+
+
+def _env() -> Dict[str, str]:
+    """A clean environment: none of Blatbot's own secrets or settings reach the run."""
+    home = str(Path.home())
+    keep = {k: os.environ[k] for k in ("LANG", "LC_ALL", "USER", "LOGNAME", "SSH_AUTH_SOCK",
+                                       "CLAUDE_CODE_OAUTH_TOKEN") if os.environ.get(k)}
+    keep.update({
+        "HOME": home,
+        "PATH": f"{home}/bin:{home}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        "JEV_NO_DISPATCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GH_PROMPT_DISABLED": "1",
+        "TERM": "dumb",
+    })
+    return keep
+
+
+def user_bus_env() -> Dict[str, str]:
+    """Where this user's service manager listens, for a deploy step that restarts a user service
+    (`systemctl --user restart ...`). _env leaves both out, so that call failed every time with
+    "Failed to connect to user scope bus" (2026-12-13). Only what exists on this machine is given."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if not os.path.isdir(runtime):
+        return {}
+    env = {"XDG_RUNTIME_DIR": runtime}
+    bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or (
+        f"unix:path={runtime}/bus" if os.path.exists(os.path.join(runtime, "bus")) else "")
+    if bus:
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus
+    return env
+
+
+async def _run(cmd: list, cwd: Optional[str] = None, timeout: float = 300.0,
+               extra_env: Optional[Dict[str, str]] = None) -> tuple:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, cwd=cwd, env={**_env(), **(extra_env or {})}, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        _kill(proc)
+        await proc.wait()
+        return 124, "", f"timed out after {int(timeout)}s"
+    except asyncio.CancelledError:
+        _kill(proc)
+        await proc.wait()
+        raise
+    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+def _kill(proc: Any) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+PRIVACY_RULE = (
+    "If the repository is public, never commit a person's email address, phone number or other private "
+    "contact detail in plain text: keep it out of the repo (a hash, an environment setting or the app's own "
+    "database) and say in the PR how it gets there. Names and GitHub handles already in the repo's history are fine.")
+
+
+def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False) -> str:
+    """The coding agent makes and tests the change and opens a PR. It never merges: the merge
+    (and with it any deploy) is the one write held for the owner's yes."""
+    step = (f"You are revising the open PR on branch {branch}. Apply the note below on top of what is there."
+            if revising else f"Work only in this git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}).")
+    return f"""You are making one code change for {_OWNER_FIRST}'s assistant. {step}
+Do not touch any other directory, repo or branch.
+
+The change, with every detail you were given:
+{ask.task}
+
+Do all of this yourself, without asking anything (nobody can answer):
+1. Read the repo's CLAUDE.md / README first if present. Find where the thing lives yourself
+   (grep the code, read the config, the docs and the git history); never stop to ask where it is.
+2. Make the change, keeping it to what was asked. {PRIVACY_RULE}
+3. For a visible change, capture a screenshot of the actual live/local result using headless
+   Playwright (never a visible browser). For animation or interaction, also record a few seconds
+   with Playwright recordVideo and convert to MP4 with ffmpeg. Save proof.json in this worktree:
+   {{"images": ["absolute screenshot path"], "videos": ["absolute mp4 path"]}}.
+   Inspect the screenshot. For backend-only work with no meaningful visible surface, save
+   {{"nonvisual": "specific reason"}} instead. Do not call a visible build done without proof.
+   Run the repo's quick checks (tests, lint, type check) if there are any and fix what you broke.
+4. Commit on {branch} with a clear message and `git push -u origin {branch}`.
+5. {"The PR already exists; pushing updates it." if revising else f"Open a ready (not draft) PR into {default_branch} with `gh pr create`; its body says what changed and how it was checked."}
+6. Wait for the PR's checks (`gh pr checks --watch`, skip if the repo has none). If one fails, read why,
+   fix it and push again.
+7. NEVER merge the PR, never enable auto-merge, never deploy, never restart services, never push to
+   {default_branch}, never send email, SMS or chat messages. Merging is {_OWNER_FIRST}'s decision.
+8. If, once you have looked, the change is not a code change at all (it is data: a row in a database
+   table, an entry in a member, access or allow list, a role, a value set in a service's dashboard or
+   settings), commit nothing and end with the NOT_CODE line alone. If it is code but belongs in a
+   different repo (for example the API that the web app calls), commit nothing here and end with the
+   ELSEWHERE line alone. Someone else carries it on from your line, so make it exact.
+
+End your output with these two lines (or the FAILED, NOT_CODE or ELSEWHERE line alone):
+DEPLOY: <the exact shell command, from this repo's own README/docs, that deploys {default_branch} once the PR is merged, run from a clean checkout of {default_branch}; or "none" if merging deploys by itself or the repo is not deployed>
+RESULT: <pr url> | <what merging it does, as a phrase starting with an -ing verb, e.g. "adding Dana Lee to the member list">
+NOT_CODE: <the exact data change that does it, with every value, e.g. "add Dana Lee (her email) to the app's access list"> | <where that is decided: the repo, table, list or setting, e.g. "the access_list table of owner/app-api, read by its sign-in">
+ELSEWHERE: <owner/repo where the change belongs> | <one-line reason>
+FAILED: <one-line reason>
+"""
+
+
+def _prompt(ask: DevAsk, branch: str, default_branch: str) -> str:
+    return f"""You are doing one piece of dev work {_OWNER_FIRST} asked for by chat. Work only in this
+git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}). Do not touch any
+other directory, repo or branch.
+
+His request, in his words:
+{ask.task}
+
+Do all of this yourself, without asking anything (nobody can answer):
+1. Read the repo's CLAUDE.md / README first if present, then make the change. Keep it to
+   what he asked.
+2. Capture proof of visible changes with headless Playwright (never a visible browser): a screenshot,
+   plus a short MP4 recording for motion or interaction. Inspect the screenshot. Save proof.json in
+   this worktree as {{"images": ["absolute image path"], "videos": ["absolute MP4 path"]}}.
+   For backend-only work without a meaningful visible surface save {{"nonvisual": "specific reason"}}.
+   Run the repo's quick checks if there are any (tests, lint) and fix what you broke.
+3. Commit on {branch} with a clear message, then `git push -u origin {branch}`.
+4. Open a ready (not draft) PR into {default_branch} with `gh pr create`.
+5. Wait for the PR's checks (`gh pr checks --watch`, skip if the repo has none). If a check
+   fails, read why, fix it, push again. When checks pass (or there are none), merge with
+   `gh pr merge --squash --delete-branch`.
+6. Never send email, SMS or chat messages, never deploy or restart services, never force-push
+   to {default_branch}.
+
+Your LAST line of output must be exactly one of:
+RESULT: <pr url> | <one-line summary of what changed>
+FAILED: <one-line reason>
+"""
+
+
+async def _default_branch(mirror: Path) -> str:
+    code, out, _ = await _run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=str(mirror))
+    if code == 0 and out.strip().startswith("origin/"):
+        return out.strip().split("/", 1)[1]
+    await _run(["git", "remote", "set-head", "origin", "--auto"], cwd=str(mirror))
+    code, out, _ = await _run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=str(mirror))
+    return out.strip().split("/", 1)[1] if code == 0 and "/" in out else "main"
+
+
+BRANCH = "blatbot/dev-"          # a run's branch: blatbot/dev-<run id>
+BRANCH_FLAT = "blatbot-dev-"      # the same in a repo that has a branch named `blatbot`
+
+
+def branch_names(run_id: str) -> list:
+    """Every name a run's branch can have, the usual one first."""
+    return [f"{BRANCH}{run_id}", f"{BRANCH_FLAT}{run_id}"]
+
+
+async def _new_branch(mirror: Path, run_id: str) -> str:
+    """The branch a new run works on: `blatbot/dev-<run id>`, or `blatbot-dev-<run id>` in a repo that has a
+    branch named `blatbot`. Git keeps a branch as a file, so `blatbot` and `blatbot/dev-...` cannot both
+    exist: in this bot's own repo (default branch `blatbot`) every run failed with "a working copy could
+    not be made" (2026-12-12, two of the owner's requests)."""
+    for ref in ("refs/heads/blatbot", "refs/remotes/origin/blatbot"):
+        code, _, _ = await _run(["git", "show-ref", "--verify", "--quiet", ref], cwd=str(mirror))
+        if code == 0:
+            return f"{BRANCH_FLAT}{run_id}"
+    return f"{BRANCH}{run_id}"
+
+
+async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
+    """Mirror clone (kept between runs) + a fresh worktree on a new branch (or on `existing`, an
+    open PR's branch being revised)."""
+    from . import reporesolve
+    # A slug GitHub does not return never gets as far as a clone, a worktree or a session.
+    if not await reporesolve.exists(ask.slug):
+        logger.warning("[dev %s] %s is not a repo GitHub returns", run_id, ask.slug)
+        raise RuntimeError(f"{ask.slug} is not a repo on GitHub")
+    root = base_dir()
+    (root / "repos").mkdir(parents=True, exist_ok=True)
+    (root / "wt").mkdir(parents=True, exist_ok=True)
+    mirror = root / "repos" / f"{ask.owner}__{ask.name}"
+    if not (mirror / ".git").exists():
+        code, _, err = await _run(["git", "clone", "-q", f"{_GH_SSH}:{ask.slug}.git", str(mirror)], timeout=600)
+        if code != 0:
+            logger.warning("[dev %s] clone of %s failed: %s", run_id, ask.slug, err.strip()[:300])
+            raise RuntimeError(f"{ask.slug} could not be copied to the server")
+    code, _, err = await _run(["git", "fetch", "-q", "--prune", "origin"], cwd=str(mirror), timeout=300)
+    if code != 0:
+        logger.warning("[dev %s] fetch of %s failed: %s", run_id, ask.slug, err.strip()[:300])
+        raise RuntimeError(f"{ask.slug} could not be brought up to date")
+    default = await _default_branch(mirror)
+    wt = root / "wt" / run_id
+    if existing:
+        branch = existing
+        await _run(["git", "branch", "-D", branch], cwd=str(mirror))
+        code, _, err = await _run(["git", "worktree", "add", "-q", "-B", branch, str(wt), f"origin/{branch}"],
+                                  cwd=str(mirror))
+    else:
+        branch = await _new_branch(mirror, run_id)
+        code, _, err = await _run(["git", "worktree", "add", "-q", "-b", branch, str(wt), f"origin/{default}"],
+                                  cwd=str(mirror))
+    if code != 0:
+        logger.warning("[dev %s] worktree failed: %s", run_id, err.strip()[:300])
+        raise RuntimeError("a working copy could not be made")
+    return mirror, wt, branch, default
+
+
+async def _cleanup(mirror: Path, wt: Path) -> None:
+    await _run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(mirror))
+    await _run(["git", "worktree", "prune"], cwd=str(mirror))
+
+
+def _last_line(text: str) -> str:
+    for line in reversed((text or "").strip().splitlines()):
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+async def _pr_state(ask: DevAsk, branch: str) -> Dict[str, Any]:
+    code, out, _ = await _run([_bin("gh"), "pr", "list", "-R", ask.slug, "--head", branch, "--state", "all",
+                               "--json", "url,state,title,mergedAt", "-L", "1"])
+    if code != 0:
+        return {}
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        return {}
+    return rows[0] if rows else {}
+
+
+async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "",
+              session: str = "", req_id: Optional[int] = None) -> DevResult:
+    """Run one dev task end to end. Never raises (except a shutdown's CancelledError); a failure
+    comes back as DevResult.
+
+    mode "merge": the chat "dev <repo>: ..." command, merged when green (the owner typed it himself).
+    mode "pr": a code change asked for in conversation; the agent opens a PR and stops, ok means an
+    OPEN PR, and the merge is held for the owner's yes (codework.py). `branch` revises that PR's branch.
+
+    The agent always runs inside its own tmux session (agentmux.py), never as a hidden process:
+    `session` is a name from agentmux.reserve() (one is reserved here when none is given). When that
+    session already ran and a gateway restart cut the wait short, the wait picks it up again."""
+    from . import agentmux
+    run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
+    started = time.time()
+    async with _lock:
+        log_dir = base_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f"{run_id}.log"
+        meta = agentmux.load(session) if session else None
+        if meta and agentmux.resumable(meta):
+            mirror, wt = Path(meta["mirror"]), Path(meta["wt"])
+            branch, default = str(meta["branch"]), str(meta["default"])
+            mode = str(meta.get("mode") or mode)
+            logger.info("[dev %s] picking up tmux session %s again", run_id, session)
+        else:
+            if meta is not None or not session:
+                session = agentmux.reserve("code" if mode == "pr" else "dev", req_id if req_id else run_id)
+            try:
+                revise = branch
+                mirror, wt, branch, default = await _prepare(ask, run_id, branch)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[dev %s] prepare failed: %s", run_id, exc)
+                return DevResult(ok=False, error=str(exc), seconds=time.time() - started, session=session)
+            logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s", run_id, ask.slug, branch, default, wt,
+                        session)
+            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
+                      if mode == "pr" else _prompt(ask, branch, default))
+            try:
+                from . import profilehold
+                meta = await agentmux.start(
+                    name=session, cwd=str(wt), prompt=prompt, env=_env(), model=(os.getenv("GATE_DEV_MODEL") or "").strip(),
+                    mode=mode, default=default,
+                    info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
+                          "mirror": str(mirror), "wt": str(wt), "branch": branch},
+                    connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
+            except agentmux.AgentMuxError as exc:
+                logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
+                await _cleanup(mirror, wt)
+                return DevResult(ok=False, error=f"the coding agent's tmux session did not start ({exc}), so nothing ran",
+                                 seconds=time.time() - started, session=session)
+        # A shutdown cancels this wait; the session and its worktree stay for the next start.
+        outcome = await agentmux.wait(meta, timeout=_timeout())
+        final = outcome["final"]
+        timed_out = outcome["timed_out"]
+        log_path.write_text(f"tmux session {session} ({outcome['how']})\n\n{final}\n\n--- screen ---\n"
+                            f"{agentmux.capture(session, 200)}")
+        last = _last_line(final)
+        pr = await _pr_state(ask, branch)
+        seconds = time.time() - started
+        result = _conclude(ask, mode, final, last, pr, timed_out, seconds, branch, log_path)
+        result.session = session
+        if result.ok:
+            from . import proof, imagetool
+            try:
+                evidence = json.loads((wt / "proof.json").read_text())
+                saved = {"images": [], "videos": []}
+                for key in saved:
+                    for path in evidence.get(key, [])[:4]:
+                        source = Path(path).resolve()
+                        if not source.is_relative_to(wt.resolve()):
+                            raise ValueError("Proof must come from this worktree")
+                        saved[key].append(proof.keep(str(source), imagetool.GENERATED_DIR / "proof", video=key == "videos"))
+                if evidence.get("nonvisual"):
+                    saved["nonvisual"] = str(evidence["nonvisual"])[:500]
+                result.proof = saved
+            except (ValueError, OSError, TypeError):
+                result.proof = {}
+        if mode == "pr" and not result.ok:
+            result.detail = (final or "").strip()[-1500:]
+        await agentmux.finish(meta, result.line())
+        await _cleanup(mirror, wt)
+        return result
+
+
+_SLUG = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b")
+
+
+def finding_line(text: str) -> Dict[str, str]:
+    """The agent's NOT_CODE or ELSEWHERE line, as {"not_code", "where"} or {"elsewhere", "why"}; {}
+    when it wrote neither. The last such line counts."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip().strip("`*").strip()
+        head, _, rest = line.partition(":")
+        key = head.strip().upper().replace(" ", "_")
+        if key not in ("NOT_CODE", "ELSEWHERE") or not rest.strip():
+            continue
+        first, _, second = rest.partition("|")
+        first, second = " ".join(first.split()).strip(" .`"), " ".join(second.split()).strip(" `")
+        if key == "NOT_CODE":
+            return {"not_code": first, "where": second.rstrip(".")}
+        slug = _SLUG.search(first)
+        if slug:
+            return {"elsewhere": slug.group(1).rstrip("."), "why": second.rstrip(".")}
+    return {}
+
+
+def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any], timed_out: bool, seconds: float,
+              branch: str, log_path: Path) -> DevResult:
+    summary = ""
+    if last.upper().startswith("RESULT:"):
+        summary = last.split("|", 1)[1].strip() if "|" in last else ""
+    if mode == "pr":
+        if pr.get("state") == "OPEN" and not last.upper().startswith("FAILED:"):
+            logger.info("[dev] PR ready %s in %ds", pr.get("url"), seconds)
+            return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
+                             seconds=seconds, deploy=deploy_line(final), branch=branch)
+        if pr.get("state") == "MERGED":
+            # The agent was told never to merge; report it plainly rather than as success.
+            return DevResult(ok=False, pr_url=pr.get("url", ""), error="the agent merged the PR itself",
+                             seconds=seconds)
+    elif pr.get("state") == "MERGED":
+        logger.info("[dev] merged %s in %ds", pr.get("url"), seconds)
+        return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
+                         seconds=seconds)
+    found = finding_line(final) if mode == "pr" and not timed_out and pr.get("state") != "OPEN" else {}
+    if found.get("not_code"):
+        what, where = found["not_code"], found.get("where", "")
+        logger.info("[dev] not a code change in %s: %s (%s)", ask.slug, what, where)
+        return DevResult(ok=False, pr_url=pr.get("url", ""), seconds=seconds, not_code=what, where=where,
+                         finding=f"{what} ({where})" if where else what,
+                         error=f"not a code change in {ask.slug}: {what}" + (f" ({where})" if where else ""))
+    if found.get("elsewhere") and found["elsewhere"].lower() != ask.slug.lower():
+        logger.info("[dev] %s belongs in %s: %s", ask.slug, found["elsewhere"], found.get("why"))
+        return DevResult(ok=False, pr_url=pr.get("url", ""), seconds=seconds, elsewhere=found["elsewhere"],
+                         finding=found.get("why", ""),
+                         error=f"the change belongs in {found['elsewhere']}, not {ask.slug}")
+    if timed_out:
+        err = f"stopped at the {int(min(_timeout(), 10**9) // 60)} minute limit"
+    elif last.upper().startswith("FAILED:"):
+        err = last.split(":", 1)[1].strip()
+    elif pr:
+        err = f"the PR is {str(pr.get('state', '')).lower()}, not merged"
+    else:
+        logger.warning("[dev] no PR; log %s", log_path)
+        err = "it ended without opening a PR"
+    logger.warning("[dev] not merged: %s", err)
+    return DevResult(ok=False, pr_url=pr.get("url", ""), error=err, seconds=seconds, timed_out=bool(timed_out))
+
+
+def deploy_line(text: str) -> str:
+    """The DEPLOY: command the agent read from the repo's docs, or "" (none, or not safe to run)."""
+    for line in reversed((text or "").splitlines()):
+        line = line.strip().strip("`")
+        if line.upper().startswith("DEPLOY:"):
+            cmd = line.split(":", 1)[1].strip().strip("`").strip()
+            if (not cmd or cmd.lower() in ("none", "n/a", "-") or len(cmd) > 300 or "\n" in cmd
+                    or re.search(r"\brm\s+-|\bsudo\b|curl[^|]*\|\s*(?:ba)?sh|git\s+push|>\s*/", cmd)):
+                return ""
+            return cmd
+    return ""
+
+
+async def _deploy_env(ask: DevAsk, command: str, wt: Path) -> tuple:
+    """Only the deploy step gets a deploy credential (never the coding agent). A Vercel deploy from a
+    clean checkout is pointed at the existing project named like the repo, so it can never create a
+    new one: VERCEL_TOKEN from Blatbot's env, the team from the command's --scope."""
+    if "vercel" not in command:
+        return {}, ""
+    token = (os.getenv("VERCEL_TOKEN") or "").strip()
+    if not token:
+        return {}, "no Vercel token on this server (VERCEL_TOKEN in ~/blatbot/.env), so it was not deployed"
+    env = {"VERCEL_TOKEN": token}
+    if (wt / ".vercel" / "project.json").exists():
+        return env, ""
+    scope = re.search(r"--scope[= ]+(\S+)", command)
+    team = scope.group(1) if scope else (os.getenv("VERCEL_TEAM_ID") or "")
+    import urllib.request
+    url = f"https://api.vercel.com/v9/projects/{ask.name}" + (f"?teamId={team}" if team else "")
+    try:
+        def fetch() -> Dict[str, Any]:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read().decode())
+        project = await asyncio.to_thread(fetch)
+    except Exception as exc:  # noqa: BLE001
+        return {}, f"no Vercel project named {ask.name} could be read ({type(exc).__name__}), so it was not deployed"
+    env.update(VERCEL_PROJECT_ID=str(project.get("id") or ""), VERCEL_ORG_ID=str(project.get("accountId") or team))
+    if not env["VERCEL_PROJECT_ID"]:
+        return {}, f"no Vercel project named {ask.name}, so it was not deployed"
+    return env, ""
+
+
+async def deploy(ask: DevAsk, command: str, *, run_id: Optional[str] = None) -> tuple:
+    """Run the approved deploy command from a clean checkout of the default branch. (ok, tail)."""
+    run_id = run_id or time.strftime("%Y%m%d-%H%M%S") + "-deploy"
+    async with _lock:
+        root = base_dir()
+        mirror = root / "repos" / f"{ask.owner}__{ask.name}"
+        try:
+            if not (mirror / ".git").exists():
+                code, _, err = await _run(["git", "clone", "-q", f"{_GH_SSH}:{ask.slug}.git", str(mirror)], timeout=600)
+                if code != 0:
+                    return False, f"could not clone: {err.strip()[:200]}"
+            await _run(["git", "fetch", "-q", "--prune", "origin"], cwd=str(mirror), timeout=300)
+            default = await _default_branch(mirror)
+            wt = root / "wt" / run_id
+            code, _, err = await _run(["git", "worktree", "add", "-q", "--detach", str(wt), f"origin/{default}"],
+                                      cwd=str(mirror))
+            if code != 0:
+                return False, f"could not check out {default}: {err.strip()[:200]}"
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)
+        try:
+            env, why = await _deploy_env(ask, command, wt)
+            if why:
+                return False, why
+            code, out, err = await _run(["bash", "-lc", command], cwd=str(wt),
+                                        timeout=_timeout("GATE_DEPLOY_TIMEOUT_S", 20 * 60),
+                                        extra_env={**user_bus_env(), **env})
+            (root / "logs").mkdir(parents=True, exist_ok=True)
+            (root / "logs" / f"{run_id}.log").write_text(f"$ {command}\n{out}\n{err}")
+            if code == 0:
+                return True, " ".join((out + " " + err).split())[-240:]
+            # What the owner reads is one plain sentence; the command's own output stays in the log
+            # (the owner, 2026-12-13, was shown git and systemctl output as the reason).
+            return False, ("its command ran out of time" if code == 124 else
+                           "its command stopped with an error (the output is in the deploy log)")
+        finally:
+            await _cleanup(mirror, wt)
+
+
+def started_line(ask: DevAsk, session: str = "") -> str:
+    line = f"Started dev work on {ask.slug}. I will send the PR link when it is merged."
+    return f"{line}\ntmux attach -t {session}" if session else line
+
+
+def _cli() -> None:
+    """Direct executor test: python -m inkbox_claude.gate.devwork 'dev owner/repo: task'"""
+    import sys
+    logging.basicConfig(level=logging.INFO)
+    ask = match(" ".join(sys.argv[1:]))
+    if ask is None:
+        raise SystemExit("usage: devwork 'dev <owner/repo>: <task>'")
+    if repo_guard_blocked(ask):
+        raise SystemExit(f"{GUARDED_WORD.capitalize()} repo not named in the message; refused")
+    result = asyncio.run(run(ask))
+    print(result.line())
+    raise SystemExit(0 if result.ok else 1)
+
+
+if __name__ == "__main__":
+    _cli()

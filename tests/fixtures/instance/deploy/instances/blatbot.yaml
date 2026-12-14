@@ -1,0 +1,22 @@
+# Blatbot, the original instance. It runs as the systemd user unit `blatbot` on night-owl, which
+# loads ~/blatbot/.env itself (EnvironmentFile) and exports CLAUDE_MODEL and
+# INKBOX_AUTO_ALLOWED_TOOLS in ~/blatbot/watchdog.sh, so the live unit does not need this file.
+# It is here so every instance has a profile: running with INSTANCE_PROFILE pointing at it
+# loads the same ~/blatbot/.env and nothing else, which is exactly today's environment (the
+# real environment always wins, and every default in the code is Blatbot's).
+name: blatbot
+description: Robin's own assistant on iMessage, SMS, email, voice and Telegram (@xy_blatbot).
+env_files:
+  - ~/blatbot/.env
+env:
+  CLAUDE_MODEL: sonnet
+  # Robin's Claude Code sessions (the claude_sessions tool, commander only). Blatbot only: off by
+  # default in code, on here, explicitly off in sidekick.yaml. The Mac's push job writes into
+  # ~/blatbot/ccsessions, which only this instance reads.
+  CLAUDE_SESSIONS_ENABLED: "1"
+  # Robin's Messages on his Mac (mac_messages reads; imessage_send, always held for his yes). Blatbot only:
+  # off by default in code, on here and in ~/blatbot/.env, explicitly off in sidekick.yaml. The Mac side
+  # has its own switch too (install_ccsend.sh with MESSAGES=1).
+  MAC_MESSAGES_ENABLED: "1"
+  # ACCOUNT_LEDGER=1 (Robin's own Telegram chats with the Cobalt team into this instance's
+  # memory graph, inkbox_claude/accountledger.py) is set in ~/blatbot/.env, which the unit reads.

@@ -1,0 +1,5 @@
+team: cobalt
+server: cobalt-google
+server_prefix: cobalt
+account_env: GATE_COBALT_GOOGLE_ACCOUNT
+account_default: owner@cobalt.example

@@ -1,0 +1,11 @@
+# Deployed addresses and service names that are not repo names, and the repos that really hold them.
+# A name matches an address's first label (shop-api.acme.workers.dev -> shop-api) or a
+# service name as written. Only repos GitHub really returns count; one that no longer exists is
+# ignored. Several repos are told apart by the ask's own words (reporesolve.py).
+# The instance's own aliases live in its private folder (private/reporesolve.yaml, key `aliases`, same shape);
+# both lists are used. Example entry:
+#   - names: [shop-api, shop-api.acme.workers.dev]
+#     repos:
+#       - acme/shop-frontend
+#       - acme/shop-backend
+aliases: []

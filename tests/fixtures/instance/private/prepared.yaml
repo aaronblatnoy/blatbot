@@ -1,0 +1,3 @@
+sources:
+  cobalt_mail: {title: Cobalt mail, logo: cobalt.example.net}
+  cobalt_chat: {title: Cobalt chats, logo: telegram.org}

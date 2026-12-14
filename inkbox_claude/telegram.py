@@ -1,0 +1,767 @@
+"""Telegram as a Blatbot channel.
+
+A Telegram **bot** (created with BotFather) is the counterpart here, not the owner's
+own account: people message @<bot>, Telegram POSTs each update to this gateway's
+``/telegram`` route, and replies go back through the Bot API. The same gate runs
+as for iMessage or email, so a stranger's request still waits for the owner's yes.
+
+Configuration (environment):
+  TELEGRAM_BOT_TOKEN        from BotFather; absent means the channel is off
+  TELEGRAM_WEBHOOK_SECRET   optional; generated and stored if unset. Telegram
+                            echoes it in X-Telegram-Bot-Api-Secret-Token, which
+                            is what proves an update really came from Telegram
+  GATE_APPROVER_TELEGRAM_ID the owner's numeric Telegram user id (from @userinfobot)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from typing import Any, Callable, Dict, Optional, Tuple
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+API = "https://api.telegram.org"
+MAX_LENGTH = 4096           # Telegram's own per-message cap
+CAPTION_MAX = 1024          # ... and its cap on a photo's caption
+SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
+WEBHOOK_PATH = "/telegram"
+
+
+def token() -> str:
+    return (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+
+
+def enabled() -> bool:
+    return bool(token())
+
+
+def approver_id() -> str:
+    return str(os.getenv("GATE_APPROVER_TELEGRAM_ID") or "").strip()
+
+
+def webhook_secret() -> str:
+    """The shared secret Telegram echoes back on every update. Generated once
+    and kept in the environment for this process if it was not configured."""
+    s = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if not s:
+        s = secrets.token_urlsafe(24)
+        os.environ["TELEGRAM_WEBHOOK_SECRET"] = s
+        logger.info("[telegram] generated a webhook secret for this run; set TELEGRAM_WEBHOOK_SECRET to pin it")
+    return s
+
+
+# ---- shadow mode and the send guard ----------------------------------------------------------
+# TELEGRAM_SHADOW=1: every Bot API call that would change anything in Telegram (send, react,
+# typing, webhook) is appended to <INKBOX_CLAUDE_HOME>/shadow/telegram.jsonl instead of made, so an
+# instance can run beside the live one on the same traffic and be compared. Reads still go out.
+# A send guard (set by teamledger for an instance that answers only some people) is asked before
+# any message, photo, file or reaction goes to a chat; it raises for a chat it does not allow.
+_READ_PREFIXES = ("get",)
+_send_guard: Optional[Callable[[str], bool]] = None
+
+
+def shadow() -> bool:
+    return (os.getenv("TELEGRAM_SHADOW") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_read_method(method: str) -> bool:
+    return method.startswith(_READ_PREFIXES)
+
+
+def shadow_record(kind: str, row: Dict[str, Any], base: str = "") -> None:
+    base = base or os.path.join(os.path.expanduser(os.getenv("INKBOX_CLAUDE_HOME") or "~/.inkbox-claude"), "shadow")
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, f"{kind}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": time.time(), **row}, ensure_ascii=False, default=str) + "\n")
+    except OSError as exc:
+        logger.warning("[telegram] shadow record failed: %s", exc)
+
+
+def set_send_guard(fn: Optional[Callable[[str], bool]]) -> None:
+    global _send_guard
+    _send_guard = fn
+
+
+class SendRefused(RuntimeError):
+    pass
+
+
+def check_send(chat_id: str, method: str) -> None:
+    """Raise SendRefused when the guard does not allow this chat."""
+    if (_send_guard is not None and method not in ("deleteWebhook", "setWebhook", "answerCallbackQuery")
+            and not _send_guard(str(chat_id))):
+        logger.warning("[telegram] %s to chat %s refused: not an allowed chat for this instance", method, chat_id)
+        raise SendRefused(f"telegram {method} to chat {chat_id} refused for this instance")
+
+
+def _intercept(method: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Shadow or guard a write call. Returns a stand-in result when the call must not be made."""
+    if is_read_method(method):
+        return None
+    if shadow():
+        shadow_record("telegram", {"method": method, "payload": payload})
+        return {"message_id": 0, "shadow": True}
+    check_send(str(payload.get("chat_id") or ""), method)
+    return None
+
+
+async def _call(method: str, payload: Dict[str, Any], timeout: float = 20.0) -> Dict[str, Any]:
+    stand_in = _intercept(method, payload)
+    if stand_in is not None:
+        return stand_in
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(f"{API}/bot{token()}/{method}", json=payload)
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+    # The request URL carries the bot token, so an error names the method, the status and
+    # Telegram's own description, never the URL (httpx's raise_for_status would print it).
+    if r.status_code >= 400 or not data.get("ok"):
+        raise RuntimeError(f"telegram {method} failed ({r.status_code}): "
+                           f"{str(data.get('description') or '')[:200]}")
+    return data.get("result") or {}
+
+
+# Telegram turns any word ending in a real top-level domain into a web link, and ".md" (Moldova),
+# ".py" (Paraguay), ".sh", ".io", ".ai" and more are real ones, so a file name in a reply opens a dead
+# web address. A "code" entity marks a span as monospace text and is never linked. Real http(s) URLs
+# and bare web domains (.com, .org ...) are left alone and still link.
+_FILE_EXTS = (
+    "md|py|sh|io|ai|js|ts|tsx|jsx|json|yaml|yml|toml|txt|csv|pdf|docx|xlsx|pptx|html|css|sql|log|env|"
+    "cfg|ini|rs|go|rb|pl|so|cc|zip|tar|gz|png|jpg|jpeg|gif|svg|mp3|mp4|ipynb|conf|service|lock"
+)
+_FILE_TOKEN = re.compile(rf"(?<![\w@:/.-])(?:[\w~.-]+/)*[\w~-][\w~.-]*\.(?:{_FILE_EXTS})(?![\w/@-])", re.I)
+
+
+def file_entities(text: str) -> list:
+    """Telegram "code" entities (UTF-16 offsets) over every file name or path in the text."""
+    out = []
+    for m in _FILE_TOKEN.finditer(text):
+        before = text[max(0, m.start() - 8):m.start()].lower()
+        if "://" in text[max(0, m.start() - 3):m.start()] or before.endswith(("http://", "https://", "www.")):
+            continue
+        # not the middle of a URL: skip a match whose whitespace-delimited word holds "://"
+        ws = text.rfind(" ", 0, m.start()) + 1
+        ws = max(ws, text.rfind("\n", 0, m.start()) + 1)
+        if "://" in text[ws:m.start()]:
+            continue
+        off = len(text[:m.start()].encode("utf-16-le")) // 2
+        ln = len(m.group(0).encode("utf-16-le")) // 2
+        out.append({"type": "code", "offset": off, "length": ln})
+    return out
+
+
+# ---- a quoted block on a card ----------------------------------------------------------------
+# An ask card can carry one quoted block (the email that triggered it, askcard.py), marked in the
+# text by QUOTE_START ... QUOTE_END. On Telegram it goes out as an expandable quote: a message
+# entity over plain text, so nothing inside it is parsed as formatting and no character in it can
+# change the card. The markers are characters from the Unicode private use area; any other copy of
+# them is removed before sending.
+QUOTE_START = "\ue000"
+QUOTE_END = "\ue001"
+_QUOTE_RE = re.compile("\ue000([^\ue000\ue001]*)\ue001")
+_MIN_QUOTE = 80          # a quote cut shorter than this is left out instead
+
+
+# ---- an ask card's own markup -----------------------------------------------------------------
+# An ask card (askcard.py) is laid out with bold, italic and quoted blocks. They are marked in the
+# text by private-use characters, so the text stays one plain string through the outbox, and only
+# here become Telegram HTML (parse_mode=HTML), with every character of the text itself escaped.
+# QUOTE_START ... QUOTE_END on a card is an expandable quote.
+BOLD = ("", "")
+ITALIC = ("", "")
+BLOCK = ("", "")
+CARD_MARKS = ""
+# Other private-use characters askcard / ownertext use inside a card's text (never shown).
+_HIDDEN = ""
+# An email's own words on an ask card (askcard.py): shown as plain text like any message's words,
+# marked only so the card keeps them whole (never cut, never split into parts, never folded away).
+EMAIL = ("\ue00b", "\ue00c")
+_HIDDEN = _HIDDEN + EMAIL[0] + EMAIL[1]
+_TAGS = {BOLD[0]: "<b>", BOLD[1]: "</b>", ITALIC[0]: "<i>", ITALIC[1]: "</i>",
+         BLOCK[0]: "<blockquote>", BLOCK[1]: "</blockquote>",
+         QUOTE_START: "<blockquote expandable>", QUOTE_END: "</blockquote>"}
+
+
+def is_card(text: Any) -> bool:
+    """Whether a text carries an ask card's markup (it then goes out as HTML)."""
+    return any(c in str(text or "") for c in CARD_MARKS)
+
+
+def to_html(text: str) -> str:
+    """A card's text as Telegram HTML: the markup characters become tags, everything else is
+    escaped, so no word in it (a draft, someone's message) can change how the card looks."""
+    import html as _html
+    out = []
+    for piece in re.split("([-])", str(text or "")):
+        if piece in _TAGS:
+            out.append(_TAGS[piece])
+        elif piece:
+            out.append(_html.escape(piece.translate({ord(c): None for c in _HIDDEN}), quote=False))
+    return "".join(out)
+
+
+def _u16(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def visible(text: str) -> str:
+    """The text as it reads, without the quote markers or a card's markup."""
+    text = str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+    if any(c in text for c in CARD_MARKS + _HIDDEN[1:]):
+        text = text.translate({ord(c): None for c in CARD_MARKS + _HIDDEN[1:]})
+    return text
+
+
+def cut_words(text: str, units: int) -> str:
+    """`text` cut to at most `units` UTF-16 units at a word boundary, ending with an ellipsis."""
+    if _u16(text) <= units:
+        return text
+    room = max(0, units - 1)
+    out = text[:room]
+    while out and _u16(out) > room:
+        out = out[:-1]
+    head = re.split(r"\s+(?=\S*$)", out.rstrip(), maxsplit=1)[0]
+    if len(head) >= len(out) // 2:
+        out = head
+    return out.rstrip(" \n,;:-") + "…"
+
+
+def fit(text: str, limit: int = MAX_LENGTH) -> str:
+    """The text with at most one quoted block, cut (or left out) so the whole fits in one message.
+    Text without a quoted block comes back unchanged; stray markers are removed."""
+    text = str(text or "")
+    m = _QUOTE_RE.search(text)
+    if not m:
+        return visible(text)
+    before, quote, after = visible(text[:m.start()]), m.group(1), visible(text[m.end():])
+    over = _u16(before + quote + after) - limit
+    if over > 0:
+        keep = _u16(quote) - over
+        if keep < _MIN_QUOTE:
+            before, after = before.rstrip("\n"), after.lstrip("\n")
+            return before + ("\n\n" + after if before and after else after)
+        quote = cut_words(quote, keep)
+    return before + QUOTE_START + quote + QUOTE_END + after
+
+
+def render(text: str) -> Tuple[str, list]:
+    """(plain text, entities) for a text with a quoted block: the block becomes an expandable quote
+    entity (UTF-16 offsets). File names outside it keep their "code" entities."""
+    text = str(text or "")
+    m = _QUOTE_RE.search(text)
+    if not m:
+        clean = visible(text)
+        return clean, file_entities(clean)
+    before, quote, after = visible(text[:m.start()]), m.group(1), visible(text[m.end():])
+    clean = before + quote + after
+    start, length = _u16(before), _u16(quote.rstrip())
+    ents = [e for e in file_entities(clean) if e["offset"] + e["length"] <= start or e["offset"] >= start + length]
+    if length:
+        ents.append({"type": "expandable_blockquote", "offset": start, "length": length})
+    return clean, sorted(ents, key=lambda e: e["offset"])
+
+
+def chunks(text: str, markdown: bool = False) -> list:
+    """A text cut at Telegram's length cap on line breaks, as send_message sends it. A text with a
+    quoted block is fitted to one message first (its quote cut or left out). An ask card is built
+    to fit one message and is never cut (askcard.py)."""
+    if is_card(text):
+        return [str(text).strip()] if str(text or "").strip() else []
+    text = fit((text or "").strip())
+    if _QUOTE_RE.search(text):
+        return [text]
+    if markdown:
+        from . import tgformat
+        return tgformat.split(text)
+    out = []
+    while len(text) > MAX_LENGTH:
+        cut = text.rfind("\n", 0, MAX_LENGTH)
+        cut = cut if cut > MAX_LENGTH // 2 else MAX_LENGTH
+        out.append(text[:cut])
+        text = text[cut:].lstrip()
+    if text:
+        out.append(text)
+    return out
+
+
+async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
+                       silent: bool = False, html: bool = False, reply_to: Optional[str] = None,
+                       markdown: bool = True) -> Optional[str]:
+    """One message to a chat, split at Telegram's length cap on line breaks. Returns the
+    message id of its first part (kept on the outbox row, so a reply to it can be traced).
+    With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
+    that part's id is returned instead: it is the card a tap and an edit refer to. A silent
+    message arrives without a sound (a low-importance notice)."""
+    parts = chunks(text, markdown=markdown)
+    if not parts:
+        return None
+    first: Optional[str] = None
+    last: Optional[str] = None
+    for n, part in enumerate(parts):
+        if is_card(part):
+            payload = {"chat_id": chat_id, "text": to_html(part), "parse_mode": "HTML",
+                       "disable_web_page_preview": True}
+        else:
+            part, ents = formatted(part, markdown=markdown)
+            payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
+            if ents:
+                payload["entities"] = ents
+        if silent:
+            payload["disable_notification"] = True
+        if reply_to and n == 0:
+            payload["reply_parameters"] = {"message_id": int(reply_to), "allow_sending_without_reply": True}
+        if buttons and n == len(parts) - 1:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+        try:
+            result = await _call("sendMessage", payload)
+        except RuntimeError as exc:
+            if "entit" not in str(exc).lower() and "parse" not in str(exc).lower():
+                raise
+            # Telegram refused the formatting: the same words, clean, with no formatting (never raw symbols).
+            payload.pop("entities", None)
+            if payload.pop("parse_mode", None):
+                payload["text"] = visible(part)
+            result = await _call("sendMessage", payload)
+        if isinstance(result, dict) and result.get("message_id"):
+            last = str(result["message_id"])
+            if first is None:
+                first = last
+    return last if buttons else first
+
+
+def formatted(text: str, *, markdown: bool = True) -> Tuple[str, list]:
+    """(plain text, entities) for one non-card message: its Markdown and tags rendered (tgformat.py), file names
+    as code where nothing else formats them. A text with the quoted-block marker keeps its own rendering, and
+    exact words (markdown=False) go as written."""
+    if not markdown or _QUOTE_RE.search(str(text or "")):
+        return render(text)
+    from . import tgformat
+    clean, ents = tgformat.format_text(visible(text))
+    taken = [(e["offset"], e["offset"] + e["length"]) for e in ents]
+    for f in file_entities(clean):
+        if not any(a < f["offset"] + f["length"] and f["offset"] < b for a, b in taken):
+            ents.append(f)
+    return clean, sorted(ents, key=lambda e: (e["offset"], -e["length"]))
+
+
+def _html_entities(text: str) -> Tuple[str, list]:
+    from .gate import replystyle
+    return replystyle.entities(visible(text))
+
+
+async def edit_message(chat_id: str, message_id: str, text: str, buttons: Optional[list] = None, *,
+                       html: bool = False) -> None:
+    """Replace one message's text. Without `buttons` its buttons are dropped (a card that has been
+    answered); with them they are replaced (a card opened or folded by its Details button). A
+    quoted block in it stays an expandable quote, cut further if the outcome line needs the room.
+    An ask card is edited as HTML (its outcome line appended to it is escaped like the rest)."""
+    if is_card(text):
+        payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": to_html(text),
+                   "parse_mode": "HTML", "disable_web_page_preview": True,
+                   "reply_markup": {"inline_keyboard": buttons or []}}
+        try:
+            await _call("editMessageText", payload)
+        except RuntimeError as exc:
+            if "message is not modified" not in str(exc):
+                raise
+        return
+    clean, ents = formatted(fit(text))
+    if len(clean) > MAX_LENGTH:
+        clean, ents = clean[:MAX_LENGTH], file_entities(clean[:MAX_LENGTH])
+    payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": clean,
+               "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": buttons or []}}
+    if ents:
+        payload["entities"] = ents
+    try:
+        await _call("editMessageText", payload)
+    except RuntimeError as exc:
+        if "message is not modified" not in str(exc):
+            raise
+
+
+async def answer_tap(callback_id: str, text: str = "") -> None:
+    """Acknowledge a button tap (Telegram shows `text` as a short notice on the owner's screen)."""
+    await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
+
+
+async def send_photo(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+    """One local image as a Telegram photo (a document when it is too big or too tall for a photo).
+    Returns the message id when Telegram gives one."""
+    from pathlib import Path as _P
+    p = _P(path)
+    after = ""
+    if caption:
+        from .gate import replystyle
+        if len(replystyle.plain(caption)) > CAPTION_MAX:
+            # Telegram caps a caption. It is never cut to fit (it used to lose everything past 1000
+            # characters, silently): the photo goes alone and its words follow whole, right under it.
+            caption, after = "", caption
+    if _intercept("sendPhoto", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
+        if after:
+            await send_message(str(chat_id), after, html=True)
+        return None
+    data = p.read_bytes()
+    form = {"chat_id": str(chat_id)}
+    if caption:
+        form["caption"], entities = replystyle.entities(caption)
+        if entities:
+            form["caption_entities"] = json.dumps(entities)
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
+        if r.status_code == 400 or len(data) > 10 * 1024 * 1024:
+            r = await client.post(f"{API}/bot{token()}/sendDocument", data=form, files={"document": (p.name, data)})
+        if r.status_code >= 400:
+            raise RuntimeError(f"telegram sendPhoto failed ({r.status_code})")
+        if not r.json().get("ok"):
+            raise RuntimeError(f"telegram sendPhoto failed: {str(r.json())[:200]}")
+        try:
+            sent = int(r.json()["result"]["message_id"])
+        except (KeyError, TypeError, ValueError):
+            sent = None
+    if after:
+        await send_message(str(chat_id), after, html=True)
+    return sent
+
+
+async def send_document(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+    """Send a finished file as a document, preserving its filename and bytes (with its caption when
+    given). Returns the message id when Telegram gives one."""
+    from pathlib import Path
+    p = Path(path)
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("Document must be a regular file at most 10 MB")
+    payload = {"chat_id": str(chat_id), "path": str(path)}
+    if caption:
+        payload["caption"] = caption
+    if _intercept("sendDocument", payload) is not None:
+        return None
+    form = {"chat_id": str(chat_id)}
+    if caption:
+        from .gate import replystyle
+        form["caption"], entities = replystyle.entities(caption)
+        if entities:
+            form["caption_entities"] = json.dumps(entities)
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        r = await client.post(f"{API}/bot{token()}/sendDocument", data=form,
+                              files={"document": (p.name, p.read_bytes())})
+        if r.status_code >= 400 or not r.json().get("ok"):
+            raise RuntimeError(f"Telegram could not send the document ({r.status_code})")
+        try:
+            return int(r.json()["result"]["message_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+
+# ---- emoji reactions -------------------------------------------------------------------------
+# Telegram lets a bot react with these (the free set). Compared without the emoji variation selector.
+REACTIONS = set(
+    "\U0001F44D \U0001F44E \u2764 \U0001F525 \U0001F970 \U0001F44F \U0001F601 \U0001F914 \U0001F92F \U0001F631 "
+    "\U0001F622 \U0001F389 \U0001F929 \U0001F64F \U0001F44C \U0001F54A \U0001F921 \U0001F60D \U0001F433 \U0001F4AF "
+    "\U0001F923 \u26A1 \U0001F3C6 \U0001F494 \U0001F928 \U0001F610 \U0001F4CB \U0001F60E \U0001F440 \U0001F648 "
+    "\U0001F607 \U0001F91D \U0001FAE1 \U0001F5FF \U0001F192 \U0001F984 \U0001F618 \U0001F917 \U0001F913 \U0001F47B "
+    "\U0001F62D \U0001F4A9 \U0001F91D".split()
+) - {"\U0001F4CB"}
+INBOUND: Dict[str, str] = {}      # chat id -> message id of the latest message people sent there
+
+
+def remember_inbound(chat_id: str, message_id: str) -> None:
+    if chat_id and message_id:
+        INBOUND[str(chat_id)] = str(message_id)
+        if len(INBOUND) > 2000:
+            INBOUND.pop(next(iter(INBOUND)))
+
+
+def clean_reaction(emoji: str) -> str:
+    """The emoji Telegram accepts, or raises ValueError listing what is allowed."""
+    e = (emoji or "").strip().replace("\ufe0f", "")
+    if e not in REACTIONS:
+        raise ValueError("Telegram only allows these reactions: " + " ".join(sorted(REACTIONS)))
+    return e
+
+
+async def react(chat_id: str, message_id: str, emoji: str) -> None:
+    """Put an emoji reaction on one message (setMessageReaction); an empty emoji clears it."""
+    reaction = [{"type": "emoji", "emoji": clean_reaction(emoji)}] if emoji else []
+    if _intercept("setMessageReaction", {"chat_id": str(chat_id), "message_id": message_id, "reaction": reaction}) is not None:
+        return
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.post(f"{API}/bot{token()}/setMessageReaction",
+                              json={"chat_id": str(chat_id), "message_id": int(message_id), "reaction": reaction})
+        if r.status_code >= 400 or not r.json().get("ok"):
+            raise RuntimeError(f"telegram setMessageReaction failed: {r.text[:200]}")
+
+
+async def send_typing(chat_id: str) -> None:
+    """The "typing..." indicator; it lapses after ~5 s, so it is re-sent."""
+    await _call("sendChatAction", {"chat_id": chat_id, "action": "typing"}, timeout=10.0)
+
+
+async def remember_username(me: Dict[str, Any]) -> None:
+    """Keep the bot's own @name, so a group mention can be recognised."""
+    if me.get("username"):
+        os.environ["TELEGRAM_BOT_USERNAME"] = str(me["username"])
+    if me.get("first_name"):
+        os.environ["TELEGRAM_BOT_NAME"] = str(me["first_name"])
+
+
+async def set_webhook(public_url: str) -> Dict[str, Any]:
+    """Point Telegram at this gateway. Called at startup once the tunnel is up."""
+    url = public_url.rstrip("/") + WEBHOOK_PATH
+    await _call("setWebhook", {"url": url, "secret_token": webhook_secret(),
+                               "allowed_updates": ["message", "edited_message", "callback_query"],
+                               "drop_pending_updates": False})
+    me = await _call("getMe", {})
+    await remember_username(me)
+    logger.info("[telegram] webhook set: %s -> @%s", url, me.get("username") or "?")
+    return me
+
+
+async def get_me() -> Dict[str, Any]:
+    """The bot's own identity; also kept for @mention matching (remember_username)."""
+    me = await _call("getMe", {})
+    await remember_username(me)
+    return me
+
+
+def poll_enabled() -> bool:
+    """TELEGRAM_POLL=1: take updates by long polling (getUpdates) instead of a webhook, for an
+    instance with no public URL. Never in shadow mode: one poller per bot token at a time, and
+    the token belongs to the deployment being shadowed."""
+    return enabled() and not shadow() and (os.getenv("TELEGRAM_POLL") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def get_updates(offset: int, timeout_s: int = 50) -> list:
+    async with httpx.AsyncClient(timeout=timeout_s + 20) as client:
+        r = await client.post(f"{API}/bot{token()}/getUpdates",
+                              json={"offset": offset, "timeout": timeout_s,
+                                    "allowed_updates": ["message", "edited_message", "callback_query"]})
+        data = r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"telegram getUpdates failed: {str(data.get('description'))[:200]}")
+    return list(data.get("result") or [])
+
+
+def _names_the_bot(text: str, msg: Dict[str, Any]) -> bool:
+    """Was this group message aimed at the bot? Its @username, its plain name as a word
+    (people type "blatbot, do x", not the handle), a slash command, or a reply to something
+    the bot itself said."""
+    low = text.lower()
+    handle = (os.getenv("TELEGRAM_BOT_USERNAME") or "").lstrip("@").lower()
+    if handle and f"@{handle}" in low:
+        return True
+    if text.startswith("/"):
+        return True
+    reply_to = (msg.get("reply_to_message") or {}).get("from") or {}
+    if reply_to.get("is_bot") and str(reply_to.get("username") or "").lower() == handle:
+        return True
+    for name in (os.getenv("TELEGRAM_BOT_NAME") or "", handle):
+        name = name.strip().lower()
+        if name and re.search(r"\b" + re.escape(name) + r"\b", low):
+            return True
+    return False
+
+
+_MENTION = re.compile(r"(?<![\w@])@([A-Za-z][A-Za-z0-9_]{2,31})")
+_SLASH_TARGET = re.compile(r"(?<!\w)/\w{1,32}@([A-Za-z][A-Za-z0-9_]{2,31})")
+
+
+def names_blatbot(text: str) -> bool:
+    """The text itself calls Blatbot: its @username, or its plain name as a word. A reply
+    to one of Blatbot's messages or a slash command is not a call by name."""
+    low = text.lower()
+    handle = (os.getenv("TELEGRAM_BOT_USERNAME") or "").lstrip("@").lower()
+    if handle and f"@{handle}" in low:
+        return True
+    for name in (os.getenv("TELEGRAM_BOT_NAME") or "", handle):
+        name = name.strip().lower()
+        if name and re.search(r"\b" + re.escape(name) + r"\b", low):
+            return True
+    return False
+
+
+def for_other_bot(text: str) -> bool:
+    """Is this message plainly aimed at a different bot? It @mentions another bot's handle
+    (Telegram bot usernames always end in "bot") and never calls Blatbot by handle or name.
+    Deterministic on purpose: it must hold when every judgment service is down. It holds
+    even when the message is a reply to something Blatbot said, because typing another
+    bot's @handle in that reply is the person choosing who to talk to."""
+    handle = (os.getenv("TELEGRAM_BOT_USERNAME") or "").lstrip("@").lower()
+    others = [m for m in _MENTION.findall(text or "") + _SLASH_TARGET.findall(text or "")
+              if m.lower().endswith("bot") and m.lower() != handle]
+    return bool(others) and not names_blatbot(text)
+
+
+_MIME_EXT = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic",
+             "image/gif": ".gif", "application/pdf": ".pdf", "text/csv": ".csv", "text/plain": ".txt"}
+
+
+def media_of(msg: Dict[str, Any]) -> list:
+    """The readable files on one message: its photo (largest size) and/or document."""
+    out = []
+    photos = [p for p in (msg.get("photo") or []) if isinstance(p, dict) and p.get("file_id")]
+    if photos:
+        best = max(photos, key=lambda p: int(p.get("width") or 0) * int(p.get("height") or 0))
+        out.append({"kind": "photo", "file_id": best["file_id"],
+                    "file_unique_id": best.get("file_unique_id") or best["file_id"],
+                    "name": "photo.jpg", "size": int(best.get("file_size") or 0)})
+    doc = msg.get("document")
+    if isinstance(doc, dict) and doc.get("file_id"):
+        name = str(doc.get("file_name") or "file")
+        if "." not in name:
+            name += _MIME_EXT.get(str(doc.get("mime_type") or ""), "")
+        out.append({"kind": "file", "file_id": doc["file_id"],
+                    "file_unique_id": doc.get("file_unique_id") or doc["file_id"],
+                    "name": name, "size": int(doc.get("file_size") or 0)})
+    return out
+
+
+def _display(frm: Dict[str, Any]) -> str:
+    name = " ".join(str(frm.get(k) or "").strip() for k in ("first_name", "last_name")).strip()
+    return name or str(frm.get("username") or "")
+
+
+# What kind of thing a replied-to message is, from the field Telegram puts its content in (first match).
+_REPLY_KINDS = (("video", "clip"), ("animation", "clip"), ("video_note", "clip"), ("photo", "photo"),
+                ("voice", "voice note"), ("audio", "audio"), ("sticker", "sticker"), ("document", "file"),
+                ("poll", "poll"), ("location", "location"), ("contact", "contact"))
+
+
+def kind_of_message(msg: Dict[str, Any]) -> str:
+    """"clip", "photo", "file", "voice note", ... or "text": what one Telegram message is."""
+    for key, kind in _REPLY_KINDS:
+        if msg.get(key):
+            return kind
+    return "text"
+
+
+def reply_of(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The message this one replies to, as Telegram attached it: its words or caption whole, who sent
+    it, when, what kind of thing it is (a clip has no file to read here, but it is still a clip), and
+    the part of it the person quoted, when they quoted one (Telegram's reply quote)."""
+    r = msg.get("reply_to_message")
+    if not isinstance(r, dict):
+        return None
+    frm = r.get("from") or {}
+    quote = msg.get("quote") if isinstance(msg.get("quote"), dict) else {}
+    return {"message_id": str(r.get("message_id") or ""), "name": _display(frm),
+            "from_id": str(frm.get("id") or ""), "username": str(frm.get("username") or ""),
+            "is_bot": bool(frm.get("is_bot")), "date": _unix(r.get("date")),
+            "text": str(r.get("text") or r.get("caption") or "").strip(), "media": media_of(r),
+            "kind": kind_of_message(r), "quote": str(quote.get("text") or "").strip()}
+
+
+async def download(file_id: str) -> bytes:
+    """One file's bytes through the Bot API (bots may download up to 20 MB). The URL
+    carries the token, so it is never logged."""
+    info = await _call("getFile", {"file_id": file_id})
+    path = info.get("file_path")
+    if not path:
+        raise RuntimeError("telegram gave no file path")
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        r = await client.get(f"{API}/file/bot{token()}/{path}")
+        if r.status_code >= 400:
+            raise RuntimeError(f"telegram file download failed ({r.status_code})")
+        return r.content
+
+
+def parse_update(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the gateway needs from one message update, or None when there is nothing
+    to act on. In a group the bot now sees every message (privacy mode off), so the
+    dict says whether this one was actually addressed to it. A photo or file with no
+    caption is a message too: its `media` is read before anything acts on it."""
+    msg = update.get("message") or update.get("edited_message") or {}
+    chat = msg.get("chat") or {}
+    frm = msg.get("from") or {}
+    text = str(msg.get("text") or msg.get("caption") or "").strip()
+    chat_id = str(chat.get("id") or "")
+    media = media_of(msg)
+    if not chat_id or (not text and not media):
+        return None
+    name = " ".join(str(frm.get(k) or "").strip() for k in ("first_name", "last_name")).strip()
+    if not name:
+        name = str(frm.get("username") or "")
+    kind = str(chat.get("type") or "private")
+    is_group = kind in ("group", "supergroup")
+    other_bot = is_group and for_other_bot(text)
+    addressed = not is_group or (not other_bot and _names_the_bot(text, msg))
+    return {"update_id": str(update.get("update_id") or ""),
+            "message_id": str(msg.get("message_id") or ""),
+            "chat_id": chat_id, "from_id": str(frm.get("id") or ""), "name": name, "text": text,
+            "is_group": is_group, "group_title": str(chat.get("title") or ""), "addressed": addressed,
+            "for_other_bot": other_bot,
+            "username": str(frm.get("username") or ""), "is_bot": bool(frm.get("is_bot")),
+            "media": media, "reply_to": reply_of(msg),
+            # Unix seconds the message was sent (or last edited); 0 when Telegram gave none.
+            "date": _unix(msg.get("edit_date") or msg.get("date"))}
+
+
+def _unix(v: Any) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def parse_new_members(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The people just added to a group (Telegram's new_chat_members service message,
+    which carries no text and so is not a parse_update message), or None when this
+    update is not that."""
+    msg = update.get("message") or {}
+    joined = msg.get("new_chat_members") or []
+    chat = msg.get("chat") or {}
+    if not joined or not chat.get("id"):
+        return None
+    members = []
+    for m in joined:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        name = " ".join(str(m.get(k) or "").strip() for k in ("first_name", "last_name")).strip()
+        members.append({"id": str(m["id"]), "name": name or str(m.get("username") or ""),
+                        "username": str(m.get("username") or ""), "is_bot": bool(m.get("is_bot"))})
+    return {"chat_id": str(chat["id"]), "group_title": str(chat.get("title") or ""),
+            "members": members}
+
+
+def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A tap on an inline button (a callback_query update), or None when this update is not one.
+    Who tapped is Telegram's own record of the account (`from`), never anything in the data."""
+    cq = update.get("callback_query") if isinstance(update, dict) else None
+    if not isinstance(cq, dict) or not cq.get("id"):
+        return None
+    msg = cq.get("message") or {}
+    chat = msg.get("chat") or {}
+    frm = cq.get("from") or {}
+    return {"id": str(cq["id"]), "from_id": str(frm.get("id") or ""), "is_bot": bool(frm.get("is_bot")),
+            "chat_id": str(chat.get("id") or ""), "chat_type": str(chat.get("type") or ""),
+            "message_id": str(msg.get("message_id") or ""), "text": str(msg.get("text") or ""),
+            "data": str(cq.get("data") or "")}
+
+
+async def send_video(chat_id: str, path: str, caption: str = "") -> Optional[int]:
+    """Send a local MP4 as playable video, never as a generic document."""
+    from pathlib import Path
+    if _intercept("sendVideo", {"chat_id": str(chat_id), "path": str(path), "caption": caption}) is not None:
+        return None
+    from .gate import replystyle
+    content, entities = replystyle.entities(caption)
+    form = {"chat_id": str(chat_id), "supports_streaming": "true", "caption": content,
+            "caption_entities": json.dumps(entities)}
+    p = Path(path)
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        response = await client.post(f"{API}/bot{token()}/sendVideo", data=form,
+                                     files={"video": (p.name, p.read_bytes(), "video/mp4")})
+        response.raise_for_status()
+        body = response.json()
+        if not body.get("ok"):
+            raise RuntimeError("Telegram refused the proof video")
+        return body.get("result", {}).get("message_id")

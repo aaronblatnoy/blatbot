@@ -1,0 +1,142 @@
+"""The console's Brain reads: the memory graph's episodes whole, and the files the bot keeps.
+
+The console is the owner's (tailnet only, access.py), so every read here is the owner's view: the
+same as his own run's memory reads (gate/episodes.py with groups None). What the console withholds
+everywhere is withheld here too: text, names and files that may concern patient data come back as
+withheld and are never served; credentials are masked (gate/cleantext.py).
+
+  GET /console/api/memory/episodes        a page of episodes, newest first: q (words), person, chat
+                                          (a chat handle), since / until (YYYY-MM-DD or seconds),
+                                          cursor; or fact=<fact id> (the episodes one fact came from);
+                                          or meaning=1 with q (the graph's own search)
+  GET /console/api/memory/episode         one episode whole (ref), its files, what was learned from it,
+                                          and the episodes just before and after it in its conversation
+  GET /console/api/memory/brain/facets    the people and chats a search can be narrowed to
+  GET /console/api/memory/files           a page of files, newest first: q, person, chat, since, until,
+                                          cursor, or episode=<ref>
+  GET /console/api/memory/file            one file's bytes by its handle (ref), shown in place when a
+                                          browser can show it safely, else a download (download=1 forces it)
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..gate import episodes as E
+
+FACET_ROWS = 4000
+
+
+def _row(ep: Dict[str, Any], index: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """An episode as a list row: who, where, when and one line. The words stay for the opened view."""
+    out = {k: ep[k] for k in ("id", "kind", "who", "where", "place", "at", "line", "withheld") if k in ep}
+    if ep.get("kind") == "mail" and ep.get("subject"):
+        out["line"] = E.WITHHELD if ep.get("withheld") else ep["subject"]
+    if index is not None and not ep.get("withheld"):
+        out["files"] = len(E.files_of(ep, index)) + len(ep.get("mail_files") or [])
+    return out
+
+
+def episodes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    q = str(query.get("q") or "").strip()[:200]
+    limit = _int(query.get("limit"), E.PAGE, E.MAX_PAGE)
+    index = E._index()
+    if query.get("fact"):
+        found = E.of_fact(store, str(query.get("fact") or ""))
+        return {"episodes": [_row(e, index) for e in found], "next": ""}
+    if q and str(query.get("meaning") or "") in ("1", "true", "yes"):
+        found = E.by_meaning(store, q, limit=limit)
+        return {"episodes": [_row(e, index) for e in found], "next": ""}
+    page = E.find(store, q=q, person=str(query.get("person") or "")[:120], chat=str(query.get("chat") or "")[:120],
+                  since=query.get("since"), until=query.get("until"), cursor=query.get("cursor"), limit=limit)
+    return {"episodes": [_row(e, index) for e in page["episodes"]], "next": page["next"]}
+
+
+def episode(store: Any, ref: str) -> Optional[Dict[str, Any]]:
+    ep = E.get(store, ref)
+    if ep is None:
+        return None
+    index = E._index()
+    names = E.Names(store)
+    out = E.public(ep)
+    out.pop("_row", None)
+    out["files"] = [E.public_file(f) for f in E.files_of(ep, index, names)]
+    out["facts"] = [] if ep.get("withheld") else _fact_names(store, E.facts_of(ep))
+    before, after = E.conversation(store, ep, 3)
+    return {"episode": out, "before": [_row(e, index) for e in before], "after": [_row(e, index) for e in after]}
+
+
+def _fact_names(store: Any, facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each fact's two nodes as the graph view names them: a phone number is the name the store knows for it, else none."""
+    from .api import graph_names
+    return [dict(f, nodes=graph_names(store, {"nodes": f["nodes"]})["nodes"]) if isinstance(f.get("nodes"), list) else f
+            for f in facts]
+
+
+def facets(store: Any) -> Dict[str, Any]:
+    """Who and where, from the stored messages themselves: every chat with its name and channel, and
+    every person who said something (a direct chat's person, a group's senders, the owner)."""
+    names = E.Names(store)
+    rows = E._rows(store, "SELECT chat_id, kind, mode, text, created_at, role FROM messages WHERE kind IN ('inbound','outbound') "
+                          "ORDER BY created_at DESC LIMIT ?", [FACET_ROWS])
+    chats: Dict[str, Dict[str, Any]] = {}
+    people: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        r = dict(r, id=0)
+        ep = E.from_message(r, names)
+        if ep["withheld"]:
+            continue
+        key = ep["where"]["chat"]
+        if key not in chats:
+            chats[key] = {"key": key, "label": ep["where"]["label"], "channel": ep["where"]["channel"],
+                          "group": ep["where"]["group"], "at": ep["at"]}
+        who = ep["who"]
+        # "Someone" (and "Someone A" in a group) is nobody's name: it would join different people in a filter.
+        unnamed = who["name"] == E.UNKNOWN or who["name"].startswith(E.UNKNOWN + " ")
+        if who["role"] != "bot" and who["name"] and not unnamed and who["name"] not in people:
+            people[who["name"]] = {"name": who["name"], "role": who["role"], "at": ep["at"]}
+    return {"chats": sorted(chats.values(), key=lambda c: -c["at"]),
+            "people": sorted(people.values(), key=lambda p: (p["role"] != "owner", -p["at"]))}
+
+
+def files(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    page = E.find_files(store, q=str(query.get("q") or "")[:200], person=str(query.get("person") or "")[:120],
+                        chat=str(query.get("chat") or "")[:120], since=query.get("since"), until=query.get("until"),
+                        cursor=query.get("cursor"), limit=_int(query.get("limit"), E.PAGE, E.MAX_PAGE),
+                        episode=str(query.get("episode") or "")[:80])
+    return {"files": [E.public_file(f) for f in page["files"]], "next": page["next"]}
+
+
+def file_to_serve(ref: str, download: bool) -> Tuple[str, Dict[str, Any]]:
+    """("ok", {path, mime, headers}), ("withheld", {}) or ("missing", {}). The path is the one the file
+    store's own index holds for the handle; nothing the request sends is ever joined to a folder."""
+    found = E.file_by_ref(str(ref or ""))
+    if not found:
+        return "missing", {}
+    stored, ent, path = found
+    row = E.file_row(stored, ent)
+    if row["withheld"]:
+        return "withheld", {}
+    import os
+    from urllib.parse import quote
+    if os.path.getsize(path) > E.MAX_SERVE_BYTES:
+        return "missing", {}
+    mime = row["mime"]
+    inline = row["inline"] and not download
+    name = row["name"].replace("\r", " ").replace("\n", " ")
+    ascii_name = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in name) or "file"
+    disposition = f"{'inline' if inline else 'attachment'}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+    headers = {"Content-Type": mime if inline else (mime if mime in E.INLINE_TYPES else "application/octet-stream"),
+               "Content-Disposition": disposition, "X-Content-Type-Options": "nosniff",
+               "Cache-Control": "private, max-age=3600"}
+    if mime != "application/pdf":
+        # A browser's own PDF viewer will not run under a locked-down policy; everything else shown in
+        # place (pictures, sound, video, plain text) cannot run code, and this keeps it that way.
+        headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+    return "ok", {"path": path, "headers": headers}
+
+
+def _int(value: Any, default: int, cap: int) -> int:
+    try:
+        return max(1, min(cap, int(value)))
+    except (TypeError, ValueError):
+        return default

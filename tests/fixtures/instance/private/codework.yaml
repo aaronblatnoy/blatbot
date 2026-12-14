@@ -1,0 +1,8 @@
+# codework: patient-data blocks and the guarded repo word
+patient_owners:
+- riverton-derm
+- clinic-billing-associates
+patient_words:
+- riverton
+- \brvc\b
+guarded_word: dugout

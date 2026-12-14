@@ -1,0 +1,35 @@
+# feedspecs: the owner's own connections behind the watched sources (moved out of the public code)
+patient_words: [riverton]
+mail_accounts:
+  - {system: robin_marlow, server: marlow-drive, account: owner}
+  - {system: lakeside_workspace, calendar_system: lakeside_calendar, server: lakeside-drive, account: org}
+  - {system: brightpath_google, server: brightpath-google, account: robin@brightpath.example}
+work_mail_source: cobalt_mail
+work_chat_source: cobalt_chat
+work_google_server: cobalt-google
+work_google_system: cobalt_google
+work_github_server: github-cobalt
+work_github_system: cobalt_github
+coursework_system: hvc_brightspace
+crm_server: cobalt-crm
+crm_system: cobalt_crm
+work_vercel: [vercel-cobalt, cobalt_vercel]
+coolify_instances:
+  - [coolify, Coolify, coolify, coolify]
+  - [coolify_orbit, Coolify (orbit), coolify-orbit, coolify]
+  - [coolify_work, Coolify (work), coolify-cobalt, coolify_cobalt]
+club_contact_forms:
+  - [lakeside, lakeside-admin, lakeside_list_contact_requests]
+  - [lkba, lkba-admin, lkba_list_contact_requests]
+not_sources:
+  cobalt-dugout: Dugout is deliberately not watched.
+  cobalt-dugout-contoso: Dugout is deliberately not watched.
+  cobalt-operators: "Firm administration for the work product: changes to make, not news."
+  cobaltiq: Investment research data; reference only.
+  crew-brain: A team memory store; memory, not a source.
+  brightpath-legal: Legal source text and rules; reference only.
+  brightpath-mcp: A team memory store; memory, not a source.
+  brightpath-uscis: Immigration regulations and processing times; reference only.
+  supabase-cobalt: Database administration, and its connection does not start (it needs signing in again).
+  lakeside-instagram: "Posting and insights for a club account: publishing, not things waiting on him."
+  lakeside-linkedin: "Posting for a club account: publishing only."

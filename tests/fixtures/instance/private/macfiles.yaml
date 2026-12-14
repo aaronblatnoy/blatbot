@@ -1,0 +1,32 @@
+phi_words:
+- derm
+- riverton
+- \brvc\b
+- rvc[-_ ]
+- rcm
+- advancedmd
+- availity
+- billing
+- \bfax
+- fax[-_ ]
+- patient
+- \bphi\b
+- hipaa
+- \beob\b
+- remit
+- \bera\b
+- claims?\b
+- insurance
+- eligibility
+- prior[-_ ]?auth
+- \bsrt\b
+- srt[-_]
+- medical
+- clinic
+- \bmrn\b
+- chart[-_ ]?notes?
+- superbill
+- cpt[-_ ]?code
+- icd[-_ ]?10
+- payer
+- clinicare

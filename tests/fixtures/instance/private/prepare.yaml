@@ -1,0 +1,55 @@
+# prepare: made-up settings for the tests
+chat_sources:
+- cobalt_chat
+mail_sources:
+- cobalt_mail
+prompt_words:
+  chat_card_note: (the owner's rule, 2026-12-10)
+  chat_task_examples: '"add 200 new vendors to
+
+    the crm" or "make the totals show up on the vendor page"'
+  email_action_note: (the owner's rule, 2026-12-12)
+  write_examples: '(email the MDs, ask a client for a file, send someone a document, invite people to a
+
+    meeting), the task names that work and its finishing write, for example "Email each MD asking for
+
+    an export of their old vendor list as CSV"'
+server_systems:
+  cobalt-google:
+  - cobalt_google
+  - cobalt_crm
+  brightpath-google:
+  - brightpath_google
+  marlow-drive:
+  - robin_marlow
+  lakeside-drive:
+  - lakeside_workspace
+  - lakeside_calendar
+source_systems:
+  code:
+  - cobalt_github
+  cobalt_chat:
+  - telegram_account
+  - cobalt_google
+  - cobalt_crm
+  cobalt_mail:
+  - cobalt_google
+  - cobalt_crm
+  coursework:
+  - hvc_brightspace
+  - robin_marlow
+work_account_fn: cobalt_account
+work_chat_rule: '- When the messages hand {owner} a task carried out by writing to OTHER people (email the MDs,
+  ask a client for something, send someone a file, invite people), the ONE held call is that write itself. For an
+  email: mcp__cobalt-google__send_gmail_message from his Cobalt account, user_google_email="{account}", with to,
+  cc, subject and a complete body in his voice ending Best,\n{owner} (his signature is added when it is sent). Find
+  the recipients before writing: search his memory, the Cobalt CRM (crm_ibd_lanes lists the MD lanes, one per managing
+  director, with md_name; crm_list_users has the team''s emails) and his Cobalt mail and calendar (search_gmail_messages
+  for each person''s name gives their real address). Use only addresses you found in those sources; never guess
+  or construct an address, and leave out anyone you could not find. Several recipients go on ONE email, all on to.
+  Cc the person who asked when the email is how they will know it is done (their address from the CRM or his mail).
+  Do not also reply in the chat.
+
+  '
+work_chat_source: cobalt_chat
+work_google_server: cobalt-google

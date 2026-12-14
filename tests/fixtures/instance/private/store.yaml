@@ -1,0 +1,4 @@
+# store: made-up settings for the tests
+task_waiting_state: waiting_owner
+thread_waiting_state: awaiting_owner
+edit_mark: '--- OWNER''S INSTRUCTIONS ---'

@@ -1,0 +1,8 @@
+# coderead: which repositories the code tools read, and how they are named
+repos: Bright-Ventures/brightpath-frontend,Bright-Ventures/brightpath-backend,Bright-Ventures/brightpath-ui,Bright-Ventures/brightpath-legal,Bright-Ventures/brightpath-seaside,Bright-Ventures/brightpath-website-frontend,Bright-Ventures/brightpath-agent-eval
+repo_prefix: brightpath-
+repos_all: the Brightpath repositories
+repos_listed: the Brightpath repositories (frontend, backend, ui, legal, seaside, website)
+repo_one: a Brightpath repository
+repo_hint: 'the repository: frontend, backend, ui, legal, seaside, website-frontend,
+  agent-eval (brightpath-*)'

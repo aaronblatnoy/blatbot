@@ -1,0 +1,126 @@
+name: Live external events e2e
+
+# Boots a REAL bridge with this checkout, then tests both external-event trust
+# paths at its local /webhook listener: an Inkbox-signed event must complete a
+# real-model turn, while GitHub HMAC tests prove forged rejection and valid
+# delivery into an agent session. Outbound calls are covered by live-voice,
+# which verifies call placement, media, transcript, and speech mode together.
+
+on:
+  workflow_call:
+    inputs:
+      timeout_s:
+        description: "Seconds to wait for the external-event model turn"
+        required: false
+        type: string
+        default: "200"
+      orchestrated:
+        description: "True when the full-stack workflow owns the shared live lock"
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      timeout_s:
+        description: "Seconds to wait for the external-event model turn"
+        required: false
+        default: "200"
+
+# Shares the AUT tunnel lock with the channels + voice suites.
+concurrency:
+  group: ${{ inputs.orchestrated && format('inkbox-live-child-{0}', github.run_id) || 'inkbox-live-aut-tunnel' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  external-events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      INKBOX_API_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_API_KEY }}
+      INKBOX_VOICEMAIL_DETECTION: "disabled"
+      INKBOX_SIGNING_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_SIGNING_KEY }}
+      CLAUDE_PROJECT_DIR: ${{ github.workspace }}
+      # A stray permission escalation should fail a test fast, not park the
+      # session for the default 10 minutes.
+      INKBOX_PERMISSION_TIMEOUT_S: "30"
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # The whole point of this suite — let external webhooks reach the agent.
+      INKBOX_EXTERNAL_EVENTS_ENABLED: "true"
+      # No realtime needed: this suite verifies the external-event boundary.
+      INKBOX_REALTIME_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install bridge
+        run: |
+          tests/ci/retry_install.sh pip install \
+            "inkbox==0.5.9" \
+            -e . pytest
+
+      - name: Install Claude Code CLI
+        run: tests/ci/retry_install.sh npm install -g @anthropic-ai/claude-code
+
+      - name: Derive AUT identity handle
+        run: |
+          HANDLE=$(python3 - <<'PY'
+          import os
+          from inkbox import Inkbox
+          c = Inkbox(api_key=os.environ["INKBOX_API_KEY"])
+          print(c.mailboxes.list()[0].email_address.split("@", 1)[0])
+          PY
+          )
+          echo "INKBOX_IDENTITY=$HANDLE" >> "$GITHUB_ENV"
+
+      # Per-run GitHub webhook secret: shared by the bridge (to verify
+      # X-Hub-Signature-256) and the test (to sign). Generated fresh each run
+      # so nothing is committed.
+      - name: Mint per-run GitHub webhook secret
+        run: |
+          GH_SECRET="$(openssl rand -hex 24)"
+          echo "::add-mask::$GH_SECRET"
+          echo "INKBOX_WEBHOOK_SECRET_GITHUB=$GH_SECRET" >> "$GITHUB_ENV"
+
+      - name: Start bridge gateway
+        run: |
+          nohup inkbox-claude run > /tmp/gateway.log 2>&1 &
+          echo $! > /tmp/gateway.pid
+          for i in $(seq 1 36); do
+            if grep -q "\[bridge\] ready" /tmp/gateway.log; then
+              echo "gateway ready"; exit 0
+            fi
+            if ! kill -0 "$(cat /tmp/gateway.pid)" 2>/dev/null; then
+              echo "gateway process died during startup"; exit 1
+            fi
+            sleep 5
+          done
+          echo "gateway never became ready"; exit 1
+
+      # Signed model turn + GitHub HMAC acceptance/rejection.
+      - name: Live external-event tests
+        env:
+          CLAUDE_CODE_INKBOX_SIGNING_KEY: ${{ secrets.CLAUDE_CODE_INKBOX_SIGNING_KEY }}
+          LIVE_EXTERNAL_TIMEOUT: ${{ inputs.timeout_s || '200' }}
+          LIVE_REAL_MODEL: "1"
+          LIVE_EXTERNAL_EVENTS: "1"
+          GATEWAY_LOG: /tmp/gateway.log
+        run: >-
+          python3 -m pytest
+          tests/live/test_external_event_intelligence.py
+          tests/live/test_external_event_github.py -v
+
+      - name: Stop bridge gateway
+        if: always()
+        run: |
+          [ -f /tmp/gateway.pid ] && kill "$(cat /tmp/gateway.pid)" 2>/dev/null || true

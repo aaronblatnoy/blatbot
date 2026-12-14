@@ -1,0 +1,10 @@
+# Third-party lines that only look like a personal detail. One line each: <file> <kind> <hash of the line>.
+# The hash is the first 12 hex digits of sha1 of the stripped line (tests/test_no_personal_details.line_hash);
+# an entry whose line changes stops matching and fails test_every_allowlisted_line_still_exists.
+.github/workflows/tests.yml email 7429f9fd80b8  # a CI action version
+docs/inkbox-plugin-README.md home-path 48ea5262c663  # upstream README: the container's own user
+docs/inkbox-plugin-README.md home-path f526c78294f8  # upstream README: the container's own user
+uv.lock phone eace71fb3a07  # a package hash
+uv.lock phone 03379c1a8f20  # a package hash
+tests/test_console_prepared.py email 73e53d4134ba  # a public mail provider: the rule for personal addresses
+tests/test_console_prepared.py email dd56baec88b9  # a public two-part suffix: the rule for organization domains

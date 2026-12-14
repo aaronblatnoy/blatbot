@@ -1,0 +1,793 @@
+"""Fixed, read-only polling. Only unseen identifiers enter the owner's durable inbox."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import logging
+import re
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable
+
+from inkbox_claude.instance import private
+
+from . import feedspecs, lookahead, meetingnotes, settings
+from .feedspecs import WORK_CHAT, WORK_GITHUB_SERVER, WORK_GITHUB_SYSTEM, WORK_GOOGLE_SERVER, WORK_GOOGLE_SYSTEM, WORK_MAIL
+
+logger = logging.getLogger(__name__)
+TIMEOUT = 45
+RETENTION = 60 * 86400
+# An assignment due this soon gets worked; crossing into the window is a new feed item.
+DUE_SOON = 4 * 86400
+# The original six first (their keys and pollers are unchanged), then every source defined as
+# data in feedspecs.py. A source this bot cannot reach is reported "not set up" and never polled.
+LEGACY_SOURCES = ('mail', 'calendar', 'coursework', 'code', WORK_MAIL, WORK_CHAT)
+SOURCES = LEGACY_SOURCES + tuple(n for n, *_ in feedspecs.catalog() if n not in LEGACY_SOURCES)
+# At most this many sources fetch at once, and after a start the n-th source waits n * STAGGER
+# seconds before its first poll, so a restart never wakes every connection at the same moment.
+CONCURRENCY = 3
+STAGGER = 12.0
+
+
+# The work mailbox's address comes from an environment variable whose name, like the default, is the
+# instance's own setting.
+_WORK_ACCOUNT_ENV = private('feeds', 'work_account_env', 'GATE_WORK_GOOGLE_ACCOUNT')
+_WORK_ACCOUNT_DEFAULT = private('feeds', 'work_account_default', 'owner@work.example')
+
+
+def work_account() -> str:
+    return os.getenv(_WORK_ACCOUNT_ENV) or _WORK_ACCOUNT_DEFAULT
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def rows(text: str, *keys: str) -> list[dict]:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        # Some servers print one JSON object after another instead of a list.
+        data, pos, dec = [], 0, json.JSONDecoder()
+        while pos < len(text):
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text):
+                break
+            obj, pos = dec.raw_decode(text, pos)
+            data.append(obj)
+    if isinstance(data, dict) and (data.get('error') or data.get('ok') is False):
+        raise ValueError('source reported an error')
+    if isinstance(data, dict) and ('number' in data or 'id' in data or 'name' in data):
+        data = [data]      # a single row printed bare
+    while isinstance(data, dict):
+        for key in (*keys, 'data', 'items', 'results'):
+            if key in data:
+                data = data[key]
+                break
+        else:
+            raise ValueError('unrecognized source response')
+    if not isinstance(data, list) or any(not isinstance(x, dict) for x in data):
+        raise ValueError('unrecognized source rows')
+    return data
+
+
+READ_TOOLS = frozenset({
+    f'mcp__{WORK_GOOGLE_SERVER}__search_gmail_messages',
+    f'mcp__{WORK_GOOGLE_SERVER}__get_gmail_messages_content_batch',
+    *(f'mcp__{server}__{tool}' for server in [a['server'] for a in feedspecs.MAIL_ACCOUNTS]
+      for tool in ('search_gmail_messages', 'list_calendars', 'get_events')),
+    'mcp__brightspace__bs_whats_due', 'mcp__brightspace__bs_notifications',
+    'mcp__brightspace__bs_list_courses', 'mcp__brightspace__bs_my_grades',
+    'mcp__brightspace__bs_list_announcements', 'mcp__brightspace__bs_my_submissions',
+    *(f'mcp__{WORK_GITHUB_SERVER}__{tool}' for tool in
+      ('gh_list_repos', 'gh_list_pull_requests', 'gh_list_workflow_runs')),
+    *feedspecs.read_tools(),
+    # Each Granola note is read whole and kept in the brain (meetingnotes.py); all three are reads.
+    *meetingnotes.TOOLS,
+})
+
+
+async def call(tool: str, args: dict) -> str:
+    if tool not in READ_TOOLS:
+        raise ValueError('not a feed read tool')
+    from . import jevagent
+    from .executor import _USER_MCP_SERVERS
+    from . import profilehold
+    # A browser-profile server is read through the gateway's one shared copy, which waits for a
+    # profile a coding session holds (profilehold.shared_call); nothing to retry here.
+    try:
+        async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
+            result = str(await box.call(tool, args))
+    except RuntimeError as exc:
+        if profilehold.PROFILE_IN_USE in str(exc):
+            raise ValueError(str(exc)[:300]) from None
+        raise
+    if profilehold.PROFILE_IN_USE in result:
+        raise ValueError(result[:300])
+    if re.match(r'\s*(error\b|failed\b)', result, re.I):
+        raise ValueError('source reported an error')
+    return result
+
+
+# ---------------------------------------------------------------------------------------------
+# what each source read last: a run whose live read fails answers from it
+# ---------------------------------------------------------------------------------------------
+
+SNAPSHOT_MAX = 300
+_SNAPSHOTS: dict[str, tuple[float, list[dict]]] = {}
+_STORE: Any = None
+
+
+def save_snapshot(store: Any, source: str, items: list[dict], now: float) -> None:
+    """Keep the items this poll read (all of them, not only the new ones), so the answer to a
+    question about this source is at hand even when a live read cannot be made."""
+    items = [dict(it) for it in items[:SNAPSHOT_MAX]]
+    _SNAPSHOTS[source] = (now, items)
+    if store is None:
+        return
+    try:
+        with store._lock:
+            store._db.execute('INSERT INTO feed_snapshots(source,taken_at,items_json) VALUES(?,?,?) '
+                              'ON CONFLICT(source) DO UPDATE SET taken_at=excluded.taken_at, '
+                              'items_json=excluded.items_json',
+                              (source, now, json.dumps(items, default=str)))
+            store._db.commit()
+    except Exception as exc:  # noqa: BLE001 - a snapshot is a convenience, never a poll failure
+        logger.warning('[feeds] could not keep the %s snapshot (%s)', source, type(exc).__name__)
+
+
+def snapshot(source: str, store: Any = None) -> tuple[float, list[dict]] | None:
+    if source in _SNAPSHOTS:
+        return _SNAPSHOTS[source]
+    store = store if store is not None else _STORE
+    if store is None:
+        return None
+    try:
+        with store._lock:
+            row = store._db.execute('SELECT taken_at, items_json FROM feed_snapshots WHERE source=?',
+                                    (source,)).fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    if not row:
+        return None
+    try:
+        out = (float(row['taken_at']), list(json.loads(row['items_json'] or '[]')))
+    except (TypeError, ValueError, KeyError):
+        return None
+    _SNAPSHOTS[source] = out
+    return out
+
+
+def sources_for_server(server: str) -> list[tuple[str, str]]:
+    """(source name, title) of every source that reads this connection."""
+    out = []
+    for name, title, _group, _icon, connection in feedspecs.catalog():
+        if server in [c.strip() for c in str(connection or '').split(',')]:
+            out.append((name, title))
+    return out
+
+
+def _local(ts: float) -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo(os.getenv('GATE_TIMEZONE') or 'America/New_York'))
+    except Exception:  # noqa: BLE001
+        return datetime.fromtimestamp(ts)
+
+
+def _clock(ts: float, now: float) -> str:
+    d = _local(ts)
+    hm = d.strftime('%I:%M %p').lstrip('0')
+    return hm if _local(now).date() == d.date() else d.strftime('%a %b %d, ') + hm
+
+
+def _age(seconds: float) -> str:
+    minutes = max(0, int(seconds // 60))
+    if minutes < 1:
+        return 'under a minute ago'
+    if minutes < 90:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    hours = round(minutes / 60)
+    return f"{hours} hour{'s' if hours != 1 else ''} ago"
+
+
+def _line(it: dict, now: float) -> str:
+    title = ' '.join(str(it.get('title') or '').split()) or '(untitled)'
+    when = str(it.get('when') or '')
+    at = due_epoch(when) if when else 0.0
+    shown_when = _clock(at, now) if at else when
+    key = str(it.get('key') or '')
+    if key.startswith('due:') or 'due_date' in it:
+        lead = ('OVERDUE, was due ' if at and at < now else 'due ') + shown_when if shown_when else 'due date not given'
+    else:
+        lead = shown_when
+    detail = ' '.join(str(it.get('detail') or '').split())
+    return ' | '.join(x for x in (f'- {title}', lead, detail) if x)
+
+
+def snapshot_text(server: str, now: float | None = None, per_source: int = 60) -> str:
+    """What the feed last read from this connection, worded for a run to answer from: each source
+    with when it was read and how long ago, its items (due items first, with their due dates)."""
+    now = time.time() if now is None else now
+    parts = []
+    for name, title in sources_for_server(server):
+        snap = snapshot(name)
+        if not snap:
+            continue
+        taken, items = snap
+        if now - taken > 2 * 86400:
+            continue
+        due = [it for it in items if str(it.get('key') or '').startswith('due:') or 'due_date' in it]
+        rest = [it for it in items if it not in due]
+        due.sort(key=lambda it: due_epoch(it.get('when')) or float('inf'))
+        shown = (due + rest)[:per_source]
+        head = f"{title} (read at {_clock(taken, now)}, {_age(now - taken)}): {len(items)} item(s)"
+        if len(due):
+            head += f", {len(due)} with a due date"
+        body = '\n'.join(_line(it, now) for it in shown) or '- nothing'
+        more = f"\n(and {len(items) - len(shown)} more)" if len(items) > len(shown) else ''
+        parts.append(f"{head}\n{body}{more}")
+    return '\n\n'.join(parts)
+
+
+def item(key: Any, title: Any, when: Any = '', detail: Any = '') -> dict:
+    return {'key': str(key), 'title': lookahead._clip(str(title), 240),
+            'when': str(when or ''), 'detail': lookahead._clip(str(detail), 400)}
+
+
+def accounts(calendar: bool = False) -> list[tuple[str, str]]:
+    from .scopes import available_systems, OWNER_ACCOUNT, ORG_ACCOUNT, SCOPES
+    systems = set(available_systems())
+    tools = {tool for scope in SCOPES.values() for tool in scope.get('tools', [])}
+    required = 'get_events' if calendar else 'search_gmail_messages'
+    known = {'owner': OWNER_ACCOUNT, 'org': ORG_ACCOUNT}
+    return [(s, a) for system, s, a in
+            [((m.get('calendar_system') or m['system']) if calendar else m['system'], m['server'],
+              known.get(m['account'], m['account'])) for m in feedspecs.MAIL_ACCOUNTS]
+            if system in systems and f'mcp__{s}__{required}' in tools]
+
+
+async def _mail(account_list: list[tuple[str, str]]) -> list[dict]:
+    out = []
+    for server, account in account_list:
+        text = await call(f'mcp__{server}__search_gmail_messages', {
+            'user_google_email': account, 'query': lookahead.MAIL_QUERY.replace('is:unread ', ''),
+            'page_size': 100, 'include_headers': True})
+        if text.strip().lower().startswith('no messages') or re.search(r'found 0 messages', text, re.I):
+            continue
+        if text.lstrip().startswith(('{', '[')):
+            messages = rows(text, 'messages')
+        else:
+            # Keep the provider's message id; subjects are not identifiers.
+            blocks = re.split(r'(?im)^\s*(?:\d+\.\s*)?(?:Message ID|ID)\s*:\s*', text)[1:]
+            messages = []
+            for block in blocks:
+                parsed = lookahead.parse_mail(block)
+                if parsed:
+                    messages.append({**parsed[0], 'id': block.splitlines()[0].strip()})
+            if not messages:
+                raise ValueError('mail response has no message identifiers')
+        for msg in messages:
+            key = msg.get('id') or msg.get('message_id')
+            if not key:
+                raise ValueError('mail message has no identifier')
+            out.append(item(f'{server}:{key}', msg.get('subject', ''), msg.get('date'),
+                            msg.get('from', msg.get('sender', ''))))
+    return out
+
+
+async def mail(now: float) -> list[dict]:
+    return await _mail(accounts())
+
+
+async def work_mail(now: float) -> list[dict]:
+    return await _mail([(WORK_GOOGLE_SERVER, work_account())])
+
+
+def calendar_ids(text: str) -> list[str]:
+    if text.lstrip().startswith(('{', '[')):
+        return [str(row['id']) for row in rows(text, 'calendars')]
+    if 'no calendars' in text.lower():
+        return []
+    ids = re.findall(r'(?:Calendar ID|ID):\s*[`\'"]?([^\s)\]`\'"]+)', text, re.I)
+    if not ids:
+        raise ValueError('calendar list has no identifiers')
+    return list(dict.fromkeys(ids))
+
+
+async def calendar(now: float) -> list[dict]:
+    out = []
+    start = datetime.fromtimestamp(now, timezone.utc)
+    for server, account in accounts(calendar=True):
+        calendars = calendar_ids(await call(f'mcp__{server}__list_calendars', {'user_google_email': account}))
+        for calendar_id in calendars:
+            text = await call(f'mcp__{server}__get_events', {
+                'user_google_email': account, 'calendar_id': calendar_id, 'time_min': start.isoformat(),
+                'time_max': (start + timedelta(days=7)).isoformat(), 'max_results': 250, 'detailed': True})
+            if text.strip().lower().startswith('no events') or re.search(r'retrieved 0 events', text, re.I):
+                continue
+            if text.lstrip().startswith(('{', '[')):
+                events = rows(text, 'events')
+            else:
+                events = lookahead.parse_events(text, account)
+                # The text renderer omits updated time. Fingerprint the complete stable
+                # event block, including location and attendee responses, instead.
+                blocks = re.split(r'(?m)^- "', text)[1:]
+                for ev, block in zip(events, blocks):
+                    identifier = re.search(r'(?im)^\s*(?:Event ID|ID):\s*(\S+)', block)
+                    if identifier:
+                        ev['id'] = identifier.group(1)
+                    ev['updated'] = digest(block.strip())
+                if not events:
+                    raise ValueError('unrecognized calendar response')
+            for ev in events:
+                title = ev.get('summary') or ev.get('title', '')
+                at = ev.get('start', '')
+                stable = {k: v for k, v in ev.items() if k != 'unanswered'}
+                key = f"{server}:{calendar_id}:{ev.get('id') or digest([title, at])}:{ev.get('updated') or digest(stable)}"
+                out.append(item(key, title, at, ev.get('description', '')))
+    return out
+
+
+def due_epoch(at: Any) -> float:
+    try:
+        due = datetime.fromisoformat(str(at or '').replace('Z', '+00:00'))
+        return due.replace(tzinfo=due.tzinfo or timezone.utc).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+
+
+async def coursework(now: float) -> list[dict]:
+    out = []
+    due = rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': 7, 'limit': 100}))
+    for it in due:
+        if it.get('date_completed') or it.get('is_exempt'):
+            continue
+        at = it.get('due_date')
+        if not at:
+            continue
+        key = [it.get('course_id'), it.get('source'), it.get('item_id') or it.get('id') or it.get('name'), at]
+        if 0 <= due_epoch(at) - now <= DUE_SOON:
+            # First seen a week out, the item must come back once it is close enough to work.
+            key.append('soon')
+        signal = item('due:' + digest(key), it.get('name', ''), at, it.get('course_name', ''))
+        # Keep provider identity: the feed key changes with the deadline, but an
+        # assignment must only ever reserve one prepared submission.
+        for field in ('course_id', 'source', 'item_id', 'id', 'assignment_id', 'course_name',
+                      'due_date', 'submission_count', 'submissions', 'submitted', 'is_live', 'taken_live'):
+            if field in it:
+                signal[field] = it[field]
+        if str(it.get('source') or '').lower() in ('dropbox', 'assignment', 'assignments', 'assignment_folder'):
+            signal['assignment_id'] = it.get('assignment_id') or it.get('item_id') or it.get('id')
+        out.append(signal)
+    notices = rows(await call('mcp__brightspace__bs_notifications', {}), 'notifications', 'alerts')
+    for it in notices:
+        key = [it.get('course_id'), it.get('alert_id') or it.get('id') or it.get('identifier'), it.get('alert_date_time')]
+        if not key[1]:
+            key = digest(it)
+        out.append(item('notice:' + digest(key), it.get('title') or it.get('subject') or it.get('name', ''),
+                        it.get('alert_date_time') or it.get('date') or it.get('created_at'), it.get('category', '')))
+    courses = rows(await call('mcp__brightspace__bs_list_courses', {'term': 'current', 'limit': 100}))
+    for course in courses:
+        cid = str(course['course_id'])
+        grades = rows(await call('mcp__brightspace__bs_my_grades', {'course': cid}), 'values')
+        for grade in grades:
+            if not grade.get('assessed'):
+                continue
+            key = [cid, grade.get('grade_object_id'), grade.get('displayed_grade'),
+                   grade.get('points_numerator'), grade.get('last_modified')]
+            out.append(item('grade:' + digest(key), grade.get('name', 'Grade released'),
+                            grade.get('released_date'), f"Grade: {grade.get('displayed_grade') or grade.get('points_numerator')}"))
+        announcements = rows(await call('mcp__brightspace__bs_list_announcements', {'course': cid, 'limit': 100}))
+        for news in announcements:
+            if news.get('is_hidden') or news.get('is_published') is False:
+                continue
+            key = [cid, news.get('news_id'), news.get('last_modified_date')]
+            out.append(item('news:' + digest(key), news.get('title', ''), news.get('start_date'), course.get('name', '')))
+    return out
+
+
+async def code(now: float) -> list[dict]:
+    out = []
+    for repo in rows(await call(f'mcp__{WORK_GITHUB_SERVER}__gh_list_repos', {}), 'repositories', 'repos'):
+        name = repo['name']
+        # Only repos with a push in the last three days; the rest cannot have news.
+        if repo.get('archived') or (repo.get('pushed_at') and str(repo['pushed_at']) < time.strftime(
+                '%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 3 * 86400))):
+            continue
+        try:
+            prs = rows(await call(f'mcp__{WORK_GITHUB_SERVER}__gh_list_pull_requests', {'repo': name, 'state': 'all'}), 'pull_requests')
+        except ValueError:
+            prs = []
+        for pr in prs:
+            # His own pull requests change many times a day and he already knows;
+            # only ones that ask someone for a review are news.
+            author = pr.get('user')
+            author = author.get('login') if isinstance(author, dict) else author
+            if (str(author or '').lower() == os.environ.get('GATE_OWNER_GITHUB', private('feeds', 'owner_github', '')).lower()
+                    and not pr.get('requested_reviewers')):
+                continue
+            state = 'merged' if pr.get('merged_at') or pr.get('merged') else pr.get('state', '')
+            review = sorted(str(r.get('login', '')) if isinstance(r, dict) else str(r)
+                            for r in pr.get('requested_reviewers') or [])
+            key = [name, pr['number'], state, review]
+            out.append(item('pr:' + digest(key), pr.get('title', ''), pr.get('updated_at'),
+                            f'{name} #{pr["number"]}: {state}; review requested: {", ".join(review) or "none"}'))
+        try:
+            runs = rows(await call(f'mcp__{WORK_GITHUB_SERVER}__gh_list_workflow_runs', {'repo': name}), 'workflow_runs', 'runs')
+        except ValueError:
+            runs = []
+        # A failed run is news only while it is recent and still the newest run of its
+        # workflow on its branch: a push to a quiet repo must not replay weeks-old
+        # failures, and a failure a later run already replaced is not news.
+        cutoff = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now - 3 * 86400))
+        lanes = set()
+        for run in sorted(runs, key=lambda r: str(r.get('created_at') or r.get('updated_at') or ''), reverse=True):
+            lane = (run.get('workflow_id') or run.get('name'), run.get('head_branch'))
+            if lane in lanes:
+                continue
+            lanes.add(lane)
+            when = str(run.get('updated_at') or run.get('created_at') or '')
+            if when and when < cutoff:
+                continue
+            if run.get('conclusion') in ('failure', 'timed_out', 'action_required'):
+                out.append(item(f'ci:{name}:{run["id"]}:{run.get("run_attempt", 1)}',
+                                run.get('name', 'CI failed'), run.get('updated_at'),
+                                f'{name}: {run["conclusion"]}'))
+    return out
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    fetch: Callable[[float], Awaitable[list[dict]]]
+    interval: float = 300
+    min_interval: float = 0      # a floor FEED_POLL_SECONDS cannot go under (data-defined sources)
+    timeout: float = 0          # 0: the module's TIMEOUT
+
+
+def configured_servers() -> dict | None:
+    """This bot's connections (its own registry, as the harness loads them); None when unknown."""
+    try:
+        from .executor import _USER_MCP_SERVERS
+        return dict(_USER_MCP_SERVERS)
+    except Exception:
+        return None
+
+
+def registry() -> list[Source]:
+    from .scopes import available_systems, SCOPES
+    systems = set(available_systems())
+    tools = {tool for scope in SCOPES.values() for tool in scope.get('tools', [])}
+    sources = []
+    if WORK_GOOGLE_SYSTEM in systems and f'mcp__{WORK_GOOGLE_SERVER}__search_gmail_messages' in tools:
+        sources.append(Source(WORK_MAIL, work_mail))
+    if systems & {m['system'] for m in feedspecs.MAIL_ACCOUNTS}:
+        sources.append(Source('mail', mail))
+    if systems & {m.get('calendar_system') or m['system'] for m in feedspecs.MAIL_ACCOUNTS}:
+        sources.append(Source('calendar', calendar))
+    if feedspecs.COURSEWORK_SYSTEM in systems:
+        sources.append(Source('coursework', coursework))
+    if WORK_GITHUB_SYSTEM in systems and {t for t in READ_TOOLS if f'__{WORK_GITHUB_SERVER}__' in t} <= tools:
+        sources.append(Source('code', code))
+    for meta in feedspecs.CUSTOM:
+        if feedspecs.custom_available(meta.name):
+            sources.append(Source(meta.name, feedspecs.CUSTOM_FETCH[meta.name], meta.interval,
+                                  min_interval=meta.interval, timeout=200))
+    servers = configured_servers()
+    for spec in feedspecs.SPECS:
+        if feedspecs.spec_available(spec, systems, servers):
+            sources.append(Source(spec.name, feedspecs.fetcher(spec), spec.interval,
+                                  min_interval=spec.interval, timeout=spec.timeout))
+    return sources
+
+
+def disabled() -> set[str]:
+    return {s.strip().lower() for s in str(settings.get('FEEDS_OFF') or '').split(',') if s.strip()}
+
+
+async def submit(manager: Any, source: str, items: list[dict], *,
+                 now: float | None = None, seed: bool = False) -> int:
+    """Submit once before recording keys; a failed inbox submission consumes nothing.
+
+    This contains no await between dedupe and recording, so callers in the gateway's
+    event loop cannot race. Inbox dedupe also covers a crash before the SQL commit.
+    """
+    if not settings.get('GATE_FEEDS') or source in disabled():
+        return 0
+    from .manager import OWNER_THREAD
+    now = time.time() if now is None else now
+    store = manager.store
+    items = list({it['key']: it for it in items}.values())
+    with store._lock:
+        seen = {r['item_key'] for r in store._db.execute(
+            'SELECT item_key FROM feed_items WHERE source=?', (source,)).fetchall()}
+    fresh = [it for it in items if it['key'] not in seen]
+    if fresh and not seed:
+        from . import learned
+        learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
+        shown = fresh[:15]
+        if source == WORK_CHAT or feedspecs.is_chat(source):
+            per_chat: dict[str, int] = {}
+            shown = []
+            for it in fresh:
+                chat = it['key'].rsplit(':', 1)[0]
+                per_chat[chat] = per_chat.get(chat, 0) + 1
+                if per_chat[chat] <= 10:
+                    shown.append(it)
+        meta = {'event_type': 'feed', 'source': source, 'items': shown,
+                'more_count': len(fresh) - len(shown)}
+        gateway = getattr(manager.send_fn, '__self__', None)
+        if gateway is None:
+            raise RuntimeError('feed inbox unavailable')
+        gateway._ensure_inbox().submit(OWNER_THREAD, 'feeds',
+            f'feed:{source}:{digest(sorted(it["key"] for it in fresh))}',
+            'external', f'New {source} items', meta, kind='external')
+    with store._lock:
+        for it in fresh:
+            store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
+                'ON CONFLICT(source,item_key) DO NOTHING', (source, it['key'], now, it['title']))
+        store._db.execute('DELETE FROM feed_items WHERE first_seen<?', (now - RETENTION,))
+        store._db.commit()
+    return len(fresh)
+
+
+# ---------------------------------------------------------------------------------------------
+# coursework due within a day and a half: told once, by code, whatever triage says
+# ---------------------------------------------------------------------------------------------
+# 2026-12-08: a quiz due the next night was surfaced twice and triaged quiet both times,
+# so he never heard about it. The feed re-emits an item only when
+# it enters the 4-day window; this check runs on every poll over everything the source read.
+
+DUE_TELL_S = 36 * 3600
+DUE_TOLD = 'due_told'          # feed_items source holding what was told (once per item and due time)
+
+
+def _submitted(it: dict) -> bool:
+    for field in ('submitted', 'date_completed', 'is_exempt'):
+        if it.get(field):
+            return True
+    count = it.get('submission_count')
+    try:
+        if count is not None and int(count) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return bool(it.get('submissions'))
+
+
+def due_soon(items: list[dict], now: float, within: float = DUE_TELL_S) -> list[dict]:
+    """Items with a due date in the next `within` seconds and no record of being submitted."""
+    out = []
+    for it in items:
+        if not (str(it.get('key') or '').startswith('due:') or it.get('due_date')):
+            continue
+        at = due_epoch(it.get('due_date') or it.get('when'))
+        if at and now <= at <= now + within and not _submitted(it):
+            out.append(it)
+    return out
+
+
+def due_text(it: dict, now: float) -> str:
+    at = due_epoch(it.get('due_date') or it.get('when'))
+    course = ' '.join(str(it.get('course_name') or it.get('detail') or '').split())
+    lines = ['Due soon', '', ' '.join(str(it.get('title') or it.get('name') or '').split()) or '(untitled)']
+    if course:
+        lines.append(course)
+    lines.append('Due ' + _clock(at, now))
+    return '\n'.join(lines)
+
+
+async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float) -> int:
+    """Send each due-soon coursework item once on his updates channel; returns how many went."""
+    if source != 'coursework' or manager is None:
+        return 0
+    store = manager.store
+    told = 0
+    from . import schoolwork
+    for it in due_soon(items, now):
+        if schoolwork.owned(store, it):
+            # On a card, submitted, already done, or being prepared now: never also this notice.
+            continue
+        ident = digest([it.get('course_id'), it.get('item_id') or it.get('id') or it.get('assignment_id')
+                        or it.get('title'), it.get('due_date') or it.get('when')])
+        with store._lock:
+            seen = store._db.execute('SELECT 1 FROM feed_items WHERE source=? AND item_key=?',
+                                     (DUE_TOLD, ident)).fetchone()
+            if seen:
+                continue
+            # Recorded before sending: a crash in between loses this one line rather than repeating it.
+            store._db.execute('INSERT INTO feed_items(source,item_key,first_seen,title) VALUES(?,?,?,?) '
+                              'ON CONFLICT(source,item_key) DO NOTHING',
+                              (DUE_TOLD, ident, now, lookahead._clip(str(it.get('title') or ''), 240)))
+            store._db.commit()
+        try:
+            text = due_text(it, now)
+            left = schoolwork.left_reason(store, it)
+            if left:
+                text += '\nNot started by me: ' + left
+            await manager.send_to_approver(text, kind='proactive')
+            told += 1
+            logger.info('[feeds] told the owner about coursework due within 36 hours')
+        except Exception as exc:  # noqa: BLE001
+            logger.warning('[feeds] due-soon notice failed (%s)', type(exc).__name__)
+    return told
+
+
+async def _school(manager: Any, source: str, items: list[dict], now: float) -> None:
+    from . import schoolwork
+    try:
+        await schoolwork.on_poll(manager, source, items, now)
+    except Exception as exc:  # noqa: BLE001 - the routine never costs the feed its poll
+        logger.warning('[feeds] school routine failed (%s)', type(exc).__name__)
+
+
+async def _notes(manager: Any, source: str, items: list[dict], now: float) -> None:
+    """Meeting notes are stored in the brain before anything is submitted (meetingnotes.py), so the
+    run a new note starts reads the stored note. Storing sends nothing. A failed read raises: the
+    poll fails, nothing is consumed, and it is tried again."""
+    if source == meetingnotes.SOURCE:
+        await meetingnotes.on_poll(manager.store, items, now)
+
+
+# After a failed poll the source is tried again on the next tick, then once a minute; from the
+# fifth failure in a row it is tried at its own pace, never more often than every 15 minutes.
+# (2026-12-13: a source that failed five times waited an hour between tries, so a connection
+# that came back was not read for up to an hour.) A source that is not set up keeps the hour.
+RETRY_SOON = 4
+RETRY_SOON_S = 60.0
+RETRY_FLOOR_S = 900.0
+NOT_SET_UP_S = 3600.0
+
+
+def wait_for(interval: float, failures: int, last_error: str = '') -> float:
+    """Seconds a source waits after its last poll before the next one."""
+    if failures <= 0:
+        return interval
+    if last_error == 'NotSetUp':
+        return max(interval, NOT_SET_UP_S)
+    if failures == 1:
+        return 0.0
+    if failures <= RETRY_SOON:
+        return min(interval, RETRY_SOON_S)
+    return max(interval, RETRY_FLOOR_S)
+
+
+class Feeds:
+    def __init__(self, manager: Any):
+        self.manager = manager
+        self.store = manager.store
+        self.locks: dict[str, asyncio.Lock] = {}
+        global _STORE
+        _STORE = self.store
+
+    def state(self, source: str) -> dict:
+        with self.store._lock:
+            row = self.store._db.execute('SELECT * FROM feed_state WHERE source=?', (source,)).fetchone()
+            return dict(row) if row else {}
+
+    def save(self, name: str, **values: Any) -> None:
+        with self.store._lock:
+            self.store._db.execute('INSERT INTO feed_state(source) VALUES(?) ON CONFLICT(source) DO NOTHING', (name,))
+            for key, value in values.items():
+                self.store._db.execute(f'UPDATE feed_state SET {key}=? WHERE source=?', (value, name))
+            self.store._db.commit()
+
+    async def poll(self, source: Source, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if not settings.get('GATE_FEEDS') or source.name in disabled():
+            return
+        async with self.locks.setdefault(source.name, asyncio.Lock()):
+            previous = self.state(source.name)
+            interval = max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval), source.min_interval)
+            interval = wait_for(interval, int(previous.get('failures') or 0), str(previous.get('last_error') or ''))
+            if previous.get('last_poll') is not None and now - previous['last_poll'] < interval:
+                return
+            self.save(source.name, last_poll=now)
+            try:
+                items = await asyncio.wait_for(source.fetch(now), source.timeout or TIMEOUT)
+                await _notes(self.manager, source.name, items, now)
+                fresh_count = await submit(self.manager, source.name, items, now=now,
+                                           seed=previous.get('last_ok') is None)
+                save_snapshot(self.store, source.name, items, now)
+                # Quizzes go to the school routine first (a card replaces the 36-hour notice).
+                await _school(self.manager, source.name, items, now)
+                await tell_due_soon(self.manager, source.name, items, now)
+                self.save(source.name, last_ok=now, last_error='', failures=0,
+                          last_new_at=now if fresh_count and previous.get('last_ok') is not None else previous.get('last_new_at'))
+                logger.info('[feeds] %s: %d items, %d new', source.name, len(items), fresh_count)
+            except Exception as exc:
+                # Provider exceptions can contain entire HTTP responses or credentials.
+                self.save(source.name, last_error=type(exc).__name__, failures=previous.get('failures', 0) + 1)
+                logger.warning('[feeds] %s failed (%s)', source.name, type(exc).__name__)
+
+    async def loop(self) -> None:
+        from . import schoolwork
+        if settings.get('GATE_FEEDS') and not os.getenv('PYTEST_CURRENT_TEST'):
+            schoolwork.LIVE = True      # the live feed loop: the school routine may use the real quiz pages
+        started = time.time()
+        gate = asyncio.Semaphore(CONCURRENCY)
+
+        async def one(order: int, source: Source) -> None:
+            if time.time() < started + order * STAGGER:
+                return
+            async with gate:
+                await self.poll(source)
+
+        while True:
+            try:
+                await asyncio.gather(*(one(i, s) for i, s in enumerate(registry())))
+            except Exception as exc:
+                logger.warning('[feeds] poll loop failed (%s)', type(exc).__name__)
+            await asyncio.sleep(15)
+
+    def report(self) -> list[dict]:
+        """Every known source with its real state: live, off, failing or not set up."""
+        now = time.time()
+        available = {s.name for s in registry()}
+        from .. import accountledger
+        if accountledger.enabled():
+            available.add(WORK_CHAT)
+        meta = {name: (title, group, icon, connection)
+                for name, title, group, icon, connection in feedspecs.catalog()}
+        feeds_on = bool(settings.get('GATE_FEEDS'))
+        off = disabled()
+        out = []
+        for name in SOURCES:
+            state = self.state(name)
+            on = feeds_on and name not in off and name in available
+            if name not in available or (state.get('failures') and state.get('last_error') == 'NotSetUp'):
+                status = 'not_set_up'
+            elif not on:
+                status = 'off'
+            elif state.get('failures'):
+                status = 'failing'
+            else:
+                status = 'live'
+            title, group, icon, connection = meta.get(name, (name, '', 'plug', ''))
+            out.append({'source': name, **state, 'available': name in available, 'on': on, 'status': status,
+                        'title': title, 'group': group, 'icon': icon, 'connection': connection,
+                        'last_poll_age': now - state['last_poll'] if state.get('last_poll') is not None else None})
+        return out
+
+    async def command(self, text: str) -> bool:
+        text = text.strip().lower()
+        match = re.fullmatch(r'feed\s+(\w+)\s+(on|off)', text)
+        if match:
+            name, action = match.groups()
+            if name not in SOURCES:
+                await self.manager.send_to_approver('Unknown feed. Use ' + ', '.join(SOURCES) + '.')
+                return True
+            off = disabled()
+            off.add(name) if action == 'off' else off.discard(name)
+            self.store.set_setting('FEEDS_OFF', ','.join(sorted(off)))
+            settings.invalidate()
+            await self.manager.send_to_approver(f'Feed {name} is {action}.')
+            return True
+        if text != 'feeds':
+            return False
+        def stamp(ts: Any) -> str:
+            return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts is not None else 'never'
+        lines = [f"{r['source']}: {'on' if r['on'] else 'off'}; last checked {stamp(r.get('last_poll'))}; "
+                 f"last new item {stamp(r.get('last_new_at'))}; last error {r.get('last_error') or 'none'}"
+                 + ('; unavailable' if not r['available'] else '')
+                 for r in self.report()]
+        await self.manager.send_to_approver('\n'.join(lines))
+        return True
+
+
+def allowed_tools(tools: list[str]) -> list[str]:
+    """Enforce the background run's read ceiling even for mixed calendar scopes."""
+    from .scopes import SCOPES
+    from .wording import truly_read_only
+    safe = {t for s, spec in SCOPES.items()
+            if truly_read_only(s) and s not in ('image_make', 'web')
+            for t in spec.get('tools', [])}
+    safe = {t for t in safe if not t.startswith('mcp__playwright__')}
+    safe.update(READ_TOOLS)
+    safe.update({'mcp__host__send_message', 'mcp__host__nothing_to_send', 'mcp__host__rows_where'})
+    return [t for t in tools if t in safe]

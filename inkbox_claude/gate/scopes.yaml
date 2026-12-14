@@ -1,0 +1,125 @@
+# The starter scope registry that ships with the package. The registry an instance really runs with
+# belongs to its owner and is never in git: gate/scopefile.py reads GATE_SCOPES_FILE when set, else
+# scopes.yaml in the instance's private folder (GATE_INSTANCE_DIR, default $INKBOX_CLAUDE_HOME/instance),
+# and only when neither exists this file. Same safe defaults as a new instance
+# (deploy/instances/new/scopes.yaml; keep the two alike): the public web, the instance's own stored
+# files, its long-term memory and managing its own connections. No MCP server. `inkbox-claude scopes
+# sync` writes scopes.resolved.json next to whichever registry is in use.
+#
+# A system groups scopes for the scope tree; a scope lists its tools, or names a server plus glob
+# patterns that `scopes sync` resolves against the live server. A made-up example of both, for an
+# MCP server named `acme-crm`:
+#
+# systems:
+#   acme_crm:
+#     description: 'The Acme CRM: accounts, contacts and deals.'
+#     always: [acme_crm_read]
+#     leaves:
+#       change:
+#         question: 'Does the task change a record in the Acme CRM?'
+#         grants: [acme_crm_write]
+# scopes:
+#   acme_crm_read:
+#     description: 'read accounts, contacts and deals in the Acme CRM.'
+#     label: read the Acme CRM
+#     ask: 'read the Acme CRM'
+#     synonyms: [the crm]
+#     read: true
+#     server: acme-crm
+#     include: ['list_*', 'get_*', 'search_*']
+#   acme_crm_write:
+#     description: 'create and change records in the Acme CRM.'
+#     label: change the Acme CRM
+#     read: false
+#     server: acme-crm
+#     include: ['create_*', 'update_*']
+#     exclude: ['*_delete*']
+version: 1
+where_things_live:
+- 'Files people sent in this assistant''s own chats: the stored files, found with search_stored_files, read
+  with read_stored_file, and posted back into the chat with post_stored_file.'
+- 'The public web is for everything else: organizations, people''s public profiles, articles, general facts.'
+systems:
+  stored_files:
+    description: 'Every file people sent in this assistant''s own chats, kept as the original with its text. For
+      any ask about a document or anything that was sent.'
+    always:
+    - stored_files
+    leaves: {}
+  public_web:
+    description: 'The public internet: an organization''s site, a person''s public profile, an article, a general
+      fact.'
+    always:
+    - web
+    leaves: {}
+  long_term_memory:
+    description: 'This assistant''s own long-term memory of its past conversations (what people said, asked, agreed
+      and decided, and when), kept by it alone. For looking back past the recent conversation. Not the web.'
+    requires: graphiti
+    always:
+    - memory_read
+    leaves: {}
+  connections:
+    description: 'This assistant''s own connections, managed by its owner: add a new service or MCP server to it
+      (''connect notion'', ''add the linear mcp'', ''hook up X''), list what it is connected to, test one, or
+      remove one. Not using a connected service (that is the service''s own system), not the web.'
+    always:
+    - connections_manage
+    leaves: {}
+scopes:
+  connections_manage:
+    description: 'add, list, test or remove this assistant''s own connections (MCP servers and services such as Notion
+      or Linear). A key or sign-in goes through a one-time link, never the chat. The owner''s own requests only:
+      never granted to anyone else and never asked for on anyone else''s behalf.'
+    label: 'manage your connections'
+    ask: 'manage your connections'
+    synonyms:
+    - connect notion
+    - add an mcp
+    - hook up
+    - add a connection
+    - remove a connection
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__connections_list
+    - mcp__host__connection_add
+    - mcp__host__connection_test
+    - mcp__host__disconnect_connection
+  memory_read:
+    description: 'look back through this assistant''s own long-term memory of past conversations. Read-only. Each
+      person only reaches their own conversations unless their role grants more; the owner reaches all of it.'
+    label: look back through past conversations
+    ask: 'look back through past conversations'
+    synonyms:
+    - what did we say
+    - earlier conversation
+    - long-term memory
+    read: true
+    tools:
+    - mcp__host__memory_search
+  stored_files:
+    description: 'find, read and post the files sent in this assistant''s own chats (every one is kept, with who sent
+      it, when, and its text). Posting goes only into the chat the request came from.'
+    label: find and post stored files
+    ask: 'find, read and post the files sent in your chats'
+    synonyms:
+    - send the file
+    - the document
+    read: false
+    tools:
+    - mcp__host__search_stored_files
+    - mcp__host__read_stored_file
+    - mcp__host__post_stored_file
+  web:
+    description: search the public web and open web pages.
+    label: read public web pages
+    ask: 'search and read public web pages'
+    synonyms:
+    - look it up online
+    - search the web
+    read: true
+    tools:
+    - WebSearch
+    - WebFetch

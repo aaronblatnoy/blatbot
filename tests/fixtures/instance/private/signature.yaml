@@ -1,0 +1,7 @@
+# Words of gate/signature.py: the owner's work mail tools that get the signature, and the variable that
+# names the signature file on this instance.
+tools:
+  - mcp__cobalt-google__send_gmail_message
+  - mcp__cobalt-google__draft_gmail_message
+env_names:
+  - COBALT_SIGNATURE_HTML

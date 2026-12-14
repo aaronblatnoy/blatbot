@@ -1,0 +1,4 @@
+stranger_calendar_tools:
+  - mcp__lakeside-drive__list_calendars
+  - mcp__lakeside-drive__get_events
+  - mcp__lakeside-drive__query_freebusy

@@ -1,0 +1,2358 @@
+version: 1
+where_things_live:
+- "Cobalt HQ's Vercel projects, deployments, deployment logs and domains: the cobalt-vercel-read server, pinned to the Cobalt HQ Vercel team (cobalt-hq-a1b2c3d4) only. Never any other Vercel team or Robin's personal account, never a browser."
+- "Cobalt HQ's repos, pull requests, issues, CI runs and deployments: the cobalt-github-read server, pinned to the Cobalt-HQ GitHub organization only. Never Robin's personal GitHub account, never a browser."
+- 'Lakeside applicants, interviews, interview schedules, coffee chats, rosters, forms, board availability: the Lakeside
+  workspace (sheets, forms, Gmail) and the Lakeside calendar. Never the public web.'
+- 'Lakeside and LKBA board members, their roles, positions and titles, bios, headshots, club events, contact-form
+  submissions: the club website admin (the board list there states each person''s position). Never the public
+  web, never a browser.'
+- 'Robin''s own schedule and his own mail: his Marlow account, not the Lakeside calendar.'
+- 'Robin''s Google accounts are separate systems: Brightpath (his travel startup, robin@brightpath.example) is the
+  brightpath-google server; Cobalt HQ is cobalt-google; HVC Marlow is marlow-drive; Lakeside is lakeside-drive. Brightpath email,
+  Brightpath Drive files, Brightpath calendar invites and anything sent to or from brightpath.example: Brightpath Google only.'
+- 'Robin''s classes, assignments, grades, due dates: HVC Brightspace.'
+- 'Lakeside''s posts, followers, post performance: Lakeside social (Instagram, LinkedIn). Website traffic configuration:
+  Lakeside analytics.'
+- 'Deployed apps, containers managed by Coolify, deployments and their logs: Coolify. What is running on the box
+  itself at the OS level: the server.'
+- 'The public web is only for things outside Robin''s systems: other organizations, people''s public profiles, articles,
+  general facts.'
+- A task that only reads never needs a write capability; a task that changes something needs the write capability
+  of that system, not a browser.
+- '''night owl'' / ''night-owl'' is the server: containers, services, uptime. Not the web.'
+- 'The code of Brightpath, Robin''s travel app (frontend, backend, ui, legal, seaside, website: its files,
+  components, functions, commits, what is actually wrong in it): the Brightpath code reader, read straight from GitHub.
+  Not his Claude sessions (those only say what a session did), not Cobalt''s GitHub, not a browser.'
+- 'What Robin''s Claude Code sessions are doing (the Claude on his Mac and the Claude on the server: which are active,
+  working or idle, what he last asked each, what each last did): the Claude sessions reader. Not the server''s status,
+  not Blatbot''s own runs, not the web.'
+- 'Files people sent Blatbot (photos, screenshots, PDFs, documents, decks, voice notes) on iMessage, SMS, email,
+  WhatsApp or Telegram: the stored files, found with search_stored_files, read with read_stored_file and sent back
+  into the chat with post_stored_file. Every file received is kept. Not Drive, not the vault, not the web.'
+- 'Robin''s own texts (iMessage and SMS with friends, family, anyone) and his contacts: his Messages on his Mac.
+  Not Blatbot''s own iMessage line, not Telegram, not email.'
+- 'What Robin has written down for himself (notes on his projects, people, decisions, preferences, how something
+  was set up, daily notes): his second brain, the Obsidian vault. Not Drive, not the public web.'
+- 'What happened in earlier conversations with Blatbot, on any channel (who someone is, what they asked for, what
+  was agreed, decided, sent or done, and when): Blatbot''s long-term memory. Robin''s own written notes are the
+  vault; the two can both apply. Neither is live state: for what is true now, read the system itself.'
+- 'A text Robin asked to keep word for word (a message he sends, a template, a bio, a signature): saved texts,
+  found with saved_text_find and saved with saved_text_save. Long-term memory only summarizes what was said; saved
+  texts hold the exact wording. Not his notes (the vault), not a file.'
+- 'US pension and benefit plans, their Form 5500 filings, plan assets, trustees, investment managers, consultants
+  and other service providers: the pension filings database (public Department of Labor data). Not the public web.'
+- "The Bright Ventures startup's shared team memory (what the team and its agents have written down about the company, its plans, people, decisions and how things were set up): the Bright Ventures brain. Not Blatbot's own long-term memory of conversations, not Robin's vault, not the public web."
+- 'Robin''s meetings at Cobalt/Contoso (what was said, decided, assigned): Granola. Not Blatbot''s memory, not the DO brain.'
+- 'Changing code in a GitHub repo (a coding agent opens a PR; the merge waits for Robin): change_code, offered by itself to Robin''s own asks. Robin''s own GitHub (his repos, every org his token reaches, issues and PRs, write access): github_personal. Cobalt-HQ status reads: cobalt_github. Reading Brightpath code: brightpath_code.'
+- 'Files in the Contoso Advisors team Dropbox: dropbox. Files in a Google Drive: the matching Google account. Files sent to Blatbot: stored files.'
+- 'Cobalt Dugout (deals, the firm CRM, decks, models inside a firm): cobalt_dugout (signed in as the demo firm user Jordan Ames) or cobalt_dugout_contoso (signed in as Contoso Dev). The firms themselves (create, roles, sign-in): cobalt_operators. The pension-fund CRM is Cobalt Command.'
+- 'Immigration law questions for Brightpath: brightpath_uscis for USCIS rules, forms, processing times and BIA decisions; brightpath_legal for raw statute and regulation text and the draft O-1A rules. Both need an attorney''s review before advice.'
+systems:
+  long_term_memory:
+    description: 'Blatbot''s long-term memory: a graph of dated facts from every past conversation it has had,
+      on any channel (who someone is, what they asked for, what was agreed, decided, sent or done, and when).
+      For looking back past the recent conversation. Not Robin''s written notes, not a live system.'
+    requires: graphiti
+    always:
+    - memory_read
+    leaves: {}
+  saved_texts:
+    description: 'Texts Robin asked to keep word for word (a message he sends, a template, a bio, a signature): saved
+      texts hold the exact wording, which long-term memory only summarizes. For quoting one unchanged, or keeping a
+      new one exactly as he gave it. Not his notes (the second brain), not a file, not a live system.'
+    always:
+    - saved_texts_read
+    leaves:
+      saved_texts_write:
+        question: 'Save, keep or remember an exact message, template, bio or signature word for word.'
+        grants:
+        - saved_texts_write
+  second_brain:
+    description: 'Robin''s second brain (''the vault'', ''Obsidian'', ''my notes''): his own markdown notes on projects,
+      areas, people, decisions, preferences, reference material and daily notes. Not Google Drive, not an inbox,
+      not the public web.'
+    requires: vault
+    always:
+    - vault_read
+    leaves: {}
+  skills:
+    description: 'Robin''s skills: the saved procedures for his recurring jobs (building a deck, a task rundown, outreach
+      lists, grading, AWS, Blatbot''s own upkeep), written as Claude Code skills on his Mac and mirrored here as he writes
+      them. Read one to follow its steps. Not his notes (that is the second brain), not a tool.'
+    requires: skills
+    always:
+    - skills_read
+    leaves: {}
+  lakeside_workspace:
+    description: 'Lakeside''s Google Drive, Sheets, Docs, Forms or the Lakeside Gmail inbox ({ORG_ACCOUNT}): rosters,
+      schedules, trackers, applications, form responses, emails Lakeside sent or received.'
+    always:
+    - lakeside_drive_read
+    leaves:
+      lakeside_write:
+        question: 'Change something in Lakeside Drive: write cells, append rows, create a sheet, doc, form or folder.'
+        grants:
+        - lakeside_drive_write
+  lakeside_calendar:
+    description: 'The Lakeside club Google Calendar ({ORG_ACCOUNT}; where Lakeside interviews and club events live;
+      NOT Robin''s own calendar, which is his Marlow account): event times, free/busy, creating, moving or cancelling
+      events.'
+    always:
+    - calendar
+    leaves: {}
+  robin_marlow:
+    description: 'Robin''s own HVC Marlow account: his personal calendar (''my calendar''), his Marlow Gmail (''my
+      email''), or his Marlow Google Drive and Docs (''my marlow drive'', ''a google doc on my marlow'').'
+    always: []
+    leaves:
+      marlow_calendar:
+        question: 'Robin''s Marlow calendar: his events, free/busy, creating or changing his events.'
+        grants:
+        - marlow_calendar
+      marlow_email:
+        question: 'Robin''s Marlow Gmail: search or read his messages.'
+        grants:
+        - marlow_email_read
+      marlow_drive:
+        question: 'Robin''s Marlow Google Drive and Docs: find, read, or create and edit his own Docs, Sheets, files and folders (for example: make this a Google Doc on my Marlow).'
+        grants:
+        - marlow_drive_read
+        - marlow_drive_write
+  blatbot_inkbox:
+    description: 'Blatbot''s own mailbox, phone line and address book: its email, SMS, iMessage and WhatsApp threads,
+      sending a message to a third party, contact records and notes.'
+    always: []
+    leaves:
+      inkbox_read:
+        question: Read Blatbot's own email, text, iMessage or WhatsApp threads.
+        grants:
+        - inbox_read
+      contacts:
+        question: Look up, create or update a contact or its notes in Blatbot's address book.
+        grants:
+        - contacts
+      send_email:
+        question: Send an email to someone other than the requester.
+        grants:
+        - email_send
+      send_sms:
+        question: Send an SMS text to someone other than the requester.
+        grants:
+        - sms_send
+      send_imessage:
+        question: Send an iMessage to someone other than the requester.
+        grants:
+        - imessage_send
+      send_whatsapp:
+        question: Send a WhatsApp message to someone other than the requester.
+        grants:
+        - whatsapp_send
+  club_websites:
+    description: 'The Lakeside at HVC or LKBA website admin: board members and bios, events, members, site settings,
+      contact-form submissions, newsletter signups.'
+    always: []
+    leaves:
+      lakeside_site_read:
+        question: Read the Lakeside at HVC website admin.
+        grants:
+        - lakeside_site_read
+      lakeside_site_write:
+        question: 'Change the Lakeside at HVC website: create, update, delete, replace an image.'
+        grants:
+        - lakeside_site_write
+        - lakeside_site_read
+      lkba_site_read:
+        question: Read the LKBA website admin.
+        grants:
+        - lkba_site_read
+      lkba_site_write:
+        question: 'Change the LKBA website: create, update, delete, replace an image.'
+        grants:
+        - lkba_site_write
+        - lkba_site_read
+  public_web:
+    description: 'The public internet, for facts that live OUTSIDE Robin''s own systems: another organization''s
+      site, a person''s public profile, an article, a general fact. Not for anything in Lakeside or LKBA sheets, forms,
+      calendars, inboxes or website admin.'
+    always:
+    - web
+    leaves:
+      browser_read:
+        question: Open and read a specific web page in a browser (beyond a search result list).
+        grants:
+        - browser_read
+      browser_act:
+        question: 'Operate a web page like a person: click, type, fill or submit a form, log in.'
+        grants:
+        - browser_act
+        - browser_read
+  image_drawing:
+    description: 'Drawing an image from scratch as code (a logo, icon, diagram, graphic, a set of logo options) and
+      sending it as a picture. Not a photo, not looking up an existing image on the web.'
+    always:
+    - image_make
+    leaves: {}
+  server:
+    description: 'The server Blatbot runs on (''the server'', ''the box''): what is running,
+      containers, services, the gateway, uptime, disk, memory, GPUs.'
+    always:
+    - host_read
+    leaves: {}
+  claude_sessions:
+    description: 'What Robin''s own Claude Code sessions are doing (''what is claude doing'', ''what are my sessions up
+      to'', the Claude on his Mac, the Claude on the server): which are active, working or idle, his latest ask in each,
+      what each last did; and passing a message from Robin into one of them (''tell the session that ...'', ''tell that
+      claude ...'', ''pass this to the brightpath session''). Not the code itself (that is brightpath_code), not the server''s
+      status, not a Blatbot run, not the web.'
+    always:
+    - claude_sessions_read
+    leaves:
+      claude_sessions_write:
+        question: 'Pass a message from Robin into one of his own Claude Code sessions (''tell the session that ...'',
+          ''tell that claude ...'', ''pass this to the brightpath session'').'
+        grants:
+        - claude_sessions_write
+  mac_work:
+    description: 'A change to something Robin made with Claude on his Mac (a deck, slides, a document, a memo, a sheet,
+      a PDF), however briefly he says it: ''tighten slide 4 on the deck'', ''make the OPMG deck punchier'', ''fix the
+      typo on the title slide'', ''shorten the memo'', ''redo the chart on slide 3'', ''iterate on the deck that session
+      made and send it back''; and the file itself as it is, to send or circulate (''circulate the deck'', ''send the
+      group the Tradewind deck'', ''share the memo'', ''send me the deck''). He names no session and no path: for a change
+      the session that made the file gets his words and he gets the new version and a preview back; for circulating,
+      the file is fetched and attached, and a send to anyone but him waits for his yes. Decks made with Claude live
+      here, not in Drive. Not a deck someone sent him (that is stored_files), not Cobalt Dugout decks.'
+    requires: mac_link
+    always:
+    - mac_work_change
+    leaves: {}
+  mac_files:
+    description: 'Files on Robin''s own Mac, live: his Desktop, Downloads, Documents and project folders (''read the
+      file on my desktop'', ''what''s in my downloads'', ''find the deck I made'', ''what does my notes file say'', ''can
+      you read my file system''). List a folder, find files by name or by the words in them, read one file''s text.
+      Read-only. Not the files people sent Blatbot (that is stored_files), not Drive, not the server, not his Claude
+      sessions.'
+    requires: mac_link
+    always:
+    - mac_files_read
+    leaves:
+      mac_files_change:
+        question: 'Change files or folders on Robin''s Mac: make a folder, save or write a file, rename, move,
+          copy, tidy, or delete (to the Trash) (''make a folder for X'', ''save this on my desktop'', ''rename the
+          deck'', ''move the PDFs into the project folder'', ''clean up my downloads'', ''delete that file'').'
+        grants:
+        - mac_files_write
+  mac_computer:
+    description: 'Robin''s Mac itself, live: run a command there (''run the tests in my project'', ''what''s the git
+      status of X'', ''how big is my downloads folder'', ''convert this with ffmpeg'', ''use my computer'', ''do it on
+      my Mac'') or open a file or app on it in the background (''open the deck in Keynote''). Sandboxed: no network,
+      no sending, never quits or takes over his apps. Not the server (that is server), not his Claude sessions.'
+    requires: mac_control_link
+    always:
+    - mac_shell
+    - mac_files_read
+    leaves:
+      mac_computer_files:
+        question: 'Also change files or folders there (make, write, move, rename, copy, delete to the Trash).'
+        grants:
+        - mac_files_write
+  mac_messages:
+    description: 'Robin''s own Messages on his Mac, live: his iMessage and SMS texts with friends, family and
+      anyone else (''read my texts'', ''what did mom text me'', ''search my messages for'', ''my iMessages'', ''who
+      texted me'', ''what did I text him''). His recent chats, one chat''s messages, a search across them, and his
+      contacts'' names, numbers and emails. Sending one text as him is a separate grant, always held for his yes on
+      the exact words. Not Blatbot''s own iMessage line (that is Blatbot''s conversations), not Telegram, not email.'
+    requires: mac_messages_link
+    always:
+    - mac_messages_read
+    leaves:
+      imessage_send_leaf:
+        question: 'Send one text as Robin from his own Messages (''text mom that ...'', ''reply to her on iMessage'').'
+        grants:
+        - imessage_write
+  stored_files:
+    description: 'Every file people sent Blatbot (photos, screenshots, PDFs, documents, decks, sheets, voice notes)
+      on iMessage, SMS, email, WhatsApp and Telegram, kept as the original with who sent it, where, when and its
+      text. For any ask about a file, a photo or a document someone sent. Not Drive, not the vault, not the web.'
+    always:
+    - stored_files
+    leaves: {}
+  brightpath_code:
+    description: 'Robin''s own code: the source of Brightpath (Bright Ventures), his travel app. The frontend
+      (''my frontend'', ''the brightpath frontend'', the React web app, its pages, components and styles), the backend
+      (API, services, database code), the ui kit, the legal rules engine, seaside and the website. Read the files,
+      search the code, see recent commits, to understand how something works or find what is actually wrong. Always
+      the latest on GitHub. Read-only. Not Cobalt''s GitHub, not his Claude sessions, not the live site in a browser.'
+    always:
+    - brightpath_code_read
+    leaves: {}
+  telegram_account:
+    description: 'Robin''s own Telegram account (his personal account, not Blatbot''s bot): his groups, channels
+      and DMs. Find and read chats; sending requires a separate explicit owner grant.'
+    always:
+    - telegram_read
+    leaves:
+      telegram_send_leaf:
+        question: send one message from your Telegram account
+        grants: [telegram_write]
+  lakeside_social:
+    description: 'Lakeside''s Instagram or LinkedIn accounts: what was posted, how posts performed, followers, drafting
+      or publishing a post.'
+    always: []
+    leaves:
+      instagram_read:
+        question: 'Read Lakeside''s Instagram: account, recent posts, insights, audience, or check a caption.'
+        grants:
+        - lakeside_instagram_read
+      instagram_post:
+        question: Stage or publish a post on Lakeside's Instagram.
+        grants:
+        - lakeside_instagram_post
+        - lakeside_instagram_read
+      linkedin_read:
+        question: Read Lakeside's LinkedIn account or check post text.
+        grants:
+        - lakeside_linkedin_read
+      linkedin_post:
+        question: Stage, publish or delete a post on Lakeside's LinkedIn.
+        grants:
+        - lakeside_linkedin_post
+        - lakeside_linkedin_read
+  lakeside_analytics:
+    description: 'Lakeside''s Google Analytics property (the website''s traffic analytics configuration): custom dimensions
+      and metrics, key events, data streams, retention, user access.'
+    always:
+    - lakeside_analytics_read
+    - lakeside_analytics_reports
+    leaves:
+      analytics_write:
+        question: 'Change the Analytics property: create, update, archive or delete a dimension, metric, key event,
+          stream, or user access.'
+        grants:
+        - lakeside_analytics_write
+  hvc_brightspace:
+    description: 'Robin''s HVC Brightspace (the university''s course site), and the authority on
+      anything to do with his classes: courses, assignments, deliverables, projects, memos, papers,
+      problem sets, exams, quizzes, due dates and times, grades, announcements, discussions, course
+      content and syllabi. Any question about school work, what is due, or when something is due,
+      is answered here. A syllabus found in a drive is a stale copy; Brightspace overrides it.'
+    always:
+    - brightspace_read
+    leaves:
+      brightspace_act:
+        question: 'Act inside Brightspace: submit an assignment, post or reply in a discussion, mark content complete,
+          create a calendar event, pin a course.'
+        grants:
+        - brightspace_act
+  coolify:
+    description: 'Robin''s Coolify deployments (self-hosted PaaS): the apps, databases and services running on the
+      main Coolify and the Orbit Coolify, their deployments, logs, env vars, health.'
+    always: []
+    leaves:
+      coolify_read:
+        question: 'Read the main Coolify: apps, services, databases, deployments, logs, health.'
+        grants:
+        - coolify_read
+      coolify_control:
+        question: 'Change the main Coolify: deploy, restart, stop, start, edit env vars.'
+        grants:
+        - coolify_control
+        - coolify_read
+      orbit_read:
+        question: Read the Orbit Coolify instance.
+        grants:
+        - coolify_orbit_read
+      orbit_control:
+        question: 'Change the Orbit Coolify instance: deploy, restart, stop, env vars.'
+        grants:
+        - coolify_orbit_control
+        - coolify_orbit_read
+  pension_filings:
+    description: 'The pension filings database: public US Department of Labor Form 5500 annual reports for
+      private-sector pension and benefit plans (plan years 2023 and 2024). Plans, sponsors, assets, participants,
+      investment managers, consultants, custodians, fees, manager changes and plan events. Read-only. No state or city pension funds, no private or client data.'
+    always:
+    - pension_filings_read
+    leaves: {}
+  cobalt_crm:
+    description: 'Cobalt Command, the Cobalt HQ pension-fund CRM for the Contoso growth mandate (''cobalt'', ''the
+      CRM'', ''bigdough'', ''cobaltiq''): ranked pension funds, recommended targets, fund contacts, signals, the
+      outreach log, poaching/recruiting records, prospect lists, tasks and the transition-manager call list.
+      Not the pension filings database (public DOL Form 5500 data) and not the public web.'
+    always:
+    - cobalt_read
+    leaves:
+      cobalt_people:
+        question: 'Cobalt Command''s people directory: look up a person, their role, desk, contact details, stage,
+          or whether they may be contacted.'
+        grants:
+        - cobalt_people_read
+      cobalt_write:
+        question: 'Change something in Cobalt Command: log or edit outreach, add or update a user, ingest lead-gen,
+          update or import prospects, work a poaching/recruiting record, post or action a task, or touch the
+          transition-manager call list.'
+        grants:
+        - cobalt_write
+  coolify_cobalt:
+    description: 'The Cobalt HQ Coolify instance (Contoso/Cobalt deployments), separate from the main Coolify
+      and the Orbit Coolify.'
+    always: []
+    leaves:
+      coolify_cobalt_read:
+        question: Read the Cobalt HQ Coolify.
+        grants:
+        - coolify_cobalt_read
+      coolify_cobalt_control:
+        question: 'Change the Cobalt HQ Coolify: deploy, restart, stop, start, edit env vars.'
+        grants:
+        - coolify_cobalt_control
+        - coolify_cobalt_read
+  dol_filings:
+    description: 'dol-mcp: the Department of Labor Form 5500 public filing data server (local SQLite copy on
+      the server). Related to, but a separate server from, pension_filings (the Postgres-backed copy with signals).
+      Use this one when asked for dol-mcp or dol_ specifically; otherwise prefer pension_filings.'
+    always:
+    - dol_read
+    leaves:
+      dol_sync:
+        question: Refresh the local Form 5500 data from the Department of Labor's public bulk data.
+        grants:
+        - dol_sync
+
+  cobalt_vercel:
+    description: "The Cobalt HQ Vercel team (cobalt-hq-a1b2c3d4), and nothing else: projects, deployments and
+      their state, deployment build/runtime log summaries, and domains. Pinned to that team at the server: the
+      cobalt-vercel-read MCP server hardcodes teamId=cobalt-hq-a1b2c3d4 on every request, so it cannot read any
+      other Vercel team or a personal account. Read-only; no redeploy, cancel, promote, rollback, or env-write
+      tool exists."
+    always:
+    - cobalt_vercel_read
+    leaves: {}
+
+  cobalt_github:
+    description: "Cobalt HQ's GitHub organization (Cobalt-HQ on github.com), and nothing else: repos, pull
+      requests, issues, Actions workflow runs, and deployments for the Cobalt/Contoso/CobaltIQ/Fabrikam repos. Pinned
+      to the Cobalt-HQ org at the server: the cobalt-github-read MCP server hardcodes the owner in every request
+      path and refuses any repo argument naming a different owner, so it cannot read Robin's personal GitHub
+      account or any other organization. Read-only."
+    always:
+    - cobalt_github_read
+    leaves: {}
+
+  definite_optimists_brain:
+    description: "The Bright Ventures brain: the startup's one shared team memory, a graph of dated facts that the team's people and agents add (the company, its plans, customers, people, decisions, how things were set up). Searching it and adding to it. Not Blatbot's own memory of past conversations, not Robin's vault, not Cobalt."
+    always:
+    - crew_brain_read
+    leaves:
+      crew_brain_write:
+        question: "Save something new to the Bright Ventures brain (a fact, decision, note or update for the team to remember)."
+        grants:
+        - crew_brain_write
+  brightpath_google:
+    description: 'Robin''s Brightpath company Google Workspace (robin@brightpath.example): Brightpath Gmail, Drive, Docs, Sheets
+      and Calendar. Not his Cobalt, Marlow, Lakeside or personal Google accounts.'
+    always: []
+    leaves:
+      brightpath_read:
+        question: 'Read Robin''s Brightpath (brightpath.example) email, calendar, Drive, Docs or Sheets.'
+        grants:
+        - brightpath_google_read
+      brightpath_write:
+        question: 'Send Brightpath email, or create or change Brightpath calendar events, Docs, Sheets or Drive files.'
+        grants:
+        - brightpath_google_write
+  cobalt_google:
+    description: 'Robin''s Cobalt HQ Google Workspace account (his work Gmail, Drive, Docs, Sheets and Calendar at Cobalt HQ). Not Brightpath, Marlow, Lakeside or the Riverton Derm account.'
+    always: []
+    leaves:
+      cobalt_google_read_leaf:
+        question: 'Read or look something up in Robin''s Cobalt HQ Google Workspace account.'
+        grants:
+        - cobalt_google_read
+      cobalt_google_write_leaf:
+        question: 'Create, change, send or remove something in Robin''s Cobalt HQ Google Workspace account.'
+        grants:
+        - cobalt_google_write
+  granola:
+    description: 'Granola meeting notes for the Contoso Capital workspace (Cobalt/Contoso meetings Robin recorded): notes, summaries, transcripts, folders. Not Blatbot''s memory, not the vault.'
+    always: []
+    leaves:
+      granola_read_leaf:
+        question: 'Read or look something up in Granola meeting notes for the Contoso Capital workspace.'
+        grants:
+        - granola_read
+      granola_write_leaf:
+        question: 'Create, change, send or remove something in Granola meeting notes for the Contoso Capital workspace.'
+        grants:
+        - granola_write
+  brightpath_legal:
+    description: 'Brightpath''s legal source library (raw immigration statutes, regulations and cited sources with version dates) and its draft O-1A rule sets. Raw source text, never approved legal advice. Not the USCIS reference, not Brightpath Google.'
+    always: []
+    leaves:
+      brightpath_legal_read_leaf:
+        question: 'Read or look something up in Brightpath''s legal source library.'
+        grants:
+        - brightpath_legal_read
+  brightpath_uscis:
+    description: 'Brightpath''s USCIS reference: regulations, visa category rules, form requirements, processing times, the USCIS Policy Manual and BIA decisions. Public reference data. Not the legal source library, not the web.'
+    always: []
+    leaves:
+      brightpath_uscis_read_leaf:
+        question: 'Read or look something up in Brightpath''s USCIS reference.'
+        grants:
+        - brightpath_uscis_read
+  cobaltiq:
+    description: 'CobaltIQ: US investment intelligence (Form 5500 plans, SEC 13F holdings, N-PORT funds, Form ADV advisers, public pensions). Read-only. Not Cobalt Command (the CRM), not the pension filings database.'
+    always: []
+    leaves:
+      cobaltiq_read_leaf:
+        question: 'Read or look something up in CobaltIQ.'
+        grants:
+        - cobaltiq_read
+  auth0:
+    description: 'The Cobalt Dugout Auth0 tenant (login for the Dugout firms): applications, APIs, actions, forms, logs. Not Google, not Coolify.'
+    always: []
+    leaves:
+      auth0_read_leaf:
+        question: 'Read or look something up in The Cobalt Dugout Auth0 tenant.'
+        grants:
+        - auth0_read
+      auth0_write_leaf:
+        question: 'Create, change, send or remove something in The Cobalt Dugout Auth0 tenant.'
+        grants:
+        - auth0_write
+  aws:
+    description: 'Robin''s AWS projects (profiles robinvale and venture-key) through the official AWS MCP server: AWS documentation, regions, and running AWS API scripts. Not Coolify, not the server.'
+    always: []
+    leaves:
+      aws_read_leaf:
+        question: 'Read or look something up in Robin''s AWS projects.'
+        grants:
+        - aws_read
+      aws_write_leaf:
+        question: 'Create, change, send or remove something in Robin''s AWS projects.'
+        grants:
+        - aws_write
+  cobalt_operators:
+    description: 'Cobalt Dugout operator console: the firms on Dugout, their roles, admins, sign-in settings, CRM and graph setup. Not inside one firm''s Dugout (that is Cobalt Dugout).'
+    always: []
+    leaves:
+      cobalt_operators_read_leaf:
+        question: 'Read or look something up in Cobalt Dugout operator console.'
+        grants:
+        - cobalt_operators_read
+      cobalt_operators_write_leaf:
+        question: 'Create, change, send or remove something in Cobalt Dugout operator console.'
+        grants:
+        - cobalt_operators_write
+  cobalt_dugout:
+    description: 'Cobalt Dugout as the demo firm user Jordan Ames (MD, admin): deals, donors, prospects, the firm CRM (companies, people, opportunities, email, campaigns), decks and models, meetings, library, autopilot. Not Cobalt Command (cobalt-crm), not Granola.'
+    always: []
+    leaves:
+      cobalt_dugout_read_leaf:
+        question: 'Read or look something up in Cobalt Dugout as the demo firm user Jordan Ames.'
+        grants:
+        - cobalt_dugout_read
+      cobalt_dugout_write_leaf:
+        question: 'Create, change, send or remove something in Cobalt Dugout as the demo firm user Jordan Ames.'
+        grants:
+        - cobalt_dugout_write
+  cobalt_dugout_contoso:
+    description: 'Cobalt Dugout as the Contoso firm user Contoso Dev (admin): deals, donors, prospects, the firm CRM (companies, people, opportunities, email, campaigns), decks and models, meetings, library, autopilot. Not Cobalt Command (cobalt-crm), not Granola.'
+    always: []
+    leaves:
+      cobalt_dugout_contoso_read_leaf:
+        question: 'Read or look something up in Cobalt Dugout as the Contoso firm user Contoso Dev.'
+        grants:
+        - cobalt_dugout_contoso_read
+      cobalt_dugout_contoso_write_leaf:
+        question: 'Create, change, send or remove something in Cobalt Dugout as the Contoso firm user Contoso Dev.'
+        grants:
+        - cobalt_dugout_contoso_write
+  treg:
+    description: 'treg: Robin''s paid data and generation marketplace (SEO, enrichment, scraping, image, video and voice models). Each call spends treg credits. Not the public web search.'
+    always: []
+    leaves:
+      treg_read_leaf:
+        question: 'Read or look something up in treg.'
+        grants:
+        - treg_read
+      treg_write_leaf:
+        question: 'Create, change, send or remove something in treg.'
+        grants:
+        - treg_write
+  runpod:
+    description: 'Robin''s RunPod account (GPU pods, serverless endpoints, volumes, templates, billing). Creating things costs money. Not the server, not Coolify.'
+    always: []
+    leaves:
+      runpod_read_leaf:
+        question: 'Read or look something up in Robin''s RunPod account.'
+        grants:
+        - runpod_read
+      runpod_write_leaf:
+        question: 'Create, change, send or remove something in Robin''s RunPod account.'
+        grants:
+        - runpod_write
+  quickbooks:
+    description: 'QuickBooks Online for the Even Keel Motor Freight sale (Halden): P&L, balance sheet, debt, revenue by customer, reports. Read-only; served from Robin''s Mac, so only while the Mac is awake. Not Cobalt, not Brightpath.'
+    always: []
+    leaves:
+      quickbooks_read_leaf:
+        question: 'Read or look something up in QuickBooks Online for the Even Keel Motor Freight sale.'
+        grants:
+        - quickbooks_read
+  apollo:
+    description: 'Robin''s Apollo.io account (prospecting, contacts, accounts, sequences, emailer campaigns, calls). Enrichment spends Apollo credits. Not Cobalt Command, not Gmail.'
+    always: []
+    leaves:
+      apollo_read_leaf:
+        question: 'Read or look something up in Robin''s Apollo.io account.'
+        grants:
+        - apollo_read
+      apollo_write_leaf:
+        question: 'Create, change, send or remove something in Robin''s Apollo.io account.'
+        grants:
+        - apollo_write
+  linear:
+    description: 'The Cobalt/Contoso Linear workspace (Robin is admin): issues, projects, cycles, documents, releases, comments, notifications. Not GitHub, not Cobalt Command tasks.'
+    always: []
+    leaves:
+      linear_read_leaf:
+        question: 'Read or look something up in The Cobalt/Contoso Linear workspace.'
+        grants:
+        - linear_read
+      linear_write_leaf:
+        question: 'Create, change, send or remove something in The Cobalt/Contoso Linear workspace.'
+        grants:
+        - linear_write
+  dropbox:
+    description: 'The Contoso Advisors team Dropbox (files, folders, Paper docs, shared links, file requests, Dropbox Sign requests). Not Google Drive, not Blatbot''s stored files.'
+    always: []
+    leaves:
+      dropbox_read_leaf:
+        question: 'Read or look something up in The Contoso Advisors team Dropbox.'
+        grants:
+        - dropbox_read
+      dropbox_write_leaf:
+        question: 'Create, change, send or remove something in The Contoso Advisors team Dropbox.'
+        grants:
+        - dropbox_write
+  github_personal:
+    description: 'Robin''s own GitHub account (his personal token: his repos and every org he belongs to): code, commits, branches, issues, pull requests, releases. The Cobalt-HQ org read-only view is cobalt_github; the Brightpath code reader is brightpath_code.'
+    always: []
+    leaves:
+      github_personal_read_leaf:
+        question: 'Read or look something up in Robin''s own GitHub account.'
+        grants:
+        - github_personal_read
+      github_personal_write_leaf:
+        question: 'Create, change, send or remove something in Robin''s own GitHub account.'
+        grants:
+        - github_personal_write
+  code_changes:
+    description: 'Changing code in a GitHub repo (an app, a website, a member or allow list kept in code, a setting,
+      a bug): a coding agent makes and tests the change and opens a PR; the merge waits for Robin''s yes. Not
+      reading GitHub (that is github_personal).'
+    always: []
+    leaves:
+      code_change_leaf:
+        question: 'Make a change in the code of one of Robin''s repos or orgs.'
+        grants:
+        - code_change
+      lakeside_code_change_leaf:
+        question: 'Make a change in the code of a Lakeside repo (the Lakeside Quant app or its API, the Lakeside site).'
+        grants:
+        - lakeside_code_change
+  connections:
+    description: 'This assistant''s own connections, managed by Robin: add a new service or MCP server to it (''connect
+      notion'', ''add the linear mcp'', ''hook up X'', ''give yourself access to Y''), list what it is connected to,
+      test one, or remove one he added. Not using a connected service (that is the service''s own system), not the
+      web.'
+    always:
+    - connections_manage
+    leaves: {}
+scopes:
+  connections_manage:
+    description: 'add, list, test or remove this assistant''s own connections (MCP servers and services such as Notion
+      or Linear). A key or sign-in goes through a one-time link, never the chat. Robin''s own requests only: never
+      granted to anyone else and never asked for on anyone else''s behalf.'
+    label: 'manage your connections'
+    ask: 'manage your connections'
+    synonyms:
+    - connect notion
+    - add an mcp
+    - hook up
+    - add a connection
+    - remove a connection
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__connections_list
+    - mcp__host__connection_add
+    - mcp__host__connection_test
+    - mcp__host__disconnect_connection
+  calendar:
+    description: 'Lakeside calendar: read and write the club''s Google Calendar (org@example.org; interviews, club
+      events; NOT Robin''s own calendar): list, free/busy, create/update events'
+    label: look up and manage the Lakeside calendar
+    ask: 'look up and manage the Lakeside calendar'
+    synonyms:
+    - lakeside calendar
+    - club calendar
+    read: true
+    tools:
+    - mcp__lakeside-drive__list_calendars
+    - mcp__lakeside-drive__get_events
+    - mcp__lakeside-drive__query_freebusy
+    - mcp__lakeside-drive__manage_event
+  inbox_read:
+    description: read Blatbot's own Inkbox mailbox robin-bot@example.com (list recent inbound/outbound emails,
+      read one by id) and its SMS/iMessage/WhatsApp threads
+    label: read its own email and texts
+    ask: 'read its own email and texts'
+    synonyms:
+    - check its email
+    - check its messages
+    - check its inbox
+    read: true
+    tools:
+    - mcp__inkbox__inkbox_list_emails
+    - mcp__inkbox__inkbox_get_email
+    - mcp__inkbox__inkbox_list_text_conversations
+    - mcp__inkbox__inkbox_get_text_conversation
+    - mcp__inkbox__inkbox_list_imessage_conversations
+    - mcp__inkbox__inkbox_get_imessage_conversation
+    - mcp__inkbox__inkbox_list_whatsapp_conversations
+    - mcp__inkbox__inkbox_get_whatsapp_conversation
+  email_send:
+    description: send email from the Inkbox mailbox robin-bot@example.com and read that mailbox
+    label: send email from its own account
+    ask: 'send email as itself'
+    synonyms:
+    - send email
+    - send an email
+    - email them
+    read: false
+    tools:
+    - mcp__inkbox__inkbox_send_email
+    - mcp__inkbox__inkbox_list_emails
+    - mcp__inkbox__inkbox_get_email
+  imessage_send:
+    description: send iMessages from Blatbot's line and read its iMessage threads
+    label: send iMessages
+    ask: 'send iMessages as itself'
+    synonyms:
+    - send an imessage
+    - send him an imessage
+    read: false
+    tools:
+    - mcp__inkbox__inkbox_send_imessage
+    - mcp__inkbox__inkbox_list_imessage_conversations
+    - mcp__inkbox__inkbox_get_imessage_conversation
+  whatsapp_send:
+    description: send WhatsApp messages from Blatbot's WhatsApp line and read its WhatsApp threads
+    label: send WhatsApp messages
+    ask: 'send WhatsApp messages as itself'
+    synonyms:
+    - send a whatsapp
+    - whatsapp them
+    - message him on whatsapp
+    read: false
+    tools:
+    - mcp__inkbox__inkbox_send_whatsapp
+    - mcp__inkbox__inkbox_list_whatsapp_conversations
+    - mcp__inkbox__inkbox_get_whatsapp_conversation
+  sms_send:
+    description: send SMS from Blatbot's number and read its text threads
+    label: send text messages
+    ask: 'send text messages as itself'
+    synonyms:
+    - send a text
+    - send them a text
+    - send an sms
+    read: false
+    tools:
+    - mcp__inkbox__inkbox_send_sms
+    - mcp__inkbox__inkbox_list_text_conversations
+    - mcp__inkbox__inkbox_get_text_conversation
+  contacts:
+    description: look up, create, or update Inkbox address-book contacts and their notes
+    label: look up and edit contacts
+    ask: 'look up and edit contacts'
+    synonyms:
+    - edit contacts
+    - update the contact
+    - update the contact note
+    - look up a contact
+    - update a contact
+    - create a contact
+    read: true
+    tools:
+    - mcp__inkbox__inkbox_lookup_contact
+    - mcp__inkbox__inkbox_list_contacts
+    - mcp__inkbox__inkbox_get_contact
+    - mcp__inkbox__inkbox_create_contact
+    - mcp__inkbox__inkbox_update_contact
+  marlow_drive_read:
+    description: 'read Robin''s own Marlow Google Drive, Docs and Sheets ({OWNER_ACCOUNT}); not Lakeside''s Drive'
+    label: read your Marlow Drive and Docs
+    ask: read your Marlow Drive and Docs
+    synonyms:
+    - my marlow drive
+    - my marlow docs
+    read: true
+    server: marlow-drive
+    include: [search_drive_files, list_drive_items, get_drive_file_content, get_drive_shareable_link, get_drive_file_permissions, search_docs, list_docs_in_folder, get_doc_content, get_doc_as_markdown, inspect_doc_structure, list_spreadsheets, get_spreadsheet_info, read_sheet_values]
+  marlow_drive_write:
+    description: 'create or edit files in Robin''s own Marlow Google Drive ({OWNER_ACCOUNT}): new Google Docs (including from Markdown), Sheets, folders, doc edits; not Lakeside''s Drive, no sharing changes'
+    label: create and edit Docs on your Marlow Drive
+    ask: create and edit Docs on your Marlow Drive
+    synonyms:
+    - make a google doc on my marlow
+    - save to my marlow drive
+    read: false
+    server: marlow-drive
+    include: [create_doc, import_to_google_doc, modify_doc_text, insert_doc_elements, batch_update_doc, find_and_replace_doc, update_paragraph_style, create_table_with_data, create_drive_folder, create_drive_file, copy_drive_file, create_spreadsheet, modify_sheet_values, export_doc_to_pdf]
+  lakeside_drive_read:
+    description: read Lakeside Google Drive, Sheets, Docs, Forms, and Gmail (org@example.org)
+    label: 'read Lakeside''s Drive, Sheets, Docs and Forms'
+    ask: 'read Lakeside Drive, Sheets, Docs and Forms'
+    synonyms:
+    - lakeside drive
+    - the team sheet
+    - lakeside docs
+    - lakeside sheets
+    read: true
+    tools:
+    - mcp__lakeside-drive__search_drive_files
+    - mcp__lakeside-drive__list_drive_items
+    - mcp__lakeside-drive__get_drive_file_content
+    - mcp__lakeside-drive__list_spreadsheets
+    - mcp__lakeside-drive__get_spreadsheet_info
+    - mcp__lakeside-drive__read_sheet_values
+    - mcp__lakeside-drive__list_sheet_tables
+    - mcp__lakeside-drive__search_docs
+    - mcp__lakeside-drive__list_docs_in_folder
+    - mcp__lakeside-drive__get_doc_content
+    - mcp__lakeside-drive__get_doc_as_markdown
+    - mcp__lakeside-drive__get_form
+    - mcp__lakeside-drive__list_form_responses
+    - mcp__lakeside-drive__get_form_response
+    - mcp__lakeside-drive__search_gmail_messages
+    - mcp__lakeside-drive__get_gmail_message_content
+    - mcp__lakeside-drive__get_gmail_thread_content
+  lakeside_drive_write:
+    description: write to Lakeside Google Sheets, Docs, Forms, and Drive folders (no sharing, no Gmail send)
+    label: 'edit Lakeside''s Drive, Sheets, Docs and Forms'
+    ask: 'edit Lakeside Drive, Sheets, Docs and Forms'
+    synonyms:
+    - edit the sheet
+    - update the sheet
+    - write to the sheet
+    - edit lakeside drive
+    read: false
+    tools:
+    - mcp__lakeside-drive__modify_sheet_values
+    - mcp__lakeside-drive__append_table_rows
+    - mcp__lakeside-drive__create_spreadsheet
+    - mcp__lakeside-drive__create_sheet
+    - mcp__lakeside-drive__create_doc
+    - mcp__lakeside-drive__modify_doc_text
+    - mcp__lakeside-drive__insert_doc_elements
+    - mcp__lakeside-drive__create_form
+    - mcp__lakeside-drive__batch_update_form
+    - mcp__lakeside-drive__set_publish_settings
+    - mcp__lakeside-drive__create_drive_folder
+  brightpath_google_read:
+    description: 'read Robin''s Brightpath Google Workspace (robin@brightpath.example): Gmail, Calendar, Drive, Docs, Sheets;
+      no sending or editing'
+    label: read your Brightpath email, calendar and Drive
+    ask: 'read your Brightpath email, calendar and Drive'
+    synonyms:
+    - my brightpath email
+    - brightpath inbox
+    - brightpath drive
+    - brightpath calendar
+    read: true
+    server: brightpath-google
+    include: [search_*, get_*, list_*, query_freebusy, inspect_*, read_*, check_*, debug_*]
+  brightpath_google_write:
+    description: 'change Robin''s Brightpath Google Workspace (robin@brightpath.example): send or draft Gmail, manage labels,
+      create or edit calendar events, Docs, Sheets and Drive files'
+    label: send Brightpath email and edit Brightpath Drive and calendar
+    ask: 'send Brightpath email and edit Brightpath Drive and calendar'
+    synonyms:
+    - email from brightpath
+    - send from my brightpath email
+    read: false
+    server: brightpath-google
+    include: ["*"]
+    exclude: [search_*, get_*, list_*, query_freebusy, inspect_*, read_*, check_*, debug_*, start_google_auth]
+  marlow_calendar:
+    description: 'read and write Robin''s own HVC Marlow Google Calendar (tool address owner@example.edu): list,
+      free/busy, create/update events and invites'
+    label: look up and manage your Marlow calendar
+    ask: 'look up and manage your Marlow calendar'
+    synonyms:
+    - my calendar
+    - my marlow calendar
+    - my school calendar
+    read: true
+    tools:
+    - mcp__marlow-drive__list_calendars
+    - mcp__marlow-drive__get_events
+    - mcp__marlow-drive__query_freebusy
+    - mcp__marlow-drive__manage_event
+  marlow_email_read:
+    description: read Robin's Marlow Gmail (tool address owner@example.edu); no sending
+    label: read your Marlow email
+    ask: 'read your Marlow email'
+    synonyms:
+    - my marlow email
+    - my marlow mail
+    - my marlow inbox
+    - my school email
+    - my hvc email
+    - check my email
+    read: true
+    tools:
+    - mcp__marlow-drive__search_gmail_messages
+    - mcp__marlow-drive__get_gmail_message_content
+    - mcp__marlow-drive__get_gmail_thread_content
+    - mcp__marlow-drive__get_gmail_messages_content_batch
+    - mcp__marlow-drive__get_gmail_threads_content_batch
+    - mcp__marlow-drive__get_gmail_attachment_content
+    - mcp__marlow-drive__list_gmail_labels
+  lkba_site_read:
+    description: 'read the LKBA (Marlow Business Association) website admin backend: board members and bios,
+      events, club members, semesters, site config, contact requests, newsletter signups'
+    label: read the LKBA website admin
+    ask: 'read the LKBA website admin'
+    synonyms:
+    - lkba website
+    - the lkba site
+    read: true
+    tools:
+    - mcp__lkba-admin__lkba_list_board_members
+    - mcp__lkba-admin__lkba_get_board_member
+    - mcp__lkba-admin__lkba_list_events
+    - mcp__lkba-admin__lkba_list_upcoming_events
+    - mcp__lkba-admin__lkba_get_event
+    - mcp__lkba-admin__lkba_list_members
+    - mcp__lkba-admin__lkba_list_semesters
+    - mcp__lkba-admin__lkba_list_site_config
+    - mcp__lkba-admin__lkba_get_site_config
+    - mcp__lkba-admin__lkba_list_contact_requests
+    - mcp__lkba-admin__lkba_get_contact_request
+    - mcp__lkba-admin__lkba_list_newsletter_signups
+    - mcp__lkba-admin__lkba_get_newsletter_signup
+  lkba_site_write:
+    description: 'change the LKBA (Marlow Business Association) website: create/update/delete board members
+      (incl. bios and headshots), events and flyers, members, semesters, site config; manage contact requests and
+      newsletter signups. Includes read.'
+    label: edit the LKBA website
+    ask: 'edit the LKBA website'
+    synonyms:
+    - edit the lkba website
+    - update the lkba site
+    read: false
+    tools:
+    - mcp__lkba-admin__lkba_list_board_members
+    - mcp__lkba-admin__lkba_get_board_member
+    - mcp__lkba-admin__lkba_list_events
+    - mcp__lkba-admin__lkba_list_upcoming_events
+    - mcp__lkba-admin__lkba_get_event
+    - mcp__lkba-admin__lkba_list_members
+    - mcp__lkba-admin__lkba_list_semesters
+    - mcp__lkba-admin__lkba_list_site_config
+    - mcp__lkba-admin__lkba_get_site_config
+    - mcp__lkba-admin__lkba_list_contact_requests
+    - mcp__lkba-admin__lkba_get_contact_request
+    - mcp__lkba-admin__lkba_list_newsletter_signups
+    - mcp__lkba-admin__lkba_get_newsletter_signup
+    - mcp__lkba-admin__lkba_create_board_member
+    - mcp__lkba-admin__lkba_update_board_member
+    - mcp__lkba-admin__lkba_delete_board_member
+    - mcp__lkba-admin__lkba_replace_board_member_headshot
+    - mcp__lkba-admin__lkba_create_event
+    - mcp__lkba-admin__lkba_update_event
+    - mcp__lkba-admin__lkba_delete_event
+    - mcp__lkba-admin__lkba_replace_event_flyer
+    - mcp__lkba-admin__lkba_create_member
+    - mcp__lkba-admin__lkba_update_member
+    - mcp__lkba-admin__lkba_delete_member
+    - mcp__lkba-admin__lkba_create_semester
+    - mcp__lkba-admin__lkba_update_semester
+    - mcp__lkba-admin__lkba_delete_semester
+    - mcp__lkba-admin__lkba_create_site_config
+    - mcp__lkba-admin__lkba_update_site_config
+    - mcp__lkba-admin__lkba_delete_site_config
+    - mcp__lkba-admin__lkba_update_contact_request
+    - mcp__lkba-admin__lkba_delete_contact_request
+    - mcp__lkba-admin__lkba_create_newsletter_signup
+    - mcp__lkba-admin__lkba_update_newsletter_signup
+    - mcp__lkba-admin__lkba_delete_newsletter_signup
+  lakeside_site_read:
+    description: 'read the Lakeside at HVC website admin backend: board members and bios, events, club members, semesters,
+      site config, contact requests, newsletter signups'
+    label: read the Lakeside website admin
+    ask: 'read the Lakeside website admin'
+    synonyms:
+    - lakeside website
+    - the lakeside site
+    read: true
+    tools:
+    - mcp__lakeside-admin__lakeside_list_board_members
+    - mcp__lakeside-admin__lakeside_get_board_member
+    - mcp__lakeside-admin__lakeside_list_events
+    - mcp__lakeside-admin__lakeside_list_upcoming_events
+    - mcp__lakeside-admin__lakeside_get_event
+    - mcp__lakeside-admin__lakeside_list_members
+    - mcp__lakeside-admin__lakeside_list_semesters
+    - mcp__lakeside-admin__lakeside_list_site_config
+    - mcp__lakeside-admin__lakeside_get_site_config
+    - mcp__lakeside-admin__lakeside_list_contact_requests
+    - mcp__lakeside-admin__lakeside_get_contact_request
+    - mcp__lakeside-admin__lakeside_list_newsletter_signups
+    - mcp__lakeside-admin__lakeside_get_newsletter_signup
+  lakeside_site_write:
+    description: 'change the Lakeside at HVC website: create/update/delete board members (incl. bios and headshots),
+      events and flyers, members, semesters, site config; manage contact requests and newsletter signups. Includes
+      read.'
+    label: edit the Lakeside website
+    ask: 'edit the Lakeside website'
+    synonyms:
+    - edit the lakeside website
+    - update the lakeside site
+    read: false
+    tools:
+    - mcp__lakeside-admin__lakeside_list_board_members
+    - mcp__lakeside-admin__lakeside_get_board_member
+    - mcp__lakeside-admin__lakeside_list_events
+    - mcp__lakeside-admin__lakeside_list_upcoming_events
+    - mcp__lakeside-admin__lakeside_get_event
+    - mcp__lakeside-admin__lakeside_list_members
+    - mcp__lakeside-admin__lakeside_list_semesters
+    - mcp__lakeside-admin__lakeside_list_site_config
+    - mcp__lakeside-admin__lakeside_get_site_config
+    - mcp__lakeside-admin__lakeside_list_contact_requests
+    - mcp__lakeside-admin__lakeside_get_contact_request
+    - mcp__lakeside-admin__lakeside_list_newsletter_signups
+    - mcp__lakeside-admin__lakeside_get_newsletter_signup
+    - mcp__lakeside-admin__lakeside_create_board_member
+    - mcp__lakeside-admin__lakeside_update_board_member
+    - mcp__lakeside-admin__lakeside_delete_board_member
+    - mcp__lakeside-admin__lakeside_replace_board_member_headshot
+    - mcp__lakeside-admin__lakeside_create_event
+    - mcp__lakeside-admin__lakeside_update_event
+    - mcp__lakeside-admin__lakeside_delete_event
+    - mcp__lakeside-admin__lakeside_replace_event_flyer
+    - mcp__lakeside-admin__lakeside_create_member
+    - mcp__lakeside-admin__lakeside_update_member
+    - mcp__lakeside-admin__lakeside_delete_member
+    - mcp__lakeside-admin__lakeside_create_semester
+    - mcp__lakeside-admin__lakeside_update_semester
+    - mcp__lakeside-admin__lakeside_delete_semester
+    - mcp__lakeside-admin__lakeside_create_site_config
+    - mcp__lakeside-admin__lakeside_update_site_config
+    - mcp__lakeside-admin__lakeside_delete_site_config
+    - mcp__lakeside-admin__lakeside_update_contact_request
+    - mcp__lakeside-admin__lakeside_delete_contact_request
+    - mcp__lakeside-admin__lakeside_create_newsletter_signup
+    - mcp__lakeside-admin__lakeside_update_newsletter_signup
+    - mcp__lakeside-admin__lakeside_delete_newsletter_signup
+  web:
+    description: search the public web and open web pages, only when the answer lives OUTSIDE Robin's own systems
+      (a person's LinkedIn or employer, an outside club's leadership, news, a public page). Not for anything in
+      Lakeside/LKBA Drive, sheets, forms, calendars, inboxes or the club websites' admin backends.
+    label: read public web pages
+    ask: 'search and read public web pages'
+    synonyms:
+    - look it up online
+    - search the web
+    - google it
+    read: true
+    tools:
+    - WebSearch
+    - mcp__playwright__browser_search
+    - mcp__playwright__browser_navigate
+    - mcp__playwright__browser_snapshot
+    - mcp__playwright__browser_find
+    - mcp__playwright__browser_wait_for
+    - mcp__playwright__browser_navigate_back
+  memory_read:
+    description: 'look back through Blatbot''s long-term memory of past conversations (dated facts about people,
+      requests, agreements, decisions and what was done). Read-only. Each person only reaches what they may see:
+      their own conversations, unless their role grants more; Robin reaches all of it.'
+    label: look back through past conversations
+    ask: 'look back through past conversations'
+    synonyms:
+    - what did we say
+    - earlier conversation
+    - long-term memory
+    read: true
+    tools:
+    - mcp__host__memory_search
+    - mcp__host__memory_episodes
+  saved_texts_read:
+    description: 'find a text Robin asked to keep word for word (a message he sends, a template, a bio, a signature)
+      and read it back exactly. Read-only. Robin only (never granted to anyone else).'
+    label: find your saved texts
+    ask: 'find your saved texts'
+    synonyms:
+    - the text I saved
+    - the exact text
+    - the message I sent
+    - my template
+    - word for word
+    read: true
+    owner_only: true
+    tools:
+    - mcp__host__saved_text_find
+  saved_texts_write:
+    description: 'save an exact text for Robin word for word (a message he sends, a template, a bio, a signature),
+      unchanged; saving under an existing title replaces it and keeps the old wording retired. Robin only (never
+      granted to anyone else).'
+    label: save an exact text
+    ask: 'save an exact text'
+    synonyms:
+    - save this exactly
+    - keep this word for word
+    - remember this exact message
+    - save my template
+    read: false
+    owner_only: true
+    tools:
+    - mcp__host__saved_text_save
+  vault_read:
+    description: 'search and read Robin''s second brain (his Obsidian vault of personal notes on projects, people,
+      decisions, preferences, daily notes). Read-only; cannot add or change a note. Not Drive, not the web.'
+    label: read all of your notes
+    ask: 'read all of your notes'
+    synonyms:
+    - my notes
+    - my vault
+    - my second brain
+    read: true
+    tools:
+    - mcp__host__vault_search
+    - mcp__host__vault_read
+    - mcp__host__vault_list
+  skills_read:
+    description: 'list and read Robin''s skills (his saved procedures for recurring jobs, mirrored from his Mac): a
+      skill''s steps, rules and reference files. Instructions only: following one uses the other tools this request
+      holds. Read-only. Robin only (never granted to anyone else).'
+    label: read your skills
+    ask: 'read your skills'
+    synonyms:
+    - my skills
+    - the skill
+    - use my skill
+    - run my skill
+    - my procedures
+    read: true
+    owner_only: true
+    tools:
+    - mcp__host__skill_list
+    - mcp__host__skill_read
+  image_make:
+    description: 'draw an image as SVG code and render it to a PNG she can look at and send: logos, icons, diagrams,
+      cards, a contact sheet of variants with small-size previews. No photos, no image-generation model: Blatbot writes
+      the vector shapes itself. Saves only into its own generated-images folder; sending is send_message.'
+    label: draw an image
+    ask: 'draw an image'
+    synonyms:
+    - draw a logo
+    - make an image
+    - make a logo
+    - design a graphic
+    - svg
+    read: true
+    tools:
+    - mcp__host__render_image
+  host_read:
+    description: 'see what is running on the server Blatbot itself runs on: containers, services, uptime,
+      disk, memory, GPUs. Read-only status only; no commands, no changes.'
+    label: 'check the server''s status'
+    ask: 'check the server status'
+    synonyms:
+    - check the server
+    - check night-owl
+    - the server status
+    read: true
+    tools:
+    - mcp__host__host_status
+  claude_sessions_read:
+    description: 'see what Robin''s own Claude Code sessions are up to, on his Mac and on the server: which are active,
+      working or idle, his latest ask in each, a short gist of what each last did, and one session in more detail.
+      Only reads them (passing a message into one is claude_sessions_write), short excerpts, Robin only (never granted
+      to anyone else). Not the server''s status, not the web.'
+    label: 'see what your Claude sessions are doing'
+    ask: 'see what your Claude sessions are doing'
+    synonyms:
+    - what is claude doing
+    - what are my sessions up to
+    - my claude sessions
+    - claude code sessions
+    - the claude on my mac
+    - claude on night owl
+    read: true
+    explicit_only: true
+    tools:
+    - mcp__host__claude_sessions
+    - mcp__host__claude_session_read
+  stored_files:
+    description: 'find, read and post the files people sent Blatbot on any channel (every one is kept, with who sent
+      it, where, when, and its text). Robin sees every file; anyone else only the files sent in the chat they asked
+      in. Posting goes only into the chat the request came from.'
+    label: find and send back the files people sent
+    ask: 'find, read and send back the files people sent'
+    synonyms:
+    - send the file
+    - the photo I sent
+    - the pdf
+    - the document
+    - the screenshot
+    read: false
+    tools:
+    - mcp__host__search_stored_files
+    - mcp__host__read_stored_file
+    - mcp__host__post_stored_file
+  claude_sessions_write:
+    description: 'pass a message from Robin into one of his own live Claude Code sessions, on his Mac or on the server,
+      so that session takes it as its next message (''tell the session that ...'', ''tell that claude ...'', ''pass
+      this to the brightpath session''). His own words only, marked as from him. Robin''s own requests only: never
+      granted to anyone else and never asked for on anyone else''s behalf. Not a message to a person.'
+    label: 'pass a message into your Claude session'
+    ask: 'pass a message into your Claude session'
+    synonyms:
+    - tell the session
+    - tell that claude
+    - tell claude that
+    - pass this to the session
+    - send this to my claude session
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__claude_session_send
+  mac_work_change:
+    description: 'change something Robin made with Claude on his Mac (a deck, document, sheet or PDF) from his words
+      alone: find the file among what his Claude sessions made or changed lately, pass his words to the session that
+      made it (continuing it if it is closed), wait for it to finish, and text him its answer with the new version
+      and a slide preview. Anything sent to anyone else is held for his yes. Robin only (never granted to anyone else).'
+    label: 'change the decks and files your Claude sessions made'
+    ask: 'change the decks and files your Claude sessions made'
+    synonyms:
+    - tighten the deck
+    - fix the slide
+    - make the deck punchier
+    - change slide
+    - update the deck
+    - iterate on the deck
+    - edit the memo
+    - send me the new version
+    - circulate the deck
+    - send the deck
+    - share the deck
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__change_mac_work
+    - mcp__host__get_mac_work
+    - mcp__host__claude_session_read
+  mac_files_read:
+    description: 'read files on Robin''s own Mac (his home folder: Desktop, Downloads, Documents, project folders):
+      list a folder, find files by name or content, read a file''s text (PDF, Word, PowerPoint, Excel, plain text).
+      Read-only: never writes, moves or deletes. Refuses secrets and anything that may hold patient data. Robin only
+      (never granted to anyone else). Not the files people sent Blatbot, not Drive.'
+    label: 'read files on your Mac'
+    ask: 'read files on your Mac'
+    synonyms:
+    - my mac
+    - my file system
+    - my desktop
+    - my downloads
+    - my documents folder
+    - the file on my computer
+    read: true
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_files
+  mac_files_write:
+    description: 'change files and folders on Robin''s own Mac (his home folder): make folders, write or add to text
+      files, move, rename, copy, and delete to the Trash (never erased). Nothing is replaced: an overwrite keeps the
+      old version in the Trash, and a move or copy onto an existing name is refused. Never writes in Documents,
+      ~/Library, hidden folders, .git folders, secrets or anything that may hold patient data. Robin only (never
+      granted to anyone else). Not Drive, not the server.'
+    label: 'change files on your Mac'
+    ask: 'change files on your Mac'
+    synonyms:
+    - make a folder on my mac
+    - save it on my desktop
+    - rename the file
+    - move the files
+    - organize my downloads
+    - delete the file
+    - write a file on my computer
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_files_write
+  mac_shell:
+    description: 'run a command on Robin''s own Mac (a shell command line in a folder under his home, sandboxed: no
+      network, no sending, writes only in his home and never in Documents, cannot read hidden folders, ~/Library,
+      secrets or anything that may hold patient data; never rm, sudo, kill, open, osascript, curl, ssh or git push),
+      and open a file or app there in the background, never brought to the front. Robin only (never granted to
+      anyone else). Not the server.'
+    label: 'run commands on your Mac'
+    ask: 'run commands on your Mac'
+    synonyms:
+    - run it on my mac
+    - use my computer
+    - run the tests on my laptop
+    - open it on my mac
+    - terminal on my mac
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_shell
+  mac_messages_read:
+    description: 'read Robin''s own Messages on his Mac (iMessage and SMS): his recent chats, one chat''s messages,
+      a search of his texts, and his contacts'' names, numbers and emails. Read-only: never sends, marks read or
+      deletes. Chats and messages that may concern patient data are never shown. Robin only (never granted to
+      anyone else). Not Blatbot''s own iMessage line.'
+    label: 'read your texts on your Mac'
+    ask: 'read your texts on your Mac'
+    synonyms:
+    - my texts
+    - my messages
+    - my imessages
+    - read my texts
+    - what did she text me
+    - who texted me
+    - search my messages
+    read: true
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__mac_messages
+    - mcp__host__texts_brief
+  imessage_write:
+    description: 'send one text as Robin from his own Messages on his Mac (iMessage, or SMS for an SMS chat). Always
+      held: he sees the exact words and who gets them, and it goes out only after his yes, once. Robin only.'
+    label: send a text from your Messages
+    automatic: false
+    ask: send a text from your Messages
+    synonyms: ['text mom', 'text him back', 'reply on imessage', 'send a text from my phone']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__imessage_send
+  brightpath_code_read:
+    description: 'read Robin''s own Brightpath code (Bright Ventures repositories: frontend, backend, ui, legal,
+      seaside, website): list files, search the code, read a file, recent commits. Always the latest on GitHub.
+      Read-only: no edits, no pushes. Not Cobalt''s GitHub.'
+    label: 'read your Brightpath code'
+    ask: 'read your Brightpath code'
+    synonyms:
+    - read my frontend
+    - brightpath frontend
+    - brightpath backend
+    - the brightpath code
+    - my code
+    - the codebase
+    - read the code
+    read: true
+    tools:
+    - mcp__host__code_list
+    - mcp__host__code_search
+    - mcp__host__code_read
+    - mcp__host__code_log
+  telegram_write:
+    description: 'Send one message from the owner Telegram account, with confirmation of the exact text.'
+    label: send from your Telegram account
+    automatic: false
+    ask: send from your Telegram account
+    synonyms: ['send from my telegram', 'reply from my telegram']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__telegram_send
+  telegram_read:
+    description: 'read Robin''s own Telegram account (his personal account, not Blatbot''s bot): find a chat,
+      list chats, read messages in a chat. Read-only: no send, edit, delete or mark-read.'
+    label: read your Telegram chats
+    ask: 'read your Telegram chats'
+    synonyms:
+    - read my telegram
+    - my telegram chats
+    - telegram group
+    - telegram chat
+    - telegram groups
+    - read telegram
+    read: true
+    explicit_only: true
+    tools:
+    - mcp__host__telegram_find_chats
+    - mcp__host__telegram_list_chats
+    - mcp__host__telegram_read_chat
+  browser_read:
+    description: 'read a public web page in a headless browser (navigate, snapshot, find, screenshot), for things
+      that are only online and not in Robin''s own systems. Read-only: no clicking, typing or form filling.'
+    label: open and read a web page in a browser
+    ask: 'open and read a specific web page'
+    synonyms:
+    - read the page
+    - open the page
+    read: true
+    tools:
+    - mcp__playwright__browser_search
+    - mcp__playwright__browser_navigate
+    - mcp__playwright__browser_navigate_back
+    - mcp__playwright__browser_snapshot
+    - mcp__playwright__browser_find
+    - mcp__playwright__browser_take_screenshot
+    - mcp__playwright__browser_wait_for
+    - mcp__playwright__browser_tabs
+    - mcp__playwright__browser_resize
+    - mcp__playwright__browser_console_messages
+    - mcp__playwright__browser_network_requests
+    - mcp__playwright__browser_network_request
+    - mcp__playwright__browser_close
+  browser_act:
+    description: operate a headless browser like a person (click, type, fill and submit forms, select options, upload,
+      dialogs) for something that can only be done through a website's own UI and has no tool of its own. Last resort,
+      never the first choice when a Drive, calendar, inbox, contacts or site-admin tool covers it. Includes browser_read.
+    label: operate public web pages like a person
+    ask: 'operate a web page like a person'
+    synonyms:
+    - fill out the form
+    - click through the site
+    - log into the site
+    read: false
+    tools:
+    - mcp__playwright__browser_search
+    - mcp__playwright__browser_navigate
+    - mcp__playwright__browser_navigate_back
+    - mcp__playwright__browser_snapshot
+    - mcp__playwright__browser_find
+    - mcp__playwright__browser_take_screenshot
+    - mcp__playwright__browser_wait_for
+    - mcp__playwright__browser_tabs
+    - mcp__playwright__browser_resize
+    - mcp__playwright__browser_console_messages
+    - mcp__playwright__browser_network_requests
+    - mcp__playwright__browser_network_request
+    - mcp__playwright__browser_close
+    - mcp__playwright__browser_click
+    - mcp__playwright__browser_type
+    - mcp__playwright__browser_fill_form
+    - mcp__playwright__browser_select_option
+    - mcp__playwright__browser_press_key
+    - mcp__playwright__browser_hover
+    - mcp__playwright__browser_drag
+    - mcp__playwright__browser_drop
+    - mcp__playwright__browser_file_upload
+    - mcp__playwright__browser_handle_dialog
+    - mcp__playwright__browser_emulate_media
+  lakeside_instagram_read:
+    description: 'read Lakeside''s Instagram: account, recent posts, insights, audience; check a caption'
+    label: 'read Lakeside''s Instagram'
+    ask: 'read Lakeside''s Instagram'
+    synonyms:
+    - lakeside instagram
+    - the instagram account
+    read: true
+    server: lakeside-instagram
+    include:
+    - ig_account
+    - ig_recent_posts
+    - ig_check_caption
+    - ig_publish_limit
+    - ig_account_insights
+    - ig_post_insights
+    - ig_audience
+  lakeside_instagram_post:
+    description: stage and publish posts on Lakeside's Instagram (publishing is public and needs Robin's yes)
+    label: 'post to Lakeside''s Instagram'
+    ask: 'post to Lakeside''s Instagram'
+    synonyms:
+    - post on instagram
+    - publish on instagram
+    read: false
+    server: lakeside-instagram
+    include:
+    - ig_stage_post
+    - ig_publish_post
+  lakeside_linkedin_read:
+    description: read Lakeside's LinkedIn account and check post text
+    label: 'read Lakeside''s LinkedIn'
+    ask: 'read Lakeside''s LinkedIn'
+    synonyms:
+    - lakeside linkedin
+    - the linkedin account
+    read: true
+    server: lakeside-linkedin
+    include:
+    - li_account
+    - li_check_text
+  lakeside_linkedin_post:
+    description: stage, publish and delete posts on Lakeside's LinkedIn (publishing is public and needs Robin's yes)
+    label: 'post to Lakeside''s LinkedIn'
+    ask: 'post to Lakeside''s LinkedIn'
+    synonyms:
+    - post on linkedin
+    - publish on linkedin
+    read: false
+    server: lakeside-linkedin
+    include:
+    - li_stage_post
+    - li_publish_post
+    - li_delete_post
+  lakeside_analytics_read:
+    description: 'read Lakeside''s Google Analytics property configuration: dimensions, metrics, key events, streams,
+      retention, access'
+    label: 'read Lakeside''s website analytics'
+    ask: 'read Lakeside''s website analytics'
+    synonyms:
+    - lakeside analytics
+    - the analytics property
+    read: true
+    server: analytics-admin
+    include:
+    - ga_list_*
+    - ga_get_*
+  lakeside_analytics_write:
+    description: 'change Lakeside''s Google Analytics property: create, update, archive, delete, grant or revoke'
+    label: 'change Lakeside''s website analytics settings'
+    ask: 'change Lakeside''s website analytics settings'
+    synonyms:
+    - change the analytics
+    - edit the analytics property
+    read: false
+    server: analytics-admin
+    include:
+    - ga_*
+    exclude:
+    - ga_list_*
+    - ga_get_*
+  brightspace_read:
+    description: 'read Robin''s HVC Brightspace: courses, assignments, due dates, grades, announcements, quizzes,
+      discussions, content, notifications'
+    label: read your Brightspace courses and grades
+    ask: 'read your Brightspace courses and grades'
+    synonyms:
+    - my classes
+    - my grades
+    - my brightspace
+    read: true
+    server: brightspace
+    include:
+    - bs_list_*
+    - bs_get_*
+    - bs_my_*
+    - bs_whats_due
+    - bs_overdue_items
+    - bs_unread_counts
+    - bs_notifications
+    - bs_final_grade
+    - bs_quiz_attempts
+    - bs_assignment_feedback
+    - bs_content_*
+    - bs_course_overview
+    - bs_calendar_events
+    - bs_search_content
+    - bs_user_profile
+    - bs_whoami
+    - bs_auth_status
+    - bs_classlist
+    # The page itself (the connection refuses every quiz page): opening, reading, a screenshot.
+    - bs_browser_navigate
+    - bs_browser_snapshot
+    - bs_browser_screenshot
+    - bs_browser_wait_for
+  brightspace_act:
+    description: 'act in Robin''s HVC Brightspace: submit an assignment, post or reply in a discussion, mark complete,
+      create a calendar event, pin a course, dismiss an announcement (submitting and posting need Robin''s yes)'
+    label: act in Brightspace (submit, post, mark complete)
+    ask: 'act in Brightspace (submit, post, mark complete)'
+    synonyms:
+    - submit the assignment
+    - post in brightspace
+    read: false
+    server: brightspace
+    include:
+    - bs_submit_assignment
+    - bs_post_discussion
+    - bs_reply_discussion
+    - bs_mark_*
+    - bs_pin_course
+    - bs_dismiss_announcement
+    - bs_create_calendar_event
+    - bs_download_*
+    # Steps on a page. Pressing a Submit or confirmation control is refused to every run by code
+    # (callclass.lms_refusal); only the school routine's approved submit does that.
+    - bs_browser_click
+    - bs_browser_select
+    - bs_browser_fill
+    - bs_browser_type
+    - bs_browser_press
+    - bs_browser_hover
+    - bs_browser_back
+  coolify_read:
+    description: 'read the main Coolify: infrastructure overview, apps, services, databases, deployments, logs,
+      env var names, health, docs'
+    label: read the main Coolify
+    ask: 'check the main Coolify apps'
+    synonyms:
+    - the coolify
+    - night-owl coolify
+    read: true
+    server: coolify
+    include:
+    - get_*
+    - list_*
+    - diagnose_*
+    - find_issues
+    - projects
+    - environments
+    - logs
+    - application_logs
+    - deployment
+    - search_docs
+    - server_resources
+    - server_domains
+    - teams
+    - system
+    - tags
+    - storages
+    - scheduled_tasks
+    - database_backups
+    - validate_server
+  coolify_control:
+    description: 'change the main Coolify: deploy, restart, stop, start, redeploy, edit env vars (each needs
+      Robin''s yes)'
+    label: deploy and control the main Coolify
+    ask: 'deploy and control the main Coolify'
+    synonyms:
+    - deploy it
+    - restart the app
+    - redeploy coolify
+    read: false
+    server: coolify
+    include:
+    - deploy
+    - control
+    - restart_project_apps
+    - redeploy_project
+    - stop_all_apps
+    - bulk_env_update
+    - env_vars
+    - application
+    - database
+    - service
+  coolify_orbit_read:
+    description: 'read the Orbit Coolify instance: overview, apps, services, databases, deployments, logs, health'
+    label: read the Orbit Coolify
+    ask: 'check the Orbit Coolify apps'
+    synonyms:
+    - the orbit instance
+    - orbit coolify
+    read: true
+    server: coolify-orbit
+    include:
+    - get_*
+    - list_*
+    - diagnose_*
+    - find_issues
+    - projects
+    - environments
+    - logs
+    - application_logs
+    - deployment
+    - search_docs
+    - server_resources
+    - server_domains
+    - teams
+    - system
+    - tags
+    - storages
+    - scheduled_tasks
+    - database_backups
+    - validate_server
+  coolify_orbit_control:
+    description: 'change the Orbit Coolify instance: deploy, restart, stop, start, edit env vars (each needs Robin''s
+      yes)'
+    label: deploy and control the Orbit Coolify
+    ask: 'deploy and control the Orbit Coolify'
+    synonyms:
+    - deploy to orbit
+    - restart orbit
+    read: false
+    server: coolify-orbit
+    include:
+    - deploy
+    - control
+    - restart_project_apps
+    - redeploy_project
+    - stop_all_apps
+    - bulk_env_update
+    - env_vars
+    - application
+    - database
+    - service
+  pension_filings_read:
+    description: 'query the pension filings database (public Department of Labor Form 5500 data): search plans, read
+      one plan and its history, find service providers and their client plans, find lookalike plans, search plan
+      events and funds, map consultants, run a read-only SQL query'
+    label: query the pension filings database
+    ask: 'look up pension filings'
+    synonyms:
+    - pension filings
+    - the pension database
+    read: true
+    server: pension-filings
+    include:
+    - '*'
+  cobalt_read:
+    description: 'Cobalt Command (the Cobalt HQ pension-fund CRM for the Contoso growth mandate): pension funds ranked
+      by transition probability, recommended targets, fund contacts, signals, the outreach log, poaching/recruiting
+      records, prospect lists, tasks and the transition-manager call list. Read-only.'
+    label: look up Cobalt Command (the pension CRM)
+    ask: 'look up Cobalt Command'
+    synonyms:
+    - cobalt crm
+    - cobalt command
+    - pension crm
+    - bigdough
+    - cobaltiq
+    read: true
+    tools:
+    - mcp__cobalt-crm__crm_whoami
+    - mcp__cobalt-crm__crm_bigcobalt
+    - mcp__cobalt-crm__crm_cobaltiq
+    - mcp__cobalt-crm__crm_data_coverage
+    - mcp__cobalt-crm__crm_data_sources
+    - mcp__cobalt-crm__crm_export_outreach_log
+    - mcp__cobalt-crm__crm_export_targets
+    - mcp__cobalt-crm__crm_fund_filter_options
+    - mcp__cobalt-crm__crm_get_fund
+    - mcp__cobalt-crm__crm_get_fund_contacts
+    - mcp__cobalt-crm__crm_get_fund_outreach
+    - mcp__cobalt-crm__crm_get_fund_score
+    - mcp__cobalt-crm__crm_get_manager
+    - mcp__cobalt-crm__crm_get_manager_watch_funds
+    - mcp__cobalt-crm__crm_get_public_plan
+    - mcp__cobalt-crm__crm_get_signal
+    - mcp__cobalt-crm__crm_list_managers_watch
+    - mcp__cobalt-crm__crm_list_outreach_activities
+    - mcp__cobalt-crm__crm_list_sign_ins
+    - mcp__cobalt-crm__crm_list_targets
+    - mcp__cobalt-crm__crm_list_users
+    - mcp__cobalt-crm__crm_ibd_lanes
+    - mcp__cobalt-crm__crm_outreach_due
+    - mcp__cobalt-crm__crm_outreach_funds
+    - mcp__cobalt-crm__crm_outreach_options
+    - mcp__cobalt-crm__crm_prospects_export_list
+    - mcp__cobalt-crm__crm_prospects_get_list
+    - mcp__cobalt-crm__crm_prospects_get_person
+    - mcp__cobalt-crm__crm_prospects_list_firms
+    - mcp__cobalt-crm__crm_prospects_list_lists
+    - mcp__cobalt-crm__crm_prospects_list_people
+    - mcp__cobalt-crm__crm_prospects_options
+    - mcp__cobalt-crm__crm_prospects_plan_import
+    - mcp__cobalt-crm__crm_recruiting_export_list_sheet
+    - mcp__cobalt-crm__crm_recruiting_export_people
+    - mcp__cobalt-crm__crm_recruiting_get_list
+    - mcp__cobalt-crm__crm_recruiting_get_person
+    - mcp__cobalt-crm__crm_recruiting_get_rules
+    - mcp__cobalt-crm__crm_recruiting_list_activity
+    - mcp__cobalt-crm__crm_recruiting_list_lists
+    - mcp__cobalt-crm__crm_recruiting_list_people
+    - mcp__cobalt-crm__crm_recruiting_options
+    - mcp__cobalt-crm__crm_scoring_method
+    - mcp__cobalt-crm__crm_search_funds
+    - mcp__cobalt-crm__crm_search_managers
+    - mcp__cobalt-crm__crm_search_public_plans
+    - mcp__cobalt-crm__crm_search_signals
+    - mcp__cobalt-crm__crm_shared_outreach_entries
+    - mcp__cobalt-crm__crm_shared_outreach_get_target
+    - mcp__cobalt-crm__crm_shared_outreach_logger_counts
+    - mcp__cobalt-crm__crm_shared_outreach_options
+    - mcp__cobalt-crm__crm_shared_outreach_targets
+    - mcp__cobalt-crm__crm_tasks_activity
+    - mcp__cobalt-crm__crm_tasks_get
+    - mcp__cobalt-crm__crm_tasks_get_workstream
+    - mcp__cobalt-crm__crm_tasks_list
+    - mcp__cobalt-crm__crm_tasks_mine
+    - mcp__cobalt-crm__crm_tasks_no_workstream
+    - mcp__cobalt-crm__crm_tasks_options
+    - mcp__cobalt-crm__crm_tasks_overview
+    - mcp__cobalt-crm__crm_tm_call_list
+  cobalt_write:
+    description: 'Change Cobalt Command: log, edit or remove outreach activity; add or update CRM users; ingest
+      lead-gen; update or import prospects; add, update, remove or restore poaching/recruiting people, rules,
+      clearances, reviewers and verdicts; shared outreach entries and standing; post, update or action tasks;
+      the transition-manager call list. Needs Robin''s yes for anything that removes, restores or reverts a
+      record.'
+    label: change Cobalt Command (the pension CRM)
+    ask: 'change something in Cobalt Command'
+    synonyms:
+    - log outreach in cobalt
+    - update the cobalt crm
+    - edit the pension crm
+    read: false
+    tools:
+    - mcp__cobalt-crm__crm_add_user
+    - mcp__cobalt-crm__crm_update_user
+    - mcp__cobalt-crm__crm_ingest_leadgen
+    - mcp__cobalt-crm__crm_edit_outreach_activity
+    - mcp__cobalt-crm__crm_log_outreach_activity
+    - mcp__cobalt-crm__crm_remove_outreach_activity
+    - mcp__cobalt-crm__crm_set_outreach_status
+    - mcp__cobalt-crm__crm_prospects_import_file
+    - mcp__cobalt-crm__crm_prospects_remove_person
+    - mcp__cobalt-crm__crm_prospects_restore_person
+    - mcp__cobalt-crm__crm_prospects_update_field
+    - mcp__cobalt-crm__crm_prospects_update_list
+    - mcp__cobalt-crm__crm_prospects_update_segment
+    - mcp__cobalt-crm__crm_recruiting_add_clearance
+    - mcp__cobalt-crm__crm_recruiting_add_person
+    - mcp__cobalt-crm__crm_recruiting_add_reviewer
+    - mcp__cobalt-crm__crm_recruiting_add_rule
+    - mcp__cobalt-crm__crm_recruiting_import_file
+    - mcp__cobalt-crm__crm_recruiting_import_list
+    - mcp__cobalt-crm__crm_recruiting_log_contacts
+    - mcp__cobalt-crm__crm_recruiting_make_review_sheet
+    - mcp__cobalt-crm__crm_recruiting_record_list_verdict
+    - mcp__cobalt-crm__crm_recruiting_record_verdicts
+    - mcp__cobalt-crm__crm_recruiting_remove_clearance
+    - mcp__cobalt-crm__crm_recruiting_remove_contact
+    - mcp__cobalt-crm__crm_recruiting_remove_own_call
+    - mcp__cobalt-crm__crm_recruiting_remove_person
+    - mcp__cobalt-crm__crm_recruiting_remove_rule
+    - mcp__cobalt-crm__crm_recruiting_remove_verdict
+    - mcp__cobalt-crm__crm_recruiting_restore_clearance
+    - mcp__cobalt-crm__crm_recruiting_restore_contact
+    - mcp__cobalt-crm__crm_recruiting_restore_person
+    - mcp__cobalt-crm__crm_recruiting_restore_rule
+    - mcp__cobalt-crm__crm_recruiting_restore_verdict
+    - mcp__cobalt-crm__crm_recruiting_revert_change
+    - mcp__cobalt-crm__crm_recruiting_set_desk_reviewers
+    - mcp__cobalt-crm__crm_recruiting_set_desk_tip
+    - mcp__cobalt-crm__crm_recruiting_set_own_call
+    - mcp__cobalt-crm__crm_recruiting_set_stage
+    - mcp__cobalt-crm__crm_recruiting_update_list
+    - mcp__cobalt-crm__crm_recruiting_update_person
+    - mcp__cobalt-crm__crm_recruiting_update_reviewer
+    - mcp__cobalt-crm__crm_shared_outreach_add_entry
+    - mcp__cobalt-crm__crm_shared_outreach_remove_entry
+    - mcp__cobalt-crm__crm_shared_outreach_restore_entry
+    - mcp__cobalt-crm__crm_shared_outreach_set_standing
+    - mcp__cobalt-crm__crm_tasks_add_link
+    - mcp__cobalt-crm__crm_tasks_add_workstream
+    - mcp__cobalt-crm__crm_tasks_post
+    - mcp__cobalt-crm__crm_tasks_remove_link
+    - mcp__cobalt-crm__crm_tasks_revert_change
+    - mcp__cobalt-crm__crm_tasks_take_action
+    - mcp__cobalt-crm__crm_tasks_update
+    - mcp__cobalt-crm__crm_tasks_update_workstream
+    - mcp__cobalt-crm__crm_tm_call_list_add
+    - mcp__cobalt-crm__crm_tm_call_list_approve
+    - mcp__cobalt-crm__crm_tm_call_list_remove
+    - mcp__cobalt-crm__crm_tm_call_list_unapprove
+    - mcp__cobalt-crm__crm_people_add
+    - mcp__cobalt-crm__crm_people_update
+    - mcp__cobalt-crm__crm_people_log_contact
+    - mcp__cobalt-crm__crm_people_record_verdict
+    - mcp__cobalt-crm__crm_people_set_stage
+    - mcp__cobalt-crm__crm_people_remove
+    - mcp__cobalt-crm__crm_people_restore
+    - mcp__cobalt-crm__crm_people_import_rows
+    - mcp__cobalt-crm__crm_people_import_file
+  cobalt_people_read:
+    description: 'Cobalt Command''s people directory: look up a person, their role, desk, contact details, stage,
+      or whether they may be contacted. Confidential; gated by the token''s own view-people permission. Not
+      the fund, target or signal data (that is cobalt_read), and not a write (cobalt_write).'
+    label: look up a person in Cobalt Command's people directory
+    ask: 'look up a person in Cobalt Command'
+    synonyms:
+    - cobalt people
+    - cobalt contacts
+    - who is in cobalt
+    read: true
+    tools:
+    - mcp__cobalt-crm__crm_people_list
+    - mcp__cobalt-crm__crm_people_get
+    - mcp__cobalt-crm__crm_people_get_contacts
+    - mcp__cobalt-crm__crm_people_options
+  coolify_cobalt_read:
+    description: 'read the Cobalt HQ Coolify (Contoso/Cobalt deployments, separate from the main Coolify):
+      infrastructure overview, apps, services, databases, deployments, logs, env var names, health, docs'
+    label: read the Cobalt HQ Coolify
+    ask: 'check the Cobalt HQ Coolify apps'
+    synonyms:
+    - cobalt coolify
+    - contoso coolify
+    read: true
+    server: coolify-cobalt
+    include:
+    - get_*
+    - list_*
+    - diagnose_*
+    - find_issues
+    - projects
+    - environments
+    - logs
+    - application_logs
+    - deployment
+    - search_docs
+    - scheduled_tasks
+    - database_backups
+    - validate_server
+  coolify_cobalt_control:
+    description: 'change the Cobalt HQ Coolify: deploy, restart, stop, start, redeploy, edit env vars (each needs
+      Robin''s yes)'
+    label: deploy and control the Cobalt HQ Coolify
+    ask: 'deploy and control the Cobalt HQ Coolify'
+    synonyms:
+    - deploy on cobalt coolify
+    - restart a cobalt coolify app
+    read: false
+    server: coolify-cobalt
+    include:
+    - deploy
+    - control
+    - restart_project_apps
+    - redeploy_project
+    - stop_all_apps
+    - bulk_env_update
+    - env_vars
+    - application
+    - database
+  dol_read:
+    description: 'Form 5500 pension/benefit plan filings (US Department of Labor public data, local SQLite copy
+      on the server): plans, who advises and manages them (Schedule C), provider changes, lookalikes, consultant
+      map, transition prospects. Read-only. Data is 7-10 months old; state and city pension funds are not here.'
+    label: look up Form 5500 filings (dol-mcp)
+    ask: 'look up Form 5500 filings'
+    synonyms:
+    - dol mcp
+    - form 5500
+    - dol filings
+    read: true
+    tools:
+    - mcp__dol__dol_status
+    - mcp__dol__dol_search_plans
+    - mcp__dol__dol_get_plan
+    - mcp__dol__dol_search_providers
+    - mcp__dol__dol_provider_clients
+    - mcp__dol__dol_provider_changes
+    - mcp__dol__dol_lookalikes
+    - mcp__dol__dol_consultant_map
+    - mcp__dol__dol_transition_prospects
+  dol_sync:
+    description: 'Refresh the local Form 5500 SQLite copy from the Department of Labor''s public bulk data (downloads
+      a new filing year or forces a re-download).'
+    label: refresh the Form 5500 local data
+    ask: 'refresh the Form 5500 data'
+    synonyms:
+    - sync dol data
+    - resync form 5500
+    read: false
+    tools:
+    - mcp__dol__dol_sync
+  cobalt_github_read:
+    description: "Cobalt HQ's GitHub organization only (Cobalt-HQ): list repos, read one repo, pull requests,
+      issues, Actions workflow runs and their status, and deployments. The cobalt-github-read server hardcodes
+      the Cobalt-HQ owner in every request path and refuses a repo argument naming any other owner, so it
+      cannot reach Robin's personal GitHub account or any other org. No write, merge, close, or dispatch tool
+      exists here."
+    label: check status in the Cobalt HQ GitHub org
+    ask: "check Cobalt HQ's GitHub (repos, PRs, issues, CI, deployments)"
+    synonyms:
+    - cobalt github
+    - cobalt repos
+    - cobalt hq github
+    - cobalt pull requests
+    - cobalt ci status
+    - cobalt actions
+    - cobalt deployments
+    read: true
+    tools:
+    - mcp__github-cobalt__gh_list_repos
+    - mcp__github-cobalt__gh_get_repo
+    - mcp__github-cobalt__gh_list_pull_requests
+    - mcp__github-cobalt__gh_get_pull_request
+    - mcp__github-cobalt__gh_list_issues
+    - mcp__github-cobalt__gh_list_workflow_runs
+    - mcp__github-cobalt__gh_get_workflow_run
+    - mcp__github-cobalt__gh_list_deployments
+    - mcp__github-cobalt__gh_get_deployment_statuses
+  cobalt_vercel_read:
+    description: "The Cobalt HQ Vercel team (cobalt-hq-a1b2c3d4) only: list projects, read one project, list
+      deployments (filterable by project and readyState), read one deployment's status, summarize a deployment's
+      build/runtime log (counts by event type plus the last few error lines, not the raw log), and list domains.
+      The cobalt-vercel-read server hardcodes teamId=cobalt-hq-a1b2c3d4 on every request, so it cannot reach any
+      other Vercel team or Robin's personal account. No redeploy, cancel, promote, rollback, or env-write tool
+      exists here."
+    label: check status on the Cobalt HQ Vercel team
+    ask: "check Cobalt HQ's Vercel (projects, deployments, logs, domains)"
+    synonyms:
+    - cobalt vercel
+    - cobalt deployments
+    - cobalt hq vercel
+    - vercel status
+    - deployment status
+    read: true
+    tools:
+    - mcp__vercel-cobalt__vercel_list_projects
+    - mcp__vercel-cobalt__vercel_get_project
+    - mcp__vercel-cobalt__vercel_list_deployments
+    - mcp__vercel-cobalt__vercel_get_deployment
+    - mcp__vercel-cobalt__vercel_get_deployment_log_summary
+    - mcp__vercel-cobalt__vercel_list_domains
+  crew_brain_read:
+    description: "search and read the Bright Ventures brain, the startup's shared team memory (facts the team and its agents saved, with who added each). Read-only. Not Blatbot's own memory of conversations, not the vault."
+    label: search the Bright Ventures brain
+    ask: search the Bright Ventures brain
+    synonyms:
+    - bright ventures
+    - do brain
+    - team brain
+    - startup brain
+    read: true
+    tools:
+    - mcp__crew-brain__search_memory
+    - mcp__crew-brain__recent_memories
+  crew_brain_write:
+    description: "add a memory to the Bright Ventures brain, the startup's shared team memory. Adds only; cannot change or delete what is there. Saved as added by Blatbot."
+    label: save to the Bright Ventures brain
+    ask: save to the Bright Ventures brain
+    synonyms:
+    - remember this for the team
+    - add to the do brain
+    read: false
+    tools:
+    - mcp__crew-brain__add_memory
+  cobalt_google_read:
+    description: 'read Robin''s Cobalt HQ Google account: Gmail, Calendar, Drive, Docs, Sheets; no sending or editing. Robin''s own requests only; never granted to anyone else.'
+    label: 'read your Cobalt email, calendar and Drive'
+    ask: 'read your Cobalt email, calendar and Drive'
+    synonyms: ['my cobalt email', 'cobalt inbox', 'cobalt drive', 'cobalt calendar']
+    read: true
+    owner_only: true
+    server: cobalt-google
+    include: ['search_*', 'get_*', 'list_*', 'query_freebusy', 'inspect_*', 'read_*', 'check_*', 'debug_*']
+  cobalt_google_write:
+    description: 'change Robin''s Cobalt HQ Google account: send or draft Gmail, labels and filters, create or edit calendar events, Docs, Sheets and Drive files and their sharing. Robin''s own requests only; never granted to anyone else.'
+    label: 'send Cobalt email and edit Cobalt Drive and calendar'
+    ask: 'send Cobalt email and edit Cobalt Drive and calendar'
+    synonyms: ['email from my cobalt account', 'cobalt calendar invite']
+    read: false
+    owner_only: true
+    server: cobalt-google
+    include: ['*']
+    exclude: ['search_*', 'get_*', 'list_*', 'query_freebusy', 'inspect_*', 'read_*', 'check_*', 'debug_*', 'start_google_auth']
+  granola_read:
+    description: 'search and read Contoso Capital Granola meeting notes, summaries and transcripts. Robin''s own requests only; never granted to anyone else.'
+    label: 'read your Granola meeting notes'
+    ask: 'read your Granola meeting notes'
+    synonyms: ['granola', 'meeting notes', 'what was said in the meeting', 'meeting transcript']
+    read: true
+    owner_only: true
+    server: granola
+    include: ['get_*', 'list_*', 'search_*']
+  granola_write:
+    description: 'change Granola: folders, meeting titles, private notes and summaries, notes from a transcript. Robin''s own requests only; never granted to anyone else.'
+    label: 'edit your Granola notes'
+    ask: 'edit your Granola notes'
+    synonyms: ['add to granola folder', 'update the meeting summary']
+    read: false
+    owner_only: true
+    server: granola
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'sign_out', 'share_meeting']
+  brightpath_legal_read:
+    description: 'search and read Brightpath''s raw legal source text and evaluate its draft O-1A rule sets (unapproved drafts, must be routed to an attorney). Robin''s own requests only; never granted to anyone else.'
+    label: 'look up Brightpath''s legal sources'
+    ask: 'look up Brightpath''s legal sources'
+    synonyms: ['brightpath legal', 'legal sources', 'o-1a rules']
+    read: true
+    owner_only: true
+    server: brightpath-legal
+    include: ['*']
+  brightpath_uscis_read:
+    description: 'look up USCIS regulations, visa category rules, form requirements, processing times, Policy Manual sections and BIA decisions (Brightpath''s USCIS reference). Robin''s own requests only; never granted to anyone else.'
+    label: 'look up USCIS rules'
+    ask: 'look up USCIS rules'
+    synonyms: ['uscis', 'policy manual', 'processing time', 'bia decision', 'visa rules']
+    read: true
+    owner_only: true
+    server: brightpath-uscis
+    include: ['*']
+  cobaltiq_read:
+    description: 'search and read CobaltIQ investment intelligence: funds, holdings, managers, people, securities, public pensions. Read-only. Robin''s own requests only; never granted to anyone else.'
+    label: 'look up CobaltIQ'
+    ask: 'look up CobaltIQ'
+    synonyms: ['cobaltiq', '13f holdings', 'fund holdings', 'form adv']
+    read: true
+    owner_only: true
+    server: cobaltiq
+    include: ['*']
+  auth0_read:
+    description: 'read the Cobalt Dugout Auth0 tenant: applications, APIs, actions, forms, login logs. Robin''s own requests only; never granted to anyone else.'
+    label: 'read the Auth0 tenant'
+    ask: 'read the Auth0 tenant'
+    synonyms: ['auth0', 'login logs', 'auth0 app']
+    read: true
+    owner_only: true
+    server: auth0
+    include: ['auth0_list_*', 'auth0_get_*']
+  auth0_write:
+    description: 'change the Cobalt Dugout Auth0 tenant: create or update applications, APIs, actions, forms, grants; deploy an action (needs Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change the Auth0 tenant'
+    ask: 'change the Auth0 tenant'
+    synonyms: ['update auth0', 'deploy the auth0 action']
+    read: false
+    owner_only: true
+    server: auth0
+    include: ['*']
+    exclude: ['auth0_list_*', 'auth0_get_*', 'auth0_save_credentials_to_file']
+  aws_read:
+    description: 'AWS documentation, skills, regions and regional availability, task status. No access to account resources. Robin''s own requests only; never granted to anyone else.'
+    label: 'look up AWS documentation'
+    ask: 'look up AWS documentation'
+    synonyms: ['aws docs', 'aws region']
+    read: true
+    owner_only: true
+    server: aws-mcp
+    include: ['*_search_documentation', '*_read_documentation', '*_retrieve_skill', '*_list_regions', '*_get_regional_availability', '*_get_tasks']
+  aws_write:
+    description: 'run AWS API scripts against Robin''s AWS projects (read or change resources) and make S3 presigned URLs; every script needs Robin''s yes. Robin''s own requests only; never granted to anyone else.'
+    label: 'work in your AWS account'
+    ask: 'work in your AWS account'
+    synonyms: ['my aws', 's3 bucket', 'lambda', 'aws resources']
+    read: false
+    owner_only: true
+    server: aws-mcp
+    include: ['*_run_script', '*_get_presigned_url']
+  cobalt_operators_read:
+    description: 'read the Cobalt Dugout operator console: firms, firm roles, sign-in settings, overview. Robin''s own requests only; never granted to anyone else.'
+    label: 'read the Dugout operator console'
+    ask: 'read the Dugout operator console'
+    synonyms: ['dugout firms', 'operator console']
+    read: true
+    owner_only: true
+    server: cobalt-operators
+    include: ['whoami', 'overview', 'list_*', 'get_*']
+  cobalt_operators_write:
+    description: 'change the Cobalt Dugout operator console: create or update firms, role defaults, sign-in settings, invite people, add admins, activate or deactivate people, set up CRM and graph (sign-in and activation changes need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change Dugout firms'
+    ask: 'change Dugout firms'
+    synonyms: ['create a firm', 'invite to dugout', 'add a dugout admin']
+    read: false
+    owner_only: true
+    server: cobalt-operators
+    include: ['*']
+    exclude: ['whoami', 'overview', 'list_*', 'get_*']
+  cobalt_dugout_read:
+    description: 'read Cobalt Dugout as the demo firm user Jordan Ames (MD, admin): deals, pipeline, CRM records, email threads, meetings, library, today. Robin''s own requests only; never granted to anyone else.'
+    label: 'read Cobalt Dugout (the demo firm user Jordan Ames (MD, admin))'
+    ask: 'read Cobalt Dugout (the demo firm user Jordan Ames (MD, admin))'
+    synonyms: ['dugout', 'dugout deals', 'dugout crm']
+    read: true
+    owner_only: true
+    server: cobalt-dugout
+    include: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages']
+  cobalt_dugout_write:
+    description: 'change Cobalt Dugout as the demo firm user Jordan Ames (MD, admin): deals, CRM records, notes, tasks, decks, models, campaigns, email (sends and anything that removes or schedules a campaign need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change Cobalt Dugout (the demo firm user Jordan Ames (MD, admin))'
+    ask: 'change Cobalt Dugout (the demo firm user Jordan Ames (MD, admin))'
+    synonyms: ['update the deal', 'build a deck in dugout', 'add to the dugout crm']
+    read: false
+    owner_only: true
+    server: cobalt-dugout
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages', 'login', 'auto_login', 'demo_login', 'view_as', 'mint_token', 'revoke_*']
+  cobalt_dugout_contoso_read:
+    description: 'read Cobalt Dugout as the Contoso firm user Contoso Dev (admin): deals, pipeline, CRM records, email threads, meetings, library, today. Robin''s own requests only; never granted to anyone else.'
+    label: 'read Cobalt Dugout (the Contoso firm user Contoso Dev (admin))'
+    ask: 'read Cobalt Dugout (the Contoso firm user Contoso Dev (admin))'
+    synonyms: ['dugout contoso', 'dugout deals', 'dugout crm']
+    read: true
+    owner_only: true
+    server: cobalt-dugout-contoso
+    include: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages']
+  cobalt_dugout_contoso_write:
+    description: 'change Cobalt Dugout as the Contoso firm user Contoso Dev (admin): deals, CRM records, notes, tasks, decks, models, campaigns, email (sends and anything that removes or schedules a campaign need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change Cobalt Dugout (the Contoso firm user Contoso Dev (admin))'
+    ask: 'change Cobalt Dugout (the Contoso firm user Contoso Dev (admin))'
+    synonyms: ['update the deal', 'build a deck in dugout', 'add to the dugout crm']
+    read: false
+    owner_only: true
+    server: cobalt-dugout-contoso
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'crm_get_*', 'crm_list_*', 'crm_records', 'crm_record', 'crm_record_context', 'crm_record_timeline', 'crm_record_emails', 'crm_record_calendar', 'crm_overview', 'crm_metadata', 'gateway_status', 'backend_health', 'my_*', 'today', 'today_news', 'deal_context', 'deal_facts', 'deal_emails', 'library_get', 'library_search', 'memory_search', 'meeting_summary', 'meeting_notes', 'company_lookup', 'person_lookup', 'calendar', 'calendar_day', 'intelligence_*', 'source_list', 'source_get', 'source_search', 'source_messages', 'login', 'auto_login', 'demo_login', 'view_as', 'mint_token', 'revoke_*']
+  treg_read:
+    description: 'search the treg catalog, read a tool''s price and parameters, check the credit balance and earlier call results. Robin''s own requests only; never granted to anyone else.'
+    label: 'look in the treg catalog'
+    ask: 'look in the treg catalog'
+    synonyms: ['treg', 'treg balance']
+    read: true
+    owner_only: true
+    server: treg
+    include: ['catalog_search', 'catalog_get', 'balance', 'my_tools', 'resources_list', 'call_result']
+  treg_write:
+    description: 'call a treg tool (spends credits), request a catalog addition, rate or mark results. Robin''s own requests only; never granted to anyone else.'
+    label: 'run a treg tool'
+    ask: 'run a treg tool'
+    synonyms: ['use treg', 'generate an image with treg', 'enrich with treg']
+    read: false
+    owner_only: true
+    server: treg
+    include: ['call', 'call_media', 'catalog_request', 'feedback', 'review', 'mark', 'compare']
+  runpod_read:
+    description: 'read Robin''s RunPod account: pods, endpoints, jobs, volumes, templates, capacity, billing, docs. Robin''s own requests only; never granted to anyone else.'
+    label: 'check RunPod'
+    ask: 'check RunPod'
+    synonyms: ['runpod', 'my pods', 'gpu pod', 'runpod billing']
+    read: true
+    owner_only: true
+    server: runpod
+    include: ['list-*', 'get-*', 'endpoint-health', 'stream-*', 'search-*', 'lookup-concept', 'read-guide', 'describe-tool', 'read_journal']
+  runpod_write:
+    description: 'change Robin''s RunPod account: create, update, start, stop or delete pods, endpoints, volumes, templates, secrets; run jobs (costs money; deletes and stops need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change RunPod'
+    ask: 'change RunPod'
+    synonyms: ['start a pod', 'stop the pod', 'deploy to runpod']
+    read: false
+    owner_only: true
+    server: runpod
+    include: ['*']
+    exclude: ['list-*', 'get-*', 'endpoint-health', 'stream-*', 'search-*', 'lookup-concept', 'read-guide', 'describe-tool', 'read_journal', 'report_feedback', 'save_to_journal', 'ask_question']
+  quickbooks_read:
+    description: 'read the Even Keel Motor Freight QuickBooks: monthly and TTM P&L, balance sheet, debt schedule, EBITDA bridge, revenue by customer, any report, account registers. Read-only. Robin''s own requests only; never granted to anyone else.'
+    label: 'read the Even Keel QuickBooks'
+    ask: 'read the Even Keel QuickBooks'
+    synonyms: ['quickbooks', 'even keel financials', 'halden p&l']
+    read: true
+    owner_only: true
+    server: quickbooks
+    include: ['fp_*', 'qb_list_*', 'qb_run_report', 'qb_export_report', 'qb_read_table', 'qb_auth_status', 'qb_account_register', 'qb_goto', 'qb_navigate', 'qb_switch_company']
+  apollo_read:
+    description: 'search and read Apollo: people and companies, contacts, accounts, deals, sequences and their messages, calls, tasks, usage. Robin''s own requests only; never granted to anyone else.'
+    label: 'look up Apollo'
+    ask: 'look up Apollo'
+    synonyms: ['apollo', 'apollo contacts', 'apollo sequence']
+    read: true
+    owner_only: true
+    server: apollo
+    include: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task']
+  apollo_write:
+    description: 'change Apollo: create or update contacts, accounts, deals, labels, tasks, sequences; enrich (spends credits); add people to or approve a sequence and send emails (needs Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change Apollo'
+    ask: 'change Apollo'
+    synonyms: ['add to apollo', 'enrich in apollo', 'add to the sequence']
+    read: false
+    owner_only: true
+    server: apollo
+    include: ['*']
+    exclude: ['apollo_*_search', 'apollo_*_show', 'apollo_*_index', 'apollo_users_api_profile', 'apollo_usage_stats_*', 'apollo_contacts_activity_history', 'apollo_conversations_get_*', 'apollo_emailer_messages_get_content', 'apollo_emailer_campaigns_step_content', 'apollo_emailer_campaigns_activity_feed', 'apollo_organizations_lookup', 'apollo_organizations_job_postings', 'apollo_webhook_result_show', 'apollo_context_center_show*', 'apollo_contacts_find_potential_duplicate', 'apollo_agent_poll_task', 'apollo_survey_submit', 'apollo_feedback_log', 'apollo_agent_connect_mailbox']
+  linear_read:
+    description: 'read Linear: issues, projects, cycles, documents, comments, teams, users, releases, notifications. Robin''s own requests only; never granted to anyone else.'
+    label: 'read Linear'
+    ask: 'read Linear'
+    synonyms: ['linear', 'linear issues', 'linear project']
+    read: true
+    owner_only: true
+    server: linear
+    include: ['get_*', 'list_*', 'search_*', 'whoami', 'extract_images']
+  linear_write:
+    description: 'change Linear: create or update issues, comments, projects, documents, labels, milestones, releases, status updates (deletes, retires and merges need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change Linear'
+    ask: 'change Linear'
+    synonyms: ['make a linear issue', 'update the linear ticket']
+    read: false
+    owner_only: true
+    server: linear
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'whoami', 'extract_images']
+  dropbox_read:
+    description: 'search and read the Contoso Advisors Dropbox: files, folders, Paper docs, shared links, file requests, Dropbox Sign requests. Robin''s own requests only; never granted to anyone else.'
+    label: 'read the Dropbox'
+    ask: 'read the Dropbox'
+    synonyms: ['dropbox', 'contoso dropbox', 'dropbox file']
+    read: true
+    owner_only: true
+    server: dropbox
+    include: ['search', 'fetch', 'list_*', 'get_*', 'file_preview', 'who_am_i', 'download_link', 'check_job_status', 'paper_read_document', 'paper_list_recent_docs', 'paper_get_doc_history', 'sign_list_*', 'sign_download_*']
+  dropbox_write:
+    description: 'change the Contoso Advisors Dropbox: create files and folders, copy, move, delete, share links, file requests, edit Paper docs, draft or cancel Dropbox Sign requests and send reminders (deletes, cancels and sends need Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change the Dropbox'
+    ask: 'change the Dropbox'
+    synonyms: ['save to dropbox', 'share the dropbox file']
+    read: false
+    owner_only: true
+    server: dropbox
+    include: ['*']
+    exclude: ['search', 'fetch', 'list_*', 'get_*', 'file_preview', 'who_am_i', 'download_link', 'check_job_status', 'paper_read_document', 'paper_list_recent_docs', 'paper_get_doc_history', 'sign_list_*', 'sign_download_*', 'client_log_proxy']
+  github_personal_read:
+    description: 'read GitHub as Robin: repos, files, commits, branches, issues, pull requests, releases, code search. Robin''s own requests only; never granted to anyone else.'
+    label: 'read your GitHub'
+    ask: 'read your GitHub'
+    synonyms: ['my github', 'github issue', 'pull request', 'my repo']
+    read: true
+    owner_only: true
+    server: github
+    include: ['get_*', 'list_*', 'search_*', 'issue_read', 'pull_request_read', 'ui_get']
+  github_personal_write:
+    description: 'change GitHub as Robin: issues, comments, branches, files, pull requests and reviews; merge or delete (needs Robin''s yes). Robin''s own requests only; never granted to anyone else.'
+    label: 'change your GitHub'
+    ask: 'change your GitHub'
+    synonyms: ['open a pr', 'comment on the issue', 'merge the pr']
+    read: false
+    owner_only: true
+    server: github
+    include: ['*']
+    exclude: ['get_*', 'list_*', 'search_*', 'issue_read', 'pull_request_read', 'ui_get']
+  code_change:
+    description: 'change code in any repo Robin''s GitHub reaches (his repos and every org he belongs to): a coding
+      agent makes and tests the change and opens a PR; the merge waits for Robin''s yes. Robin''s own asks get it
+      automatically; never granted to anyone else.'
+    label: 'change code in your repos'
+    ask: 'change code in your repos'
+    synonyms: ['change the code', 'fix the app', 'update the repo', 'add to the member list']
+    read: false
+    owner_only: true
+    explicit_only: true
+    tools:
+    - mcp__host__change_code
+  lakeside_code_change:
+    description: 'ask for a code change in the Lakeside repos (the lakeside-hvc GitHub org: the Lakeside Quant app, its API
+      and the Lakeside site): a coding agent makes and tests it and opens a PR, and the merge waits for Robin''s yes.
+      Not any other org, not merging.'
+    label: 'change code in the Lakeside repos (merge waits for Robin)'
+    ask: 'change code in the Lakeside repos'
+    synonyms: ['lakeside quant app', 'tradewind tail web', 'lakeside quant api']
+    read: false
+    repo_owners: ['lakeside-hvc']
+    tools:
+    - mcp__host__change_code
+  lakeside_analytics_reports:
+    description: 'run Google Analytics reports on the Lakeside Group at HVC property: traffic, realtime, funnels,
+      conversions, key events, custom dimensions, Google Ads links. Read-only.'
+    label: run Lakeside website traffic reports
+    ask: run Lakeside website traffic reports
+    synonyms: ['lakeside website traffic', 'site visitors', 'analytics report']
+    read: true
+    server: analytics-mcp
+    include: ['*']

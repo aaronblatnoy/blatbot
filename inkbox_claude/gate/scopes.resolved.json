@@ -1,0 +1,13 @@
+{
+ "host": {
+  "mcp__host__connection_add": "Local host capability.",
+  "mcp__host__connection_test": "Local host capability.",
+  "mcp__host__connections_list": "Local host capability.",
+  "mcp__host__disconnect_connection": "Local host capability.",
+  "mcp__host__memory_search": "Local host capability.",
+  "mcp__host__post_stored_file": "Local host capability.",
+  "mcp__host__read_stored_file": "Local host capability.",
+  "mcp__host__search_stored_files": "Local host capability.",
+  "mcp__host__telegram_send": "Send one message from the owner's own Telegram account. Owner-only; requires confirmation of the exact message."
+ }
+}

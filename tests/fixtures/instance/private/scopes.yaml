@@ -1,0 +1,57 @@
+# Words of gate/scopes.py that belong to this instance's owner: where each of his connections acts,
+# tool-name prefixes of his own servers, and the purpose lines of his own tools. Templates:
+# {ORG_ACCOUNT} and {OWNER_ACCOUNT} come from GATE_ORG_GOOGLE_ACCOUNT / GATE_OWNER_GOOGLE_ACCOUNT.
+server_home:
+  lakeside-admin: 'the Lakeside at HVC WEBSITE ADMIN (the club''s own site: its board list with positions and bios, events, members, settings, contact-form submissions, newsletter signups)'
+  lkba-admin: 'the LKBA WEBSITE ADMIN (the Marlow Business Association''s own site: board list with positions and bios, events, members, settings, contact-form submissions, newsletter signups)'
+  lakeside-drive: 'Lakeside''s GOOGLE WORKSPACE ({ORG_ACCOUNT}: the club''s Drive, Sheets, Docs, Forms, Gmail, calendar)'
+  marlow-drive: 'ROBIN''s OWN HVC MARLOW GOOGLE ACCOUNT ({OWNER_ACCOUNT}: his personal calendar, Gmail and Drive, not the club''s)'
+  lakeside-instagram: Lakeside's INSTAGRAM account
+  lakeside-linkedin: Lakeside's LINKEDIN page
+  analytics-admin: Lakeside's GOOGLE ANALYTICS property (website traffic configuration)
+  brightspace: 'ROBIN''s HVC BRIGHTSPACE (the university course site: his courses, assignments, grades, discussions)'
+  coolify: 'the NIGHT-OWL COOLIFY (Robin''s self-hosted PaaS: deployed apps, services, databases, deployments, logs)'
+  coolify-orbit: the ORBIT COOLIFY instance (a second self-hosted PaaS)
+tool_prefixes:
+- lakeside_
+- lkba_
+tool_purpose:
+  mcp__host__claude_session_send: 'PASS ROBIN''S MESSAGE INTO ONE OF HIS LIVE CLAUDE CODE SESSIONS (Mac or night-owl) as its next message: ''tell the session that ...'', ''tell that claude ...'', ''pass this to the brightpath session''. session = id prefix or words that pick out one open session; message = his words as given, nothing added. Says whether it was delivered and why not. Robin only.'
+  mcp__host__change_mac_work: CHANGE A DECK, DOCUMENT OR SHEET ROBIN MADE WITH CLAUDE ON HIS MAC from his bare words ('tighten slide 4 on the deck', 'make the OPMG deck punchier') and have the new version and a preview texted to him when the session is done. Pass instruction = his words exactly; it finds the file and the session itself. Robin only.
+  mcp__host__get_mac_work: 'GET A DECK OR FILE ROBIN MADE WITH CLAUDE ON HIS MAC, as it is, fetched with a slide preview, to attach with send_message files=[...]: ''circulate the deck'', ''send the group the Tradewind deck''. Look here before saying a deck is not in Drive. Robin only.'
+  mcp__host__code_list: 'LIST ROBIN''S BRIGHTPATH CODE: the repositories, or the files under a folder of one (frontend, backend, ui, legal, seaside, website). Start here to find where something lives. Read-only.'
+  mcp__host__code_search: SEARCH ROBIN'S BRIGHTPATH CODE for lines containing a text (a component, function, class, error message); omit repo for every repository. Read-only.
+  mcp__host__code_read: READ ONE FILE OF ROBIN'S BRIGHTPATH CODE by the path code_list or code_search printed, a range of lines at a time. Read-only.
+  mcp__host__code_log: 'RECENT COMMITS IN ROBIN''S BRIGHTPATH CODE, optionally only those touching one path: what changed lately and when. Read-only.'
+  mcp__playwright__browser_search: 'SEARCH THE PUBLIC WEB (last resort for facts that live OUTSIDE Robin''s own systems): a person''s LinkedIn or employer, an outside organization''s leadership, an article, a public page. Not for anything that lives in Lakeside/LKBA sheets, forms, rosters, calendars or inboxes; use those tools first.'
+  mcp__lakeside-drive__search_drive_files: 'FIND A FILE in Lakeside Drive by name or words: sheets, docs, forms, folders. Returns names and ids. Use before opening anything whose id is unknown.'
+  mcp__lakeside-drive__list_drive_items: LIST the files inside one Drive folder by folder id.
+  mcp__lakeside-drive__list_spreadsheets: LIST recent spreadsheets in Lakeside Drive with their ids.
+  mcp__lakeside-drive__get_spreadsheet_info: 'SHEET STRUCTURE: the tabs of a spreadsheet, their names and row/column counts, by spreadsheet id. Answers ''how many rows''.'
+  mcp__lakeside-drive__read_sheet_values: 'READ A SHEET''S CELLS: the rows of a spreadsheet tab (a roster, responses, a tracker) by spreadsheet id and range.'
+  mcp__lakeside-drive__get_drive_file_content: 'READ A WHOLE NON-SPREADSHEET FILE''S text by file id (a doc, a PDF). NEVER for a spreadsheet or a form: read_sheet_values and list_form_responses give those as rows; this would return an unreadable export.'
+  mcp__lakeside-drive__get_doc_content: READ A GOOGLE DOC's text by document id.
+  mcp__lakeside-drive__search_docs: FIND A GOOGLE DOC by words in its name.
+  mcp__lakeside-drive__get_form: 'FORM DEFINITION: a Google Form''s title, questions and settings, by form id.'
+  mcp__lakeside-drive__list_form_responses: 'WHO ANSWERED A FORM: every response to a Google Form (respondent email, answers, time), by form id. Answers ''who filled it out'', ''who has not responded''.'
+  mcp__lakeside-drive__get_form_response: ONE FORM RESPONSE in full, by form id and response id.
+  mcp__lakeside-drive__get_events: 'Lakeside CALENDAR EVENTS: list or search events on the Lakeside calendar (a query word, a date range, or an event id). Returns titles, times, attendees, ids.'
+  mcp__lakeside-drive__list_calendars: WHICH CALENDARS the Lakeside account has and their ids (needed before get_events on a non-primary calendar).
+  mcp__lakeside-drive__manage_event: CREATE, UPDATE or DELETE an event on the Lakeside calendar.
+  mcp__lakeside-drive__search_gmail_messages: 'SEARCH THE Lakeside INBOX: find emails by sender, words, or date (Gmail search syntax). Returns message ids and headers. Use to find someone''s email address or what they sent.'
+  mcp__lakeside-drive__get_gmail_message_content: READ ONE EMAIL in the Lakeside inbox in full, by message id.
+  mcp__lakeside-drive__get_gmail_thread_content: READ A WHOLE EMAIL THREAD in the Lakeside inbox, by thread id.
+  mcp__lakeside-drive__send_gmail_message: SEND AN EMAIL from the Lakeside account to someone else.
+  mcp__marlow-drive__get_events: 'ROBIN''S MARLOW CALENDAR: list or search his events (a query word, a date range). Returns titles, times, ids.'
+  mcp__marlow-drive__list_calendars: WHICH CALENDARS Robin's Marlow account has and their ids.
+  mcp__marlow-drive__manage_event: CREATE, UPDATE or DELETE an event on Robin's Marlow calendar.
+  mcp__marlow-drive__search_gmail_messages: 'SEARCH ROBIN''S MARLOW INBOX: find emails by sender, words, or date. Returns message ids and headers.'
+  mcp__marlow-drive__get_gmail_message_content: READ ONE EMAIL in Robin's Marlow inbox in full, by message id.
+  mcp__marlow-drive__send_gmail_message: SEND AN EMAIL from Robin's Marlow account to someone else.
+  mcp__lakeside-admin__lakeside_list_board_members: 'Lakeside BOARD ROSTER from the website: every board member with name, title, email, bio.'
+  mcp__lakeside-admin__lakeside_list_members: 'Lakeside MEMBER ROSTER from the website: club members with names and emails.'
+  mcp__lakeside-admin__lakeside_list_events: Lakeside EVENTS listed on the website.
+  mcp__lakeside-admin__lakeside_list_site_config: 'Lakeside WEBSITE SETTINGS: application open/closed, deadlines, labels.'
+  mcp__lkba-admin__lkba_list_board_members: 'LKBA BOARD ROSTER from the website: every board member with name, title, email, bio.'
+  mcp__lkba-admin__lkba_list_events: LKBA EVENTS listed on the website.
+  mcp__lkba-admin__lkba_list_upcoming_events: LKBA UPCOMING EVENTS on the website.

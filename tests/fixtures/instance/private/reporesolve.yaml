@@ -1,0 +1,8 @@
+aliases:
+- names:
+  - cobalt-crm
+  - cobalt-crm.robinvale.workers.dev
+  repos:
+  - Cobalt-HQ/cobalt-hq-crm-frontend
+  - Cobalt-HQ/cobalt-hq-crm-backend
+  - Cobalt-HQ/cobalt-hq-crm-mcp
