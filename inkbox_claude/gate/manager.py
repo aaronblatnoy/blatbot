@@ -8041,6 +8041,11 @@ class GateSessionManager:
             if (after.status or {}).get("sent_under_rule"):
                 return ""          # sent under an always rule: its notice said so and the run goes on
             return "I need your yes before I change anything; I have texted you what it is."
+        from . import steplimit
+        if steplimit.applies(req, status):
+            # Out of steps, or stopped on a repeated call: one card, Keep going / Stop here (gate/steplimit.py).
+            await steplimit.hold(self, req, status, session)
+            return ""
         ok = bool(status.get("ok"))
         if ok:
             await draftcopy.after_run(self, req, status)    # a paused send his yes let go on: its saved draft to Trash
