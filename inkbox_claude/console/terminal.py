@@ -247,6 +247,9 @@ def _prepare_files(inst: Dict[str, Any]) -> Dict[str, str]:
         "set -g default-terminal tmux-256color\n"
         "set -ga terminal-overrides ',xterm-256color:RGB'\n"
         "set -as terminal-features ',xterm-256color:hyperlinks'\n"
+        # Copy keys in the shell (a sign-in screen's "c to copy") reach the page as OSC 52.
+        "set -g set-clipboard on\n"
+        "set -as terminal-features ',xterm-256color:clipboard'\n"
         "set -g allow-passthrough off\n"
         "set -g update-environment ''\n", encoding="utf-8")
     return {"bin": str(bin_dir), "rc": str(rc), "conf": str(conf)}
