@@ -250,12 +250,16 @@ def test_a_file_worker_runs_on_the_model_too(monkeypatch):
 
 def test_the_limit_is_read_with_its_model_and_reset():
     one = agentmodel.limit_in(LIMIT_TEXT)
-    assert one == {'model': 'fable', 'reset': 'Dec 18, 1pm', 'raw': LIMIT_TEXT}
+    assert one == {'model': 'fable', 'what': 'fable', 'reset': 'Dec 18, 1pm', 'raw': LIMIT_TEXT}
     assert agentmodel.limit_in('\x1b[1mYou’ve hit your Opus limit • resets 3:10pm (America/New_York)\x1b[0m')[
         'reset'] == '3:10pm (America/New_York)'
-    assert agentmodel.limit_in("You've hit your usage limit · resets Dec 18, 1pm", ran_on='fable')['model'] == 'fable'
-    assert agentmodel.limit_in("You've hit your weekly limit", ran_on='opus') == {
-        'model': 'opus', 'reset': '', 'raw': "You've hit your weekly limit"}
+    # The account's own limit names no model: it is every model's.
+    assert agentmodel.limit_in("You've hit your usage limit · resets Dec 18, 1pm", ran_on='fable')['model'] == ''
+    real = "You've hit your weekly limit · resets Dec 18, 3am (America/New_York)"
+    assert agentmodel.limit_in(real) == {'model': '', 'what': 'weekly', 'reset': 'Dec 18, 3am (America/New_York)',
+                                         'raw': real}
+    assert agentmodel.limit_line('', 'Dec 18, 3am (America/New_York)', 'weekly') == (
+        'Weekly limit reached, resets Dec 18, 3am (America/New_York)')
     assert agentmodel.limit_in('All done. Tests pass.') is None
     assert agentmodel.limit_in("the user said they've hit a limit") is None
 
@@ -263,6 +267,10 @@ def test_the_limit_is_read_with_its_model_and_reset():
 def test_the_limit_in_one_plain_line():
     assert agentmodel.limit_line('fable', 'Dec 18, 1pm') == 'Fable limit reached, resets Dec 18, 1pm'
     assert agentmodel.limit_line('fable', '') == 'Fable limit reached'
+
+
+def test_the_accounts_own_weekly_limit_says_so_and_offers_no_other_model():
+    assert agentmodel.buttons(7, {'model': '', 'what': 'weekly', 'reset': 'Dec 18, 3am'}) == []
 
 
 def test_a_limit_on_the_main_model_has_nothing_to_switch_to(monkeypatch):
