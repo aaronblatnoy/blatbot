@@ -43,6 +43,7 @@ from . import pages
 from . import schedrun
 from . import wording
 from . import closingline
+from . import steplimit
 from . import permhook
 from . import workactions
 from .. import imagememory
@@ -952,6 +953,11 @@ class Executor:
                 return PermissionResultDeny(message=runguard.refusal(req.id), interrupt=True)
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
+            repeated = repeat_watch.hook_output(tool_name, input_data or {})
+            if repeated:
+                # The same call over and over (gate/steplimit.py), on the path without hooks.
+                return PermissionResultDeny(message=repeated["hookSpecificOutput"]["permissionDecisionReason"],
+                                            interrupt=bool(repeat_watch.stopped))
             if tool_name in (workactions.START_WORK, workactions.START_AGENT):
                 try:
                     decision, reason, kind = permhook.decide_unjudged(
@@ -1335,6 +1341,23 @@ class Executor:
         if stop_hooks:
             hooks = dict(hooks or {})
             hooks["Stop"] = [HookMatcher(matcher=None, hooks=stop_hooks)]
+        # The same call with the same arguments over and over: one nudge, then the run stops (gate/steplimit.py).
+        repeat_watch = steplimit.RepeatWatch()
+
+        async def repeat_hook(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+            try:
+                out = repeat_watch.hook_output(str(input_data.get("tool_name") or ""), input_data.get("tool_input") or {})
+            except Exception as exc:  # noqa: BLE001 - the watch is a guard, never a reason to fail a call
+                logger.warning("[gate] #%s repeat check failed: %s", req.id, exc)
+                return {}
+            if out:
+                logger.info("[gate] #%s %s on a repeated %s call", req.id,
+                            "stopped" if repeat_watch.stopped else "nudged", str(input_data.get("tool_name") or ""))
+            return out
+
+        if native_defer:
+            hooks = dict(hooks or {})
+            hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[repeat_hook])]
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,
@@ -1350,7 +1373,7 @@ class Executor:
             resume=saved_session,
             can_use_tool=can_use,
             hooks=hooks,
-            max_turns=30,
+            max_turns=steplimit.MAX_TURNS,
             # The SDK's default is 1 MB per message from the CLI; one large tool result
             # (a page snapshot, a slide deck, a long listing) is bigger than that and
             # killed the whole run with a JSON decode error.
@@ -1555,6 +1578,11 @@ class Executor:
                 "finished_at": finished_at,
                 "cost_usd": getattr(result, "total_cost_usd", None) if result is not None else None,
             }
+            stopped_early = steplimit.reason_of(result, repeat_watch)
+            if stopped_early:
+                # Out of turns, or stopped on a repeated call: the owner is asked Keep going / Stop here.
+                out["step_limit"] = stopped_early
+                out["ok"] = False
             if outcome_log.get("proof"):
                 out["proof"] = outcome_log["proof"]
             if closing_state.get("held"):

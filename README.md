@@ -176,6 +176,7 @@ A request runs in Claude Code with only the tools of its granted scopes, in its 
 - **Paused for a yes.** A tool call outside what the person may do parks the session as a deferred call. My `#N yes`, minutes or days later, resumes that same session where it stopped, with everything it had already gathered.
 - **Sets its own timers.** Long or multi-step work calls `set_followup`, which puts a timer back into the inbox to fire a new run on the same task with the scopes already approved.
 - **Ends one of three ways.** `send_message` (on the surface it was asked on, else the one that person uses), `nothing_to_send`, or `ask_owner`, which parks the run the same way a permission does and resumes on my answer.
+- **Stops early and asks once** (`gate/steplimit.py`). A run has at most 30 steps. The run's tool hook also watches for the same tool called with the same arguments again and again: the fifth identical call in a row is refused once, with a nudge into the run that names the call; the next time the run repeats a call that many times after its nudge, the call is refused and the run ends there. Either way its session is kept and I get one card, a headline and two buttons: `Keep going on <request> — 30 steps used` (or `— same step repeated`) with **Keep going** and **Stop here**. Keep going resumes that exact session (a fresh run when the session is too old to resume); Stop here ends the request where it is. A schedule's run, a follow-up's check, a goal's step, a feed or a prepared action reports through its own path instead.
 
 ### Replies to me
 

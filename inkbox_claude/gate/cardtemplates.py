@@ -168,6 +168,10 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
               "revised": "\", revised\" after your edit"}, "Allow"),
     Template("start", ("{request}",), {"request": "your request's name"}, "Go", words="none",
              buttons=START_BUTTONS),
+    # --- a run that stopped early (gate/steplimit.py) ---------------------------------------------
+    Template("step limit", ("Keep going on {work} — {why}", "Keep going on {work}"),
+             {"work": "the request's name", "why": "30 steps used / same step repeated"}, "Keep going",
+             words="none", buttons=("{verb}", "Stop here")),
 )}
 
 # A generic call's yes button: its action as one of these words; any other action is "Run".

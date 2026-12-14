@@ -79,6 +79,13 @@ async def tap(manager, tap):
         manager.store.set_setting(used, "1")
         await manager.schedules.decide(req.id, action == "yes")
         done = True
+    elif kind == "follow" and action in ("keep", "stop"):
+        # Keep going / Stop here on a run that stopped early (gate/steplimit.py).
+        from . import steplimit
+        if not steplimit.waiting(req):
+            return await dead("Already handled.", "already", _gone(kind, rid, data))
+        manager.store.set_setting(used, "1")
+        done = await steplimit.decide(manager, req, action)
     elif kind == "which":
         if req.state != "pending":
             return await dead("Already handled.", "already", _gone(kind, rid, data))
