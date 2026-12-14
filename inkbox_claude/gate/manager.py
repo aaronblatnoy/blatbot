@@ -3643,6 +3643,14 @@ class GateSessionManager:
         (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
         meta = dict(meta or {})
         is_owner = self._is_owner_target(target, meta)
+        from . import secretsend
+        if (not is_owner or meta.get("_build_proof")) and secretsend.found(text):
+            # A key, token or password never goes out in a message (gate/secretsend.py). Build proof to him has
+            # it masked; a message to anyone else is held for him with it masked, and only that can go.
+            if is_owner:
+                text = secretsend.mask(text)
+            else:
+                return await self._hold_secret(target, text, mode, meta, chat_id=chat_id, kind=kind)
         if is_owner:
             from . import ownerdelivery
             quota = self.executor.quota_state() if hasattr(self.executor, "quota_state") else {}
@@ -4589,6 +4597,26 @@ class GateSessionManager:
             return "someone"
         return address
 
+    async def _hold_secret(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
+                           chat_id: str = "", kind: str = "reply") -> Any:
+        """A message to someone else that carries a secret (gate/secretsend.py): held for his yes with the
+        value masked, so his yes sends only the masked words. With no request behind it there is nothing to
+        hold it on: it is not sent, and he sees it masked."""
+        from . import secretsend
+        masked = secretsend.mask(text)
+        meta = secretsend.mask(dict(meta or {}))
+        rid = runguard.current() or meta.get("_request_id") or meta.get("ask_request_id")
+        origin = self.store.get_request(int(rid)) if rid else None
+        label = self._recipient_label(target, meta)
+        logger.warning("[gate] a %s message to %s carried a secret; %s", mode, label,
+                       f"held for {_OWNER_FIRST} masked" if origin is not None else "not sent")
+        if origin is not None:
+            await self.hold_message(origin, target, masked, mode, meta, chat_id=chat_id, kind=kind)
+            return HELD_FOR_OWNER
+        await self.send_to_approver(held_message_card({"label": label, "text": masked, "mode": mode}), kind="approval",
+                                    exact=True)
+        return None
+
     async def hold_message(self, origin: Request, target: str, text: str, mode: str,
                            meta: Dict[str, Any], *, chat_id: str = "", kind: str = "reply") -> Request:
         """Park one outbound message as its own pending request and show the owner exactly what
@@ -5260,6 +5288,11 @@ class GateSessionManager:
         stored, and text the owner what it is. '#N yes' performs that one call."""
         c = status["confirm"]
         status.pop("sent_under_rule", None)     # set again only when a send rule lets this one go
+        from . import secretsend
+        if secretsend.found(c.get("args") or {}):
+            # A key, token or password in a held call: the card, a saved draft and the call that runs after his
+            # yes all carry it masked (the run's own resumed call is masked in executor's hook too).
+            c = status["confirm"] = {**c, "args": secretsend.mask(c.get("args") or {}), "secret_masked": True}
         from . import codework
         if c.get("tool") == codework.MERGE_TOOL:
             # The coding agent's PR is open; the merge is the one write, asked in the first person.
@@ -5351,8 +5384,8 @@ class GateSessionManager:
         try:
             from . import alwaysrules, askcard, prepare
             c = status.get("confirm") or {}
-            if not c.get("tool") or req.schedule_id:
-                return None
+            if not c.get("tool") or req.schedule_id or c.get("secret_masked"):
+                return None     # a call that carried a key, token or password always asks (gate/secretsend.py)
             if any(status.get(k) for k in ("suggestion_id", "owner_deferral", "confirm_start", "held_message",
                                            "admin_hold", "access_request", "school", "ask", "goal_ask")):
                 return None

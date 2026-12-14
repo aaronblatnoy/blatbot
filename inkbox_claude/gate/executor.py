@@ -44,6 +44,7 @@ from . import schedrun
 from . import wording
 from . import closingline
 from . import steplimit
+from . import secretsend
 from . import permhook
 from . import workactions
 from .. import imagememory
@@ -953,6 +954,12 @@ class Executor:
                 return PermissionResultDeny(message=runguard.refusal(req.id), interrupt=True)
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
+            if secretsend.found(input_data or {}) and secretsend.reaches_others(
+                    tool_name, input_data or {}, lambda recips: all(_is_owner_handle(r, self.protected) for r in recips)):
+                # Nothing can be held on this path: a message to someone else with a key in it is refused (gate/secretsend.py).
+                denied_steps.append({"tool": tool_name, "args": secretsend.mask(dict(input_data or {})), "ok": False,
+                                     "denied": "secret"})
+                return PermissionResultDeny(message=secretsend.REFUSED)
             repeated = repeat_watch.hook_output(tool_name, input_data or {})
             if repeated:
                 # The same call over and over (gate/steplimit.py), on the path without hooks.
@@ -1074,6 +1081,11 @@ class Executor:
         # Changes made without asking in a task the owner started (callclass STEP), named in the result.
         owner_steps: Optional[List[Dict[str, Any]]] = [] if not (prepare_run or feed_run or req.schedule_id) else None
 
+        def _secret_masked(result: Dict[str, Any], name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+            # An allowed message to someone else goes out with no key, token or password in it (gate/secretsend.py).
+            return secretsend.hook_result(result, name, args,
+                                          lambda recips: all(_is_owner_handle(r, self.protected) for r in recips))
+
         async def permission_hook(input_data: Dict[str, Any], tool_use_id: str, context: Any):
             nonlocal native_defer
             name = str(input_data.get("tool_name") or "")
@@ -1097,7 +1109,7 @@ class Executor:
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
                                              "denied": f"{_OWNER_FIRST} refused"})
-                    return signature.hook_result(permhook.hook_result(decision, reason), name, args)
+                    return _secret_masked(signature.hook_result(permhook.hook_result(decision, reason), name, args), name, args)
                 decision, reason, kind = permhook.decide(
                     req, name, args, allowed_set, from_owner=from_owner,
                     protected=self.protected, manager=self.manager,
@@ -1131,7 +1143,7 @@ class Executor:
                             owner_steps.append({"tool": name, "kind": verdict.kind, "why": verdict.why})
                     if _out(name, args):
                         runguard.record_sent(f"{name.split('__')[-1]} to {', '.join(_recips(args)) or 'unknown'}", req.id)
-                return signature.hook_result(permhook.hook_result(decision, reason), name, args)
+                return _secret_masked(signature.hook_result(permhook.hook_result(decision, reason), name, args), name, args)
             except Exception as exc:
                 logger.warning("[gate] #%s permission hook failed: %s", req.id, exc)
                 if prepare_run or name in (workactions.START_WORK, workactions.START_AGENT):

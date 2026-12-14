@@ -5,7 +5,7 @@ from __future__ import annotations
 from inkbox_claude.instance import ASSISTANT as _ASSISTANT, ASSISTANT_UPPER as _ASSISTANT_UPPER, ASSISTANT_EMAIL as _ASSISTANT_EMAIL, SERVER_NAME as _SERVER_NAME, OWNER_FIRST as _OWNER_FIRST  # noqa: F401
 import logging
 import os
-from typing import Any, Dict, Iterable
+from typing import Any, Dict, Iterable, Optional
 
 from .jevagent import is_destructive, is_outbound_message, recipients_of
 from .scopes import blocks_requester_send, scope_for_tool
@@ -135,6 +135,22 @@ def _ordinary(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str],
     allowed_set = set(allowed)
     if name in HARNESS_TOOLS:
         return "allow", "", ""
+    kept = _secret_kept_out(req, name, args, owner_handle, protected)
+    if kept and kept[0] == "deny":
+        return kept         # refused before anything else could keep the call (a prepared hold stores it)
+    decision = _ordinary_checks(req, name, args, allowed_set, from_owner=from_owner, protected=protected,
+                                manager=manager, confirm_sends=confirm_sends, owner_handle=owner_handle,
+                                read_dirs=read_dirs)
+    if kept and decision[0] != "deny":
+        return kept         # it would have run, or been asked plainly: asked, and shown masked (secretsend.py)
+    return decision
+
+
+def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set, *,
+                     from_owner: bool, protected: list[str], manager: Any,
+                     confirm_sends: bool, owner_handle: Any,
+                     read_dirs: Iterable[str] = ()) -> tuple[str, str, str]:
+    """_ordinary's rules, in order, before the outgoing secret check."""
     lms = callclass.lms_refusal(name, args)
     if lms:
         # Only the school routine's approved submit presses Submit in the LMS (gate/schoolwork.py),
@@ -369,6 +385,29 @@ def _ordinary(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str],
         return "defer", "Checking this access before continuing.", "access"
     return decide_step(req, name, args, from_owner=from_owner, protected=protected, manager=manager,
                        confirm_sends=confirm_sends, owner_handle=owner_handle)
+
+
+def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: Any,
+                     protected: Any) -> Optional[tuple[str, str, str]]:
+    """A message to someone else that carries a key, token or password (gate/secretsend.py): held for
+    the owner, shown masked, whatever else would have let it run (a refusal still refuses it); refused
+    where nothing can be held. Build proof to the owner is refused only when it carries one.
+    send_message is held masked where it is sent (manager._send). None for every other call."""
+    from . import proof, secretsend
+    if name == proof.TOOL:
+        return ("deny", secretsend.PROOF_REFUSED, "secret") if secretsend.found(args) else None
+    if name == outcomes.SEND_TOOL or not secretsend.found(args):
+        return None
+
+    def owner_only(recips: list) -> bool:
+        return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
+    if not secretsend.reaches_others(name, args, owner_only):
+        return None
+    status = getattr(req, "status", None) or {}
+    logger.warning("[permhook] #%s %s carries a secret", getattr(req, "id", "?"), callclass.short_name(name))
+    if "prepare" in status or status.get("feed_source"):
+        return "deny", secretsend.REFUSED, "secret"
+    return "defer", secretsend.hold_reason(_OWNER_FIRST), "send"
 
 
 def decide_unjudged(*args: Any, **kwargs: Any) -> tuple[str, str, str]:
