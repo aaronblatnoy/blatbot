@@ -356,9 +356,9 @@ def test_local_memory_store_and_privacy(tmp_path, monkeypatch):
 def test_default_agent_is_claude_code_with_its_own_login(root):
     row = instances.create("Agent Default", runner=FakeSystemd(), wait_s=1)
     env = _env(root, "agent-default")
-    assert row["agent"] == "claude_code" and row["model"] == "sonnet" and row["signin"] == "claude"
-    assert env["GATE_AGENT"] == "claude_code" and env["GATE_EXECUTOR"] == "claude" and env["CLAUDE_MODEL"] == "sonnet"
-    assert env["GATE_FAST_MODEL"] == "sonnet" and "DEEPSEEK_MODEL" not in env
+    assert row["agent"] == "claude_code" and row["model"] == "opus" and row["signin"] == "claude"
+    assert env["GATE_AGENT"] == "claude_code" and env["GATE_EXECUTOR"] == "claude" and env["CLAUDE_MODEL"] == "opus"
+    assert env["GATE_FAST_MODEL"] == "opus" and "DEEPSEEK_MODEL" not in env
     assert row["login_command"].endswith("instance login agent-default") and row["missing"] == []
 
 

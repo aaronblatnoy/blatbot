@@ -2141,8 +2141,9 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
             return kind, {"repo": who, "change": joined + [concrete], "edited": mark}
         if kind == "agent":
             target = cleantext.clean_text(str(args.get("repo") or args.get("target") or "").strip())
+            from . import agentmodel
             return kind, {"target": target, "work": first_sentence(str(args.get("brief") or "").strip()),
-                          "edited": mark}
+                          "model": agentmodel.mark(args.get("model")), "edited": mark}
         if kind == "school":
             return kind, {"work": fields[0] if fields else "", "course": who,
                           "due": [", ".join(fields[1:n]) for n in range(len(fields), 1, -1)], "edited": mark}

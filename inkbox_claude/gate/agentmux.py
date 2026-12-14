@@ -48,12 +48,22 @@ logger = logging.getLogger(__name__)
 START_TIMEOUT_S = 120.0
 QUIET_S = 180.0          # a turn ended without the RESULT/FAILED line: done after this long quiet
 SETTLE_S = 15.0          # a turn ended with the line: done after this long with nothing new
+LIMIT_QUIET_S = 10.0     # a screen that shows the usage limit counts once nothing has moved for this long
 _RESULT_RE = re.compile(r"^\s*`*\s*(?:RESULT|FAILED)\s*:", re.I | re.M)
 _MARK = "@agentmux_dir"
 
 
 class AgentMuxError(RuntimeError):
     """A coding agent's tmux session could not be started; the message says why, plainly."""
+
+
+class UsageLimit(AgentMuxError):
+    """The agent CLI answered that the account has hit this model's usage limit (gate/agentmodel.py). `limit`
+    is {"model", "reset", "raw"}; nothing ran."""
+
+    def __init__(self, limit: Dict[str, str]):
+        self.limit = dict(limit)
+        super().__init__(str(limit.get("raw") or "the usage limit was reached"))
 
 
 # ---------------------------------------------------------------------------
@@ -406,6 +416,8 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
         raise AgentMuxError(f"{len(ours)} agent sessions are already running (the cap is {cap()})")
     meta = {**(info or {}), "name": name, "dir": str(_folder(name)), "cwd": str(cwd), "mode": mode, "default": default,
             "session_id": str(uuid.uuid4()), "started_at": time.time(), "state": "starting", "kind": "code"}
+    if model:
+        meta["model"] = model
     from . import profilehold
     if connections is None:
         connections = profilehold.connections_for(" ".join([str((info or {}).get("title") or ""),
@@ -444,6 +456,12 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
             _mark(meta, "failed")
             raise AgentMuxError(f"the agent exited before it started{': ' + tail if tail else ''}")
         screen = await asyncio.to_thread(capture, name, 40)
+        from . import agentmodel
+        limit = agentmodel.limit_in(screen, str(meta.get("model") or ""), screen=True)
+        if limit:
+            await asyncio.to_thread(kill, name)
+            _mark(meta, "failed")
+            raise UsageLimit(limit)
         if not answered and re.search(r"trust this folder", screen, re.I):
             # The folder's trust mark was lost: the same answer a person would give, once.
             await asyncio.to_thread(_tmux, "send-keys", "-t", f"={name}:", "Down")
@@ -475,20 +493,43 @@ def resumable(meta: Optional[Dict[str, Any]]) -> bool:
     return bool(_pane(meta["name"])) or any(e.get("event") == "stop" for e in events(meta["name"]))
 
 
+def _limit_stop(meta: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """The usage limit the session's own screen shows, only once it has gone quiet: the CLI answers with the
+    limit and waits, while anything an agent prints along its work keeps the transcript moving."""
+    from . import agentmodel
+    if state_of(meta)["quiet"] < LIMIT_QUIET_S:
+        return None
+    return agentmodel.limit_in(capture(meta["name"], 14), str(meta.get("model") or ""), screen=True)
+
+
 async def wait(meta: Dict[str, Any], *, timeout: float, poll: float = 3.0) -> Dict[str, Any]:
     """Until the run is over or past its limit (counted from the session's start, so a restart does
-    not extend it). Returns {"final": its last words, "how": ..., "timed_out": bool}."""
+    not extend it). Returns {"final": its last words, "how": ..., "timed_out": bool, "limit": the usage
+    limit it stopped on, when it did}."""
+    from . import agentmodel
     deadline = float(meta.get("started_at") or time.time()) + timeout
+    limit: Optional[Dict[str, str]] = None
     while True:
         how = await asyncio.to_thread(done, meta)
         if how:
+            break
+        limit = await asyncio.to_thread(_limit_stop, meta)
+        if limit:
+            how = "limit"
             break
         if time.time() >= deadline:
             how = "timeout"
             break
         await asyncio.sleep(poll)
     final = await asyncio.to_thread(final_words, meta)
-    return {"final": final, "how": how, "timed_out": how == "timeout"}
+    if (not limit and len(final.strip()) <= 400 and how != "timeout" and not _RESULT_RE.search(final)
+            and agentmodel.limit_in(final, screen=True) and final.strip().lower().startswith(("you've hit", "you\u2019ve hit"))):
+        # The CLI's own answer is the whole of what it said (a report that finished with a RESULT line, or
+        # that quotes the words, is not one).
+        limit = agentmodel.limit_in(final, str(meta.get("model") or ""), screen=True)
+    if not limit and how == "exited":
+        limit = agentmodel.limit_in(await asyncio.to_thread(capture, meta["name"], 14), str(meta.get("model") or ""), screen=True)
+    return {"final": final, "how": how, "timed_out": how == "timeout", "limit": limit}
 
 
 def _stop_agent(name: str) -> None:

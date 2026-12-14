@@ -27,9 +27,12 @@ START_WORK_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
 START_AGENT_DESCRIPTION = (
     "Propose starting an agent for a concrete task. ALWAYS held for the owner's exact yes. "
     "With repo it runs the normal dev workflow with a checked PR; without repo it makes files. "
-    "After calling, end with nothing_to_send; nothing starts before approval.")
+    "After calling, end with nothing_to_send; nothing starts before approval. Give model only when the "
+    "owner named one for this agent (fable, opus, sonnet, haiku, or a full id such as claude-fable-5-2); "
+    "otherwise leave it out and the agent runs on the main model.")
 START_AGENT_SCHEMA = {"type": "object", "required": ["brief"], "properties": {
-    "brief": {"type": "string"}, "repo": {"type": "string"}}, "additionalProperties": False}
+    "brief": {"type": "string"}, "repo": {"type": "string"}, "model": {"type": "string"}},
+    "additionalProperties": False}
 
 
 def dev_available() -> bool:
@@ -72,7 +75,7 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
         # A launch with no brief (the brief put under another name) is a card that says nothing he
         # can judge ("Build a task" over a reply line, 2026-12-14) and an agent that cannot start:
         # refused, so the run makes the call again with its brief.
-        wrong = sorted(k for k in args if k not in ("brief", "repo"))
+        wrong = sorted(k for k in args if k not in ("brief", "repo", "model"))
         return ("Not held: start_agent takes the whole brief as brief" +
                 (f", not {', '.join(wrong)}" if wrong else "") + ". Make the call again with brief.")
     repo = str(args.get("repo") or "").strip()
@@ -88,6 +91,9 @@ def hold_agent(manager: Any, req: Any, args: dict) -> str:
         if not res.ok:
             return reporesolve.ask_text(res, repo)
         args["repo"] = res.slug
+    # The model this agent runs on is decided here, in code (gate/agentmodel.py), and shown on the card.
+    from . import agentmodel
+    args["model"] = agentmodel.decide(manager, fresh, args.get("model"))
     saved = dict(fresh.status or {})
     if not saved.get("confirm"):
         saved["confirm"] = {"tool": START_AGENT, "args": args, "kind": "agent", "about": []}
@@ -362,8 +368,11 @@ async def send_files(manager: Any, text: str, files: list[str], **kwargs: Any) -
 async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
     """Called only after an atomic claim of an owner-confirmed exact call."""
     from . import workers
+    from . import agentmodel
     brief = str(args.get("brief") or "").strip()
     repo = str(args.get("repo") or "").strip()
+    # The model decided when the call was held; a call held before models were chosen runs on the main model.
+    model = agentmodel.normalize(args.get("model")) or agentmodel.default_model()
     if not brief or not agent_available(repo or False):
         return {"ok": False, "error": "The agent system is unavailable."}
     if repo:
@@ -376,6 +385,7 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         ask = devwork.match(f"dev {res.slug}: {brief}")
         if ask is None:
             return {"ok": False, "error": "Invalid repository or task."}
+        ask.model = model
         # The generated repo prefix must not count as permission to touch that product's repos.
         original = (req.status or {}).get("prepare", {}).get("item") or {}
         owner_text = req.original_message or ""
@@ -387,12 +397,19 @@ async def perform_agent(manager: Any, req: Any, args: dict) -> dict:
         manager.store.set_state(req.id, "running", status={**(req.status or {}),
             "build_started": True, "code": {"repo": res.slug, "state": "running"}})
         result = await devwork.run(ask, req_id=req.id)
+        if result.limit:
+            return {"ok": False, "error": result.error, "summary": "", "files": [],
+                    "limit": {**result.limit, "via": "agent"}}
         line = result.line() + (f" (tmux {result.session})" if result.session and result.ok else "")
         return {"ok": result.ok, "summary": line, "error": result.error, "files": [], "proof": getattr(result, "proof", None) or {}}
-    work = workers.prepare(brief)
+    work = workers.prepare(brief, model=model)
     saved = {**(req.status or {}), "agent_work": work.as_dict()}
     manager.store.set_state(req.id, "running", status=saved)
     result = await workers.start("", work_id=work.id)
+    limit = None if result.ok else agentmodel.limit_in(result.error, model)
+    if limit:
+        return {"ok": False, "error": agentmodel.run_line(limit), "summary": "", "files": [],
+                "limit": {**limit, "via": "agent"}}
     summary = " ".join((result.summary or "Finished the files.").split())[:350] if result.ok else ""
     return {"ok": result.ok, "summary": summary,
             "error": result.error, "files": result.files, "agent_work": result.as_dict()}
