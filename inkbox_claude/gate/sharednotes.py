@@ -336,8 +336,12 @@ async def _fetch(url: str) -> Tuple[int, str, str]:
     timeout = aiohttp.ClientTimeout(total=FETCH_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": AGENT}) as s:
         async with s.get(url, allow_redirects=False) as r:
-            body = (await r.content.read(PAGE_MAX_BYTES)).decode("utf-8", "replace")
-            return r.status, str(r.headers.get("Location") or ""), body
+            raw = bytearray()
+            async for chunk in r.content.iter_chunked(65536):     # the whole page (one read returns one chunk)
+                raw += chunk
+                if len(raw) >= PAGE_MAX_BYTES:
+                    break
+            return r.status, str(r.headers.get("Location") or ""), bytes(raw).decode("utf-8", "replace")
 
 
 async def doc_of(link: str, fetch: Fetcher) -> str:
@@ -466,9 +470,11 @@ async def read(store: Any, link: str, now: float, call: Caller, fetch: Fetcher) 
             return note, "granola"
     elif not (text.lstrip().startswith("{") and "not_found" in text):
         raise RuntimeError("unrecognized answer from the notes connection")
-    status, _, page = await fetch(f"https://{HOST}/d/{doc_id}")
+    status, location, page = await fetch(f"https://{HOST}/d/{doc_id}")
     if status == 404:
         raise Unread("the note no longer exists")
+    if status in (301, 302, 303, 307, 308) and "/login" in (location or ""):
+        raise Unread("the note opens only for people signed in to Granola")
     if status != 200:
         raise Unread(f"the shared page did not open (HTTP {status})")
     return page_note(page, doc_id), "page"
