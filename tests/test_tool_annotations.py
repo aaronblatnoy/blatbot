@@ -24,25 +24,31 @@ def owner_handle(value, protected):
 
 
 class FakeStore:
+    def __init__(self, group=False):
+        self.group = group
+
     def settings(self):
         return {}
 
     def get_request(self, _rid):
         return None
 
+    def thread_route(self, _chat):
+        return {"meta": {"conversation_kind": "group", "group_title": "Team room"} if self.group else {}}
+
 
 class FakeManager:
-    def __init__(self, owner=True):
-        self.store = FakeStore()
+    def __init__(self, owner=True, group=False):
+        self.store = FakeStore(group)
         self.owner = owner
 
     def _asked_by_owner(self, _req):
         return self.owner
 
 
-def req():
-    return SimpleNamespace(id=7, status={}, schedule_id=None, chat_id="owner", scopes=[], mode="telegram",
-                           sender="telegram:1", prompt="", original_message="", summary="")
+def req(status=None, schedule_id=None):
+    return SimpleNamespace(id=7, status=dict(status or {}), schedule_id=schedule_id, chat_id="owner", scopes=[],
+                           mode="telegram", sender="telegram:1", prompt="", original_message="", summary="")
 
 
 @pytest.fixture
@@ -52,9 +58,10 @@ def hints(monkeypatch):
     return table
 
 
-def decide(name, args, *, from_owner=True):
-    return permhook.decide(req(), name, args, [name], from_owner=from_owner, protected=[OWNER],
-                           manager=FakeManager(owner=from_owner), confirm_sends=True, owner_handle=owner_handle)
+def decide(name, args, *, from_owner=True, group=False, status=None, schedule_id=None):
+    return permhook.decide(req(status, schedule_id), name, args, [name], from_owner=from_owner, protected=[OWNER],
+                           manager=FakeManager(owner=from_owner, group=group), confirm_sends=True,
+                           owner_handle=owner_handle)
 
 
 # ---- reading the hints ---------------------------------------------------------------------------
@@ -99,18 +106,49 @@ def test_a_sync_keeps_what_an_unreached_server_had(tmp_path, monkeypatch):
 
 # ---- a destructive hint always holds -------------------------------------------------------------
 
-def test_a_destructive_hint_holds_a_call_whose_name_reads(hints):
+def test_a_destructive_hint_holds_a_call_whose_name_reads_in_others_and_background_work(hints):
     hints["mcp__crm__list_people"] = DESTRUCTIVE
     v = callclass.classify("mcp__crm__list_people", {})
     assert v.cls == HELD and v.kind == "marked"
-    assert decide("mcp__crm__list_people", {})[0] == "defer"
     assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
+    assert decide("mcp__crm__list_people", {}, group=True)[0] == "defer"
+    assert decide("mcp__crm__list_people", {}, schedule_id=3)[0] == "defer"
+    # The owner's own request runs as it did before marks were read (2026-12-14: "Only others' and background").
+    assert decide("mcp__crm__list_people", {}) == ("allow", "", "")
 
 
-def test_a_destructive_hint_holds_a_step_in_the_owners_own_task(hints):
+def test_a_destructive_hint_never_holds_a_step_in_the_owners_own_task(hints):
     hints["mcp__crm__update_note"] = DESTRUCTIVE
     assert callclass.classify("mcp__crm__update_note", {}, hints={}).cls == STEP
-    assert decide("mcp__crm__update_note", {})[0] == "defer"
+    assert decide("mcp__crm__update_note", {}) == ("allow", "", "")
+    # Asked in a group, it is work done for the people there: held.
+    assert decide("mcp__crm__update_note", {}, group=True)[0] == "defer"
+
+
+@pytest.mark.parametrize("status", [{"suggestion_id": 4}, {"followup_id": 2}, {"goal_id": 1}, {"goal_proposal": 1}])
+def test_a_destructive_hint_holds_proactive_work_the_owner_started(hints, status):
+    hints["mcp__crm__update_note"] = DESTRUCTIVE
+    assert decide("mcp__crm__update_note", {}, status=status)[0] == "defer"
+
+
+def test_marks_apply_when_who_it_is_for_cannot_be_told(hints):
+    hints["mcp__crm__update_note"] = DESTRUCTIVE
+
+    class Broken(FakeStore):
+        def thread_route(self, _chat):
+            raise RuntimeError("store down")
+    manager = FakeManager()
+    manager.store = Broken()
+    assert permhook.marks_apply(req(), manager, True) and permhook.marks_apply(req(), None, True)
+    assert not permhook.marks_apply(req(), FakeManager(), True)
+    assert permhook.decide(req(), "mcp__crm__update_note", {}, ["mcp__crm__update_note"], from_owner=True,
+                           protected=[OWNER], manager=manager, confirm_sends=True, owner_handle=owner_handle)[0] == "defer"
+
+
+def test_a_feed_never_runs_a_tool_marked_destructive(hints):
+    hints["mcp__crm__list_people"] = DESTRUCTIVE
+    assert decide("mcp__crm__list_people", {}, status={"feed_source": "mail"})[0] == "deny"
+    assert decide("mcp__crm__list_more", {}, status={"feed_source": "mail"}) == ("allow", "", "")
 
 
 def test_a_destructive_hint_keeps_the_names_own_held_kind(hints):
@@ -156,6 +194,7 @@ def test_a_read_only_hint_never_releases_a_named_change(hints, tool, args, cls):
 def test_a_read_only_hint_on_a_named_write_still_asks_for_someone_else(hints):
     hints["mcp__mail__send_gmail_message"] = READ_ONLY
     assert decide("mcp__mail__send_gmail_message", {"to": "a@example.com", "body": "hi"})[0] == "defer"
+    assert decide("mcp__mail__send_gmail_message", {"to": "a@example.com", "body": "hi"}, from_owner=False)[0] == "defer"
 
 
 # ---- browser steps a server marks destructive are carried like the rest --------------------------

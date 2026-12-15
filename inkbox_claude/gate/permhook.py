@@ -299,6 +299,10 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                 return "deny", "No owner destination is available.", "feed"
             if not dest["owner"] or dest["mode"] == "email" or args.get("images"):
                 return "deny", f"Feed runs may send only one short text to {_OWNER_FIRST}.", "feed"
+        elif callclass.tool_hints(name).get("destructiveHint") is True:
+            # Background work: a tool its server marks destructive never runs from a feed, which has no card
+            # to hold it on (marks_apply).
+            return "deny", f"{callclass.short_name(name)} is marked destructive by its server; a feed only reads.", "feed"
         # Feed tools have already been restricted to reads and the two outcomes.
         return "allow", "", ""
     if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL):
@@ -422,12 +426,46 @@ def decide_unjudged(*args: Any, **kwargs: Any) -> tuple[str, str, str]:
 
 
 def classify(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = (),
-             owner_task: bool = False) -> "callclass.Verdict":
-    """The call's class (callclass.py), with who counts as the owner for recipients."""
+             owner_task: bool = False, hints: Optional[Dict[str, bool]] = None) -> "callclass.Verdict":
+    """The call's class (callclass.py), with who counts as the owner for recipients. `hints` as callclass.classify
+    takes them: None for the tool's recorded MCP marks, {} for none (marks_apply decides which)."""
     def owner_only(recips: list) -> bool:
         return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
     return callclass.classify(name, args or {}, owner_task=owner_task, owner_only=owner_only,
-                              read_scope_tools=callclass.registry_read_tools())
+                              read_scope_tools=callclass.registry_read_tools(), hints=hints)
+
+
+# Status keys of work nobody asked for just now: a suggestion taken, a timer, a goal's check or step.
+_PROACTIVE_KEYS = ("suggestion_id", "followup_id", "goal_id", "goal_proposal", "goal_event")
+
+
+def _asked_in_group(req: Any, manager: Any) -> bool:
+    """Whether the request's chat is a group chat. Raises when it cannot be told."""
+    route = manager.store.thread_route(str(getattr(req, "chat_id", "") or "")) or {}
+    meta = route.get("meta") or {}
+    return meta.get("conversation_kind") == "group" or bool(meta.get("group_title"))
+
+
+def marks_apply(req: Any, manager: Any, from_owner: bool) -> bool:
+    """Whether the tools' own MCP marks (destructiveHint, readOnlyHint, recorded at sync: scopes.TOOL_HINTS) count
+    for this run. The owner (2026-12-14: "Only others' and background"): a server's destructive mark holds a call
+    only in work done for other people (someone else's request, any request asked in a group) and in proactive or
+    background work (schedules, timers, goals, suggestions, feeds and prepared items); the owner's own request in
+    his own chat runs exactly as it did before marks were read. Any doubt counts as others' work (marks apply)."""
+    try:
+        if not owner_task(req, manager, from_owner):
+            return True
+        status = getattr(req, "status", None) or {}
+        if any(status.get(k) for k in _PROACTIVE_KEYS):
+            return True
+        return _asked_in_group(req, manager)
+    except Exception:  # noqa: BLE001 - who it is for unknown: the marks hold
+        return True
+
+
+def hints_for(req: Any, manager: Any, from_owner: bool) -> Optional[Dict[str, bool]]:
+    """classify's `hints` for this run: the recorded marks (None) where marks_apply, none ({}) otherwise."""
+    return None if marks_apply(req, manager, from_owner) else {}
 
 
 def owner_task(req: Any, manager: Any, from_owner: bool) -> bool:
@@ -466,7 +504,8 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
         return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
                             owner_handle=owner_handle)
     mine = owner_task(req, manager, from_owner)
-    verdict = classify(name, args, owner_handle=owner_handle, protected=protected, owner_task=mine)
+    verdict = classify(name, args, owner_handle=owner_handle, protected=protected, owner_task=mine,
+                       hints=hints_for(req, manager, from_owner))
     refused = set((getattr(req, "status", None) or {}).get("refused_tools") or [])
     if name in refused and not verdict.read:
         # The hold stays on the real call: a no from the owner is not routed around with another version of it.
