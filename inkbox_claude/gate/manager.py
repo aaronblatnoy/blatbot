@@ -2638,7 +2638,7 @@ class GateSession:
             if held:
                 reset = (held[0].status or {}).get("held_reset")
                 return await self.send_to_sender(limithold.notice_line(reset), role="answer",
-                    extra_meta={"telegram_buttons": limithold.buttons()})
+                    extra_meta=self._held_notice_meta())
         if not system_note and wording.is_fixed_progress_phrase(body):
             # Nothing is running, but something on this thread finished or failed
             # recently enough that a fixed, unambiguous check-in phrase ("status",
@@ -2790,7 +2790,7 @@ class GateSession:
             held = limithold.held_requests(self.m.store)
             if held:
                 return await self.send_to_sender(limithold.notice_line((held[0].status or {}).get("held_reset")),
-                    role="answer", extra_meta={"telegram_buttons": limithold.buttons()})
+                    role="answer", extra_meta=self._held_notice_meta())
         if out.request is None:
             if out.reply:
                 return await self.send_to_sender(out.reply, role="answer")
@@ -2946,6 +2946,15 @@ class GateSession:
         if acknowledge and not burst_follow_up:
             await self.send_to_sender(wording.STEER_ACK, role="ack")
         return True
+
+    def _held_notice_meta(self) -> Dict[str, Any]:
+        """The held notice's Run now / Drop buttons are the owner's alone: they go only on his own
+        direct chat. In a group, or to anyone else, the notice is the line with no buttons (2026-12-14:
+        a group asking about held work was shown buttons only the owner may tap)."""
+        from . import limithold
+        if self.is_approver() and not self.in_group():
+            return {"telegram_buttons": limithold.buttons()}
+        return {}
 
     def _progress_reply(self, running: Request) -> str:
         """The status line for a message that asked about the still-running request
@@ -3186,7 +3195,7 @@ class GateSession:
                 held = limithold.held_requests(self.m.store)
                 if held:
                     return await self.send_to_sender(limithold.notice_line((held[0].status or {}).get("held_reset")),
-                        role="answer", extra_meta={"telegram_buttons": limithold.buttons()})
+                        role="answer", extra_meta=self._held_notice_meta())
             ctx = ""
             rid = _request_id_from_note(note)
             if rid:
