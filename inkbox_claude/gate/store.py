@@ -3214,13 +3214,7 @@ class Store:
             contact_ids = [c["id"] for c in self.get_person(other)["contacts"]]
             self.link_people(keep, other)
             with self._lock:
-                self._person_links_table()
-                self._db.execute(
-                    "INSERT INTO person_links(id,kept_id,merged_id,contact_ids,handles,reason,linked_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (self._new_id("l"), keep, other, json.dumps(contact_ids), json.dumps(sorted(set(handles))),
-                     reason, time.time()))
-                self._db.commit()
+                self._record_link_locked(keep, other, contact_ids, handles, reason)
             linked.append(other)
         return {"action": "linked", "kept": keep, "linked": linked}
 
@@ -3241,6 +3235,200 @@ class Store:
             self._db.execute("UPDATE person_links SET undone_at=? WHERE id=?", (now, link["id"]))
             self._db.commit()
         return {"ok": True, "person_id": merged_id, "kept_id": link["kept_id"]}
+
+    # -- identity keys: emails and Telegram ids on the right person (gate/personkeys.py) --------
+    # A source proves keys belong to one human only on an exact key (a phone, an email, a Telegram
+    # id). What a source knows about a Telegram user is kept in telegram_identities; anything that
+    # cannot be settled on an exact key (a name alone, a key already on someone else whom linking
+    # would give more access) waits in person_review for the owner's Link or dismiss.
+
+    def _identity_tables(self) -> None:
+        real = "DOUBLE PRECISION" if self._is_pg else "REAL"
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS telegram_identities (tg_id TEXT PRIMARY KEY, "
+            "username TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', "
+            f"source TEXT NOT NULL DEFAULT '', seen_at {real} NOT NULL DEFAULT 0)")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS person_review (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, "
+            "kind TEXT NOT NULL, person_ids TEXT NOT NULL DEFAULT '[]', keys TEXT NOT NULL DEFAULT '[]', "
+            "names TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', "
+            f"created_at {real} NOT NULL DEFAULT 0, updated_at {real} NOT NULL DEFAULT 0, "
+            f"resolved_at {real} NOT NULL DEFAULT 0, resolution TEXT NOT NULL DEFAULT '')")
+
+    def note_telegram_identity(self, tg_id: Any, *, username: str = "", name: str = "", phone: str = "",
+                               source: str = "", at: Optional[float] = None) -> bool:
+        """Keep what a source showed about one Telegram user. A field a source did not show is never
+        blanked by it (the bot's own inbound never shows a phone). True when anything changed."""
+        tid = str(tg_id or "").strip()
+        if tid.lower().startswith("telegram:"):
+            tid = tid.split(":", 1)[1]
+        if not tid.isdigit():
+            return False
+        username = str(username or "").strip().lstrip("@").lower()
+        name = " ".join(str(name or "").split())
+        phone = re.sub(r"\D", "", str(phone or ""))
+        now = float(at) if at is not None else time.time()
+        with self._lock:
+            self._identity_tables()
+            row = self._db.execute("SELECT * FROM telegram_identities WHERE tg_id=?", (tid,)).fetchone()
+            if row is None:
+                self._db.execute(
+                    "INSERT INTO telegram_identities(tg_id,username,name,phone,source,seen_at) VALUES(?,?,?,?,?,?)",
+                    (tid, username, name, phone, source, now))
+                self._db.commit()
+                return True
+            new = (username or row["username"], name or row["name"], phone or row["phone"])
+            changed = new != (row["username"], row["name"], row["phone"])
+            sources = sorted({s for s in str(row["source"] or "").split(",") if s} | ({source} if source else set()))
+            self._db.execute(
+                "UPDATE telegram_identities SET username=?, name=?, phone=?, source=?, seen_at=? WHERE tg_id=?",
+                (*new, ",".join(sources), now, tid))
+            self._db.commit()
+            return changed
+
+    def telegram_identities(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            self._identity_tables()
+            rows = self._db.execute("SELECT * FROM telegram_identities ORDER BY tg_id").fetchall()
+        return [{"id": r["tg_id"], "username": r["username"], "name": r["name"], "phone": r["phone"],
+                 "source": r["source"], "seen_at": r["seen_at"]} for r in rows]
+
+    def owner_of_key(self, kind: str, raw_value: str) -> Tuple[bool, Optional[str]]:
+        """(held, live person id) for one key: held is False when no contact row has it, and the id
+        is None for an unlinked contact."""
+        norm = self.normalize_contact_value(raw_value)
+        with self._lock:
+            r = self._db.execute("SELECT person_id FROM contacts WHERE kind=? AND value=?", (kind, norm)).fetchone()
+            if r is None:
+                return False, None
+            return True, (self._resolve_person(r["person_id"]) if r["person_id"] else None)
+
+    def attach_identity_key(self, person_id: str, kind: str, raw_value: str, *, source: str) -> Dict[str, Any]:
+        """Put one key a source proved on this person (upsert_contact: never moves a key another person
+        holds; that comes back as a conflict). A record the owner was already told about stays told, so
+        filling in keys never makes a People text on its own; the console shows them."""
+        from .peopleindex import state_of, told_json
+        with self._lock:
+            live = self._resolve_person(person_id)
+            if live is None:
+                return {"ok": False, "conflict": False, "missing": True}
+            told_row = self._db.execute("SELECT told FROM persons WHERE id=?", (live,)).fetchone()
+            told = json.loads(told_row["told"]) if told_row and told_row["told"] else None
+            before = self._indexed_person_locked(live)
+            res = self._upsert_contact_locked(kind, raw_value, person_id=live, source=source, last_seen=None)
+            if res.get("ok") and told is not None and before is not None and told == state_of(before):
+                after = self._indexed_person_locked(live)
+                if after is not None:
+                    self._db.execute("UPDATE persons SET told=? WHERE id=?", (told_json(after), live))
+                    self._db.commit()
+            return res
+
+    def _record_link_locked(self, keep: str, other: str, contact_ids: List[str], handles: List[str],
+                            reason: str) -> None:
+        self._person_links_table()
+        self._db.execute(
+            "INSERT INTO person_links(id,kept_id,merged_id,contact_ids,handles,reason,linked_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (self._new_id("l"), keep, other, json.dumps(contact_ids), json.dumps(sorted(set(handles))),
+             reason, time.time()))
+        self._db.commit()
+
+    def link_people_recorded(self, keep_id: str, merge_id: str, *, handles: Optional[List[str]] = None,
+                             reason: str = "review") -> Dict[str, Any]:
+        """link_people, recorded in person_links so unlink_person can undo it. Used by the owner's Link
+        on the review list: his decision, so the same-roles rule of link_by_contact does not apply."""
+        other = self._resolve_person(merge_id)
+        if other is None:
+            raise KeyError(f"no such person: {merge_id}")
+        contact_ids = [c["id"] for c in (self.get_person(other) or {}).get("contacts") or []]
+        res = self.link_people(keep_id, other)
+        with self._lock:
+            self._record_link_locked(self._resolve_person(keep_id) or keep_id, other, contact_ids,
+                                     handles or [], reason)
+        return res
+
+    @staticmethod
+    def _review_fingerprint(kind: str, person_ids: List[str], keys: List[str]) -> str:
+        raw = json.dumps([kind, sorted(set(person_ids)), sorted(set(keys))])
+        return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+    def review_note(self, kind: str, person_ids: List[str], keys: List[str], *, names: Optional[List[str]] = None,
+                    source: str = "", detail: str = "") -> Dict[str, Any]:
+        """Put one candidate on the People review list, once: the same people and keys again only
+        refresh it, and one the owner already linked or dismissed stays as he left it."""
+        fp = self._review_fingerprint(kind, person_ids, keys)
+        now = time.time()
+        with self._lock:
+            self._identity_tables()
+            row = self._db.execute("SELECT id, resolved_at FROM person_review WHERE fingerprint=?", (fp,)).fetchone()
+            if row is not None:
+                self._db.execute("UPDATE person_review SET updated_at=? WHERE id=?", (now, row["id"]))
+                self._db.commit()
+                return {"id": row["id"], "new": False, "resolved": bool(row["resolved_at"])}
+            rid = self._new_id("r")
+            self._db.execute(
+                "INSERT INTO person_review(id,fingerprint,kind,person_ids,keys,names,source,detail,created_at,"
+                "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (rid, fp, kind, json.dumps(sorted(set(person_ids))), json.dumps(sorted(set(keys))),
+                 json.dumps([n for n in (names or []) if n]), source, detail, now, now))
+            self._db.commit()
+        return {"id": rid, "new": True, "resolved": False}
+
+    def _key_owner_locked(self, key: str) -> Optional[str]:
+        kind, _, value = str(key).partition(":")
+        r = self._db.execute("SELECT person_id FROM contacts WHERE kind=? AND value=?", (kind, value)).fetchone()
+        return self._resolve_person(r["person_id"]) if r is not None and r["person_id"] else None
+
+    def review_items(self, *, open_only: bool = True) -> List[Dict[str, Any]]:
+        """The review list, newest first. An open item with nothing left to decide is closed here:
+        its people have since become one person, one of them is gone, or every key it offered is
+        already on its one person."""
+        out = []
+        with self._lock:
+            self._identity_tables()
+            rows = self._db.execute(
+                "SELECT * FROM person_review" + (" WHERE resolved_at=0" if open_only else "")
+                + " ORDER BY created_at DESC, id").fetchall()
+            for r in rows:
+                pids = json.loads(r["person_ids"] or "[]")
+                live = [self._resolve_person(p) for p in pids]
+                keys = json.loads(r["keys"] or "[]")
+                resolved_at, resolution = float(r["resolved_at"] or 0), r["resolution"] or ""
+                if not resolved_at:
+                    settled = ""
+                    if any(lp is None for lp in live):
+                        settled = "gone"
+                    elif len(live) > 1 and len(set(live)) < 2:
+                        settled = "linked"
+                    elif len(live) == 1 and keys and all(self._key_owner_locked(k) == live[0] for k in keys):
+                        settled = "linked"
+                    if settled:
+                        resolved_at, resolution = time.time(), settled
+                        self._db.execute("UPDATE person_review SET resolved_at=?, resolution=? WHERE id=?",
+                                         (resolved_at, resolution, r["id"]))
+                        self._db.commit()
+                        if open_only:
+                            continue
+                people = []
+                for lp in live:
+                    row = self._person_row(lp) if lp else None
+                    people.append({"id": lp or "", "display": (row or {}).get("display") or "",
+                                   "role": (row or {}).get("role") or ""})
+                out.append({"id": r["id"], "kind": r["kind"], "people": people, "keys": keys,
+                            "names": json.loads(r["names"] or "[]"), "source": r["source"], "detail": r["detail"],
+                            "created_at": r["created_at"], "resolved_at": resolved_at, "resolution": resolution})
+        return out
+
+    def review_item(self, item_id: str) -> Optional[Dict[str, Any]]:
+        return next((i for i in self.review_items(open_only=False) if i["id"] == item_id), None)
+
+    def review_resolve(self, item_id: str, resolution: str) -> bool:
+        with self._lock:
+            self._identity_tables()
+            cur = self._db.execute("UPDATE person_review SET resolved_at=?, resolution=? WHERE id=? AND resolved_at=0",
+                                   (time.time(), resolution, item_id))
+            self._db.commit()
+        return cur.rowcount > 0
 
     # -- roles only: no person holds a permission directly ------------------
 

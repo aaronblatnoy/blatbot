@@ -67,6 +67,12 @@ class Transport:
         simply absent."""
         raise NotImplementedError
 
+    async def users(self, limit: int) -> List[Dict[str, Any]]:
+        """Every person on the owner's own Telegram account: his saved contacts and the people he
+        has a direct chat with, as {id, username, phone, name}. The phone is there only when his
+        account shows it. Bots, deleted accounts and the owner himself are left out."""
+        raise NotImplementedError
+
 
 _transport: Optional[Transport] = None
 
@@ -135,6 +141,26 @@ async def phones_for(ids: List[str]) -> Dict[str, str]:
     except ReaderError as exc:
         logger.info("[tgread] phones unavailable: %s", str(exc)[:160])
         return {}
+
+
+USERS_TIMEOUT_SECONDS = 150
+
+
+async def account_users(limit: int = 400) -> List[Dict[str, Any]]:
+    """The people on the owner's Telegram account (Transport.users), read-only; [] when the reader
+    is down. Used only to put Telegram ids on the right person (gate/personkeys.py)."""
+    try:
+        rows = await asyncio.wait_for(_get_transport().users(int(limit or 400)), USERS_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 -- a down reader is an ordinary, silent miss
+        logger.info("[tgread] users unavailable: %s", str(exc)[:160])
+        return []
+    out = []
+    for u in rows or []:
+        uid = str((u or {}).get("id") or "").strip()
+        if uid.isdigit():
+            out.append({"id": uid, "username": str(u.get("username") or ""), "phone": str(u.get("phone") or ""),
+                        "name": " ".join(str(u.get("name") or "").split())})
+    return out
 
 
 async def read_chat(chat: Any, since: Optional[str] = None, until: Optional[str] = None,
@@ -306,6 +332,39 @@ asyncio.run(main())
 """
 
 
+_USERS_SCRIPT = r"""
+import sys, json, asyncio
+import server
+from telethon.tl.functions.contacts import GetContactsRequest
+
+def row(u):
+    name = " ".join(x for x in (getattr(u, "first_name", None), getattr(u, "last_name", None)) if x)
+    return {"id": str(u.id), "username": getattr(u, "username", None) or "",
+            "phone": getattr(u, "phone", None) or "", "name": name}
+
+def person(u, me):
+    return (type(u).__name__ == "User" and not getattr(u, "bot", False) and not getattr(u, "deleted", False)
+            and getattr(u, "id", None) != me.id)
+
+async def main():
+    args = json.loads(sys.argv[1])
+    c = await server.client()
+    me = await c.get_me()
+    out = {}
+    res = await c(GetContactsRequest(hash=0))
+    for u in getattr(res, "users", None) or []:
+        if person(u, me):
+            out[str(u.id)] = row(u)
+    async for d in c.iter_dialogs(limit=int(args.get("limit") or 400)):
+        u = d.entity
+        if person(u, me):
+            out.setdefault(str(u.id), row(u))
+    print(json.dumps({"users": list(out.values())}))
+
+asyncio.run(main())
+"""
+
+
 class SubprocessTransport(Transport):
     def __init__(self, telegram_user_dir: Optional[Path] = None):
         self.dir = telegram_user_dir or TELEGRAM_USER_DIR
@@ -367,3 +426,7 @@ class SubprocessTransport(Transport):
     async def phones(self, ids: List[str]) -> Dict[str, str]:
         data = await self._run(_PHONES_SCRIPT, {"ids": ids})
         return {str(k): str(v) for k, v in (data.get("phones") or {}).items()}
+
+    async def users(self, limit: int) -> List[Dict[str, Any]]:
+        data = await self._run(_USERS_SCRIPT, {"limit": limit}, timeout=USERS_TIMEOUT_SECONDS)
+        return list(data.get("users") or [])

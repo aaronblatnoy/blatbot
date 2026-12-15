@@ -52,6 +52,7 @@ def every_s() -> float:
 
 RETRY_S = 900.0
 CHECK_S = 60.0
+TG_USERS_EVERY_S = 3600.0   # the owner's Telegram people are read at most once an hour
 
 
 def _clean(text: Any) -> str:
@@ -116,28 +117,69 @@ def _ask_mac(handles: List[str]) -> Optional[List[Dict[str, Any]]]:
     return [m for m in res["matches"] if isinstance(m, dict)]
 
 
+def _ask_in_chunks(ask: Callable[[List[str]], Optional[List[Dict[str, Any]]]],
+                   handles: List[str]) -> Optional[List[Dict[str, Any]]]:
+    """The Mac answers at most macmessages.NAMES_MAX handles per request."""
+    out: List[Dict[str, Any]] = []
+    for i in range(0, len(handles), macmessages.NAMES_MAX):
+        part = ask(handles[i:i + macmessages.NAMES_MAX])
+        if part is None:
+            return None
+        out.extend(part)
+    return out
+
+
 async def lookup(store: Any, *, ask: Optional[Callable[[List[str]], Optional[List[Dict[str, Any]]]]] = None,
                  telegram_phones: Optional[Callable[[List[str]], Any]] = None,
+                 telegram_users: Optional[Callable[[], Any]] = None,
+                 mail: Optional[List[Dict[str, Any]]] = None,
                  now: Optional[float] = None, link: bool = True) -> Dict[str, Any]:
-    """One pass: ask the Mac about every handle on a known person, name the people it answers for and
-    link the ones one contact owns several of. Returns what happened ({"ok": False} when the Mac could not
-    answer, with nothing changed)."""
-    from . import tgread
+    """One pass: ask the Mac about every handle on a known person, name the people it answers for, and
+    put each person's emails and Telegram ids on their record (gate/personkeys.py: exact keys only,
+    links recorded, names only to the review list). Returns what happened ({"ok": False} when the Mac
+    could not answer; the keys from Telegram and mail are still filled in)."""
+    from . import personkeys
     now = float(now) if now is not None else time.time()
+    if telegram_users is not None:
+        try:
+            for u in await telegram_users() or []:
+                store.note_telegram_identity(u.get("id"), username=u.get("username") or "", name=u.get("name") or "",
+                                             phone=u.get("phone") or "", source="account", at=now)
+        except Exception:
+            logger.debug("[contactnames] telegram users failed", exc_info=True)
+    if mail is None:
+        mail = personkeys.mail_rows()
+    keys_res: Dict[str, Any] = {}
+    if link:
+        try:
+            keys_res = personkeys.sync(store, personkeys.source_claims(store, mail))
+        except Exception:
+            logger.exception("[contactnames] filling in keys from Telegram and mail failed")
     queries, telegram = gather(store)
     phone_of: Dict[str, str] = {}
-    if telegram:
-        getter = telegram_phones or tgread.phones_for
+    if telegram and telegram_phones is not None:
         try:
-            phone_of = dict(await getter(sorted(telegram)) or {})
+            phone_of = dict(await telegram_phones(sorted(telegram)) or {})
         except Exception:
             logger.debug("[contactnames] telegram phones failed", exc_info=True)
+    elif telegram:
+        shown = {u["id"]: u["phone"] for u in store.telegram_identities() if u.get("phone")}
+        phone_of = {t: shown[t] for t in telegram if t in shown}
+    extra_keys: Dict[str, List[str]] = {}
     for tg_id, phone in phone_of.items():
         q = macmessages.e164(f"+{re.sub(r'[^0-9]', '', str(phone))}")
         if q and tg_id in telegram:
             ent = queries.setdefault(q, {"persons": set(), "keys": set()})
             ent["persons"].add(telegram[tg_id])
             ent["keys"].add(f"telegram:{tg_id}")
+            extra_keys.setdefault(q, []).append(f"telegram:{tg_id}")
+    if link:
+        try:
+            for q, ks in personkeys.extra_contact_handles(store, mail).items():
+                queries.setdefault(q, {"persons": set(), "keys": set()})
+                extra_keys.setdefault(q, []).extend(k for k in ks if k not in extra_keys.get(q, []))
+        except Exception:
+            logger.exception("[contactnames] could not gather the extra handles")
     # Group senders who are nobody Blatbot has a record for (heardnames.py): asked about with the rest.
     heard = [h for h in heardnames.numbers(store) if macmessages.match_key(h)]
     for h in heard:
@@ -145,7 +187,7 @@ async def lookup(store: Any, *, ask: Optional[Callable[[List[str]], Optional[Lis
     if not queries:
         return {"ok": True, "asked": 0, "named": 0, "linked": 0}
     handles = sorted(queries)
-    answer = await asyncio.to_thread(ask or _ask_mac, handles)
+    answer = await asyncio.to_thread(_ask_in_chunks, ask or _ask_mac, handles)
     if answer is None:
         return {"ok": False, "asked": len(handles), "named": 0, "linked": 0}
     named, linked = 0, 0
@@ -173,19 +215,21 @@ async def lookup(store: Any, *, ask: Optional[Callable[[List[str]], Optional[Lis
                 seen_persons.add(pid)
             if res.get("changed"):
                 logger.info("[contactnames] a person is now named from Contacts")
-        if link and len(persons) > 1:
-            try:
-                res = store.link_by_contact(sorted(persons), sorted(set(keys)))
-                linked += len(res.get("linked") or [])
-            except Exception:
-                logger.exception("[contactnames] linking failed")
+    if link:
+        try:
+            res = personkeys.sync(store, personkeys.claims_from_contacts(answer, extra_keys), pairs=False)
+            linked += res["linked"]
+            keys_res = {k: (keys_res.get(k) or 0) + res[k] for k in ("attached", "review")}
+        except Exception:
+            logger.exception("[contactnames] linking failed")
     if heard:
         try:
             heardnames.apply(store, heard, heard_names)
         except Exception:
             logger.exception("[contactnames] could not keep the names of group senders")
     return {"ok": True, "asked": len(handles), "named": named, "linked": linked,
-            "handles": handles, "heard_named": len(heard_names)}
+            "handles": handles, "heard_named": len(heard_names),
+            "keys_added": keys_res.get("attached", 0), "to_review": keys_res.get("review", 0)}
 
 
 async def run_once(manager: Any, *, force: bool = False) -> Optional[Dict[str, Any]]:
@@ -212,8 +256,13 @@ async def run_once(manager: Any, *, force: bool = False) -> Optional[Dict[str, A
         return None
     if now < float(state.get("retry_at") or 0) and not force:
         return None
+    users = None
+    if not os.getenv("PYTEST_CURRENT_TEST") and now - float(state.get("tg_users_at") or 0) >= TG_USERS_EVERY_S:
+        from . import tgread
+        users = tgread.account_users
+        state["tg_users_at"] = now
     try:
-        res = await lookup(store, now=now)
+        res = await lookup(store, now=now, telegram_users=users)
     except Exception:
         logger.exception("[contactnames] lookup failed")
         res = {"ok": False}
@@ -249,9 +298,11 @@ def nudge(manager: Any) -> None:
 
 async def loop(manager: Any) -> None:
     await asyncio.sleep(90)
+    first = True                # once at startup, whatever the schedule: the keys backfill
     while True:
         try:
-            await run_once(manager)
+            await run_once(manager, force=first)
         except Exception:
             logger.exception("[contactnames] pass failed")
+        first = False
         await asyncio.sleep(CHECK_S)

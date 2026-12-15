@@ -11,7 +11,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..gate.scopes import SCOPES, SCOPE_SYSTEM
 from ..gate.store import THREAD_AWAITING_OWNER, Request, Store, TaskRequired, role_names
@@ -506,6 +506,63 @@ def link_people_endpoint(store: Store, payload: Dict[str, Any]) -> Dict[str, Any
     events.publish("people.changed", {"kind": "person", "action": "linked",
                                        "keep_id": keep_id, "merge_id": merge_id})
     return result
+
+
+def people_review(store: Store) -> Dict[str, Any]:
+    """The People review list (gate/personkeys.py): records whose names match, and keys a source tied
+    to a person that could not be put there on an exact key. Nothing here was linked or moved."""
+    items = store.review_items()
+    return {"items": items, "count": len(items)}
+
+
+def _review_keep(store: Store, ids: List[str]) -> str:
+    """Of two records, the one kept is the one whose roles grant the most, then the one with more
+    keys, then the older: Link never drops someone's access."""
+    def rank(pid: str) -> Tuple[int, int, float]:
+        p = store.get_person(pid) or {}
+        grants = store.resolve_handles([f"{'telegram:' if c['kind'] == 'telegram' else ''}{c['value']}"
+                                        for c in p.get("contacts") or [] if c["kind"] in ("email", "phone", "telegram")])
+        return (-len(grants.get("scopes") or []), -len(p.get("contacts") or []), float(p.get("created_at") or 0))
+    return sorted(ids, key=rank)[0]
+
+
+def people_review_link(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner's Link on a review item: two records become one (link_people, recorded so it can be
+    undone), or the item's keys go on its one person (never taken from someone else)."""
+    item_id = _required_text(payload.get("id"), "id")
+    item = store.review_item(item_id)
+    if item is None or item.get("resolved_at"):
+        raise ValidationError("no such open review item")
+    ids = [p["id"] for p in item["people"] if p.get("id")]
+    if len(set(ids)) > 1:
+        keep = _text(payload.get("keep_id"), "keep_id") or _review_keep(store, ids)
+        if keep not in ids:
+            raise ValidationError("keep_id is not one of this item's people")
+        for other in sorted(set(ids) - {keep}):
+            try:
+                store.link_people_recorded(keep, other, handles=item["keys"], reason="review")
+            except (KeyError, ValueError, PermissionError) as exc:
+                raise ValidationError(str(exc)) from exc
+        store.review_resolve(item_id, "linked")
+        events.publish("people.changed", {"kind": "person", "action": "linked", "keep_id": keep})
+        return {"ok": True, "kept": keep}
+    if not ids:
+        raise ValidationError("this item has no person left")
+    added, refused = [], []
+    for key in item["keys"]:
+        kind, _, value = str(key).partition(":")
+        res = store.attach_identity_key(ids[0], kind, value, source="identity:review")
+        (added if res.get("ok") else refused).append(key)
+    if refused:
+        return {"ok": False, "conflict": True, "added": added, "refused": refused}
+    store.review_resolve(item_id, "linked")
+    events.publish("people.changed", {"kind": "contact", "person_id": ids[0], "action": "added"})
+    return {"ok": True, "kept": ids[0], "added": added}
+
+
+def people_review_dismiss(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    item_id = _required_text(payload.get("id"), "id")
+    return {"ok": store.review_resolve(item_id, "dismissed"), "id": item_id}
 
 
 def _scope_kind(name: str, spec: Dict[str, Any]) -> str:

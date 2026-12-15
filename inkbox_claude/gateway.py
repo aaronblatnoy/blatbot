@@ -2290,10 +2290,23 @@ class InkboxGateway:
             return
         if u.get("is_bot") or not u.get("from_id"):
             return
+        self._note_telegram_identity(u.get("from_id"), u.get("username"), u.get("name"))
         handles = [("telegram", str(u["from_id"]))]
         if u.get("username"):
             handles.append(("telegram_username", "@" + str(u["username"])))
         index(display=u.get("name") or "", handles=handles, met_in=place)
+
+    def _note_telegram_identity(self, tg_id: Any, username: Any, name: Any) -> None:
+        """Keep the id, @username and name Telegram gave for a sender, so gate/personkeys.py can put
+        them on the right person in the contacts sync. Never raises."""
+        store = getattr(self.sessions, "store", None) if self.sessions else None
+        note = getattr(store, "note_telegram_identity", None)
+        if note is None:
+            return
+        try:
+            note(tg_id, username=str(username or ""), name=str(name or ""), source="inbound")
+        except Exception:
+            logger.debug("[bridge] could not keep a Telegram identity", exc_info=True)
 
     def _index_telegram_members(self, joined: Dict[str, Any]) -> None:
         """New members of a group Blatbot is in: each gets a People record. All of them
@@ -2306,6 +2319,7 @@ class InkboxGateway:
         for m in joined.get("members") or []:
             if m.get("is_bot") or not m.get("id") or m["id"] == owner:
                 continue
+            self._note_telegram_identity(m.get("id"), m.get("username"), m.get("name"))
             handles = [("telegram", m["id"])]
             if m.get("username"):
                 handles.append(("telegram_username", "@" + m["username"]))
