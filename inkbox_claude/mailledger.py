@@ -3,10 +3,27 @@
 Off unless MAIL_LEDGER=1; never runs against the team brain. Mail content is read
 only through search and batch-content tools, never attachments or mailbox writes.
 
-Each episode carries an access label (gate/brainaccess.py). The team mailbox (the default
-account, or any connection whose name starts with the team's prefix) is the team's: the owner and
-the people holding the team's role read it, nobody else. Any other mailbox is owner only. The team,
-its connection and its mailbox come from the private folder; with none, every mailbox is owner only.
+Each episode carries an access label (gate/brainaccess.py). A team mailbox is the team's: the owner and
+the people holding the team's role (`memory:team:<team>`) read it, nobody else. Any other mailbox is owner
+only. With none set, every mailbox is owner only.
+
+Which mailboxes feed the ledger, and whose each one is, come from the private folder (mailledger.yaml):
+
+  mailboxes:                    any number, each {server, account | account_env [, account_default], team, ledger}
+    - {server: work-google, account_env: GATE_WORK_GOOGLE_ACCOUNT, team: work}
+    - {server: club-drive, account_env: GATE_CLUB_GOOGLE_ACCOUNT, team: club exec, ledger: off}
+
+  server    the connection that reads the mailbox (its search and batch-content tools only);
+  account   the mailbox's address, or account_env, the environment variable holding it (account_default
+            when that is unset);
+  team      the team whose mailbox it is: a role's name, spaces allowed ("club exec"), whose role carries
+            memory:team:<team>; empty for a mailbox that is the owner's alone;
+  ledger    on (default) or off. Off: its episodes are still labelled by team should any be written, but
+            the sweep does not read it.
+
+The single-mailbox keys from before (team, server, server_prefix, account_env, account_default) still work
+and describe one more mailbox. MAIL_LEDGER_ACCOUNTS (server=account pairs), when set, still names exactly
+which mailboxes are read; labels come from the list above either way.
 """
 from __future__ import annotations
 
@@ -24,7 +41,7 @@ from typing import Any
 
 from . import accountledger
 from .config import env_flag, state_dir
-from .gate import feeds, graphmem
+from .gate import feeds, graphmem, mailpeople
 from .instance import private
 
 logger = logging.getLogger(__name__)
@@ -35,9 +52,46 @@ SERVER = str(private("mailledger", "server", "") or "")
 SERVER_PREFIX = str(private("mailledger", "server_prefix", "") or "")
 
 
+MAILBOXES = list(private("mailledger", "mailboxes", []) or [])
+
+
 def team_account() -> str:
     env = str(private("mailledger", "account_env", "") or "")
     return (os.getenv(env) if env else "") or str(private("mailledger", "account_default", "") or "")
+
+
+def team_name(value: Any) -> str:
+    """A team's name as the access rules compare it: lower case, single spaces ("Club  Exec" -> "club exec")."""
+    return ' '.join(str(value or '').lower().split())
+
+
+def _on(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value if value is not None else 'on').strip().lower() not in ('off', 'false', 'no', '0', '')
+
+
+def mailboxes() -> list[dict]:
+    """Every ledger mailbox the private folder names: {"server", "account", "team", "ledger"}. The list's
+    entries first, then the single mailbox of the older keys when it is not already listed. An entry
+    with no connection or no address is left out (it can neither be read nor matched)."""
+    out: list[dict] = []
+    for raw in MAILBOXES:
+        if not isinstance(raw, dict):
+            continue
+        server = str(raw.get('server') or '').strip()
+        env = str(raw.get('account_env') or '').strip()
+        account = str(raw.get('account') or '').strip() or (os.getenv(env) if env else '') \
+            or str(raw.get('account_default') or '').strip()
+        if not server or not account.strip():
+            continue
+        out.append({'server': server, 'account': account.strip(), 'team': team_name(raw.get('team')),
+                    'ledger': _on(raw.get('ledger'))})
+    if SERVER:
+        account = team_account().strip()
+        if account and not any(m['server'] == SERVER or m['account'].lower() == account.lower() for m in out):
+            out.append({'server': SERVER, 'account': account, 'team': team_name(TEAM), 'ledger': True})
+    return out
 
 
 EVERY = 300
@@ -52,7 +106,7 @@ def enabled() -> bool:
 def accounts() -> list[tuple[str, str]]:
     raw = os.getenv('MAIL_LEDGER_ACCOUNTS')
     if raw is None:
-        return [(SERVER, team_account())] if SERVER else []
+        return list(dict.fromkeys((m['server'], m['account']) for m in mailboxes() if m['ledger']))
     out = []
     for pair in raw.split(','):
         server, sep, account = pair.strip().partition('=')
@@ -65,13 +119,23 @@ def accounts() -> list[tuple[str, str]]:
 
 
 def team_for(server: str, account: str) -> str:
-    """The team whose mailbox this is (TEAM for the owner's team mailbox), or "" (owner only)."""
+    """The team whose mailbox this is, or "" (owner only): the listed mailbox with this address, else the
+    one read through this connection; then the older keys (the team mailbox's address, or a connection
+    whose name starts with the team's prefix)."""
+    acct = str(account or '').strip().lower()
+    srv = str(server or '').strip()
+    boxes = mailboxes()
+    for m in boxes:
+        if acct and m['account'].lower() == acct:
+            return m['team']
+    for m in boxes:
+        if srv and m['server'] == srv:
+            return m['team']
     if not TEAM:
         return ''
     own = team_account().strip().lower()
-    if (own and str(account or '').strip().lower() == own) \
-            or (SERVER_PREFIX and str(server or '').lower().startswith(SERVER_PREFIX)):
-        return TEAM
+    if (own and acct == own) or (SERVER_PREFIX and srv.lower().startswith(SERVER_PREFIX)):
+        return team_name(TEAM)
     return ''
 
 
@@ -133,13 +197,20 @@ def content_rows(text: str) -> list[dict]:
         body = re.sub(r'\n---\s*$', '', body).rstrip()
         row = {'id': mid.strip(), 'body': body, 'attachments': re.findall(
             r'(?m)^\d+\. (.*) \([^\n]*\)(?: \[in attached message\])?$', attachments)}
-        for field in ('date', 'from', 'to', 'cc', 'subject'):
+        for field in ('date', 'from', 'to', 'cc', 'bcc', 'subject'):
             match = re.search(rf'(?im)^{field}:[ \t]*([^\n]*)', headers)
             row[field] = match.group(1) if match else ''
         out.append(row)
     if not out:
         raise ValueError('unrecognized mail content')
     return out
+
+
+def participants(msg: dict) -> list[str]:
+    """The addresses on one message's From, To, Cc and Bcc, lower case (gate/mailpeople.py keeps them beside the
+    episode; Bcc is never written into the episode itself, so nobody on it is shown to the others)."""
+    from .gate import mailpeople
+    return mailpeople.addresses(*(msg.get(f) or '' for f in ('from', 'to', 'cc', 'bcc')))
 
 
 def episode(server: str, account: str, msg: dict) -> dict | None:
@@ -198,10 +269,15 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
         days = max(0, int(os.getenv('MAIL_LEDGER_BACKFILL_DAYS') or 90))
     except ValueError:
         days = 90
-    budget = MAX_EPISODES
-    for server, account in accounts():
-        if budget <= 0:
+    pairs = accounts()
+    # Each mailbox gets its share of a sweep's episodes, so one mailbox's backfill (a newly listed one reading
+    # its first 90 days) never holds back another's new mail.
+    share = -(-MAX_EPISODES // max(1, len(pairs)))
+    total = MAX_EPISODES
+    for server, account in pairs:
+        if total <= 0:
             break
+        budget = min(share, total)
         progress = state.setdefault('accounts', {}).setdefault(account_key(server, account), {})
         try:
             window = progress.setdefault('window', {'after': int(progress.get('cursor', now - days * 86400)),
@@ -225,6 +301,12 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
                             raise ValueError('mail content batch incomplete')
                         ep = episode(server, account, by_id[mid])
                         if ep is not None:
+                            # Who was on it is kept first, so every episode the graph holds has its people
+                            # (a failure leaves them unknown: nobody reads it by correspondence).
+                            try:
+                                mailpeople.record(ep['messages'][0]['name'], participants(by_id[mid]), 'ingest')
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning('[mail-ledger] participants not kept (%s)', type(exc).__name__)
                             if not await asyncio.to_thread(post, ep):
                                 raise RuntimeError('graph rejected mail episode')
                             counts['episodes'] += 1
@@ -232,6 +314,7 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
                             counts['excluded'] += 1
                         window['done'].append(mid)
                         budget -= 1
+                        total -= 1
                         if checkpoint:
                             checkpoint(state)
                     pending = pending[len(batch):]
@@ -267,6 +350,10 @@ async def run(reader: Reader | None = None) -> None:
                 state = load_state()
                 await sweep(state, reader, checkpoint=save_state)
                 save_state(state)
+                # Episodes written before their people were kept get them from their own stored words.
+                got = await asyncio.to_thread(mailpeople.backfill)
+                if got.get('added'):
+                    logger.info('[mail-ledger] participants filled for %d stored message(s)', got['added'])
         except asyncio.CancelledError:
             raise
         except Exception as exc:

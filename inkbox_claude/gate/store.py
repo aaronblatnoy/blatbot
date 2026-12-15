@@ -5162,14 +5162,14 @@ class Store:
         """The live people who hold a team's memory grant (`memory:team:<team>`), through one of
         their roles or on their own record (gate/brainaccess.py)."""
         from . import brainaccess
-        want = brainaccess.grant(team)
+        want = brainaccess.norm(team)
         role_scopes = {r["name"]: set(r["scopes"] or []) for r in self.roles()}
         out = []
         for p in self.list_people():
             held = set(p.get("scopes") or [])
             for name in role_names(p.get("role") or ""):
                 held |= role_scopes.get(name, set())
-            if want in held:
+            if want and any(brainaccess.grant_team(s) == want for s in held):
                 out.append(p)
         return out
 
@@ -5188,6 +5188,15 @@ class Store:
                 "SELECT kind, value, person_id FROM contacts WHERE kind='telegram' AND person_id IS NOT NULL").fetchall()
         return [str(r["value"]) for r in rows
                 if self._resolve_person(r["person_id"]) == person_id and str(r["value"]).lstrip("-").isdigit()]
+
+    def emails_for_person(self, person_id: str) -> List[str]:
+        """The email addresses on one person's record, lower case (their own correspondence in long-term memory,
+        gate/brainaccess.py). A contact linked to nobody is never anyone's."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT value, person_id FROM contacts WHERE kind='email' AND person_id IS NOT NULL").fetchall()
+        return sorted({str(r["value"]).strip().lower() for r in rows
+                       if "@" in str(r["value"]) and self._resolve_person(r["person_id"]) == person_id})
 
     def person_keys(self, raw_key: str) -> List[str]:
         """All keys that belong to the same person as ``raw_key`` (itself included)."""

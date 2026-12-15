@@ -88,8 +88,11 @@ Q_EP_FACTS = ("MATCH (e:Episodic {uuid: $id, group_id: $g})-[:MENTIONS]->(a:Enti
 Q_FACT_EPS = ("MATCH ()-[r:RELATES_TO {uuid: $id, group_id: $g}]->() WITH r LIMIT 1 "
               "MATCH (e:Episodic) WHERE e.uuid IN r.episodes RETURN e.name AS name, toString(e.valid_at) AS at")
 Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids RETURN r.uuid AS id, r.fact AS fact"
+# The mail episodes in name order after a name (gate/mailpeople.py fills who was on each from its stored words).
+Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail-' AND e.name > $after "
+              "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
 ALL_QUERIES = (Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
-               Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS)
+               Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS)
 
 # ---- who a node is: the relations that say so, then the shape of its name --------------------------------
 _PERSON_OUT = ("WORKS_AT", "WORKS_FOR", "HAS_ROLE", "HAS_POSITION", "INTERVIEWED_BY", "SENT_EMAIL",
@@ -387,6 +390,11 @@ def ledger_after(*, prefix: str, after: str, limit: int = 3) -> List[Dict[str, A
     if not prefix or not after:
         return []
     return _run(Q_EP_AFTER, {"g": group(), "prefix": str(prefix)[:80], "after": after, "limit": max(1, min(50, int(limit)))})
+
+
+def mail_episodes(after: str = "", limit: int = 200) -> List[Dict[str, Any]]:
+    """Mail episodes (name and stored words) in name order after `after`. Read-only."""
+    return _run(Q_MAIL_EPS, {"g": group(), "after": str(after or "")[:240], "limit": max(1, min(500, int(limit)))})
 
 
 def episode_facts(uuid: str, limit: int = 40) -> List[Dict[str, Any]]:

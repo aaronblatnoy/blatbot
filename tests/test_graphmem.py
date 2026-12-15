@@ -159,11 +159,18 @@ def test_owner_reads_every_group(tmp_path):
     assert _groups(store, "owner", ["+14075550100"], approver=True) is None
 
 
+def _chats(groups):
+    """The chat keys among a reader's memory keys (the identity keys left out)."""
+    return [g for g in groups if g.startswith("blatbot_")]
+
+
 def test_person_recalls_across_their_own_channels(tmp_path):
     store, _, _ = _people_store(tmp_path)
     got = _groups(store, "mail-ann", ["ann@example.com"])
     assert got[0] == "blatbot_mail-ann"
-    assert set(got) == {"blatbot_im-ann", "blatbot_mail-ann", "blatbot_tg_555111"}
+    assert set(_chats(got)) == {"blatbot_im-ann", "blatbot_mail-ann", "blatbot_tg_555111"}
+    # Who she is, for her own correspondence (gate/brainaccess.py): her addresses and Telegram ids on record.
+    assert {"addr:ann@example.com", "tgmember:555111"} <= set(got)
     # Telegram resolves the same person from the stamped id alone.
     assert set(_groups(store, "tg:555111", ["telegram:555111"])) == set(got)
 
@@ -171,8 +178,10 @@ def test_person_recalls_across_their_own_channels(tmp_path):
 def test_stranger_and_unrelated_person_see_only_their_own_chat(tmp_path):
     store, _, _ = _people_store(tmp_path)
     assert _groups(store, "im-new", ["+19995550000"]) == ["blatbot_im-new"]
-    # Bob is on record but has no chats of Ann's, and Ann's chats never reach him.
-    assert _groups(store, "im-bob", ["+13475550122"]) == ["blatbot_im-bob"]
+    # Bob is on record but has no chats of Ann's, and Ann's chats (and her addresses) never reach him.
+    bob = _groups(store, "im-bob", ["+13475550122"])
+    assert _chats(bob) == ["blatbot_im-bob"]
+    assert not any(g.startswith(("addr:", "tgmember:")) for g in bob)
 
 
 def test_group_chat_facts_do_not_reach_a_dm_and_dm_facts_do_not_reach_the_group(tmp_path):
