@@ -6153,6 +6153,17 @@ class GateSessionManager:
                                             "no" if (decision or "").strip().lower() in _NO | {"stop", "decline"}
                                             else "", actor=actor)
             return {"ok": out["ok"], "state": out["state"], "error": out["error"]}
+        from . import goals as _goals
+        if req.state == _goals.PROPOSED_STATE and (req.status or {}).get("goal_proposal"):
+            # A proposed standing goal, answered on its card or the console: the goal's own decide.
+            word = (decision or "").strip().lower()
+            answer = "yes" if word in _YES else "no" if word in _NO | {"stop", "decline"} else \
+                (f"edit: {note}" if word == "edit" and note.strip() else word)
+            out = await _goals.decide(self, req, answer)
+            if out.get("reply") and source != "telegram card":
+                await self.send_to_approver(out["reply"])
+            fresh = self.store.get_request(req.id) or req
+            return {"ok": bool(out.get("ok")), "state": fresh.state, "error": str(out.get("error") or "")}
         if req.state in ("approved", "running") and not req.schedule_id and \
                 (decision or "").strip().lower() in ("no", "n", "stop", "cancel", "abort", "drop", "reject", "decline"):
             # "#520 no" while #520 runs: stop it, from a text or the console alike.

@@ -52,6 +52,10 @@ QUESTION_BUTTONS = ("{answers}", EDIT, MORE)
 # answers as buttons; no Edit or More, which belong to his own chat.
 GROUP_QUESTION_BUTTONS = ("{answers}",)
 START_BUTTONS = ("{verb}",)
+# Something it offers to do on its own (a suggested task, a proposed standing goal): Yes runs it as his own
+# request, No dismisses it (gate/suggestions.py, goals.proposal_slot).
+NO = "No"
+OFFER_BUTTONS = ("{verb}", NO)
 
 
 @dataclass(frozen=True)
@@ -177,6 +181,12 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
               "revised": "\", revised\" after your edit"}, "Allow"),
     Template("start", ("{request}",), {"request": "your request's name"}, "Go", words="none",
              buttons=START_BUTTONS),
+    # --- what it offers to do on its own (gate/suggestions.py) ---------------------------------------
+    Template("suggestion", ("{task}",),
+             {"task": "the task named: its verb, its object, and the person or event when there is one "
+                      "(\"Prep for your 2pm with Dana\")"}, "Yes",
+             words="the one sentence of what would be done, then one ↩ line of what prompted it",
+             buttons=OFFER_BUTTONS),
     # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
     Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
              {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",
@@ -668,6 +678,8 @@ def kind_of(req: Any, call: Optional[Dict[str, Any]] = None, d: Optional[Dict[st
     status = (getattr(req, "status", None) or {}) if req is not None else {}
     if status.get("confirm_start"):
         return "start"
+    if status.get("suggestion_id") or status.get("goal_proposal"):
+        return "suggestion"
     if status.get("access_request"):
         return "access"
     if (status.get("ask") or {}).get("kind") == "permission" and not (status.get("confirm") or {}).get("tool"):

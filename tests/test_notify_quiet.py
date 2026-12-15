@@ -36,7 +36,8 @@ def quiet_rows(m):
 
 def test_every_topic_is_off_by_default_and_has_a_console_switch():
     for topic, (switch, _) in notify.TOPICS.items():
-        assert notify.allowed(topic) is False, topic
+        # Suggestions and proposed goals are asks for his yes, on unless he turns them off (2026-12-14).
+        assert notify.allowed(topic) is (topic == "suggestions"), topic
         assert settings.known(switch), switch
     assert notify.allowed("") is True          # no topic: asks, replies, results
 
@@ -55,6 +56,8 @@ def test_a_topic_switch_or_the_all_switch_turns_it_back_on(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topic", sorted(notify.TOPICS))
 async def test_a_quiet_topic_is_kept_not_sent(tmp_path, monkeypatch, topic):
+    monkeypatch.setenv(notify.switch(topic), "0")          # its switch off (suggestions' is on by default)
+    settings.invalidate()
     m, channel = build(tmp_path, monkeypatch)
     await m.send_to_approver(f"something about {topic}", kind="notice", topic=topic)
     assert channel.sent == []
@@ -117,6 +120,8 @@ async def test_people_notices_are_quiet_and_still_marked_told(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_suggestions_are_made_but_kept_quiet(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOTIFY_SUGGESTIONS", "0")          # their switch turned off
+    settings.invalidate()
     m, channel = build(tmp_path, monkeypatch)
     item = {"text": "Draft the weekly update", "task": "draft the weekly update", "why": "it is Friday",
             "refs": [], "kind": "other"}

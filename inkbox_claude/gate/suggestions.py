@@ -21,10 +21,14 @@ How it works:
   answers now); never anything posted into a group chat; and a kind of suggestion he
   keeps letting lapse or dismissing is not offered again for a month (`avoided_kinds`).
 * Each suggestion reserves a request id (state "suggested", never "pending", so it never
-  takes part in a bare yes or in the 24 hour approval expiry) and is sent to the owner alone
-  over iMessage (his approver conversation), as outbox kind "proactive".
-* "#id yes" turns that request into an ordinary owner request with his standing scopes
-  and runs it. "#id no" dismisses it; a dismissed or accepted suggestion is never made
+  takes part in a bare yes or in the 24 hour approval expiry) and is sent to the owner alone,
+  on his own Telegram chat with the bot, as a card (cardtemplates "suggestion": the task named
+  as its headline, the one sentence of what would be done, one ↩ line of why, Yes / No), outbox
+  kind "proactive" (the owner's choice, 2026-12-14: suggestions come where he works). Only when
+  Telegram cannot reach him does it go to his iMessage chat instead, as the same parts in one text.
+  NOTIFY_SUGGESTIONS (on unless he turns it off) is the switch that keeps them on the console only.
+* Yes (or "#id yes") turns that request into an ordinary owner request with his standing scopes
+  and runs it. No (or "#id no") dismisses it; a dismissed or accepted suggestion is never made
   again (the ledger is checked by meaning, not only by exact text). An unanswered one
   lapses at the next slot, so it never holds new ones back; a late yes within a day
   still runs it.
@@ -131,11 +135,14 @@ SYSTEM = (
     "Staying quiet is the right answer most of the time. If nothing clears that bar, return no "
     "suggestions.\n\n"
     "Return JSON only, with this shape:\n"
-    '{"suggestions": [{"kind": "...", "text": "...", "task": "...", "why": "...", "refs": ["..."]}], '
-    '"quiet_reason": "..."}\n'
+    '{"suggestions": [{"kind": "...", "title": "...", "text": "...", "task": "...", "why": "...", '
+    '"refs": ["..."]}], "quiet_reason": "..."}\n'
     "kind: one of prep (for an upcoming meeting or event), reply (a draft answer to something "
     "waiting on him), deadline (something due soon), followup (a due follow-up or loose end he "
     "set), retry (a RETRY CANDIDATE), fix (a schedule or setup of his that keeps failing), other.\n"
+    "title: the task named in a few words, the headline of its card: a verb, what it acts on, and the "
+    "person or event when there is one, e.g. 'Prep for your 2pm with Dana' or 'Draft the reply to Sam "
+    "about the lease'. At most 60 characters, no period.\n"
     f"text: what you would do, to {_OWNER_FIRST}, one or two short sentences, first person, plain, no "
     "question mark at the end, no greeting, no markdown, no em dashes. Name the thing and when, "
     "using the relative time already on that item in the context.\n"
@@ -690,8 +697,9 @@ def parse(raw: str) -> Tuple[List[Dict[str, Any]], str]:
             continue
         refs = [str(r)[:80] for r in (item.get("refs") or []) if str(r).strip()][:6]
         kind = str(item.get("kind") or "").strip().lower()
+        title = _short(ownertext.clean(item.get("title") or ""), 90).rstrip(".")
         out.append({"text": say[:600], "task": task[:2000], "why": _short(item.get("why"), 300), "refs": refs,
-                    "kind": kind if kind in KINDS else "other"})
+                    "kind": kind if kind in KINDS else "other", "title": title})
     return out, " ".join(str(data.get("quiet_reason") or "").split())[:300]
 
 
@@ -735,9 +743,21 @@ def _shared_task(store: Any) -> int:
 
 
 def message_for(sid: int, text: str) -> str:
-    # No "#id" line (the owner's rule, 2026-12-10); the card's buttons, a tapback or a reply answer it.
-    return ownertext.compose("ask", "Something I can do for you", body=text,
-                             handle=ownertext.reply_handle(sid))
+    """The words of an offer's card: the one sentence of what would be done. Its headline, its ↩ line and
+    its Yes / No are laid out from the request where the card is sent (askcard.offer_card). No "#id"
+    line (the owner's rule, 2026-12-10); the card's buttons, a tapback or a reply answer it."""
+    return ownertext.one_line(text, 600)
+
+
+def card_for(sid: int, item: Dict[str, Any], where: str = "telegram") -> str:
+    """The card an offer would go out as, laid out without a request (the console's preview)."""
+    from types import SimpleNamespace
+    from . import askcard
+    req = SimpleNamespace(id=sid, summary=f"Suggestion: {_short(item.get('text') or '', 140)}",
+                          status={"suggestion_id": sid, askcard.OFFER_TITLE: item.get("title") or "",
+                                  askcard.OFFER_WHY: item.get("why") or ""})
+    shown, _, _, _ = askcard.offer_card(message_for(sid, item.get("text") or ""), sid, where, req=req)
+    return shown
 
 
 def screen(store: Any, items: List[Dict[str, Any]], blocks: Dict[str, List[str]], now: float,
@@ -803,7 +823,7 @@ async def preview(manager: Any, *, model: Optional[Callable[[str, str], Awaitabl
         return {"ok": False, "error": "storage unavailable"}
     out = await think(manager, time.time() if now is None else now, model, ahead=ahead)
     return {"ok": True, "context": out["context"], "raw": out["raw"], "quiet_reason": out["quiet_reason"],
-            "would_send": [{**k, "message": message_for(0, k["text"])} for k in out["kept"]],
+            "would_send": [{**k, "message": card_for(0, k, "imessage")} for k in out["kept"]],
             "screened_out": [{**d, "reason": why} for d, why in out["dropped"]]}
 
 
@@ -842,7 +862,9 @@ async def run_pass(manager: Any, slot: str, *, model: Optional[Callable[[str, st
 
 
 async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List[int]:
-    """Send each offer to the owner on iMessage (his approver conversation), not his latest surface."""
+    """Send each offer to the owner on his Telegram chat with the bot as a card; on iMessage only when
+    Telegram cannot reach him (ownerroute picks the fallback)."""
+    from . import askcard
     from .manager import OWNER_THREAD
     store = manager.store
     task_id = _shared_task(store)
@@ -852,16 +874,18 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List
             chat_id=OWNER_THREAD, sender=_OWNER_FIRST, sender_name=_OWNER_FIRST, mode="imessage", subject="",
             original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
             scopes=[], prompt=item["task"], state=SUGGESTED, task_id=task_id)
-        store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, "why": item["why"]})
+        store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, askcard.OFFER_WHY: item["why"],
+                                                   askcard.OFFER_TITLE: item.get("title") or ""})
         _write(store, "INSERT INTO suggestions(id, pass_slot, text, task, why, source_refs, dedupe_key, "
                       "kind, status, created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
                (req.id, slot, item["text"], item["task"], item["why"], json.dumps(item["refs"]),
                 key_of(item["text"]), item.get("kind") or "other", time.time()))
         text = message_for(req.id, item["text"])
         try:
-            await manager.send_to_approver(text, kind="proactive", ask=req.id, topic="suggestions")
+            await manager.send_to_approver(text, kind="proactive", ask=req.id, topic="suggestions",
+                                           channel="telegram")
             sent.append(req.id)
-            logger.info("[suggest] %s sent #%s to the owner on iMessage", slot, req.id)
+            logger.info("[suggest] %s sent #%s to the owner", slot, req.id)
         except Exception as exc:
             logger.warning("[suggest] #%s could not be sent: %s", req.id, exc)
             _set_status(store, req.id, "failed")
