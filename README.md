@@ -1011,7 +1011,7 @@ The remaining edits are small hooks inside Inkbox's `gateway.py`, `realtime.py`,
 
 ### The other executor
 
-`GATE_EXECUTOR=jev` swaps Claude Code for a loop of typed judgments that picks each tool and fills each argument from values already in play (dates from the clock, ids from earlier results), with a text model only for text that must be composed. On fifteen read-only requests it was right on thirteen at about 7.6 s each, against Claude Code's eleven at about 17 s and $0.17. Claude Code is more reliable on anything new, so it is the engine in use; the safety rules are the same in both.
+`GATE_EXECUTOR=jev` swaps Claude Code for a loop of typed judgments that picks each tool and fills each argument from values already in play (dates from the clock, ids from earlier results), with a text model only for text that must be composed. On fifteen read-only requests it was right on thirteen at about 7.6 s each, against Claude Code's eleven at about 17 s and $0.17. Claude Code is more reliable on anything new, so it is the engine in use; the safety rules are the same in both. Both engines, the loop and the graph (`jevgraph.py`), read long-term memory under the one rule in `graphmem.groups_for_request`: the owner's own request reads all of it, anyone else's what they were given.
 
 ## Running it
 
