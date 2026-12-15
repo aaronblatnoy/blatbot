@@ -57,6 +57,7 @@ import logging
 import os
 import re
 import time
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, OWNER_NAME as _OWNER_NAME, private as _private
@@ -69,7 +70,7 @@ UNSORTED = ""                      # the holding list: an entry the code could n
 UNSORTED_NAME = "Unsorted"
 LOOKBACK_S = 14 * 86400            # requests and tasks looked at by a sync
 LAPSE_S = 7 * 86400                # a to-do that did not get done closes as lapsed after this (it stays in the log)
-SYNC_EVERY_S = 60.0
+SYNC_EVERY_S = 300.0                # the safety net; entries change as their sources do (touch)
 CONSIDER_DELAY_S = 45.0            # after the suggestion pass on the same items (suggestions.BURST_S) has settled
 SOURCES = ("task", "request", "goal", "school", "proof", "feed", "owner")
 
@@ -396,6 +397,18 @@ def _clean_title(text: Any, limit: int = 140) -> str:
     return ownertext.one_line(t, limit) if t else ""
 
 
+def _when(item: Any) -> Optional[float]:
+    """When a watched item happens or is due (its "when" or due date), or None."""
+    if not isinstance(item, dict):
+        return None
+    try:
+        from .feeds import due_epoch
+        at = due_epoch(item.get("due_date") or item.get("when") or item.get("start"))
+        return float(at) if at else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _task_ws_names(store: Any) -> Dict[int, str]:
     try:                                # read only: a store without workstreams simply has none
         return {int(w["id"]): str(w["name"]) for w in _rows(store, "SELECT id, name FROM workstreams")}
@@ -408,7 +421,7 @@ def _task_ws_names(store: Any) -> Dict[int, str]:
 
 
 def _task_unit(task: Dict[str, Any], reqs: List[Dict[str, Any]], followups: List[Dict[str, Any]],
-               now: float) -> Optional[Dict[str, Any]]:
+               now: float, *, arrival: bool = False) -> Optional[Dict[str, Any]]:
     """A task as a to-do: (state, path, origin, ...) or None when it is not one."""
     relevant = [r for r in reqs if not _is_run_of_feed_or_schedule(r) or str(r.get("state")) in _WAITING]
     if not relevant and not followups:
@@ -417,7 +430,8 @@ def _task_unit(task: Dict[str, Any], reqs: List[Dict[str, Any]], followups: List
     latest = relevant[-1] if relevant else None
     waiting = [r for r in relevant if str(r.get("state")) in _WAITING]
     asked = str((first or {}).get("original_message") or task.get("title") or "")
-    if not waiting and not followups and (is_question(asked) or is_question(task.get("title") or "")):
+    if (not arrival and not waiting and not followups
+            and (is_question(asked) or is_question(task.get("title") or ""))):
         return None
     task_state = str(task.get("state") or "")
     path = "bot"
@@ -451,10 +465,22 @@ def _task_unit(task: Dict[str, Any], reqs: List[Dict[str, Any]], followups: List
             "asked": asked, "created_at": float((first or task).get("created_at") or now)}
 
 
-def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+def _marks(values: List[Any]) -> str:
+    return ",".join("?" for _ in values) or "NULL"
+
+
+def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]] = None, *,
+         scope: Optional[Dict[str, List[Any]]] = None, arrival: bool = False) -> List[Dict[str, Any]]:
     """What the log should hold right now, read from the sources, without writing anything: one dict per
-    unit (an entry to create or to bring up to date). Code only."""
+    unit (an entry to create or to bring up to date). Code only.
+
+    `scope` limits it to the things that just changed ({"requests", "tasks", "goals", "school", "proofs"}: ids
+    or keys), which is how an entry appears the moment its source changes (`touch`); None reads everything
+    (the backfill and the safety-net sync). `arrival`: the unit comes from the decision just made on an
+    event (a request exists because the Decide step judged there is work), so it is not second-guessed;
+    the backfill alone leaves out old asks that were plain questions."""
     now = time.time() if now is None else now
+    sc = scope or {}
     conf = conf or config()
     out: List[Dict[str, Any]] = []
     ws_names = _task_ws_names(store)
@@ -474,11 +500,26 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
 
     # Asks, grouped by task; asks on the shared threads one by one.
     waiting_list = ",".join(f"'{s}'" for s in _WAITING)
-    reqs = q("SELECT id, chat_id, sender, sender_name, mode, original_message, summary, state, status_json, created_at, "
-             f"updated_at, task_id, schedule_id FROM requests WHERE updated_at > ? OR state IN ({waiting_list}) ORDER BY id",
-             (since,))
+    cols = ("SELECT id, chat_id, sender, sender_name, mode, original_message, summary, state, status_json, created_at, "
+            "updated_at, task_id, schedule_id FROM requests ")
+    if scope is None:
+        reqs = q(cols + f"WHERE updated_at > ? OR state IN ({waiting_list}) ORDER BY id", (since,))
+        followups = q("SELECT id, task_id, request_id, due_at, note FROM followups WHERE status = 'pending'")
+    else:
+        rids = [int(x) for x in sc.get("requests") or []]
+        tids = [int(x) for x in sc.get("tasks") or []]
+        tids += [int(r["task_id"]) for r in (q(f"SELECT task_id FROM requests WHERE id IN ({_marks(rids)})", tuple(rids))
+                                             if rids else []) if r.get("task_id") is not None]
+        tids = sorted(set(tids))
+        if tids:                            # a shared thread's other asks are not this change's business
+            shared = {t["id"] for t in q(f"SELECT id, title FROM tasks WHERE id IN ({_marks(tids)})", tuple(tids))
+                      if str(t.get("title") or "").strip().lower() in system}
+            tids = [t for t in tids if t not in shared]
+        reqs = q(cols + f"WHERE id IN ({_marks(rids)}) OR task_id IN ({_marks(tids)}) ORDER BY id",
+                 tuple(rids) + tuple(tids)) if (rids or tids) else []
+        followups = q(f"SELECT id, task_id, request_id, due_at, note FROM followups WHERE status = 'pending' "
+                      f"AND task_id IN ({_marks(tids)})", tuple(tids)) if tids else []
     task_ids = sorted({int(r["task_id"]) for r in reqs if r.get("task_id") is not None})
-    followups = q("SELECT id, task_id, request_id, due_at, note FROM followups WHERE status = 'pending'")
     task_ids = sorted(set(task_ids) | {int(f["task_id"]) for f in followups})
     tasks: Dict[int, Dict[str, Any]] = {}
     for chunk in range(0, len(task_ids), 400):
@@ -504,11 +545,13 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
             ws, how = place(conf, source=source, title=f"{title} {r.get('original_message') or ''}")
             if ws is None:
                 continue
+            prep = st.get("prepare") or {}
             out.append({"key": f"request:{r['id']}", "source": "request", "task_id": None, "request_id": int(r["id"]),
                         "goal_id": None, "title": title, "workstream": ws, "placed_by": how, "path": "owner",
-                        "state": "waiting", "origin": _origin_of_request(r), "depends": [], "due_at": None,
-                        "closed_by": "", "card_request_id": int(r["id"]), "created_at": float(r["created_at"] or now),
-                        "item": {}})
+                        "state": "waiting", "origin": _origin_of_request(r), "depends": [],
+                        "due_at": _when(prep.get("item")), "closed_by": "", "card_request_id": int(r["id"]),
+                        "created_at": float(r["created_at"] or now),
+                        "item": {"kind": str(prep.get("kind") or "")} if prep else {}})
             continue
         by_task.setdefault(int(tid), []).append(r)
     fu_by_task: Dict[int, List[Dict[str, Any]]] = {}
@@ -518,7 +561,7 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
         task = tasks.get(tid)
         if task is None or str(task.get("title") or "").strip().lower() in system:
             continue
-        unit = _task_unit(task, by_task.get(tid, []), fu_by_task.get(tid, []), now)
+        unit = _task_unit(task, by_task.get(tid, []), fu_by_task.get(tid, []), now, arrival=arrival)
         if unit is None:
             continue
         title = _clean_title(task.get("display_title") or task.get("title"))
@@ -535,9 +578,13 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
 
     # A goal's unfinished steps, each depending on its predecessors.
     from . import goalplan
-    for g in q("SELECT id, title, status, workstream_id, checklist_json, updated_at FROM goals "
-               "WHERE status IN ('active', 'waiting', 'blocked', 'paused', 'met', 'dropped') AND updated_at > ?",
-               (now - 60 * 86400,)):
+    gids = [int(x) for x in sc.get("goals") or []]
+    goal_rows = (q("SELECT id, title, status, workstream_id, checklist_json, updated_at FROM goals "
+                   "WHERE status IN ('active', 'waiting', 'blocked', 'paused', 'met', 'dropped') AND updated_at > ?",
+                   (now - 60 * 86400,)) if scope is None else
+                 q(f"SELECT id, title, status, workstream_id, checklist_json, updated_at FROM goals WHERE id IN ({_marks(gids)})",
+                   tuple(gids)) if gids else [])
+    for g in goal_rows:
         try:
             acts = goalplan.activities(json.loads(g.get("checklist_json") or "[]"))
         except (TypeError, ValueError):
@@ -567,7 +614,12 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
                         "created_at": float(g.get("updated_at") or now), "item": {}})
 
     # Coursework not yet submitted.
-    for s in q("SELECT item_key, state, request_id, due_at, updated_at, detail_json FROM school_items"):
+    keys = [str(x) for x in sc.get("school") or []]
+    school_rows = (q("SELECT item_key, state, request_id, due_at, updated_at, detail_json FROM school_items")
+                   if scope is None else
+                   q(f"SELECT item_key, state, request_id, due_at, updated_at, detail_json FROM school_items "
+                     f"WHERE item_key IN ({_marks(keys)})", tuple(keys)) if keys else [])
+    for s in school_rows:
         try:
             d = json.loads(s.get("detail_json") or "{}")
         except (TypeError, ValueError):
@@ -599,11 +651,14 @@ def plan(store: Any, now: Optional[float] = None, conf: Optional[Dict[str, Any]]
     # Proofs he commented on or disapproved, until they are settled or a newer proof answers them.
     try:
         from . import proofreview
-        proofs = proofreview.items(store)
+        proofs = proofreview.items(store) if scope is None or sc.get("proofs") else []
     except Exception:  # noqa: BLE001
         proofs = []
     answered = {str(p.get("fixes")) for p in proofs if p.get("fixes")}
+    wanted = {str(x) for x in sc.get("proofs") or []}
     for p in proofs:
+        if scope is not None and str(p.get("id")) not in wanted:
+            continue
         if now - float(p.get("at") or 0) > LOOKBACK_S:
             continue
         said = [c.get("text") if isinstance(c, dict) else c for c in p.get("comments") or []]
@@ -657,6 +712,11 @@ def _existing_for(store: Any, unit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if rows:
             return _decode(rows[0])
         return _owner_added_for(store, unit)
+    if unit["source"] == "request" and _CARDING.get(id(store)) is not None:
+        # The card this log is sending right now for one of its entries: that entry, never a second one.
+        found = get(store, int(_CARDING[id(store)]))
+        if found:
+            return found
     if unit.get("request_id") is not None:
         # The entry that request already is: a goal step's or coursework item's run (a task entry), or a card
         # the log forwarded (the suggestion it went out as).
@@ -679,6 +739,8 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
     now = time.time() if now is None else now
     created: List[int] = []
     touched: set = set()
+    changed: List[int] = []
+    closed_ids: List[int] = []
     closed = updated = 0
     for u in units:
         e = _existing_for(store, u)
@@ -724,36 +786,42 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
             changes["card_request_id"] = u["card_request_id"]
         if e["source"] in ("owner", "feed") and u["source"] == "task" and u["state"] == "todo" and e["state"] != "todo":
             changes.pop("state", None)      # his own line or a forwarded item stays as it was until its task moves
-        if e["source"] == "feed" and u["state"] == "done":
-            # The help he said yes to is finished; the item itself is still his until he checks it off.
-            changes["state"] = "waiting"
-            u = {**u, "state": "waiting"}
         if changes:
             changes["updated_at"] = now
             sets = ", ".join(f"{k} = ?" for k in changes)
             _write(store, f"UPDATE todos SET {sets} WHERE id = ?", tuple(changes.values()) + (int(e["id"]),))
             updated += 1
+            if u["state"] != "done":
+                changed.append(int(e["id"]))
         if u["state"] == "done":
             _close(store, int(e["id"]), u.get("closed_by") or "work", now)
             closed += 1
-    return {"created": created, "closed": closed, "updated": updated, "touched": touched}
+            closed_ids.append(int(e["id"]))
+    return {"created": created, "closed": closed, "updated": updated, "touched": touched,
+            "changed": changed, "closed_ids": closed_ids}
 
 
-def _settle_untouched(store: Any, touched: set, now: float) -> int:
+def _settle_untouched(store: Any, touched: set, now: float, only: Optional[List[int]] = None) -> List[int]:
     """Open entries no source named this time: their source moved on. A shared-thread ask was answered (it
     closes by how), a task left the window (done closes it, else it lapses after LAPSE_S), a goal's step left
     its plan, a coursework item or a proof is gone. Lines he added and forwarded items stay until their task
     ends or he checks them off."""
-    n = 0
-    for e in entries(store, None, limit=5000):
-        if int(e["id"]) in touched or e["source"] in ("owner", "feed") and not e.get("task_id"):
+    done: List[int] = []
+    rows = entries(store, None, limit=5000)
+    if only is not None:
+        rows = [e for e in rows if int(e["id"]) in set(only)]
+    for e in rows:
+        if int(e["id"]) in touched:
             continue
+        card = e.get("card_request_id") if e["source"] in ("owner", "feed") else e.get("request_id")
+        if e["source"] in ("owner", "feed") and not e.get("task_id") and not card:
+            continue                        # his own line, or a forwarded item with no card: until he checks it off
         by = ""
-        if e["source"] in ("request", "owner", "feed") and e.get("request_id") is not None and not e.get("task_id"):
-            req = _rows(store, "SELECT state FROM requests WHERE id = ?", (int(e["request_id"]),))
+        if e["source"] in ("request", "owner", "feed") and card is not None and not e.get("task_id"):
+            req = _rows(store, "SELECT state FROM requests WHERE id = ?", (int(card),))
             st = str(req[0]["state"]) if req else ""
-            if st in _WAITING:
-                continue
+            if st in _WAITING or (e["source"] == "feed" and st in _NOT_DONE):
+                continue                    # a card that lapsed unanswered leaves the item his
             by = "owner" if st in _DECLINED else ("lapsed" if st in _NOT_DONE or not st else "work")
         elif e.get("task_id"):
             t = _rows(store, "SELECT state, updated_at FROM tasks WHERE id = ?", (int(e["task_id"]),))
@@ -765,8 +833,20 @@ def _settle_untouched(store: Any, touched: set, now: float) -> int:
             by = "work"
         if by:
             _close(store, int(e["id"]), by, now)
-            n += 1
-    return n
+            done.append(int(e["id"]))
+    return done
+
+
+def _close_passed(store: Any, now: float) -> List[int]:
+    """A to-do about a meeting or an event closes once its time has passed (nothing else announces it)."""
+    out: List[int] = []
+    for e in entries(store, None, limit=5000):
+        o = e.get("origin") or {}
+        timed = "calendar" in str(o.get("source") or "") or str((e.get("item") or {}).get("kind") or "") == "rsvp"
+        if timed and e.get("due_at") and float(e["due_at"]) < now - 3600:
+            _close(store, int(e["id"]), "passed", now)
+            out.append(int(e["id"]))
+    return out
 
 
 def sync(store: Any, now: Optional[float] = None) -> Dict[str, Any]:
@@ -779,14 +859,98 @@ def sync(store: Any, now: Optional[float] = None) -> Dict[str, Any]:
     workstreams.ensure(store)
     first = not _rows(store, "SELECT id FROM todos LIMIT 1")
     out = apply(store, plan(store, now), now, backfill=first)
-    out["closed"] += _settle_untouched(store, out.pop("touched"), now)
+    settled = _settle_untouched(store, out.pop("touched"), now) + _close_passed(store, now)
+    out["closed"] += len(settled)
+    _publish(store, out["created"], out.pop("changed"), out.pop("closed_ids") + settled)
     if out["created"] or out["closed"]:
         logger.info("[todos] %d new, %d closed%s", len(out["created"]), out["closed"], " (backfill)" if first else "")
     return out
 
 
+# -- as it happens -----------------------------------------------------------------------------------------
+
+_CARDING: Dict[int, int] = {}       # store -> the entry whose card is being sent this moment
+_LIVE_STORES: "weakref.WeakSet[Any]" = weakref.WeakSet()   # stores whose changes update the log as they happen
+_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _linked(store: Any, kind: str, key: Any) -> List[int]:
+    """The open entries that stand for this thing, so one that no unit names any more is settled now."""
+    col = {"request": "request_id = ? OR card_request_id = ?", "task": "task_id = ?", "goal": "goal_id = ?"}.get(kind)
+    if col:
+        params = (int(key), int(key)) if kind == "request" else (int(key),)
+        return [int(r["id"]) for r in _rows(store, f"SELECT id FROM todos WHERE closed_at IS NULL AND ({col})", params)]
+    prefix = {"school": "school:", "proof": "proof:"}.get(kind)
+    if prefix:
+        return [int(r["id"]) for r in _rows(store, "SELECT id FROM todos WHERE closed_at IS NULL AND source_key = ?",
+                                            (f"{prefix}{key}",))]
+    return []
+
+
+def touch(store: Any, kind: str, key: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """One thing just changed (a request was made or moved, a task or its follow-up, a goal's plan, a
+    coursework item, a proof): its entry is made, moved or closed now, and the console is told. The entry
+    is the outcome of the decision already made on the event (a request exists only when the Decide step,
+    the feed triage or the suggestion pass judged there is work), with the workstream that work already
+    has; a thing judged as nothing to do never reaches here and makes no entry."""
+    scope = {"request": {"requests": [key]}, "task": {"tasks": [key]}, "goal": {"goals": [key]},
+             "school": {"school": [key]}, "proof": {"proofs": [key]}}.get(kind)
+    if scope is None or not enabled() or not ensure(store):
+        return {}
+    now = time.time() if now is None else now
+    out = apply(store, plan(store, now, scope=scope, arrival=True), now)
+    settled = _settle_untouched(store, out["touched"], now, only=_linked(store, kind, key))
+    _publish(store, out["created"], out["changed"], out["closed_ids"] + settled)
+    return {"created": out["created"], "changed": out["changed"], "closed": out["closed_ids"] + settled}
+
+
+def _on_change(store: Any, kind: str, key: Any) -> None:
+    if store in _LIVE_STORES:
+        touch(store, kind, key)
+
+
+def _publish(store: Any, created: List[int], changed: List[int], closed: List[int]) -> None:
+    """Tell the console's live updates (console/events.py, kind "todo.changed"): which entry, of which
+    workstream, was added, changed or closed. No words: the page reads the entry itself."""
+    events = []
+    for action, ids in (("added", created), ("changed", changed), ("closed", closed)):
+        for i in dict.fromkeys(ids):
+            row = _rows(store, "SELECT workstream, state FROM todos WHERE id = ?", (int(i),))
+            if row:
+                events.append({"id": int(i), "action": action, "workstream": row[0]["workstream"] or UNSORTED_NAME,
+                               "state": "done" if action == "closed" else row[0]["state"]})
+    if not events:
+        return
+    try:
+        from ..console import events as console_events
+    except Exception:  # noqa: BLE001 - no console in this process
+        return
+    for ev in events:
+        try:
+            asyncio.get_running_loop()
+            console_events.publish("todo.changed", ev)
+        except RuntimeError:            # a worker thread (the safety-net sync): hand it to the loop
+            if _LOOP is not None and not _LOOP.is_closed() and _LOOP.is_running():
+                _LOOP.call_soon_threadsafe(console_events.publish, "todo.changed", ev)
+            else:
+                console_events.publish("todo.changed", ev)
+
+
+def begin(manager: Any) -> "asyncio.Task[None]":
+    """Wire the log to its sources as they change (Store.notify_change) and start the safety-net sync."""
+    global _LOOP
+    _LOOP = asyncio.get_running_loop()
+    _LIVE_STORES.add(manager.store)
+    from .store import Store
+    if _on_change not in Store.CHANGE_LISTENERS:
+        Store.CHANGE_LISTENERS.append(_on_change)
+    return _LOOP.create_task(loop(manager))
+
+
 async def loop(manager: Any) -> None:
-    """Keeps the log in step with its sources, once a minute. Never raises."""
+    """The safety net: everything that changed without a notice (a task that ran stale, a meeting whose time
+    passed) is brought up to date every few minutes; the first run on an empty log is the backfill. Never
+    raises."""
     await asyncio.sleep(20)
     while True:
         try:
@@ -857,31 +1021,27 @@ def _set(store: Any, todo_id: int, **cols: Any) -> None:
            tuple(cols.values()) + (int(todo_id),))
 
 
-def consider(manager: Any, source: str, items: List[Dict[str, Any]]) -> None:
-    """Items a watched source just brought that the feed triage left as news (called beside
-    suggestions.consider). They are looked at once the suggestion pass on the same items has settled
-    (CONSIDER_DELAY_S), so an item it offered is that one card. Never raises, never blocks the inbox."""
+_NEEDS = {"reply": "it needs your reply", "email": "it needs your reply", "rsvp": "it needs your answer",
+          "submit": "it needs you to hand it in"}
+
+
+def consider(manager: Any, source: str, items: List[Dict[str, Any]], verdicts: Optional[List[Dict[str, Any]]] = None) -> None:
+    """The feed triage's own verdicts on items a watched source just brought (called from the feed handler in
+    the event inbox, right after triage). The log adds no judgment of its own: an item triage judged as work
+    ("act") that it then could not prepare (it named no task, or its kind is one he waved off) is his to-do,
+    logged at once; an item it prepared is already its ask (logged as that ask is made), "tell" is news and
+    "skip" is nothing, so neither makes an entry. Never raises, never blocks the inbox."""
     try:
-        if not enabled() or not items:
+        if not enabled() or not items or not verdicts:
             return
-        buf = manager.__dict__.setdefault("_todo_items", [])
-        buf.extend({"source": str(source), "item": dict(it)} for it in items if isinstance(it, dict))
-        task = manager.__dict__.get("_todo_items_task")
-        if task is None or task.done():
-            manager.__dict__["_todo_items_task"] = asyncio.get_running_loop().create_task(_consider_later(manager))
+        by_key_ = {str(v.get("key")): v for v in verdicts if isinstance(v, dict)}
+        loop_ = asyncio.get_running_loop()
+        for it in items:
+            v = by_key_.get(str((it or {}).get("key")))
+            if isinstance(it, dict) and v and v.get("demoted"):
+                loop_.create_task(on_item(manager, str(source), dict(it), kind=str(v.get("kind") or "")))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[todos] could not take items from %s: %s", source, exc)
-
-
-async def _consider_later(manager: Any, delay: Optional[float] = None) -> None:
-    await asyncio.sleep(CONSIDER_DELAY_S if delay is None else delay)
-    entries = manager.__dict__.get("_todo_items") or []
-    manager.__dict__["_todo_items"] = []
-    for e in entries:
-        try:
-            await on_item(manager, e["source"], e["item"])
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[todos] an item from %s was not looked at: %s", e.get("source"), exc)
 
 
 def _own_card(store: Any, source: str, item: Dict[str, Any], ref: str) -> Optional[int]:
@@ -908,17 +1068,15 @@ def _who(item: Dict[str, Any]) -> str:
     return _clean_title(name, 60) if name and "@" not in name else ""
 
 
-async def on_item(manager: Any, source: str, item: Dict[str, Any], *, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """One arriving item. Logged when it needs him (it asks him something directly, or carries a deadline or
-    money: notwanted.exception, code only), once, in the workstream its source or words place it in; his
-    path. Forwarded as one card when nothing else carded it. Plain news is not a to-do."""
+async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str = "", now: Optional[float] = None,
+                  forward_after: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """One arriving item the triage judged as his work: logged at once, once, in the workstream its source or
+    words place it in; his path. Its card waits until the suggestion pass on the same items has settled
+    (`forward_after`, CONSIDER_DELAY_S), so an item that pass offered is that one card, never two."""
     store = manager.store
     if not enabled() or not isinstance(item, dict) or not ensure(store):
         return None
-    from . import notwanted, prepare, suggestions
-    needs = notwanted.exception(source, item)
-    if not needs:
-        return None
+    from . import prepare, suggestions
     ref = suggestions.item_key(source, item)
     key = f"feed:{ref}"[:500]
     found = by_key(store, key)
@@ -941,8 +1099,9 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, now: Optio
     row = {"source": "feed", "source_key": key, "task_id": None, "request_id": own, "goal_id": None,
            "title": title, "workstream": ws, "placed_by": how, "path": "owner", "state": "waiting",
            "origin_json": json.dumps({"kind": "source", "source": source, "surface": "", "who": _who(item)}),
-           "depends_json": "[]", "item_json": json.dumps({"source": source, "item": keep, "needs": needs}),
-           "due_at": None, "card_request_id": own, "forwarded": "own card" if own else "",
+           "depends_json": "[]",
+           "item_json": json.dumps({"source": source, "item": keep, "kind": kind, "needs": _NEEDS.get(kind, "it needs you")}),
+           "due_at": _when(item), "card_request_id": own, "forwarded": "own card" if own else "",
            "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
     try:
         tid = _insert(store, row)
@@ -952,9 +1111,26 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, now: Optio
         except Exception:
             pass
         return by_key(store, key)
+    _publish(store, [tid], [], [])
     if own is None:
-        await forward(manager, tid, now=now)
+        delay = CONSIDER_DELAY_S if forward_after is None else forward_after
+        if delay > 0:
+            asyncio.get_running_loop().create_task(_forward_later(manager, tid, source, item, ref, delay))
+        else:
+            await forward(manager, tid, now=now)
     return get(store, tid)
+
+
+async def _forward_later(manager: Any, todo_id: int, source: str, item: Dict[str, Any], ref: str, delay: float) -> None:
+    await asyncio.sleep(delay)
+    try:
+        own = _own_card(manager.store, source, item, ref)
+        if own is not None:                 # the suggestion pass offered it meanwhile: that is its one card
+            _set(manager.store, int(todo_id), card_request_id=int(own), request_id=int(own), forwarded="own card")
+            return
+        await forward(manager, int(todo_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[todos] #%s was not forwarded: %s", todo_id, exc)
 
 
 def _not_wanted(store: Any, source: str, item: Dict[str, Any]) -> bool:
@@ -995,17 +1171,20 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
         return "already"
     needs = str(data.get("needs") or "it needs you")
     who = (e.get("origin") or {}).get("who") or ""
-    offer = {"kind": "reply" if "asks" in needs else "deadline", "title": e["title"][:90],
+    offer = {"kind": "reply" if str(data.get("kind") or "") in ("reply", "email", "rsvp") else "deadline", "title": e["title"][:90],
              "text": f"{needs[:1].upper()}{needs[1:]}. I can prepare what it needs; nothing goes out without your yes.",
              "task": (f"Prepare what this needs from {_OWNER_FIRST} and show it to him; send nothing and change "
                       f"nothing: {e['title']}" + (f" (from {who} on {src})" if who else f" (from {src})" if src else "")),
              "why": (f"{who} on {src}" if who and src else src or "a to-do of yours"), "refs": [f"todo:{e['id']}"],
              "from_items": [{"source": src, "item": item}] if src and isinstance(item, dict) else []}
+    _CARDING[id(store)] = int(e["id"])
     try:
         sent = await suggestions.offer(manager, offer, origin="todo", now=now)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[todos] #%s could not be forwarded: %s", e["id"], exc)
         sent = []
+    finally:
+        _CARDING.pop(id(store), None)
     if sent:
         _set(store, int(e["id"]), forwarded="card", card_request_id=int(sent[0]),
              request_id=e.get("request_id") or int(sent[0]))
@@ -1241,6 +1420,10 @@ async def handle_chat(manager: Any, session: Any, text: str) -> bool:
         await session.send_to_sender(GROUP_REFUSAL, role="answer", extra_meta={"_prepared_exact": True})
         return True
     if cmd["do"] == "list":
+        try:                                # the list as it stands this moment, not as it stood at the last look
+            await asyncio.to_thread(sync, store)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[todos] fresh look before the list failed: %s", exc)
         if cmd["ws"] is None:
             text_out = "\n\n".join(chat_list(store, n, limit=3) for n in names() + [UNSORTED])
         else:

@@ -150,6 +150,10 @@ def _load(store: Any, token: str) -> Optional[Dict[str, Any]]:
 def _save(store: Any, token: str, item: Dict[str, Any]) -> None:
     item = {k: v for k, v in item.items() if k != "id"}
     store.set_setting(STATE_KEY + token, json.dumps(item, default=str))
+    # A comment, a Disapprove or a settled proof: the to-do log hears it at once (gate/todos.py).
+    notify = getattr(store, "notify_change", None)
+    if callable(notify):
+        notify("proof", token)
 
 
 def items(store: Any) -> List[Dict[str, Any]]:

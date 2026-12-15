@@ -225,9 +225,12 @@ async def triage(manager: Any, source: str, items: list[dict]) -> list[dict]:
         if kind not in KINDS:
             kind = "other"
         task = " ".join(str(row.get("task") or "").split())
+        judged = verdict
         if verdict == "act" and not task:
             verdict = "tell"
         by_key[key] = {"key": key, "verdict": verdict, "kind": kind, "task": task}
+        if judged == "act":
+            by_key[key]["judged"] = "act"   # its work, even when it ends up told rather than prepared (gate/todos.py)
         if source in CHAT_SOURCES:
             by_key[key]["work"] = row.get("work") is True
             by_key[key]["doable"] = row.get("doable") is True
@@ -256,6 +259,8 @@ async def triage(manager: Any, source: str, items: list[dict]) -> list[dict]:
             row.pop("goal", None)
         if row["verdict"] == "act" and (source, row["kind"]) in avoid:
             row["verdict"] = "tell"
+        if row.pop("judged", "") == "act" and row["verdict"] == "tell":
+            row["demoted"] = True           # judged as work, not prepared: the owner's to-do (todos.consider)
     return result
 
 

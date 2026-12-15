@@ -4490,6 +4490,7 @@ class Store:
             )
             self._db.commit()
             rid = cur.lastrowid
+        self.notify_change("request", int(rid))
         return self.get_request(rid), True  # type: ignore[return-value]
 
     def create_prepared_request(self, *, source: str, item: Dict[str, Any], task: str,
@@ -4646,7 +4647,10 @@ class Store:
             cur = self._db.execute("UPDATE requests SET state='rejected',updated_at=? WHERE id=? "
                                    "AND state IN ('pending','approved')", (time.time(), rid))
             self._db.commit()
-            return cur.rowcount == 1
+            changed = cur.rowcount == 1
+        if changed:
+            self.notify_change("request", int(rid))
+        return changed
 
     def note_prepared_why(self, rid: int, why: str, needs_previous: bool = False) -> bool:
         """Keep the run's own evidence for the write it is about to make (state_why); the next
@@ -4720,7 +4724,10 @@ class Store:
             cur = self._db.execute("UPDATE requests SET state='running',updated_at=? WHERE id=? AND state='approved'",
                                    (time.time(), rid))
             self._db.commit()
-            return cur.rowcount == 1
+            changed = cur.rowcount == 1
+        if changed:
+            self.notify_change("request", int(rid))
+        return changed
 
     def claim_confirmation(self, rid: int) -> bool:
         """A yes claims a pending call before any coroutine can perform it."""
@@ -4728,7 +4735,10 @@ class Store:
             cur = self._db.execute("UPDATE requests SET state='approved',updated_at=? WHERE id=? AND state='pending'",
                                    (time.time(), rid))
             self._db.commit()
-            return cur.rowcount == 1
+            changed = cur.rowcount == 1
+        if changed:
+            self.notify_change("request", int(rid))
+        return changed
 
     def claim_for_draft(self, rid: int) -> bool:
         """"Put it in my drafts" claims a pending held email before the draft is made, so a yes
@@ -4737,7 +4747,10 @@ class Store:
             cur = self._db.execute("UPDATE requests SET state='drafting',updated_at=? WHERE id=? AND state='pending'",
                                    (time.time(), rid))
             self._db.commit()
-            return cur.rowcount == 1
+            changed = cur.rowcount == 1
+        if changed:
+            self.notify_change("request", int(rid))
+        return changed
 
     def inbox_event_at(self, chat_id: str, body: str) -> Optional[float]:
         """When the newest inbound event with exactly this body arrived in this chat (several messages
@@ -5117,6 +5130,7 @@ class Store:
             tid = self._db.execute("SELECT task_id FROM requests WHERE id=?", (rid,)).fetchone()
         if tid and tid["task_id"]:
             self.reindex_task(int(tid["task_id"]))
+        self.notify_change("request", int(rid))
 
     def request_cancelled(self, rid: int) -> bool:
         with self._lock:
@@ -5127,6 +5141,17 @@ class Store:
             return bool(json.loads(row["status_json"] or "{}").get("cancelled"))
         except (TypeError, ValueError):
             return False
+
+    # Who hears that a request or a task changed (gate/todos.py keeps its to-do log in step as things happen).
+    # Called after the write is committed and outside the lock; a listener that fails never fails the write.
+    CHANGE_LISTENERS: List[Any] = []
+
+    def notify_change(self, kind: str, key: Any) -> None:
+        for fn in list(Store.CHANGE_LISTENERS):
+            try:
+                fn(self, str(kind), key)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[store] change listener failed for %s %s: %s", kind, key, exc)
 
     def set_state(self, rid: int, state: str, *, status: Optional[Dict[str, Any]] = None,
                   raw_output: Optional[str] = None) -> None:
@@ -5157,6 +5182,7 @@ class Store:
             tid = self._db.execute("SELECT task_id FROM requests WHERE id=?", (rid,)).fetchone()
         if tid and tid["task_id"]:
             self.reindex_task(int(tid["task_id"]))
+        self.notify_change("request", int(rid))
 
     def revise_prompt(self, rid: int, prompt: str) -> Request:
         with self._lock:
@@ -5807,6 +5833,7 @@ class Store:
             self._db.execute("UPDATE tasks SET state=?, updated_at=? WHERE id=?", (state, time.time(), task_id))
             self._db.commit()
         self.reindex_task(task_id)
+        self.notify_change("task", int(task_id))
 
     def tasks_for_person(self, raw_key: str, *, open_only: bool = True, limit: int = 8) -> List[Dict[str, Any]]:
         """Tasks this person is a participant of, most recently touched first."""
@@ -6121,7 +6148,9 @@ class Store:
                 "VALUES(?,?,?,?,?,?,?,'pending',?)",
                 (task_id, request_id, chat_id, requester, json.dumps(scopes), due_at, note, time.time()))
             self._db.commit()
-            return cur.lastrowid, pending
+            fid = cur.lastrowid
+        self.notify_change("task", int(task_id))
+        return fid, pending
 
     def arm_auto_followup(self, *, kind: str, request_id: int, task_id: int, chat_id: str,
                           requester: str, due_at: float, note: str) -> Tuple[Optional[int], bool]:
@@ -6143,7 +6172,9 @@ class Store:
                 "VALUES(?,?,?,?,'[]',?,?,'pending',?,?)",
                 (task_id, request_id, chat_id, requester, due_at, note, time.time(), kind))
             self._db.commit()
-            return cur.lastrowid, True
+            fid = cur.lastrowid
+        self.notify_change("task", int(task_id))
+        return fid, True
 
     def cancel_auto_followups(self, request_id: int, kinds: Optional[List[str]] = None) -> int:
         """Retire the gate's own pending follow-ups for a request that no longer needs them."""
@@ -6154,7 +6185,10 @@ class Store:
                 f"UPDATE followups SET status='cancelled' WHERE request_id=? AND status='pending' AND kind IN ({marks})",
                 (request_id, *kinds))
             self._db.commit()
-            return cur.rowcount or 0
+            n = cur.rowcount or 0
+        if n:
+            self.notify_change("request", int(request_id))
+        return n
 
     def count_auto_followups(self, request_id: int, kind: str) -> int:
         with self._lock:
@@ -6188,7 +6222,11 @@ class Store:
                 "UPDATE followups SET status='fired',fired_at=? WHERE id=? AND status='pending'",
                 (time.time(), followup_id))
             self._db.commit()
-            return cur.rowcount == 1
+            fired = cur.rowcount == 1
+            row = self._db.execute("SELECT task_id FROM followups WHERE id=?", (followup_id,)).fetchone()
+        if fired and row:
+            self.notify_change("task", int(row["task_id"]))
+        return fired
 
     def cancel_followup(self, followup_id: int, task_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -6197,7 +6235,10 @@ class Store:
                 return None
             cur = self._db.execute("UPDATE followups SET status='cancelled' WHERE id=? AND status='pending'", (followup_id,))
             self._db.commit()
-            return dict(row) if cur.rowcount == 1 else None
+            done = cur.rowcount == 1
+        if done:
+            self.notify_change("task", int(row["task_id"]))
+        return dict(row) if done else None
 
     def snooze_followup(self, followup_id: int, due_at: float) -> Optional[Dict[str, Any]]:
         """Move a pending follow-up to a new time. Only a still-pending row moves, so a
@@ -6244,6 +6285,7 @@ class Store:
         with self._lock:
             self._db.execute("UPDATE requests SET task_id=? WHERE id=?", (task_id, rid))
             self._db.commit()
+        self.notify_change("request", int(rid))
 
     def first_request_for_task(self, task_id: int) -> Optional[Request]:
         """The request that opened a task: where the work was first asked for."""
@@ -6473,4 +6515,6 @@ class Store:
             except Exception:
                 self._db.rollback()
                 raise
+        for row in old:
+            self.notify_change("request", int(row["id"]))
         return [Request.from_row(r) for r in old]

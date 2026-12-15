@@ -335,6 +335,10 @@ def _set(store: Any, gid: int, **values: Any) -> None:
         else:
             raise ValueError(f"unknown goal field {key}")
     _write(store, f"UPDATE goals SET {', '.join(cols)} WHERE id=?", (*params, int(gid)))
+    # A step that opens or ends, a goal met or dropped: the to-do log hears it at once (gate/todos.py).
+    notify = getattr(store, "notify_change", None)
+    if callable(notify):
+        notify("goal", int(gid))
 
 
 def set_checklist(store: Any, gid: int, items: Any) -> None:
@@ -410,6 +414,9 @@ def create(store: Any, *, title: str, outcome: str, kind: str = "outcome", not_y
               request_id=request_id)
     if request_id:
         link(store, gid, int(request_id), "origin")
+    notify = getattr(store, "notify_change", None)
+    if callable(notify):
+        notify("goal", int(gid))
     return get(store, gid) or {}
 
 
