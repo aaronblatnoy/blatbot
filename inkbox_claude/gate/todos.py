@@ -57,7 +57,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, OWNER_NAME as _OWNER_NAME, private as _private
 
@@ -987,7 +987,7 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
         return "off"
     data = e.get("item") or {}
     src, item = str(data.get("source") or ""), data.get("item")
-    from . import notwanted, suggestions
+    from . import suggestions
     if src and isinstance(item, dict) and _not_wanted(store, src, item):
         _claim(store, int(e["id"]), "not wanted")
         return "not wanted"
