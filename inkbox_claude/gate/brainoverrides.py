@@ -4,16 +4,17 @@ The owner (2026-12-14): "i'd like to have a lot of visibility / control over per
 graph itself is never touched: an override is a row here, read by the memory rule on every recall, and taking
 it away (or undoing the change that made it) puts the default rule back.
 
-  On a fact (a graph edge, by uuid), the override is who reads it, replacing the provenance rule:
+  Every override only narrows (the owner, 2026-12-14: "Only narrow"): it can hide a fact or an episode from
+  people who could already read it, never add a reader the default rule (its sources) does not allow. A reader
+  must pass the default rule AND the override's audience:
     owner      nobody but the owner;
     team       people holding that team's role (`memory:team:<team>`);
     readers    the named people (their direct chats) and the named chats (a group's own turn).
-  A widened fact never reaches a non-owner when its text may concern patient information or credentials
-  (memtopics.withheld), whatever the override says.
 
-  On an episode (a graph episode, by name: msg-<id>, tgacct-..., gmail-..., wa-...), the override only narrows:
-  every fact learned from it, and the episode itself, keep the default rule AND must pass the episode's own
-  audience (owner, team or readers as above).
+  On a fact (a graph edge, by uuid) the audience applies to that fact; on an episode (a graph episode, by name:
+  msg-<id>, tgacct-..., gmail-..., wa-...) to every fact learned from it, and to the episode itself. An override
+  written before this rule that named someone outside the default readers reads as the intersection: that
+  person reads nothing more. The console refuses to name such a reader (console/brainperm.py).
 
   forgotten (fact or episode): the owner's own "forget". The fact, or every fact learned from the episode, is
   left out of every recall, the owner's included, and the episode out of every non-owner read. Nothing in the
@@ -157,20 +158,17 @@ def is_forgotten(fact: Dict[str, Any], rows: Optional[Dict[str, Dict[str, Any]]]
 
 
 def decide(fact: Dict[str, Any], allowed: set, default: bool, rows: Optional[Dict[str, Dict[str, Any]]] = None) -> bool:
-    """A non-owner reader's answer for one fact, given the default rule's (readable_by). Raises on a lookup error
-    (the caller fails closed)."""
-    from . import memtopics
+    """A non-owner reader's answer for one fact, given the default rule's (readable_by): the default AND every
+    override on the fact and on its episodes. Raises on a lookup error (the caller fails closed)."""
     rows = all_overrides() if rows is None else rows
     if not rows:
         return default
     if is_forgotten(fact, rows):
         return False
-    own = rows.get(target("fact", str(fact.get("uuid") or "")))
-    if own is not None:
-        if not admits(own, allowed):
-            return False
-        return default or not memtopics.withheld(f"{fact.get('fact') or ''} {fact.get('name') or ''}")
     if not default:
+        return False                # an override only narrows: nobody the default rule refuses is let in
+    own = rows.get(target("fact", str(fact.get("uuid") or "")))
+    if own is not None and not admits(own, allowed):
         return False
     for n in fact.get("episodes") or []:
         o = rows.get(target("episode", str(n)))

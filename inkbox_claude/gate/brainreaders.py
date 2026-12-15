@@ -106,9 +106,10 @@ def clear_cache() -> None:
 PLURAL = {"person": "people", "role": "roles", "team": "teams", "chat": "chats"}
 
 
-def who_reads_facts(store: Any, facts: List[Dict[str, Any]]) -> Dict[str, Dict[str, List[str]]]:
+def who_reads_facts(store: Any, facts: List[Dict[str, Any]], overrides: bool = True) -> Dict[str, Dict[str, List[str]]]:
     """fact uuid -> {"people": [...], "roles": [...], "teams": [...], "chats": [...]} (ids): every reader
-    graphmem.readable_by keeps the fact for. The owner is not listed (he reads everything)."""
+    graphmem.readable_by keeps the fact for. The owner is not listed (he reads everything). overrides=False:
+    the readers of the default rule alone, the most an override on the fact may keep (overrides only narrow)."""
     facts = [f for f in facts if f.get("uuid")]
     out: Dict[str, Dict[str, List[str]]] = {str(f["uuid"]): {v: [] for v in PLURAL.values()} for f in facts}
     if not facts:
@@ -117,7 +118,7 @@ def who_reads_facts(store: Any, facts: List[Dict[str, Any]]) -> Dict[str, Dict[s
         if groups is not None and not groups:
             continue
         try:
-            kept = facts if groups is None else graphmem.readable_by(facts, groups)
+            kept = facts if groups is None else graphmem.readable_by(facts, groups, overrides=overrides)
         except Exception as exc:  # noqa: BLE001 - this reader reads nothing
             graphmem._log_error("reader view", exc)
             continue
@@ -126,14 +127,14 @@ def who_reads_facts(store: Any, facts: List[Dict[str, Any]]) -> Dict[str, Dict[s
     return out
 
 
-def who_reads_episode(store: Any, ep: Dict[str, Any]) -> Dict[str, List[str]]:
-    """The readers episodes.allowed admits for one whole episode, by kind (ids)."""
+def who_reads_episode(store: Any, ep: Dict[str, Any], overrides: bool = True) -> Dict[str, List[str]]:
+    """The readers episodes.allowed admits for one whole episode, by kind (ids); overrides=False as above."""
     from . import episodes
     out: Dict[str, List[str]] = {v: [] for v in PLURAL.values()}
     for kind, ref, groups in _table(store):
         if groups is not None and not groups:
             continue
-        if episodes.allowed(ep, groups):
+        if episodes.allowed(ep, groups, overrides=overrides):
             out[PLURAL[kind]].append(ref)
     return out
 
