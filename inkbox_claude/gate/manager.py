@@ -2814,6 +2814,16 @@ class GateSession:
             # never asks the owner, in a group or anywhere else. Anything beyond it still does.
             beyond = set(needs_asking(out.request.scopes or []))
             trusted = beyond <= allowed and (bool(allowed) or not beyond)
+            outside = role_reads_left_out(beyond, allowed)
+            if not trusted and outside:
+                # A request inside their roles whose scope guess also named reads their roles do not hold: it
+                # runs on their roles, and those reads are left out, never asked about up front (2026-12-15:
+                # "any read they ask for in these should not hassle me"). If the run truly needs one, its access
+                # ask goes to the owner exactly as before; nothing outside their roles is opened.
+                out.request.scopes = [s for s in out.request.scopes if s not in outside]
+                trusted = True
+                logger.info("[gate %s] reads outside the roles left out, not asked: %s",
+                            self.chat_id, sorted(outside))
             if trusted:
                 logger.info(f"[gate %s] %s is trusted for %s; running without asking {_OWNER_FIRST}",
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
@@ -3337,6 +3347,20 @@ def _what_it_supplies(body: str, last_failed: str) -> str:
             "address, a date, a choice), it is the answer to that failure: carry out the original request "
             "with it now rather than acknowledging it. If it only asks whether the work was done, answer "
             "that plainly and say what is now in hand.\n")
+
+
+def role_reads_left_out(beyond: Any, allowed: Any) -> List[str]:
+    """For someone with roles: the scopes a new request's guess named beyond their roles, when the request also
+    uses their roles and every one of those extra scopes is a read. They are left out so the request runs on the
+    roles without asking the owner. [] in every other case (no roles, nothing of the roles used, any extra scope
+    that writes or sends, or an owner-only scope): the request is decided exactly as before."""
+    beyond, allowed = set(beyond or []), set(allowed or [])
+    extra = beyond - allowed
+    if not allowed or not extra or not (beyond & allowed):
+        return []
+    if any(s not in READ_SCOPES or s in OWNER_ONLY_SCOPES for s in extra):
+        return []
+    return sorted(extra)
 
 
 def _owner_request(manager: Any, req: Request) -> bool:

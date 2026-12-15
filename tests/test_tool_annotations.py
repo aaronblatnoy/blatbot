@@ -111,8 +111,10 @@ def test_a_destructive_hint_holds_a_call_whose_name_reads_in_others_and_backgrou
     v = callclass.classify("mcp__crm__list_people", {})
     assert v.cls == HELD and v.kind == "marked"
     assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
-    assert decide("mcp__crm__list_people", {}, group=True)[0] == "defer"
     assert decide("mcp__crm__list_people", {}, schedule_id=3)[0] == "defer"
+    # The owner's own request in a group: marks still hold its changes (below), but never a read
+    # (2026-12-15: "any read i want you should never ask for permission"; tests/test_reads_never_ask.py).
+    assert decide("mcp__crm__list_people", {}, group=True) == ("allow", "", "")
     # The owner's own request runs as it did before marks were read (2026-12-14: "Only others' and background").
     assert decide("mcp__crm__list_people", {}) == ("allow", "", "")
 

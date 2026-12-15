@@ -667,6 +667,31 @@ def _is_read_name(tool: str, short: str, toks: List[str], action: str, args: Dic
 _REGISTRY_READ: Optional[frozenset] = None
 
 
+# A browser step that only looks: it goes to a page, waits on it, or reads what is on it (its snapshot, a
+# screenshot, its tabs, its console or network log). A server may mark these destructive (Playwright marks
+# browser_navigate and browser_tabs), and their names carry no read verb, so the classes above call them steps.
+# The permission hook reads them as reads where reads never ask (permhook.reads_never_ask). Clicking, typing,
+# filling, pressing, uploading and running code are never in it.
+BROWSER_READ_STEPS = frozenset({"browser_navigate", "browser_navigate_back", "browser_snapshot",
+                                "browser_take_screenshot", "browser_wait_for", "browser_console_messages",
+                                "browser_network_requests", "browser_network_request", "browser_find",
+                                "browser_tabs"})
+
+
+def browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """A browser call that only goes to a page or reads it (BROWSER_READ_STEPS). A tab call only when it lists or
+    picks a tab; a page address that names a send, a delete or a payment is not a read."""
+    if server_of(tool) not in ("playwright", "browser-use"):
+        return False
+    short = short_name(tool)
+    if short not in BROWSER_READ_STEPS:
+        return False
+    args = dict(args or {})
+    if short == "browser_tabs" and str(args.get("action") or "list").lower() not in ("list", "select"):
+        return False
+    return not _SIGNS.search(json.dumps(args, default=str).replace("_", " "))
+
+
 def registry_read_tools() -> frozenset:
     """Tools of registry scopes marked read whose tools cannot change anything, plus feed reads."""
     global _REGISTRY_READ

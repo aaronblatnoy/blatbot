@@ -1206,7 +1206,7 @@ class JevAgent:
                         st["confirm"] = {"tool": choice, "args": args, "kind": "send", "about": [who]}
                         logger.info("jev agent: %s would reach %s; holding for the owner", choice.split("__")[-1], who)
                         return st
-                    if is_destructive(choice, args):
+                    if is_destructive(choice, args) and not _reads_only(choice, args):
                         about = _mentions(steps, args)
                         if not about:
                             # The target is not described by anything gathered: never ask the owner to
@@ -1729,6 +1729,16 @@ def _mentions(steps: List[Dict[str, Any]], args: Dict[str, Any]) -> List[str]:
             if any(v in ln for v in vals) and ln.strip() not in out:
                 out.append(ln.strip())
     return out[:10]
+
+
+def _reads_only(name: str, args: Dict[str, Any]) -> bool:
+    """The call class code (callclass.py) shows the call only reads ("list_deployments": "deploy" inside a noun).
+    A read never waits for the owner's yes (2026-12-15), so this engine does not hold it either."""
+    try:
+        from . import callclass
+        return callclass.classify(name, args or {}, hints={}).read
+    except Exception:  # noqa: BLE001 - unsure: held as before
+        return False
 
 
 def is_destructive(name: str, args: Dict[str, Any]) -> bool:

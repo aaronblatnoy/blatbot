@@ -16,6 +16,10 @@ Rules, all in code:
   bot already has a connection for. The question is refused and the run is told to use the
   connection (request_access if it does not hold it yet). A system the bot has no connection for
   is still asked about, as one plain question.
+* read_ask_refusal(): on his own request (and a request run on someone's roles), a run may not ask him
+  whether to read something, or ask him to look something up in a system the bot is connected to. The
+  run does the read (permhook grants his own reads in the run). A question about a change or a send is
+  still asked.
 * mailbox_refusal(): a run told to search one mailbox never searches another in its place. If
   the named one is unavailable it says so in one line.
 """
@@ -152,6 +156,52 @@ def signin_refusal(question: str) -> str:
             "sign in, log in, connect or grant it. Use its tools; if this run does not hold them yet, call "
             "request_access with " + ", ".join(reads) + " and carry on when it is granted. If the connection "
             "itself fails, say so in one plain line in your result.")
+
+
+# ---------------------------------------------------------------------------
+# Never asking him about a read (2026-12-15: "any read i want you should never ask for permission, you
+# should just deliver it")
+# ---------------------------------------------------------------------------
+
+# "Should I check / may I read / want me to look through ...": permission for a read the run can just do.
+_MAY_I_READ = re.compile(
+    r"\b(?:(?:shall|should|may|can|could)\s+I|(?:do\s+you\s+)?want\s+me\s+to|(?:is\s+it\s+)?(?:okay|ok|alright|fine)"
+    r"\s+(?:if\s+I|for\s+me\s+to|to))\s+(?:go\s+ahead\s+and\s+|first\s+)?(?:check|look|search|find|pull|read|open|"
+    r"fetch|view|browse|scan|go\s+through|access|review|dig|grab)\b", re.I)
+# "Can you check / forward / paste ...": him doing a read for the run in a system it is connected to.
+_ASK_HIM_TO_READ = re.compile(
+    r"\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:check|look(?:\s+(?:at|in|up|through|for))?|search|find|"
+    r"pull(?:\s+up)?|read|open|forward|paste|send\s+me|share|copy|dig\s+up|grab)\b", re.I)
+# Words of a change or a send: a question that also asks about one of these is still asked.
+_CHANGE_WORDS = re.compile(
+    r"\b(?:send|sending|email\s+(?:him|her|them)|text|message|reply|post|publish|delete|remove|cancel|create|update|"
+    r"change|edit|merge|deploy|schedule|book|pay|buy|purchase|invite\s+(?:him|her|them|everyone|the|a|an)|submit|"
+    r"draft|write|make|add|move|rename|"
+    r"approve|accept|decline|sign\s+up|order)\b", re.I)
+
+
+def read_ask_refusal(question: str) -> str:
+    """What the run is told when its question to the owner asks permission for a read, or asks him to look
+    something up in a system this bot is connected to; "" when the question may be asked. A question that also
+    asks about a change or a send is asked as before."""
+    q = " ".join(str(question or "").split())
+    if not q or _CHANGE_WORDS.search(q):
+        return ""
+    if _MAY_I_READ.search(q):
+        return ("Not asked. A read never needs his yes: do it now with the tools this run holds. If it needs a "
+                "system this run does not hold, call request_access with that system's read access and carry on "
+                "when it is granted. Then answer with what you found.")
+    if _ASK_HIM_TO_READ.search(q):
+        names = connected_systems(q)
+        if names:
+            sc = _scopes()
+            reads = [n for n in names if n in sc.READ_SCOPES] or names
+            labels = ", ".join(sc.LABELS.get(n, n) for n in names)
+            return ("Not asked. This assistant reads that itself (" + labels + "); never ask him to look it up. "
+                    "Use its tools; if this run does not hold them yet, call request_access with "
+                    + ", ".join(reads) + " and carry on when it is granted. If the connection itself fails, say so "
+                    "in one plain line in your result.")
+    return ""
 
 
 # ---------------------------------------------------------------------------
