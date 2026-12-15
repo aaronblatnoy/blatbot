@@ -46,6 +46,7 @@ from . import closingline
 from . import steplimit
 from . import secretsend
 from . import permhook
+from . import groupask
 from . import workactions
 from .. import imagememory
 from .store import Request, sha256
@@ -532,6 +533,21 @@ def destructive_policy(req: Request, tool_name: str, input_data: Dict[str, Any])
 
 
 
+def _private_digest(manager: Any, req: Request, reads: List[str], chars: int, *, resumed: bool) -> Dict[str, Any]:
+    """The run's private reads so far (gate/groupask.py): what earlier segments kept on the request plus
+    this one's. Any error, or more read than is kept, fails closed (the digest says so)."""
+    try:
+        fresh = manager.store.get_request(req.id) if manager is not None else None
+        previous = ((fresh.status if fresh is not None else req.status) or {}).get(groupask.PRIVATE_KEY)
+        out = groupask.digest(previous, reads, resumed=resumed)
+        if chars > groupask.MAX_READ_CHARS:
+            out["overflow"] = True
+        return out
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[gate] #%s private reads not kept (%s)", getattr(req, "id", "?"), type(exc).__name__)
+        return {"terms": [], "overflow": False, "unknown": True, "segments": 0}
+
+
 def ask_options(opts: Any) -> List[str]:
     """A run's answers to its question as they are kept on the ask: each one whole, at most four (nothing he
     reads is cut, and the answer judgment and his typed choice read them). A Telegram button shortens its
@@ -905,6 +921,11 @@ class Executor:
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
         tool_results: List[Dict[str, Any]] = []
+        # What this run read that is the owner's alone (gate/groupask.py): kept as terms on the request, so a
+        # question about his request in a group is checked against it before it is posted there.
+        private_reads: List[str] = []
+        private_chars = [0]
+        answered_in_group = bool((req.status or {}).get(groupask.POSTED_KEY))
         # Shared with the host server: only output roots observed for this run and
         # exact download paths returned by its tools may be copied into work.
         run_output_dirs: List[str] = []
@@ -1447,6 +1468,10 @@ class Executor:
                             name = tool_use_names.get(block.tool_use_id)
                             if name:
                                 tool_results.append({"tool": name, "ok": not bool(block.is_error)})
+                                if not block.is_error and groupask.private_tool(name, answered_in_group=answered_in_group):
+                                    read = groupask.tool_text(block.content)
+                                    private_chars[0] += len(read)
+                                    private_reads.append(read[:groupask.MAX_READ_CHARS])
                                 if block.is_error and PARKED_REJECTION_TEXT in str(block.content or ""):
                                     parked_rejections.append(name)
                                 if name == "mcp__host__make_page" and not block.is_error:
@@ -1591,6 +1616,8 @@ class Executor:
                 "finished_at": finished_at,
                 "cost_usd": getattr(result, "total_cost_usd", None) if result is not None else None,
             }
+            out[groupask.PRIVATE_KEY] = _private_digest(self.manager, req, private_reads, private_chars[0],
+                                                        resumed=bool(resume_session or continuation))
             stopped_early = steplimit.reason_of(result, repeat_watch)
             if stopped_early:
                 # Out of turns, or stopped on a repeated call: the owner is asked Keep going / Stop here.
