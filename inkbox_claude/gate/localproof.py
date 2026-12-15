@@ -18,20 +18,30 @@ Telegram chat with the bot). A request that names any other destination is refus
 
     socket   GATE_LOCAL_SOCKET, default $INKBOX_CLAUDE_HOME/local.sock ("off" turns it off)
     request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file",
-                           "tick": {"deliverable": "<title start>", "box": "<box start>"}}   (tick is optional)
+                           "tick": {"deliverable": "<title start>", "box": "<box start>"},
+                           "on_approve": "<the one action his Approve consents to>",
+                           "from": {"request_id": 12} | {"task_id": 7} | {"session": "<session name>"},
+                           "fixes": "<review id of an earlier proof this one answers>"}
+                           (everything after kind is optional; tick and on_approve do not go together)
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
-    request  POST /reviews {}   every proof that carries the buttons, newest first, with their state and
-                                his comments (gate/proofreview.py)
+    request  POST /reviews {"session": "<name>"}   every proof that carries the buttons (only that sender's
+                           with a session), newest first, with their state, his comments and where each of
+                           his reviews went (gate/proofreview.py)
 
-Every photo or clip proof on Telegram goes with Approve and Disapprove under it. With a `tick` Approve
-ticks that box of that deliverable in the checklist bot as the owner's own account; without one Approve only
-marks the proof approved (gate/proofreview.py).
+Every photo or clip proof on Telegram goes with Approve, Disapprove and Comment under it. Each tap goes on
+the follow-up queue and from there into the event inbox (gate/proofreview.py). With a `tick` Approve ticks
+that box of that deliverable in the checklist bot as the owner's own account; with an `on_approve` action
+Approve is consent to that one action (named on the photo under the caption); with neither it only marks
+the proof approved. A proof from a Blatbot request or task (`from`) gets his change or the approved action as
+a new request of his on that task; a proof from outside Blatbot stays open for its sender, shown by
+`--reviews`. A Blatbot code run gets its request in GATE_PROOF_REQUEST, which the client sends as `from`.
 
 From a shell (the replacement proof scripts call this):
 
     python localproof.py <file> "<caption>" [--about "<what it shows, and the work it belongs to>"] [--kind clip]
-                         [--deliverable "<title start>" --box "<box start>"]
-    python localproof.py --reviews
+                         [--deliverable "<title start>" --box "<box start>"] [--on-approve "<action>"]
+                         [--request N | --task N | --session "<name>"] [--fixes <review id>]
+    python localproof.py --reviews [--session "<name>"]
 
 The client half (send_local, main) is standard library only, so the file runs on its own as a script.
 """
@@ -49,6 +59,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 SOCKET_ENV = "GATE_LOCAL_SOCKET"
+REQUEST_ENV = "GATE_PROOF_REQUEST"     # set by Blatbot for its own code runs: the request a proof belongs to
+TASK_ENV = "GATE_PROOF_TASK"
+SESSION_ENV = "GATE_PROOF_SESSION"     # a session outside Blatbot may name itself here
 ROUTE = "/proof"
 REVIEWS_ROUTE = "/reviews"
 OWNER = "owner"
@@ -87,19 +100,37 @@ class _UnixHTTP(HTTPConnection):
         self.sock = s
 
 
+def sender_from_env() -> Dict[str, Any]:
+    """Who is sending, from the environment Blatbot gives its own runs (or a session names itself with)."""
+    out: Dict[str, Any] = {}
+    for key, env in (("request_id", REQUEST_ENV), ("task_id", TASK_ENV), ("session", SESSION_ENV)):
+        raw = (os.getenv(env) or "").strip()
+        if raw:
+            out[key] = raw
+    return out
+
+
 def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
+               on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                sock: Optional[str] = None, timeout: float = 120.0) -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
                                "about": about or "", "kind": kind or ""}
     if tick:
         payload["tick"] = dict(tick)
+    if on_approve:
+        payload["on_approve"] = on_approve
+    sender = sender if sender is not None else sender_from_env()
+    if sender:
+        payload["from"] = dict(sender)
+    if fixes:
+        payload["fixes"] = fixes
     return _post(ROUTE, payload, sock, timeout)
 
 
-def reviews_local(sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
-    """The proofs that carry Approve / Disapprove, as the gateway keeps them. Never raises."""
-    return _post(REVIEWS_ROUTE, {}, sock, timeout)
+def reviews_local(sock: Optional[str] = None, timeout: float = 30.0, session: str = "") -> Dict[str, Any]:
+    """The proofs that carry the review buttons, as the gateway keeps them (only `session`'s when given). Never raises."""
+    return _post(REVIEWS_ROUTE, {"session": session} if session else {}, sock, timeout)
 
 
 def _post(route: str, payload: Dict[str, Any], sock: Optional[str], timeout: float) -> Dict[str, Any]:
@@ -136,11 +167,16 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--kind", default="", choices=("",) + KINDS)
     parser.add_argument("--deliverable", default="", help="start of the checklist deliverable's title")
     parser.add_argument("--box", default="", help="start of the box's text; with --deliverable, Approve ticks that box")
-    parser.add_argument("--reviews", action="store_true", help="print the proofs that carry Approve / Disapprove and exit")
+    parser.add_argument("--on-approve", default="", help="the one action his Approve consents to")
+    parser.add_argument("--request", default="", help="the Blatbot request this proof belongs to")
+    parser.add_argument("--task", default="", help="the Blatbot task this proof belongs to")
+    parser.add_argument("--session", default="", help="the session outside Blatbot that sends it (and reads its reviews)")
+    parser.add_argument("--fixes", default="", help="the review id of an earlier proof this one answers")
+    parser.add_argument("--reviews", action="store_true", help="print the proofs that carry the review buttons and exit")
     parser.add_argument("--socket", default="")
     args = parser.parse_args(argv)
     if args.reviews:
-        out = reviews_local(sock=args.socket or None)
+        out = reviews_local(sock=args.socket or None, session=args.session or os.getenv(SESSION_ENV, ""))
         print(json.dumps(out, indent=1, ensure_ascii=False))
         return 0 if out.get("ok") else 1
     if args.path is None or args.caption is None:
@@ -148,7 +184,9 @@ def main(argv: Optional[list] = None) -> int:
     if bool(args.deliverable.strip()) != bool(args.box.strip()):
         parser.error("--deliverable and --box go together")
     tick = {"deliverable": args.deliverable, "box": args.box} if args.deliverable.strip() else None
-    out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick, sock=args.socket or None)
+    sender = {k: v for k, v in (("request_id", args.request), ("task_id", args.task), ("session", args.session)) if v}
+    out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
+                     on_approve=args.on_approve, sender=sender or None, fixes=args.fixes, sock=args.socket or None)
     # The same line the old scripts printed: ok, the message id, and the reason when it failed.
     print(bool(out.get("ok")), out.get("message_id"), "" if out.get("ok") else out.get("error", ""))
     return 0 if out.get("ok") else 1
@@ -214,8 +252,16 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         tick = proofreview.target_of(payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
-    if tick is not None and kind not in ("photo", "clip"):
-        raise Refused("a tick target goes with a photo or a clip")
+    try:
+        action = proofreview.action_of_payload(payload)
+        sender = proofreview.source_of(manager.store, payload)
+    except proofreview.Refused as exc:
+        raise Refused(str(exc)) from exc
+    if tick is not None and action:
+        raise Refused("a proof carries one on-approve action: a box to tick or an action in words, not both")
+    if (tick is not None or action) and kind not in ("photo", "clip"):
+        raise Refused("a tick target goes with a photo or a clip" if tick is not None
+                      else "an on-approve action goes with a photo or a clip")
     root = imagetool.GENERATED_DIR / "proof"
     try:
         if kind == "photo":
@@ -229,10 +275,12 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 -- a bad file is the caller's to fix
         raise Refused(f"the file could not be used as a {kind} ({exc})") from exc
     target, mode, meta = _owner_chat(manager)
-    if tick is not None and mode != "telegram":
+    if (tick is not None or action) and mode != "telegram":
         raise Refused("Approve and Disapprove need the owner's Telegram chat with the bot")
-    # Every photo or clip carries Approve / Disapprove (Telegram only), with or without a tick target.
-    review = tick is not None or (kind in ("photo", "clip") and mode == "telegram")
+    # Every photo or clip carries Approve / Disapprove / Comment (Telegram only), with or without an action.
+    review = tick is not None or bool(action) or (kind in ("photo", "clip") and mode == "telegram")
+    line = proofreview.caption_line(action)
+    shown = f"{caption}\n\n{line}" if line and action.lower() not in caption.lower() else caption
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
@@ -241,12 +289,13 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     token = ""
     if review:
         token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
-                                     chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")))
+                                     chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
+                                     source=sender, on_approve=action)
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
     try:
-        result = await manager.send(target, caption, mode, meta, chat_id=OWNER_THREAD, kind="reply",
-                                    hold_exempt=True)
+        result = await manager.send(target, shown if review else caption, mode, meta, chat_id=OWNER_THREAD,
+                                    kind="reply", hold_exempt=True)
     except Exception:
         if token:
             proofreview.failed_to_send(manager.store, token)
@@ -266,13 +315,18 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id")}
     if token:
-        out["buttons"] = ["Approve", "Disapprove"]
+        out["buttons"] = ["Approve", "Disapprove", "Comment"]
+        out["review_id"] = token
+        if payload.get("fixes"):
+            out["fixes"] = proofreview.answered_by(manager.store, str(payload["fixes"]), token)
     return out
 
 
-def reviews(manager: Any) -> Dict[str, Any]:
+async def reviews(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from . import proofreview
-    return {"ok": True, "reviews": proofreview.summary(manager.store)}
+    await proofreview.lapse(manager)
+    session = str((payload or {}).get("session") or "") if isinstance(payload, dict) else ""
+    return {"ok": True, "reviews": proofreview.summary(manager.store, session=session)}
 
 
 def arrived_on(request: Any, path: str) -> bool:
@@ -308,7 +362,11 @@ def app(manager: Any, path: str):
     async def handle_reviews(request: "web.Request") -> "web.Response":
         if not arrived_on(request, path):
             raise web.HTTPNotFound()
-        return web.json_response(reviews(manager))
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            payload = {}
+        return web.json_response(await reviews(manager, payload))
 
     application = web.Application(client_max_size=64 * 1024)
     application.router.add_post(ROUTE, handle)

@@ -450,7 +450,8 @@ async def _act_instead(state: DecideState, config: RunnableConfig) -> DecideStat
 # added to the graph below without a line here fails tests/test_console_architecture.py.
 # workstream_sort is not a graph node: it files a new task right after the graph has run
 # (workstreams.py), and the Overview draws it with the steps. Nor is goal_events: a goal's work that the
-# inbox reaches is decided in code (goalwork.decide_event), drawn with the steps.
+# inbox reaches is decided in code (goalwork.decide_event), drawn with the steps. Nor is proof_events: a
+# review of a proof back from the follow-up queue is decided in code (proofreview.decide).
 STEPS: Dict[str, Dict[str, str]] = {
     "pick_task": {"does": "Picks the open task the message belongs to, or a new one", "by": "jev"},
     "judge_action": {"does": "Decides whether the message asks for something to be done", "by": "jev"},
@@ -466,6 +467,8 @@ STEPS: Dict[str, Dict[str, str]] = {
     "workstream_sort": {"does": "Files a new task under its line of work, by rule and then by model", "by": "claude"},
     "goal_events": {"does": "Checks a goal's work from the inbox and runs it as the goal's, never the owner's",
                     "by": "code"},
+    "proof_events": {"does": "Routes a proof's review to the task that sent it, or keeps it open for an outside sender",
+                     "by": "code"},
 }
 
 
