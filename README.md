@@ -543,6 +543,16 @@ I am told **once per limit window** with `Held till Mon 9pm — usage limit.` an
 
 An instance's workstreams were first worked out from its own tasks and goals (for example: a product, a client, a class, a club, Personal, Calendar, the server). `python -m inkbox_claude.gate.workstreams backfill [--dry]` sorts every task and goal that has none (a goal follows the tasks linked to it); `list` prints each workstream and how many tasks it holds. The console renames a workstream, moves a session to another and archives one (`/console/api/workstreams`, `/workstreams/thread?name=`, `/workstreams/rename`, `/move`, `/archive`; a session read, `/tasks/<id>`, names its workstream); the thread withholds patient-looking text, masks credentials, strips ids and never shows a run's own instructions.
 
+## To-do log
+
+Everything that needs doing gets one entry in a log, in exactly one of my to-do workstreams, the way a task list does (2026-12-15). The log is `gate/todos.py`, a table of its own (`todos`) that links each entry to the one thing it stands for and never copies it: a task (my asks and other people's, grouped by task), an ask on a shared thread (a prepared reply, a suggestion, a goal proposal or question), a goal's step (depending on the steps before it), an item on the coursework feed, a proof I commented on or disapproved. Its state is read back from that thing once a minute (`todos.loop`, `todos.sync`): to do, doing, waiting on me, done. A suggestion I say yes to or a goal step that starts becomes a task, and the task's entry is the same row (found by the request that links them), never a second one. A plain question that was simply answered is not a to-do; neither is a feed run or a scheduled run. A closed entry leaves the list and stays in the log (closed by the work, by me, or lapsed when a to-do that did not get done sat a week).
+
+Which list: the private file `private/todos.yaml` names my to-do workstreams in the order shown and, for each, the task workstreams (above) and watched sources that belong to it; `stealth: true` marks one that is never named in a group; `not_logged` lists the lines of work that are not logged at all. An entry takes its task's or goal's workstream, else its source's, else its title's words; one the code cannot place goes to Unsorted, a holding list I sort by hand. Never a guess into a wrong list.
+
+Whose: an entry is the assistant's (it does it itself: reading, preparing, drafting, checking, and the work my own asks started) or mine (my decision, my words or something only I can do: someone else's ask waiting on my yes, a prepared reply, a suggestion, a goal's action or build step, an assignment). Nothing here loosens an approval.
+
+The first sync on an empty log is the backfill: what is open that day is logged and nothing finished is. `python -m inkbox_claude.gate.todos dry` prints, read only, how many open entries each list would hold and how many of each kind (the assistant's, forwarded to me, waiting on me). `TODO_LOG=0` turns the log off. The console's To do page (`GET /console/api/todos`, `?workstream=<name>[&closed=1]`, `POST /todos/done {id}`, `POST /todos/move {id, to}`) shows one list at a time: where each entry stands, whose it is, where it came from, what it waits on and when it is due; my check-off and my move are kept (the sync never moves an entry I placed).
+
 ## Names from my contacts
 
 2026-12-10: a person is named as the owner's phone contacts name them. His iPhone contacts are the Mac's Apple Contacts (iCloud), so the Mac link is the source (`gate/contactnames.py`, `macmessages.op_names`). It asks only about handles Blatbot has already seen on a person (an email, a phone number, a Telegram id; for Telegram, the phone my own Telegram account shows for that user, if it shows one), never the whole address book and never a similar name. A phone is compared as E.164 (a number with no country code is US), an email in lower case. The Mac answers with the contact's name and which of the asked handles it owns, nothing else (no notes, addresses, birthdays, photos or other numbers); a handle two differently named contacts own is not answered; a contact that may concern patient data or is on the do-not-share list is left out, and a person met only in a patient-data chat is not asked about. Kept on the person: the Contacts name, the handles it matched, when.
@@ -1015,6 +1025,7 @@ Anything on the Settings page, every `NOTIFY_*` switch and each watched source's
 | `goals/update`, `goals/heartbeat`, `goals/proposals/preview` | a goal's status, target, cadence; run a heartbeat; preview proposals | Not yet |
 | `tasks/rename` | a task's title | Not yet |
 | `workstreams/rename`, `/move`, `/archive` | workstreams | Not yet |
+| `todos/done`, `todos/move` | check off a to-do; put it in another list | Not yet |
 | `learned`, `learned/edit`, `learned/retire` | learned drafting notes | Not yet |
 | `dreams/start`, `/apply`, `/dismiss`, `/undo`, `/dry` | the nightly dream and its proposals | Not yet |
 | `prepared/post` | hold an exact post to a group for my yes | Not yet as a command (an ordinary request does the same through its held send) |
@@ -1079,6 +1090,7 @@ Every text the console API returns passes one cleaner, the `clean_responses` mid
 | `inkbox_claude/gate/ccsend.py`, `ccsessions.py`, `macfiles.py`, `macctl.py`, `macmessages.py`, `groupnames.py`, `ccwork.py`, `workround.py` | The Mac link: Claude Code sessions (and `claudeledger.py`, what lasts from them, into the brain), files (reading and changing), commands, Messages, iMessage group names, and changing what a session made |
 | `inkbox_claude/gate/goals.py`, `goalbeat.py`, `goallook.py`, `goalplan.py`, `goalwork.py` | Goals, their heartbeat, each look (gather, wait, act, finish), their plans, and their steps as ordinary tasks with timers |
 | `inkbox_claude/gate/workstreams.py`, `deploy/workstreams/` | Workstreams: the line of work each task and goal belongs to, its rules and the model sort |
+| `inkbox_claude/gate/todos.py`, `inkbox_claude/console/todos.py` | The to-do log: one entry per thing that needs doing, siloed by my to-do workstreams, and its console read |
 | `inkbox_claude/gate/meetlinks.py` | Meeting links: each meeting's join link to me before it starts |
 | `inkbox_claude/gate/meetingnotes.py` | Meeting notes: every Granola note kept whole in the brain, one episode per note |
 | `inkbox_claude/gate/ownerroute.py` | Which of my two chats a message to me goes to; the two as one conversation |

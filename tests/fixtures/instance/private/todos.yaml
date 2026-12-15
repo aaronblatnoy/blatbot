@@ -1,0 +1,19 @@
+# The owner's to-do workstreams (gate/todos.py), made up for the tests: the lists in the order shown, the task
+# workstreams and watched sources each one gathers, and the lines of work that are not logged at all.
+workstreams:
+  - name: School
+    from: [School, Seminar]
+    words: [homework, problem set]
+  - name: Work
+    from: [Work]
+    words: [quarterly report]
+  - name: Venture
+    from: [Venture]
+    aliases: [the startup]
+    stealth: true
+  - name: Club
+    from: [Club, Club Quant]
+sources:
+  coursework: School
+  work_mail: Work
+not_logged: [Assistant]
