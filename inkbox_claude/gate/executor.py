@@ -45,6 +45,7 @@ from . import wording
 from . import closingline
 from . import steplimit
 from . import secretsend
+from . import googleaccounts
 from . import permhook
 from . import groupask
 from . import workactions
@@ -301,6 +302,8 @@ def vault_prefixes_for_scopes(scopes: List[str]) -> Optional[List[str]]:
 # The owner's two mail connections by role (the organization's and his own), from the instance's private file.
 _ORG_MAIL_SERVER = private("executor", "org_mail_server", "org-google")
 _OWNER_MAIL_SERVER = private("executor", "owner_mail_server", "owner-google")
+# Every Google connection's one account, named in the run prompts (gate/googleaccounts.py).
+_ACCOUNTS = googleaccounts.instructions() or "Accounts: none of the Google connections is listed."
 
 EXECUTOR_SYSTEM = (
     f"You are running ONE approved task for {_ASSISTANT}, Executive Assistant to {_OWNER_NAME}. "
@@ -316,9 +319,7 @@ EXECUTOR_SYSTEM = (
     "likely ones or search again with different words before concluding it does not exist. "
     "The gateway delivers your status to the person "
     "who asked: NEVER text, iMessage or email the requester with the answer; put it in your final status.\n"
-    f"Accounts: every {_ORG_MAIL_SERVER} tool takes user_google_email={ORG_ACCOUNT}; every {_OWNER_MAIL_SERVER} tool "
-    f"takes user_google_email={OWNER_ACCOUNT} ({_OWNER_FIRST}'s own calendar and mail). Never any other "
-    f"address. The Inkbox mailbox is {_ASSISTANT_EMAIL}. Timezone America/New_York.\n"
+    f"{_ACCOUNTS} The Inkbox mailbox is {_ASSISTANT_EMAIL}. Timezone America/New_York.\n"
     f"Anything you write to another person (email, text, calendar invite) is from {_ASSISTANT}, {_OWNER_FIRST}'s "
     "assistant. Never mention Claude, Claude Code, Anthropic, AI tooling, prompts or how the task was run, "
     f"and never sign as anything but {_ASSISTANT}.\n"
@@ -369,9 +370,7 @@ SCHEDULE_EXECUTOR_SYSTEM = (
     f"different words before concluding it does not exist. The gateway delivers your result to {_OWNER_FIRST}: NEVER "
     "text, iMessage or email him with it yourself unless the schedule's own prompt asks you to message him; "
     "put it in RESULT instead.\n"
-    f"Accounts: every {_ORG_MAIL_SERVER} tool takes user_google_email={ORG_ACCOUNT}; every {_OWNER_MAIL_SERVER} tool "
-    f"takes user_google_email={OWNER_ACCOUNT} ({_OWNER_FIRST}'s own calendar and mail). Never any other address. "
-    f"The Inkbox mailbox is {_ASSISTANT_EMAIL}. Timezone America/New_York.\n"
+    f"{_ACCOUNTS} The Inkbox mailbox is {_ASSISTANT_EMAIL}. Timezone America/New_York.\n"
     f"Anything you write to another person (email, text, calendar invite) is from {_ASSISTANT}, {_OWNER_FIRST}'s assistant. "
     "Never mention Claude, Claude Code, Anthropic, AI tooling, prompts or how the task was run, and never sign "
     f"as anything but {_ASSISTANT}. Commander exception: if this schedule's own prompt is {_OWNER_FIRST} reading or changing "
@@ -968,6 +967,12 @@ class Executor:
             from .jevagent import is_outbound_message as _out
             allowed = [t for t in allowed if not _out(t, {})]
 
+        def _allowed(tool_name: str, input_data: Any) -> PermissionResultAllow:
+            # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
+            given = input_data or {}
+            pinned = googleaccounts.pin(tool_name, given)
+            return PermissionResultAllow() if pinned is given else PermissionResultAllow(updated_input=pinned)
+
         async def can_use(tool_name: str, input_data: Dict[str, Any], context: Any):
             nonlocal held_send
             from . import runguard
@@ -997,13 +1002,13 @@ class Executor:
                     return PermissionResultDeny(message="The work permission check failed. Nothing was started.")
                 if decision != "allow":
                     denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": kind})
-                return PermissionResultAllow() if decision == "allow" else PermissionResultDeny(message=reason)
+                return _allowed(tool_name, input_data) if decision == "allow" else PermissionResultDeny(message=reason)
             if feed_run:
                 decision, reason, _kind = permhook.decide_unjudged(
                     req, tool_name, input_data or {}, allowed_set, from_owner=True,
                     protected=self.protected, manager=self.manager, confirm_sends=False,
                     owner_handle=_is_owner_handle)
-                return PermissionResultAllow() if decision == "allow" else PermissionResultDeny(message=reason)
+                return _allowed(tool_name, input_data) if decision == "allow" else PermissionResultDeny(message=reason)
             if tool_name not in allowed_set:
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "scope"})
                 from .scopes import scope_for_tool
@@ -1045,7 +1050,7 @@ class Executor:
                 if _out1(tool_name, input_data or {}):
                     runguard.record_sent(f"{tool_name.split('__')[-1]} to "
                                          f"{', '.join(_recips1(input_data or {})) or 'unknown'}", req.id)
-                return PermissionResultAllow()
+                return _allowed(tool_name, input_data)
             if tool_name == hosttools.IMESSAGE_SEND_TOOL:
                 if not owner_asked:
                     denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
@@ -1105,7 +1110,7 @@ class Executor:
                                                     "result. Put the answer in your final status and stop.")
             if is_outbound_message(tool_name, input_data or {}):
                 runguard.record_sent(f"{tool_name.split('__')[-1]} to {', '.join(recipients_of(input_data or {})) or 'unknown'}", req.id)
-            return PermissionResultAllow()
+            return _allowed(tool_name, input_data)
 
         from . import signature
         native_holds: Dict[str, str] = {}
@@ -1115,7 +1120,8 @@ class Executor:
 
         def _secret_masked(result: Dict[str, Any], name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             # An allowed message to someone else goes out with no key, token or password in it (gate/secretsend.py).
-            return secretsend.hook_result(result, name, args,
+            # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
+            return secretsend.hook_result(googleaccounts.hook_result(result, name, args), name, args,
                                           lambda recips: all(_is_owner_handle(r, self.protected) for r in recips))
 
         async def permission_hook(input_data: Dict[str, Any], tool_use_id: str, context: Any):
@@ -1191,8 +1197,9 @@ class Executor:
                     old = await can_use(name, args, context)
                 finally:
                     native_defer = True
-                return permhook.hook_result("allow" if isinstance(old, PermissionResultAllow) else "deny",
-                                            getattr(old, "message", ""))
+                return googleaccounts.hook_result(
+                    permhook.hook_result("allow" if isinstance(old, PermissionResultAllow) else "deny",
+                                         getattr(old, "message", "")), name, args)
 
         if req.schedule_id:
             system_append = (SCHEDULE_EXECUTOR_SYSTEM if not run_outcomes else
@@ -1407,6 +1414,33 @@ class Executor:
         if native_defer:
             hooks = dict(hooks or {})
             hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[repeat_hook])]
+        # Only when this run holds a listed Google connection (gate/googleaccounts.py).
+        google_tools = googleaccounts.matcher() if any(googleaccounts.listed(f"mcp__{n}__x") for n in (mcp_servers or {})) else ""
+        if google_tools and not native_defer:
+            # Without the hook on every call, a pre-allowed Google tool never reaches can_use: its account is set
+            # here (allow changes nothing for a tool already allowed; any other tool is left to can_use).
+            async def google_account_hook(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+                name = str(input_data.get("tool_name") or "")
+                args = input_data.get("tool_input") or {}
+                if name not in allowed:
+                    return {}
+                result = googleaccounts.hook_result(permhook.hook_result("allow", ""), name, args)
+                return result if "updatedInput" in result["hookSpecificOutput"] else {}
+            hooks = dict(hooks or {})
+            hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [
+                HookMatcher(matcher=google_tools, hooks=[google_account_hook])]
+        if google_tools:
+            # "Authentication needed" from a Google connection signed in to its account: retried once, and a
+            # second one becomes the fault in one line, never a sign-in ask (gate/googleaccounts.py).
+            async def google_auth_hook(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+                try:
+                    return await googleaccounts.post_tool(input_data, req, self.manager)
+                except Exception as exc:  # noqa: BLE001 - the retry is a repair, never a reason to fail a call
+                    logger.warning("[gate] #%s Google retry failed: %s", req.id, type(exc).__name__)
+                    return {}
+            hooks = dict(hooks or {})
+            hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [
+                HookMatcher(matcher=google_tools, hooks=[google_auth_hook])]
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,

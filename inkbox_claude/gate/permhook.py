@@ -357,6 +357,14 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # A number in a unit the model got wrong (line spacing as a percent): refused before it runs,
         # whoever asked, with what the number means and what to pass (gate/docunits.py).
         return "deny", units, "units"
+    if name in (outcomes.SEND_TOOL, outcomes.ASK_TOOL):
+        from . import googleaccounts
+        # After a Google connection signed in to its account still answered "authentication needed", the run
+        # never asks him to sign in, reconnect, forward or paste; it names the fault (gate/googleaccounts.py).
+        # The sign-in refusal for every other ask (ownernamed.signin_refusal) is unchanged.
+        fault = googleaccounts.ask_refusal(req, " ".join(str(args.get(k) or "") for k in ("question", "text")))
+        if fault:
+            return "deny", fault, ("ask" if name == outcomes.ASK_TOOL else "google_fault")
     if name not in allowed_set and reads_own_output(name, args, read_dirs):
         return "allow", "", ""
     refusal = role_refusal(req, name, manager, from_owner)
