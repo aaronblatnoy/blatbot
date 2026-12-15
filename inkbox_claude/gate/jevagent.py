@@ -39,6 +39,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from . import googleaccounts as _googleaccounts
 from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT, TOOL_DESCRIPTIONS, TOOL_PURPOSE, blocks_requester_send, sends_to_requester, tools_for
 from . import hosttools, imagetool, mcphttp
 from . import savedtexts as _savedtexts
@@ -406,7 +407,7 @@ class ToolBox:
         await self._session(server)
         return self._schemas.get(name, {"description": "", "schema": {}})
 
-    async def call(self, name: str, args: Dict[str, Any]) -> Any:
+    async def call(self, name: str, args: Dict[str, Any], google_retry: bool = True) -> Any:
         from . import runguard
         rid = getattr(self._request, "id", None) or runguard.current()
         if rid is not None and runguard.is_cancelled(rid):
@@ -425,6 +426,8 @@ class ToolBox:
             raise RuntimeError(f"Held: a message to someone other than {_OWNER_FIRST} needs his yes first.")
         from . import signature
         args = signature.apply(name, args)
+        # A Google connection works for its one account, whatever was passed (gate/googleaccounts.py).
+        args = _googleaccounts.pin(name, args)
         if name == "mcp__host__telegram_send":
             return await hosttools.telegram_send(args, self._owner_asked() or getattr(self, '_confirmed', False))
         if name == _tgphoto.TOOL:
@@ -526,6 +529,31 @@ class ToolBox:
             if fn is None:
                 raise ValueError(f"unknown admin tool: {name}")
             return await fn(args, self._manager, self._is_commander)
+        if not (google_retry and _googleaccounts.listed(name)):
+            return await self._mcp_text(name, args)
+        # An "authentication needed" answer from a Google connection that is signed in to its account is
+        # retried once; a second one becomes the fault, recorded, never a sign-in ask (gate/googleaccounts.py).
+        try:
+            text = await self._mcp_text(name, args)
+        except RuntimeError as exc:
+            if not _googleaccounts.should_retry(name, str(exc)):
+                raise
+        else:
+            if not _googleaccounts.should_retry(name, text):
+                return text
+        try:
+            again = await self._mcp_text(name, args)
+        except RuntimeError as exc:
+            if not _googleaccounts.auth_needed(str(exc)):
+                raise
+        else:
+            if not _googleaccounts.auth_needed(again):
+                return again
+        _googleaccounts.record_fault(self._request, name, self._manager)
+        raise RuntimeError(_googleaccounts.fault_text(name))
+
+    async def _mcp_text(self, name: str, args: Dict[str, Any]) -> str:
+        """One call to an MCP server (the inkbox one or a connection), as text; an error answer raises."""
         server, short = split_tool(name)
         if server == "inkbox":
             from mcp import types as mt
@@ -1300,7 +1328,7 @@ class JevAgent:
         spec: Dict[str, Any] = {}
         for name, sp in props.items():
             if name == "user_google_email":
-                fixed[name] = ORG_ACCOUNT if server == _ORG_DRIVE_SERVER else OWNER_ACCOUNT
+                fixed[name] = _googleaccounts.account_for(server) or (ORG_ACCOUNT if server == _ORG_DRIVE_SERVER else OWNER_ACCOUNT)
                 continue
             entry: Dict[str, Any] = {"type": sp.get("type") or "string", "required": name in required}
             if sp.get("description"):
@@ -1416,7 +1444,7 @@ class JevAgent:
         cands: Dict[str, List[Any]] = {}
         for name, spec in props.items():
             if name == "user_google_email":
-                args[name] = ORG_ACCOUNT if server == _ORG_DRIVE_SERVER else OWNER_ACCOUNT
+                args[name] = _googleaccounts.account_for(server) or (ORG_ACCOUNT if server == _ORG_DRIVE_SERVER else OWNER_ACCOUNT)
                 continue
             typ = spec.get("type") or "string"
             if name not in required:
