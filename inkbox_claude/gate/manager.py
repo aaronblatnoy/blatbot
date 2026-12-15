@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from inkbox_claude.instance import OWNER_NAME as _OWNER_NAME, OWNER_FIRST as _OWNER_FIRST, ASSISTANT as _ASSISTANT, ASSISTANT_UPPER as _ASSISTANT_UPPER, ASSISTANT_EMAIL as _ASSISTANT_EMAIL, SERVER_NAME as _SERVER_NAME, private as _private  # noqa: F401
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -5662,14 +5663,30 @@ class GateSessionManager:
         before = dict(fresh.status or {})
         saved = {**before, **status, "ask_count": int(before.get("ask_count") or 0) + 1}
         saved.pop("deferred_decision", None)
-        self.store.set_state(req.id, "pending", status=saved, raw_output=status.get("raw"))
-        self.store.set_thread(req.chat_id, THREAD_AWAITING_OWNER)
         question = " ".join(str(ask.get("question") or "").split())
         kind = "permission" if ask.get("kind") == "permission" else "input"
+        # The one place a run's question is routed: his own request asked in a group is asked in that group
+        # (gate/groupask.py), unless the question would show the group something it may not read;
+        # everything else goes to him privately, as before.
+        from . import groupask
+        options = list(ask.get("options") or []) or (["Yes", "No"] if kind == "permission" else [])
+        group = groupask.destination(self, dataclasses.replace(fresh, status=saved), question, options)
+        if group is not None:
+            saved[groupask.POSTED_KEY] = {"chat": group["target"]}
+            if kind == "permission" and not ask.get("options"):
+                saved["ask"] = {**ask, "options": options}
+        else:
+            saved.pop(groupask.POSTED_KEY, None)
+        self.store.set_state(req.id, "pending", status=saved, raw_output=status.get("raw"))
+        self.store.set_thread(req.chat_id, THREAD_AWAITING_OWNER)
         owner = _owner_request(self, req)
         self.task_note(req, "request", f"Asked {_OWNER_FIRST}: {question}", state=TASK_WAITING_OWNER)
-        await self.send_to_approver(self.ask_question_text(req, question), kind="approval", ask=req.id)
-        if int(saved["ask_count"]) <= outcomes.ASK_LIMIT:
+        if group is not None:
+            await groupask.post(self, self.store.get_request(req.id) or req, group, question, options)
+        else:
+            await self.send_to_approver(self.ask_question_text(req, question), kind="approval", ask=req.id)
+        if int(saved["ask_count"]) <= outcomes.ASK_LIMIT and group is None:
+            # A question in a group is not repeated there or in his own chat: it stays open where it was asked.
             self._arm_reminder(req)
         # Past the limit the question just stays open as a card: it can be answered later, and nothing
         # more is said about it (no reminder, no note that it was asked before).
@@ -6543,6 +6560,23 @@ class GateSessionManager:
             out["schedule"] = int(stamp["ask_schedule_id"])
         return out
 
+    def _pointed_here(self, session: GateSession, meta: Dict[str, Any]) -> Dict[str, int]:
+        """ask_pointed_at for this chat. In a group only a run's question posted in that very group
+        (gate/groupask.py) counts; any other card or ask is his own chat's business, never a group's."""
+        pointed = self.ask_pointed_at(meta)
+        if not session.in_group():
+            return pointed
+        from . import groupask
+        rid = pointed.get("request")
+        return {"request": int(rid)} if rid and groupask.asked_here(self, session.chat_id, int(rid)) else {}
+
+    def _group_question(self, session: GateSession, req: Optional[Request]) -> bool:
+        """In a group, whether this request's question was posted in that group (always True elsewhere)."""
+        if not session.in_group():
+            return True
+        from . import groupask
+        return req is not None and groupask.asked_here(self, session.chat_id, req.id)
+
     def _chat_asks(self, session: GateSession) -> list:
         """Only cards actually posted in this chat can answer a bare yes/no."""
         from . import ownerroute
@@ -6555,8 +6589,9 @@ class GateSessionManager:
         """The ask that is the last thing said in his chat, still open, from the last few
         hours: his next text answers it, as in any conversation. A run's question (any
         text is its answer; never a yes/no ask), or with suggestion=True an offer from
-        the suggestion pass (only a bare yes or no answers that)."""
-        if session.in_group():
+        the suggestion pass (only a bare yes or no answers that). In a group, only a question
+        about his own request posted in that group (gate/groupask.py)."""
+        if session.in_group() and suggestion:
             return None
         # Only a question posted on this surface can consume its next answer.
         row = next(iter(self._chat_asks(session)), None)
@@ -6572,7 +6607,7 @@ class GateSessionManager:
             from . import suggestions as _suggestions
             return (req if req is not None and (req.status or {}).get("suggestion_id")
                     and req.state in (_suggestions.SUGGESTED, "expired") else None)
-        if req is None or req.state != "pending":
+        if req is None or req.state != "pending" or not self._group_question(session, req):
             return None
         status = req.status or {}
         if ((status.get("deferred") or {}).get("kind") == "ask" and
@@ -6582,9 +6617,8 @@ class GateSessionManager:
 
     def _open_questions(self, session: GateSession) -> List[Request]:
         """The run questions posted in this chat that still wait on him, newest first, at most three
-        (the same test as _question_just_asked, over every ask card in the chat, not only the newest)."""
-        if session.in_group():
-            return []
+        (the same test as _question_just_asked, over every ask card in the chat, not only the newest).
+        In a group, only questions about his own requests posted in that group."""
         out: List[Request] = []
         seen: set = set()
         for row in self._chat_asks(session):
@@ -6596,7 +6630,7 @@ class GateSessionManager:
                 continue
             seen.add(rid)
             req = self.store.get_request(rid)
-            if req is None or req.state != "pending":
+            if req is None or req.state != "pending" or not self._group_question(session, req):
                 continue
             status = req.status or {}
             if ((status.get("deferred") or {}).get("kind") == "ask"
@@ -6649,7 +6683,7 @@ class GateSessionManager:
         error, a timeout or no judgment at all is today's rule (the question just asked takes it), logged."""
         from . import askcard, taskpick
         today = self._question_just_asked(session)
-        if getattr(self, "answer_judge", None) is None or session.in_group():
+        if getattr(self, "answer_judge", None) is None:
             return today
         if str((session.reply_meta or {}).get("reply_to_message_id") or "").strip():
             if today is not None:
@@ -6775,7 +6809,7 @@ class GateSessionManager:
         from . import suggestions as _suggestions
         from . import schedprop
         meta = session.reply_meta or {}
-        pointed = self.ask_pointed_at(meta) if not session.in_group() else {}
+        pointed = self._pointed_here(session, meta)
         if not meta.get("reaction") and not pointed:
             # What should change, after Disapprove on a proof: kept with that proof (gate/proofreview.py).
             # Only a reply on it, or his next message when it answers the question; anything else goes on.
@@ -6979,6 +7013,11 @@ class GateSessionManager:
                                                 source=session.mode or "imessage", note=rest)
                 if not out.get("ok") and out.get("error"):
                     await self.send_to_approver(out["error"])
+                elif out.get("ok") and session.in_group() and self._group_question(session, req):
+                    # Answered in the group it was asked in: the question there shows his answer and loses its
+                    # buttons, as a tap on one of them would leave it.
+                    from . import askcard
+                    await askcard.settle(self, req.id, rest)
                 return True
             # Parsing stops here: what the words mean is decided in one place, so a text and a
             # click in the console cannot drift apart.

@@ -47,6 +47,10 @@ TRIGGER_MARK = "↩"
 SKIP, EDIT, DRAFT, ALWAYS, MORE, HIDE = "Skip", "Edit", "Draft", "Always allow", "More", "Hide"
 HELD_BUTTONS = ("{verb}", DRAFT, SKIP, EDIT, ALWAYS, MORE)     # Draft only on an email, Always allow when offered
 QUESTION_BUTTONS = ("{answers}", EDIT, MORE)
+# A question about the owner's own request posted in the group he asked in (gate/groupask.py): the question
+# alone, as a reply to his message (the reply is its trigger, so no headline or trigger line), and its
+# answers as buttons; no Edit or More, which belong to his own chat.
+GROUP_QUESTION_BUTTONS = ("{answers}",)
 START_BUTTONS = ("{verb}",)
 
 

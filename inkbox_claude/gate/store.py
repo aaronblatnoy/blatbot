@@ -2351,6 +2351,17 @@ class Store:
                                    (int(mid),)).fetchone()
         return dict(row) if row else None
 
+    def message_source_id(self, mid: Optional[int]) -> str:
+        """The provider's id of a stored inbound message (record_inbound_arrival's source_id), or ""."""
+        if not mid:
+            return ""
+        with self._lock:
+            row = self._db.execute("SELECT context_json FROM messages WHERE id=?", (int(mid),)).fetchone()
+        try:
+            return str(json.loads((row["context_json"] if row else None) or "{}").get("source_id") or "")
+        except (ValueError, TypeError):
+            return ""
+
     def responses_to(self, inbound_id: int) -> List[str]:
         """Roles of the outbound messages already sent for one inbound message."""
         if not inbound_id:

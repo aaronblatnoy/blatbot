@@ -2807,11 +2807,23 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             logger.warning("[cards] could not acknowledge a tap: %s", type(exc).__name__)
 
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
-    if not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
+    in_group = str(t.get("chat_type") or "") in ("group", "supergroup")
+    if in_group:
+        # A question about his own request posted in the group he asked in (gate/groupask.py): only his own
+        # tap on one of its answers counts. Anyone else's tap is refused quietly: nothing shows in the chat.
+        from . import groupask
+        posted = manager.store.outbox_by_provider_id(f"tg:{t.get('chat_id')}:{t.get('message_id')}")
+        _, picked = parse_data(t.get("data") or "")
+        if not groupask.tap_allowed(owner, t, posted) or not (picked.startswith("o") and picked[1:].isdigit()):
+            logger.info("[cards] a tap on a group question from another account was refused (message %s)",
+                        t.get("message_id"))
+            await say("")
+            return {"result": "refused"}
+    elif not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
         logger.warning("[cards] refused a tap from a non-owner account on message %s", t.get("message_id"))
         await say("Only the owner can answer this.")
         return {"result": "refused"}
-    if t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
+    elif t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
         await say("Asks are answered only in your own chat.")
         return {"result": "refused"}
     rid, choice = parse_data(t.get("data") or "")

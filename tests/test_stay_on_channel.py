@@ -277,6 +277,9 @@ def test_start_is_a_value_of_the_asks_setting():
 
 @pytest.mark.asyncio
 async def test_a_group_request_is_unchanged(tmp_path, monkeypatch):
+    # Someone else's request in a group: its question comes to him on the asks channel, as before. His own
+    # request in a group is asked in that group since 2026-12-14 (tests/test_group_ask.py), except a question
+    # that would show the group something from his private reads, which still comes here.
     monkeypatch.setenv("UPDATES_CHANNEL", "imessage")
     m, channel = build(tmp_path, monkeypatch)
     group = "tg:-100555"
@@ -284,12 +287,21 @@ async def test_a_group_request_is_unchanged(tmp_path, monkeypatch):
                                                             "conversation_kind": "group", "group_title": "Book Club"})
     inbound = m.store.add_message(group, "inbound", "@helper book the room", "telegram")
     tid = m.store.create_task("Room", [])["id"]
-    req = m.store.create_request(chat_id=group, sender=f"telegram:{OWNER_TG}", sender_name="Sam Owner",
+    req = m.store.create_request(chat_id=group, sender="telegram:555001", sender_name="Dana Guest",
                                  mode="telegram", subject="", original_message="book the room", summary="Room",
                                  scopes=[], prompt="p", state="running", task_id=tid, inbound_id=inbound)
     assert ownerroute.started_in(m, req) == ""
     await m.handle_ask(req, ask_status("Which room?"))
     assert [mode for mode, _ in asks(channel, req.id)] == ["imessage"]     # the asks channel, as before
+    own = m.store.create_request(chat_id=group, sender=f"telegram:{OWNER_TG}", sender_name="Sam Owner",
+                                 mode="telegram", subject="", original_message="book the big room", summary="Room",
+                                 scopes=[], prompt="p2", state="running", task_id=tid, inbound_id=inbound)
+    assert own.id != req.id
+    assert ownerroute.started_in(m, own) == ""
+    status = ask_status("Which room, the Harbor Room from your mail?")
+    status["private_reads"] = {"terms": ["harbor"], "overflow": False, "unknown": False, "segments": 1}
+    await m.handle_ask(own, status)
+    assert [mode for mode, _ in asks(channel, own.id)] == ["imessage"]     # private: the asks channel
     await m.close_all()
 
 
