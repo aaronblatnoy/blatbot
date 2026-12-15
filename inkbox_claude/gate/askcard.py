@@ -2614,7 +2614,7 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     if where != "telegram":
         return plain_quote(opened(head, open_, dedupe=held)), None, "", []
     shown = with_headline(head, rest)
-    if not held:
+    if not held and req is not None and not ((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool"):
         shown = _keep_first_words(head, rest, shown)
     if held:
         more = full
