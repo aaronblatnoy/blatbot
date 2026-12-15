@@ -3791,8 +3791,10 @@ class GateSessionManager:
                 and bool(_settings.get("GATE_HOLD_SENDS_TO_OTHERS"))
                 and not self._is_owner_target(target, meta)):
             origin = self.store.get_request(running_for)
+            from . import approvedcall
             if (origin is not None and not origin.schedule_id
-                    and not self._answers_owner_in_place(origin, target, chat_id)):
+                    and not self._answers_owner_in_place(origin, target, chat_id)
+                    and not approvedcall.pass_send(self.store, origin)):
                 await self.hold_message(origin, target, text, mode, meta, chat_id=chat_id, kind=kind)
                 return HELD_FOR_OWNER
         result = None
@@ -7416,6 +7418,7 @@ class GateSessionManager:
             return await self.executor.run(req, context=context, model=await self._pick_model(req),
                                            from_owner=True, resume_session="", continuation=continuation)
         if (continuation or not self.jev_agent or req.schedule_id or (req.status or {}).get("followup_id")
+                or (req.status or {}).get("approved_call")
                 or _chatfiles.image_paths(req.prompt or "")):
             model = await self._pick_model(req)
             run_kwargs: Dict[str, Any] = {}

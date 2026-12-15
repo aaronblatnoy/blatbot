@@ -191,6 +191,22 @@ def action_of_payload(payload: Any) -> str:
     return action
 
 
+def call_of_payload(payload: Any) -> Optional[Dict[str, Any]]:
+    """The exact call an on-approve action declares (`on_approve: {"action": words, "call": {"tool", "args"}}`),
+    checked, or None. His Approve is then the yes for that one call (gate/approvedcall.py)."""
+    raw = payload.get("on_approve") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict) or raw.get("call") in (None, "", {}):
+        return None
+    from . import approvedcall
+    try:
+        call = approvedcall.check(raw.get("call"))
+    except approvedcall.Refused as exc:
+        raise Refused(str(exc)) from exc
+    if call is not None and not " ".join(str(raw.get("action") or "").split()):
+        raise Refused("an on-approve call needs the action in words too, for the card")
+    return call
+
+
 def source_of(store: Any, payload: Any) -> Dict[str, Any]:
     """Who sent the proof: a Blatbot request ({"request_id"}), a Blatbot task ({"task_id"}), or a session outside
     Blatbot ({"session"}); {} when it names none. A request or task that does not exist is refused."""
@@ -221,14 +237,15 @@ def source_of(store: Any, payload: Any) -> Dict[str, Any]:
 
 
 def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
-             source: Optional[Dict[str, Any]] = None, on_approve: str = "") -> str:
+             source: Optional[Dict[str, Any]] = None, on_approve: str = "",
+             on_approve_call: Optional[Dict[str, Any]] = None) -> str:
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
     _save(store, token, {**target, "caption": caption, "about": about, "kind": kind, "chat": str(chat),
                          "message_id": "", "outbox_id": None, "status": "sending", "at": time.time(),
                          "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
-                         "on_approve": on_approve or ""})
+                         "on_approve": on_approve or "", "on_approve_call": on_approve_call or None})
     return token
 
 
@@ -248,9 +265,14 @@ def failed_to_send(store: Any, token: str) -> None:
         _save(store, token, dict(item, status="unsent"))
 
 
-def caption_line(action: str) -> str:
-    """The line under the caption that names what Approve does, so his tap is consent to exactly that."""
-    return f"On Approve: {action}" if action else ""
+def caption_line(action: str, call: Optional[Dict[str, Any]] = None) -> str:
+    """The line under the caption that names what Approve does, so his tap is consent to exactly that: the action,
+    and for a declared call who it reaches and when."""
+    if not action:
+        return ""
+    from . import approvedcall
+    words = approvedcall.card_words(call) if call else ""
+    return f"On Approve: {action}" + (f" · {words}" if words else "")
 
 
 # --- the buttons ----------------------------------------------------------------------------------
@@ -304,7 +326,10 @@ def on_approve(item: Dict[str, Any]) -> Dict[str, Any]:
     if has_target(item):
         return {"kind": "tick", "deliverable": item.get("deliverable"), "box": item.get("box")}
     if item.get("on_approve"):
-        return {"kind": "run", "action": str(item["on_approve"])}
+        act: Dict[str, Any] = {"kind": "run", "action": str(item["on_approve"])}
+        if isinstance(item.get("on_approve_call"), dict):
+            act["call"] = item["on_approve_call"]
+        return act
     return {}
 
 
@@ -490,8 +515,13 @@ def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     if has_target(item):
         proof += f" Checklist: {item.get('deliverable')}, box {item.get('box')}."
     if review["verdict"] == "approve":
+        call = on_approve(item).get("call")
+        exact = ("" if not call else
+                 f"\n\nIt is this one call, exactly as written (his Approve is the yes for this call only; any other "
+                 f"call, or this one with other arguments, is asked as usual): tool {call['tool']} with arguments "
+                 f"{json.dumps(call.get('args') or {}, ensure_ascii=False, default=str)}")
         return (f"{who} approved the proof sent for this task. On Approve, exactly this was to be done: "
-                f"{on_approve(item).get('action')}\n\n{proof}\n\n"
+                f"{on_approve(item).get('action')}{exact}\n\n{proof}\n\n"
                 "Do that one action and nothing else, as it is stated. If it cannot be done exactly as stated, do "
                 "nothing and say why.")
     what = "disapproved it" if review["verdict"] == "disapprove" else "commented on it"
@@ -517,6 +547,11 @@ def _start(manager: Any, token: str, item: Dict[str, Any], review: Dict[str, Any
         scopes=scopes, prompt=prompt, state="approved", task_id=task_id, bypass_dedupe=True)
     store.set_state(req.id, "approved", status={"proof_review": {"id": token, "n": review["n"],
                                                                 "verdict": review["verdict"]}})
+    call = on_approve(item).get("call") if review["verdict"] == "approve" else None
+    if call:
+        # His Approve is the yes for this one call on this one request (gate/approvedcall.py).
+        from . import approvedcall
+        approvedcall.bind(store, req.id, call, proof=token, review=int(review["n"]))
     req = store.get_request(req.id) or req
     store.task_event(task_id, "request", f"{_body(item, review)} [scopes: {', '.join(scopes)}]",
                      chat_id=req.chat_id, request_id=req.id, state="running")
