@@ -42,6 +42,7 @@ import httpx
 from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT, TOOL_DESCRIPTIONS, TOOL_PURPOSE, blocks_requester_send, sends_to_requester, tools_for
 from . import hosttools, imagetool, mcphttp
 from . import savedtexts as _savedtexts
+from . import tgphoto as _tgphoto
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -102,6 +103,7 @@ SEARCH_URL = os.getenv("GATE_SEARCH_URL") or "http://127.0.0.1:8888/search"
 
 VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__telegram_send": {"description": hosttools.TELEGRAM_SEND_DESCRIPTION, "schema": hosttools.TELEGRAM_SEND_SCHEMA},
+    "mcp__host__telegram_set_group_photo": {"description": _tgphoto.DESCRIPTION, "schema": _tgphoto.SCHEMA},
     "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.", "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
@@ -425,6 +427,10 @@ class ToolBox:
         args = signature.apply(name, args)
         if name == "mcp__host__telegram_send":
             return await hosttools.telegram_send(args, self._owner_asked() or getattr(self, '_confirmed', False))
+        if name == _tgphoto.TOOL:
+            # Owner-only; held for his yes unless his own request named the group and the image (permhook,
+            # jevgraph). Only the confirm path (perform) sets _confirmed.
+            return await _tgphoto.set_group_photo(args, allowed=self._owner_asked() or getattr(self, "_confirmed", False) is True)
         if name == "mcp__host__request_access":
             return hosttools.request_access(args, self._manager, self._request)
         if name == "mcp__host__set_followup":

@@ -336,6 +336,9 @@ def connection_title(tool: str) -> str:
     server = parts[1] if len(parts) >= 3 else ""
     if not server:
         return ""
+    if server == "host" and parts[-1].startswith("telegram_"):
+        # The owner's own Telegram account tools (gate/hosttools.py, gate/tgphoto.py) act on Telegram.
+        return "Telegram"
     try:
         from . import wording
         named = wording._TOOL_SYSTEM_NAMES.get(server)

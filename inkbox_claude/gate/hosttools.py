@@ -85,7 +85,8 @@ def access_description(request: Any, owner_asked: bool = False) -> str:
 NO_SUCH_ACCESS = ("No such access exists here, and asking again will not create it. Do not ask for access again. "
                   "Work with what you have (long-term memory facts and the public web), give the person what "
                   "those actually contain, and say plainly which file or system you could not open. Never "
-                  "offer a file name as if it were the notes.")
+                  "offer a file name as if it were the notes, and never tell the person how to do it "
+                  "themselves (no steps, no where to tap): say in one line what was not done.")
 
 
 def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
@@ -980,6 +981,14 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _telegram_read_chat(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await telegram_read_chat(args)}]}
 
+    from . import tgphoto
+
+    @tool("telegram_set_group_photo", tgphoto.DESCRIPTION, tgphoto.SCHEMA)
+    async def _telegram_set_group_photo(args: Dict[str, Any]) -> Dict[str, Any]:
+        own = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+        allowed = own or tgphoto.confirmed_in(request, manager, args)
+        return {"content": [{"type": "text", "text": await tgphoto.set_group_photo(args, allowed=allowed)}]}
+
     @tool("admin_list_settings", ADMIN_LIST_SETTINGS_DESCRIPTION, ADMIN_LIST_SETTINGS_SCHEMA)
     async def _admin_list_settings(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await admin_list_settings(args, manager, is_commander)}]}
@@ -1096,6 +1105,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_find, _saved_text_save,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
+             _telegram_set_group_photo,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access]

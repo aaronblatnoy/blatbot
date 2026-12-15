@@ -222,6 +222,8 @@ _CAN_DEFAULT = [
     "and the owner merges it with a yes ('add Dana to the app's member list', 'fix the typo on the site').",
     "Its own connections (the owner only): add a new service or MCP server ('connect notion', 'add "
     "the linear mcp', 'hook up X'), list, test or remove one.",
+    "Telegram (the owner only): find and read his chats, send a message as him, and set a group's photo "
+    "from an image ('make the logo the group's photo'), through his account or the bot where it is an admin.",
 ]
 _YES_DEFAULT = [
     "The sender asks for anything to be done, made, fetched, booked, moved, cancelled, sent, "
