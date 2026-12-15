@@ -200,6 +200,19 @@ def _env() -> Dict[str, str]:
     return keep
 
 
+def proof_env(req_id: Optional[int]) -> Dict[str, str]:
+    """What a run's proof needs to come back to its own request: this gateway's local socket and the request
+    (gate/localproof.py reads both, so the owner's review of that proof returns to this task)."""
+    from . import localproof
+    out: Dict[str, str] = {}
+    sock = localproof.socket_path()
+    if sock:
+        out[localproof.SOCKET_ENV] = sock
+    if req_id:
+        out[localproof.REQUEST_ENV] = str(int(req_id))
+    return out
+
+
 def user_bus_env() -> Dict[str, str]:
     """Where this user's service manager listens, for a deploy step that restarts a user service
     (`systemctl --user restart ...`). _env leaves both out, so that call failed every time with
@@ -456,7 +469,7 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             try:
                 from . import profilehold
                 meta = await agentmux.start(
-                    name=session, cwd=str(wt), prompt=prompt, env=_env(), model=model,
+                    name=session, cwd=str(wt), prompt=prompt, env={**_env(), **proof_env(req_id)}, model=model,
                     mode=mode, default=default,
                     info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
                           "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model},

@@ -221,14 +221,14 @@ def test_a_proof_with_a_box_goes_out_with_approve_and_disapprove_on_the_photo(en
     target, text, mode, meta = env.sent[-1]
     assert (target, text, mode) == (f"tg:{OWNER}", CAPTION, "telegram")
     assert meta["photo_buttons"] and meta["generated_images"]
-    assert [[b["text"] for b in r] for r in meta["telegram_buttons"]] == [["Approve", "Disapprove"]]
+    assert [[b["text"] for b in r] for r in meta["telegram_buttons"]] == [["Approve", "Disapprove", "Comment"]]
     for row in meta["telegram_buttons"]:
         for b in row:
             assert len(b["callback_data"].encode()) <= 64 and BOX not in b["callback_data"]
     item = the_item(env)
     assert item["status"] == "open" and item["deliverable"] == DELIVERABLE and item["box"] == BOX
     assert item["bot"] == "shoplist_bot" and item["message_id"] == out["message_id"]
-    assert out["buttons"] == ["Approve", "Disapprove"]
+    assert out["buttons"] == ["Approve", "Disapprove", "Comment"]
 
 
 def test_a_file_without_a_box_is_sent_exactly_as_before(env):
@@ -252,8 +252,8 @@ def send_plain(env, **extra):
 def test_every_photo_proof_carries_the_buttons_with_no_tick_target(env):
     out = send_plain(env)
     meta = env.sent[-1][3]
-    assert meta["photo_buttons"] and out["buttons"] == ["Approve", "Disapprove"]
-    assert [[b["text"] for b in r] for r in env.keys] == [["Approve", "Disapprove"]]
+    assert meta["photo_buttons"] and out["buttons"] == ["Approve", "Disapprove", "Comment"]
+    assert [[b["text"] for b in r] for r in env.keys] == [["Approve", "Disapprove", "Comment"]]
     item = the_item(env)
     assert item["status"] == "open" and not proofreview.has_target(item)
     listed = proofreview.summary(env.m.store)
@@ -332,7 +332,7 @@ def test_no_matching_box_ticks_nothing_and_offers_try_again(env):
     env.message_id = send_proof(env, deliverable="TEST ONLY no such deliverable", box=BOX)["message_id"]
     assert press(env, "Approve") == "failed"
     assert answered(env) == "Not ticked: no checklist starts with “TEST ONLY no such deliverable”."
-    assert shown(env) == [["Not ticked: no such checklist"], ["Try again", "Disapprove"]]
+    assert shown(env) == [["Not ticked: no such checklist"], ["Try again", "Disapprove", "Comment"]]
     assert the_item(env)["status"] == "failed"
     keys = proofreview.buttons(the_item(env)["id"], the_item(env))
     env.runner.results = [{"result": "several_boxes", "boxes": ["Payment form", "Payment form copy"]}]
@@ -348,7 +348,7 @@ def test_a_tick_that_fails_outright_is_shown_never_lost(env):
     env.message_id = send_proof(env)["message_id"]
     assert press(env, "Approve") == "failed"
     assert answered(env) == "Not ticked: the Telegram account could not be reached."
-    assert shown(env) == [["Not ticked: could not reach it"], ["Try again", "Disapprove"]]
+    assert shown(env) == [["Not ticked: could not reach it"], ["Try again", "Disapprove", "Comment"]]
 
 
 def test_only_the_owners_own_tap_counts(env):
@@ -476,7 +476,7 @@ def test_an_unconfirmed_tap_then_no_open_box_is_ticked(env):
     env.message_id = send_proof(env)["message_id"]
     assert press(env, "Approve") == "failed"
     assert answered(env) == ("Not ticked: the tap went in but the checklist does not show it ticked yet.")
-    assert shown(env) == [["Not ticked: not confirmed"], ["Try again", "Disapprove"]]
+    assert shown(env) == [["Not ticked: not confirmed"], ["Try again", "Disapprove", "Comment"]]
     env.runner.results = [{"result": "no_box", "boxes": ["Receipt email"]}]
     assert press(env, "Try again", keys=proofreview.buttons(the_item(env)["id"], the_item(env))) == "ticked"
     assert answered(env) == f"Ticked: {BOX}" and shown(env) == [[f"Ticked: {BOX}"]]

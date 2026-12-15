@@ -8432,6 +8432,9 @@ class GateSessionManager:
                 await self.flush_people_notices()
             except Exception:
                 logger.exception("people notice flush error")
+            # A Disapprove on a proof that got no answer in its window enters as "no detail" (gate/proofreview.py).
+            from . import proofreview
+            await proofreview.lapse(self)
 
     async def limit_probe(self) -> Optional[bool]:
         """Whether the account answers again after the usage limit, asked with no one's request: one minimal,
@@ -8452,7 +8455,7 @@ class GateSessionManager:
             except Exception:
                 logger.exception("held-request loop error")
 
-    def queue_timer(self, chat_id: str, source_event_id: str, meta: Dict[str, Any]) -> bool:
+    def queue_timer(self, chat_id: str, source_event_id: str, meta: Dict[str, Any], *, body: str = "") -> bool:
         """Put a ready timer behind this chat's earlier events when the inbox is on."""
         try:
             if not _settings.get("GATE_INBOX"):
@@ -8464,7 +8467,7 @@ class GateSessionManager:
             inbox = ensure() if callable(ensure) else getattr(gateway, "inbox", None)
             if inbox is None:
                 raise RuntimeError("inbox is unavailable")
-            inbox.submit(chat_id, "timer", source_event_id, "timer", "", meta, kind="timer")
+            inbox.submit(chat_id, "timer", source_event_id, "timer", body or "", meta, kind="timer")
             return True
         except Exception as exc:
             logger.warning("[gate] timer inbox unavailable; running directly: %s", exc)
@@ -8531,7 +8534,8 @@ class GateSessionManager:
         self.store.set_state(req.id, "approved", status={"feed_source": meta["source"]})
         await self.execute(self.store.get_request(req.id), notify=False)
 
-    async def handle_timer_event(self, event: Dict[str, Any]) -> None:
+    async def handle_timer_event(self, event: Dict[str, Any]) -> Optional[str]:
+        """Returns "open" when the event's work stays open for someone outside Blatbot (a proof review)."""
         meta = json.loads(event["meta_json"])
         if meta.get("schedule_id"):
             req = self.store.get_request(int(meta["request_id"]))
@@ -8542,12 +8546,24 @@ class GateSessionManager:
             row = self.store.get_followup(int(meta["followup_id"]))
             if row is None:
                 raise ValueError("follow-up is missing")
-            await self._run_followup(row, raise_errors=True)
+            return await self._run_followup(row, raise_errors=True)
         elif meta.get("goal_id"):
             from . import goalwork          # a step of a goal, on the normal path
             await goalwork.run_event(self, meta, raise_errors=True)
         else:
             raise ValueError("timer type is missing")
+        return None
+
+    def release_followup(self, row: Dict[str, Any]) -> bool:
+        """A fired follow-up into the event inbox behind this chat's earlier events. A proof review carries the
+        review attached for the runner (gate/proofreview.py event_meta). False: the caller runs it directly."""
+        meta: Dict[str, Any] = {"followup_id": row["id"]}
+        body = ""
+        if row.get("kind") == "proof":
+            from . import proofreview
+            extra, body = proofreview.event_meta(self.store, row)
+            meta.update(extra)
+        return self.queue_timer(row["chat_id"], f"followup:{row['id']}", meta, body=body)
 
     async def _followup_loop(self) -> None:
         while True:
@@ -8557,8 +8573,7 @@ class GateSessionManager:
                     for row in self.store.due_followups():
                         # Claim before starting any work. A restart cannot repeat it.
                         if self.store.mark_followup_fired(row["id"]):
-                            if not self.queue_timer(row["chat_id"], f"followup:{row['id']}",
-                                                    {"followup_id": row["id"]}):
+                            if not self.release_followup(row):
                                 asyncio.create_task(self._run_followup(row))
             except Exception as exc:
                 logger.warning("[gate] follow-up loop failed: %s", exc)
@@ -8705,8 +8720,11 @@ class GateSessionManager:
                    f"{wording.plain_title(self.store, req)}. Ask me again and I will start it over.")
         await self._deliver_followup_text(row, req, message, kind="proactive")
 
-    async def _run_followup(self, row: Dict[str, Any], *, raise_errors: bool = False) -> None:
+    async def _run_followup(self, row: Dict[str, Any], *, raise_errors: bool = False) -> Optional[str]:
         from .hosttools import followup_time
+        if row.get("kind") == "proof":
+            from . import proofreview       # a review of a proof: Approve, Disapprove or Comment
+            return await proofreview.run_review(self, row, raise_errors=raise_errors)
         if row.get("kind") == "goal":
             from . import goalwork          # a goal's timer: a reply's expected time or a set time
             await goalwork.timer_fired(self, row)

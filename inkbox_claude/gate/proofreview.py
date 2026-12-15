@@ -1,32 +1,53 @@
-"""Approve or Disapprove on a proof, and Approve ticks the box the proof is for.
+"""Approve, Disapprove or Comment on a proof; every tap ends as an event in the event inbox.
 
-Every photo or clip proof sent through the local route carries the two buttons (2026-12-14), a tick
-target or not. With no target Approve only marks the proof approved (the buttons become "Approved") and
-Disapprove behaves as below; everything about a tick target is as follows.
+Every photo or clip proof sent through the local route (gate/localproof.py) carries three buttons under it:
+Approve, Disapprove and Comment (2026-12-14). Only the owner's own taps and words count; anyone else's tap
+is refused and changes nothing (Telegram's own record of who tapped).
 
-Some work is tracked as a checklist in another bot (gate/tickbox.py): a deliverable's message with one
-button per open box, and ticking a box is something the people following that checklist see. A proof
-sent to the owner through the local route (gate/localproof.py) may name the box it proves: the start of
-the deliverable's title and the start of the box's text, the same two things the owner's own shell tool
-takes. The photo (or clip) then goes with two buttons under it, Approve and Disapprove.
+A proof may carry one on-approve action, declared by whoever sends it, so that his Approve is consent to
+exactly that action and nothing else:
 
-* Approve (his tap only): the box is ticked as his own Telegram account (gate/tickbox.py, run in the
-  owner-account reader's virtualenv, one at a time with every other use of that session). The tap is
-  answered "Ticked: <box>" or with the reason it could not be, and the buttons on the photo become the
-  outcome: "Ticked: <box>", or what went wrong with Try again and Disapprove. Zero or several matching
-  boxes tick nothing. Approve on an item already ticked does nothing and says so.
-* Disapprove (his tap only): nothing is ticked, the buttons become "Disapproved", and one short question
-  goes to him as a reply to the photo: what should change. His answer is kept with the item: a reply on
-  the photo or on the question always is; his next message otherwise only when the question is the last
-  thing said in the chat and it answers it (the same answer judgment a run's question uses). An
-  unrelated message is handled as a new message and the question stays open.
-* Anyone else's tap is refused and changes nothing (Telegram's own record of who tapped).
+* a checklist box to tick (`tick`: the start of the deliverable's title and of the box's text; gate/tickbox.py
+  ticks it as his own Telegram account, in the owner-account reader's virtualenv, one at a time);
+* or a plain action in words (`on_approve`: "send the drafted follow-up Tue 8:00 AM", "merge the PR"), named
+  on the photo itself under the caption ("On Approve: ...").
 
-Storage. Telegram callback data holds 64 bytes, so a button carries only `tick:<id>:<action>`; the item
-(deliverable, box, checklist bot, the photo's message, its state, the outcome and his comments) is kept
-in the gateway's database (the settings table, PROOF_TICK:<id>), never pruned, and readable beside the
-proof with `localproof.py --reviews`. The outcome and comments are also written into the photo's own
-Outbox row (meta `proof_review`).
+Every tap takes the same path (2026-12-14, the owner: "comment sends an event to the followup queue which
+goes back to the event inbox and then the event has the comment attached for the runner", and "for some
+approves, an additional action needs to be done, so it needs to get sent to the follow up queue and then back
+into the event inbox"). The review is put on the gateway's own follow-up queue (the followups table, kind
+"proof", the same queue that holds remind and check-back follow-ups), due at once; the queue releases it into
+the event inbox as a timer event like any other follow-up, and that event carries the review attached (the
+proof's caption and what it shows, its box, its on-approve action, who sent it, his words). When the inbox
+reaches it, the Decide step for proof reviews (run_review, code) routes it:
+
+* Approve with no on-approve action: recorded as done; no run starts.
+* Approve with a box to tick: the tick (gate/tickbox.py), shown on the photo ("Ticked: <box>", or what went
+  wrong with Try again). Zero or several matching boxes tick nothing; Approve on an item already ticked does
+  nothing and says so.
+* Approve with an action in words, Comment, and Disapprove with his answer: when the proof came from a
+  Blatbot request or task, one new request of his on that task (its ledger is the run's context), carrying
+  the review: do that one approved action, or make the change his words ask for. It runs through every rule
+  of the gate as his own request. When the proof came from outside Blatbot (a local session, or no sender
+  named), Blatbot does not attempt it: the event stays open in the inbox (status "open"), addressed to that
+  session, and is shown with the proof in `localproof.py --reviews`; a later proof sent with `fixes: <id>`
+  closes it.
+* Disapprove with no answer in ANSWER_WINDOW_S: the same event, "disapproved, no detail", left open.
+
+The taps. Approve: as above (the buttons become "Ticking", then the outcome, or "Approved"). Disapprove:
+nothing is ticked, the buttons become "Disapproved", and one short question goes to him as a reply to the
+photo: what should change. Comment: nothing changes on the proof; one short question goes to him as a reply
+to the photo. His answer to either is taken from a reply on the photo or on the question always; from his
+next message otherwise only when the question is the last thing said in the chat and it answers it (the
+same answer judgment a run's question uses). An unrelated message is handled as a new message and the
+question stays open. One event per tap: a repeated tap on a settled proof says where it stands and enters
+nothing, and a tick in progress is never started twice.
+
+Storage. Telegram callback data holds 64 bytes, so a button carries only `tick:<id>:<action>` (a approve,
+d disapprove, c comment, s status); the item (deliverable, box, checklist bot, on-approve action, sender, the
+photo's message, its state, its reviews and his comments) is kept in the gateway's database (the settings
+table, PROOF_TICK:<id>), never pruned, and readable beside the proof with `localproof.py --reviews`. The
+outcome and comments are also written into the photo's own Outbox row (meta `proof_review`).
 
 These buttons are not stalebuttons.ACTION buttons: this module settles them itself, on the photo (an
 edit of its buttons only; its caption is never touched) and in the stored copy.
@@ -43,7 +64,7 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import instance
 
@@ -51,17 +72,23 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "tick:"
 STATE_KEY = "PROOF_TICK:"
-_DATA_RE = re.compile(r"^tick:([0-9a-f]{8}):([ads])$")
+_DATA_RE = re.compile(r"^tick:([0-9a-f]{8}):([adcs])$")
 TEXT_MAX = 200
-ANSWER_WINDOW_S = 24 * 3600        # how long a Disapprove question waits for his words
+ACTION_MAX = 300
+SESSION_MAX = 80
+ANSWER_WINDOW_S = 24 * 3600        # how long a Disapprove or Comment question waits for his words
 TAP_WAIT_S = 10.0                  # how long a tap waits for the tick before it is answered
 TICK_TIMEOUT_S = 60.0
+FOLLOWUP_KIND = "proof"            # the follow-up queue's kind for a review (manager._run_followup)
+VERDICTS = ("approve", "disapprove", "comment")
 
 # The tick itself. Tests replace it; the default runs gate/tickbox.py through the reader's transport.
 Runner = Callable[[Dict[str, Any]], Any]
 _runner: Optional[Runner] = None
 _locks: Dict[str, asyncio.Lock] = {}
 _tasks: set = set()
+_inflight: set = set()             # proofs whose tick was handed to the queue and has not ended yet
+_settled: Dict[str, asyncio.Event] = {}
 
 REASONS = {
     "no_deliverable": ("no such checklist", "no checklist starts with “{d}”"),
@@ -109,6 +136,7 @@ def _load(store: Any, token: str) -> Optional[Dict[str, Any]]:
 
 
 def _save(store: Any, token: str, item: Dict[str, Any]) -> None:
+    item = {k: v for k, v in item.items() if k != "id"}
     store.set_setting(STATE_KEY + token, json.dumps(item, default=str))
 
 
@@ -148,13 +176,59 @@ def target_of(payload: Any) -> Optional[Dict[str, str]]:
     return {"deliverable": deliverable, "box": box, "bot": bot}
 
 
-def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str) -> str:
+def action_of_payload(payload: Any) -> str:
+    """The on-approve action in words a proof request declares ("" when none), checked."""
+    raw = payload.get("on_approve") if isinstance(payload, dict) else None
+    if isinstance(raw, dict):
+        raw = raw.get("action")
+    if raw in (None, ""):
+        return ""
+    if not isinstance(raw, str):
+        raise Refused("on_approve must be the action in words")
+    action = " ".join(raw.split())
+    if len(action) > ACTION_MAX:
+        raise Refused(f"the on-approve action is at most {ACTION_MAX} characters")
+    return action
+
+
+def source_of(store: Any, payload: Any) -> Dict[str, Any]:
+    """Who sent the proof: a Blatbot request ({"request_id"}), a Blatbot task ({"task_id"}), or a session outside
+    Blatbot ({"session"}); {} when it names none. A request or task that does not exist is refused."""
+    raw = payload.get("from") if isinstance(payload, dict) else None
+    raw = dict(raw) if isinstance(raw, dict) else {}
+    for key in ("request_id", "task_id", "session"):
+        if isinstance(payload, dict) and payload.get(key) not in (None, "") and key not in raw:
+            raw[key] = payload[key]
+    raw = {{"request": "request_id", "task": "task_id"}.get(k, k): v for k, v in raw.items()}
+    out: Dict[str, Any] = {}
+    for key in ("request_id", "task_id"):
+        if raw.get(key) in (None, "", 0, "0"):
+            continue
+        try:
+            n = int(raw[key])
+        except (TypeError, ValueError):
+            raise Refused(f"{key} must be a number")
+        found = store.get_request(n) if key == "request_id" else store.get_task(n)
+        if not found:
+            raise Refused(f"there is no {'request' if key == 'request_id' else 'task'} {n}")
+        out[key] = n
+    session = " ".join(str(raw.get("session") or "").split())
+    if session:
+        if len(session) > SESSION_MAX:
+            raise Refused(f"the session name is at most {SESSION_MAX} characters")
+        out["session"] = session
+    return out
+
+
+def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
+             source: Optional[Dict[str, Any]] = None, on_approve: str = "") -> str:
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
     _save(store, token, {**target, "caption": caption, "about": about, "kind": kind, "chat": str(chat),
                          "message_id": "", "outbox_id": None, "status": "sending", "at": time.time(),
-                         "comments": [], "history": []})
+                         "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
+                         "on_approve": on_approve or ""})
     return token
 
 
@@ -172,6 +246,11 @@ def failed_to_send(store: Any, token: str) -> None:
     item = _load(store, token)
     if item is not None:
         _save(store, token, dict(item, status="unsent"))
+
+
+def caption_line(action: str) -> str:
+    """The line under the caption that names what Approve does, so his tap is consent to exactly that."""
+    return f"On Approve: {action}" if action else ""
 
 
 # --- the buttons ----------------------------------------------------------------------------------
@@ -206,8 +285,8 @@ def buttons(token: str, item: Dict[str, Any]) -> list:
     if status == "failed":
         short = REASONS.get(str(item.get("result") or ""), REASONS["error"])[0]
         return [[_b(f"Not ticked: {short}", token, "s")],
-                [_b("Try again", token, "a"), _b("Disapprove", token, "d")]]
-    return [[_b("Approve", token, "a"), _b("Disapprove", token, "d")]]
+                [_b("Try again", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
+    return [[_b("Approve", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
 
 
 def reason(item: Dict[str, Any]) -> str:
@@ -216,15 +295,26 @@ def reason(item: Dict[str, Any]) -> str:
 
 
 def has_target(item: Dict[str, Any]) -> bool:
-    """Whether the proof names a checklist box (otherwise Approve only marks it approved)."""
+    """Whether the proof names a checklist box to tick on Approve."""
     return bool(item.get("deliverable") and item.get("box"))
+
+
+def on_approve(item: Dict[str, Any]) -> Dict[str, Any]:
+    """The proof's on-approve action: {"kind": "tick"}, {"kind": "run", "action": words}, or {} for none."""
+    if has_target(item):
+        return {"kind": "tick", "deliverable": item.get("deliverable"), "box": item.get("box")}
+    if item.get("on_approve"):
+        return {"kind": "run", "action": str(item["on_approve"])}
+    return {}
 
 
 def _what(item: Dict[str, Any]) -> str:
     return str(item.get("box") or "") if has_target(item) else "this"
 
 
-def question_for(item: Dict[str, Any]) -> str:
+def question_for(item: Dict[str, Any], kind: str = "disapprove") -> str:
+    if kind == "comment":
+        return f"What is your comment on {item.get('box')}?" if has_target(item) else "What is your comment on this?"
     if has_target(item):
         return f"What should change in {item.get('box')} before it is ticked?"
     return "What should change in this?"
@@ -259,6 +349,7 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
             meta["telegram_buttons"] = keyboard
         meta["proof_review"] = {"deliverable": item.get("deliverable"), "box": item.get("box"),
                                 "status": item.get("status"), "result": item.get("result") or "",
+                                "on_approve": item.get("on_approve") or "",
                                 "comments": [c.get("text") for c in item.get("comments") or []]}
         store.set_outbox_meta(int(rid), meta)
     except Exception as exc:  # noqa: BLE001 -- the review itself is kept in its own row
@@ -280,6 +371,258 @@ def _record(item: Dict[str, Any], what: str, **extra: Any) -> None:
     item.setdefault("history", []).append({"at": time.time(), "what": what, **extra})
 
 
+# --- a review into the follow-up queue, and from there into the event inbox -----------------------
+
+def _review_of(item: Dict[str, Any], n: int) -> Optional[Dict[str, Any]]:
+    return next((r for r in item.get("reviews") or [] if int(r.get("n") or 0) == int(n)), None)
+
+
+def _body(item: Dict[str, Any], review: Dict[str, Any]) -> str:
+    """The inbox row's text: the verdict, the proof and his words."""
+    caption = " ".join(str(item.get("caption") or "the proof").split())[:120]
+    verdict = review.get("verdict")
+    if verdict == "approve":
+        act = on_approve(item)
+        then = (f" Tick: {item.get('box')}." if act.get("kind") == "tick"
+                else f" On Approve: {act['action']}." if act.get("kind") == "run" else "")
+        return f"Approved: {caption}.{then}"
+    head = "Disapproved" if verdict == "disapprove" else "Comment"
+    words = review.get("words") or ("No detail." if verdict == "disapprove" else "")
+    return f"{head}: {caption}. {words}".strip()
+
+
+def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """What a proof review's follow-up carries into the event inbox: the review attached for the runner (the
+    proof, its box, its on-approve action, who sent it, his words), and the inbox row's text."""
+    found = _find(store, int(row.get("id") or 0))
+    if found is None:
+        return {}, ""
+    token, item, review = found
+    proof = {"id": token, "n": review["n"], "verdict": review["verdict"], "comment": review.get("words") or "",
+             "caption": item.get("caption") or "", "about": item.get("about") or "",
+             "deliverable": item.get("deliverable") or "", "box": item.get("box") or "",
+             "on_approve": on_approve(item), "from": dict(item.get("from") or {})}
+    return {"proof": proof}, _body(item, review)
+
+
+def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    if not followup_id:
+        return None
+    for item in items(store):
+        for review in item.get("reviews") or []:
+            if int(review.get("followup_id") or 0) == followup_id:
+                token = item.pop("id")
+                return token, item, review
+    return None
+
+
+async def _enter(manager: Any, token: str, verdict: str, words: str = "") -> Optional[Dict[str, Any]]:
+    """One review (one tap, or his words after one) onto the follow-up queue, due at once, and released from
+    there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review."""
+    store = manager.store
+    item = _load(store, token)
+    if item is None:
+        return None
+    reviews = item.setdefault("reviews", [])
+    review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued"}
+    reviews.append(review)
+    if verdict == "approve" and has_target(item):
+        item["ticking_review"] = review["n"]
+    _save(store, token, item)
+    from .manager import OWNER_THREAD
+    row: Optional[Dict[str, Any]] = None
+    if getattr(store, "followups_available", False):
+        source = item.get("from") or {}
+        rid = int(source.get("request_id") or 0)
+        tid = int(source.get("task_id") or 0) or int((store.task_id_for_request(rid) if rid else 0) or 0)
+        try:
+            from . import goals
+            fid = goals._insert(store, "INSERT INTO followups(task_id,request_id,chat_id,requester,scopes_json,due_at,"
+                                       "note,status,created_at,kind) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                (tid, rid, OWNER_THREAD, instance.OWNER_FIRST, "[]", time.time(),
+                                 _body(item, review)[:500], "pending", time.time(), FOLLOWUP_KIND))
+            item = _load(store, token) or item
+            got = _review_of(item, review["n"])
+            if got is not None:
+                got["followup_id"] = fid
+                review = got
+            _save(store, token, item)
+            row = store.get_followup(fid)
+        except Exception as exc:  # noqa: BLE001 -- decided at once instead
+            logger.warning("[proofreview] a review could not go on the follow-up queue: %s", type(exc).__name__)
+            row = None
+    if row is not None and store.mark_followup_fired(int(row["id"])):
+        release = getattr(manager, "release_followup", None)
+        if callable(release) and release(row):
+            logger.info("[proofreview] a %s went on the follow-up queue and into the event inbox", verdict)
+            return review
+        await manager._run_followup(row)
+        return review
+    await decide(manager, token, int(review["n"]))
+    return review
+
+
+def _source(store: Any, item: Dict[str, Any]) -> Tuple[int, Any]:
+    """(task id, request) of the Blatbot work that sent the proof; (0, None) when it came from outside."""
+    source = item.get("from") or {}
+    req = None
+    if source.get("request_id"):
+        req = store.get_request(int(source["request_id"]))
+        tid = store.task_id_for_request(req.id) if req is not None else None
+        if tid:
+            return int(tid), req
+    if source.get("task_id"):
+        task = store.get_task(int(source["task_id"]))
+        if task:
+            return int(task["id"]), req
+    return 0, None
+
+
+def _sender_of(item: Dict[str, Any]) -> str:
+    source = item.get("from") or {}
+    return str(source.get("session") or "a local session")
+
+
+def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
+    who = instance.OWNER_FIRST
+    caption = " ".join(str(item.get("caption") or "").split())
+    proof = f"The proof: {caption}" + (f" ({item.get('about')})" if item.get("about") else "") + "."
+    if has_target(item):
+        proof += f" Checklist: {item.get('deliverable')}, box {item.get('box')}."
+    if review["verdict"] == "approve":
+        return (f"{who} approved the proof sent for this task. On Approve, exactly this was to be done: "
+                f"{on_approve(item).get('action')}\n\n{proof}\n\n"
+                "Do that one action and nothing else, as it is stated. If it cannot be done exactly as stated, do "
+                "nothing and say why.")
+    what = "disapproved it" if review["verdict"] == "disapprove" else "commented on it"
+    return (f"{who} reviewed the proof sent for this task and {what}. His words: \"{review.get('words')}\"\n\n"
+            f"{proof}\n\nMake the change his words ask for on this task, then send a new proof of the result.")
+
+
+def _start(manager: Any, token: str, item: Dict[str, Any], review: Dict[str, Any], task_id: int, base: Any) -> Any:
+    """One request of his on the task the proof came from, carrying the review; started in the background."""
+    from .scopes import DEFAULT_SCOPES
+    store = manager.store
+    chat = str(item.get("chat") or "")
+    scopes = list(base.scopes) if base is not None and base.scopes else (store.scopes_for_task(task_id)
+                                                                         or list(DEFAULT_SCOPES))
+    prompt = _prompt(item, review)
+    said = (review.get("words") if review["verdict"] != "approve"
+            else f"Approve: {on_approve(item).get('action')}")
+    req, _created = store.create_request_once(
+        chat_id=f"tg:{chat}", sender=f"telegram:{chat}", sender_name=instance.OWNER_FIRST, mode="telegram",
+        subject="", original_message=str(said or ""),
+        summary=_short(f"{'Proof approved' if review['verdict'] == 'approve' else 'Change after review'}: "
+                       f"{item.get('caption') or ''}", 80),
+        scopes=scopes, prompt=prompt, state="approved", task_id=task_id, bypass_dedupe=True)
+    store.set_state(req.id, "approved", status={"proof_review": {"id": token, "n": review["n"],
+                                                                "verdict": review["verdict"]}})
+    req = store.get_request(req.id) or req
+    store.task_event(task_id, "request", f"{_body(item, review)} [scopes: {', '.join(scopes)}]",
+                     chat_id=req.chat_id, request_id=req.id, state="running")
+    work = asyncio.get_running_loop().create_task(manager.execute(req), name="proof-review")
+    _tasks.add(work)
+    work.add_done_callback(_tasks.discard)
+    return req
+
+
+async def decide(manager: Any, token: str, n: int) -> str:
+    """The Decide step for a proof review (code): "done" or "open". Never runs anything twice for one review."""
+    store = manager.store
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
+    if item is None or review is None:
+        return "done"
+    if review.get("state") not in ("queued", None):
+        return "open" if review.get("state") == "open" else "done"
+    verdict, act = review["verdict"], on_approve(item)
+    task_id, base = _source(store, item)
+    note = ""
+    if verdict == "approve" and act.get("kind") == "tick":
+        end = await _do_tick(manager, token, n)
+        state, note = "done", _answer(end)
+    elif verdict == "approve" and not act:
+        state, note = "done", "Approved; nothing more to do."
+    elif verdict == "disapprove" and not review.get("words"):
+        state, note = "open", "Disapproved, no detail."
+    elif task_id:
+        req = _start(manager, token, item, review, task_id, base)
+        item = _load(store, token) or item
+        review = _review_of(item, n) or review
+        review.update(request_id=req.id, task_id=task_id)
+        state, note = "started", f"Started on its task (#{req.id})."
+    else:
+        state, note = "open", f"Open for {_sender_of(item)}."
+    item = _load(store, token) or item
+    got = _review_of(item, n) or review
+    got.update(state=state, note=note, decided_at=time.time())
+    if state == "open":
+        got["for"] = _sender_of(item)
+    if review.get("request_id"):
+        got.update(request_id=review["request_id"], task_id=review.get("task_id"))
+    _save(store, token, item)
+    if task_id and state != "started":
+        try:
+            store.task_event(task_id, "note", _body(item, got), chat_id=f"tg:{item.get('chat')}", state=None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[proofreview] the review was not noted on its task: %s", type(exc).__name__)
+    logger.info("[proofreview] a %s review: %s", verdict, state)
+    return "open" if state == "open" else "done"
+
+
+async def run_review(manager: Any, row: Dict[str, Any], *, raise_errors: bool = False) -> str:
+    """The follow-up queue's handler for a proof review (manager._run_followup for kind "proof"), reached through
+    the event inbox: decide it, then close the follow-up. Returns "open" when the work stays open."""
+    store = manager.store
+    found = _find(store, int(row.get("id") or 0))
+    if found is None:
+        store.finish_followup(int(row["id"]), "The proof is gone.")
+        return "done"
+    token, _item, review = found
+    try:
+        outcome = await decide(manager, token, int(review["n"]))
+    except Exception as exc:
+        logger.warning("[proofreview] a review could not be decided: %s", type(exc).__name__)
+        store.finish_followup(int(row["id"]), f"Could not be decided ({type(exc).__name__}).", failed=True)
+        if raise_errors:
+            raise
+        return "done"
+    item = _load(store, token) or {}
+    got = _review_of(item, int(review["n"])) or {}
+    store.finish_followup(int(row["id"]), str(got.get("note") or outcome))
+    return outcome
+
+
+def _close_open(store: Any, token: str, by: str) -> None:
+    """An open review answered by a later proof (`fixes`): the review and its inbox event are done."""
+    item = _load(store, token)
+    if item is None:
+        return
+    ids = []
+    for review in item.get("reviews") or []:
+        if review.get("state") == "open":
+            review.update(state="answered", by=by, answered_at=time.time())
+            if review.get("followup_id"):
+                ids.append(f"followup:{int(review['followup_id'])}")
+    _save(store, token, item)
+    for sid in ids:
+        try:
+            from . import goals
+            goals._write(store, "UPDATE inbox_events SET status='done', finished_at=? "
+                                "WHERE source='timer' AND source_event_id=? AND status='open'", (time.time(), sid))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[proofreview] an open inbox event was not closed: %s", type(exc).__name__)
+
+
+def answered_by(store: Any, old: str, new: str) -> bool:
+    """A new proof that fixes an earlier one: the earlier one's open reviews are answered. False when unknown."""
+    old = str(old or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{8}", old) or _load(store, old) is None:
+        return False
+    _close_open(store, old, new)
+    return True
+
+
 # --- a tap ----------------------------------------------------------------------------------------
 
 def _lock(token: str) -> asyncio.Lock:
@@ -289,46 +632,83 @@ def _lock(token: str) -> asyncio.Lock:
     return held
 
 
+async def _do_tick(manager: Any, token: str, n: int) -> Dict[str, Any]:
+    """Tick the box once for review n (the Decide step for an Approve with a box), then show the outcome."""
+    store = manager.store
+    try:
+        async with _lock(token):
+            item = _load(store, token) or {}
+            if item.get("status") != "ticking" or int(item.get("ticking_review") or 0) != int(n):
+                return item           # a later tap took over, or a restart settled it: never ticked twice
+            try:
+                out = await _run_tick({"bot": item.get("bot"), "deliverable": item.get("deliverable"),
+                                       "box": item.get("box"), "mode": "tap"})
+            except Exception as exc:  # noqa: BLE001 -- shown as a failure with Try again, never lost
+                logger.warning("[proofreview] tick failed: %s", type(exc).__name__)
+                out = {"result": "error", "detail": type(exc).__name__}
+            out = out if isinstance(out, dict) else {"result": "error"}
+            result = str(out.get("result") or "error")
+            item = _load(store, token) or item
+            if result == "no_box" and item.get("result") == "unconfirmed":
+                # The earlier tap went in and the box has since left the open boxes: it is ticked.
+                result = "ticked"
+                out = dict(out, detail="the box left the open boxes after the earlier tap")
+            if result in ("ticked", "already_ticked"):
+                item.update(status="ticked", result=result, ticked_at=time.time(), tapped=str(out.get("box") or ""))
+            else:
+                item.update(status="failed", result=result if result in REASONS else "error")
+            _record(item, "approve", result=result, detail=str(out.get("detail") or "")[:200],
+                    boxes=[str(b) for b in (out.get("boxes") or [])][:20])
+            _save(store, token, item)
+            logger.info("[proofreview] approve on a proof: %s", result)
+            await _show(manager, token, item)
+            return item
+    finally:
+        _inflight.discard(token)
+        done = _settled.get(token)
+        if done is not None:
+            done.set()
+
+
 async def _approve(manager: Any, token: str) -> Dict[str, Any]:
-    """Tick the box once (or find that it cannot be), then show the outcome. Returns the item as it ends."""
+    """His Approve: onto the follow-up queue and into the event inbox. A box is ticked when the inbox reaches it
+    (waited for here, so the tap can say how it went). Returns the item as it ends."""
     store = manager.store
     async with _lock(token):
         item = _load(store, token) or {}
-        if item.get("status") in ("ticked", "disapproved", "approved"):
+        if item.get("status") in ("ticked", "disapproved", "approved", "ticking"):
             return item
         if not has_target(item):
             item.update(status="approved", approved_at=time.time())
             _record(item, "approve")
             _save(store, token, item)
-            logger.info("[proofreview] approve on a proof with no tick target")
+            logger.info("[proofreview] approve on a proof with no box to tick")
             await _show(manager, token, item)
-            return item
-        item["status"] = "ticking"
-        _save(store, token, item)
-        await _show(manager, token, item)
-        try:
-            out = await _run_tick({"bot": item.get("bot"), "deliverable": item.get("deliverable"),
-                                   "box": item.get("box"), "mode": "tap"})
-        except Exception as exc:  # noqa: BLE001 -- shown as a failure with Try again, never lost
-            logger.warning("[proofreview] tick failed: %s", type(exc).__name__)
-            out = {"result": "error", "detail": type(exc).__name__}
-        out = out if isinstance(out, dict) else {"result": "error"}
-        result = str(out.get("result") or "error")
-        item = _load(store, token) or item
-        if result == "no_box" and item.get("result") == "unconfirmed":
-            # The earlier tap went in and the box has since left the open boxes: it is ticked.
-            result = "ticked"
-            out = dict(out, detail="the box left the open boxes after the earlier tap")
-        if result in ("ticked", "already_ticked"):
-            item.update(status="ticked", result=result, ticked_at=time.time(), tapped=str(out.get("box") or ""))
         else:
-            item.update(status="failed", result=result if result in REASONS else "error")
-        _record(item, "approve", result=result, detail=str(out.get("detail") or "")[:200],
-                boxes=[str(b) for b in (out.get("boxes") or [])][:20])
-        _save(store, token, item)
-        logger.info("[proofreview] approve on a proof: %s", result)
-        await _show(manager, token, item)
+            item["status"] = "ticking"
+            _save(store, token, item)
+            _inflight.add(token)
+            _settled[token] = asyncio.Event()
+            await _show(manager, token, item)
+    try:
+        await _enter(manager, token, "approve")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the Approve did not enter the inbox: %s", type(exc).__name__)
+        _inflight.discard(token)
+        item = _load(store, token) or {}
+        if item.get("status") == "ticking":
+            item.update(status="failed", result="error")
+            _save(store, token, item)
+            await _show(manager, token, item)
         return item
+    item = _load(store, token) or {}
+    if item.get("status") == "ticking" and token in _settled:
+        try:
+            await asyncio.wait_for(_settled[token].wait(), TICK_TIMEOUT_S + 30)
+        except asyncio.TimeoutError:
+            pass
+        item = _load(store, token) or item
+    return item
 
 
 def _answer(item: Dict[str, Any]) -> str:
@@ -341,13 +721,12 @@ def _answer(item: Dict[str, Any]) -> str:
     return status_line(item)
 
 
-async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
+async def _ask(manager: Any, token: str, item: Dict[str, Any], kind: str) -> None:
+    """The one short question after Disapprove or Comment, as a reply to the photo."""
     store = manager.store
-    item.update(status="disapproved", disapproved_at=time.time())
-    _record(item, "disapprove")
+    item["asking"] = {"kind": kind, "at": time.time()}
     _save(store, token, item)
-    await _show(manager, token, item)
-    question = question_for(item)
+    question = question_for(item, kind)
     from . import localproof
     from .manager import OWNER_THREAD
     try:
@@ -360,16 +739,28 @@ async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
         result = await manager.send(target, question, mode, meta, chat_id=OWNER_THREAD, kind="reply",
                                     hold_exempt=True)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[proofreview] the question after Disapprove did not go: %s", type(exc).__name__)
+        logger.warning("[proofreview] the question after %s did not go: %s", kind, type(exc).__name__)
         return
     mid = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
     item = _load(store, token) or item
-    item.update(question_message_id=mid.rsplit(":", 1)[-1] if mid else "", question_at=time.time())
+    short = mid.rsplit(":", 1)[-1] if mid else ""
+    item.update(question_message_id=short, question_at=time.time())
+    if isinstance(item.get("asking"), dict):
+        item["asking"].update(question_message_id=short)
     _save(store, token, item)
 
 
+async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
+    store = manager.store
+    item.update(status="disapproved", disapproved_at=time.time())
+    _record(item, "disapprove")
+    _save(store, token, item)
+    await _show(manager, token, item)
+    await _ask(manager, token, item, "disapprove")
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
-    """A tap on Approve, Disapprove, Try again or the outcome. Only the owner, in his own chat, on that photo."""
+    """A tap on Approve, Disapprove, Comment, Try again or the outcome. Only the owner, in his own chat, on that photo."""
     from .. import telegram
 
     async def say(text: str = "") -> None:
@@ -391,7 +782,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("This is no longer available.")
         return {"result": "unknown"}
     status = item.get("status")
-    if status == "ticking" and not _lock(token).locked():
+    if status == "ticking" and not _lock(token).locked() and token not in _inflight:
         # A tick that was cut off (a restart while it ran): it may or may not have gone in.
         item.update(status="failed", result="unconfirmed")
         _record(item, "interrupted")
@@ -402,6 +793,11 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         if status != "ticking":
             await _show(manager, token, item)          # the screen matches the item again
         return {"result": "status"}
+    if action == "c":
+        await say("")
+        _record(item, "comment asked")
+        await _ask(manager, token, item, "comment")
+        return {"result": "comment"}
     if status == "approved":
         await say("Already approved. Nothing changed." if action == "a" else "Already approved; it stays approved.")
         await _show(manager, token, item)
@@ -410,7 +806,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("Already ticked. Nothing changed." if action == "a" else "Already ticked; it stays ticked.")
         await _show(manager, token, item)
         return {"result": "already"}
-    if status == "ticking" or _lock(token).locked():
+    if status == "ticking" or _lock(token).locked() or token in _inflight:
         await say(f"Ticking {item.get('box')}.")
         return {"result": "busy"}
     if status == "disapproved":
@@ -434,12 +830,36 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     return {"result": end.get("status") if end.get("status") in ("ticked", "approved") else "failed"}
 
 
-# --- his words after Disapprove -------------------------------------------------------------------
+# --- his words after Disapprove or Comment --------------------------------------------------------
+
+def _asking(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The question waiting for his words on this proof ({"kind", "at", ...}), or None. A proof disapproved
+    before the Comment button existed waits the way it did then."""
+    asking = item.get("asking")
+    if isinstance(asking, dict) and asking.get("kind") in ("disapprove", "comment"):
+        return asking
+    if (asking is None and item.get("status") == "disapproved" and not item.get("comments")
+            and not item.get("reviews")):
+        return {"kind": "disapprove", "at": item.get("disapproved_at") or item.get("at"),
+                "question_message_id": item.get("question_message_id") or ""}
+    return None
+
 
 def _waiting(store: Any) -> List[Dict[str, Any]]:
     now = time.time()
-    return [i for i in items(store) if i.get("status") == "disapproved"
-            and now - float(i.get("disapproved_at") or i.get("at") or 0) <= ANSWER_WINDOW_S]
+    out = []
+    for i in items(store):
+        asking = _asking(i)
+        if asking and now - float(asking.get("at") or 0) <= ANSWER_WINDOW_S:
+            out.append(i)
+    return out
+
+
+def _replyable(store: Any) -> List[Dict[str, Any]]:
+    """Proofs a reply on the photo itself is taken as his comment on: sent within the answer window."""
+    now = time.time()
+    return [i for i in items(store) if i.get("message_id") and i.get("status") not in ("sending", "unsent")
+            and now - float(i.get("at") or 0) <= ANSWER_WINDOW_S]
 
 
 async def _answers(manager: Any, item: Dict[str, Any], words: str, question: str) -> bool:
@@ -450,7 +870,8 @@ async def _answers(manager: Any, item: Dict[str, Any], words: str, question: str
     picker = getattr(manager, "answer_judge", None)
     if picker is None or not hasattr(picker, "judge_answers"):
         return True
-    asked = max(0.0, time.time() - float(item.get("question_at") or item.get("disapproved_at") or time.time()))
+    asking = _asking(item) or {}
+    asked = max(0.0, time.time() - float(item.get("question_at") or asking.get("at") or time.time()))
     try:
         scores = await asyncio.wait_for(picker.judge_answers(message=words, questions=[{
             "key": "Q1", "question": question, "about": f"{_what(item)} (proof: {item.get('caption') or ''})",
@@ -461,13 +882,14 @@ async def _answers(manager: Any, item: Dict[str, Any], words: str, question: str
                        type(exc).__name__)
         return True
     if p < taskpick.ANSWER_NOT_MAX:
-        logger.info("[proofreview] a message is not the answer to a Disapprove question (p=%.2f)", p)
+        logger.info("[proofreview] a message is not the answer to a proof's question (p=%.2f)", p)
         return False
     return True
 
 
 async def comment(manager: Any, session: Any, text: str) -> bool:
-    """His words after Disapprove, kept with that item. True when this message was taken as one."""
+    """His words after Disapprove or Comment (or a reply on the photo), kept with that item and sent on as a
+    review. True when this message was taken as one."""
     try:
         if session.in_group() or not session.is_approver() or getattr(session, "mode", "") != "telegram":
             return False
@@ -475,8 +897,7 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
         return False
     words = " ".join(str(text or "").split())
     store = manager.store
-    waiting = _waiting(store) if words else []
-    if not waiting:
+    if not words:
         return False
     meta = getattr(session, "reply_meta", None) or {}
     if meta.get("reaction"):
@@ -485,12 +906,17 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     chosen: Optional[Dict[str, Any]] = None
     if replied:
         mid = replied.rsplit(":", 1)[-1]
+        waiting = _waiting(store)
         chosen = next((i for i in waiting if mid and mid in (str(i.get("message_id") or ""),
+                                                              str((_asking(i) or {}).get("question_message_id") or ""),
                                                               str(i.get("question_message_id") or ""))), None)
+        if chosen is None:
+            chosen = next((i for i in _replyable(store) if mid and mid == str(i.get("message_id") or "")), None)
         if chosen is None:
             return False                      # a reply on some other message is about that message
     else:
-        fresh = [i for i in waiting if not i.get("comments") and i.get("question_message_id")]
+        fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
+                 or i.get("question_message_id")]
         if not fresh:
             return False
         try:
@@ -501,31 +927,71 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
         chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
         if chosen is None:
             return False                      # something else was said since the question
-        question = question_for(chosen)
+        question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
         if not await _answers(manager, chosen, words, question):
             return False
     token = chosen.pop("id")
     item = _load(store, token) or chosen
-    item.setdefault("comments", []).append({"at": time.time(), "text": words})
+    asking = _asking(item)
+    kind = (asking or {}).get("kind") or "comment"
+    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind})
+    item["asking"] = False if asking else item.get("asking")
     _record(item, "comment")
     _save(store, token, item)
     _to_outbox(store, item)
-    logger.info("[proofreview] his comment on a disapproved proof was kept")
-    noted = f"Noted. {item.get('box')} stays unticked." if has_target(item) else "Noted."
+    logger.info("[proofreview] his words on a proof were kept (%s)", kind)
+    noted = (f"Noted. {item.get('box')} stays unticked." if kind == "disapprove" and has_target(item)
+             else "Noted.")
     await session.send_to_sender(noted, role="answer",
                                  extra_meta={"_prepared_exact": True})
+    await _enter(manager, token, kind, words)
     return True
+
+
+async def lapse(manager: Any) -> int:
+    """A Disapprove whose question waited ANSWER_WINDOW_S with no answer enters as "disapproved, no detail"; a
+    Comment question that waited as long simply closes. Returns how many entered. Never raises."""
+    store = manager.store
+    entered = 0
+    now = time.time()
+    try:
+        for item in items(store):
+            # Only a question asked since reviews entered the inbox: a proof disapproved before then is left as it was.
+            asking = item.get("asking") if isinstance(item.get("asking"), dict) else None
+            if not asking or now - float(asking.get("at") or 0) <= ANSWER_WINDOW_S:
+                continue
+            token = item.pop("id")
+            item["asking"] = False
+            _save(store, token, item)
+            if asking.get("kind") == "disapprove":
+                await _enter(manager, token, "disapprove", "")
+                entered += 1
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the lapse check failed: %s", type(exc).__name__)
+    return entered
 
 
 # --- reading them back ----------------------------------------------------------------------------
 
-def summary(store: Any, limit: int = 20) -> List[Dict[str, Any]]:
-    """What `localproof.py --reviews` prints: each proof with its box (if any), its state and his comments."""
+def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, Any]]:
+    """What `localproof.py --reviews` prints: each proof with its box (if any), its on-approve action, who sent
+    it, its state, his comments and every review with where it went. With `session`, only that sender's."""
+    session = " ".join(str(session or "").split())
     out = []
-    for item in items(store)[:limit]:
+    for item in items(store):
+        if session and str((item.get("from") or {}).get("session") or "") != session:
+            continue
+        reviews = [{"verdict": r.get("verdict"), "comment": r.get("words") or "", "state": r.get("state"),
+                    **({"for": r["for"]} if r.get("for") else {}),
+                    **({"request_id": r["request_id"]} if r.get("request_id") else {})}
+                   for r in item.get("reviews") or []]
         out.append({"id": item["id"], "sent": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0))),
                     "caption": item.get("caption") or "", "deliverable": item.get("deliverable"),
-                    "box": item.get("box"), "status": item.get("status"),
+                    "box": item.get("box"), "on_approve": item.get("on_approve") or "",
+                    "from": dict(item.get("from") or {}), "status": item.get("status"),
                     "outcome": _answer(item) if item.get("status") in ("ticked", "failed", "approved") else status_line(item),
-                    "comments": [c.get("text") for c in item.get("comments") or []]})
+                    "comments": [c.get("text") for c in item.get("comments") or []],
+                    "reviews": reviews, "open": any(r["state"] == "open" for r in reviews)})
+        if len(out) >= limit:
+            break
     return out
