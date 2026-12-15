@@ -5377,6 +5377,15 @@ class Store:
         return [str(r["value"]) for r in rows
                 if self._resolve_person(r["person_id"]) == person_id and str(r["value"]).lstrip("-").isdigit()]
 
+    def emails_for_person(self, person_id: str) -> List[str]:
+        """The email addresses on one person's record, lower case (their own correspondence in long-term memory,
+        gate/brainaccess.py). A contact linked to nobody is never anyone's."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT value, person_id FROM contacts WHERE kind='email' AND person_id IS NOT NULL").fetchall()
+        return sorted({str(r["value"]).strip().lower() for r in rows
+                       if "@" in str(r["value"]) and self._resolve_person(r["person_id"]) == person_id})
+
     def person_keys(self, raw_key: str) -> List[str]:
         """All keys that belong to the same person as ``raw_key`` (itself included)."""
         key = task_key(raw_key)

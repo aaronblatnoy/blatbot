@@ -2489,6 +2489,14 @@ def render(text: str, rid: int, where: str, *, edit: bool = True, always: bool =
     return shown, markup, more
 
 
+def start_card_text(req: Any) -> str:
+    """The start card: the request's name, then what would start in words (cardtemplates.start_words)."""
+    from . import cardtemplates, wording
+    name = cardtemplates.fill("start", {"request": wording.work_name(getattr(req, "summary", "") or "")})
+    what = cardtemplates.start_words(req)
+    return f"{name}\n\n{what}" if what else name
+
+
 def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: bool = False,
                 answer: bool = False, options: Any = None, req: Any = None,
                 manager: Any = None, more_follow: Optional[List[str]] = None) -> Tuple[str, Optional[list], str, List[str]]:
@@ -2538,11 +2546,12 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         # Something it offers to do on its own: its task, what it would do, why, and Yes / No.
         return offer_card(text, rid, where, req=req)
     if req is not None and (getattr(req, "status", None) or {}).get("confirm_start"):
-        # The "start" template: your request's name and one Go button, on every surface.
-        from . import cardtemplates, wording
-        name = cardtemplates.fill("start", {"request": wording.work_name(getattr(req, "summary", "") or "")})
+        # The "start" template: your request's name, then what would start in words, then one Go
+        # button, on every surface. Never a bare title (2026-12-15: "Is this done" alone over its
+        # buttons said nothing of the work it would start).
+        from . import cardtemplates
         go = [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(rid)}:yes"}]]
-        return name, (go if where == "telegram" else None), "", []
+        return start_card_text(req), (go if where == "telegram" else None), "", []
     rest, full = fold(body)
     held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
     drafted = bool(req is not None and getattr(req, "state", "") == "drafted"

@@ -179,8 +179,8 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("permission", ("Answer {person}{revised} — {request}", "Answer {person}{revised}", "{request}{revised}"),
              {"person": "who asked, when it is not you", "request": "the request's name",
               "revised": "\", revised\" after your edit"}, "Allow"),
-    Template("start", ("{request}",), {"request": "your request's name"}, "Go", words="none",
-             buttons=START_BUTTONS),
+    Template("start", ("{request}",), {"request": "your request's name"}, "Go",
+             words="what would start, in words (start_words): never the bare name", buttons=START_BUTTONS),
     # --- what it offers to do on its own (gate/suggestions.py) ---------------------------------------
     Template("suggestion", ("{task}",),
              {"task": "the task named: its verb, its object, and the person or event when there is one "
@@ -292,6 +292,21 @@ def verb(kind: str, slots: Optional[Mapping[str, SlotValue]] = None) -> str:
         action = (slots or {}).get("action")
         return BUTTON_VERBS.get(_one(action) if isinstance(action, str) else "", "Run")
     return t.verb
+
+
+def start_words(req: Any) -> str:
+    """The start card's words under its name: what would start, in words, from what he wrote. "I would
+    build the trail map page." for a plain instruction, else what he asked, quoted whole. Never empty
+    when he wrote anything: a start card is never a bare title over its buttons (2026-12-15)."""
+    from . import wording
+    own = wording.own_words(getattr(req, "original_message", "") or "")
+    if not own:
+        return ""
+    work = wording.without_report_back(own).rstrip(" .!")
+    first = work.split(None, 1)[0].lower().strip(",.:;") if work.split() else ""
+    if first in wording._INSTRUCTION_VERBS and len(work.split()) >= 2:
+        return f"I would {work[:1].lower()}{work[1:]}."
+    return f"I would start on what you asked: \u201c{own}\u201d"
 
 
 # ---------------------------------------------------------------------------------------------

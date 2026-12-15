@@ -41,7 +41,7 @@ from typing import Any
 
 from . import accountledger
 from .config import env_flag, state_dir
-from .gate import feeds, graphmem
+from .gate import feeds, graphmem, mailpeople
 from .instance import private
 
 logger = logging.getLogger(__name__)
@@ -197,13 +197,20 @@ def content_rows(text: str) -> list[dict]:
         body = re.sub(r'\n---\s*$', '', body).rstrip()
         row = {'id': mid.strip(), 'body': body, 'attachments': re.findall(
             r'(?m)^\d+\. (.*) \([^\n]*\)(?: \[in attached message\])?$', attachments)}
-        for field in ('date', 'from', 'to', 'cc', 'subject'):
+        for field in ('date', 'from', 'to', 'cc', 'bcc', 'subject'):
             match = re.search(rf'(?im)^{field}:[ \t]*([^\n]*)', headers)
             row[field] = match.group(1) if match else ''
         out.append(row)
     if not out:
         raise ValueError('unrecognized mail content')
     return out
+
+
+def participants(msg: dict) -> list[str]:
+    """The addresses on one message's From, To, Cc and Bcc, lower case (gate/mailpeople.py keeps them beside the
+    episode; Bcc is never written into the episode itself, so nobody on it is shown to the others)."""
+    from .gate import mailpeople
+    return mailpeople.addresses(*(msg.get(f) or '' for f in ('from', 'to', 'cc', 'bcc')))
 
 
 def episode(server: str, account: str, msg: dict) -> dict | None:
@@ -360,10 +367,15 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
         days = max(0, int(os.getenv('MAIL_LEDGER_BACKFILL_DAYS') or 90))
     except ValueError:
         days = 90
-    budget = MAX_EPISODES
-    for server, account in accounts():
-        if budget <= 0:
+    pairs = accounts()
+    # Each mailbox gets its share of a sweep's episodes, so one mailbox's backfill (a newly listed one reading
+    # its first 90 days) never holds back another's new mail.
+    share = -(-MAX_EPISODES // max(1, len(pairs)))
+    total = MAX_EPISODES
+    for server, account in pairs:
+        if total <= 0:
             break
+        budget = min(share, total)
         progress = state.setdefault('accounts', {}).setdefault(account_key(server, account), {})
         try:
             window = progress.setdefault('window', {'after': int(progress.get('cursor', now - days * 86400)),
@@ -388,7 +400,12 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
                         ep = episode(server, account, by_id[mid])
                         if ep is not None:
                             note_correspondents(state, by_id[mid], own=account, at=now)
-                        if ep is not None:
+                            # Who was on it is kept first, so every episode the graph holds has its people
+                            # (a failure leaves them unknown: nobody reads it by correspondence).
+                            try:
+                                mailpeople.record(ep['messages'][0]['name'], participants(by_id[mid]), 'ingest')
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning('[mail-ledger] participants not kept (%s)', type(exc).__name__)
                             if not await asyncio.to_thread(post, ep):
                                 raise RuntimeError('graph rejected mail episode')
                             counts['episodes'] += 1
@@ -396,6 +413,7 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
                             counts['excluded'] += 1
                         window['done'].append(mid)
                         budget -= 1
+                        total -= 1
                         if checkpoint:
                             checkpoint(state)
                     pending = pending[len(batch):]
@@ -435,6 +453,10 @@ async def run(reader: Reader | None = None) -> None:
                 except Exception as exc:
                     logger.warning('[mail-ledger] correspondents backfill failed (%s)', type(exc).__name__)
                 save_state(state)
+                # Episodes written before their people were kept get them from their own stored words.
+                got = await asyncio.to_thread(mailpeople.backfill)
+                if got.get('added'):
+                    logger.info('[mail-ledger] participants filled for %d stored message(s)', got['added'])
         except asyncio.CancelledError:
             raise
         except Exception as exc:
