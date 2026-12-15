@@ -1825,10 +1825,10 @@ class Store:
         return {r["kind"]: int(r["n"]) for r in rows}
 
     def active_timer_request_ids(self) -> set[int]:
-        # Reserved schedule requests belong to the inbox until its event finishes.
+        # Reserved schedule requests, and a goal's work, belong to the inbox until its event finishes.
         with self._lock:
             rows = self._db.execute(
-                "SELECT meta_json FROM inbox_events WHERE kind='timer' AND status IN ('pending','running')"
+                "SELECT meta_json FROM inbox_events WHERE kind IN ('timer','goal') AND status IN ('pending','running')"
             ).fetchall()
         ids = set()
         for row in rows:
@@ -4063,10 +4063,14 @@ class Store:
     def create_prepared_request(self, *, source: str, item: Dict[str, Any], task: str,
                                 kind: str, prompt: str, scopes: List[str], task_id: int,
                                 limit: int, item_key: str = "",
-                                prepare_extra: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Request], str]:
+                                prepare_extra: Optional[Dict[str, Any]] = None,
+                                sender: str = "", sender_name: str = "",
+                                status_extra: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Request], str]:
         """Reserve the item forever and the rolling-hour budget with its request, atomically.
         item_key reserves another key than the item's own (a follow-up of the same email);
-        prepare_extra is kept on the request's prepare status beside item, task and kind."""
+        prepare_extra is kept on the request's prepare status beside item, task and kind.
+        sender/sender_name say whose work it is (a goal's: "goal:<id>"; the owner by default) and
+        status_extra is kept beside feed_source and prepare (a goal's "origin")."""
         from .manager import OWNER_THREAD
         now = time.time()
         item_key = item_key or item["key"]
@@ -4098,13 +4102,13 @@ class Store:
                     return None, "overflow"
                 if not self._db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
                     raise TaskRequired("a prepared request must belong to a task")
-                status = {"feed_source": source, "prepare": {**(prepare_extra or {}),
-                                                             "item": item, "task": task, "kind": kind}}
+                status = {**(status_extra or {}), "feed_source": source,
+                          "prepare": {**(prepare_extra or {}), "item": item, "task": task, "kind": kind}}
                 cur = self._db.execute(
                     "INSERT INTO requests(chat_id,sender,sender_name,mode,subject,original_message,summary,"
                     "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,status_json) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (OWNER_THREAD, _OWNER_FIRST, _OWNER_FIRST, "imessage", "", prompt, task,
+                    (OWNER_THREAD, sender or _OWNER_FIRST, sender_name or _OWNER_FIRST, "imessage", "", prompt, task,
                      json.dumps(scopes), prompt, sha256(prompt), "approved", now, now, task_id, json.dumps(status)))
                 rid = cur.lastrowid
                 self._db.execute("INSERT INTO prepared_actions(source,item_key,request_id,kind,created_at) "

@@ -36,6 +36,21 @@ asks for no access, touches no admin, connection, Mac, timer or code-change tool
 
 Guards: never two open events for one activity; at most goalplan.MAX_OPEN_ASKS open events per goal; the
 hourly GOAL_RUNS_PER_HOUR counts events and prepared goal runs together.
+
+Through the event inbox, as the goal's own (2026-12-14, the owner looking at the architecture: "wouldn't
+'goals' send things to event inbox?"). Every piece of a goal's work, a step (an event above) and a look's
+prepared run (goalbeat.start_run) alike, is created as the goal's, never his: sender "goal:<id>", named
+"Goal: <title>", and status["origin"] "goal" (from_goal). It then enters the event inbox as an event of
+kind "goal" (submit; manager.queue_goal_event), in line behind anything earlier in his inbox. When the
+inbox reaches it, the Decide step for goal work (decide_event, code) looks at it again before anything
+runs: the request is still waiting and is this goal's work, the goal is still open, and the request holds
+no tool beyond the goal's own (goalbeat.scopes); only then is its run started (in the background, so his
+own messages behind it are not held up). Anything else closes the request with the reason, and an
+activity's request goes back to its goal like any ended step. With the inbox off or unavailable the same
+decision is made at once. Because the work is the goal's, it is never the owner's own task
+(permhook.owner_task), so every rule for proactive and background work applies to it: the servers'
+destructive marks (permhook.marks_apply), no "his own task runs its steps" freedom, and the goal's rule
+above. A run cut off by a restart puts its activity back to be done again, quietly (interrupted).
 """
 from __future__ import annotations
 
@@ -75,6 +90,161 @@ def is_event(req: Any) -> bool:
 
 def open_events(acts: List[Dict[str, Any]]) -> int:
     return sum(1 for a in acts if a["state"] in ("running", "yes") and a["kind"] in EVENT_KINDS)
+
+
+# -- the goal's own identity -------------------------------------------------------------------------
+
+ORIGIN = "goal"          # status["origin"], and the inbox event's kind and source
+SENDER_PREFIX = "goal:"
+
+
+def sender_of(g: Dict[str, Any]) -> tuple:
+    """(sender, sender name) a goal's requests carry: the goal, never the owner."""
+    return f"{SENDER_PREFIX}{int(g['id'])}", f"Goal: {ownertext.one_line(g.get('title') or '', 80)}"
+
+
+def from_goal(req: Any) -> bool:
+    """Work a goal started (its check, a step, its question or proposal), never the owner asking just now."""
+    st = (getattr(req, "status", None) or {}) if req is not None else {}
+    if st.get("origin") == ORIGIN or st.get("goal_event"):
+        return True
+    if st.get("feed_source") == ORIGIN and "prepare" in st:
+        return True
+    return str(getattr(req, "sender", "") or "").startswith(SENDER_PREFIX)
+
+
+def goal_of(req: Any) -> int:
+    """The goal a piece of goal work belongs to (0 when none)."""
+    st = (getattr(req, "status", None) or {}) if req is not None else {}
+    ev = st.get("goal_event") or {}
+    if ev.get("goal_id"):
+        return int(ev["goal_id"])
+    item = ((st.get("prepare") or {}).get("item") or {}) if isinstance(st.get("prepare"), dict) else {}
+    try:
+        return int(item.get("goal_id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+# -- into the event inbox, and the Decide step for goal work --------------------------------------
+
+def submit(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> bool:
+    """Put one piece of a goal's work into the event inbox as the goal's own event. False when the inbox is
+    off or unavailable (the caller then decides it at once: enter())."""
+    from .manager import OWNER_THREAD
+    queue = getattr(manager, "queue_goal_event", None)
+    if not callable(queue):
+        return False
+    meta = {"origin": ORIGIN, "goal_id": int(g["id"]), "request_id": int(request_id), "what": what}
+    body = f"{ownertext.one_line(g.get('title') or '', 80)}: {ownertext.one_line(what, 160)}"
+    try:
+        return bool(queue(OWNER_THREAD, f"goal:{int(g['id'])}:{int(request_id)}", meta, body))
+    except Exception as exc:  # noqa: BLE001 - decided at once instead
+        logger.warning("[goals] goal %s: #%s could not enter the inbox: %s", g.get("id"), request_id, exc)
+        return False
+
+
+async def enter(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> None:
+    """A goal's work enters through the event inbox; with the inbox off, it is decided and started here."""
+    if submit(manager, g, request_id, what):
+        return
+    await on_event(manager, {"origin": ORIGIN, "goal_id": int(g["id"]), "request_id": int(request_id),
+                             "what": what})
+
+
+def decide_event(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
+    """The Decide step for a goal's event, in code: {"run": bool, "why": str, "request": the request or None}.
+    It runs only when its request is still waiting, is this goal's own work, the goal is still open, and it
+    holds nothing beyond the goal's tools (a wider scope is taken off, never added). Who it runs as is set
+    here too: the goal, never the owner."""
+    from . import goalbeat
+    store = manager.store
+    rid = int(meta.get("request_id") or 0)
+    req = store.get_request(rid) if rid else None
+    if req is None:
+        return {"run": False, "why": "its request is gone", "request": None}
+    if req.state != "approved":
+        # Already started, ended or answered: the inbox's copy is a repeat (a replay after a restart).
+        return {"run": False, "why": f"it is already {req.state}", "request": None}
+    gid = int(meta.get("goal_id") or 0)
+    if not gid or goal_of(req) != gid:
+        return {"run": False, "why": "it is not this goal's work", "request": req}
+    g = goals.get(store, gid)
+    if g is None or g.get("status") not in goals.OPEN:
+        return {"run": False, "why": "the goal is no longer open", "request": req}
+    allowed = set(goalbeat.scopes())
+    kept = [s for s in (req.scopes or []) if s in allowed]
+    if kept != list(req.scopes or []):
+        logger.info("[goals] #%s: %s taken off; a goal's work holds only the goal's tools", req.id,
+                    ", ".join(s for s in req.scopes if s not in allowed))
+        store.set_scopes(req.id, kept)
+    st = dict(req.status or {})
+    if st.get("origin") != ORIGIN:
+        st["origin"] = ORIGIN
+        store.set_state(req.id, "approved", status=st)
+    return {"run": True, "why": "", "request": store.get_request(req.id) or req}
+
+
+async def on_event(manager: Any, meta: Dict[str, Any], *, raise_errors: bool = False) -> Dict[str, Any]:
+    """The inbox's handler for a goal's event (manager.handle_goal_event): decide it, then start its run in the
+    background (his own messages behind it are not held up), or close it with the reason."""
+    try:
+        verdict = decide_event(manager, meta)
+    except Exception as exc:
+        logger.warning("[goals] goal event #%s could not be decided: %s", meta.get("request_id"), exc)
+        if raise_errors:
+            raise
+        return {"run": False, "why": "it could not be decided", "request": None}
+    req = verdict.get("request")
+    if not verdict["run"]:
+        if req is not None:
+            await _close(manager, req, verdict["why"])
+        logger.info("[goals] goal event #%s not run: %s", meta.get("request_id"), verdict["why"])
+        return verdict
+
+    async def go() -> None:
+        try:
+            await manager.execute(req, notify=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[goals] goal work #%s failed: %s", req.id, exc)
+    asyncio.get_running_loop().create_task(go())
+    return verdict
+
+
+async def _close(manager: Any, req: Any, why: str) -> None:
+    """A goal's request the Decide step will not run: cancelled with the reason; a step's request goes back to
+    its goal like any ended step (finished)."""
+    store = manager.store
+    status = {**(req.status or {}), "ok": False, "error": f"not run: {why}", "summary": f"Not run: {why}"}
+    store.set_state(req.id, "cancelled", status=status)
+    if (req.status or {}).get("goal_event"):
+        await finished(manager, store.get_request(req.id) or req, {"ok": False})
+
+
+async def interrupted(manager: Any, req: Any) -> None:
+    """A goal step's run was cut off by a restart: the request ends quietly and its activity is ready again
+    (the goal's next look starts it once more). Never raises."""
+    try:
+        store = manager.store
+        store.set_state(req.id, "failed", status={**(req.status or {}), "ok": False,
+                                                   "error": "interrupted by a restart"})
+        ev = (req.status or {}).get("goal_event") or {}
+        g = goals.get(store, int(ev.get("goal_id") or 0))
+        if g is None:
+            return
+        acts = goalplan.normalize(g["checklist"])
+        aid = str((ev.get("activity") or {}).get("id") or "")
+        for a in acts:
+            if a["id"] == aid and a.get("request_id") == req.id and a["state"] == "running":
+                a["state"] = "todo"
+                a.pop("request_id", None)
+                a.pop("started_at", None)
+        goals._set(store, g["id"], checklist=acts)
+        goals.add_event(store, g["id"], "step", "interrupted by a restart; it goes again", request_id=req.id)
+        from . import goalbeat
+        goalbeat.wake(store, g["id"], f"#{req.id} interrupted")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[goals] #%s: could not put the interrupted step back: %s", getattr(req, "id", "?"), exc)
 
 
 # -- the budget -----------------------------------------------------------------------------------
@@ -158,44 +328,26 @@ async def start_event(manager: Any, g: Dict[str, Any], a: Dict[str, Any], now: f
     from .manager import OWNER_THREAD
     task = store.create_task(f"{ownertext.one_line(g['title'], 80)}: {a['text']}", [])
     prompt = event_prompt(store, g, a, now)
-    req = store.create_request(chat_id=OWNER_THREAD, sender=f"{_OWNER_FIRST}", sender_name=f"{_OWNER_FIRST}", mode="imessage",
+    sender, sender_name = sender_of(g)
+    req = store.create_request(chat_id=OWNER_THREAD, sender=sender, sender_name=sender_name, mode="imessage",
                                subject="", original_message=prompt, summary=a["text"], scopes=goalbeat.scopes(),
                                prompt=prompt, state="approved", task_id=int(task["id"]))
     attempt = int(a.get("attempts") or 0) + 1
-    store.set_state(req.id, "approved", status={"goal_event": {
+    store.set_state(req.id, "approved", status={"origin": ORIGIN, "goal_event": {
         "goal_id": int(g["id"]), "activity": {k: a.get(k) for k in ("id", "text", "kind", "hours")},
         "attempt": attempt}})
     goals.link(store, g["id"], req.id, "event", task_id=int(task["id"]))
     store.task_event(int(task["id"]), "request", f"A step of the goal {g['title']}: {a['text']}",
                      chat_id=OWNER_THREAD, request_id=req.id, state="running")
-    meta = {"goal_id": int(g["id"]), "request_id": int(req.id)}
-    queue_timer = getattr(manager, "queue_timer", None)
-    queued = False
-    if callable(queue_timer):
-        try:
-            queued = bool(queue_timer(OWNER_THREAD, f"goal:{g['id']}:{a['id']}:{req.id}", meta))
-        except Exception as exc:
-            logger.warning("[goals] event #%s could not be queued: %s", req.id, exc)
-    if not queued:
-        try:
-            asyncio.get_running_loop().create_task(run_event(manager, meta))
-        except RuntimeError:
-            pass
+    # Into the event inbox as the goal's own event; the Decide step there starts it (on_event).
+    await enter(manager, g, int(req.id), a["text"])
     return int(req.id)
 
 
 async def run_event(manager: Any, meta: Dict[str, Any], *, raise_errors: bool = False) -> None:
-    """The inbox's timer handler for a goal event (manager.handle_timer_event): run its request on the
-    normal path. Its end is finished(), called where every request finishes."""
-    req = manager.store.get_request(int(meta.get("request_id") or 0))
-    if req is None or req.state != "approved":
-        return
-    try:
-        await manager.execute(req, notify=False)
-    except Exception as exc:
-        logger.warning("[goals] event #%s failed: %s", req.id, exc)
-        if raise_errors:
-            raise
+    """A goal timer event queued before goal work had its own kind of inbox event (manager.handle_timer_event):
+    the same Decide step as any goal event. Its end is finished(), called where every request finishes."""
+    await on_event(manager, {"origin": ORIGIN, **meta}, raise_errors=raise_errors)
 
 
 async def finished(manager: Any, req: Any, status: Dict[str, Any]) -> Optional[str]:

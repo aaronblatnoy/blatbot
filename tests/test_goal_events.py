@@ -94,15 +94,21 @@ def test_a_ready_activity_becomes_one_event_with_its_own_task(ev):
 
 
 def test_the_event_goes_through_the_inbox_like_a_fired_schedule(ev, monkeypatch):
+    # Since 2026-12-14 a goal's event is an inbox event of its own kind ("goal"), decided there as the
+    # goal's work (tests/test_goal_inbox.py), where it used to be a timer event: still through the inbox.
     m = ev
     queued = []
-    monkeypatch.setattr(GateSessionManager, 'queue_timer', lambda self, chat, sid, meta: queued.append((chat, sid, meta)) or True,
-                        raising=True)
+    monkeypatch.setattr(GateSessionManager, 'queue_goal_event',
+                        lambda self, chat, sid, meta, body='': queued.append((chat, sid, meta)) or True, raising=True)
     g, _ = started(m, None)
-    assert {q[2]['request_id'] for q in queued} == {r.id for v in events_of(m, g).values() for r in v}
+    assert {q[2]['request_id'] for q in queued} >= {r.id for v in events_of(m, g).values() for r in v}
     assert all(q[0] == OWNER_THREAD and q[2]['goal_id'] == g['id'] for q in queued)
     m.execute.assert_not_awaited()                                           # the inbox runs it
-    asyncio.run(m.handle_timer_event({'meta_json': json.dumps(queued[0][2])}))
+
+    async def reached():
+        await m.handle_goal_event({'meta_json': json.dumps(queued[0][2])})
+        await asyncio.sleep(0)
+    asyncio.run(reached())
     m.execute.assert_awaited_once()
 
 

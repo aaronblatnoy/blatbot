@@ -2011,7 +2011,8 @@ class InkboxGateway:
             from .gate.inbox import Inbox
             self.inbox = Inbox(self.sessions.store, self._inbox_session,
                                self._inbox_record_id, self._inbox_mode_command,
-                               self.sessions.handle_timer_event, self._inbox_external_event)
+                               self.sessions.handle_timer_event, self._inbox_external_event,
+                               goal_handler=getattr(self.sessions, "handle_goal_event", None))
             self.inbox.recover()
         return self.inbox
 

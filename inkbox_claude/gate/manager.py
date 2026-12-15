@@ -4227,10 +4227,18 @@ class GateSessionManager:
             running = self.store.requests_in_state("running")
             prepared = [r for r in running + self.store.requests_in_state("approved")
                         if "prepare" in (r.status or {})]
+            from . import goalwork
             for req in prepared:
+                if goalwork.from_goal(req) and req.id in queued_timer_requests:
+                    continue        # a goal's check still waiting in the inbox: its Decide step starts it
                 from . import prepare
                 await prepare.recover(self, req)
             running = [r for r in running if "prepare" not in (r.status or {})]
+            for req in [r for r in running if (r.status or {}).get("goal_event")]:
+                # A goal's step cut off by a restart (its inbox event only started it): put back quietly for its
+                # goal's next look, never told to him as a failed request of his.
+                await goalwork.interrupted(self, req)
+            running = [r for r in running if not (r.status or {}).get("goal_event")]
             for req in running:
                 if (req.status or {}).get("followup_id") in queued_followups:
                     # The inbox will retry this follow-up. Retire the partial
@@ -8422,6 +8430,30 @@ class GateSessionManager:
         except Exception as exc:
             logger.warning("[gate] timer inbox unavailable; running directly: %s", exc)
             return False
+
+    def queue_goal_event(self, chat_id: str, source_event_id: str, meta: Dict[str, Any], body: str = "") -> bool:
+        """Put a goal's work into the event inbox as the goal's own event (kind "goal"), behind this chat's
+        earlier events, when the inbox is on (gate/goalwork.py submit). False: the caller decides it at once."""
+        try:
+            if not _settings.get("GATE_INBOX"):
+                return False
+            gateway = getattr(self, "gateway", None)
+            if gateway is None:
+                raise RuntimeError("inbox is unavailable")
+            ensure = getattr(gateway, "_ensure_inbox", None)
+            inbox = ensure() if callable(ensure) else getattr(gateway, "inbox", None)
+            if inbox is None:
+                raise RuntimeError("inbox is unavailable")
+            inbox.submit(chat_id, "goal", source_event_id, "goal", body, meta, kind="goal")
+            return True
+        except Exception as exc:
+            logger.warning("[gate] goal inbox unavailable; deciding directly: %s", exc)
+            return False
+
+    async def handle_goal_event(self, event: Dict[str, Any]) -> None:
+        """The inbox reached a goal's event: the Decide step for goal work, then its run (gate/goalwork.py)."""
+        from . import goalwork
+        await goalwork.on_event(self, json.loads(event["meta_json"]), raise_errors=True)
 
     async def handle_feed_event(self, event: Dict[str, Any]) -> None:
         from .scopes import READ_SCOPES

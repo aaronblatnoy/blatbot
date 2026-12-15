@@ -19,13 +19,17 @@ class Inbox:
                  record_id_for_event: Callable[[Dict[str, Any]], str] | None = None,
                  command_handler: Callable[[Dict[str, Any]], Awaitable[bool]] | None = None,
                  timer_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
-                 external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None):
+                 external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
+                 goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None):
         self.store = store
         self.session_factory = session_factory
         self.record_id_for_event = record_id_for_event
         self.command_handler = command_handler
         self.timer_handler = timer_handler
         self.external_handler = external_handler
+        # A goal's work (kind "goal"): decided by the goal's own Decide step, never run as the owner's
+        # message (gate/goalwork.py on_event).
+        self.goal_handler = goal_handler
         self.tasks: Dict[str, asyncio.Task] = {}
         self._wakes: Dict[str, asyncio.Event] = {}
         self._closed = False
@@ -185,6 +189,10 @@ class Inbox:
                             if self.external_handler is None:
                                 raise RuntimeError("external handler is unavailable")
                             await self.external_handler(newest)
+                        elif kind == "goal":
+                            if self.goal_handler is None:
+                                raise RuntimeError("goal handler is unavailable")
+                            await self.goal_handler(newest)
                         else:
                             handled = bool(self.command_handler and meta.get("_inbox_mode_command")
                                            and await self.command_handler(newest))

@@ -457,7 +457,8 @@ def proactive(req: Any) -> bool:
     status = getattr(req, "status", None) or {}
     if getattr(req, "schedule_id", None) or status.get("feed_source") or "prepare" in status:
         return True
-    return any(status.get(k) for k in _PROACTIVE_KEYS)
+    from . import goalwork
+    return any(status.get(k) for k in _PROACTIVE_KEYS) or goalwork.from_goal(req)
 
 
 def marks_apply(req: Any, manager: Any, from_owner: bool) -> bool:
@@ -484,6 +485,10 @@ def owner_task(req: Any, manager: Any, from_owner: bool) -> bool:
     not a feed or prepared item, not someone else's request."""
     status = getattr(req, "status", None) or {}
     if getattr(req, "schedule_id", None) or status.get("feed_source") or "prepare" in status:
+        return False
+    from . import goalwork
+    if goalwork.from_goal(req):
+        # A goal's work is the goal's, never a task he started just now (gate/goalwork.py), even in his thread.
         return False
     return bool(from_owner) or hosttools.owner_asked_request(manager, req)
 

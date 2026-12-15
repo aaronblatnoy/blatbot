@@ -1397,7 +1397,7 @@ def _chat_labeler(store: Store) -> Callable[[str], str]:
 
 
 _INBOX_KIND_WORDS = {"message": "Message", "timer": "Timer", "webhook": "Webhook",
-                     "schedule": "Schedule", "approval": "Your answer"}
+                     "schedule": "Schedule", "approval": "Your answer", "goal": "Goal"}
 
 
 def _preview_lines(text: Any) -> str:
@@ -1941,6 +1941,9 @@ def architecture(_gateway: Any, store: Any) -> Dict[str, Any]:
             if not str(key).startswith("__"):
                 add("decide", str(key), _part_words(key), on, **step(str(key)))
         add("decide", "workstream_sort", "Workstream sort", True, **step("workstream_sort"))
+        # A goal's work enters the event inbox as the goal's own event and is decided here (gate/goalwork.py).
+        from ..gate import goals as gate_goals
+        add("decide", "goal_events", "Goal events", gate_goals.enabled(), **step("goal_events"))
 
     def runs() -> None:
         import shutil
