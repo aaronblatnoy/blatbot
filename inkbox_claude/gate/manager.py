@@ -4435,6 +4435,11 @@ class GateSessionManager:
                 # (the owner, 2026-12-12: an approval ask always has its button). iMessage keeps the text.
                 text, lifted = askcard.lift_options(text)
                 options = options or lifted
+            if answer and req is not None and (req.status or {}).get("goal_ask"):
+                # A goal's one question always offers dropping the goal, after its own answers.
+                from . import goals as _goals
+                options = [o for o in (options or []) if str(o).casefold() != _goals.DROP_GOAL.casefold()][:3] + [
+                    _goals.DROP_GOAL]
             if options:
                 extra["ask_options"] = [str(o) for o in options][:4]
             # The opened card (More) comes from the same render as the card at rest, so a More

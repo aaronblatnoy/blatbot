@@ -63,6 +63,10 @@ PROPOSAL_FIRST = 3
 PROPOSAL_EVERY_S = 7 * 86400
 PROPOSED_STATE = "goal_proposed"   # request state reserving a proposal's #id (never "pending")
 ASKED_STATE = "goal_asked"         # request state reserving a goal's one open question
+# A goal's one question to the owner always offers this answer too (goalbeat.ask_once): tapped or typed, the
+# goal is dropped.
+DROP_GOAL = "Drop this goal"
+_DROP_RE = re.compile(r"^\s*(?:drop|cancel|forget|abandon)\s+(?:this|the|that)\s+goal\s*[.!]*\s*$", re.I)
 # The key a goal run's final JSON uses to say only the owner can give what it needs. The model has learned it and
 # reports are stored, so an instance keeps the key it has always used (its private file).
 NEEDS_OWNER_KEY = str(private("goals", "needs_owner_key", "needs_owner"))
@@ -1281,13 +1285,25 @@ async def decide(manager: Any, req: Any, answer: str) -> Dict[str, Any]:
             fresh = get(manager.store, gid) or g
             return {"ok": True, "reply": f"On it: {_sentence(fresh['outcome'])}"}
         return {"ok": False, "error": "needs yes, no or edit", "reply": ""}
-    # The goal's one question: whatever he says is the answer it waited for.
+    # The goal's one question: whatever he says is the answer it waited for. A number picks one of the
+    # answers the question offered (its choices, then Drop this goal).
+    offered = [str(c) for c in (st.get("choices") or []) if str(c).strip()] + [DROP_GOAL]
+    pick = answer.strip().rstrip(".")
+    if pick.isdigit() and 1 <= int(pick) <= len(offered):
+        answer = offered[int(pick) - 1]
+    if answer.strip().casefold() == DROP_GOAL.casefold() or _DROP_RE.match(answer):
+        manager.store.set_state(req.id, "done", status={**st, "answer": DROP_GOAL})
+        _set(manager.store, gid, status="dropped", ask_request_id=None)
+        add_event(manager.store, gid, "status", f"{_OWNER_FIRST} dropped it when asked", request_id=req.id)
+        return {"ok": True, "reply": f"Dropped {ownertext.one_line(g['title'], 80)}."}
     manager.store.set_state(req.id, "done", status={**st, "answer": answer})
     _set(manager.store, gid, status="active", blocker="", blocker_detail={}, ask_request_id=None,
          next_check_at=time.time())
     add_note(manager.store, gid, f"{_OWNER_FIRST} answered: {answer}", kind="corrected")
-    from . import goalbeat
-    goalbeat._poke()    # his answer is news: a planned goal looks at it now
+    # His answer is news for the goal: it goes back to the goal through the event inbox as the goal's own
+    # event, and the goal looks at it when the inbox reaches it (goalwork.answered).
+    from . import goalwork
+    goalwork.answered(manager, g, int(req.id), answer)
     return {"ok": True, "reply": "Got it, going on with that."}
 
 
