@@ -20,11 +20,12 @@ Telegram chat with the bot). A request that names any other destination is refus
     request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file",
                            "tick": {"deliverable": "<title start>", "box": "<box start>"}}   (tick is optional)
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
-    request  POST /reviews {}   the proofs that carry a tick target, newest first, with their state and
+    request  POST /reviews {}   every proof that carries the buttons, newest first, with their state and
                                 his comments (gate/proofreview.py)
 
-A proof with a `tick` (a photo or a clip, on Telegram) goes with Approve and Disapprove under it: Approve
-ticks that box of that deliverable in the checklist bot as the owner's own account (gate/proofreview.py).
+Every photo or clip proof on Telegram goes with Approve and Disapprove under it. With a `tick` Approve
+ticks that box of that deliverable in the checklist bot as the owner's own account; without one Approve only
+marks the proof approved (gate/proofreview.py).
 
 From a shell (the replacement proof scripts call this):
 
@@ -97,7 +98,7 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
 
 
 def reviews_local(sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
-    """The proofs with a tick target, as the gateway keeps them. Never raises."""
+    """The proofs that carry Approve / Disapprove, as the gateway keeps them. Never raises."""
     return _post(REVIEWS_ROUTE, {}, sock, timeout)
 
 
@@ -134,8 +135,8 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--about", default="", help="what it shows, and the work it belongs to")
     parser.add_argument("--kind", default="", choices=("",) + KINDS)
     parser.add_argument("--deliverable", default="", help="start of the checklist deliverable's title")
-    parser.add_argument("--box", default="", help="start of the box's text; with --deliverable, adds Approve/Disapprove")
-    parser.add_argument("--reviews", action="store_true", help="print the proofs with a tick target and exit")
+    parser.add_argument("--box", default="", help="start of the box's text; with --deliverable, Approve ticks that box")
+    parser.add_argument("--reviews", action="store_true", help="print the proofs that carry Approve / Disapprove and exit")
     parser.add_argument("--socket", default="")
     args = parser.parse_args(argv)
     if args.reviews:
@@ -230,14 +231,16 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     target, mode, meta = _owner_chat(manager)
     if tick is not None and mode != "telegram":
         raise Refused("Approve and Disapprove need the owner's Telegram chat with the bot")
+    # Every photo or clip carries Approve / Disapprove (Telegram only), with or without a tick target.
+    review = tick is not None or (kind in ("photo", "clip") and mode == "telegram")
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
         "proof_about": about, "proof_source": "local", "proof_kind": kind,
     })
     token = ""
-    if tick is not None:
-        token = proofreview.new_item(manager.store, tick, caption=caption, about=about, kind=kind,
+    if review:
+        token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")))
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
