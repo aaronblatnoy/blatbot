@@ -432,3 +432,32 @@ def test_only_memory_about_the_person_named_counts(rules, monkeypatch, tmp_path)
     votes = workscope.fact_votes(facts, workstreams.load_rules(), silo, workscope._mailbox_streams(silo),
                                  conversation="draft a response for dana. happy to help! read his most recent email.")
     assert set(votes) == {"Cobalt"}
+
+
+def test_the_to_do_workstreams_are_the_silos_when_they_list_what_they_hold(rules, monkeypatch, tmp_path):
+    """The same definitions the to-do log uses (gate/todos.py): a to-do workstream gathers task workstreams
+    (`from`), and what it lists under `systems:` is what a request about it starts with."""
+    import inkbox_claude.instance as instance
+    from inkbox_claude.gate import todos
+    todo_streams = [
+        {"name": "Work", "from": ["Cobalt"], "systems": ["cobalt_google", "cobalt_crm"]},
+        {"name": "Club", "from": ["Lakeside"], "systems": ["lakeside_workspace", "lakeside_calendar"]},
+        {"name": "School", "from": ["Marlow"], "words": ["problem set"], "systems": ["robin_marlow"]},
+    ]
+    real = instance.private
+
+    def fake(name, key, default=None):
+        if name == "todos" and key == "workstreams":
+            return todo_streams
+        if name == "todos":
+            return default
+        return real(name, key, default)
+    monkeypatch.setattr(instance, "private", fake)
+    monkeypatch.setattr(todos, "_private", fake)
+    assert set(workscope.silos()) == {"Work", "Club", "School"}
+    m, _ = make_manager(tmp_path)
+    _person(m, "Dana Okafor", role="cobalt md")         # the gathered task workstream's words still place her
+    got, _ = _scopes(m, _owner(m), "read Dana's most recent email.", {**DAY, "asks_change": 0.1}, monkeypatch)
+    assert "cobalt_google_read" in got and not got & (CLUB | SCHOOL)
+    got, _ = _scopes(m, _owner(m), "is the problem set in my email?", {**DAY, "asks_change": 0.1}, monkeypatch)
+    assert "marlow_email_read" in got and not got & (CLUB | WORK)

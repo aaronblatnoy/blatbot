@@ -5,10 +5,12 @@ work mailbox, never the club's, the school's or every mailbox he has. Since read
 without asking him (gate/permhook.py, manager.handle_access_ask), there is no reason to start wide: a run
 that needs another system reads it then, with no card.
 
-What a workstream holds comes from the instance's own workstream rules (gate/workstreams.py, the private
-rules file): a stream may list the scope tree's `systems` and single `scopes` that are its own. A scope no
-stream lists is shared (the web, memory, stored files, the assistant's own tools). With no stream holding
-anything, nothing here changes a request.
+Which workstreams, and what each holds: the owner's own workstreams as the to-do log defines them
+(gate/todos.py, private/todos.yaml: each gathers task workstreams under `from`, with its words and aliases),
+when their entries list what they hold; otherwise the workstream rules' own streams (gate/workstreams.py, the
+private rules file). Either way an entry may list the scope tree's `systems` and single `scopes` that are its
+own, and a `description`. A scope no workstream lists is shared (the web, memory, stored files, the
+assistant's own tools). With no workstream holding anything, nothing here changes a request.
 
 Which workstream (`decide`), first answer wins:
 
@@ -53,8 +55,43 @@ def enabled() -> bool:
 
 
 def _rules() -> Dict[str, Any]:
+    """The workstreams a request is siloed by. The owner's own workstreams, as the to-do log defines them
+    (gate/todos.py, private/todos.yaml), when they list what they hold; else the workstream rules' own."""
     from . import workstreams
-    return workstreams.load_rules()
+    base = workstreams.load_rules()
+    try:
+        return _from_todos(base) or base
+    except Exception as exc:  # noqa: BLE001 - an unreadable to-do file leaves the rules' own streams
+        logger.warning("[workscope] to-do workstreams unreadable: %s", exc)
+        return base
+
+
+def _from_todos(base: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The to-do log's workstreams in the shape of the workstream rules: each with its own words and aliases,
+    plus the words, chats and titles of the task workstreams it gathers (`from`), and what it holds
+    (`systems:`, `scopes:` and `description:` on its entry). None when no entry lists anything it holds."""
+    from inkbox_claude.instance import private
+    from . import todos
+    raw = {_low(r.get("name")): r for r in (private("todos", "workstreams", []) or []) if isinstance(r, dict)}
+    if not any(r.get("systems") or r.get("scopes") for r in raw.values()):
+        return None
+    streams: List[Dict[str, Any]] = []
+    for t in todos.config()["streams"]:
+        r = raw.get(_low(t["name"])) or {}
+        gathered = [s for s in base.get("streams") or [] if _low(s["name"]) in t["from"]]
+        aliases = [re.compile(r"(?<![a-z0-9])" + re.escape(a) + r"(?![a-z0-9])") for a in sorted(t["aliases"])]
+        streams.append({
+            "name": t["name"],
+            "words": list(t["words"]) + aliases + [p for s in gathered for p in s.get("words") or []],
+            "chats": set().union(*[s.get("chats") or set() for s in gathered]) if gathered else set(),
+            "titles": set().union(*[s.get("titles") or set() for s in gathered]) if gathered else set(),
+            "systems": [str(x).strip() for x in (r.get("systems") or []) if str(x).strip()],
+            "scopes": [str(x).strip() for x in (r.get("scopes") or []) if str(x).strip()],
+            "description": " ".join(str(r.get("description") or "").split()),
+            "said": ([str(w) for w in (r.get("words") or [])] + [w for s in gathered for w in s.get("said") or []])[:30],
+            "from": set(t["from"]),
+        })
+    return {**base, "streams": streams}
 
 
 def system_scopes(sysname: str) -> List[str]:
@@ -326,8 +363,10 @@ def fact_votes(facts: Iterable[Dict[str, Any]], rules: Dict[str, Any], silo: Dic
     return votes
 
 
-def task_stream(store: Any, task_id: Any, silo: Dict[str, List[str]]) -> Tuple[str, str]:
-    """(stream, how it was set) of the task this request continues, when that task sits in a stream."""
+def task_stream(store: Any, task_id: Any, silo: Dict[str, List[str]],
+                rules: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(stream, how it was set) of the task this request continues, when that task sits in a stream (or in a
+    task workstream a stream gathers)."""
     if not task_id or store is None:
         return "", ""
     try:
@@ -337,7 +376,12 @@ def task_stream(store: Any, task_id: Any, silo: Dict[str, List[str]]) -> Tuple[s
     except Exception:  # noqa: BLE001
         return "", ""
     name = str((ws or {}).get("name") or "")
-    return (name, by) if name in silo else ("", "")
+    if name in silo:
+        return name, by
+    for s in (rules or {}).get("streams") or []:
+        if s["name"] in silo and _low(name) in (s.get("from") or set()):
+            return s["name"], by
+    return "", ""
 
 
 @dataclass
@@ -372,7 +416,7 @@ def decide(*, said: str, prior: Iterable[Dict[str, Any]] = (), chat_label: str =
                    fact_votes(facts, rules, silo, boxes, label_chat, conversation)):
         for k, v in source.items():
             votes[k] = votes.get(k, 0.0) + v
-    stream, by = task_stream(store, task_id, silo)
+    stream, by = task_stream(store, task_id, silo, rules)
     if stream:
         votes[stream] = votes.get(stream, 0.0) + (1.0 if by in ("owner", "rule") else 0.5)
     top = max(votes.items(), key=lambda kv: kv[1]) if votes else ("", 0.0)
