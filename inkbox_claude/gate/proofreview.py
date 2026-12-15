@@ -1,5 +1,9 @@
 """Approve or Disapprove on a proof, and Approve ticks the box the proof is for.
 
+Every photo or clip proof sent through the local route carries the two buttons (2026-12-14), a tick
+target or not. With no target Approve only marks the proof approved (the buttons become "Approved") and
+Disapprove behaves as below; everything about a tick target is as follows.
+
 Some work is tracked as a checklist in another bot (gate/tickbox.py): a deliverable's message with one
 button per open box, and ticking a box is something the people following that checklist see. A proof
 sent to the owner through the local route (gate/localproof.py) may name the box it proves: the start of
@@ -109,7 +113,7 @@ def _save(store: Any, token: str, item: Dict[str, Any]) -> None:
 
 
 def items(store: Any) -> List[Dict[str, Any]]:
-    """Every proof with a tick target, newest first, each with its id."""
+    """Every proof that carries the buttons, newest first, each with its id."""
     out = []
     for name, raw in store.settings().items():
         if not name.startswith(STATE_KEY):
@@ -193,6 +197,8 @@ def buttons(token: str, item: Dict[str, Any]) -> list:
     status = item.get("status")
     if status == "ticked":
         return [[_b(f"Ticked: {_short(item.get('box'))}", token, "s")]]
+    if status == "approved":
+        return [[_b("Approved", token, "s")]]
     if status == "ticking":
         return [[_b("Ticking", token, "s")]]
     if status == "disapproved":
@@ -209,8 +215,25 @@ def reason(item: Dict[str, Any]) -> str:
     return "Not ticked: " + long.format(d=item.get("deliverable") or "", b=item.get("box") or "") + "."
 
 
+def has_target(item: Dict[str, Any]) -> bool:
+    """Whether the proof names a checklist box (otherwise Approve only marks it approved)."""
+    return bool(item.get("deliverable") and item.get("box"))
+
+
+def _what(item: Dict[str, Any]) -> str:
+    return str(item.get("box") or "") if has_target(item) else "this"
+
+
+def question_for(item: Dict[str, Any]) -> str:
+    if has_target(item):
+        return f"What should change in {item.get('box')} before it is ticked?"
+    return "What should change in this?"
+
+
 def status_line(item: Dict[str, Any]) -> str:
     status = item.get("status")
+    if status == "approved":
+        return "Approved."
     if status == "ticked":
         return f"Already ticked: {item.get('box')}."
     if status == "ticking":
@@ -271,7 +294,14 @@ async def _approve(manager: Any, token: str) -> Dict[str, Any]:
     store = manager.store
     async with _lock(token):
         item = _load(store, token) or {}
-        if item.get("status") in ("ticked", "disapproved"):
+        if item.get("status") in ("ticked", "disapproved", "approved"):
+            return item
+        if not has_target(item):
+            item.update(status="approved", approved_at=time.time())
+            _record(item, "approve")
+            _save(store, token, item)
+            logger.info("[proofreview] approve on a proof with no tick target")
+            await _show(manager, token, item)
             return item
         item["status"] = "ticking"
         _save(store, token, item)
@@ -302,6 +332,8 @@ async def _approve(manager: Any, token: str) -> Dict[str, Any]:
 
 
 def _answer(item: Dict[str, Any]) -> str:
+    if item.get("status") == "approved":
+        return "Approved"
     if item.get("status") == "ticked":
         return f"Ticked: {item.get('box')}"
     if item.get("status") == "failed":
@@ -315,7 +347,7 @@ async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
     _record(item, "disapprove")
     _save(store, token, item)
     await _show(manager, token, item)
-    question = f"What should change in {item.get('box')} before it is ticked?"
+    question = question_for(item)
     from . import localproof
     from .manager import OWNER_THREAD
     try:
@@ -370,6 +402,10 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         if status != "ticking":
             await _show(manager, token, item)          # the screen matches the item again
         return {"result": "status"}
+    if status == "approved":
+        await say("Already approved. Nothing changed." if action == "a" else "Already approved; it stays approved.")
+        await _show(manager, token, item)
+        return {"result": "already"}
     if status == "ticked":
         await say("Already ticked. Nothing changed." if action == "a" else "Already ticked; it stays ticked.")
         await _show(manager, token, item)
@@ -395,7 +431,7 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "ticking"}
     end = work.result()
     await say(_answer(end))
-    return {"result": "ticked" if end.get("status") == "ticked" else "failed"}
+    return {"result": end.get("status") if end.get("status") in ("ticked", "approved") else "failed"}
 
 
 # --- his words after Disapprove -------------------------------------------------------------------
@@ -417,7 +453,7 @@ async def _answers(manager: Any, item: Dict[str, Any], words: str, question: str
     asked = max(0.0, time.time() - float(item.get("question_at") or item.get("disapproved_at") or time.time()))
     try:
         scores = await asyncio.wait_for(picker.judge_answers(message=words, questions=[{
-            "key": "Q1", "question": question, "about": f"{item.get('box')} (proof: {item.get('caption') or ''})",
+            "key": "Q1", "question": question, "about": f"{_what(item)} (proof: {item.get('caption') or ''})",
             "options": [], "asked_seconds_ago": asked}]), taskpick.ANSWER_TIMEOUT_S + 2)
         p = float((scores or {}).get("Q1"))
     except Exception as exc:  # noqa: BLE001
@@ -465,7 +501,7 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
         chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
         if chosen is None:
             return False                      # something else was said since the question
-        question = f"What should change in {chosen.get('box')} before it is ticked?"
+        question = question_for(chosen)
         if not await _answers(manager, chosen, words, question):
             return False
     token = chosen.pop("id")
@@ -475,7 +511,8 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] his comment on a disapproved proof was kept")
-    await session.send_to_sender(f"Noted. {item.get('box')} stays unticked.", role="answer",
+    noted = f"Noted. {item.get('box')} stays unticked." if has_target(item) else "Noted."
+    await session.send_to_sender(noted, role="answer",
                                  extra_meta={"_prepared_exact": True})
     return True
 
@@ -483,12 +520,12 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
 # --- reading them back ----------------------------------------------------------------------------
 
 def summary(store: Any, limit: int = 20) -> List[Dict[str, Any]]:
-    """What `localproof.py --reviews` prints: each proof with its box, its state and his comments."""
+    """What `localproof.py --reviews` prints: each proof with its box (if any), its state and his comments."""
     out = []
     for item in items(store)[:limit]:
         out.append({"id": item["id"], "sent": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0))),
                     "caption": item.get("caption") or "", "deliverable": item.get("deliverable"),
                     "box": item.get("box"), "status": item.get("status"),
-                    "outcome": _answer(item) if item.get("status") in ("ticked", "failed") else status_line(item),
+                    "outcome": _answer(item) if item.get("status") in ("ticked", "failed", "approved") else status_line(item),
                     "comments": [c.get("text") for c in item.get("comments") or []]})
     return out
