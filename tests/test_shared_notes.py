@@ -119,8 +119,8 @@ def test_a_message_with_a_granola_link_makes_one_meeting_episode(store):
     assert "The pilot moves to the second site." in ep["text"] and "Eli Stone" in ep["attendees"]
     assert ep["shared"] and ep["shared"][0]["by"] == "Dana Vale"
     assert "Shared: in" in E.render(ep)
-    # read once through the connection (it cannot open it), then the shared page; nothing written anywhere
-    assert [c[0] for c in w.calls] == [M.READ_TOOL]
+    # read from the shared page alone: the rate-limited notes connection is not asked for a note the page shows
+    assert w.calls == []
     listed = E.find(store, q="pilot")["episodes"]
     assert [e["id"] for e in listed if e["kind"] == "meeting"] == [f"n-{DOC}"]
 
@@ -261,3 +261,93 @@ def test_links_are_found_in_the_shapes_people_send():
     text = (f"see {SHARE}?utm_source=granola-app, and https://notes.granola.ai/d/{OWN}. "
             "not https://granola.ai/pricing")
     assert S.links_in(text) == [SHARE, f"https://notes.granola.ai/d/{OWN}"]
+
+
+RATE_LIMIT = ("Rate limit reached for this account (shared by all its sessions). Wait at least 253 seconds before "
+              "retrying this tool.\n{\"error\":{\"code\":\"rate_limit\",\"reason\":\"exhausted\",\"retryable\":true,"
+              "\"retry_after_seconds\":253}}")
+
+
+class Limited(World):
+    """The notes connection on a free plan that has used its calls: every read is the rate-limit answer."""
+
+    async def call(self, tool, args):
+        self.calls.append((tool, dict(args)))
+        return RATE_LIMIT
+
+
+def test_a_rate_limited_notes_connection_never_stops_a_shared_page_being_read(store):
+    # Live 2026-12-15: every link failed "the read failed (RuntimeError)": the connection was asked first, answered
+    # with its rate limit, and that answer was taken for a broken read, so the readable shared page was never opened.
+    w = Limited()
+    w.pages[DOC] = _page(DOC)
+    w.pages[OTHER] = _page(OTHER, title="Vendor call")
+    _say(store, CHAT_A, f"Dana Vale: {SHARE} and https://notes.granola.ai/d/{OTHER}")
+    counts = _run(store, w)
+    assert counts["new"] == 2 and counts["unread"] == 0 and M.count(store) == 2
+    assert w.calls == []
+
+
+def test_a_rate_limit_waits_its_time_without_spending_a_try_or_asking_again(store, caplog):
+    w = Limited()
+    w.pages[DOC] = SIGN_IN_PAGE                 # the page shows no note, so the connection is the only route
+    w.pages[OTHER] = SIGN_IN_PAGE
+    _say(store, CHAT_A, f"Dana Vale: {SHARE}")
+    _say(store, CHAT_B, f"Eli Stone: https://notes.granola.ai/d/{OTHER}")
+    with caplog.at_level("INFO", logger=S.logger.name):
+        _run(store, w)
+    assert len(w.calls) == 1                    # the second link waits for the connection instead of asking again
+    for link in (S.links_in(SHARE)[0], f"https://notes.granola.ai/d/{OTHER}"):
+        row = S.link_row(store, link)
+        assert row["status"] == "unread" and row["tries"] == 0 and "rate limited" in row["reason"]
+        assert row["next_try"] >= NOW + 250
+    assert "RateLimited via page+granola" in caplog.text and "RateLimited via page" in caplog.text
+
+
+def test_a_failed_read_logs_its_exception_and_route(store, caplog):
+    w = World()
+
+    async def broken(url):
+        raise ConnectionResetError("reset")
+
+    _say(store, CHAT_A, f"Dana Vale: https://notes.granola.ai/d/{DOC}")
+    with caplog.at_level("INFO", logger=S.logger.name):
+        asyncio.run(S.process(store, NOW, call=w.call, fetch=broken))
+    row = S.link_row(store, f"https://notes.granola.ai/d/{DOC}")
+    assert row["reason"] == "the read failed (ConnectionResetError via page)"
+    assert "ConnectionResetError via page" in caplog.text
+
+
+def test_his_own_note_shown_on_a_shared_page_is_his_one_episode(store):
+    w = Limited()
+    own = {"note_id": OWN, "title": "Pilot review", "held_at": M._epoch("2025-12-01T15:30:00Z"), "ends_at": None,
+           "attendees": ["Sam Owner"], "summary": "Own summary", "private_notes": "", "context": "",
+           "url": f"https://notes.granola.ai/d/{OWN}", "remote_updated": "x", "transcript": None}
+    M.upsert(store, own, NOW)
+    w.pages[DOC] = _page(DOC, title="Pilot review")
+    _say(store, CHAT_A, f"Dana Vale: {SHARE}")
+    counts = _run(store, w)
+    assert counts["same"] == 1 and counts["new"] == 0 and M.count(store) == 1
+    assert _can_read(store, OWN, CHAT_A) and not _can_read(store, OWN, CHAT_B)
+
+
+def test_links_failed_by_the_rate_limit_misread_are_read_on_the_next_pass(store):
+    w = World()
+    w.pages[DOC] = _page(DOC)
+    _say(store, CHAT_A, f"Dana Vale: {SHARE}")
+    with store._lock:
+        store._db.execute("UPDATE shared_note_links SET status='unread', tries=2, next_try=?, "
+                          "reason='the read failed (RuntimeError)'", (NOW + 86400,))
+        store._db.commit()
+    with store._lock:                           # as live: the first release never recorded the reset
+        store._db.execute("DELETE FROM meeting_notes_state WHERE key='shared_misread_reset'")
+        store._db.commit()
+    store._shared_notes_ready = False           # the next release starts
+    assert _run(store, w)["new"] == 1
+    store._shared_notes_ready = False
+    with store._lock:                           # once only: a later failure is not reset again
+        store._db.execute("UPDATE shared_note_links SET status='unread', next_try=?, reason='the read failed (RuntimeError)'",
+                          (NOW + 86400,))
+        store._db.commit()
+    S.ensure(store)
+    assert S.link_row(store, S.links_in(SHARE)[0])["status"] == "unread"
