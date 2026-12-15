@@ -42,6 +42,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
+from . import graphmem
 from . import jevagent as ja
 from .scopes import SCOPE_TREE_SYSTEMS, TOOL_DESCRIPTIONS, TOOL_SYSTEM, _SERVER_HOME as _KNOWN_HOMES, purpose_for, tools_by_system
 
@@ -644,8 +645,13 @@ async def run(agent: "ja.JevAgent", req: Any, context: str = "") -> Dict[str, An
                              **ja._now_facts(), "accounts": {"org_google": ja.ORG_ACCOUNT, "owner_google": ja.OWNER_ACCOUNT}}
     steps: List[Dict[str, Any]] = []
     try:
+        # Memory access is decided exactly as JevAgent.run_loop decides it. Left out, the ToolBox
+        # default (no memory) refused every memory read, even on the owner's own request.
         async with ja.ToolBox(agent.inkbox_server, agent.mcp_config, manager=agent.manager,
-                              is_commander="blatbot_admin" in (req.scopes or []), request=req) as box:
+                              is_commander="blatbot_admin" in (req.scopes or []), request=req,
+                              memory_groups=graphmem.groups_for_request(
+                                  getattr(agent.manager, "store", None), req,
+                                  "blatbot_admin" in (req.scopes or []))) as box:
             tool_options: Dict[str, str] = {}
             for name in allowed:
                 try:
