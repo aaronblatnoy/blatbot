@@ -4,6 +4,8 @@ wanted, never twice; nothing loosens an approval. A real manager on a throwaway 
 made-up workstreams of tests/fixtures/instance/private/todos.yaml and made-up names only."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from inkbox_claude import telegram
@@ -49,7 +51,7 @@ def _buttons(meta):
 @pytest.mark.asyncio
 async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    e = await todos.on_item(m, "mail", DEADLINE)
+    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     assert e is not None and e["workstream"] == "Work" and (e["path"], e["state"]) == ("owner", "waiting")
     assert len(channel.sent) == 1
     target, text, mode, meta = channel.sent[0]
@@ -57,7 +59,7 @@ async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkey
     assert telegram.visible(text).split("\n")[0] == e["title"]
     assert _buttons(meta) == ["Yes", "No"]
     # The same item again, and the next sync of the log: still one entry and one card.
-    again = await todos.on_item(m, "mail", DEADLINE)
+    again = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     todos.sync(m.store)
     todos.sync(m.store)
     assert again["id"] == e["id"] and len(channel.sent) == 1
@@ -66,8 +68,11 @@ async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_plain_news_is_not_a_todo(tmp_path, monkeypatch):
+    # The feed triage's own verdict decides: news ("tell") and nothing ("skip") make no entry and no card.
     m, channel = _manager(tmp_path, monkeypatch)
-    assert await todos.on_item(m, "mail", NEWS) is None
+    todos.consider(m, "mail", [NEWS], [{"key": NEWS["key"], "verdict": "tell", "kind": "other", "task": ""}])
+    todos.consider(m, "mail", [NEWS], [{"key": NEWS["key"], "verdict": "skip", "kind": "other", "task": ""}])
+    await asyncio.sleep(0.05)
     assert todos.entries(m.store, None) == [] and channel.sent == []
 
 
@@ -77,7 +82,7 @@ async def test_a_family_he_marked_not_wanted_makes_no_card(tmp_path, monkeypatch
     # He left an earlier item of the same mail thread without acting: its family is not wanted.
     earlier = {**DEADLINE, "key": "example-mail:m-6", "gist": "The quarterly report figures are attached."}
     assert notwanted.mark(m.store, source="mail", item=earlier, origin="suggestion dismissed") is not None
-    e = await todos.on_item(m, "mail", DEADLINE)
+    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     assert e is not None and e["forwarded"] == "not wanted"          # on his list, and no card
     assert channel.sent == []
 
@@ -91,7 +96,7 @@ async def test_an_item_already_offered_is_that_one_card(tmp_path, monkeypatch):
     assert len(sent) == 1 and len(channel.sent) == 1
     sg._write(m.store, "INSERT INTO suggestion_items(key, considered_at, suggestion_id) VALUES(?,?,?)",
               (sg.item_key("mail", DEADLINE), 0.0, sent[0]))
-    e = await todos.on_item(m, "mail", DEADLINE)
+    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     todos.sync(m.store)
     assert len(channel.sent) == 1                                   # no second card
     assert len(todos.entries(m.store, None)) == 1 and e["card_request_id"] == sent[0]
@@ -154,5 +159,5 @@ async def test_a_failed_judgment_keeps_the_line_his(tmp_path, monkeypatch):
 async def test_forwarding_off_sends_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("TODO_FORWARD", "0")
     m, channel = _manager(tmp_path, monkeypatch)
-    e = await todos.on_item(m, "mail", DEADLINE)
+    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     assert e is not None and e["forwarded"] == "off" and channel.sent == []

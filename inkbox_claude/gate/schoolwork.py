@@ -170,7 +170,15 @@ def _seen(store: Any, key: str, due: float, now: float, item: Dict[str, Any]) ->
                           "VALUES(?,?,?,?,?) ON CONFLICT(item_key) DO NOTHING",
                           (key, WATCH, due, now, json.dumps(detail)))
         store._db.commit()
+    _changed(store, key)
     return row(store, key) or {"item_key": key, "state": WATCH, "detail": detail}
+
+
+def _changed(store: Any, key: str) -> None:
+    """A coursework item appeared or moved: the to-do log hears it at once (gate/todos.py)."""
+    notify = getattr(store, "notify_change", None)
+    if callable(notify):
+        notify("school", key)
 
 
 def claim(store: Any, key: str, frm: tuple, to: str, now: Optional[float] = None, *,
@@ -186,6 +194,8 @@ def claim(store: Any, key: str, frm: tuple, to: str, now: Optional[float] = None
     with store._lock:
         cur = store._db.execute(sql, tuple(params))
         store._db.commit()
+    if cur.rowcount == 1:
+        _changed(store, key)
     return cur.rowcount == 1
 
 
@@ -201,6 +211,7 @@ def mark(store: Any, key: str, state: str, *, request_id: Optional[int] = None, 
                               "WHERE item_key=?", (state, time.time(), json.dumps(merged, default=str),
                                                    int(request_id), key))
         store._db.commit()
+    _changed(store, key)
 
 
 def owned(store: Any, item: Dict[str, Any]) -> bool:
