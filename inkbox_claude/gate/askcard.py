@@ -47,6 +47,7 @@ import hashlib
 import json
 import logging
 import re
+from types import SimpleNamespace
 import time
 from datetime import datetime, timezone
 from email.utils import parseaddr, parsedate_to_datetime
@@ -2234,6 +2235,9 @@ def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str
     the same parts as one text (a tapback or an inline reply answers it)."""
     from . import cardtemplates
     status = (getattr(req, "status", None) or {}) if req is not None else {}
+    together = [b for b in (status.get("suggestion_bundle") or []) if isinstance(b, dict)]
+    if len(together) > 1:
+        return offers_card(together, rid, where, req=req)
     words = ownertext.one_line(telegram_visible(_HANDLE_RE.sub("", str(text or ""))), 1200)
     head = cardtemplates.fill("suggestion", {"task": offer_title(req)}) or ""
     head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get())
@@ -2600,6 +2604,38 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     return shown, (markup or None), more, follow
 
 
+def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,
+                open_ids: Optional[set] = None) -> Tuple[str, Optional[list], str, List[str]]:
+    """Several offers that came up together, as one card: every offer's task named in the headline, each
+    offer's sentence on its own line, one ↩ line of why, then a Yes button per offer (named by its task) and
+    one No for all of them. `open_ids`: only those offers keep a button (after a Yes on one of them)."""
+    from . import cardtemplates, replystyle
+    titles = [ownertext.one_line(o.get("title") or "", 90) or offer_title(SimpleNamespace(
+        status={}, summary=f"Suggestion: {o.get('text') or ''}")) for o in offers]
+    head = cardtemplates.checked(" · ".join(t for t in titles if t), req=req, kind="suggestion",
+                                 log=not _READ_ONLY.get())
+    lines = [ownertext.one_line(o.get("text") or "", 600) for o in offers]
+    whys: List[str] = []
+    for o in offers:
+        why = ownertext.one_line(o.get("why") or "", 200)
+        if why and why not in whys:
+            whys.append(why)
+    why = "; ".join(whys)
+    if where != "telegram":
+        parts = [head, "\n".join(f"• {line}" for line in lines if line)]
+        if why:
+            parts.append(f"{cardtemplates.TRIGGER_MARK} {why}")
+        return "\n\n".join(p for p in parts if p), None, "", []
+    body = [_b(head), "\n".join(f"• {line}" for line in lines if line)]
+    if why:
+        body.append(ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}"))
+    rows = [[{"text": f"{cardtemplates.verb('suggestion')}: {replystyle.short_label(t)}",
+              "callback_data": f"ask:{int(rid)}:o{i}"}]
+            for i, (o, t) in enumerate(zip(offers, titles)) if open_ids is None or int(o.get("id") or 0) in open_ids]
+    markup = rows + [[{"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]] if rows else []
+    return "\n\n".join(body), (markup or None), "", []
+
+
 def cardtemplates_kind(req: Any) -> str:
     """The template kind of an ask with no held call to read (cardtemplates.kind_of)."""
     from . import cardtemplates
@@ -2946,6 +2982,8 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "editing"}
     if choice == "draft":
         return await _tap_draft(manager, t, req, say)
+    if choice.startswith("o") and choice[1:].isdigit() and (req.status or {}).get("suggestion_bundle"):
+        return await _tap_offer(manager, t, req, int(choice[1:]), say)
     if choice.startswith("o") and choice[1:].isdigit():
         from . import goals
         # The answers the card showed (kept on its row), else the ask's own.
@@ -3067,6 +3105,37 @@ def _no_id(line: str, rid: int) -> str:
     """A line for him with the ask's number taken out ("#12" reads "it"): no id is shown to him."""
     out = re.sub(rf"#{int(rid)}\b", "it", str(line or ""))
     return out[:1].upper() + out[1:]
+
+
+async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: Any) -> Dict[str, Any]:
+    """Yes on one offer of a card that carries several: that offer runs as his own request (suggestions.decide,
+    as "#id yes" does); the card keeps a button for each offer still open, and No for them."""
+    from . import suggestions
+    offers = [b for b in ((req.status or {}).get("suggestion_bundle") or []) if isinstance(b, dict)]
+    if idx >= len(offers):
+        await say("This ask is no longer open.")
+        return {"result": "unknown"}
+    sid = int(offers[idx].get("id") or 0)
+    out = await suggestions.decide(manager, sid, "yes")
+    if not out.get("ok"):
+        said = str(out.get("error") or out.get("reply") or "Already answered.")
+        await say(ownertext.one_line(said, 180))
+        return {"result": "already"}
+    await say("Started")
+    still = {int(r["id"]) for r in suggestions.pending(manager.store)}
+    shown, markup, _, _ = offers_card(offers, int(req.id), "telegram", req=req, open_ids=still)
+    title = ownertext.one_line(offers[idx].get("title") or offers[idx].get("text") or "", 120)
+    started = [ownertext.one_line(o.get("title") or o.get("text") or "", 120) for o in offers
+               if int(o.get("id") or 0) not in still and suggestions.get(manager.store, int(o.get("id") or 0)) and
+               suggestions.get(manager.store, int(o.get("id") or 0))["status"] == "accepted"]
+    from .. import telegram
+    try:
+        await telegram.edit_message(t["chat_id"], t["message_id"],
+                                    shown + "\n\n" + "\n".join(f"Started: {s}." for s in (started or [title])),
+                                    buttons=markup or [])
+    except Exception as exc:
+        logger.warning("[cards] could not update the card of offers: %s", type(exc).__name__)
+    return {"result": "approved"}
 
 
 async def _edit_tapped(t: Dict[str, Any], line: str) -> None:

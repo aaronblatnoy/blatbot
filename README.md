@@ -38,7 +38,7 @@ A surface is how a message arrived, not who it is with. My email, iMessage, SMS,
 
 ## Event inbox
 
-Seven things can wake it, and each becomes an event in the same inbox:
+Six things can wake it, and each becomes an event in the same inbox:
 
 | Wakes it | Event kind |
 |---|---|
@@ -46,10 +46,9 @@ Seven things can wake it, and each becomes an event in the same inbox:
 | my yes / no on something waiting (a card's button, a tapback, a reply, or a typed `#N yes`) | `message` |
 | a follow-up it set for itself | `timer` |
 | a schedule coming due | `timer` |
-| a suggestion slot (9:00, 13:00, 18:00 New York) | `timer` |
 | a webhook from a service | `external` |
 | new items in a feed it watches | `external` |
-| a goal's work: a look at the goal, or one of its steps | `goal` |
+| a goal's work: a look at the goal, one of its steps, or my answer to its question | `goal` |
 
 External events hit the same inbox as messages and timers. The webhook writes the event and returns; a feed is polled read-only on a fixed interval and only items not seen before become an event, on my lane. One worker per **lane** handles them: one lane per person (I am one lane on every surface), one per group chat, so the same person never has two runs at once. Messages that land within a second of each other are one turn. Events not yet handled are replayed after a restart.
 
@@ -460,7 +459,7 @@ A goal is something that takes many runs over a nontrivial amount of time. Follo
 Two ways a goal starts, neither of which asks me to phrase anything:
 
 - **Stated.** My own message, in my chat or a group, sets such an aim. A model reads that one message with the few before it and `judge` decides; a goal is active at once and I get one first-person line on my updates chat, with a short undo ("Undo: drop that goal.", for 3 hours). A request from anyone else never creates a goal.
-- **Proposed.** From the memory graph and recurring work, in the suggestion time slots only: up to three standing goals the first time and one a week after, each a card on my Telegram chat headed "Take on … as a standing goal" with **Yes** / **No** (the console's answer and a typed `#id yes / no / edit` go through the same `goals.decide`). An unanswered proposal lapses and a declined one is never proposed again. This needs `GATE_SUGGESTIONS` on.
+- **Proposed.** From the memory graph and recurring work, with the daily suggestion sweep only: up to three standing goals the first time and one a week after, each a card on my Telegram chat headed "Take on … as a standing goal" with **Yes** / **No** (the console's answer and a typed `#id yes / no / edit` go through the same `goals.decide`). An unanswered proposal lapses and a declined one is never proposed again. This needs `GATE_SUGGESTIONS` on.
 
 **A blocked goal comes to me** (2026-12-14: goals sat blocked behind blocker lines that only said "no tool here can ..." and I heard nothing). At the end of each heartbeat, at most one blocked goal with no open question, whose blocker I have not been asked about, is looked at (`goalbeat.ask_blocked`). One tool-less turn decides who can clear the blocker:
 - **Only I can** (a choice, an account, a tool I could connect, a credential): one question to me on Telegram (`goalbeat.ask_once`, `channel="telegram"`). It is one complete sentence, with up to three concrete answers as buttons and then **Drop this goal**. It never says "I can't" or "no tool here", never gives steps for me to follow (`goalbeat.question_problem`, `askwords`), and a question worded that way is not sent. The question replaces the blocker's wording on the goal and on the console; the old words are kept in `blocker_detail.was`.
@@ -684,7 +683,15 @@ Three kinds of timer feed the inbox, each checked by its own loop in the same pr
 |---|---|---|
 | Follow-ups | every 30 s | set by a run for itself (a follow-up run cannot set another); also set automatically as a reminder when a request has waited on me, and a check-back when a run goes past the reply timeout. This is what makes "I'll get back to you" true |
 | Schedules | every 30 s | once at a time, on a cron cadence, or as continuing work. Approved like a request, with its exact prompt, frozen scopes and next three fire times. Missed slots collapse into one run; three failures in a row pause it |
-| Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me. Each comes to my own Telegram chat with the bot as a card: the task named as its headline, the one sentence of what it would do, one ↩ line of why, and **Yes** / **No** (iMessage only when Telegram cannot reach me, as the same parts in one text). Yes runs it as my own request, No dismisses it for good, exactly as `#id yes` / `#id no` do. The pass itself can never act. Standing-goal proposals ride on the same slots and come as the same card ("Take on … as a standing goal") |
+| Suggestions | once a day, a sweep (off until `GATE_SUGGESTIONS` is on); everything else as it comes up, below | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me. Each comes to my own Telegram chat with the bot as a card: the task named as its headline, the one sentence of what it would do, one ↩ line of why, and **Yes** / **No** (iMessage only when Telegram cannot reach me, as the same parts in one text). Yes runs it as my own request, No dismisses it for good, exactly as `#id yes` / `#id no` do. The pass itself can never act. Standing-goal proposals ride on the same sweep and come as the same card ("Take on … as a standing goal") |
+
+**Suggestions follow what comes up, not the clock** (2026-12-14: more on a busy day, fewer or none on a quiet one, depending on what actually has to get done). There are no fixed times any more:
+- **As items arrive.** Every batch a watched source brings (mail, calendar, coursework, work chat, any feed) goes through the feed triage in the event inbox, as before. What triage prepares as an ask is already in hand, and what it skips is not mine. The items it leaves as news are looked at right away (`suggestions.consider`): is any of them a task for me now? It uses the same model call and the same screens as the sweep: no group posts, no kind I waved off, nothing already in hand or offered before.
+- **Sent at once.** Whatever clears that bar goes out as a card on my Telegram chat. Items that arrive within 20 seconds of each other are one look and one card. Several offers on one card get a **Yes** button for each, named by its task, and one **No** for all of them.
+- **Never twice.** Each item is looked at once (`suggestion_items`), so the same item is never suggested twice.
+- **No fixed count.** Nothing on a quiet day, several on a busy one.
+- **Blocked goals.** A blocked goal's next step that the assistant can take itself is offered the moment the heartbeat finds it ([Goals](#goals)).
+- **One sweep a day.** The first minute between 9:00 and 21:00 New York time, the full pass above runs once, to catch what no event carried: a meeting tomorrow, a follow-up that came due. Standing-goal proposals go with it. Offers I have not answered lapse after a day; the sweep also lapses those older than six hours.
 
 Meeting links have their own loop (calendars read every 2 minutes, due reminders checked every 15 seconds); see [Meeting links](#meeting-links).
 
@@ -1099,14 +1106,14 @@ These are in the console's Settings (the database wins over the environment, and
 | `GOAL_HEARTBEAT_MIN` | 30 (5 to 1440) | minutes between goal heartbeats |
 | `GOAL_EVENTS` | on | a planned goal's steps that need my yes run as ordinary tasks, waits and set times are timers (off: one prepared run each) |
 | `GOAL_RUNS_PER_HOUR` | 4 (0 to 30) | goal check runs per rolling hour |
-| `GOAL_PROPOSALS` | on | propose standing goals in the suggestion slots (also needs `GATE_SUGGESTIONS`) |
+| `GOAL_PROPOSALS` | on | propose standing goals with the daily suggestion sweep (also needs `GATE_SUGGESTIONS`) |
 | `GOAL_NOTICE_BATCH_S` | 120 (environment) | goal changes this close together are one message |
 | `GOAL_IMPLIED` | off (environment) | an unfinished request of mine opens an outcome goal (off: it stays a task) |
-| `GATE_SUGGESTIONS` | off | the suggestion pass |
+| `GATE_SUGGESTIONS` | off | suggestions: as things come up, and one sweep a day |
 | `NOTIFY_GOALS`, `NOTIFY_PEOPLE`, `NOTIFY_FEEDS`, `NOTIFY_EXPIRED`, `NOTIFY_PROGRESS`, `NOTIFY_OTHERS` | off | text me that kind of unprompted message; off keeps it on the Outbox page (see [What it texts me on its own](#what-it-texts-me-on-its-own)) |
 | `NOTIFY_SUGGESTIONS` | on | suggestions and proposed standing goals as Yes / No cards on Telegram; off keeps them on the console |
 | `NOTIFY_ALL` | off | all of the switches above at once |
-| `SUGGESTION_TIMES` | `9:00, 13:00, 18:00` | New York time |
+| `SUGGESTION_TIMES` | `9:00, 13:00, 18:00` | no longer used: suggestions follow what comes up; still read so older settings load |
 | `WORKERS_MAX` | 2 (1 to 16) | file workers at once |
 | `WORKER_TIMEOUT_S` | 3600 | seconds before a file worker is stopped |
 | `GATE_DREAM` | on | the nightly dream |

@@ -1455,10 +1455,11 @@ def proposal_title(item: Dict[str, Any]) -> str:
 
 
 async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[str, Any]:
-    """In a suggestion time slot: send the standing goals worth proposing now, within the quota."""
+    """With the daily suggestion sweep (suggestions.sweep_slot): send the standing goals worth proposing now,
+    within the quota."""
     from .manager import OWNER_THREAD
     store = manager.store
-    # Only where the suggestion slots themselves are on: proposals never add a slot of their own.
+    # Only where suggestions themselves are on: proposals never add a pass of their own.
     if not enabled() or not _settings.get("GOAL_PROPOSALS") or not _settings.get("GATE_SUGGESTIONS") \
             or not _ensure(store):
         return {"outcome": "off", "sent": []}

@@ -182,7 +182,7 @@ KNOBS: List[Dict[str, Any]] = [
              "with one held write."},
     {"name": "GOAL_PROPOSALS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Propose standing goals",
-     "help": "In the suggestion time slots: three the first time, then at most one a week."},
+     "help": "With the daily suggestion sweep: three the first time, then at most one a week."},
     {"name": "WORKER_TIMEOUT_S", "kind": "number", "default": 3600, "min": 1, "max": 86400,
      "step": 1, "group": "Safety", "label": "File worker time limit in seconds",
      "help": "Stop a file worker at this limit and report the failure."},
@@ -215,12 +215,12 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Text me all of the above", "help": "Turns every one of the switches above on at once."},
     {"name": "GATE_SUGGESTIONS", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Send me suggestions",
-     "help": "A few times a day, look at what I have been doing with you and send me at most two "
-             "things you could do for me right now, each as a card with Yes / No. Quiet when "
-             "nothing is worth my time."},
+     "help": "When something that is a task for me comes up (new mail, a meeting, a deadline, a goal's "
+             "next step), send me what you could do about it right away as a card with Yes / No; one "
+             "sweep a day catches the rest. Quiet when nothing is worth my time."},
     {"name": "SUGGESTION_TIMES", "kind": "text", "default": "9:00, 13:00, 18:00", "group": "Speaking",
-     "label": "When to suggest (New York time)",
-     "help": "Times of day for the suggestion pass, separated by commas, for example 9:00, 13:00, 18:00."},
+     "label": "Suggestion times (no longer used)",
+     "help": "Suggestions now follow what comes up, not the clock; kept so older settings still read."},
     # -- dreaming (gate/dream.py) ---------------------------------------------
     {"name": "GATE_DREAM", "kind": "bool", "default": True, "group": "Memory",
      "label": "Dream each night",
