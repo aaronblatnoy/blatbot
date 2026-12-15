@@ -1431,6 +1431,13 @@ def proposal_text(rid: int, item: Dict[str, Any]) -> str:
             f"(now {_num(m.get('current'))}{unit}).")
 
 
+def proposal_title(item: Dict[str, Any]) -> str:
+    """The headline of a proposal's card: the goal it would take on, named."""
+    title = ownertext.one_line(item.get("title") or item.get("outcome") or "", 80).rstrip(".")
+    said = f"Take on {title[:1].lower() + title[1:]} as a standing goal" if title else ""
+    return said if len(said) <= 90 else title
+
+
 async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[str, Any]:
     """In a suggestion time slot: send the standing goals worth proposing now, within the quota."""
     from .manager import OWNER_THREAD
@@ -1462,11 +1469,15 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
                                    subject="", original_message=item["outcome"],
                                    summary=f"Goal proposal: {ownertext.one_line(item['title'], 120)}",
                                    scopes=[], prompt=item["outcome"], state=PROPOSED_STATE, task_id=task_id)
-        store.set_state(req.id, PROPOSED_STATE, status={"goal_proposal": g["id"], "origin": goalwork.ORIGIN})
+        from . import askcard
+        store.set_state(req.id, PROPOSED_STATE, status={"goal_proposal": g["id"], "origin": goalwork.ORIGIN,
+                                                        askcard.OFFER_TITLE: proposal_title(item),
+                                                        askcard.OFFER_WHY: item.get("why") or ""})
         link(store, g["id"], req.id, "proposal")
         try:
+            # A card on his Telegram chat (Yes / No), like a suggestion; iMessage only when Telegram cannot reach him.
             await manager.send_to_approver(proposal_text(req.id, item), kind="proactive", ask=req.id,
-                                           topic="suggestions")
+                                           topic="suggestions", channel="telegram")
             sent.append(req.id)
         except Exception as exc:
             logger.warning("[goals] proposal #%s not sent: %s", req.id, exc)

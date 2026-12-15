@@ -1752,8 +1752,8 @@ async def summarize_trigger(manager: Any, req: Any) -> None:
     """For an ask whose card lays its trigger out at render time (a plain ask, a reminder): its
     trigger's summary written and kept now, when its words are long, so render_card (which never
     calls a model) shows it. A held card's own summaries are written in held_card."""
-    if req is None or "prepare" in ((getattr(req, "status", None) or {})):
-        return
+    if req is None or "prepare" in ((getattr(req, "status", None) or {})) or cardtemplates_kind(req) == "suggestion":
+        return          # an offer's ↩ line is its own reason, kept when it was offered
     try:
         trig = trigger(req, manager)
     except Exception:  # noqa: BLE001
@@ -2203,11 +2203,51 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
         return kind, {**deferral_slots(req, manager), "revised": revised_mark}
     if kind == "start":
         return kind, {"request": name}
+    if kind == "suggestion":
+        return kind, {"task": offer_title(req)}
     # A plain ask (his own request, or someone else's): what was asked, and who asked when it is not him.
     person = ""
     if manager is not None and not manager._asked_by_owner(req):
         person = manager._ask_who(req)
     return kind, {"person": person, "request": name, "revised": revised_mark}
+
+
+OFFER_TITLE = "offer_title"     # request status: the offer's task in a few words, its card's headline
+OFFER_WHY = "why"               # request status: what prompted the offer, its card's ↩ line
+
+
+def offer_title(req: Any) -> str:
+    """The headline of an offer's card (a suggested task, a proposed standing goal): the task it names,
+    kept on the request when it was offered, else the first words of what it would do."""
+    from . import cleantext, wording
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    title = cleantext.clean_text(str(status.get(OFFER_TITLE) or "")).strip()
+    if title:
+        return " ".join(title.split())
+    summary = re.sub(r"^(?:Suggestion|Goal proposal):\s*", "", str(getattr(req, "summary", "") or ""))
+    return wording.work_name(summary, 8) if summary.strip() else ""
+
+
+def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str, Optional[list], str, List[str]]:
+    """An offer as it goes out (the "suggestion" template): its task as the headline, the one sentence
+    of what would be done, one ↩ line of what prompted it, and Yes / No. On a channel with no buttons,
+    the same parts as one text (a tapback or an inline reply answers it)."""
+    from . import cardtemplates
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    words = ownertext.one_line(telegram_visible(_HANDLE_RE.sub("", str(text or ""))), 1200)
+    head = cardtemplates.fill("suggestion", {"task": offer_title(req)}) or ""
+    head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get())
+    if _norm(words) == _norm(head):
+        words = ""
+    why = ownertext.one_line(str(status.get(OFFER_WHY) or ""), 300)
+    if where != "telegram":
+        parts = [head] + [p for p in (words, (cardtemplates.TRIGGER_MARK + " " + why) if why else "") if p]
+        return "\n\n".join(parts), None, "", []
+    body = [_b(head)] + ([words] if words else []) + (
+        [ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}")] if why else [])
+    markup = [[{"text": cardtemplates.verb("suggestion"), "callback_data": f"ask:{int(rid)}:yes"},
+               {"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]]
+    return "\n\n".join(body), markup, "", []
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -2490,6 +2530,9 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if opens else "",
                                                      decide=False, edit=edit)
         return rest, (markup or None), full, follow
+    if req is not None and cardtemplates_kind(req) == "suggestion":
+        # Something it offers to do on its own: its task, what it would do, why, and Yes / No.
+        return offer_card(text, rid, where, req=req)
     if req is not None and (getattr(req, "status", None) or {}).get("confirm_start"):
         # The "start" template: your request's name and one Go button, on every surface.
         from . import cardtemplates, wording
@@ -2555,6 +2598,15 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
                                                  decide=True, verb=action_verb(req, shown, held=held), edit=edit,
                                                  draft=offers_draft(req))
     return shown, (markup or None), more, follow
+
+
+def cardtemplates_kind(req: Any) -> str:
+    """The template kind of an ask with no held call to read (cardtemplates.kind_of)."""
+    from . import cardtemplates
+    try:
+        return cardtemplates.kind_of(req, {})
+    except Exception:  # noqa: BLE001 - an ask is never held back for its kind
+        return ""
 
 
 RULE_MARK = "Sent · always allowed: "
@@ -2937,7 +2989,10 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     else:
         out = await manager.decide_request(rid, choice, actor=f"{_OWNER_FIRST}", source="telegram card")
     if out.get("ok"):
-        line = "Started" if choice == "yes" else "Skipped"
+        offer = cardtemplates_kind(req) == "suggestion"
+        line = "Started" if choice == "yes" else ("Dismissed" if offer else "Skipped")
+        if offer and choice == "yes" and (req.status or {}).get("goal_proposal"):
+            line = "Taken on"
         if remembered is not None:
             line = "Always allowed: " + remembered["label"]
         await say(ownertext.one_line(line, 180))

@@ -8,7 +8,9 @@ follow-up that kept re-arming itself and posted the same deploy status to a grou
 
 The rule, decided here: an unprompted message goes out only when it needs his decision (an ask
 card), is the result of something he asked for, or is a real failure of something he asked for.
-Everything else is a topic below. A topic is off unless its switch (or NOTIFY_ALL) is on; a message
+Everything else is a topic below. A topic is off unless its switch (or NOTIFY_ALL) is on (suggestions
+and proposed goals are asks for his yes, so their switch is on unless he turns it off: the owner,
+2026-12-14, wants them on Telegram); a message
 whose topic is off is not sent but kept as an outbox row with status "quiet" (target
 "quiet:<topic>"), so the console's Outbox page still shows it, and one log line says it was kept.
 

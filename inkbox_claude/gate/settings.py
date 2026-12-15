@@ -202,9 +202,10 @@ KNOBS: List[Dict[str, Any]] = [
      "help": "A watched-source item that needs nothing from me. Items that need me still come as asks."},
     {"name": "NOTIFY_EXPIRED", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Text me when an ask expires", "help": "An ask that lapsed after 24 hours unanswered."},
-    {"name": "NOTIFY_SUGGESTIONS", "kind": "bool", "default": False, "group": "Speaking",
+    {"name": "NOTIFY_SUGGESTIONS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Text me suggestions and proposed goals",
-     "help": "With this off, suggestions and proposed goals are still made but only shown on the console."},
+     "help": "On Telegram as a card with Yes / No (iMessage only when Telegram cannot reach me). With this "
+             "off, suggestions and proposed goals are still made but only shown on the console."},
     {"name": "NOTIFY_PROGRESS", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Text me 'still working' notes", "help": "Work that is still running after its live time."},
     {"name": "NOTIFY_OTHERS", "kind": "bool", "default": False, "group": "Speaking",
@@ -214,8 +215,8 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Text me all of the above", "help": "Turns every one of the switches above on at once."},
     {"name": "GATE_SUGGESTIONS", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Send me suggestions",
-     "help": "A few times a day, look at what I have been doing with you and text me at most two "
-             "things you could do for me right now, each with its own #id yes / no. Quiet when "
+     "help": "A few times a day, look at what I have been doing with you and send me at most two "
+             "things you could do for me right now, each as a card with Yes / No. Quiet when "
              "nothing is worth my time."},
     {"name": "SUGGESTION_TIMES", "kind": "text", "default": "9:00, 13:00, 18:00", "group": "Speaking",
      "label": "When to suggest (New York time)",

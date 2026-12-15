@@ -460,7 +460,7 @@ A goal is something that takes many runs over a nontrivial amount of time. Follo
 Two ways a goal starts, neither of which asks me to phrase anything:
 
 - **Stated.** My own message, in my chat or a group, sets such an aim. A model reads that one message with the few before it and `judge` decides; a goal is active at once and I get one first-person line on my updates chat, with a short undo ("Undo: drop that goal.", for 3 hours). A request from anyone else never creates a goal.
-- **Proposed.** From the memory graph and recurring work, in the suggestion time slots only: up to three standing goals the first time and one a week after. An unanswered proposal lapses and a declined one is never proposed again. This needs `GATE_SUGGESTIONS` on.
+- **Proposed.** From the memory graph and recurring work, in the suggestion time slots only: up to three standing goals the first time and one a week after, each a card on my Telegram chat headed "Take on … as a standing goal" with **Yes** / **No** (the console's answer and a typed `#id yes / no / edit` go through the same `goals.decide`). An unanswered proposal lapses and a declined one is never proposed again. This needs `GATE_SUGGESTIONS` on.
 
 A request of mine that ends before its result is true (held for my yes, running, failed) is a task and opens no goal (`GOAL_IMPLIED`, off).
 
@@ -677,7 +677,7 @@ Three kinds of timer feed the inbox, each checked by its own loop in the same pr
 |---|---|---|
 | Follow-ups | every 30 s | set by a run for itself (a follow-up run cannot set another); also set automatically as a reminder when a request has waited on me, and a check-back when a run goes past the reply timeout. This is what makes "I'll get back to you" true |
 | Schedules | every 30 s | once at a time, on a cron cadence, or as continuing work. Approved like a request, with its exact prompt, frozen scopes and next three fire times. Missed slots collapse into one run; three failures in a row pause it |
-| Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me, each answered with a yes or no. The pass itself can never act. Standing-goal proposals ride on the same slots |
+| Suggestions | at each slot (off until `GATE_SUGGESTIONS` is on) | one tool-less pass over recent messages, failed requests, timers, memory and the ledger proposes at most two things it could do for me. Each comes to my own Telegram chat with the bot as a card: the task named as its headline, the one sentence of what it would do, one ↩ line of why, and **Yes** / **No** (iMessage only when Telegram cannot reach me, as the same parts in one text). Yes runs it as my own request, No dismisses it for good, exactly as `#id yes` / `#id no` do. The pass itself can never act. Standing-goal proposals ride on the same slots and come as the same card ("Take on … as a standing goal") |
 
 Meeting links have their own loop (calendars read every 2 minutes, due reminders checked every 15 seconds); see [Meeting links](#meeting-links).
 
@@ -736,7 +736,7 @@ An unprompted message reaches me only when it needs my decision (an ask card), i
 | people | `NOTIFY_PEOPLE` | a People record it added or changed (still marked as told, so turning it on later sends no backlog) |
 | feeds | `NOTIFY_FEEDS` | a watched source's heads-up that needs nothing from me; items that need me still come as asks |
 | expired | `NOTIFY_EXPIRED` | an ask that lapsed after 24 hours unanswered |
-| suggestions | `NOTIFY_SUGGESTIONS` | suggestions and proposed standing goals; they are still made and can be answered on the console |
+| suggestions | `NOTIFY_SUGGESTIONS` (on by default: an offer is an ask for my yes, and I want them on Telegram, 2026-12-14) | turned off, suggestions and proposed standing goals are still made and can be answered on the console |
 | progress | `NOTIFY_PROGRESS` | other "still working" notes (the one note a question gets at its first check-back is not held back; see below) |
 | others | `NOTIFY_OTHERS` | how someone else's request went, in a chat I am not in |
 
@@ -1096,7 +1096,8 @@ These are in the console's Settings (the database wins over the environment, and
 | `GOAL_NOTICE_BATCH_S` | 120 (environment) | goal changes this close together are one message |
 | `GOAL_IMPLIED` | off (environment) | an unfinished request of mine opens an outcome goal (off: it stays a task) |
 | `GATE_SUGGESTIONS` | off | the suggestion pass |
-| `NOTIFY_GOALS`, `NOTIFY_PEOPLE`, `NOTIFY_FEEDS`, `NOTIFY_EXPIRED`, `NOTIFY_SUGGESTIONS`, `NOTIFY_PROGRESS`, `NOTIFY_OTHERS` | off | text me that kind of unprompted message; off keeps it on the Outbox page (see [What it texts me on its own](#what-it-texts-me-on-its-own)) |
+| `NOTIFY_GOALS`, `NOTIFY_PEOPLE`, `NOTIFY_FEEDS`, `NOTIFY_EXPIRED`, `NOTIFY_PROGRESS`, `NOTIFY_OTHERS` | off | text me that kind of unprompted message; off keeps it on the Outbox page (see [What it texts me on its own](#what-it-texts-me-on-its-own)) |
+| `NOTIFY_SUGGESTIONS` | on | suggestions and proposed standing goals as Yes / No cards on Telegram; off keeps them on the console |
 | `NOTIFY_ALL` | off | all of the switches above at once |
 | `SUGGESTION_TIMES` | `9:00, 13:00, 18:00` | New York time |
 | `WORKERS_MAX` | 2 (1 to 16) | file workers at once |
