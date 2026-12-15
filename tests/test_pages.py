@@ -184,3 +184,27 @@ def test_settings_registry_has_the_knobs():
     assert settings.coerce("GATE_HTML_PAGES_AUDIENCE", "everyone") == "everyone"
     with pytest.raises(ValueError):
         settings.coerce("GATE_HTML_PAGES_AUDIENCE", "nobody")
+
+
+def test_a_body_sent_already_escaped_is_shown_as_formatting_not_as_tags():
+    """2026-12-14: a run sent a page as escaped HTML and the page showed its tags as text."""
+    from inkbox_claude.gate import pages
+    escaped = "&lt;h2&gt;What this is&lt;/h2&gt; &lt;p&gt;Run &lt;code&gt;uvx tool&lt;/code&gt;.&lt;/p&gt;&lt;ol&gt;&lt;li&gt;One&lt;/li&gt;&lt;/ol&gt;"
+    out = pages.sanitize_html(escaped)
+    assert "<h2>What this is</h2>" in out and "<code>uvx tool</code>" in out and "<li>One</li>" in out
+    assert "&lt;h2&gt;" not in out
+
+
+def test_a_page_with_real_tags_keeps_an_escaped_example_as_text():
+    """A real page that shows markup as an example keeps that example escaped."""
+    from inkbox_claude.gate import pages
+    body = "<p>Write <code>&lt;h2&gt;Title&lt;/h2&gt;</code> for a heading.</p>"
+    out = pages.sanitize_html(body)
+    assert "&lt;h2&gt;Title&lt;/h2&gt;" in out and out.count("<h2>") == 0
+
+
+def test_a_script_sent_escaped_is_still_dropped():
+    """Decoding never lets anything outside the allowlist through."""
+    from inkbox_claude.gate import pages
+    out = pages.sanitize_html("&lt;p&gt;hi&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert "<script" not in out.lower() and "alert(1)" not in out

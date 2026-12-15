@@ -178,10 +178,23 @@ class _Sanitizer(HTMLParser):
         return "".join(self.out)
 
 
+# A body whose markup arrives already escaped ("&lt;h2&gt;" and no real tag) showed its tags as text
+# (2026-12-14: a setup page sent to a group read "<h2>What this is</h2> <p>..."). Such a body is
+# decoded once before the allowlist rebuilds it; a body with any real tag is left exactly as it came.
+_ESCAPED_TAG_RE = re.compile(r"&lt;/?(?:h[1-6]|p|ul|ol|li|pre|code|strong|em|b|i|a|hr|br|table|tr|td|th|blockquote|div|span)\b", re.I)
+_REAL_TAG_RE = re.compile(r"<\s*/?\s*[A-Za-z][A-Za-z0-9]*\b[^>]*>")
+
+
+def _unescape_if_escaped(body: str) -> str:
+    if _ESCAPED_TAG_RE.search(body) and not _REAL_TAG_RE.search(body):
+        return _html.unescape(body)
+    return body
+
+
 def sanitize_html(body: str) -> str:
     """Rebuild `body` from the allowlist. Never raises; on a parser failure the text is
     escaped whole, so the worst case is a page of plain text."""
-    body = (body or "")[:MAX_BODY_CHARS]
+    body = _unescape_if_escaped((body or "")[:MAX_BODY_CHARS])
     parser = _Sanitizer()
     try:
         parser.feed(body)
