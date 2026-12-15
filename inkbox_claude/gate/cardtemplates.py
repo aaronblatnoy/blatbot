@@ -173,6 +173,11 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
               "revised": "\", revised\" after your edit"}, "Allow"),
     Template("start", ("{request}",), {"request": "your request's name"}, "Go", words="none",
              buttons=START_BUTTONS),
+    # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
+    Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
+             {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",
+             words="each held request: what was asked, then one ↩ line of who · where · when asked",
+             buttons=("{verb}", "Drop"), note="one row of Run n / Drop n per request, n its place on the card"),
     # --- a run that stopped early (gate/steplimit.py) ---------------------------------------------
     Template("step limit", ("Keep going on {work} — {why}", "Keep going on {work}"),
              {"work": "the request's name", "why": "30 steps used / same step repeated"}, "Keep going",
