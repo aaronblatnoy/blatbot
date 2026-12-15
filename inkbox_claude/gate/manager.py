@@ -6961,6 +6961,10 @@ class GateSessionManager:
             return True
         if await _suggestions.handle_reply(self, session, text):
             return True
+        # His to-do list in chat (gate/todos.py): his list for a workstream, add a line, check one off.
+        from . import todos as _todos
+        if await _todos.handle_chat(self, session, text):
+            return True
         if await self.handle_task_command(session, text):
             return True
         if not pointed and own and not re.match(r"^\s*#\d+", own):

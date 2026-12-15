@@ -57,7 +57,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, OWNER_NAME as _OWNER_NAME, private as _private
 
@@ -987,7 +987,7 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
         return "off"
     data = e.get("item") or {}
     src, item = str(data.get("source") or ""), data.get("item")
-    from . import notwanted, suggestions
+    from . import suggestions
     if src and isinstance(item, dict) and _not_wanted(store, src, item):
         _claim(store, int(e["id"]), "not wanted")
         return "not wanted"
@@ -1139,6 +1139,124 @@ def listing(store: Any) -> Dict[str, Any]:
     return {"available": ensure(store) and enabled(),
             "workstreams": [{"name": s["name"], "stealth": s["stealth"]} for s in conf["streams"]]
             + [{"name": UNSORTED_NAME, "unsorted": True}]}
+
+
+
+# -- his list in chat --------------------------------------------------------------------------------------
+
+def chat_list(store: Any, workstream: str, limit: int = 8) -> str:
+    """The short answer to "what's on my list for <workstream>": that list itself, nothing of another's."""
+    shown = workstream or UNSORTED_NAME
+    rows = view(store, workstream)
+    if not rows:
+        return f"{shown}: nothing open."
+    lines = [shown]
+    for e in rows[:limit]:
+        whose = "" if e["state"] == "waiting" else (" · yours" if e["path"] == "owner" else " · mine")
+        lines.append(f"• {e['title']} · {STATE_WORDS.get(e['state'], e['state'])}{whose}")
+    if len(rows) > limit:
+        lines.append(f"+{len(rows) - limit} on the console")
+    return "\n".join(lines)
+
+
+def _words(text: str) -> set:
+    stop = {"the", "a", "an", "to", "for", "of", "and", "or", "on", "in", "my", "with", "about", "is", "it", "that",
+            "i", "im", "i'm", "with", "this"}
+    return {w for w in re.findall(r"[a-z0-9]+", str(text or "").lower()) if w not in stop and len(w) > 1}
+
+
+def find_open(store: Any, said: str) -> Optional[Dict[str, Any]]:
+    """The open entry his words name best (most of his words in its title), or None when none clearly does."""
+    want = _words(said)
+    if not want:
+        return None
+    scored = []
+    for e in entries(store, None):
+        have = _words(e["title"]) | _words((e.get("item") or {}).get("run"))
+        shared = len(want & have)
+        if shared:
+            scored.append((shared / len(want), shared, e))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    if not scored or scored[0][0] < 0.6:
+        return None
+    top = scored[0]
+    if top[1] < 2 and (len(want) > 1 or sum(1 for x in scored if x[1] >= 1) > 1):
+        return None                         # one shared word names nothing clearly
+    if len(scored) > 1 and scored[1][0] == top[0] and scored[1][1] == top[1]:
+        return None                         # two match as well: not clear which
+    return top[2]
+
+
+_LIST = re.compile(r"^(?:what(?:'|’)?s|what is|whats|show(?: me)?|list)\s+(?:on\s+)?(?:my\s+)?(?:to-?do\s+)?list"
+                   r"(?:\s+(?:for|in|on)\s+(?P<ws>.+?))?\s*[?.!]*$", re.I)
+_LIST2 = re.compile(r"^(?:my\s+)?(?P<ws>.+?)\s+(?:to-?dos?|to-?do list|list)\s*[?.!]*$", re.I)
+_ADD = re.compile(r"^add\s+(?P<what>.+?)\s+to\s+(?:my\s+|the\s+)?(?P<ws>.+?)(?:\s+(?:to-?do\s+)?list)?\s*[.!]*$", re.I)
+_DONE = re.compile(r"^(?:done with|finished|i(?:'|’)?ve done|i did|check off|tick off|mark done:?|cross off)\s+"
+                   r"(?P<what>.+?)\s*[.!]*$|^(?:mark\s+)?(?P<what2>.+?)\s+(?:as\s+)?(?:is\s+)?done\s*[.!]*$", re.I)
+
+
+def parse_chat(text: str) -> Optional[Dict[str, Any]]:
+    """His to-do commands, in code: {"do": "list", "ws"} / {"do": "add", "what", "ws"} / {"do": "done", "what"},
+    or None. A workstream must be one of his (resolve) for list and add; "done" needs an open entry to match."""
+    t = " ".join(str(text or "").split()).strip()
+    if not t or t.startswith("#") or len(t) > 300:
+        return None
+    m = _LIST.match(t)
+    if m:
+        name = m.group("ws")
+        ws = resolve(name) if name else None
+        if name and ws is None:
+            return None
+        return {"do": "list", "ws": ws}
+    m = _LIST2.match(t)
+    if m and resolve(m.group("ws")) is not None:
+        return {"do": "list", "ws": resolve(m.group("ws"))}
+    m = _ADD.match(t)
+    if m and resolve(m.group("ws")) is not None:
+        return {"do": "add", "what": m.group("what").strip(" \"'“”"), "ws": resolve(m.group("ws"))}
+    m = _DONE.match(t)
+    if m and not t.endswith("?") and not _QUESTION.match(t):
+        return {"do": "done", "what": (m.group("what") or m.group("what2") or "").strip(" \"'“”")}
+    return None
+
+
+async def handle_chat(manager: Any, session: Any, text: str) -> bool:
+    """His own chat: "what's on my list for <workstream>", "add <x> to <workstream>", "done with <x>". The answer
+    is the list, short. In a group the commands answer nothing of the list and never name a workstream (one may be
+    stealth): the group refusal, the same as for his setup. True when consumed."""
+    if not enabled():
+        return False
+    cmd = parse_chat(text)
+    if cmd is None:
+        return False
+    store = manager.store
+    if cmd["do"] == "done" and find_open(store, cmd["what"]) is None:
+        return False                        # not one of his to-dos: an ordinary message
+    try:
+        in_group = bool(session.in_group())
+    except Exception:  # noqa: BLE001
+        in_group = True
+    if in_group:
+        from .chatreply import GROUP_REFUSAL
+        await session.send_to_sender(GROUP_REFUSAL, role="answer", extra_meta={"_prepared_exact": True})
+        return True
+    if cmd["do"] == "list":
+        if cmd["ws"] is None:
+            text_out = "\n\n".join(chat_list(store, n, limit=3) for n in names() + [UNSORTED])
+        else:
+            text_out = chat_list(store, cmd["ws"])
+    elif cmd["do"] == "add":
+        surface = str(getattr(session, "mode", "") or "chat").title()
+        e = await add_line(manager, cmd["what"], cmd["ws"] or UNSORTED_NAME, by=surface)
+        where = e["workstream"] or UNSORTED_NAME
+        text_out = f"Added to {where}: {e['title']}" + (" · on it" if e["state"] == "doing" else " · yours")
+    else:
+        e = find_open(store, cmd["what"])
+        check_off(store, int(e["id"]))
+        rest = view(store, e["workstream"])
+        text_out = f"Checked off: {e['title']}" + (f"\n\n{chat_list(store, e['workstream'], limit=5)}" if rest else "")
+    await session.send_to_sender(text_out, role="answer", extra_meta={"_prepared_exact": True})
+    return True
 
 
 # -- the read-only dry run -----------------------------------------------------------------------------------
