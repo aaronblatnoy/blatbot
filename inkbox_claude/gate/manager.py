@@ -2378,6 +2378,10 @@ class GateSession:
             if admin is not None and admin["action"] in ("schedules_pause_all", "schedules_resume_all"):
                 card = settingcard.for_key("GATE_SCHEDULES_PAUSED",
                                            "on" if admin["action"] == "schedules_pause_all" else "off")
+            elif admin is not None and admin["action"] in ("role_bind", "role_unbind"):
+                # A role bound to a group chat (gate/chatroles.py): the same confirm card as any setting.
+                card = settingcard.for_binding(self.m.store, admin["role"], admin["group"]["chat_id"],
+                                               admin["group"].get("title") or "", on=admin["action"] == "role_bind")
             elif access is not None and access.get("action") in ("set_setting", "show_setting"):
                 card = settingcard.from_access(access)
             elif admin is None and access is None:
@@ -2430,6 +2434,10 @@ class GateSession:
                         if admin is not None and admin["action"] in ("schedules_pause_all", "schedules_resume_all"):
                             setting = settingcard.for_key("GATE_SCHEDULES_PAUSED",
                                                           "on" if admin["action"] == "schedules_pause_all" else "off")
+                        elif admin is not None and admin["action"] in ("role_bind", "role_unbind"):
+                            setting = settingcard.for_binding(
+                                self.m.store, admin["role"], admin["group"]["chat_id"],
+                                admin["group"].get("title") or "", on=admin["action"] == "role_bind")
                         elif access is not None and access.get("action") in ("set_setting", "show_setting"):
                             setting = settingcard.from_access(access)
                         if setting is not None:

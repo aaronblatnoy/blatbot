@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import roommode, schedprop, wording
 from .scopes import SCOPE_SYSTEM, SCOPES
-from .store import role_names
+from .store import held_role_names, role_names
 
 logger = logging.getLogger(__name__)
 
@@ -107,8 +107,9 @@ def resolve_abilities(text: str, *, strict: bool = False) -> List[str]:
 
 
 def _effective(store: Any, person: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """The roles a person holds (by hand and through a bound group chat) and the scopes they give."""
     roles_by_name = {r["name"]: r.get("scopes") or [] for r in store.roles()}
-    held = role_names(person.get("role"))
+    held = held_role_names(person)
     scopes: set = set()
     for name in held:
         scopes |= set(roles_by_name.get(name, []))
@@ -237,7 +238,7 @@ def who_has(store: Any, words: str) -> str:
     people = [p for p in store.list_people() if not _is_commander(store, p)]
     role = resolve_role(store, words)
     if role is not None and role != COMMANDER_ROLE:
-        holders = [p.get("display") or "" for p in people if role in role_names(p.get("role"))]
+        holders = [p.get("display") or "" for p in people if role in held_role_names(p)]
         return wording.who_has_line(role, holders)
     wanted = resolve_abilities(words)
     if not wanted:

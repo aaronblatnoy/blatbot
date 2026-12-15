@@ -56,6 +56,18 @@ or not, whatever else they hold:
                             their Telegram ids.
   wa-...                    unchanged: already read exactly where that chat's own messages are.
 
+A group chat bound to a role (gate/chatroles.py, the owner's own setting, 2026-12-15: "if they're in the groupchat,
+they should have access to the contents from the group chat"). Everyone in it now reads its stored contents, whatever
+else they hold:
+
+  tgacct-<chat>-...         the account ledger stores a bound chat like a team's chats (accountledger.py), marked
+                            "bound" on its access list; its readers are who is in the chat now (Store.bound_chat_members:
+                            the owner's account's last good list, at most chatroles.STALE_S old, plus whom the bot heard
+                            since), never the list a failed sweep left behind. No good list: nobody but the owner.
+  msg-<id> in the chat      the bot's own record of the chat: graphmem.groups_for_grants gives a member the chat's key and
+                            BOUND_KEY + its key, and a team member reads it too (a bound chat that is also a team's chat
+                            stays the team's alone).
+
 A reader's addresses and Telegram ids are their person's contacts in the store (graphmem.groups_for_grants adds
 them as `addr:<address>`, `tgmember:<id>` and `person:<person id>` keys); a contact that belongs to no person
 gives nothing, and a mail episode with unknown participants gives nobody anything. The fact rule holds: a fact
@@ -94,6 +106,7 @@ TEAM_KEY = "team:"          # the key a team grant adds to a reader's memory gro
 MEMBER_KEY = "tgmember:"    # one per Telegram id the reader holds (chat-member check)
 ADDR_KEY = "addr:"          # one per email address on the reader's person (own correspondence)
 PERSON_KEY = "person:"      # the reader's person on record (an override naming them, gate/brainoverrides.py)
+BOUND_KEY = "boundchat:"    # one per bound group chat the reader is in now (its key follows: graphmem.group_for)
 CACHE_S = 60.0
 
 _MSG = re.compile(r"msg-(\d{1,11})")
@@ -132,6 +145,10 @@ def person_key(person_id: Any) -> str:
     return PERSON_KEY + str(person_id or "").strip()
 
 
+def bound_key(chat_memory_key: str) -> str:
+    return BOUND_KEY + str(chat_memory_key or "")
+
+
 def addrs_in(groups: Any) -> Set[str]:
     return {g[len(ADDR_KEY):] for g in (str(x or "") for x in groups or []) if g.startswith(ADDR_KEY) and "@" in g}
 
@@ -154,6 +171,25 @@ def label_text(label: str) -> str:
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": -1e9, "tg": {}, "mail": {}, "chats": {}, "wa": {}, "tgm": {}}
 _team_chats_lookup: Optional[Callable[[str], Iterable[str]]] = None
+_bound_lookup: Optional[Callable[[], Dict[str, Set[str]]]] = None
+
+
+def set_bound_lookup(fn: Optional[Callable[[], Dict[str, Set[str]]]]) -> None:
+    """Who is in each bound group chat now (the store registers Store.bound_chat_members)."""
+    global _bound_lookup
+    _bound_lookup = fn
+    clear_cache()
+
+
+def bound_members() -> Optional[Dict[str, Set[str]]]:
+    """Bound chat (Telegram id) -> the Telegram ids in it now. None when it cannot be worked out (fails closed: a bound
+    chat's transcripts then reach nobody but the owner)."""
+    if _bound_lookup is None:
+        return {}
+    try:
+        return {str(k): {str(i) for i in v} for k, v in (_bound_lookup() or {}).items()}
+    except Exception:  # noqa: BLE001 - fails closed
+        return None
 
 
 def set_team_chats_lookup(fn: Optional[Callable[[str], Iterable[str]]]) -> None:
@@ -200,7 +236,15 @@ def _load_tg_members() -> Optional[Dict[str, Set[str]]]:
     access = data.get("access") if isinstance(data, dict) else None
     if not isinstance(access, dict):
         return None
-    return {str(chat): {str(m) for m in v.get("members") or []} for chat, v in access.items() if isinstance(v, dict)}
+    out = {str(chat): {str(m) for m in v.get("members") or []} for chat, v in access.items() if isinstance(v, dict)}
+    bound = None
+    for chat, v in access.items():
+        if isinstance(v, dict) and v.get("bound"):
+            # A bound chat is read by who is in it now, never by the list a failed sweep left behind.
+            if bound is None:
+                bound = bound_members()
+            out[str(chat)] = set((bound or {}).get(str(chat)) or set())
+    return out
 
 
 def _load_mail() -> Dict[str, str]:
@@ -368,6 +412,8 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
         for n, kind, team, detail in eps:
             if kind in ("tg", "mail") and correspondent(n, allowed):
                 continue                # their own correspondence, whosever mailbox or chat it is
+            if kind == "msg" and not team and detail and bound_key(chat_key(detail)) in allowed:
+                continue                # a bound chat they are in now: its own messages
             if team not in teams:
                 return False
             if kind == "msg" and not (detail and (chat_key(detail) in allowed or _member_of(detail, members))):

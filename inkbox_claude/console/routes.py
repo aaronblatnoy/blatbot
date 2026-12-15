@@ -303,6 +303,14 @@ async def post_roles_scopes_remove(request: web.Request) -> web.StreamResponse:
     return _json(api.remove_role_scope(_manager(request).store, await _payload(request)))
 
 
+async def post_roles_chats_bind(request: web.Request) -> web.StreamResponse:
+    return _json(api.bind_role_chat(_manager(request).store, await _payload(request)))
+
+
+async def post_roles_chats_unbind(request: web.Request) -> web.StreamResponse:
+    return _json(api.unbind_role_chat(_manager(request).store, await _payload(request)))
+
+
 async def get_roles_summary(request: web.Request) -> web.StreamResponse:
     return _json(api.roles_summary(_manager(request).store))
 
@@ -1031,6 +1039,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/roles/members/remove", _endpoint(post_roles_members_remove, mutation=True))
     app.router.add_post("/console/api/roles/scopes/add", _endpoint(post_roles_scopes_add, mutation=True))
     app.router.add_post("/console/api/roles/scopes/remove", _endpoint(post_roles_scopes_remove, mutation=True))
+    app.router.add_post("/console/api/roles/chats/bind", _endpoint(post_roles_chats_bind, mutation=True))
+    app.router.add_post("/console/api/roles/chats/unbind", _endpoint(post_roles_chats_unbind, mutation=True))
     app.router.add_get("/console/api/roles/summary", _endpoint(get_roles_summary))
     app.router.add_post("/console/api/roles/set_level", _endpoint(post_roles_set_level, mutation=True))
     app.router.add_post("/console/api/roles/set_send", _endpoint(post_roles_set_send, mutation=True))
@@ -1163,7 +1173,8 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/people/review", "/console/api/people/review/link", "/console/api/people/review/dismiss",
         "/console/api/roles", "/console/api/roles/delete", "/console/api/roles/rename", "/console/api/roles/members/add",
         "/console/api/roles/members/remove", "/console/api/roles/scopes/add", "/console/api/roles/scopes/remove", "/console/api/roles/set_level", "/console/api/roles/set_send", "/console/api/roles/set_notes",
-        "/console/api/roles/set_memory", "/console/api/knowledge",
+        "/console/api/roles/set_memory", "/console/api/roles/chats/bind", "/console/api/roles/chats/unbind",
+        "/console/api/knowledge",
         "/console/api/scopes", "/console/api/scopes/breakdown", "/console/api/requests",
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/workstreams", "/console/api/workstreams/thread", "/console/api/workstreams/rename",

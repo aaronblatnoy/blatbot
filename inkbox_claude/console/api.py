@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..gate.scopes import SCOPES, SCOPE_SYSTEM
-from ..gate.store import THREAD_AWAITING_OWNER, Request, Store, TaskRequired, role_names
+from ..gate.store import THREAD_AWAITING_OWNER, Request, Store, TaskRequired, held_role_names, role_names
 from ..gate import cadence as cadence_mod, cleantext, graphmem, schedprop, wording
 from ..gate import schedules as sched_mod
 from ..gate.schedules import DEFAULT_TIMEZONE
@@ -263,7 +263,7 @@ def people(store: Store) -> List[Dict[str, Any]]:
     out = []
     for pid in order:
         row = grouped[pid]
-        role_scopes = [s for name in role_names(row.get("role"))
+        role_scopes = [s for name in held_role_names(row)
                        for s in roles_by_name.get(name, {}).get("scopes", [])]
         effective = sorted(set(role_scopes) | set(row.get("scopes") or []))
         row["effective_scopes"] = effective
@@ -327,15 +327,21 @@ def _person_display(store: Store, person_id: Optional[str]) -> str:
 
 def _person_model(store: Store, row: Dict[str, Any]) -> Dict[str, Any]:
     roles_by_name = {r["name"]: r for r in store.roles()}
-    role_scopes = [s for name in role_names(row.get("role"))
+    held = held_role_names(row)
+    role_scopes = [s for name in held
                    for s in roles_by_name.get(name, {}).get("scopes", [])]
+    by_hand = role_names(row.get("role"))
+    chat_of = row.get("chat_role_chats") or {}
+    titles = store.bound_chats() if chat_of else {}
     effective = sorted(set(role_scopes) | set(row.get("scopes") or []))
     is_commander = bool(row.get("id")) and row["id"] == store.commander_person_id()
     return {
         "id": row["id"],
         "display": row.get("display") or "",
         "role": row.get("role") or "",
-        "roles": role_names(row.get("role")),
+        "roles": held,
+        # Held through a bound group chat while they are in it (gate/chatroles.py): role -> the chats' names.
+        "chat_roles": {r: [titles.get(c) or "" for c in cs] for r, cs in chat_of.items()},
         "scopes": row.get("scopes") or [],
         "effective_scopes": effective,
         "note": row.get("note") or "",
@@ -360,9 +366,10 @@ def _person_model(store: Store, row: Dict[str, Any]) -> Dict[str, Any]:
         "can_text": _person_can_text(role_scopes),
         # The same one line chat answers "what can X do?" with (gate/wording.py).
         "access_text": (wording.commander_line(row.get("display") or "") if is_commander else
-                        wording.access_line(row.get("display") or "", role_names(row.get("role")), effective)),
+                        wording.access_line(row.get("display") or "", held, effective)),
         "role_badges": [
-            {"name": rn, "locked": rn in LOCKED_ROLES} for rn in role_names(row.get("role"))
+            {"name": rn, "locked": rn in LOCKED_ROLES, "hand": rn in by_hand,
+             "chats": [titles.get(c) or "" for c in chat_of.get(rn) or []]} for rn in held
         ],
     }
 
@@ -662,9 +669,26 @@ def _dedupe_members_by_person(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return [by_person[pid] for pid in order]
 
 
-def _role_members(store: Store, name: str) -> List[Dict[str, Any]]:
-    rows = [row for row in store.trusted() if name in role_names(row.get("role"))]
-    return _dedupe_members_by_person(rows)
+def _holds_role(row: Dict[str, Any], name: str) -> bool:
+    """By hand or through a bound group chat (gate/chatroles.py)."""
+    return name in role_names(row.get("role")) or name in (row.get("chat_roles") or [])
+
+
+def _with_chat_marks(members: List[Dict[str, Any]], rows: List[Dict[str, Any]], name: str,
+                     titles: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Each member with "hand" (given by hand) and "chats" (the bound chats they hold it through, by name)."""
+    by_key = {r["key"]: r for r in rows}
+    for m in members:
+        row = by_key.get(m["key"]) or {}
+        m["hand"] = name in role_names(row.get("role"))
+        m["chats"] = [titles.get(c) or "" for c in (row.get("chat_role_chats") or {}).get(name) or []]
+    return members
+
+
+def _role_members(store: Store, name: str, people_rows: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    rows = [row for row in (people_rows if people_rows is not None else store.trusted()) if _holds_role(row, name)]
+    titles = store.bound_chats() if any(row.get("chat_roles") for row in rows) else {}
+    return _with_chat_marks(_dedupe_members_by_person(rows), rows, name, titles)
 
 
 LOCKED_ROLES = frozenset({"commander"})
@@ -687,11 +711,7 @@ def _role_model(store: Store, row: Dict[str, Any], people_rows: Optional[List[Di
     read_scopes = [d for d in details if d["kind"] == "read"]
     write_scopes = [d for d in details if d["kind"] in ("write", "send")]
     has_send = any(d["kind"] == "send" for d in details)
-    matching = [
-        r for r in (people_rows if people_rows is not None else store.trusted())
-        if row["name"] in role_names(r.get("role"))
-    ]
-    members = _dedupe_members_by_person(matching)
+    members = _role_members(store, row["name"], people_rows)
     locked = row["name"] in LOCKED_ROLES
     return {
         "name": row["name"],
@@ -707,6 +727,7 @@ def _role_model(store: Store, row: Dict[str, Any], people_rows: Optional[List[Di
         # membership cannot be changed from here.
         "locked": locked,
         "description": _LOCKED_ROLE_DESCRIPTION.get(row["name"], "") if locked else "",
+        "chats": _role_chats(store, row["name"]),
     }
 
 
@@ -801,6 +822,82 @@ def delete_role(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
     store.drop_role(name)
     events.publish("permissions.changed", {"kind": "role", "name": name, "deleted": True})
     return {"ok": True, "name": name}
+
+
+# -- a role bound to a group chat (gate/chatroles.py) -------------------------
+# Everyone in the chat holds the role while they are in it. The owner's own setting; the locked role is never bound;
+# every change is audited with the other permission changes (gate/brainoverrides.py).
+
+def _role_chats(store: Store, name: str) -> List[Dict[str, str]]:
+    from ..gate.episodes import chat_ref
+    return [{"id": chat_ref(f"tg:{b['chat']}"), "title": b["title"] or ""}
+            for b in store.role_chat_bindings().get(name, [])]
+
+
+def bindable_chats(store: Store) -> List[Dict[str, str]]:
+    """The Telegram group chats a role can be bound to: the groups the assistant is in, by name and opaque handle."""
+    from ..gate import chatroles
+    from ..gate.episodes import chat_ref
+    out = []
+    for g in store.known_group_chats():
+        if chatroles.norm_chat(g.get("chat_id")):
+            out.append({"id": chat_ref(g["chat_id"]), "title": g.get("title") or ""})
+    return sorted(out, key=lambda c: c["title"].lower())
+
+
+def _chat_for_handle(store: Store, handle: str) -> Dict[str, str]:
+    """A bound or bindable chat from its opaque handle (or a Telegram group id): {"chat", "title"}."""
+    from ..gate import chatroles
+    from ..gate.episodes import chat_ref
+    handle = str(handle or "").strip()
+    raw = chatroles.norm_chat(handle)
+    groups = {g["chat_id"]: g.get("title") or "" for g in store.known_group_chats()}
+    for chat, title in list(store.bound_chats().items()):
+        groups.setdefault(f"tg:{chat}", title)
+    for key, title in groups.items():
+        c = chatroles.norm_chat(key)
+        if c and (handle == chat_ref(key) or raw == c):
+            return {"chat": c, "title": title}
+    raise ValidationError("unknown chat")
+
+
+def _record_binding(store: Store, name: str, before: List[str], by: str) -> Optional[int]:
+    from ..gate import brainoverrides, brainreaders
+    after = sorted(b["chat"] for b in store.role_chat_bindings().get(name, []))
+    brainreaders.clear_cache()
+    if sorted(before) == after:
+        return None
+    return brainoverrides.record_binding(name, {"chats": sorted(before)}, {"chats": after}, by=by)
+
+
+def bind_role_chat(store: Store, payload: Dict[str, Any], by: str = "console") -> Dict[str, Any]:
+    """POST /console/api/roles/chats/bind {name, chat}: everyone in the chat holds the role while they are in it."""
+    name = _required_text(payload.get("name"), "name").lower()
+    _require_unlocked_role(name)
+    target = _chat_for_handle(store, _required_text(payload.get("chat"), "chat"))
+    before = [b["chat"] for b in store.role_chat_bindings().get(name, [])]
+    try:
+        store.bind_role_chat(name, target["chat"], target["title"])
+    except KeyError as exc:
+        raise ValidationError(f"no such role: {name}") from exc
+    except (PermissionError, ValueError) as exc:
+        raise ValidationError(str(exc)) from exc
+    aid = _record_binding(store, name, before, by)
+    events.publish("permissions.changed", {"kind": "role", "name": name, "chat_bound": True})
+    return dict(next(item for item in roles_summary(store)["roles"] if item["name"] == name), audit=aid)
+
+
+def unbind_role_chat(store: Store, payload: Dict[str, Any], by: str = "console") -> Dict[str, Any]:
+    """POST /console/api/roles/chats/unbind {name, chat}: the chat no longer gives the role (hand grants stay)."""
+    name = _required_text(payload.get("name"), "name").lower()
+    _require_unlocked_role(name)
+    _role_row(store, name)
+    target = _chat_for_handle(store, _required_text(payload.get("chat"), "chat"))
+    before = [b["chat"] for b in store.role_chat_bindings().get(name, [])]
+    store.unbind_role_chat(name, target["chat"])
+    aid = _record_binding(store, name, before, by)
+    events.publish("permissions.changed", {"kind": "role", "name": name, "chat_unbound": True})
+    return dict(next(item for item in roles_summary(store)["roles"] if item["name"] == name), audit=aid)
 
 
 def add_role_member(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -2136,7 +2233,7 @@ def home(gateway: Any, store: Store) -> Dict[str, Any]:
         # not-yet-linked directory contact, which is why that count ran
         # ahead of what People showed -- this field always matches it.
         "total": len(store.list_people()),
-        "with_role": sum(1 for row in people_rows if [r for r in role_names(row.get("role")) if r != Store.DEFAULT_ROLE]),
+        "with_role": sum(1 for row in people_rows if [r for r in held_role_names(row) if r != Store.DEFAULT_ROLE]),
         "roles": [{"name": r["name"], "members": r["people_count"]} for r in role_rows],
         "last_sync": people_last_sync(store),
     }
@@ -2418,8 +2515,9 @@ def roles_summary(store: Store) -> Dict[str, Any]:
             phrases.append("read all of your notes")
         elif notes["level"] == "some":
             phrases.extend(_ask_for(s) for s in _vault_scope_names() if s in held and s != "vault_read")
-        members = _role_members(store, name)
-        member_models = [{"person_id": m.get("key") or "", "name": m.get("person") or ""} for m in members]
+        members = _role_members(store, name, people_rows)
+        member_models = [{"person_id": m.get("key") or "", "name": m.get("person") or "",
+                          "hand": bool(m.get("hand", True)), "chats": list(m.get("chats") or [])} for m in members]
         out_roles.append({
             "name": name,
             "locked": name in LOCKED_ROLES,
@@ -2431,6 +2529,7 @@ def roles_summary(store: Store) -> Dict[str, Any]:
             "notes": notes,
             "memory": memory,
             "actions": _role_actions(name),
+            "chats": [] if name in LOCKED_ROLES else _role_chats(store, name),
         })
 
     systems_payload = []
@@ -2450,6 +2549,7 @@ def roles_summary(store: Store) -> Dict[str, Any]:
         "note_folders": note_folders,
         "memory_levels": [{"value": v, "label": l} for v, l in MEMORY_LEVELS],
         "sources": _roles_summary_sources(store),
+        "bindable_chats": bindable_chats(store),
     }
 
 
@@ -2602,7 +2702,7 @@ def knowledge_access(store: Store) -> Dict[str, Any]:
         if not pid or pid in people:
             continue
         people[pid] = {"person_id": pid, "name": row.get("person") or "",
-                       "roles": role_names(row.get("role")), "own": set(row.get("scopes") or [])}
+                       "roles": held_role_names(row), "own": set(row.get("scopes") or [])}
     commander = store.commander_person_id()
     out: List[Dict[str, Any]] = []
     for pid, p in people.items():

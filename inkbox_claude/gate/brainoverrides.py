@@ -263,6 +263,18 @@ def record_grants(kind: str, ref: str, before: Any, after: Any, by: str = "conso
             db.close()
 
 
+def record_binding(role: str, before: Any, after: Any, by: str = "console") -> int:
+    """Audit a change to the group chats bound to a role (gate/chatroles.py; made by the caller through the store):
+    before/after are {"chats": [Telegram chat ids]}."""
+    with _lock:
+        db = _connect()
+        try:
+            with db:
+                return _audit(db, "binding:role", target("role", role), before, after, by)
+        finally:
+            db.close()
+
+
 def history(limit: int = 100, target_filter: str = "") -> List[Dict[str, Any]]:
     """The newest audit rows first."""
     if _stamp()[1] < 0:

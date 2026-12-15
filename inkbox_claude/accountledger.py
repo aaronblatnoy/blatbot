@@ -29,6 +29,13 @@ Two lists come out of one sweep:
                                 Adding a person to the role is the only step to include their chats.
                                 Nothing else on the account is written to memory.
 
+  a bound chat                  Rule (2026-12-15): a group chat the owner bound to a role (gate/chatroles.py). Its
+                                member list is read every sweep (never the six-hour cache) and kept under
+                                state["bound"] with the time of the last good read; the chat is written to the brain
+                                like a team's chat, its access entry marked "bound" (read by who is in it now). A member
+                                with no person record gets one (their Telegram name and id, Store.index_person: never a
+                                role). Binding a chat is the owner's own step; a team's chat is never bound by this.
+
 Channels and bots are never read.
 
 Who reads it: each episode is named tgacct-<chat>-<first id>-<last id> and labelled "access
@@ -141,12 +148,17 @@ def save_state(state: Dict[str, Any], path: Optional[Path] = None) -> None:
 
 # --- who is on the team, which chats are theirs ------------------------------------------------
 
+def _held(p: Dict[str, Any]) -> Set[str]:
+    """The roles a person holds: by hand (the role field may list several, comma-separated) and through a bound chat."""
+    held = {r.strip().lower() for r in str(p.get("role") or "").split(",") if r.strip()}
+    return held | {str(r).strip().lower() for r in p.get("chat_roles") or [] if str(r).strip()}
+
+
 def role_telegram_ids(people: Iterable[Dict[str, Any]], wanted: Set[str]) -> Set[int]:
-    """Telegram user ids of the people holding one of the wanted roles (a person's role field
-    may list several, comma-separated)."""
+    """Telegram user ids of the people holding one of the wanted roles."""
     out: Set[int] = set()
     for p in people or []:
-        held = {r.strip().lower() for r in str(p.get("role") or "").split(",") if r.strip()}
+        held = _held(p)
         if not held & wanted:
             continue
         for c in p.get("contacts") or []:
@@ -205,13 +217,48 @@ def team_select(dialogs: List[Dict[str, Any]], members: Dict[str, List[int]], an
     return chosen
 
 
-def access_list(chosen: List[Dict[str, Any]], members: Dict[str, List[int]], team: str = TEAM) -> Dict[str, Any]:
-    """state["access"]: each team chat with who was in it (a direct chat: the other person)."""
+def access_list(chosen: List[Dict[str, Any]], members: Dict[str, List[int]], team: str = TEAM,
+                bound: Iterable[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """state["access"]: each team chat with who was in it (a direct chat: the other person), and each bound chat that
+    is not a team chat, marked "bound" (gate/brainaccess.py reads who is in it now, not these members)."""
     out = {}
     for d in chosen:
         ids = [int(d["id"])] if d.get("kind") == "dm" else [int(i) for i in members.get(str(d["id"])) or []]
         out[str(d["id"])] = {"team": team, "members": sorted(set(ids)), "title": d.get("title") or ""}
+    for d in bound:
+        if str(d["id"]) in out:
+            out[str(d["id"])]["bound"] = True
+            continue
+        out[str(d["id"])] = {"team": "", "members": [], "title": d.get("title") or "", "bound": True}
     return out
+
+
+def bound_dialogs(dialogs: List[Dict[str, Any]], bound: Dict[str, str]) -> List[Dict[str, Any]]:
+    """The bound chats among the dialogs (a bound chat the listing did not show is left out: nothing to read)."""
+    from .gate import chatroles
+    want = {chatroles.norm_chat(c) for c in bound}
+    return [d for d in dialogs if d.get("kind") == "group" and chatroles.norm_chat(d.get("id")) in want
+            and not excluded(d.get("title") or "")]
+
+
+def keep_bound_lists(state: Dict[str, Any], listing: Dict[str, Any], bound: Dict[str, str], now: float) -> None:
+    """state["bound"]: each bound chat's member list, names and the time of its last good read. A failed read keeps
+    the last list and its old time, so it ages out (gate/chatroles.py STALE_S); an unbound chat is dropped."""
+    from .gate import chatroles
+    kept = state.setdefault("bound", {})
+    want = {chatroles.norm_chat(c): t for c, t in bound.items()}
+    for key in list(kept):
+        if key not in want:
+            del kept[key]
+    titles = {chatroles.norm_chat(d.get("id")): d.get("title") or "" for d in listing.get("dialogs") or []}
+    for key, title in want.items():
+        ids = (listing.get("members") or {}).get(key)
+        if ids is None:
+            continue
+        names = ((listing.get("names") or {}).get(key) or {})
+        kept[key] = {"ids": sorted({int(i) for i in ids}), "at": now, "title": titles.get(key) or title,
+                     "names": {str(k): (v.get("name") if isinstance(v, dict) else str(v or "")) for k, v in names.items()},
+                     "usernames": {str(k): v.get("username") or "" for k, v in names.items() if isinstance(v, dict)}}
 
 
 # --- transcripts -----------------------------------------------------------------------------
@@ -248,8 +295,9 @@ def chunks(messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     return out
 
 
-def episode(chat: Dict[str, Any], run: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """One run of messages as the body Graphiti's POST /messages takes; None when it has no text."""
+def episode(chat: Dict[str, Any], run: List[Dict[str, Any]], label: str = "") -> Optional[Dict[str, Any]]:
+    """One run of messages as the body Graphiti's POST /messages takes; None when it has no text. `label` is the
+    access text (default: the team's chat, members only)."""
     lines = [ln for ln in (_line(m) for m in run) if ln]
     if not lines:
         return None
@@ -262,7 +310,7 @@ def episode(chat: Dict[str, Any], run: List[Dict[str, Any]]) -> Optional[Dict[st
         "timestamp": datetime.fromtimestamp(float(run[0]["at"]), tz=timezone.utc).isoformat(),
         "name": f"tgacct-{chat['id']}-{run[0]['id']}-{run[-1]['id']}",
         "source_description": f"{OWNER_FIRST}'s own Telegram account, {where}, {day}; "
-                              + graphmem.brainaccess.label_text(f"team:{TEAM}, members of this chat"),
+                              + graphmem.brainaccess.label_text(label or f"team:{TEAM}, members of this chat"),
     }]}
 
 
@@ -272,24 +320,46 @@ _DIALOGS_SCRIPT = r"""
 import sys, json, asyncio, time
 import server
 
+def _name(p):
+    return " ".join(x for x in [getattr(p, "first_name", None), getattr(p, "last_name", None)] if x) \
+        or getattr(p, "username", None) or ""
+
 async def main():
     args = json.loads(sys.argv[1])
     fresh = set(str(x) for x in args.get("fresh") or [])
+    bound = set(str(x) for x in args.get("bound") or [])
     c = await server.client()
     me = await c.get_me()
-    out, members = [], {}
+    out, members, names = [], {}, {}
+
+    async def read_members(key, entity):
+        try:
+            ps = await c.get_participants(entity, limit=500)
+            people = [p for p in ps if not getattr(p, "bot", False) and p.id != me.id]
+            members[key] = [p.id for p in people]
+            if key in bound:
+                names[key] = {str(p.id): {"name": _name(p), "username": getattr(p, "username", None) or ""}
+                              for p in people}
+        except Exception as exc:
+            members[key] = None
+
     async for d in c.iter_dialogs(limit=int(args.get("limit") or 300)):
         kind = server._kind(d)
         top = getattr(d.message, "id", 0) or 0
         out.append({"id": d.id, "title": d.name or "", "kind": kind, "top_id": top,
                     "last_at": d.date.timestamp() if d.date else None})
-        if kind == "group" and str(d.id) not in fresh:
-            try:
-                ps = await c.get_participants(d.entity, limit=500)
-                members[str(d.id)] = [p.id for p in ps if not getattr(p, "bot", False) and p.id != me.id]
-            except Exception as exc:
-                members[str(d.id)] = None
-    print(json.dumps({"dialogs": out, "members": members}))
+        if kind == "group" and (str(d.id) not in fresh or str(d.id) in bound):
+            await read_members(str(d.id), d.entity)
+    for key in sorted(bound - {str(d["id"]) for d in out}):
+        # A bound chat beyond the newest dialogs is still read.
+        try:
+            ent = await c.get_entity(int(key))
+            out.append({"id": int(key), "title": getattr(ent, "title", "") or "", "kind": "group", "top_id": None,
+                        "last_at": None})
+            await read_members(key, ent)
+        except Exception as exc:
+            members[key] = None
+    print(json.dumps({"dialogs": out, "members": members, "names": names}))
 
 asyncio.run(main())
 """
@@ -430,7 +500,7 @@ class Reader:
     """What a sweep needs from the owner's account. Read-only by construction: listing dialogs and
     their members, and reading messages after an id. Tests substitute a fake."""
 
-    async def dialogs(self, fresh: List[str], limit: int) -> Dict[str, Any]:
+    async def dialogs(self, fresh: List[str], limit: int, bound: Iterable[str] = ()) -> Dict[str, Any]:
         raise NotImplementedError
 
     async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
@@ -459,8 +529,8 @@ class SubprocessReader(Reader):
             raise RuntimeError("the Telegram reader is not the subprocess transport")
         return t
 
-    async def dialogs(self, fresh: List[str], limit: int) -> Dict[str, Any]:
-        return await self._transport()._run(_DIALOGS_SCRIPT, {"fresh": fresh, "limit": limit},
+    async def dialogs(self, fresh: List[str], limit: int, bound: Iterable[str] = ()) -> Dict[str, Any]:
+        return await self._transport()._run(_DIALOGS_SCRIPT, {"fresh": fresh, "limit": limit, "bound": list(bound)},
                                             timeout=SUBPROCESS_TIMEOUT)
 
     async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
@@ -533,11 +603,12 @@ def _post(payload: Dict[str, Any]) -> bool:
 
 async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, Any],
                 post: Callable[[Dict[str, Any]], bool] = _post, now: Optional[float] = None,
-                manager: Any = None, team_people: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Read what is new in every team chat and write it. Mutates and returns `state`; the
+                manager: Any = None, team_people: Optional[List[Dict[str, Any]]] = None,
+                bound: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Read what is new in every team chat and every bound chat and write it. Mutates and returns `state`; the
     returned dict also carries this sweep's counts under "last". team_people are the people
     holding the brain team's grant (Store.team_people); left out, the people whose role is
-    named TEAM."""
+    named TEAM. bound is the bound group chats (Store.bound_chats: chat id -> title)."""
     now = time.time() if now is None else now
     if graphmem.backend() == graphmem.TEAM_BRAIN:
         return state
@@ -545,27 +616,36 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
         state.setdefault('events_started_at', now)
     anchors = role_telegram_ids(people, roles())
     if team_people is None:
-        team_people = [p for p in people or []
-                       if TEAM in {r.strip().lower() for r in str(p.get("role") or "").split(",")}]
+        team_people = [p for p in people or [] if TEAM in _held(p)]
     team_anchors = telegram_ids(team_people)
+    bound = dict(bound or {})
     counts = {"chats": 0, "episodes": 0, "messages": 0, "errors": 0, "at": now}
     state["last"] = counts
-    if not anchors and not team_anchors:
+    if not bound:
+        state.pop("bound", None)
+    if not anchors and not team_anchors and not bound:
         state["access"] = {}
         return state
     fresh = [k for k, v in (state.get("members") or {}).items()
              if isinstance(v, dict) and v.get("ids") is not None and now - float(v.get("at") or 0) < MEMBERS_TTL]
-    listing = await reader.dialogs(fresh, DIALOG_LIMIT)
+    # A reader that knows no bound chats (an older fake) is asked the old way.
+    listing = (await reader.dialogs(fresh, DIALOG_LIMIT, bound=sorted(bound)) if bound
+               else await reader.dialogs(fresh, DIALOG_LIMIT))
     for k, ids in (listing.get("members") or {}).items():
         if ids is not None:
             state["members"][str(k)] = {"ids": [int(i) for i in ids], "at": now}
+    if bound:
+        keep_bound_lists(state, listing, bound, now)
     members = {k: v.get("ids") or [] for k, v in state["members"].items() if isinstance(v, dict)}
     dialogs = list(listing.get("dialogs") or [])
     _team, chosen = select(dialogs, members, anchors)
     brain = team_select(dialogs, members, team_anchors)
+    bound_chats = bound_dialogs(dialogs, bound)
     # Written before anything else, so reads follow the role at once (gate/brainaccess.py).
-    state["access"] = access_list(brain, members)
+    state["access"] = access_list(brain, members, bound=bound_chats)
     graphmem.brainaccess.clear_cache()
+    team_ids = {str(d["id"]) for d in brain}
+    brain = brain + [d for d in bound_chats if str(d["id"]) not in team_ids]
     if manager is not None:
         try:
             await _events(manager, reader, state, chosen, now)
@@ -594,10 +674,11 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
             state["cursors"][key] = max(after, int(d["top_id"]))
             continue
         written = 0
+        label = "" if key in team_ids else "bound chat, members of this chat"
         for run in chunks(msgs):
             if budget <= 0 or written >= MAX_EPISODES_PER_CHAT:
                 break
-            ep = episode(d, run)
+            ep = episode(d, run, label)
             if ep is not None:
                 try:
                     ok = await asyncio.to_thread(post, ep)
@@ -612,6 +693,34 @@ async def sweep(people: List[Dict[str, Any]], reader: Reader, state: Dict[str, A
             counts["messages"] += len(run)
             state["cursors"][key] = int(run[-1]["id"])
     return state
+
+
+def people_for_members(store: Any, state: Dict[str, Any], now: Optional[float] = None) -> int:
+    """A member of a bound chat with no person record gets one: their Telegram name and id (Store.index_person, which
+    never gives a role or a scope and never touches the owner). Only from a list still good (chatroles.fresh). The
+    number of records made."""
+    from .gate import chatroles
+    made = 0
+    for chat, v in (state.get("bound") or {}).items():
+        if not isinstance(v, dict) or not chatroles.fresh(v, now):
+            continue
+        names = v.get("names") or {}
+        users = v.get("usernames") or {}
+        for tg in v.get("ids") or []:
+            tg = str(tg)
+            try:
+                held, pid = store.owner_of_key("telegram", tg)
+                if held and pid:
+                    continue
+                handles = [("telegram", tg)]
+                if users.get(tg):
+                    handles.append(("telegram_username", "@" + str(users[tg]).lstrip("@")))
+                res = store.index_person(display=str(names.get(tg) or ""), handles=handles,
+                                         met_in=str(v.get("title") or "a Telegram group"))
+                made += res.get("action") == "added"
+            except Exception as exc:  # noqa: BLE001 - one member never stops the others
+                logger.warning("[account-ledger] could not record a bound chat member (%s)", type(exc).__name__)
+    return made
 
 
 async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None, manager: Any = None) -> None:
@@ -629,13 +738,18 @@ async def run(store_fn: Callable[[], Any], reader: Optional[Reader] = None, mana
             if store is not None and enabled():
                 people = await asyncio.to_thread(store.list_people)
                 team_people = await asyncio.to_thread(store.team_people, TEAM)
+                bound = await asyncio.to_thread(store.bound_chats)
                 state = load_state()
                 if manager is not None and 'events_started_at' not in state:
                     state['events_started_at'] = time.time()
                     save_state(state)
-                await sweep(people, reader, state, manager=manager, team_people=team_people)
+                await sweep(people, reader, state, manager=manager, team_people=team_people, bound=bound)
                 save_state(state)
                 graphmem.brainaccess.clear_cache()
+                if bound:
+                    made = await asyncio.to_thread(people_for_members, store, state)
+                    if made:
+                        logger.info("[account-ledger] %d person record(s) made for bound chat members", made)
                 c = state.get("last") or {}
                 logger.info("[account-ledger] sweep: %d chat(s) with news, %d episode(s), %d message(s), %d error(s)",
                             c.get("chats", 0), c.get("episodes", 0), c.get("messages", 0), c.get("errors", 0))

@@ -105,6 +105,11 @@ _PATTERNS: List[Any] = [(a, re.compile(p, re.I)) for a, p in [
     ("schedule_report", r"^(?P<how>report every (?:time|run)|only report changes) (?:for|on) (?:the )?(?P<target>.+?)(?: schedule| job)?$"),
     ("role_notes", r"^set (?:the )?(?P<role>.+?) role'?s? notes? (?:access )?to (?P<level>none|nothing|all|everything)$"),
     ("role_memory", r"^set (?:the )?(?P<role>.+?) role'?s? memory (?:access )?to (?P<level>own|their own|own chats|groups|group chats|all|everything)$"),
+    # A role bound to a group chat (gate/chatroles.py): a setting card, nothing changes until he taps.
+    ("role_bind", r"^(?:anyone|anybody|everyone|everybody|whoever is) in (?:the )?(?P<group>.+?) (?:is|are|gets?|has|have|holds?) "
+                  r"(?:automatically |always )?(?:the |an? )?(?P<role>.+?)(?: role)?(?: automatically)?$"),
+    ("role_bind", r"^bind (?:the )?(?P<role>.+?) role to (?:the )?(?P<group>.+?)(?: group| chat| group ?chat)?$"),
+    ("role_unbind", r"^unbind (?:the )?(?P<role>.+?) role from (?:the )?(?P<group>.+?)(?: group| chat| group ?chat)?$"),
     ("group_role", r"^add everyone in (?P<group>.+?) to (?:be )?(?:the |an? )?(?P<role>.+?)(?: role)?$"),
     ("group_role", r"^make everyone in (?P<group>.+?) (?:an?|the) (?P<role>.+?)(?: role)?$"),
     ("group_role", r"^give everyone in (?P<group>.+?) (?:the|an?) (?P<role>.+?) role$"),
@@ -226,6 +231,14 @@ def match(text: str, store: Any) -> Optional[Dict[str, Any]]:
             if found is None:
                 continue
             return {"action": "schedule_do", "sact": {"run": "run_now", "fix": "repair"}.get(sact, sact), "target": g.get("target")}
+        if action in ("role_bind", "role_unbind"):
+            from . import chatroles
+            group = store.find_group_chat_by_name(re.sub(r"\s+(?:group ?chat|group|chat)$", "", g["group"].strip(), flags=re.I)) \
+                or store.find_group_chat_by_name(g["group"])
+            role = accesscmd.resolve_role(store, g["role"])
+            if group is None or role is None or not chatroles.norm_chat(group.get("chat_id")):
+                continue
+            return {"action": action, "group": group, "role": role}
         if action == "group_role":
             group = store.find_group_chat_by_name(g["group"])
             role = accesscmd.resolve_role(store, g["role"])
@@ -1048,6 +1061,8 @@ async def handle(ctx: Any, cmd: Dict[str, Any]) -> str:
         return guide_for(cmd.get("area") or "overview", store, getattr(ctx, "manager", None))
     sync_actions = {
         "group_role": lambda: group_role(ctx, cmd["group"], cmd["role"]),
+        "role_bind": lambda: wording.COMMANDER_NOT_FROM_CHAT if cmd["role"] == accesscmd.COMMANDER_ROLE else "",
+        "role_unbind": lambda: wording.COMMANDER_NOT_FROM_CHAT if cmd["role"] == accesscmd.COMMANDER_ROLE else "",
         "role_rename": lambda: role_rename(store, cmd.get("role") or "", cmd.get("name") or ""),
         "role_delete": lambda: role_delete(ctx, cmd.get("role") or ""),
         "role_add": lambda: role_scopes(ctx, cmd.get("role") or "", cmd.get("abilities") or "", add=True),

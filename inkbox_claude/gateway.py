@@ -2291,6 +2291,8 @@ class InkboxGateway:
         if u.get("is_bot") or not u.get("from_id"):
             return
         self._note_telegram_identity(u.get("from_id"), u.get("username"), u.get("name"))
+        if u.get("is_group"):
+            self._note_chat_seen(u.get("chat_id"), u.get("from_id"))
         handles = [("telegram", str(u["from_id"]))]
         if u.get("username"):
             handles.append(("telegram_username", "@" + str(u["username"])))
@@ -2308,6 +2310,18 @@ class InkboxGateway:
         except Exception:
             logger.debug("[bridge] could not keep a Telegram identity", exc_info=True)
 
+    def _note_chat_seen(self, chat_id: Any, tg_id: Any) -> None:
+        """The bot heard this person in a group: if the group is bound to a role, they are in it now
+        (gate/chatroles.py; the bot's own view only adds). Never raises."""
+        store = getattr(self.sessions, "store", None) if self.sessions else None
+        note = getattr(store, "note_chat_seen", None)
+        if note is None:
+            return
+        try:
+            note(chat_id, tg_id)
+        except Exception:
+            logger.debug("[bridge] could not note a bound chat member", exc_info=True)
+
     def _index_telegram_members(self, joined: Dict[str, Any]) -> None:
         """New members of a group Blatbot is in: each gets a People record. All of them
         arrive at once, so the owner hears about them in one text."""
@@ -2320,6 +2334,7 @@ class InkboxGateway:
             if m.get("is_bot") or not m.get("id") or m["id"] == owner:
                 continue
             self._note_telegram_identity(m.get("id"), m.get("username"), m.get("name"))
+            self._note_chat_seen(joined.get("chat_id"), m.get("id"))
             handles = [("telegram", m["id"])]
             if m.get("username"):
                 handles.append(("telegram_username", "@" + m["username"]))
