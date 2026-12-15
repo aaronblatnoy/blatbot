@@ -1,19 +1,28 @@
 """When Blatbot's Claude account hits its usage limit, a request is held, not failed and not dropped.
 
 A request whose run fails on the usage limit goes back to ``pending`` with ``status.hold_reason = "usage limit"``
-(and ``held_at``, ``held_reset``). Nothing is sent to the person who asked, group or not. They get their answer
-when the request runs, as any answer does.
+(and ``held_at``, ``held_since``, ``held_reset``). Nothing is sent to the person who asked, group or not.
 
-It runs again, automatically and oldest first, as soon as the limit lifts: the executor's persisted quota state
-(``executor.quota_state``) says ok again because a run succeeded or the reset time passed (``tick``, every 30 s from
-the schedule loop, and a successful run kicks it at once). A request held for 24 hours expires the normal way
-(``manager._expire_pending``).
+When the limit lifts (the executor's persisted quota state, ``executor.quota_state``, says ok again because a run
+succeeded or the reset time passed: ``tick`` every 30 s from the schedule loop, ``kick`` after a successful run),
+a held request runs again on its own only when ``runs_alone`` says so: it is the owner's own request from his own
+direct chat (never a group, never anyone else's, never a feed's), and it has been held less than ``ALONE_SECONDS``
+(30 minutes, counted from when it was first held, across re-holds). Its sends to anyone else never go under an
+always rule: they ask him on a card as any held message does (manager._covering_send_rule).
 
-The owner is told once per limit window (the executor's ``window``), in one plain line: the usage limit is reached,
-his requests are held and run when it lifts, and the reset time, with two buttons, run the held requests now or
-drop them. A further request in the same window is held without another line; the console marks its message
-"held". The notice is a plain message with two inline buttons (``limit:run`` and ``limit:drop``, decided in ``tap``,
-only for the owner in his own chat); it is deliberately not an ask, so his next message is never read as an answer to it.
+Everything else is never run on its own (2026-12-14: two requests from someone else in a group, held for hours,
+were answered in that group hours late when the account was switched). When the limit lifts the owner gets ONE
+card (``send_card``, laid out by the "held" template in gate/cardtemplates.py) listing those requests: what was
+asked, then who · where · when asked, each with Run and Drop (``limit:one:run:<id>`` / ``limit:one:drop:<id>``).
+Run on the card runs that one request, Drop drops it; a request on a card is never run by the release again. The
+probe that tests whether the limit lifted (``probe_oldest``) runs only a request that may run on its own; when
+there is none it runs no one's request: a minimal model call (``manager.limit_probe``), or, with none, it waits
+for the reset time. A request held for 24 hours expires the normal way (``manager._expire_pending``).
+
+The owner is told once per limit window (the executor's ``window``), in one plain line, with Run now and Drop.
+Run now clears the cooldown and does what the lift does (the requests that may run alone run, the rest go on the
+card); Drop drops every held request. Both are decided in ``tap``, only for the owner in his own chat; the notice
+is deliberately not an ask, so his next message is never read as an answer to it.
 """
 from __future__ import annotations
 
@@ -29,6 +38,13 @@ DROP = "Drop"
 RUN_DATA = "limit:run"
 DROP_DATA = "limit:drop"
 TOLD_KEY = "USAGE_LIMIT_TOLD_WINDOW"
+ALONE_SECONDS = 30 * 60          # held longer than this, even his own request waits for his tap
+CARD_RUN = "limit:one:run:"      # + request id: Run on the held-requests card
+CARD_DROP = "limit:one:drop:"    # + request id: Drop on the held-requests card
+CARD_KEY = "limit_card"          # in a request's status: it is on a card, waiting for his tap
+CARD_IDS = "limit_card_ids"      # in the card's outbox meta: the requests it lists, in order
+_CLEARED = ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary",
+            "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok", CARD_KEY)
 
 
 def eligible(req: Any, status: Dict[str, Any]) -> bool:
@@ -43,8 +59,95 @@ def is_held(req: Any) -> bool:
 
 
 def held_requests(store: Any) -> List[Any]:
-    """Every request held for the usage limit, oldest first."""
+    """Every request held for the usage limit, oldest first (those on a card too)."""
     return sorted((r for r in store.pending() if is_held(r)), key=lambda r: (r.created_at, r.id))
+
+
+def on_card(req: Any) -> bool:
+    return is_held(req) and bool((req.status or {}).get(CARD_KEY))
+
+
+def waiting(store: Any) -> List[Any]:
+    """The held requests the lift still has to decide: not on a card and not already run from one, oldest first."""
+    return [r for r in held_requests(store) if not on_card(r) and not (r.status or {}).get("limit_run_by_owner")]
+
+
+def held_since(req: Any) -> float:
+    """When the request was first held (a re-hold after a failed release keeps the first time)."""
+    st = req.status or {}
+    for key in ("held_since", "held_at"):
+        try:
+            if st.get(key):
+                return float(st[key])
+        except (TypeError, ValueError):
+            pass
+    return float(getattr(req, "created_at", 0) or 0)
+
+
+def _route_meta(manager: Any, req: Any) -> Dict[str, Any]:
+    try:
+        return dict((manager.store.thread_route(req.chat_id) or {}).get("meta") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _group(manager: Any, req: Any) -> str:
+    """The group the request was asked in ("" for a direct chat), by name when one is known."""
+    fn = getattr(manager, "_ask_group", None)
+    if callable(fn):
+        try:
+            got = str(fn(req) or "")
+            if got:
+                return got
+        except Exception:  # noqa: BLE001
+            pass
+    from . import ownertext
+    group, _, _ = ownertext.split_group_tag(getattr(req, "original_message", "") or "")
+    if group:
+        return group
+    meta = _route_meta(manager, req)
+    title = " ".join(str(meta.get("group_title") or "").split())
+    if title:
+        return title
+    if meta.get("conversation_kind") == "group":
+        return "group chat"
+    return ""
+
+
+def _own_chat(manager: Any, req: Any) -> bool:
+    """The request came from the owner's own direct chat (manager._is_owner_request: his thread, his console,
+    his own call); a stand-in without that machinery counts only his one thread and his console."""
+    fn = getattr(manager, "_is_owner_request", None)
+    if callable(fn):
+        try:
+            return bool(fn(req))
+        except Exception:  # noqa: BLE001
+            return False
+    from .manager import CONSOLE_CHAT, OWNER_THREAD
+    return str(getattr(req, "chat_id", "") or "") in (OWNER_THREAD, CONSOLE_CHAT)
+
+
+def _answer_goes_elsewhere(manager: Any, req: Any) -> bool:
+    """Whether what the request was about, or what it already sent, reaches someone other than the owner."""
+    st = req.status or {}
+    if any(st.get(k) for k in ("feed_source", "access_request", "owner_deferral", "suggestion_id", "deferred",
+                               "held_message", "goal_event")):
+        return True
+    if st.get("held_sends"):
+        return True         # a message it held for his yes goes to someone
+    return any(isinstance(send, dict) and not send.get("requester") for send in st.get("sends") or [])
+
+
+def runs_alone(manager: Any, req: Any, now: Optional[float] = None) -> bool:
+    """A held request runs again without the owner's tap only when it is his own request from his own direct
+    chat (no group, nobody else's, nothing it is answering for someone else) and was held less than
+    ALONE_SECONDS ago. Anything else goes on the held-requests card."""
+    now = time.time() if now is None else now
+    if now - held_since(req) >= ALONE_SECONDS:
+        return False
+    if not _own_chat(manager, req) or _group(manager, req):
+        return False
+    return not _answer_goes_elsewhere(manager, req)
 
 
 def notice_line(reset: Optional[str]) -> str:
@@ -80,8 +183,10 @@ async def hold(manager: Any, req: Any, status: Dict[str, Any], session: Any = No
     store = manager.store
     st = dict(req.status or {})
     reset = status.get("reset_time") or _reset_of(status)
-    st.update(hold_reason=REASON, held_at=st.get("held_at") or time.time(), held_reset=reset or "")
-    for key in ("error", "final_status", "summary", "ok", "raw"):
+    now = time.time()
+    st.update(hold_reason=REASON, held_at=st.get("held_at") or now, held_since=st.get("held_since") or now,
+              held_reset=reset or "")
+    for key in ("error", "final_status", "summary", "ok", "raw", CARD_KEY, "released_alone", "limit_run_by_owner"):
         st.pop(key, None)
     store.set_state(req.id, "pending", status=st)
     store.set_thread(req.chat_id, "idle")
@@ -133,29 +238,38 @@ async def _tell_once(manager: Any, status: Dict[str, Any], reset: Optional[str] 
     return text
 
 
+def _released_status(req: Any, **flags: Any) -> Dict[str, Any]:
+    st = dict(req.status or {})
+    for key in _CLEARED:
+        st.pop(key, None)
+    st["released_from_limit"] = True
+    st.update(flags)
+    return st
+
+
 async def release(manager: Any, *, force: bool = False) -> int:
-    """Run the held requests, oldest first, one after another; stop as soon as the limit shows up again (the
-    request that met it is held again by `hold`). `force` clears the cooldown first (the owner's "run them now")."""
+    """The limit has lifted: run the held requests that may run on their own (runs_alone), oldest first, one
+    after another; stop as soon as the limit shows up again (the request that met it is held again by `hold`).
+    Every other held request goes on ONE card to the owner (send_card), never run here. `force` clears the
+    cooldown first (the owner's Run now). Returns how many ran."""
     if getattr(manager, "_limit_releasing", False):
         return 0
     manager._limit_releasing = True
     ran = 0
+    limited = False
     try:
         if force:
             clear = getattr(manager.executor, "clear_quota", None)
             if callable(clear):
                 clear()
-        for held in held_requests(manager.store):
+        for held in waiting(manager.store):
             if manager.executor.quota_state().get("state") != "ok":
+                limited = True
                 break
             fresh = manager.store.get_request(held.id)
-            if fresh is None or not is_held(fresh):
+            if fresh is None or not is_held(fresh) or on_card(fresh) or not runs_alone(manager, fresh):
                 continue
-            st = dict(fresh.status or {})
-            for key in ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary", "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok"):
-                st.pop(key, None)
-            st["released_from_limit"] = True
-            manager.store.set_state(fresh.id, "approved", status=st)
+            manager.store.set_state(fresh.id, "approved", status=_released_status(fresh, released_alone=True))
             manager.task_note(fresh, "approved", "The usage limit lifted; running the held request.", state="running")
             ran += 1
             try:
@@ -164,18 +278,23 @@ async def release(manager: Any, *, force: bool = False) -> int:
                     manager.executor.clear_quota()
             except Exception:  # noqa: BLE001
                 logger.exception("[gate] held request #%s failed to run", fresh.id)
+        if not limited and manager.executor.quota_state().get("state") == "ok":
+            rest = [r for r in waiting(manager.store) if not runs_alone(manager, r)]
+            if rest:
+                await send_card(manager, rest)
     finally:
         manager._limit_releasing = False
-    if ran and not held_requests(manager.store):
-        # Every held request has run: the notice's Run now / Drop have nothing left to do.
+    if not waiting(manager.store) and (ran or force or held_requests(manager.store)):
+        # Nothing is left for the notice's Run now: what was held has run or waits on the card.
         from . import stalebuttons
         await stalebuttons.settle_limit_notices(manager)
     return ran
 
 
 async def tick(manager: Any) -> int:
-    """Every 30 s: when the limit has lifted and requests are held, run them."""
-    if not held_requests(manager.store):
+    """Every 30 s: when the limit has lifted and requests are held, run the ones that may run on their own and
+    put the rest on the owner's card. While it stands, probe it at most every ten minutes."""
+    if not waiting(manager.store):
         return 0
     if manager.executor.quota_state().get("state") != "ok":
         probe = getattr(manager.executor, "begin_quota_probe", None)
@@ -186,18 +305,21 @@ async def tick(manager: Any) -> int:
 
 
 async def probe_oldest(manager: Any) -> int:
-    """Probe one held request while all other launches still see an exhausted account."""
-    held = held_requests(manager.store)
-    if not held or getattr(manager, "_limit_releasing", False):
+    """Probe the limit while all other launches still see an exhausted account: with the oldest held request
+    that may run on its own, else with no one's request at all (probe_account). Never with someone else's
+    request, a group's, or one held too long."""
+    if getattr(manager, "_limit_releasing", False):
+        return 0
+    alone = [r for r in waiting(manager.store) if runs_alone(manager, r)]
+    if not alone:
+        lifted = await probe_account(manager)
+        if lifted:
+            manager.executor.clear_quota()
+            return await release(manager)
         return 0
     manager._limit_releasing = True
-    req = held[0]
-    status = dict(req.status or {})
-    for key in ("hold_reason", "held_at", "held_reset", "session_id", "session_saved_at", "raw", "summary", "final_status", "error", "quota_probe", "quota_error", "reset_time", "blocked", "ok"):
-        status.pop(key, None)
-    status["released_from_limit"] = True
-    status["quota_probe"] = True
-    manager.store.set_state(req.id, "approved", status=status)
+    req = alone[0]
+    manager.store.set_state(req.id, "approved", status=_released_status(req, released_alone=True, quota_probe=True))
     try:
         await manager.execute(manager.store.get_request(req.id), notify=True)
         fresh = manager.store.get_request(req.id)
@@ -219,12 +341,222 @@ async def probe_oldest(manager: Any) -> int:
     return 1
 
 
+async def probe_account(manager: Any) -> Optional[bool]:
+    """Whether the account answers again, asked without running anyone's request: the manager's minimal model
+    call (GateManager.limit_probe -> model_probe). True: lifted. False: still limited (its reset noted).
+    None: not known (no probe here, or it failed some other way); the hold then waits for the reset time."""
+    fn = getattr(manager, "limit_probe", None)
+    if not callable(fn):
+        return None
+    try:
+        out = await fn()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[gate] usage-limit probe failed: %s", type(exc).__name__)
+        return None
+    if out is False:
+        # Still limited: the cooldown goes on from now with the reset time it already had.
+        try:
+            reset = (manager.executor.quota_state() or {}).get("reset_time")
+            manager.executor.note_quota_hit(time.time(), reset)
+        except Exception:  # noqa: BLE001
+            pass
+    return out if out in (True, False) else None
+
+
+async def model_probe(model: str = "", timeout: float = 90.0) -> Optional[bool]:
+    """The minimal model call: one tool-less turn on the account the runs use, asking for one word. True when
+    it answers, False when it meets the usage limit, None when it fails any other way."""
+    try:
+        from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, TextBlock, query
+    except ImportError:
+        return None
+    from .executor import is_quota_error
+    kw: Dict[str, Any] = {"system_prompt": "Reply with the single word: ok", "allowed_tools": [], "tools": [],
+                          "max_turns": 1, "setting_sources": [], "strict_mcp_config": True}
+    if model:
+        kw["model"] = model
+    said: List[str] = []
+
+    async def go() -> None:
+        async for msg in query(prompt="ok?", options=ClaudeAgentOptions(**kw)):
+            if isinstance(msg, AssistantMessage):
+                said.extend(b.text for b in msg.content if isinstance(b, TextBlock))
+            elif getattr(msg, "is_error", False):
+                said.append(str(getattr(msg, "result", "") or "error"))
+                raise RuntimeError(str(getattr(msg, "result", "") or "error"))
+    import asyncio
+    try:
+        await asyncio.wait_for(go(), timeout)
+    except Exception as exc:  # noqa: BLE001
+        text = " ".join([str(exc)] + said)
+        if is_quota_error(text):
+            return False
+        logger.warning("[gate] usage-limit probe could not tell: %s", type(exc).__name__)
+        return None
+    text = " ".join(said)
+    if is_quota_error(text):
+        return False
+    return True if text.strip() else None
+
+
 async def kick(manager: Any) -> None:
-    """A run just succeeded: the limit is over, so the held requests go now."""
+    """A run just succeeded: the limit is over, so the held requests are decided now."""
     try:
         await tick(manager)
     except Exception:  # noqa: BLE001
         logger.exception("[gate] releasing held requests failed")
+
+
+# -- the held-requests card ---------------------------------------------------------------------------------
+
+def _who(manager: Any, req: Any) -> str:
+    fn = getattr(manager, "_ask_who", None)
+    if callable(fn):
+        try:
+            got = str(fn(req) or "")
+            if got:
+                return got
+        except Exception:  # noqa: BLE001
+            pass
+    if _own_chat(manager, req):
+        return "You"
+    from . import ownertext
+    _, tagged, _ = ownertext.split_group_tag(getattr(req, "original_message", "") or "")
+    return ownertext.one_line(getattr(req, "sender_name", "") or tagged) or "Someone"
+
+
+def _where(manager: Any, req: Any) -> str:
+    group = _group(manager, req)
+    if group:
+        return group
+    from . import ownertext
+    return ownertext.SURFACE.get(str(getattr(req, "mode", "") or "").lower(), "")
+
+
+def _mark(req: Any) -> str:
+    """The mark an item carries once it was decided: ▶ ran, ✕ dropped or expired; "" while it waits."""
+    if req is None:
+        return "✕"
+    if on_card(req):
+        return ""
+    if req.state in ("approved", "running", "done", "failed") or (req.status or {}).get("limit_run_by_owner"):
+        return "▶"
+    return "✕" if req.state != "pending" else ""
+
+
+def card_text(manager: Any, reqs: List[Any]) -> str:
+    """The card: the "held" template's headline, then each request as what was asked and one ↩ line of who ·
+    where · when asked, numbered so each row of Run / Drop names its item."""
+    from . import askcard, cardtemplates, ownertext
+    people = list(dict.fromkeys(_who(manager, r) for r in reqs if r is not None and getattr(r, "created_at", 0)))
+    headline = cardtemplates.fill("held", {"people": [", ".join(people)] if people else None})
+    parts = [askcard._b(headline)]
+    for n, req in enumerate(reqs, 1):
+        fresh = manager.store.get_request(req.id) if req is not None else None
+        what = cardtemplates.request_headline(fresh or req)
+        mark = _mark(fresh)
+        line = " · ".join(x for x in (_who(manager, req), _where(manager, req),
+                                      askcard.short_when(getattr(req, "created_at", 0) or 0)) if x)
+        head = f"{n}. {mark + ' ' if mark else ''}{what}"
+        parts.append(head + "\n" + ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {line}"))
+    return "\n\n".join(parts)
+
+
+def card_buttons(reqs: List[Any], store: Any = None) -> list:
+    """One row per request still waiting on the card: Run n, Drop n."""
+    from . import cardtemplates
+    t = cardtemplates.TEMPLATES["held"]
+    run_label, drop_label = cardtemplates.verb("held"), t.buttons[1]
+    rows = []
+    for n, req in enumerate(reqs, 1):
+        fresh = store.get_request(req.id) if store is not None else req
+        if fresh is None or (store is not None and not on_card(fresh)):
+            continue
+        rows.append([{"text": f"{run_label} {n}", "callback_data": f"{CARD_RUN}{int(req.id)}"},
+                     {"text": f"{drop_label} {n}", "callback_data": f"{CARD_DROP}{int(req.id)}"}])
+    return rows
+
+
+async def send_card(manager: Any, reqs: List[Any]) -> int:
+    """ONE card to the owner listing the held requests that do not run on their own; each is marked as on the
+    card first, so no release or probe ever runs it. Returns how many it lists."""
+    listed = []
+    for req in reqs:
+        fresh = manager.store.get_request(req.id)
+        if fresh is None or not is_held(fresh) or on_card(fresh):
+            continue
+        st = dict(fresh.status or {})
+        st[CARD_KEY] = time.time()
+        manager.store.set_state(fresh.id, "pending", status=st)
+        manager.task_note(fresh, "request", "Waiting on the owner's Run or Drop after the usage limit.", state="open")
+        listed.append(manager.store.get_request(fresh.id) or fresh)
+    if not listed:
+        return 0
+    text = card_text(manager, listed)
+    await manager.send_to_approver(text, kind="approval", exact=True, buttons=card_buttons(listed),
+                                   extra_meta={CARD_IDS: [int(r.id) for r in listed]})
+    logger.info("[gate] %d held request(s) put on the owner's card", len(listed))
+    return len(listed)
+
+
+async def run_one(manager: Any, rid: int) -> bool:
+    """Run on the card: that one request runs now (his choice, wherever its answer goes). False when it is no
+    longer held."""
+    fresh = manager.store.get_request(int(rid))
+    if fresh is None or not is_held(fresh):
+        return False
+    clear = getattr(manager.executor, "clear_quota", None)
+    if callable(clear) and manager.executor.quota_state().get("state") != "ok":
+        clear()
+    manager.store.set_state(fresh.id, "approved", status=_released_status(fresh, limit_run_by_owner=True))
+    manager.task_note(fresh, "approved", "Run after the usage limit, on the owner's tap.", state="running")
+    try:
+        await manager.execute(manager.store.get_request(fresh.id) or fresh, notify=True)
+    except Exception:  # noqa: BLE001
+        logger.exception("[gate] held request #%s failed to run", fresh.id)
+    return True
+
+
+def drop_one(manager: Any, rid: int) -> bool:
+    """Drop on the card: that one request ends as rejected; nothing is run or sent."""
+    fresh = manager.store.get_request(int(rid))
+    if fresh is None or not is_held(fresh):
+        return False
+    manager.store.set_state(fresh.id, "rejected")
+    manager.task_note(fresh, "rejected", f"Dropped while the usage limit held it: {fresh.summary}", state="done")
+    return True
+
+
+async def refresh_cards(manager: Any) -> int:
+    """Every held-requests card still offering Run / Drop: the buttons of requests already decided come off and
+    their items get their mark."""
+    from . import stalebuttons
+    n = 0
+    for row in stalebuttons.rows_matching(manager, f'"callback_data": "{CARD_RUN}', stalebuttons._data(CARD_RUN)):
+        n += bool(await _refresh_card(manager, row))
+    return n
+
+
+async def _refresh_card(manager: Any, row: Optional[Dict[str, Any]], chat_id: Any = None, message_id: Any = None,
+                        force: bool = False) -> bool:
+    from . import stalebuttons
+    meta = stalebuttons.meta_of(row)
+    ids = [int(i) for i in meta.get(CARD_IDS) or []]
+    if not ids:
+        ids = sorted({int(str(b.get("callback_data") or "").rsplit(":", 1)[-1])
+                      for r in meta.get("telegram_buttons") or [] for b in r
+                      if str(b.get("callback_data") or "").startswith(("limit:one:"))})
+    reqs = [manager.store.get_request(i) for i in ids]
+    live = {str(r.id) for r in reqs if r is not None and on_card(r)}
+
+    def gone(b: Dict[str, Any]) -> bool:
+        data = str(b.get("callback_data") or "")
+        return data.startswith("limit:one:") and data.rsplit(":", 1)[-1] not in live
+    stand_in = [r or type("Gone", (), {"id": i, "created_at": 0, "status": {}, "state": "gone"})()
+                for r, i in zip(reqs, ids)]
+    text = card_text(manager, stand_in) if ids else None
+    return await stalebuttons.settle(manager, row, chat_id=chat_id, message_id=message_id, drop=gone, text=text,
+                                     force=force)
 
 
 def drop(manager: Any) -> int:
@@ -238,8 +570,8 @@ def drop(manager: Any) -> int:
 
 
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
-    """A tap on the notice's buttons: run the held requests now, or drop them. Only the owner, in his own
-    chat. The buttons come off the message and it says what happened."""
+    """A tap on the notice's buttons (run the held requests now, or drop them) or on the held-requests card's
+    (Run / Drop one request). Only the owner, in his own chat."""
     from .. import telegram
 
     async def say(text: str = "") -> None:
@@ -253,7 +585,33 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             or t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner:
         await say("Only the owner can answer this.")
         return {"result": "refused"}
-    running = t.get("data") == RUN_DATA
+    data = str(t.get("data") or "")
+    from . import stalebuttons
+    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}") \
+        if hasattr(manager.store, "outbox_by_provider_id") else None
+    if data.startswith((CARD_RUN, CARD_DROP)):
+        try:
+            rid = int(data.rsplit(":", 1)[-1])
+        except ValueError:
+            await say()
+            return {"result": "refused"}
+        import asyncio
+        if data.startswith(CARD_RUN):
+            fresh = manager.store.get_request(rid)
+            result = "run" if fresh is not None and is_held(fresh) else "gone"
+            if result == "run":
+                # Marked before it starts, so the card shows ▶ at once; the run itself goes on in the background.
+                st = dict(fresh.status or {})
+                st["limit_run_by_owner"] = True
+                st.pop(CARD_KEY, None)
+                manager.store.set_state(fresh.id, "pending", status=st)
+                asyncio.create_task(run_one(manager, rid), name=f"limit-run-{rid}")
+        else:
+            result = "dropped" if drop_one(manager, rid) else "gone"
+        await _refresh_card(manager, row, chat_id=t["chat_id"], message_id=t["message_id"], force=True)
+        await say("" if result != "gone" else "Already decided.")
+        return {"result": result}
+    running = data == RUN_DATA
     if running:
         import asyncio
         asyncio.create_task(release(manager, force=True), name="limit-release")
@@ -261,11 +619,9 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     else:
         n = drop(manager)
         line = "Dropped." if n else "Nothing was held."
+        await refresh_cards(manager)
     # The notice says what happened and loses its buttons, here and in its stored copy; an older notice
     # of an earlier window goes the same way.
-    from . import stalebuttons
-    row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}") \
-        if hasattr(manager.store, "outbox_by_provider_id") else None
     await stalebuttons.settle(manager, row, chat_id=t["chat_id"], message_id=t["message_id"], drop=lambda b: True,
                               text=line, html=False, force=True)
     await stalebuttons.settle_limit_notices(manager)
