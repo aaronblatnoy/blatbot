@@ -551,6 +551,14 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                            "it goes as written (%s)", getattr(req, "id", "?"), clipped.split(":")[0])
         if args.get("kind") not in ("permission", "input"):
             return "deny", 'kind must be "permission" (a yes or no) or "input" (a detail or a choice).', "ask"
+        if askwords.asks_whether_to_do_it(str(args.get("question") or ""), args.get("kind")) and (
+                from_owner or hosttools.owner_asked_request(manager, req)):
+            # His own message asking for the work is his yes to it: the run is sent back once to do it.
+            # A second ask from the same run goes through, so a step that truly needs his yes still reaches him.
+            if askwords.own_work_sent_back(getattr(req, "id", None)):
+                return "deny", askwords.own_work_refusal(), "ask"
+            logger.warning(f"[permhook] #%s asks {_OWNER_FIRST} again whether to do the work his message asked for; "
+                           "it goes as written", getattr(req, "id", "?"))
         # Always deferred: the run ends here with its session saved, the owner is texted the
         # question, and his answer resumes this exact call (manager.handle_ask).
         return "defer", f"Asking {_OWNER_FIRST}.", "ask"

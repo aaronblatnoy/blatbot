@@ -1972,12 +1972,16 @@ def option_rows(rid: int, options: Any) -> list:
 
 
 def options_of(req: Any) -> list:
-    """The answers a run offered with its question, "" when it offered none."""
+    """The answers a run offered with its question, "" when it offered none. A yes-or-no question the run
+    gave no answers for (permission_question) is answered Yes or No, the same two handle_ask offers."""
     status = (getattr(req, "status", None) or {}) if req is not None else {}
     opts = (status.get("ask") or {}).get("options")
     if not isinstance(opts, list) and status.get("goal_ask"):
         opts = status.get("choices")          # a goal's one question keeps its answers here
-    return [str(o) for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
+    out = [str(o) for o in opts if str(o).strip()][:4] if isinstance(opts, list) else []
+    if not out and permission_question(req):
+        out = ["Yes", "No"]
+    return out
 
 
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
@@ -2342,6 +2346,21 @@ def _norm(text: str) -> str:
     return " ".join(telegram_visible(text).split()).rstrip(".…").casefold()
 
 
+def _keep_first_words(head: str, card: str, shown: str) -> str:
+    """A plain ask (no held call) laid out with nothing under its headline but the trigger line: when the
+    card's own first line said something the headline does not, that line stays as its words. No ask
+    reaches him as a bare headline over its buttons (2026-12-15: a question went out as only the request's
+    name, the question itself swapped out for that headline)."""
+    _, parts = _blocks(shown)
+    if any(ownertext.TRIGGER not in text for text, _ in parts):
+        return shown
+    first = _blocks(card)[0]
+    words = _norm(first)
+    if not words or words in _norm(head):
+        return shown
+    return _join(head, [(first, False)] + parts)
+
+
 def opened(head: str, card: str, *, dedupe: bool = True) -> str:
     """The card opened (iMessage, and More on a plain ask): the headline in place of the first line,
     then everything under it whole, the exact words and the trigger in full. A part that only
@@ -2595,6 +2614,8 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     if where != "telegram":
         return plain_quote(opened(head, open_, dedupe=held)), None, "", []
     shown = with_headline(head, rest)
+    if not held:
+        shown = _keep_first_words(head, rest, shown)
     if held:
         more = full
     else:
@@ -2787,7 +2808,7 @@ def full_text(text: str) -> str:
 def question_text(manager: Any, req: Any) -> str:
     """The card text for a run's open question: the manager's own wording of it (ask_question_text),
     else the question alone."""
-    q = open_question(req)
+    q = asked_question(req)
     if manager is not None and hasattr(manager, "ask_question_text"):
         try:
             return manager.ask_question_text(req, q)
@@ -2811,6 +2832,31 @@ def open_question(req: Any) -> str:
     status = getattr(req, "status", None) or {}
     q = (status.get("ask") or {}).get("question") or ((status.get("deferred") or {}).get("input") or {}).get("question")
     return " ".join(str(q or "").split())
+
+
+def permission_question(req: Any) -> bool:
+    """A run's own yes-or-no question to him (the ask tool, kind "permission"), with no held call it is about.
+    Its card is that question with its own answers as buttons, like any question (laid_out_as_question): on
+    2026-12-15 one went out as only the request's name over Allow / Skip, its question and its own two
+    answers nowhere on the card."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    ask = status.get("ask") or {}
+    return (ask.get("kind") == "permission" and bool(" ".join(str(ask.get("question") or "").split()))
+            and not (status.get("confirm") or {}).get("tool"))
+
+
+def laid_out_as_question(req: Any) -> bool:
+    """Whether the card for this ask is a question: its words are the question, its buttons the question's own
+    answers (render_card with answer=True). Every question a run asks him, yes-or-no ones included."""
+    return wants_words(req) or permission_question(req)
+
+
+def asked_question(req: Any) -> str:
+    """The question the card for this ask puts to him, whole; "" when it is not a question."""
+    q = open_question(req)
+    if q or not permission_question(req):
+        return q
+    return " ".join(str(((getattr(req, "status", None) or {}).get("ask") or {}).get("question") or "").split())
 
 
 def wants_words(req: Any) -> bool:
@@ -3176,7 +3222,7 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
     if not m or not owner or m.group(1) != owner:
         return {"error": "not a card in the owner's chat"}
     confirm = (req.status or {}).get("confirm") or {}
-    question = waits_on_answer(req)
+    question = waits_on_answer(req) or permission_question(req)
     if not confirm.get("tool") and not question:
         return {"error": "not a held write"}
     try:
@@ -3239,6 +3285,19 @@ async def _dry_render(manager: Any, rid: int, *, reader: Any = None) -> Dict[str
     if req is None:
         return {"error": "no such ask"}
     confirm = (req.status or {}).get("confirm") or {}
+    if laid_out_as_question(req) and asked_question(req):
+        # A run's question (yes-or-no ones included): the question, its own answers as buttons.
+        text = question_text(manager, req)
+        options = options_of(req)
+        later: List[str] = []
+        tg, markup, opened_text, follow = render_card(text, req.id, "telegram", edit=False, answer=True,
+                                                      options=options or None, req=req, manager=manager,
+                                                      more_follow=later)
+        im, _ = deliverable(text, req.id, "imessage", edit=False, answer=True, req=req, manager=manager)
+        return {"telegram": telegram.visible(tg), "telegram_html": telegram.to_html(tg), "buttons": markup,
+                "telegram_opened": telegram.visible(opened_text), "imessage": im, "options": options,
+                "telegram_follow": [telegram.visible(f) for f in follow],
+                "telegram_more_follow": [telegram.visible(f) for f in later]}
     if not confirm.get("tool"):
         return {"error": "not a held write"}
     if confirm.get("prepared"):
@@ -3286,7 +3345,7 @@ _WEB_TOOL_RE = re.compile(r"playwright|browser|puppeteer|(?:^|_)(?:click|navigat
 def card_kind(req: Any, d: Optional[Dict[str, Any]], tool: str) -> str:
     """What kind of ask a card is, in the console's words (CARD_KINDS)."""
     status = (getattr(req, "status", None) or {}) if req is not None else {}
-    if wants_words(req):
+    if laid_out_as_question(req):
         return "question"
     if status.get("access_request") or (status.get("ask") or {}).get("kind") == "permission" or \
             ((status.get("deferred") or {}).get("kind") == "access"):
@@ -3412,7 +3471,7 @@ async def _card_source(manager: Any, req: Any) -> Dict[str, Any]:
     status = req.status or {}
     held_call = status.get("confirm") or {}
     held = bool(held_call.get("tool"))
-    answer = wants_words(req)
+    answer = laid_out_as_question(req)
     always = False
     if held and not answer and not status.get("suggestion_id"):
         try:
@@ -3421,7 +3480,7 @@ async def _card_source(manager: Any, req: Any) -> Dict[str, Any]:
             always = False
     options: List[str] = []
     if answer:
-        text = question_text(manager, req) if open_question(req) else str(getattr(req, "prompt", "") or "")
+        text = question_text(manager, req) if asked_question(req) else str(getattr(req, "prompt", "") or "")
         options = options_of(req)
         text, lifted = lift_options(text)
         options = options or lifted
@@ -3503,7 +3562,7 @@ async def _card_view(manager: Any, req: Any) -> Dict[str, Any]:
         full = str(meta.get("card_more") or "")
         markup = meta.get("telegram_buttons") or []
         options = [str(o) for o in (meta.get("ask_options") or []) if str(o).strip()] or options_of(req)
-        answer = wants_words(req)
+        answer = laid_out_as_question(req)
         more_follow = [str(x) for x in (meta.get("card_more_follow") or [])]
     else:
         raise RuntimeError(f"no card for #{rid}")
@@ -3532,7 +3591,7 @@ async def _card_view(manager: Any, req: Any) -> Dict[str, Any]:
         "trigger": ({"mark": mark or "↩", "who": who, "where": str(trig.get("chat") or ""), "when": when,
                      "words": _verbatim(trig.get("words") or ""), "context": context} if trig else None),
         "conversation": _conversation(trig),
-        "question": open_question(req) if answer else "",
+        "question": asked_question(req) if answer else "",
         "answers": whole_options(req, options) if answer else [],
         "takes_words": bool(answer),
         "buttons": buttons_,

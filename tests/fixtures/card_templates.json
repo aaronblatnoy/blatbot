@@ -177,6 +177,28 @@
    "My own account"
   ]
  },
+ "yes-or-no question": {
+  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+  "buttons": [
+   "Yes, the shop",
+   "Not now"
+  ]
+ },
+ "yes-or-no question without answers": {
+  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+  "buttons": [
+   "Yes",
+   "No"
+  ]
+ },
+ "yes-or-no question on someone else's request": {
+  "telegram": "Sam Rivera\n\nShall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+  "buttons": [
+   "Yes, the shop",
+   "Not now",
+   "More"
+  ]
+ },
  "someone else's request": {
   "telegram": "Answer Sam Rivera — Add the hike photos\n\nI would drive.\n\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
   "buttons": [

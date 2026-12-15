@@ -96,10 +96,21 @@ WHERE_TO_REACH_DESCRIPTION = (
 )
 WHERE_TO_REACH_SCHEMA = {"type": "object", "required": ["person"], "properties": {
     "person": {"type": "string", "description": f"\"requester\", \"{_OWNER_FIRST.lower()}\", a person's name or a group chat's name"}}}
+# His own message asking for work is his yes to that work (2026-12-15: a run he asked to add filters stopped
+# to ask "Shall I make the filters?"). Handed to every run, in the ask tool's description and the run's endings.
+OWN_REQUEST_IS_HIS_YES = (
+    f"When {_OWNER_FIRST}'s own message asks for work, that message is his yes to it: do the work, never ask "
+    "whether to do it (\"Shall I make ...?\", \"Want me to start?\"). For code, that means change_code, which "
+    "opens a PR; only the merge waits for his yes, and he gets that ask on his own. Ask only when something is "
+    "truly undecided (which of two things he means, a choice only he can make: kind \"input\", with the "
+    "choices as options), or before a step his message did not ask for that goes out to others or cannot be "
+    "undone (a send, a merge, a delete, a payment), or when a tool's answer says the step needs his yes."
+)
 ASK_DESCRIPTION = (
     f"ASK {_OWNER_FIRST.upper()}. When an essential detail is missing, or a decision only {_OWNER_FIRST} can make is needed, ask him "
     "here instead of stopping with \"missing X\". kind \"input\" asks for a detail or a choice; kind "
     "\"permission\" asks a yes or no. The run pauses and continues with his answer as this tool's result. "
+    f"{OWN_REQUEST_IS_HIS_YES} "
     "For access to a system you were not given, use request_access instead. The question is one complete, "
     "natural sentence a capable assistant would say aloud (two only when it truly asks two things): a verb, "
     "what is needed and what for, people and things by name, to him as \"you\" (the chat or subject is added "

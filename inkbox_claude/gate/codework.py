@@ -65,7 +65,9 @@ GUIDANCE = (
     "it themselves or that someone with repo access should, and never ask where it lives: the coding agent "
     "finds that in the repo. When the change turns out to be data (a list entry, a database row, a role), "
     "change_code still carries it on to a held data change. After change_code, end with one short line that "
-    f"it is being made and {_OWNER_FIRST} will get one ask to approve it.")
+    f"it is being made and {_OWNER_FIRST} will get one ask to approve it. When {_OWNER_FIRST}'s own message asks for "
+    "the change, call change_code straight away: never ask him whether to make it, only the merge waits for "
+    "his yes.")
 
 
 def guidance(store: Any = None) -> str:
@@ -167,6 +169,28 @@ def offered(manager: Any, req: Any, from_owner: bool = False) -> bool:
     except Exception:
         logger.warning("[code] could not decide whether to offer change_code", exc_info=True)
         return False
+
+
+def names_guarded(manager: Any, request: Any) -> bool:
+    """Whether the work this request carries names the guarded word: its own message, the title of the task
+    it belongs to, or a message in that task's record from this chat. On 2026-12-15 a follow-up ("add finer
+    filters to the buyers tab") on a task titled for that app was refused for not naming it, and the run
+    stopped to ask whether to do the work."""
+    word = (_GUARDED_WORD or "").lower()
+    if not word:
+        return True
+    texts = [str(getattr(request, "original_message", "") or "")]
+    try:
+        store = manager.store
+        tid = store.task_id_for_request(int(request.id))
+        task = store.task_with_events(tid, limit=40, only_chat=str(getattr(request, "chat_id", "") or "")) if tid else None
+    except Exception:  # noqa: BLE001 - the message alone still decides
+        logger.debug("[code] #%s task not read for the guarded word", getattr(request, "id", "?"), exc_info=True)
+        task = None
+    if task:
+        texts.append(str(task.get("title") or ""))
+        texts += [str(e.get("text") or "") for e in task.get("events") or [] if e.get("kind") == "inbound"]
+    return any(word in t.lower() for t in texts)
 
 
 def patient_repo(slug: str) -> bool:
@@ -276,8 +300,11 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
     if patient_repo(slug):
         return "That repository may hold patient data and is never changed from here."
     owner, name = slug.split("/", 1)
-    if _GUARDED_WORD and _GUARDED_WORD in name.lower() and _GUARDED_WORD not in (request.original_message or "").lower():
-        return f"{_GUARDED_WORD.capitalize()} repos are changed only when the message names {_GUARDED_WORD.capitalize()}."
+    if _GUARDED_WORD and _GUARDED_WORD in name.lower() and not names_guarded(manager, request):
+        word = _GUARDED_WORD.capitalize()
+        return (f"{word} repos are changed only when the work names {word}, and neither this message nor the task "
+                f"it belongs to does. Ask {_OWNER_FIRST} which app he means in one short question (kind \"input\", the "
+                f"apps as options); never ask whether to do the work.")
     # What earlier coding runs found about where this app decides access: a change already known to
     # be data goes straight to the held data change; one known to live in another repo goes there.
     from . import handoff, learned

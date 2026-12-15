@@ -238,6 +238,59 @@ def sentence_sent_back(request_id: Optional[int]) -> bool:
     return True
 
 
+# A yes-or-no question on his own request that asks whether to do the work: his message already answered it
+# (2026-12-15: "for the buyers tab please add filters ..." was met with "Shall I make the finer Buyers tab
+# filters ...?" and nothing was made). A step that goes out to others or cannot be undone is still asked.
+_DO_IT_RE = re.compile(r"^(?:shall|should|can|may)\s+i\b|^(?:do|would)\s+you\s+(?:want|like)\s+me\s+to\b"
+                       r"|^want\s+me\s+to\b|^(?:is\s+it\s+)?(?:ok|okay|alright|fine)\s+(?:if\s+i|to|for\s+me\s+to)\b"
+                       r"|^(?:go\s+ahead|proceed)\b", re.I)
+_OUTWARD_RE = re.compile(r"\b(?:send|sent|email|text|message|reply|forward|post|publish|tweet|merge|deploy|release|"
+                         r"delete|remove|drop|erase|wipe|cancel|archive|revoke|pay|charge|buy|purchase|refund|"
+                         r"transfer|wire|book|invite|submit|share|sign|overwrite|reset|unsubscribe|close)"
+                         r"(?:s|es|ed|d|ing)?\b", re.I)
+OWN_WORK_RETRIES = 1    # a run is sent back this many times for asking whether to do what he asked
+_OWN_WORK_REFUSED: Dict[int, int] = {}
+
+
+def _question_body(question: str) -> str:
+    """The question's own sentence: no quoted words, tags or bold subject in front."""
+    body = _TAG_RE.sub(" ", _QUOTE_RE.sub(" ", str(question or "")))
+    if re.match(r"^\s*<b>", str(question or ""), re.I):
+        body = re.sub(r"^\s*[^.?!\n]{1,60}\.\s+(?=[A-Z])", "", body)
+    return " ".join(body.split())
+
+
+def asks_whether_to_do_it(question: str, kind: Any) -> bool:
+    """A yes-or-no question asking whether to go ahead with work ("Shall I make ...?", "Want me to start?")
+    that names no step going out to others or that cannot be undone (a send, a merge, a delete, a payment)."""
+    if kind != "permission":
+        return False
+    body = _question_body(question)
+    return bool(_DO_IT_RE.match(body)) and not _OUTWARD_RE.search(body)
+
+
+def own_work_sent_back(request_id: Optional[int]) -> bool:
+    """True while this run may still be sent back for asking whether to do what he asked (counts the call).
+    Past it the question goes through as written: a run that truly needs his yes still reaches him."""
+    if request_id is None:
+        return False
+    n = _OWN_WORK_REFUSED.get(int(request_id), 0)
+    if n >= OWN_WORK_RETRIES:
+        return False
+    if len(_OWN_WORK_REFUSED) > 500:
+        _OWN_WORK_REFUSED.clear()
+    _OWN_WORK_REFUSED[int(request_id)] = n + 1
+    return True
+
+
+def own_work_refusal() -> str:
+    """What a run is told when it asks him whether to do the work his own message asks for."""
+    return (f"Not asked. {_OWNER_FIRST}'s message already asks for this work, so it is his yes: do it now. For "
+            "code, call change_code; it opens a PR and only the merge waits for his yes. Ask only if something "
+            "is truly undecided (which of two things he means: kind \"input\", with the choices as options), or "
+            "if a tool's answer in this run said this step needs his yes; then ask again.")
+
+
 _SUBJECT_RES = (
     re.compile(r"\bReply to (.{1,40}?) on iMessage\b", re.I),
     re.compile(r"\bdraft(?:ing)? a reply (?:from my \w+ )?to (.{1,60}?)(?: \(chat\b|[.,]|$)", re.I),
