@@ -2385,6 +2385,18 @@ class Store:
             )
             self._db.commit()
 
+    def last_inbound_at(self, chat_ids: List[str]) -> Optional[float]:
+        """When the newest inbound message on any of these records arrived (epoch seconds), or None."""
+        ids = [str(c) for c in chat_ids if str(c or "")]
+        if not ids:
+            return None
+        marks = ",".join("?" for _ in ids)
+        with self._lock:
+            row = self._db.execute(f"SELECT MAX(created_at) AS at FROM messages WHERE kind='inbound' "
+                                   f"AND chat_id IN ({marks})", tuple(ids)).fetchone()
+        at = row["at"] if row is not None else None
+        return float(at) if at is not None else None
+
     def owner_threads(self) -> List[str]:
         """Every thread known to be the owner's, newest first."""
         with self._lock:

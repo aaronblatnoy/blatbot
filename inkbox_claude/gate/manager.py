@@ -5397,6 +5397,8 @@ class GateSessionManager:
             if any(status.get(k) for k in ("suggestion_id", "owner_deferral", "confirm_start", "held_message",
                                            "admin_hold", "access_request", "school", "ask", "goal_ask")):
                 return None
+            if (req.status or {}).get("released_alone") or status.get("released_alone"):
+                return None     # a held request the usage limit let run on its own never writes to anyone unasked
             deferred = status.get("deferred") or {}
             if deferred and deferred.get("kind") != "send":
                 return None
@@ -8382,6 +8384,12 @@ class GateSessionManager:
                 await self.flush_people_notices()
             except Exception:
                 logger.exception("people notice flush error")
+
+    async def limit_probe(self) -> Optional[bool]:
+        """Whether the account answers again after the usage limit, asked with no one's request: one minimal,
+        tool-less model call on the model the runs use (gate/limithold.py). True / False / None (not known)."""
+        from . import limithold
+        return await limithold.model_probe(str(getattr(self.executor, "model", "") or ""))
 
     async def _schedule_loop(self) -> None:
         while True:

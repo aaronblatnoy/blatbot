@@ -1899,7 +1899,27 @@ class InkboxGateway:
         if store is not None:
             from .gate import prepare
             report["prepared"] = prepare.health(store)
+        report["owner_quiet_s"] = self._owner_quiet_s()
         return web.json_response(report)
+
+    def _owner_quiet_s(self) -> Optional[int]:
+        """Seconds since the owner's last inbound message on any of his own chats (his thread, his console, his
+        own direct chats), so a deploy can wait until he is not using the bot. Only a number: no words, no ids.
+        None when nothing from him is on record."""
+        sessions = self.sessions
+        store = getattr(sessions, "store", None)
+        if store is None or not hasattr(store, "last_inbound_at"):
+            return None
+        try:
+            from .gate.manager import CONSOLE_CHAT, OWNER_THREAD
+            own = getattr(sessions, "_approver_chat_ids", None)
+            chats = set(own()) if callable(own) else set()
+            chats |= {OWNER_THREAD, CONSOLE_CHAT}
+            at = store.last_inbound_at(sorted(chats))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[gateway] owner quiet time unavailable: %s", type(exc).__name__)
+            return None
+        return None if at is None else max(0, int(time.time() - at))
 
     def _inbox_session(self, chat_id: str, mode: str, meta: Dict[str, Any]) -> Any:
         session = self.sessions.get(chat_id)

@@ -222,8 +222,10 @@ async def settle_which(manager: Any, ids: List[int], schedules: Optional[List[in
 async def settle_limit_notices(manager: Any, text: Optional[str] = None) -> int:
     """The usage-limit notices: Run now / Drop mean nothing once the held requests have run or been dropped,
     and only the newest notice should offer them."""
+    # Only the notice's own buttons: the held-requests card (limit:one:...) is settled per request.
+    notice = lambda meta, b: str(b.get("callback_data") or "") in ("limit:run", "limit:drop")  # noqa: E731
     n = 0
-    for row in rows_matching(manager, '"callback_data": "limit:', _data("limit:")):
+    for row in rows_matching(manager, '"callback_data": "limit:', notice):
         n += bool(await settle(manager, row, drop=lambda b: True, text=text))
     return n
 
