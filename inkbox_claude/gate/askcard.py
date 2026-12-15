@@ -550,6 +550,15 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
     if short == "react_message":
         return {"kind": "reaction", "who": _names(args.get("to")) or "their message", "fields": fields,
                 "content": str(args.get("emoji") or "")}
+    from . import tgphoto
+    if tool == tgphoto.TOOL:
+        # "Change the photo of <group> on Telegram", and which image (gate/tgphoto.py).
+        chat = str(args.get("chat") or "").strip()
+        group = "a Telegram group" if not chat or _is_chat_id(chat) else chat
+        image = str(args.get("image") or "").strip()
+        if image:
+            fields.append("to " + (image.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or "the linked image"))
+        return {"kind": "data change", "who": f"the photo of {group}", "fields": fields, "content": ""}
     return None
 
 

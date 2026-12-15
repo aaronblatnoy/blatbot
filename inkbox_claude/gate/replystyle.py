@@ -59,6 +59,15 @@ RULE = (
     f"Example:\n<b>{_EXAMPLE_HEADER}</b>\n\nThe first version is ready.\n\n"
     "• <b>Dana Ruiz</b> owns review.\n\n• Due <b>Dec 14, 9pm</b>.\n"
 )
+# No directions instead of the work (2026-12-14): asked to set a group's photo with no tool for it, a run wrote the
+# steps to do it in the app ("open the group, tap the title, Edit ..."). Nothing that stops a run is ever handed
+# back as instructions for the person to carry out; what was not done is said in one line, and the blocker goes in
+# the run's status, where it is kept open until a tool for it exists.
+NO_DIRECTIONS = (
+    "When something cannot be done with the tools you have, never tell the person how to do it themselves: no "
+    "steps, no menus, no where to tap or click, no 'you will need to'. Say in one plain line what was not done and "
+    "what stopped it. ")
+RULE = RULE + NO_DIRECTIONS
 # The ask rule (askwords.py) travels with the reply rule into every run prompt.
 from . import askwords as _askwords  # noqa: E402
 RULE = RULE + _askwords.RULE

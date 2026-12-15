@@ -280,6 +280,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    from . import tgphoto
+    if name == tgphoto.TOOL:
+        # A group's photo is a change every member sees: his yes first, unless his own request just now named
+        # the group and the image (gate/tgphoto.py). Never at once for proactive or background work.
+        return tgphoto.decide(req, args, manager=manager, from_owner=from_owner)
     from . import workactions
     if name == workactions.START_WORK:
         return "deny", "Internal prepared work is unavailable for this run.", "prepare"
@@ -446,6 +451,15 @@ def _asked_in_group(req: Any, manager: Any) -> bool:
     return meta.get("conversation_kind") == "group" or bool(meta.get("group_title"))
 
 
+def proactive(req: Any) -> bool:
+    """Work nobody asked for just now: a schedule, a feed or prepared item, a suggestion taken, a timer, a goal's
+    check or step. Read from the request alone."""
+    status = getattr(req, "status", None) or {}
+    if getattr(req, "schedule_id", None) or status.get("feed_source") or "prepare" in status:
+        return True
+    return any(status.get(k) for k in _PROACTIVE_KEYS)
+
+
 def marks_apply(req: Any, manager: Any, from_owner: bool) -> bool:
     """Whether the tools' own MCP marks (destructiveHint, readOnlyHint, recorded at sync: scopes.TOOL_HINTS) count
     for this run. The owner (2026-12-14: "Only others' and background"): a server's destructive mark holds a call
@@ -453,10 +467,7 @@ def marks_apply(req: Any, manager: Any, from_owner: bool) -> bool:
     background work (schedules, timers, goals, suggestions, feeds and prepared items); the owner's own request in
     his own chat runs exactly as it did before marks were read. Any doubt counts as others' work (marks apply)."""
     try:
-        if not owner_task(req, manager, from_owner):
-            return True
-        status = getattr(req, "status", None) or {}
-        if any(status.get(k) for k in _PROACTIVE_KEYS):
+        if not owner_task(req, manager, from_owner) or proactive(req):
             return True
         return _asked_in_group(req, manager)
     except Exception:  # noqa: BLE001 - who it is for unknown: the marks hold

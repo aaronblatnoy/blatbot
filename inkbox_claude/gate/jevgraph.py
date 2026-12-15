@@ -452,6 +452,13 @@ async def guard(state: AgentState, config: RunnableConfig) -> Dict[str, Any]:
         return {"outcome": "confirm", "batch": [], "error": "confirmation required",
                 "confirm": {"tool": choice, "args": args, "kind": "send",
                             "about": [who]}}
+    from . import tgphoto
+    if choice == tgphoto.TOOL and tgphoto.decide(req, args, manager=agent.manager,
+                                                 from_owner=_owner_asked(req))[0] != "allow":
+        # A group's photo, which every member sees: the same rule as the other engine (gate/tgphoto.py).
+        logger.info("jev graph: a group photo change waits for the owner's yes")
+        return {"outcome": "confirm", "batch": [], "error": "confirmation required",
+                "confirm": {"tool": choice, "args": args, "about": [str(args.get("chat") or "")]}}
     if ja.is_destructive(choice, args):
         about = ja._mentions(steps, args)
         if not about:
