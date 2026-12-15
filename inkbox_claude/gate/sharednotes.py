@@ -119,10 +119,27 @@ def ensure(store: Any) -> bool:
             store._db.executescript(SCHEMA_PG if getattr(store, "_is_pg", False) else SCHEMA)
             store._db.commit()
         store._shared_notes_ready = True
+        _reset_misread(store)
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("[shared-notes] tables could not be made (%s)", type(exc).__name__)
         return False
+
+
+def _reset_misread(store: Any) -> None:
+    """Once: links whose read failed only because the notes connection's rate-limit answer was taken for a broken
+    read (the first release asked the connection first for every link) are read again on the next pass, with their
+    tries back to none."""
+    try:
+        if meetingnotes.state_get(store, "shared_misread_reset"):
+            return
+        with store._lock:
+            store._db.execute("UPDATE shared_note_links SET status='pending', tries=0, next_try=0, reason='' "
+                              "WHERE status IN ('unread','gave_up') AND reason=?", ("the read failed (RuntimeError)",))
+            store._db.commit()
+        meetingnotes.state_set(store, "shared_misread_reset", time.time())
+    except Exception as exc:  # noqa: BLE001 - the links are then read at their own retry times
+        logger.warning("[shared-notes] could not reset misread links (%s)", type(exc).__name__)
 
 
 def _all(store: Any, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
@@ -453,31 +470,93 @@ def page_note(page: str, doc_id: str) -> Dict[str, Any]:
             "remote_updated": f"{panel.get('created_at') or ''}|{doc.get('ydoc_version') or ''}"}
 
 
-async def read(store: Any, link: str, now: float, call: Caller, fetch: Fetcher) -> Tuple[Dict[str, Any], str]:
-    """(note, route) for one link: the Granola connection when it can read the note, else the shared page.
-    Raises Unread with a reason, or any error (both retried later)."""
+class RateLimited(Unread):
+    """The notes connection refused the call for now (the account's rate limit)."""
+
+    def __init__(self, reason: str, wait: float):
+        super().__init__(reason)
+        self.wait = wait
+
+
+_RATE = re.compile(r'"code"\s*:\s*"rate_limit"|^\s*Rate limit reached', re.I | re.M)
+_RETRY_AFTER = re.compile(r'"retry_after_seconds"\s*:\s*(\d+)|Wait at least (\d+) seconds', re.I)
+OWN_MATCH_S = 3 * 3600.0                 # a page note and his own note of the same title this close are one meeting
+
+
+def rate_limited(text: str) -> Optional[float]:
+    """Seconds to wait when the notes connection's answer is its rate-limit refusal, else None."""
+    if not _RATE.search(text or ""):
+        return None
+    m = _RETRY_AFTER.search(text or "")
+    return float(next(g for g in m.groups() if g)) if m else 360.0
+
+
+def own_match(store: Any, note: Dict[str, Any]) -> Optional[str]:
+    """His own note (from his account) that a shared page shows: the same title, held within OWN_MATCH_S."""
+    title = " ".join(str(note.get("title") or "").split()).lower()
+    at = float(note.get("held_at") or 0)
+    if not title or not at:
+        return None
+    for r in _all(store, "SELECT note_id, title, held_at FROM meeting_notes WHERE held_at BETWEEN ? AND ?",
+                  (at - OWN_MATCH_S, at + OWN_MATCH_S)):
+        if str(r["note_id"]).startswith("not_") and " ".join(str(r["title"] or "").split()).lower() == title:
+            return str(r["note_id"])
+    return None
+
+
+async def read(store: Any, link: str, now: float, call: Caller, fetch: Fetcher,
+               tried: Optional[List[str]] = None) -> Tuple[Dict[str, Any], str]:
+    """(note, route) for one link. The shared page first: it needs no connection and has no rate limit. A page
+    that shows his own note maps to that note (route "own", note holds only its id). The Granola connection only
+    for a note id of his account's own shape, or when the page shows no note (it may be his own private note);
+    the connection is a free plan shared with the meetings feed (one call per six minutes), so a rate-limit answer
+    waits its time and is never mistaken for a broken read. Raises Unread with a reason, or any error (both retried
+    later). `tried` collects the routes tried, for the log."""
+    tried = tried if tried is not None else []
     doc_id = await doc_of(link, fetch)
     if not meetingnotes._ID.fullmatch(doc_id):
         raise Unread("the link does not name a note")
     _write(store, "UPDATE shared_note_links SET doc_id=? WHERE link=?", (doc_id, link))
-    raw = await call(meetingnotes.READ_TOOL, {"meeting_ids": [doc_id]})
-    text = str(raw or "")
+    page_reason = ""
+    if not doc_id.startswith("not_"):
+        tried.append("page")
+        status, location, page = await fetch(f"https://{HOST}/d/{doc_id}")
+        if status == 404:
+            raise Unread("the note no longer exists")
+        if status == 200:
+            try:
+                note = page_note(page, doc_id)
+            except Unread as exc:
+                page_reason = str(exc)
+            else:
+                own = own_match(store, note)
+                return ({"note_id": own}, "own") if own else (note, "page")
+        elif status in (301, 302, 303, 307, 308) and "/login" in (location or ""):
+            page_reason = "the note opens only for people signed in to Granola"
+        else:
+            page_reason = f"the shared page did not open (HTTP {status})"
+    try:
+        until = float(meetingnotes.state_get(store, "connection_wait_until") or 0)
+    except ValueError:
+        until = 0.0
+    if until > now:
+        raise RateLimited("; ".join(x for x in [page_reason, "the notes connection is rate limited"] if x), until - now)
+    tried.append("granola")
+    text = str(await call(meetingnotes.READ_TOOL, {"meeting_ids": [doc_id]}) or "")
+    wait = rate_limited(text)
+    if wait is not None:
+        meetingnotes.state_set(store, "connection_wait_until", now + wait)
+        raise RateLimited("; ".join(x for x in [page_reason, "the notes connection is rate limited"] if x), wait)
     if "<meetings_data" in text:
         notes = meetingnotes.parsed(text)
         if notes:
             note = notes[0]
             note["transcript"] = await meetingnotes.transcript(store, note["note_id"], now, call)
             return note, "granola"
-    elif not (text.lstrip().startswith("{") and "not_found" in text):
-        raise RuntimeError("unrecognized answer from the notes connection")
-    status, location, page = await fetch(f"https://{HOST}/d/{doc_id}")
-    if status == 404:
-        raise Unread("the note no longer exists")
-    if status in (301, 302, 303, 307, 308) and "/login" in (location or ""):
-        raise Unread("the note opens only for people signed in to Granola")
-    if status != 200:
-        raise Unread(f"the shared page did not open (HTTP {status})")
-    return page_note(page, doc_id), "page"
+        raise Unread(page_reason or "the notes connection cannot read this note")
+    if text.lstrip().startswith("{") and "not_found" in text:
+        raise Unread(page_reason or "the notes connection cannot read this note")
+    raise RuntimeError("unrecognized answer from the notes connection")
 
 
 async def _event(manager: Any, store: Any, note_id: str, now: float) -> None:
@@ -510,11 +589,19 @@ async def process(store: Any, now: Optional[float] = None, *, call: Optional[Cal
                       "ORDER BY next_try ASC LIMIT ?", (now, now - BACKFILL_S, now - REFRESH_S, int(limit)))
     for row in due:
         link = row["link"]
+        tried: List[str] = []
         try:
-            note, route = await read(store, link, now, call, fetch)
+            note, route = await read(store, link, now, call, fetch, tried)
         except Exception as exc:  # noqa: BLE001 - recorded on the link and tried again; never anyone's question
+            route = "+".join(tried) or "link"
+            reason = str(exc) if isinstance(exc, Unread) else f"the read failed ({type(exc).__name__} via {route})"
+            logger.info("[shared-notes] a link was not read (%s via %s): %s", type(exc).__name__, route, reason)
+            if isinstance(exc, RateLimited):
+                # Not a failed read: the link waits for the connection without spending a try.
+                _write(store, "UPDATE shared_note_links SET status='unread', reason=?, next_try=?, checked_at=?, "
+                              "updated_at=? WHERE link=? AND status<>'stored'", (reason, now + exc.wait, now, now, link))
+                continue
             tries = int(row["tries"] or 0) + 1
-            reason = str(exc) if isinstance(exc, Unread) else f"the read failed ({type(exc).__name__})"
             if row["status"] == "stored":
                 _write(store, "UPDATE shared_note_links SET checked_at=?, reason=?, updated_at=? WHERE link=?",
                        (now, reason, now, link))
@@ -524,6 +611,12 @@ async def process(store: Any, now: Optional[float] = None, *, call: Optional[Cal
             _write(store, "UPDATE shared_note_links SET status=?, reason=?, tries=?, next_try=?, checked_at=?, "
                           "updated_at=? WHERE link=?", (status, reason, tries, now + wait, now, now, link))
             counts[status] += 1
+            continue
+        if route == "own":
+            # His own note, already kept from his account: this link is that note (one episode), its chat adds readers.
+            _write(store, "UPDATE shared_note_links SET status='stored', reason='', note_id=?, route=?, checked_at=?, "
+                          "updated_at=? WHERE link=?", (note["note_id"], route, now, now, link))
+            counts["same"] += 1
             continue
         if meetingnotes.excluded(note):
             _write(store, "UPDATE shared_note_links SET status='excluded', reason=?, note_id=NULL, checked_at=?, "
