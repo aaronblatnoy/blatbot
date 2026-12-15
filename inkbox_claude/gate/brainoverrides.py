@@ -9,7 +9,8 @@ it away (or undoing the change that made it) puts the default rule back.
   must pass the default rule AND the override's audience:
     owner      nobody but the owner;
     team       people holding that team's role (`memory:team:<team>`);
-    readers    the named people (their direct chats) and the named chats (a group's own turn).
+    readers    the named people (their direct chats, and themselves by their person on record: their own
+               correspondence reaches them wherever they read) and the named chats (a group's own turn).
 
   On a fact (a graph edge, by uuid) the audience applies to that fact; on an episode (a graph episode, by name:
   msg-<id>, tgacct-..., gmail-..., wa-...) to every fact learned from it, and to the episode itself. An override
@@ -142,6 +143,7 @@ def audience(o: Dict[str, Any]) -> set:
             raise RuntimeError("no person-to-chats lookup registered")
         for pid in o["people"]:
             keys |= {graphmem.group_for(c) for c in _person_chats(str(pid)) or []}
+            keys.add(brainaccess.person_key(pid))     # the person themself, wherever they read from
     return keys
 
 

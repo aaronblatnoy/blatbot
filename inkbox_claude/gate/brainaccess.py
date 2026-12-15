@@ -44,6 +44,24 @@ blended from a team chat and a private one goes to neither side):
                             a team's group chat the bot still reads that group's own conversation,
                             to the people in that room.
 
+Own correspondence (the owner, 2026-12-15: "everybody should have access to their own correspondences", with him
+or with a team mailbox). Any person on record also reads the ledger episodes that are their own correspondence, team
+or not, whatever else they hold:
+
+  gmail-...                 one of their email addresses is on that message's From/To/Cc/Bcc (gate/mailpeople.py
+                            keeps them per message, so a later message in the thread that went only to someone
+                            else stays hidden). Every ledger mailbox: the owner's own and the team mailboxes.
+  tgacct-<chat>-...         the chat is their one-to-one chat with the owner (the chat id is their Telegram id),
+                            or a group whose member list (account-ledger.json, the access list) holds one of
+                            their Telegram ids.
+  wa-...                    unchanged: already read exactly where that chat's own messages are.
+
+A reader's addresses and Telegram ids are their person's contacts in the store (graphmem.groups_for_grants adds
+them as `addr:<address>`, `tgmember:<id>` and `person:<person id>` keys); a contact that belongs to no person
+gives nothing, and a mail episode with unknown participants gives nobody anything. The fact rule holds: a fact
+learned from a ledger episode is read only when every one of its episodes is readable by that reader, so a fact
+blended from their message and an unrelated one stays hidden.
+
 Unknown names, unknown chats and any error give a non-owner nothing (fails closed). Read-only.
 """
 
@@ -74,6 +92,8 @@ TEAMS = configured_teams(private("brainaccess", "teams", []), private("mailledge
 GRANT_PREFIX = "memory:team:"
 TEAM_KEY = "team:"          # the key a team grant adds to a reader's memory groups
 MEMBER_KEY = "tgmember:"    # one per Telegram id the reader holds (chat-member check)
+ADDR_KEY = "addr:"          # one per email address on the reader's person (own correspondence)
+PERSON_KEY = "person:"      # the reader's person on record (an override naming them, gate/brainoverrides.py)
 CACHE_S = 60.0
 
 _MSG = re.compile(r"msg-(\d{1,11})")
@@ -104,6 +124,18 @@ def member_key(telegram_id: Any) -> str:
     return MEMBER_KEY + str(telegram_id).strip()
 
 
+def addr_key(address: Any) -> str:
+    return ADDR_KEY + str(address or "").strip().lower()
+
+
+def person_key(person_id: Any) -> str:
+    return PERSON_KEY + str(person_id or "").strip()
+
+
+def addrs_in(groups: Any) -> Set[str]:
+    return {g[len(ADDR_KEY):] for g in (str(x or "") for x in groups or []) if g.startswith(ADDR_KEY) and "@" in g}
+
+
 def teams_in(groups: Any) -> Set[str]:
     return {g[len(TEAM_KEY):] for g in (str(x or "") for x in groups or []) if g.startswith(TEAM_KEY) and known(g[len(TEAM_KEY):])}
 
@@ -120,7 +152,7 @@ def label_text(label: str) -> str:
 # --- the team lists ---------------------------------------------------------------------------
 
 _lock = threading.Lock()
-_cache: Dict[str, Any] = {"at": -1e9, "tg": {}, "mail": {}, "chats": {}, "wa": {}}
+_cache: Dict[str, Any] = {"at": -1e9, "tg": {}, "mail": {}, "chats": {}, "wa": {}, "tgm": {}}
 _team_chats_lookup: Optional[Callable[[str], Iterable[str]]] = None
 
 
@@ -155,6 +187,20 @@ def _load_tg() -> Dict[str, Dict[str, Any]]:
             out[str(chat)] = {"team": norm(v["team"]),
                               "members": [str(m) for m in v.get("members") or []]}
     return out
+
+
+def _load_tg_members() -> Optional[Dict[str, Set[str]]]:
+    """Telegram chat id -> member ids, for every chat on the account ledger's access list, team or not (own
+    correspondence). None when the file is missing or unreadable: then no transcript reaches anyone by
+    correspondence, a one-to-one chat included (fails closed)."""
+    try:
+        data = json.loads(ledger_access_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    access = data.get("access") if isinstance(data, dict) else None
+    if not isinstance(access, dict):
+        return None
+    return {str(chat): {str(m) for m in v.get("members") or []} for chat, v in access.items() if isinstance(v, dict)}
 
 
 def _load_mail() -> Dict[str, str]:
@@ -196,9 +242,9 @@ def _lists() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
     with _lock:
         if now - float(_cache["at"]) < CACHE_S:
             return _cache["tg"], _cache["mail"]
-    tg, mail, wa = _load_tg(), _load_mail(), _load_wa()
+    tg, mail, wa, tgm = _load_tg(), _load_mail(), _load_wa(), _load_tg_members()
     with _lock:
-        _cache.update(at=now, tg=tg, mail=mail, chats={}, wa=wa)
+        _cache.update(at=now, tg=tg, mail=mail, chats={}, wa=wa, tgm=tgm)
     return tg, mail
 
 
@@ -265,6 +311,35 @@ def classify(name: str, msg_chat: Optional[str] = None) -> Tuple[str, Optional[s
     return "other", None, None
 
 
+def correspondent(name: str, allowed: Set[str]) -> bool:
+    """Whether a ledger episode is this reader's own correspondence (see the module's notes): a mail message
+    one of their addresses is on, or a Telegram transcript of their one-to-one chat with the owner or of a
+    listed group they are a member of. Anything else, unknown participants included, is False."""
+    name = str(name or "")
+    if _MAIL.fullmatch(name):
+        mine = addrs_in(allowed)
+        if not mine:
+            return False
+        from . import mailpeople
+        people = mailpeople.of(name)
+        return bool(people and mine & set(people))
+    m = _TG.fullmatch(name)
+    if m:
+        ids = members_in(allowed)
+        chat = m.group(1)
+        if not ids:
+            return False
+        _lists()
+        with _lock:
+            listed = _cache.get("tgm")
+        if listed is None:
+            return False
+        if not chat.startswith("-") and chat in ids:
+            return True             # their one-to-one chat with the owner: the chat id is theirs
+        return bool(ids & (listed.get(chat) or set()))
+    return False
+
+
 def _member_of(chat: str, members: Set[str]) -> bool:
     """A Telegram group the reader is a member of, on the team's list (its own bot chat)."""
     tg, _ = _lists()
@@ -284,15 +359,15 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
         return False
     teams = teams_in(allowed)
     members = members_in(allowed)
-    if not teams and not base_ok:
-        return False
     eps = []
     for n in names:
         m = _MSG.fullmatch(n)
         chat = msg_chats.get(int(m.group(1))) if m else None
-        eps.append(classify(n, chat))
+        eps.append((n,) + classify(n, chat))
     if teams:
-        for kind, team, detail in eps:
+        for n, kind, team, detail in eps:
+            if kind in ("tg", "mail") and correspondent(n, allowed):
+                continue                # their own correspondence, whosever mailbox or chat it is
             if team not in teams:
                 return False
             if kind == "msg" and not (detail and (chat_key(detail) in allowed or _member_of(detail, members))):
@@ -302,11 +377,20 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
             if kind not in ("msg", "tg", "mail"):
                 return False
         return True
+    if any(kind != "msg" for _, kind, _, _ in eps):
+        # Learned from a ledger episode: every one of its episodes must be this reader's to read, so a fact blended
+        # from their own message and an unrelated one stays hidden.
+        from .graphmem import ALL_CHATS
+        for n, kind, team, detail in eps:
+            if kind == "msg":
+                if not (detail and (chat_key(detail) in allowed or (ALL_CHATS in allowed and not team))):
+                    return False
+            elif not (kind in ("tg", "mail") and correspondent(n, allowed)):
+                return False        # ledger and other episodes: owner only, unless their own correspondence
+        return True
     if not base_ok:
         return False
-    for kind, team, detail in eps:
-        if kind != "msg":
-            return False            # ledger and other episodes: owner only
+    for _, kind, team, detail in eps:
         if team and not (detail and chat_key(detail) in allowed):
             return False            # a team's chat this reader may not read
     return True

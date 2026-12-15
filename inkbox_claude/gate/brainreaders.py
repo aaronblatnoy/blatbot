@@ -9,7 +9,8 @@ read uses), and "view as" runs graphmem.search itself. So what the console shows
 Readers:
   owner              every chat (readable_groups gives the approver None);
   person:<id>        a person on record, as when they talk to the bot directly: their direct chats plus
-                     their roles' `memory:` entries (the owner's own record reads as the owner);
+                     their roles' `memory:` entries, and their own correspondence by their contacts
+                     (gate/brainaccess.correspondent; the owner's own record reads as the owner);
   role:<name>        someone holding only that role, with no chats of their own;
   team:<team>        someone holding only the team's role (`memory:team:<team>`);
   chat:<chat id>     a group chat: that group's own conversation (readable_groups with is_group).
