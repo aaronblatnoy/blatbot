@@ -280,6 +280,7 @@ async def judge_request(state: DecideState, config: RunnableConfig) -> Dict[str,
         event_result = None
     # His own words, for the scopes they name (manager.jev_scopes, gate/ownernamed.py).
     s._owner_words = str(state.get("body") or state.get("message") or "")
+    s._scope_task_id = (state.get("task") or {}).get("id")   # the task it continues (gate/workscope.py)
     scope_call = (s.jev_scopes(scope_out, strict=True, result=scope_result)
                   if scope_result is not None else s.jev_scopes(scope_out, strict=True))
     vault_call = (s.jev_knowledge(vault_out, result=vault_result)
@@ -305,6 +306,10 @@ async def inherit_scopes(state: DecideState, config: RunnableConfig) -> Dict[str
     req, task = state["request"], state["task"]
     # Only grants made in this same conversation: a group never inherits another chat's.
     inherited = [sc for sc in s.m.store.scopes_for_task(task["id"], chat_id=s.history_chat()) if sc in SCOPES]
+    # The owner's request keeps to the workstream and the reads-only rule its scopes were chosen by.
+    inheritable = getattr(s, "inheritable", None)
+    if callable(inheritable):
+        inherited = inheritable(inherited)
     if inherited:
         merged = list(req.scopes) + [sc for sc in inherited if sc not in req.scopes]
         if merged != req.scopes:

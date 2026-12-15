@@ -213,6 +213,71 @@ _DEFAULT_ROLE = (
 )
 
 
+def assemble_tree(answers: Dict[str, float], offered: List[str], *, generous: bool,
+                  candidates: Optional[set] = None, floors: Optional[Dict[str, float]] = None
+                  ) -> "tuple[List[str], Dict[str, float], List[str]]":
+    """The scope tree's answers (TaskPicker.judge_scopes_tree: "sys::<system>", "leaf::<system>::<leaf>",
+    "wants_change") assembled into scope names: (scopes, probabilities, chosen systems). `candidates`
+    limits which systems may be chosen at all, and `floors` gives a system its own bar in place of the
+    usual one (gate/workscope.py); with neither, this is the tree exactly as it always was."""
+    systems = {k: float(answers.get(f"sys::{k}", 0.0)) for k in offered
+               if candidates is None or k in candidates}
+    if not systems:
+        return [], {}, []
+    wants_change = float(answers.get("wants_change", 0.0)) >= 0.5
+    # Scopes are the security boundary, so how wide they open depends on whose request
+    # this is. The owner's own work is bounded by what he can already reach himself, and
+    # being wrong about where something lives costs him the whole run, so every plausible
+    # system comes along. Anyone else gets what he approved and no more: for them a
+    # system has to clear the bar on its own, with only near-certain neighbours added.
+    # Writing is decided leaf by leaf below either way.
+    floor = SCOPE_SECONDARY_MIN if generous else SCOPE_MIN_YES
+    chosen_systems = [k for k, v in systems.items() if v >= (floors or {}).get(k, floor)]
+    if not generous:
+        secondary = [k for k, v in systems.items() if SCOPE_SECONDARY_MIN <= v < SCOPE_MIN_YES]
+        if chosen_systems and secondary:
+            chosen_systems += secondary
+    if not chosen_systems:
+        # A request exists, so something is needed: take the likeliest system when it is
+        # not implausible, rather than granting nothing and failing the run for want of a tool.
+        # Nothing cleared the bar, which means the judgment was unsure, and a near-tie is
+        # that uncertainty showing. Picking one of two equals by whichever sorted first is
+        # a coin toss that costs the whole run when it lands wrong, so every system within
+        # reach of the top comes too: an extra read is cheap, the missing source is not.
+        top, p = max(systems.items(), key=lambda kv: kv[1])
+        if p >= (0.25 if generous else 0.4):
+            chosen_systems = [k for k, v in systems.items() if v >= p - SCOPE_TIE_MARGIN]
+    logger.info("scope tree: systems %s wants_change=%.2f | top=%s", chosen_systems, answers.get("wants_change", 0.0),
+                sorted(systems.items(), key=lambda kv: -kv[1])[:4])
+    probs: Dict[str, float] = {}
+    scopes: List[str] = []
+    leaves_log = []
+    for sysname in chosen_systems:
+        for sc in SCOPE_TREE_ALWAYS.get(sysname, []):
+            if sc not in scopes:
+                scopes.append(sc)
+            probs[sc] = systems[sysname]
+        strong = systems[sysname] >= SCOPE_MIN_YES
+        for leaf, (_, granted) in SCOPE_TREE_LEAVES.get(sysname, {}).items():
+            p = float(answers.get(f"leaf::{sysname}::{leaf}", 0.0))
+            leaves_log.append((leaf, round(p, 2)))
+            for sc in granted:
+                probs[sc] = max(probs.get(sc, 0.0), p)
+            # A leaf under a system the task clearly touches opens on a lower bar: a write
+            # the agent never needs costs nothing (it only writes when the goal is an action,
+            # and destructive calls still wait for the owner), while a missing one fails the task.
+            is_write = any(not SCOPES.get(sc, {}).get("read", False) for sc in granted) if granted else False
+            # The task is a change: every write leaf of a clearly chosen system opens, since
+            # which write it is was already decided by the system and the goal.
+            if p >= SCOPE_MIN_YES or (strong and p >= SCOPE_SECONDARY_MIN) or (strong and wants_change and is_write and p >= 0.1):
+                for sc in granted:
+                    if sc not in scopes:
+                        scopes.append(sc)
+    if leaves_log:
+        logger.info("scope tree: leaves %s", sorted(leaves_log, key=lambda kv: -kv[1]))
+    return scopes, probs, chosen_systems
+
+
 def _history_text(history: List[Dict[str, Any]], limit: int = 12) -> str:
     """The conversation as plain lines, for a judgment that has to read it."""
     out = []
@@ -505,12 +570,21 @@ class TaskPicker:
         logger.info("scope judgment: %s | top=%s", chosen, sorted(probs.items(), key=lambda kv: -kv[1])[:5])
         return {"scopes": chosen, "probabilities": probs, "reason": "ok"}
 
-    async def judge_scopes_tree(self, *, prompt: str, summary: str, generous: bool = False) -> Dict[str, Any]:
+    async def judge_scopes_tree(self, *, prompt: str, summary: str, generous: bool = False,
+                                said: str = "", streams: Optional[Dict[str, str]] = None,
+                                context: str = "") -> Dict[str, Any]:
         """Scopes as a two-level tree. Level 1: which SYSTEMS the task touches (a yes/no
         per system, seven at most). Level 2, only for the systems chosen: read or write,
         and which channel. Each judgment is a small question over a few options; the
-        scope names are assembled by code from the answers. Returns the same shape as
-        judge_scopes: {"scopes": [...], "probabilities": {...}, "reason": str}."""
+        scope names are assembled by code from the answers (assemble_tree). Returns the same
+        shape as judge_scopes: {"scopes": [...], "probabilities": {...}, "reason": str}, plus the
+        raw answers ("answers", "offered"), so a caller can assemble them again within narrower
+        bounds (gate/workscope.py).
+
+        For the owner's own request the same call may also carry: `said`, his newest message, for one
+        more yes/no on whether that message itself asks for something to be done ("asks_change");
+        `streams`, his workstreams, one yes/no each on whether the request belongs to it ("streams");
+        `context`, one sentence on the workstream it is already known to belong to."""
         if not self.api_key:
             return {"scopes": None, "probabilities": {}, "reason": "disabled"}
         state = {
@@ -520,6 +594,10 @@ class TaskPicker:
                         "when the task must contact SOMEONE ELSE, never to report back to the requester.",
             "where_things_live": WHERE_THINGS_LIVE,
         }
+        if context:
+            state["line_of_work"] = context
+        if said:
+            state["newest_message"] = said
 
         def noul(capability: str) -> Dict[str, Any]:
             return {"type": "noul",
@@ -549,6 +627,24 @@ class TaskPicker:
                                                                   "written, as opposed to only looked up or counted?"},
                                      "criteria": {"true": "Something must be written or sent somewhere.",
                                                   "false": "Only reading, finding, counting or answering."}}
+        if said:
+            questions["asks_change"] = {"type": "noul",
+                                        "instructions": {"question": "Does `newest_message` itself (not the earlier "
+                                                                     "conversation) ask for something to be CHANGED, "
+                                                                     "created, drafted, moved, cancelled, sent or written, "
+                                                                     "as opposed to only read, looked up or answered?"},
+                                        "criteria": {"true": "The newest message asks for something to be written, "
+                                                             "drafted, changed or sent.",
+                                                     "false": "The newest message only asks to read, find, check or "
+                                                              "answer something."}}
+        for name, desc in (streams or {}).items():
+            questions[f"ws::{name}"] = {"type": "noul",
+                                        "instructions": {"line_of_work": desc,
+                                                         "question": "Is `task_prompt` (with the conversation it quotes) "
+                                                                     "about this line of work: its people, its mail, its "
+                                                                     "files or its tasks?"},
+                                        "criteria": {"true": "The request concerns this line of work.",
+                                                     "false": "It concerns something else."}}
         for sysname, leaves in SCOPE_TREE_LEAVES.items():
             if sysname not in offered:
                 continue
@@ -559,62 +655,16 @@ class TaskPicker:
         except Exception as exc:
             logger.warning("scope tree via TypeSafe failed: %s", exc)
             return {"scopes": None, "probabilities": {}, "reason": f"error: {exc}"}
-        systems = {k: answers.get(f"sys::{k}", 0.0) for k in offered}
-        wants_change = answers.get("wants_change", 0.0) >= 0.5
-        # Scopes are the security boundary, so how wide they open depends on whose request
-        # this is. The owner's own work is bounded by what he can already reach himself, and
-        # being wrong about where something lives costs him the whole run, so every plausible
-        # system comes along. Anyone else gets what he approved and no more: for them a
-        # system has to clear the bar on its own, with only near-certain neighbours added.
-        # Writing is decided leaf by leaf below either way.
-        floor = SCOPE_SECONDARY_MIN if generous else SCOPE_MIN_YES
-        chosen_systems = [k for k, v in systems.items() if v >= floor]
-        if not generous:
-            secondary = [k for k, v in systems.items() if SCOPE_SECONDARY_MIN <= v < SCOPE_MIN_YES]
-            if chosen_systems and secondary:
-                chosen_systems += secondary
-        if not chosen_systems:
-            # A request exists, so something is needed: take the likeliest system when it is
-            # not implausible, rather than granting nothing and failing the run for want of a tool.
-            # Nothing cleared the bar, which means the judgment was unsure, and a near-tie is
-            # that uncertainty showing. Picking one of two equals by whichever sorted first is
-            # a coin toss that costs the whole run when it lands wrong, so every system within
-            # reach of the top comes too: an extra read is cheap, the missing source is not.
-            top, p = max(systems.items(), key=lambda kv: kv[1])
-            if p >= (0.25 if generous else 0.4):
-                # A near-tie is the judgment saying it is unsure; picking one of two equals
-                # by sort order is a coin toss that costs the run when it lands wrong.
-                chosen_systems = [k for k, v in systems.items() if v >= p - SCOPE_TIE_MARGIN]
-        logger.info("scope tree: systems %s wants_change=%.2f | top=%s", chosen_systems, answers.get("wants_change", 0.0),
-                    sorted(systems.items(), key=lambda kv: -kv[1])[:4])
-        probs: Dict[str, float] = {}
-        scopes: List[str] = []
-        leaves_log = []
-        for sysname in chosen_systems:
-            for sc in SCOPE_TREE_ALWAYS.get(sysname, []):
-                if sc not in scopes:
-                    scopes.append(sc)
-                probs[sc] = systems[sysname]
-            strong = systems[sysname] >= SCOPE_MIN_YES
-            for leaf, (_, granted) in SCOPE_TREE_LEAVES.get(sysname, {}).items():
-                p = answers.get(f"leaf::{sysname}::{leaf}", 0.0)
-                leaves_log.append((leaf, round(p, 2)))
-                for sc in granted:
-                    probs[sc] = max(probs.get(sc, 0.0), p)
-                # A leaf under a system the task clearly touches opens on a lower bar: a write
-                # the agent never needs costs nothing (it only writes when the goal is an action,
-                # and destructive calls still wait for the owner), while a missing one fails the task.
-                is_write = any(not SCOPES.get(sc, {}).get("read", False) for sc in granted) if granted else False
-                # The task is a change: every write leaf of a clearly chosen system opens, since
-                # which write it is was already decided by the system and the goal.
-                if p >= SCOPE_MIN_YES or (strong and p >= SCOPE_SECONDARY_MIN) or (strong and wants_change and is_write and p >= 0.1):
-                    for sc in granted:
-                        if sc not in scopes:
-                            scopes.append(sc)
-        if leaves_log:
-            logger.info("scope tree: leaves %s", sorted(leaves_log, key=lambda kv: -kv[1]))
+        scopes, probs, _chosen = assemble_tree(answers, list(offered), generous=generous)
         logger.info("scope judgment (tree): %s", scopes)
-        return {"scopes": scopes, "probabilities": probs, "reason": "ok"}
+        out: Dict[str, Any] = {"scopes": scopes, "probabilities": probs, "reason": "ok",
+                               "answers": answers, "offered": list(offered),
+                               "wants_change": answers.get("wants_change", 0.0)}
+        if said:
+            out["asks_change"] = answers.get("asks_change", 0.0)
+        if streams:
+            out["streams"] = {name: answers.get(f"ws::{name}", 0.0) for name in streams}
+        return out
 
     async def judge_vault_tree(self, *, prompt: str, summary: str) -> Dict[str, Any]:
         """Which notes in the owner's vault (his Obsidian second brain) does this task need,

@@ -263,6 +263,12 @@ def load_rules(path: Optional[Path] = None) -> Dict[str, Any]:
                     "words": [re.compile(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])") for w in words],
                     "chats": {str(c).strip().lower() for c in (s.get("chats") or []) if str(c).strip()},
                     "titles": {str(t).strip().lower() for t in (s.get("titles") or []) if str(t).strip()},
+                    # What the workstream holds (gate/workscope.py): the scope tree's systems and single
+                    # scopes that are this line of work's own. A stream that names none holds nothing.
+                    "systems": [str(x).strip() for x in (s.get("systems") or []) if str(x).strip()],
+                    "scopes": [str(x).strip() for x in (s.get("scopes") or []) if str(x).strip()],
+                    "description": " ".join(str(s.get("description") or "").split()),
+                    "said": [str(w) for w in words][:30],
                 })
     except Exception as exc:
         logger.warning("[workstreams] rules unreadable: %s", exc)
