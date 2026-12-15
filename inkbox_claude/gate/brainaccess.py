@@ -32,9 +32,14 @@ blended from a team chat and a private one goes to neither side):
                             their own chats that is a team chat. memory:all, memory:groups and
                             subject grants are ignored for them;
   anyone else               the provenance rule (graphmem.readable_by), minus any fact with an
-                            episode that is a team's (unless it is from a chat they may read: a
-                            group's own conversation stays readable inside that group) and minus
-                            any fact with a ledger or other non-message episode (owner only).
+                            episode that is a team's and minus any fact with a ledger or other
+                            non-message episode (owner only). A team's chats are the team's alone
+                            (the owner, 2026-12-14: "Team chats team-only"): no grant opens one to
+                            anyone outside the team, memory:groups and memory:chat:<chat> included
+                            (graphmem.groups_for_grants leaves the team's chats out of what those
+                            open, team_chat_keys). The one exception is a group's own turn: inside
+                            a team's group chat the bot still reads that group's own conversation,
+                            to the people in that room.
 
 Unknown names, unknown chats and any error give a non-owner nothing (fails closed). Read-only.
 """
@@ -202,6 +207,16 @@ def _team_chats(team: str) -> Set[str]:
     with _lock:
         _cache["chats"][team] = own
     return own
+
+
+def team_chat_keys(chat_key: Callable[[str], str]) -> Set[str]:
+    """The memory keys (chat_key, graphmem.group_for) of every known team's chats: its people's direct chats
+    and its Telegram chats. A grant held outside the team never opens these. Raises on a lookup error (the
+    caller fails closed)."""
+    out: Set[str] = set()
+    for team in TEAMS:
+        out |= {chat_key(c) for c in _team_chats(team)}
+    return out
 
 
 # --- per episode ------------------------------------------------------------------------------

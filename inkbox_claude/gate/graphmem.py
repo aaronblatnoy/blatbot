@@ -282,6 +282,11 @@ def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id
         # memory:all on someone other than the owner: every chat by provenance, but never a
         # team's episodes or the owner-only ledgers (gate/brainaccess.py).
         extra = [ALL_CHATS]
+    else:
+        # A team's chats are read only by the team's own people and the owner (2026-12-14), whatever
+        # else is held: memory:groups and memory:chat:<chat> never open one (gate/brainaccess.py).
+        team = brainaccess.team_chat_keys(group_for)
+        extra = [g for g in extra if g not in team]
     groups += extra
     return list(dict.fromkeys(groups))
 
