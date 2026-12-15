@@ -967,6 +967,7 @@ class GateSession:
                 self._ensure_inbound_on_task(task, body if mode != "voice" else f"(phone) {body}")
                 if out.request is not None:
                     out.request.prompt = self.build_task_prompt(body, prior, task)
+                    self._scope_task_id = task["id"]
                     await self.jev_scopes(out, said=body)
                 await self.jev_event(task, body, prior, out)
             return out, task
@@ -1038,12 +1039,13 @@ class GateSession:
                     scopes=["web"],
                     summary=(ownertext.strip_group_tag(task.get("title") or "") or wording.fallback_title_from_message(message)),
                     counterpart=emails[0] if (approver and emails) else None)
+                self._scope_task_id = task["id"]
                 await self.jev_scopes(out, strict=True, said=body)
                 await self.jev_knowledge(out)
                 # A follow-up on a task keeps the tools its earlier requests had: "try again"
                 # carries no words for the scope judgment, but the task history does.
-                inherited = [sc for sc in self.m.store.scopes_for_task(task["id"], chat_id=self.history_chat())
-                             if sc in SCOPES]
+                inherited = self.inheritable([sc for sc in self.m.store.scopes_for_task(task["id"], chat_id=self.history_chat())
+                                              if sc in SCOPES])
                 if inherited:
                     merged = list(out.request.scopes) + [sc for sc in inherited if sc not in out.request.scopes]
                     if merged != out.request.scopes:
@@ -1104,28 +1106,11 @@ class GateSession:
         validated names and the executor only ever grants mapped tools."""
         if out.request is None:
             return
+        self._scope_plan = None
         standing = self._standing_scopes()
         picker = self.m.task_picker
         if self.is_approver():
-            if picker is None or not hasattr(picker, "judge_scopes_tree"):
-                out.request.scopes = standing
-                logger.info("[gate %s] scopes granted (owner, everything): %s", self.chat_id, standing)
-                return
-            res = result if result is not None else await picker.judge_scopes_tree(
-                prompt=out.request.prompt, summary=out.request.summary, generous=True)
-            chosen = res.get("scopes")
-            if chosen is None:
-                out.request.scopes = standing
-                logger.info("[gate %s] scopes granted (owner, everything): %s", self.chat_id, standing)
-                return
-            probs = res.get("probabilities") or {}
-            # Blatbot's own roles, people's access and settings are always the owner's to
-            # change from any of his runs: the tree only judges tool systems, so it never
-            # picks this and a run would otherwise decide his role ask "isn't scoped".
-            chosen = list(dict.fromkeys(chosen + [k for k, v in probs.items() if v >= 0.5] + [BLATBOT_ADMIN_SCOPE]))
-            chosen = self._owner_named(chosen, said or getattr(self, "_owner_words", ""))
-            out.request.scopes = chosen
-            logger.info("[gate %s] scopes granted (owner, tree): %s", self.chat_id, chosen)
+            await self._owner_scopes(out, standing, picker, result, said or getattr(self, "_owner_words", ""))
             return
         if picker is None:
             if standing:
@@ -1173,6 +1158,140 @@ class GateSession:
         if set(chosen) != set(out.request.scopes):
             logger.info("[gate %s] scopes: router %s -> jev %s", self.chat_id, out.request.scopes, chosen)
         out.request.scopes = chosen
+
+    async def _owner_scopes(self, out: RouterOutput, standing: List[str], picker: Any,
+                            result: Optional[Dict[str, Any]], said: str) -> None:
+        """The owner's own request: it starts inside one of his workstreams (gate/workscope.py). A read his run
+        turns out to need is granted in the run without asking him, so it never starts with every mailbox; a
+        read ask starts with reads only; a system his words name is added (gate/ownernamed.py)."""
+        from . import workscope
+        from .taskpick import assemble_tree
+        siloed = workscope.active()
+        choice = await self._workstream_choice(said) if siloed else workscope.Choice()
+        if picker is None or not hasattr(picker, "judge_scopes_tree"):
+            res: Dict[str, Any] = {"scopes": None}
+        elif result is not None:
+            res = result
+        else:
+            kw: Dict[str, Any] = {"said": said} if said else {}
+            if siloed:
+                if choice.known:
+                    kw["context"] = workscope.context_line(choice.streams)
+                else:
+                    kw["streams"] = workscope.stream_questions()
+            res = await picker.judge_scopes_tree(prompt=out.request.prompt, summary=out.request.summary,
+                                                 generous=True, **kw)
+        chosen = res.get("scopes")
+        if chosen is None:
+            # No judgment: everything he has, less what the other workstreams hold. With no workstream
+            # known, no workstream's systems: a read the run needs is granted in the run.
+            plan = workscope.plan_for(choice.streams, choice.how, None) if siloed else workscope.Plan()
+            scopes = [sc for sc in standing if plan.keeps(sc)]
+            self._scope_plan = plan if siloed else None
+            out.request.scopes = scopes
+            logger.info("[gate %s] scopes granted (owner, no judgment%s): %s", self.chat_id,
+                        f", workstream {'+'.join(choice.streams) or 'none'}" if siloed else ", everything", scopes)
+            return
+        probs = res.get("probabilities") or {}
+        writes = self._owner_asks_change(res, said)
+        streams, how = list(choice.streams), choice.how
+        if siloed and not streams:
+            answers = res.get("answers") or {}
+            name = workscope.from_answers(res.get("streams") or {},
+                                          {k[5:]: v for k, v in answers.items() if k.startswith("sys::")},
+                                          workscope.silos())
+            how = "model" if name else ""
+            streams = [name] if name else []
+        plan = workscope.plan_for(streams, how, writes) if siloed else workscope.Plan(writes=writes)
+        if siloed and res.get("answers") and res.get("offered"):
+            chosen = workscope.narrow(res["answers"], res["offered"], plan, assemble=assemble_tree,
+                                      unrestricted=chosen)
+        else:
+            chosen = list(chosen) + [k for k, v in probs.items() if v >= 0.5]
+        chosen = [sc for sc in dict.fromkeys(chosen) if plan.keeps(sc)]
+        # Blatbot's own roles, people's access and settings: the tree only judges tool systems, so it never
+        # picks this. It comes when his words are about them (gate/workscope.about_admin); with no words of his
+        # at hand, the request itself is read.
+        if workscope.about_admin(said or f"{out.request.summary} {out.request.prompt}"):
+            chosen.append(BLATBOT_ADMIN_SCOPE)
+        chosen = self._owner_named(list(dict.fromkeys(chosen)), said)
+        self._scope_plan = plan if siloed else None
+        out.request.scopes = chosen
+        logger.info("[gate %s] scopes granted (owner, tree%s%s): %s", self.chat_id,
+                    f", workstream {'+'.join(streams) or 'none'} by {how or 'nothing'}" if siloed else "",
+                    ", reads only" if writes is False else "", chosen)
+
+    def _owner_asks_change(self, res: Dict[str, Any], said: str) -> Optional[bool]:
+        """Whether his message asks for something to be done: his newest words when they say something of
+        their own (three words or more), else the whole request; None when the judgment did not say."""
+        # A bare "yes" or "go ahead" carries no instruction of its own: the request it answers decides.
+        if said and "asks_change" in res and len(str(said).split()) >= 3:
+            return float(res["asks_change"]) >= 0.5
+        if "wants_change" in res:
+            return float(res["wants_change"]) >= 0.5
+        return None
+
+    async def _workstream_choice(self, said: str) -> Any:
+        """Which workstream his request is about, from everything but a model (gate/workscope.py)."""
+        from . import workscope
+        facts: List[Dict[str, Any]] = []
+        # What was gathered for this very message only: another turn's (a call, a note) is not this one's.
+        current = getattr(self, "_scope_for", None) == str(said or "")
+        pending = getattr(self, "_scope_facts", None) if current else None
+        if pending is not None:
+            try:
+                facts = list(await pending or [])
+            except Exception as exc:  # noqa: BLE001 - no memory: the other signals still count
+                logger.debug("[gate %s] workstream memory unavailable: %s", self.chat_id, exc)
+        meta = self.reply_meta or {}
+        chat_label = str(meta.get("group_title") or "")
+        label_chat = None
+        try:
+            from . import workstreams
+            label_chat = workstreams.labeler(self.m.store)
+            if self.in_group() and not chat_label:
+                chat_label = label_chat(self.chat_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[gate %s] chat labels unavailable: %s", self.chat_id, exc)
+        try:
+            choice = workscope.decide(said=said, prior=(getattr(self, "_scope_prior", None) or []) if current else [],
+                                      chat_label=chat_label, in_group=self.in_group(), store=self.m.store,
+                                      task_id=getattr(self, "_scope_task_id", None), facts=facts,
+                                      label_chat=label_chat)
+        except Exception as exc:  # noqa: BLE001 - never fails a request: the model reads it instead
+            logger.warning("[gate %s] workstream not decided: %s", self.chat_id, exc)
+            choice = workscope.Choice()
+        if choice.known:
+            logger.info("[gate %s] workstream %s (by %s)", self.chat_id, "+".join(choice.streams), choice.how)
+        return choice
+
+    def _start_workstream_memory(self, body: str, prior: List[Dict[str, Any]], owner: bool) -> None:
+        """For the owner's message: what the long-term memory knows of the people and things his conversation
+        names, asked now so it is there when his request's scopes are chosen (gate/workscope.py)."""
+        self._scope_facts = None
+        self._scope_prior = list(prior or [])
+        self._scope_for = str(body or "")
+        if not owner or not graphmem.enabled():
+            return
+        from . import workscope
+        if not workscope.active():
+            return
+        query = workscope.person_query(body, prior)
+        if query:
+            self._scope_facts = asyncio.ensure_future(graphmem.recall_facts(query, self.record_id, True, None))
+
+    def inheritable(self, inherited: List[str]) -> List[str]:
+        """Of the scopes a task's earlier requests had, the ones this request carries on with. The owner's
+        request keeps to the workstream and the reads-only rule its own scopes were chosen by; anyone else's
+        is as before."""
+        plan = getattr(self, "_scope_plan", None)
+        if plan is None or not self.is_approver():
+            return list(inherited)
+        kept = [sc for sc in inherited if plan.keeps(sc)]
+        if len(kept) != len(inherited):
+            logger.info("[gate %s] inherited scopes left out (other workstream or a write on a read ask): %s",
+                        self.chat_id, [sc for sc in inherited if sc not in kept])
+        return kept
 
     def _owner_named(self, chosen: List[str], said: str) -> List[str]:
         """The owner's own words name a system he has ("my school email"): its read scopes are in his
@@ -2496,6 +2615,7 @@ class GateSession:
         recall = None if system_note or not graphmem.enabled() else asyncio.ensure_future(
             graphmem.recall_facts(body, self.record_id, approver, mem_groups))
         self._recall = recall
+        self._start_workstream_memory(body, prior, approver and not system_note)
         preflight: Optional[Dict[str, Any]] = None
         if system_note:
             # A result belongs to the task just completed, even when it has left the live index.
@@ -7186,6 +7306,11 @@ class GateSessionManager:
         if "prepare" in (req.status or {}) and (req.status or {}).get("feed_source"):
             # A prepared run is Blatbot's own, on the owner's lane: running it asks nothing of him. What it
             # prepares is held, and that held call is the one thing he is asked to approve.
+            return True
+        if self._sent_by_owner(req):
+            # His own request keeps its standing. Its sender is the id Telegram (or WhatsApp) stamped on his
+            # message, but the stored route keeps no Telegram user id, so the probe below did not count his
+            # Telegram request as his and his retry came back as an approval card (2026-12-15).
             return True
         probe = GateSession(req.chat_id, self)
         probe.mode = req.mode
