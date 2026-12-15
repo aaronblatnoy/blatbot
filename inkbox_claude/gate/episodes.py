@@ -23,7 +23,8 @@ kinds are written today, and each is read back from where its words are kept who
                                attended, the summary, the owner's own notes and the note's link. The gateway's
                                `meeting_notes` table holds it whole, one row per note, updated in place when
                                the note changes. Read here as ref "n-<note id>", kind "meeting". The owner's
-                               only: nobody else's request reads one.
+                               only, unless it was shared as a link in a Telegram chat (sharednotes.py): then
+                               also whoever may read a message it was shared in (brainaccess.note_readable).
 
 The bot's own chatter (acks, approval asks, phrasing hints; graphmem.is_chatter) never became an episode
 and is never listed. `system` rows (the gateway's own bookkeeping: "Approved request ...") are episodes
@@ -679,8 +680,9 @@ def note_ref(note_id: Any) -> str:
     return f"n-{note_id}"
 
 
-def from_note(row: Dict[str, Any]) -> Dict[str, Any]:
-    """One stored Granola meeting note as an episode: the owner's, held when the meeting was, read whole."""
+def from_note(row: Dict[str, Any], shares: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """One stored Granola meeting note as an episode, held when the meeting was, read whole. `shares` (the owner's
+    view only) says where it was shared: chat, who shared it and when."""
     from . import cleantext, meetingnotes
     text = cleantext.mask_secrets(meetingnotes.body(row))
     title = " ".join(str(row.get("title") or "").split()) or "Meeting"
@@ -695,16 +697,27 @@ def from_note(row: Dict[str, Any]) -> Dict[str, Any]:
             "place": "", "at": float(row.get("held_at") or 0), "subject": WITHHELD if withheld else title,
             "text": WITHHELD if withheld else text, "line": WITHHELD if withheld else title, "withheld": withheld,
             "attendees": [] if withheld else attendees, "link": "" if withheld else str(row.get("url") or ""),
-            "updated": float(row.get("updated_at") or 0), "_chat": ""}
+            "updated": float(row.get("updated_at") or 0), "_chat": "",
+            "shared": [{"chat": str(sh.get("chat_title") or ""), "by": str(sh.get("sender") or ""),
+                        "at": float(sh.get("shared_at") or 0), "via": str(sh.get("via") or "")} for sh in shares or []]}
+
+
+def _note_shares(store: Any, note_id: Any) -> List[Dict[str, Any]]:
+    from . import sharednotes
+    try:
+        return sharednotes.shares_of(store, str(note_id)) if store is not None else []
+    except Exception:  # noqa: BLE001 - where it was shared is extra; the note still reads
+        return []
 
 
 def note_rows(store: Any, *, words_q: str = "", person: str = "", since: Optional[float] = None,
-              until: Optional[float] = None, before: Optional[float] = None, limit: int = PAGE) -> List[Dict[str, Any]]:
+              until: Optional[float] = None, before: Optional[float] = None, limit: int = PAGE,
+              shared: bool = False) -> List[Dict[str, Any]]:
     from . import meetingnotes
     if store is None:
         return []
     return meetingnotes.find(store, words=_like_words(words_q), person=person, since=since, until=until,
-                             before=before, limit=limit)
+                             before=before, limit=limit, shared=shared)
 
 
 # ---- who may read an episode ----------------------------------------------------------------------------------------
@@ -717,11 +730,12 @@ def allowed(ep: Dict[str, Any], groups: Any, overrides: bool = True) -> bool:
     allowed_set = set(groups or [])
     if not allowed_set:
         return False
-    if ep.get("kind") == "meeting":
-        return False            # a meeting note is the owner's own; no grant opens one
     name = str(ep.get("graph") or "")
     try:
-        if ep.get("kind") == "message":
+        if ep.get("kind") == "meeting":
+            # The owner's own, unless shared in a chat this reader may read (gate/sharednotes.py).
+            ok = brainaccess.note_readable(name, allowed_set, graphmem.group_for)
+        elif ep.get("kind") == "message":
             mid = int(name.split("-", 1)[1])
             chat = str(ep.get("_chat") or "")
             if not chat:
@@ -821,12 +835,19 @@ def find(store: Any, *, q: str = "", person: str = "", chat: str = "", since: An
                     out.append(ep)
         except Exception as exc:  # noqa: BLE001 - the ledgers are extra; the messages still list
             logger.info("[episodes] ledger episodes unavailable: %s", type(exc).__name__)
-    if groups is None and not chat:
-        # Meeting notes: the owner's, found by their words and by who attended, placed by when the meeting was.
+    if (groups is None or groups) and not chat:
+        # Meeting notes, found by their words and by who attended, placed by when the meeting was: the owner's,
+        # and for anyone else those shared in a chat they may read.
         try:
             for row in note_rows(store, words_q=q, person=p if p and not _is_owner_name(p) else "", since=lo,
-                                 until=hi, before=b_ts, limit=limit + 1):
-                out.append(from_note(row))
+                                 until=hi, before=b_ts, limit=(limit + 1) * (1 if groups is None else 4),
+                                 shared=groups is not None):
+                if groups is None:
+                    out.append(from_note(row, _note_shares(store, row["note_id"])))
+                else:
+                    ep = from_note(row)
+                    if allowed(ep, groups):
+                        out.append(ep)
         except Exception as exc:  # noqa: BLE001 - the notes are extra; the messages still list
             logger.info("[episodes] meeting notes unavailable: %s", type(exc).__name__)
     out.sort(key=lambda e: (e["at"], int(e["id"][2:]) if e["id"].startswith("m-") else 0), reverse=True)
@@ -881,7 +902,7 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         from . import meetingnotes
         row = meetingnotes.get(store, value) if store is not None else None
         if row:
-            ep = from_note(row)
+            ep = from_note(row, _note_shares(store, value) if groups is None else None)
     elif kind in ("graph", "name") and graph_ready():
         mg = _graph()
         rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
@@ -1197,7 +1218,14 @@ def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str
     """One episode as a run reads it: who, where, when, then the words whole (a very long one in pages)."""
     where = ep["where"]["label"]
     if ep.get("kind") == "meeting":
-        head = f"episode {ep['id']} | meeting note (Granola), the owner's | held {when_text(ep['at'])}"
+        shared = ep.get("shared") or []
+        whose = "shared in a chat" if shared else "the owner's"
+        head = f"episode {ep['id']} | meeting note (Granola), {whose} | held {when_text(ep['at'])}"
+        if shared:
+            head += "\nShared: " + "; ".join(
+                " ".join(x for x in [f"in {sh['chat']}" if sh.get("chat") else "in a chat",
+                                     f"by {sh['by']}" if sh.get("by") else "", f"on {when_text(sh['at'])}"] if x)
+                for sh in shared)
         if ep.get("withheld"):
             return head + "\n[withheld: may concern patient information]"
         body = ep.get("text") or ""

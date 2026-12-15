@@ -135,12 +135,18 @@ def get(store: Any, note_id: str) -> Optional[Dict[str, Any]]:
 
 
 def find(store: Any, *, words: List[str] = (), person: str = "", since: Optional[float] = None,
-         until: Optional[float] = None, before: Optional[float] = None, limit: int = 30) -> List[Dict[str, Any]]:
+         until: Optional[float] = None, before: Optional[float] = None, limit: int = 30,
+         shared: bool = False) -> List[Dict[str, Any]]:
     """Stored notes, newest meeting first: every word appears somewhere in the note; `person` is among
-    the people who attended."""
+    the people who attended. shared: only notes shared as a link in a chat (sharednotes.py)."""
     if not ensure(store):
         return []
     where, params = ["1=1"], []
+    if shared:
+        from . import sharednotes
+        if not sharednotes.ensure(store):
+            return []
+        where.append("note_id IN (SELECT note_id FROM shared_note_links WHERE note_id IS NOT NULL)")
     for w in list(words or [])[:8]:
         where.append("search LIKE ?")
         params.append(f"%{str(w).lower()}%")
@@ -329,13 +335,16 @@ def upsert(store: Any, note: Dict[str, Any], now: float) -> str:
 
 
 # ---- the graph learns from a note once ------------------------------------------------------------------------------------
-def graph_payload(row: Dict[str, Any]) -> Dict[str, Any]:
+def graph_payload(row: Dict[str, Any], shared: bool = False) -> Dict[str, Any]:
+    """shared: the note was shared as a link in a chat (sharednotes.py), so its readers are also the readers of
+    those chats (brainaccess.note_readable); the label says so."""
     from . import brainaccess, graphmem
     note = dict(row, transcript=None, context="")
     at = datetime.fromtimestamp(float(row.get("held_at") or time.time()), tz=timezone.utc).isoformat()
     return {"group_id": graphmem.SHARED_GROUP, "messages": [{
         "name": f"granola-{row['note_id']}", "content": body(note), "timestamp": at, "role_type": "user",
-        "role": "Meeting notes", "source_description": "Granola meeting notes; " + brainaccess.label_text("owner"),
+        "role": "Meeting notes", "source_description": "Granola meeting notes; " + brainaccess.label_text(
+            "owner and the readers of the chats it was shared in" if shared else "owner"),
     }]}
 
 
@@ -359,7 +368,9 @@ async def to_graph(store: Any, now: float, post: Optional[Callable[[dict], bool]
             now - float(row["first_seen"]) >= SETTLE_S and bool(str(row["private_notes"]).strip()))
         if not settled:
             continue
-        if not await asyncio.to_thread(post, graph_payload(row)):
+        from . import sharednotes
+        shared = bool(sharednotes.shares_of(store, row["note_id"]))
+        if not await asyncio.to_thread(post, graph_payload(row, shared)):
             break                       # the graph is not taking writes now; the next look tries again
         with store._lock:
             store._db.execute("UPDATE meeting_notes SET graph_at=? WHERE note_id=?", (now, row["note_id"]))

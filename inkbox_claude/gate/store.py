@@ -1030,6 +1030,7 @@ class Store:
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
         brainaccess.set_bound_lookup(self.bound_chat_members)
+        brainaccess.set_note_shares_lookup(self.note_shares)
         from . import brainoverrides
         brainoverrides.set_person_chats_lookup(self.memory_chats_for_person)
         self.followups_available = True
@@ -2340,12 +2341,21 @@ class Store:
             )
             self._db.commit()
             message_id = int(cur.lastrowid)
+        if kind == "inbound" and "granola.ai" in text.lower():
+            # A Granola call shared in a Telegram chat is read and kept in the brain (gate/sharednotes.py).
+            from . import sharednotes
+            sharednotes.notice_stored(self, message_id, chat_id, kind, mode, text, context)
         # Long-term memory (gate/graphmem.py): queued, never blocks, never raises.
         if graphmem.enabled():
             graphmem.record(chat_id, kind, text, mode, message_id=message_id,
                             speaker=self.memory_speaker(chat_id) if kind == "inbound" else "",
                             role=role or "")
         return message_id
+
+    def note_shares(self, note_id: str) -> List[Dict[str, Any]]:
+        """Where a kept Granola note was shared (gate/sharednotes.py): via, chat and message of each share."""
+        from . import sharednotes
+        return sharednotes.shares_of(self, note_id)
 
     def memory_speaker(self, chat_id: str) -> str:
         """Who writes this chat's inbound messages, for the memory graph. "" if unknown."""

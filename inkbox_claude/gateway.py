@@ -1044,6 +1044,12 @@ class InkboxGateway:
             self._acct_ledger = asyncio.create_task(
                 _acct.run(lambda: getattr(self.sessions, "store", None), manager=self.sessions), name="account-ledger")
 
+        from .gate import sharednotes as _shared
+        if _shared.enabled():
+            # Granola calls shared as links in Telegram chats, read and kept in the brain (quiet 30-day backfill).
+            self._shared_notes = asyncio.create_task(
+                _shared.run(lambda: getattr(self.sessions, "store", None), manager=self.sessions), name="shared-notes")
+
         from . import mailledger as _mail
         if _mail.enabled():
             self._mail_ledger = asyncio.create_task(_mail.run(), name="mail-ledger")
@@ -1845,6 +1851,9 @@ class InkboxGateway:
         mail_ledger = getattr(self, "_mail_ledger", None)
         if mail_ledger is not None:
             mail_ledger.cancel()
+        shared_notes = getattr(self, "_shared_notes", None)
+        if shared_notes is not None:
+            shared_notes.cancel()
         wa_ledger = getattr(self, "_wa_ledger", None)
         if wa_ledger is not None:
             wa_ledger.cancel()
