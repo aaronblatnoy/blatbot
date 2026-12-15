@@ -823,6 +823,12 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _send_proof(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await proof.send(args, manager, request, outcome_log)}]}
 
+    from . import proofreview as _proofreview
+
+    @tool("proof_comment", _proofreview.COMMENT_DESCRIPTION, _proofreview.COMMENT_SCHEMA)
+    async def _proof_comment(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await _proofreview.run_comment(args, manager, request)}]}
+
     @tool("react_message", outcomes.REACT_DESCRIPTION, outcomes.REACT_SCHEMA)
     async def _react_message(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await outcomes.react_message(args, manager, request)}]}
@@ -1101,7 +1107,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
              _cancel_followup, _request_access,
-             _send_message, _send_proof, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
+             _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_find, _saved_text_save,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,

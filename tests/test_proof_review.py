@@ -24,6 +24,8 @@ OWNER = "777000111"
 CAPTION = "Checkout page, desktop and phone"
 DELIVERABLE = "SHOP 2. Checkout"
 BOX = "Payment form"
+# What he is told after his words on a proof that names no sender are kept (never a bare "Noted.").
+NOBODY = "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."
 
 
 # --- a checklist bot that is not Telegram ---------------------------------------------------------
@@ -277,7 +279,7 @@ def test_disapprove_without_a_target_asks_what_to_change_and_keeps_the_reply(env
     question = env.sent[-1]
     assert question[1] == "What should change in this?"
     out = say(env, "the heading is too small on the phone")
-    assert [t for _c, t, _m, _meta in out] == ["Noted."]
+    assert [t for _c, t, _m, _meta in out] == [NOBODY]
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == ["the heading is too small on the phone"]
     assert proofreview.summary(env.m.store)[0]["comments"] == ["the heading is too small on the phone"]
@@ -397,7 +399,7 @@ def test_disapprove_ticks_nothing_asks_once_and_keeps_his_answer(env):
     item = disapprove(env)
     assert env.runner.calls == [] and item["question_message_id"]
     out = say(env, "the card field overlaps the button on the phone")
-    assert [t for _c, t, _m, _meta in out] == [f"Noted. {BOX} stays unticked."]
+    assert [t for _c, t, _m, _meta in out] == [f"{NOBODY} {BOX} stays unticked."]
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == ["the card field overlaps the button on the phone"]
     assert item["status"] == "disapproved"
@@ -425,7 +427,7 @@ def test_an_unrelated_message_is_not_swallowed_by_the_question(env):
     # A reply on the question is always its answer.
     q = the_item(env)["question_message_id"]
     out = say(env, "make the button wider", reply_to_message_id=f"tg:{OWNER}:{q}")
-    assert [t for _c, t, _m, _meta in out] == [f"Noted. {BOX} stays unticked."]
+    assert [t for _c, t, _m, _meta in out] == [f"{NOBODY} {BOX} stays unticked."]
     assert [c["text"] for c in the_item(env)["comments"]] == ["make the button wider"]
 
 

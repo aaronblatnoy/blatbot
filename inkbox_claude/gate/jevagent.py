@@ -44,6 +44,7 @@ from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT, TOOL_DESCRIPTIONS, TOOL_PURPOSE,
 from . import hosttools, imagetool, mcphttp
 from . import savedtexts as _savedtexts
 from . import tgphoto as _tgphoto
+from . import proofreview as _proofreview
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -108,6 +109,7 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.", "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
+    _proofreview.COMMENT_TOOL: {"description": _proofreview.COMMENT_DESCRIPTION, "schema": _proofreview.COMMENT_SCHEMA},
     "mcp__host__host_status": {"description": hosttools.DESCRIPTION, "schema": hosttools.SCHEMA},
     "mcp__host__render_image": {"description": imagetool.DESCRIPTION, "schema": imagetool.SCHEMA},
     "mcp__host__rows_where": {"description": hosttools.ROWS_WHERE_DESCRIPTION, "schema": hosttools.ROWS_WHERE_SCHEMA},
@@ -440,6 +442,8 @@ class ToolBox:
             return hosttools.set_followup(args, self._manager, self._request)
         if name == "mcp__host__cancel_followup":
             return hosttools.cancel_followup(args, self._manager, self._request)
+        if name == _proofreview.COMMENT_TOOL:
+            return await _proofreview.run_comment(args, self._manager, self._request)
         if name == "mcp__playwright__browser_search":
             return await self._browser_search(str(args.get("query") or ""))
         if name == "mcp__host__host_status":

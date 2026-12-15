@@ -44,7 +44,11 @@ photo: what should change. Comment: nothing changes on the proof; one short ques
 to the photo. His answer to either is taken from a reply on the photo or on the question always; from his
 next message otherwise only when the question is the last thing said in the chat and it answers it (the
 same answer judgment a run's question uses). An unrelated message is handled as a new message and the
-question stays open. One event per tap: a repeated tap on a settled proof says where it stands and enters
+question stays open. Any other reply on the photo is judged first (2026-12-15): only feedback on the work it
+shows is kept as his comment; a question about it, where it came from or what it is, a new request, and an
+undecided judgment are his normal message, answered by a run that has the proof's record in context
+(context_lines, through gate/sentcontext.py) and can still keep his words as a comment (proof_comment). What is
+kept is his words alone, and the line back says what happened to them (kept_line), never a bare "Noted.". One event per tap: a repeated tap on a settled proof says where it stands and enters
 nothing, and a tick in progress is never started twice.
 
 Storage. Telegram callback data holds 64 bytes, so a button carries only `tick:<id>:<action>` (a approve,
@@ -734,6 +738,10 @@ def answered_by(store: Any, old: str, new: str) -> bool:
     if not re.fullmatch(r"[0-9a-f]{8}", old) or _load(store, old) is None:
         return False
     _close_open(store, old, new)
+    later = _load(store, str(new or ""))
+    if later is not None:
+        # What the new proof answers, kept on it: the run that reads it can say so (context_lines).
+        _save(store, str(new), dict(later, fixes=old))
     return True
 
 
@@ -1001,15 +1009,126 @@ async def _answers(manager: Any, item: Dict[str, Any], words: str, question: str
     return True
 
 
+def own_words(text: Any) -> str:
+    """His words alone: never the block quoting the message he replied to (it carries the photo's file path on
+    the server), nor any other routing note the gateway puts around a message."""
+    from . import ownertext
+    return " ".join(ownertext.strip_routing(str(text or "")).split())
+
+
+JUST_SENT_S = 600                  # how recent the last proof sent must be for an unthreaded message to go with it
+
+
+def just_sent(store: Any, row: Optional[Dict[str, Any]], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The proof item (with its id) when this outbox row, the last thing sent in his chat, is a proof with the
+    review buttons sent within JUST_SENT_S; None otherwise."""
+    if not row:
+        return None
+    try:
+        meta = row.get("meta_json")
+        meta = meta if isinstance(meta, dict) else json.loads(meta or "{}")
+    except (TypeError, ValueError):
+        return None
+    token = str((meta or {}).get("proof_tick") or "")
+    now = time.time() if now is None else now
+    if not token or now - float(row.get("sent_at") or 0) > JUST_SENT_S:
+        return None
+    item = _load(store, token)
+    if item is None or not item.get("message_id") or item.get("status") in ("sending", "unsent"):
+        return None
+    return dict(item, id=token)
+
+
+async def _is_feedback(manager: Any, item: Dict[str, Any], words: str, *, threaded: bool = True) -> bool:
+    """Whether a reply on the photo itself, with no Disapprove or Comment question waiting, is feedback on the work
+    it shows (kept as his comment). Only a clear yes is: a question about the proof, where it came from or what it
+    is, a new request, an unclear judgment and no judgment at all are his normal message, answered by a run that
+    has the proof's record in context (sentcontext) and can still keep his words as a comment (proof_comment)."""
+    from . import taskpick
+    judge = getattr(getattr(manager, "answer_judge", None), "judge_proof_feedback", None)
+    if not callable(judge):
+        logger.info("[proofreview] no judgment for a reply on a proof; it is his normal message")
+        return False
+    try:
+        kw = {} if threaded else {"threaded": False}
+        p = await asyncio.wait_for(judge(message=words, caption=str(item.get("caption") or ""),
+                                         shows=str(item.get("about") or ""), **kw), taskpick.ANSWER_TIMEOUT_S + 2)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the reply judgment failed (%s); it is his normal message", type(exc).__name__)
+        return False
+    if p is None:
+        logger.info("[proofreview] the reply judgment could not decide; it is his normal message")
+        return False
+    feedback = float(p) >= taskpick.PROOF_FEEDBACK_MIN
+    logger.info("[proofreview] %s a proof: p(feedback)=%.2f, %s", "a reply on" if threaded else "a message just after",
+                float(p),
+                "kept as his comment" if feedback else "his normal message")
+    return feedback
+
+
+def _sender_words(store: Any, item: Dict[str, Any]) -> str:
+    """Who the proof came from, in words: the Blatbot request or task, the named session, or "" for nobody."""
+    source = item.get("from") or {}
+    if source.get("request_id") or source.get("task_id"):
+        return "its task"
+    if source.get("session") or source.get("session_id"):
+        return _sender_of(item)
+    return ""
+
+
+def kept_line(store: Any, token: str, kind: str = "comment") -> str:
+    """The one line after his comment is kept: what happened to his words, never a bare "Noted."."""
+    item = _load(store, token) or {}
+    review = next((r for r in reversed(item.get("reviews") or []) if r.get("verdict") == kind), {}) or {}
+    who = _sender_words(store, item)
+    state = review.get("state")
+    if state == "started":
+        line = "Kept with the proof and passed to its task."
+    elif who == "its task":
+        line = "Kept with the proof; it goes to its task."
+    elif _session_sent(item):
+        line = f"Kept with the proof and on its way to {who}; not delivered yet."
+    elif who:
+        line = f"Kept with the proof for {who}; not delivered to it yet."
+    else:
+        line = "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."
+    if kind == "disapprove" and has_target(item):
+        line += f" {item.get('box')} stays unticked."
+    return line
+
+
+async def keep_comment(manager: Any, token: str, words: str, kind: str = "comment") -> str:
+    """His words kept with the proof and sent on as a review (the follow-up queue into the event inbox). Returns
+    the line that says what happened to them."""
+    store = manager.store
+    item = _load(store, token)
+    if item is None:
+        return ""
+    asking = _asking(item)
+    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind})
+    item["asking"] = False if asking else item.get("asking")
+    _record(item, "comment")
+    _save(store, token, item)
+    _to_outbox(store, item)
+    logger.info("[proofreview] his words on a proof were kept (%s)", kind)
+    await _enter(manager, token, kind, words)
+    return kept_line(store, token, kind)
+
+
 async def comment(manager: Any, session: Any, text: str) -> bool:
-    """His words after Disapprove or Comment (or a reply on the photo), kept with that item and sent on as a
-    review. True when this message was taken as one."""
+    """His words after Disapprove or Comment, or a reply on the photo that is feedback on its work, kept with
+    that item and sent on as a review. True when this message was taken as one.
+
+    After a Disapprove or Comment tap his next reply (on the photo or on the question) is his answer, whatever
+    its form. Any other reply on the photo is judged first (_is_feedback): only feedback on the work is a
+    comment; a question about the proof, where it came from or what it is, or a new request, is his normal
+    message and gets an answer. What is kept is his words alone (own_words)."""
     try:
         if session.in_group() or not session.is_approver() or getattr(session, "mode", "") != "telegram":
             return False
     except Exception:  # noqa: BLE001
         return False
-    words = " ".join(str(text or "").split())
+    words = own_words(text)
     store = manager.store
     if not words:
         return False
@@ -1025,40 +1144,37 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
                                                               str((_asking(i) or {}).get("question_message_id") or ""),
                                                               str(i.get("question_message_id") or ""))), None)
         if chosen is None:
-            chosen = next((i for i in _replyable(store) if mid and mid in message_ids(i)), None)
-        if chosen is None:
-            return False                      # a reply on some other message is about that message
+            on_photo = next((i for i in _replyable(store) if mid and mid in message_ids(i)), None)
+            if on_photo is None:
+                return False                  # a reply on some other message is about that message
+            if not await _is_feedback(manager, on_photo, words):
+                return False                  # his normal message, with the proof in context
+            chosen = on_photo
     else:
-        fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
-                 or i.get("question_message_id")]
-        if not fresh:
-            return False
         try:
             last = store.recent_sent_outbox(f"tg:{session.chat_id.removeprefix('tg:')}", 1)
         except Exception:  # noqa: BLE001
             last = []
         last_meta = json.loads((last[0].get("meta_json") or "{}")) if last else {}
+        fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
+                 or i.get("question_message_id")]
         chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
-        if chosen is None:
-            return False                      # something else was said since the question
-        question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
-        if not await _answers(manager, chosen, words, question):
-            return False
+        if chosen is not None:
+            question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
+            if not await _answers(manager, chosen, words, question):
+                return False
+        else:
+            # Not a reply, and no question of ours is the last thing said: the last thing sent, when it is a proof
+            # sent minutes ago, is the first candidate for what he means (2026-12-15: feedback typed right after a
+            # proof was linked to an older task because a word matched).
+            chosen = just_sent(store, last[0] if last else None)
+            if chosen is None or not await _is_feedback(manager, chosen, words, threaded=False):
+                return False                  # his normal message, with the proof first in context
     token = chosen.pop("id")
     item = _load(store, token) or chosen
-    asking = _asking(item)
-    kind = (asking or {}).get("kind") or "comment"
-    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind})
-    item["asking"] = False if asking else item.get("asking")
-    _record(item, "comment")
-    _save(store, token, item)
-    _to_outbox(store, item)
-    logger.info("[proofreview] his words on a proof were kept (%s)", kind)
-    noted = (f"Noted. {item.get('box')} stays unticked." if kind == "disapprove" and has_target(item)
-             else "Noted.")
-    await session.send_to_sender(noted, role="answer",
-                                 extra_meta={"_prepared_exact": True})
-    await _enter(manager, token, kind, words)
+    kind = (_asking(item) or {}).get("kind") or "comment"
+    line = await keep_comment(manager, token, words, kind)
+    await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
     return True
 
 
@@ -1342,6 +1458,177 @@ async def sync(manager: Any, payload: Any) -> Dict[str, Any]:
              for a in (payload.get("acted") or [])[:50] if isinstance(a, dict)]
     return {"ok": True, "claimed": claims, "recorded": recorded, "acted": acted, "pending": pending(store, host),
             "owed": owed_list(store, host)}
+
+
+# --- what a proof is, for the run that reads his message ------------------------------------------
+#
+# A proof's own record goes into the context of every message he sends while it is recent (gate/sentcontext.py):
+# who sent it, what it answers, where its review stands and what Approve does. When his message replies to the
+# proof, the whole record is there, with the proof's id for proof_comment. The record is read from the item
+# itself, so a proof is in context the moment it is sent.
+
+_STATUS_WORDS = {"open": "waiting for his Approve, Disapprove or Comment", "approved": "approved",
+                 "disapproved": "disapproved", "sending": "being sent", "unsent": "it never went out"}
+_REVIEW_STATE_WORDS = {"queued": "on its way to the event inbox", "started": "started on its task",
+                       "done": "done", "answered": "answered by a later proof"}
+_RECORD_VERDICTS = {"approve": "approved", "disapprove": "disapproved", "comment": "comment"}
+
+
+def _quoted(text: Any, limit: int = 300) -> str:
+    words = own_words(text)
+    return f"“{words[:limit]}”" if words else ""
+
+
+def _sent_by(store: Any, item: Dict[str, Any], full: bool = True) -> str:
+    source = item.get("from") or {}
+    if source.get("request_id"):
+        req = None
+        try:
+            req = store.get_request(int(source["request_id"]))
+        except Exception:  # noqa: BLE001
+            req = None
+        summary = " ".join(str(getattr(req, "summary", "") or "").split())
+        state = str(getattr(req, "state", "") or "")
+        out = f"a Blatbot run: the request “{summary}”" if summary else "a Blatbot request"
+        out += f" ({state})" if state else ""
+        try:
+            tid = store.task_id_for_request(int(source["request_id"])) if req is not None else None
+            task = store.get_task(int(tid)) if tid else None
+        except Exception:  # noqa: BLE001
+            task = None
+        title = " ".join(str((task or {}).get("title") or "").split())
+        return out + (f", on the task “{title}”" if title else "")
+    if source.get("task_id"):
+        try:
+            task = store.get_task(int(source["task_id"]))
+        except Exception:  # noqa: BLE001
+            task = None
+        title = " ".join(str((task or {}).get("title") or "").split())
+        return f"a Blatbot task: “{title}”" if title else "a Blatbot task"
+    if source.get("session") or source.get("session_id"):
+        name = str(source.get("session") or "")
+        sid = str(source.get("session_id") or "")
+        out = f"the Claude Code session “{name}”" if name else f"a Claude Code session ({sid[:8]})"
+        out += f" on {source['host']}" if source.get("host") else ""
+        if source.get("agent"):
+            out += f", its subagent “{source['agent']}”"
+        if not full:
+            return out
+        return out + f"; read that session with claude_session_read (session: {name or sid[:8]}) to say what it was doing"
+    if not full:
+        return "nobody on record (no Blatbot request, task or session named)"
+    return ("nobody on record: the proof names no Blatbot request, task or session, so where it came from is not "
+            "known here; say exactly that and what its caption and about line show, and never guess a sender")
+
+
+def _answers_line(store: Any, item: Dict[str, Any], token: str) -> str:
+    old_id = str(item.get("fixes") or "")
+    if not old_id:
+        return ""
+    old = _load(store, old_id)
+    if old is None:
+        return "answers: an earlier proof that is no longer on record"
+    caption = " ".join(str(old.get("caption") or "").split())[:160]
+    said = [r for r in old.get("reviews") or [] if r.get("by") == token] or list(old.get("reviews") or [])[-1:]
+    review = "; ".join(f"{_RECORD_VERDICTS.get(str(r.get('verdict')), r.get('verdict'))}"
+                       + (f" {_quoted(r.get('words'))}" if own_words(r.get("words")) else "") for r in said)
+    return f"answers: the earlier proof “{caption}”" + (f", his review of it: {review}" if review else "")
+
+
+def _review_line(item: Dict[str, Any]) -> str:
+    status = str(item.get("status") or "")
+    if status in ("ticked", "failed", "ticking"):
+        state = _answer(item) if status != "ticking" else status_line(item)
+    else:
+        state = _STATUS_WORDS.get(status, status or "unknown")
+    asking = _asking(item)
+    if asking:
+        state += f"; a {'Disapprove' if asking.get('kind') == 'disapprove' else 'Comment'} question waits for his words"
+    parts = [f"review: {state.rstrip('.')}"]
+    if _session_sent(item):
+        # Each review of a session's proof, with whether it reached that session, is its own line (sentcontext).
+        return " · ".join(parts)
+    comments = [q for q in (_quoted(c.get("text")) for c in item.get("comments") or []) if q]
+    if comments:
+        parts.append("his comments on it: " + "; ".join(comments[-3:]))
+    reviews = item.get("reviews") or []
+    if reviews:
+        last = reviews[-1]
+        where = (f"open for {last['for']}" if last.get("state") == "open" and last.get("for")
+                 else _REVIEW_STATE_WORDS.get(str(last.get("state")), str(last.get("state") or "")))
+        parts.append(f"his last review: {_RECORD_VERDICTS.get(str(last.get('verdict')), last.get('verdict'))}"
+                     + (f", {where}" if where else ""))
+    return " · ".join(parts)
+
+
+def _on_approve_line(item: Dict[str, Any]) -> str:
+    act = on_approve(item)
+    if act.get("kind") == "tick":
+        return f"on Approve: ticks the box “{item.get('box')}” of the checklist “{item.get('deliverable')}”"
+    if act.get("kind") == "run":
+        return f"on Approve: {act.get('action')}" + (" (one exact call)" if act.get("call") else "")
+    if _session_sent(item) and not item.get("live"):
+        return "on Approve: the session that sent it ships what it shows (merge, deploy) and reports it live"
+    return "on Approve: nothing more; it only marks the proof approved"
+
+
+def context_lines(store: Any, token: str, *, full: bool = True, item: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The proof's record as lines for the context of his message (gate/sentcontext.py). `full`: everything (the
+    message he replies to); otherwise who sent it, what it answers and where its review stands. [] when unknown."""
+    item = item if item is not None else _load(store, token)
+    if not isinstance(item, dict):
+        return []
+    lines = [f"sent by: {_sent_by(store, item, full)}"]
+    answers = _answers_line(store, item, token)
+    if answers:
+        lines.append(answers)
+    lines.append(_review_line(item))
+    if full:
+        lines.append(_on_approve_line(item))
+        lines.append(f"proof id (internal, for proof_comment only; never show it to him): {token}")
+    return lines
+
+
+def records(store: Any) -> Dict[str, Dict[str, Any]]:
+    """Every proof item by its id, from one read of the settings (a turn reads them once)."""
+    out = {}
+    for item in items(store):
+        out[str(item.pop("id"))] = item
+    return out
+
+
+# --- a comment the run keeps itself -----------------------------------------------------------------
+
+COMMENT_TOOL = "mcp__host__proof_comment"
+COMMENT_DESCRIPTION = (
+    "KEEP HIS MESSAGE AS HIS COMMENT ON A PROOF. Use it only when his message replies to a proof photo (its record "
+    "is in your context with a proof id) and, read in full, it turns out to be feedback on the work that proof "
+    "shows (what to change, what is wrong, what he wants instead), not a question about it. His own words are "
+    "kept exactly as he wrote them (you pass none) and go to whoever sent the proof, the same as his Comment "
+    "button. Then tell him in one short line what happened to his words, as this tool's answer says.")
+COMMENT_SCHEMA = {"type": "object", "required": ["proof"], "properties": {
+    "proof": {"type": "string", "description": "the proof id from the proof's record in your context"}}}
+COMMENT_WINDOW_S = 7 * 86400
+
+
+async def run_comment(args: Dict[str, Any], manager: Any, request: Any) -> str:
+    """proof_comment: the owner's own message on this request kept as his comment on the proof it replies to."""
+    token = str((args or {}).get("proof") or "").strip().lower()
+    if manager is None or request is None:
+        return "ERROR: no request to take his words from."
+    from . import hosttools
+    if not hosttools.owner_asked_request(manager, request):
+        return "ERROR: only the owner's own message can be kept as his comment on a proof."
+    item = _load(manager.store, token) if re.fullmatch(r"[0-9a-f]{8}", token) else None
+    if item is None or item.get("status") in ("sending", "unsent") or \
+            time.time() - float(item.get("at") or 0) > COMMENT_WINDOW_S:
+        return "ERROR: there is no recent proof with that id."
+    words = own_words(getattr(request, "original_message", "") or "")
+    if not words:
+        return "ERROR: his message has no words to keep."
+    if any(own_words(c.get("text")) == words for c in item.get("comments") or []):
+        return "Already kept with the proof. Nothing changed."
+    return await keep_comment(manager, token, words, "comment")
 
 
 # --- reading them back ----------------------------------------------------------------------------
