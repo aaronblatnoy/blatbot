@@ -88,6 +88,18 @@ PROOF_FEEDBACK_QUESTION = (
 # request 0.12 ("what changed between these"). 0.8 sits nearer the feedback: a question swallowed as a comment is the
 # costly mistake, and feedback taken as his normal message still reaches the proof (proof_comment).
 PROOF_FEEDBACK_MIN = 0.8
+# The same judgment for his next message when it is not a reply, sent minutes after a proof was the last thing the
+# assistant sent him (2026-12-15: "there should be an animation." typed right after a proof was linked to an
+# older task because a word matched). Only a clear yes is a comment on that proof; anything else is his normal
+# message, with the proof first in what the turn reads (sentcontext). Measured the same way (2026-12-15, jev-latest,
+# 3 invented proofs x 15 pieces of feedback and 18 other messages x 3 rounds, not as replies): the lowest p of
+# feedback was 0.85, the highest of anything else 0.18 once a bare "ok thanks" counts as no (it scored 0.70
+# before); PROOF_FEEDBACK_MIN holds for both.
+PROOF_NEXT_QUESTION = (
+    "The assistant just sent the owner a proof (proof_caption, proof_shows), and new_message is the next thing he "
+    "wrote, not as a reply. Is new_message feedback on the work that proof shows: what to change, what is wrong "
+    "with it, or what he wants instead, as opposed to a question about it, a request for something else, or a "
+    "message about other work?")
 
 
 # A reply's own guidance, added only when the message being judged is a reply (sentcontext.reply_view()).
@@ -965,17 +977,23 @@ class TaskPicker:
         logger.info("answer judgment: %s", {k: round(v, 2) for k, v in out.items()})
         return out
 
-    async def judge_proof_feedback(self, *, message: str, caption: str, shows: str = "") -> Optional[float]:
-        """His reply on a proof photo: the chance it is feedback on the work the proof shows
-        (PROOF_FEEDBACK_QUESTION), or None when it could not be asked (no key, an error, no usable score)."""
+    async def judge_proof_feedback(self, *, message: str, caption: str, shows: str = "",
+                                   threaded: bool = True) -> Optional[float]:
+        """His reply on a proof photo (`threaded`), or his next message right after a proof with no reply-to: the
+        chance it is feedback on the work the proof shows (PROOF_FEEDBACK_QUESTION, PROOF_NEXT_QUESTION), or None
+        when it could not be asked (no key, an error, no usable score)."""
         if not self.api_key or not str(message or "").strip():
             return None
+        other = [] if threaded else [
+            "A message about other work or something unrelated: \"text Sam I'm running late\", \"remind me to call "
+            "the bank\", \"how did the meeting with Dana go?\".",
+            "A bare acknowledgement with nothing to change: \"ok thanks\", \"got it\", \"cool\"."]
         body = {"state": {"new_message": str(message)[:1000], "proof_caption": str(caption or "")[:600] or "(none)",
                           "proof_shows": str(shows or "")[:400] or "(not given)"},
                 "model": self.model, "questions": {"feedback": {
                     "type": "noul",
                     "instructions": {
-                        "question": PROOF_FEEDBACK_QUESTION,
+                        "question": PROOF_FEEDBACK_QUESTION if threaded else PROOF_NEXT_QUESTION,
                         "count_as_yes": [
                             "What to change in it, however short: \"make the title bigger\", \"and the total in "
                             "bold\", \"too much space under the chart\", \"use the blue from slide 2\".",
@@ -991,7 +1009,7 @@ class TaskPicker:
                             "\"is this live?\".",
                             "A request for something else or other work: \"send it to the team\", \"what's on my "
                             "calendar tomorrow\".",
-                        ],
+                        ] + other,
                     },
                     "criteria": {"true": "It tells what to change, what is wrong, or what he wants instead in the "
                                          "work shown, or gives his verdict on it.",

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -35,8 +36,9 @@ class FeedbackJudge:
     def __init__(self, p):
         self.p, self.calls = p, []
 
-    async def judge_proof_feedback(self, *, message, caption, shows=""):
-        self.calls.append({"message": message, "caption": caption, "shows": shows})
+    async def judge_proof_feedback(self, *, message, caption, shows="", threaded=True):
+        self.calls.append({"message": message, "caption": caption, "shows": shows,
+                           **({} if threaded else {"threaded": False})})
         return self.p
 
 
@@ -216,6 +218,7 @@ def test_a_just_sent_local_route_proof_is_in_the_next_runs_context_with_its_send
     out = asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": "Checkout page, heading fixed",
                                               "about": ABOUT, "from": {"session": "deck build"}, "fixes": old}))
     assert out["ok"] and out["fixes"] is True
+    env.m.answer_judge = FeedbackJudge(0.05)              # a question, not feedback: his normal message
     say(env, "anything else from the deck build?")
     context = env.routed[-1]["context"]
     entry = context[context.index("Checkout page, heading fixed"):]
@@ -251,3 +254,67 @@ def test_the_acknowledgment_says_what_happened_to_his_words(env):
     out = reply_on_photo(env, FEEDBACK)
     assert [t for _c, t, _m, _meta in out] == ["Kept with the proof and on its way to deck build; not delivered yet."]
     assert not any(t == "Noted." for _c, t, _m, _meta in env.sent)
+
+
+# --- his next message right after a proof, with no reply-to --------------------------------------------
+
+ANIMATION = "there should be an animation."
+
+
+def old_animation_task(env):
+    """An older task whose words share one with his new message (days ago, another piece of work)."""
+    store = env.m.store
+    task = store.create_task("This animation is not quite there yet", [])
+    store.create_request(chat_id=f"tg:{OWNER}", sender=f"telegram:{OWNER}", sender_name="Owner", mode="telegram",
+                         subject="", original_message="This animation is not quite there yet. please fix it",
+                         summary="This animation is not quite there yet", scopes=["web"], prompt="x", state="done",
+                         task_id=int(task["id"]))
+    return task
+
+
+def test_feedback_typed_right_after_a_proof_is_a_comment_on_that_proof(run_env):
+    env = run_env
+    old_animation_task(env)
+    before = len(requests(env))
+    send(env, on_approve="merge the pull request and deploy",
+         **{"from": {"session": "buyers build", "session_id": "a1b2c3d4e5", "host": "laptop"}})
+    assert press(env, "Approve") == "approved"
+    env.m.answer_judge = FeedbackJudge(0.9)
+    out = say(env, ANIMATION)
+    item = the_item(env)
+    assert [c["text"] for c in item["comments"]] == [ANIMATION]
+    assert item["reviews"][-1]["verdict"] == "comment" and item["reviews"][-1]["words"] == ANIMATION
+    assert env.m.answer_judge.calls == [{"message": ANIMATION, "caption": CAPTION, "shows": ABOUT, "threaded": False}]
+    assert [t for _c, t, _m, _meta in out] == ["Kept with the proof and on its way to buyers build; not delivered yet."]
+    # Not linked to the older task that shares a word: no turn, no new request.
+    assert env.routed == [] and len(requests(env)) == before
+
+
+def test_the_same_words_with_nothing_sent_lately_are_a_normal_message(run_env):
+    env = run_env
+    env.m.answer_judge = FeedbackJudge(0.9)
+    say(env, ANIMATION)
+    assert env.m.answer_judge.calls == [] and env.routed and env.routed[-1]["message"] == ANIMATION
+    # A proof sent long ago is not "just sent" either.
+    send(env)
+    row = the_item(env)["outbox_id"]
+    env.m.store._db.execute("UPDATE outbox SET sent_at=? WHERE id=?", (time.time() - proofreview.JUST_SENT_S - 60, row))
+    env.m.store._db.commit()
+    say(env, ANIMATION)
+    assert the_item(env)["comments"] == [] and env.m.answer_judge.calls == []
+
+
+def test_an_older_task_with_a_matching_word_does_not_win_over_the_proof_just_sent(run_env):
+    env = run_env
+    old_animation_task(env)
+    send(env, **{"from": {"session": "buyers build"}})
+    env.m.answer_judge = FeedbackJudge(0.5)               # unclear: his normal message, the proof read first
+    say(env, ANIMATION)
+    assert the_item(env)["comments"] == []
+    context = env.routed[-1]["context"]
+    assert sentcontext.LAST_FIRST in context and "THE LAST THING YOU SENT THEM" in context
+    first = context.index("[THE LAST THING YOU SENT THEM")
+    assert context.index(f"caption: {CAPTION}") > first and "sent by: the Claude Code session “buyers build”" in context
+    assert "proof id (internal" in context and "ask_owner" in context
+    req = requests(env)[-1]
+    assert "THE LAST THING YOU SENT THEM" in req.prompt

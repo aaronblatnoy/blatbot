@@ -1016,7 +1016,30 @@ def own_words(text: Any) -> str:
     return " ".join(ownertext.strip_routing(str(text or "")).split())
 
 
-async def _is_feedback(manager: Any, item: Dict[str, Any], words: str) -> bool:
+JUST_SENT_S = 600                  # how recent the last proof sent must be for an unthreaded message to go with it
+
+
+def just_sent(store: Any, row: Optional[Dict[str, Any]], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The proof item (with its id) when this outbox row, the last thing sent in his chat, is a proof with the
+    review buttons sent within JUST_SENT_S; None otherwise."""
+    if not row:
+        return None
+    try:
+        meta = row.get("meta_json")
+        meta = meta if isinstance(meta, dict) else json.loads(meta or "{}")
+    except (TypeError, ValueError):
+        return None
+    token = str((meta or {}).get("proof_tick") or "")
+    now = time.time() if now is None else now
+    if not token or now - float(row.get("sent_at") or 0) > JUST_SENT_S:
+        return None
+    item = _load(store, token)
+    if item is None or not item.get("message_id") or item.get("status") in ("sending", "unsent"):
+        return None
+    return dict(item, id=token)
+
+
+async def _is_feedback(manager: Any, item: Dict[str, Any], words: str, *, threaded: bool = True) -> bool:
     """Whether a reply on the photo itself, with no Disapprove or Comment question waiting, is feedback on the work
     it shows (kept as his comment). Only a clear yes is: a question about the proof, where it came from or what it
     is, a new request, an unclear judgment and no judgment at all are his normal message, answered by a run that
@@ -1027,8 +1050,9 @@ async def _is_feedback(manager: Any, item: Dict[str, Any], words: str) -> bool:
         logger.info("[proofreview] no judgment for a reply on a proof; it is his normal message")
         return False
     try:
+        kw = {} if threaded else {"threaded": False}
         p = await asyncio.wait_for(judge(message=words, caption=str(item.get("caption") or ""),
-                                         shows=str(item.get("about") or "")), taskpick.ANSWER_TIMEOUT_S + 2)
+                                         shows=str(item.get("about") or ""), **kw), taskpick.ANSWER_TIMEOUT_S + 2)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[proofreview] the reply judgment failed (%s); it is his normal message", type(exc).__name__)
         return False
@@ -1036,7 +1060,8 @@ async def _is_feedback(manager: Any, item: Dict[str, Any], words: str) -> bool:
         logger.info("[proofreview] the reply judgment could not decide; it is his normal message")
         return False
     feedback = float(p) >= taskpick.PROOF_FEEDBACK_MIN
-    logger.info("[proofreview] a reply on a proof: p(feedback)=%.2f, %s", float(p),
+    logger.info("[proofreview] %s a proof: p(feedback)=%.2f, %s", "a reply on" if threaded else "a message just after",
+                float(p),
                 "kept as his comment" if feedback else "his normal message")
     return feedback
 
@@ -1126,21 +1151,25 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
                 return False                  # his normal message, with the proof in context
             chosen = on_photo
     else:
-        fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
-                 or i.get("question_message_id")]
-        if not fresh:
-            return False
         try:
             last = store.recent_sent_outbox(f"tg:{session.chat_id.removeprefix('tg:')}", 1)
         except Exception:  # noqa: BLE001
             last = []
         last_meta = json.loads((last[0].get("meta_json") or "{}")) if last else {}
+        fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
+                 or i.get("question_message_id")]
         chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
-        if chosen is None:
-            return False                      # something else was said since the question
-        question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
-        if not await _answers(manager, chosen, words, question):
-            return False
+        if chosen is not None:
+            question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
+            if not await _answers(manager, chosen, words, question):
+                return False
+        else:
+            # Not a reply, and no question of ours is the last thing said: the last thing sent, when it is a proof
+            # sent minutes ago, is the first candidate for what he means (2026-12-15: feedback typed right after a
+            # proof was linked to an older task because a word matched).
+            chosen = just_sent(store, last[0] if last else None)
+            if chosen is None or not await _is_feedback(manager, chosen, words, threaded=False):
+                return False                  # his normal message, with the proof first in context
     token = chosen.pop("id")
     item = _load(store, token) or chosen
     kind = (_asking(item) or {}).get("kind") or "comment"
