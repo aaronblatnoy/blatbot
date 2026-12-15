@@ -364,6 +364,25 @@ More shows the stored action or draft, including the email subject, recipients, 
 
 **Chats.** Every chat message, from anyone, is banter or work. Banter (jokes, reactions, small talk, a question that only keeps the conversation going) is skipped. Work (a request for something concrete, a number or a date, a file, a decision others wait on, a promise of mine that is now due) is acted on even in the middle of a lively conversation, and the run does the work first (looks it up, checks my calendar, makes the file) so the reply carries the result. A message that mixes both is work; when unsure it is banter. When a reply is the answer, it is held as one `telegram_send` from my own Telegram account into that same chat; when the message hands me a task for other people, the held call is that task's own write, usually an email from my work account. Sending as the assistant is refused for chat items. If the work is bigger than a reply, the held call is `start_agent` instead (see [Work and code](#work-and-code)). The ask names a one-to-one chat's person once, then shows only the words to be sent.
 
+**One ignored item is enough for its family** (`gate/notwanted.py`, 2026-12-14). A mail thread brought one acceptance reply after another. A reply was prepared for the first and I left it; minutes later the same kind of reply was prepared for the next person. Now, when I skip, dismiss or let lapse a prepared action (or a suggestion that came from an item) without acting on it, its task **family** is marked not wanted, and no other item of that family is prepared or suggested.
+
+A family is decided in code, with no model call:
+- **the conversation:** the same mail thread, or the same subject without its `Re:`/`Fwd:` on the same account, or the same chat;
+- **the kind of action:** the prepared kind, and for a reply or email whether it only acknowledges (thanks, welcomes, confirms receipt) or confirms something. A suggestion's mark holds any action in its conversation;
+- **the counterpart group:** everyone writing on that conversation. A `Re:` on the thread comes from someone the thread already reached.
+
+Code that cannot place an item in a conversation never marks or holds it back. An item still comes through when:
+- it asks me something directly;
+- it carries a deadline or money;
+- it is a new message (no `Re:`) from an address whose domain the group has not seen.
+
+Acting on any item of the family clears the mark:
+- a yes, **Draft** or **Edit** on a prepared action;
+- a yes on a suggestion from it;
+- a request of my own that names its subject.
+
+The Timers page lists the marks under Suggestions with an **Undo** (`POST /console/api/suggestions/not-wanted/undo`); an undone mark is kept as cleared, never deleted. This rule is narrower and faster than the next one, which stays as it is.
+
 **Learning from refusals.** A source and kind I have declined or let lapse at least three times in 30 days, and never accepted, is demoted from `act` to `tell` until that changes. My edits teach it more than that; see [Learning and dreaming](#learning-and-dreaming).
 
 **Outcomes and rehearsal.** Every prepared action is a row in `prepared_actions` with an outcome: preparing, pending (asked), done (nothing needed asking), taken, declined, lapsed, failed or dropped (it failed the check twice). `POST /console/api/prepare/preview`, the console's Dry run, runs the real triage and a real drafting run against a throwaway in-memory store with sending disabled, and returns the verdicts, the tools the run used, the call it would have held, the check's verdict and the ask text (a draft that fails the check is shown as failed, never as an ask); with no items it reads the source's five newest. Nothing is recorded or sent. `POST /console/api/prepared/post` holds one exact message to a group chat the assistant already speaks in, named exactly, for my yes in the same way.

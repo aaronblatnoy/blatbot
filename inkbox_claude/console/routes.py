@@ -489,6 +489,21 @@ async def post_suggestions_preview(request: web.Request) -> web.StreamResponse:
     return _json(await suggestions.preview(_manager(request)))
 
 
+async def post_not_wanted_undo(request: web.Request) -> web.StreamResponse:
+    """Undo one not-wanted mark (gate/notwanted.py): its family is prepared and suggested again. Kept as
+    cleared, never deleted."""
+    from ..gate import notwanted
+    body = await _payload(request)
+    try:
+        mid = int(body.get("id"))
+    except (TypeError, ValueError) as exc:
+        raise api.ValidationError("id must be a number") from exc
+    store = _manager(request).store
+    if not notwanted.clear(store, mark_id=mid, by="console undo"):
+        return _json({"error": "no open mark with that id"}, status=404)
+    return _json({"ok": True, "not_wanted": notwanted.console_view(store)})
+
+
 async def post_prepare_preview(request: web.Request) -> web.StreamResponse:
     from ..gate import prepare
     data = await _payload(request)
@@ -1044,6 +1059,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/followups", _endpoint(get_followups))
     app.router.add_get("/console/api/suggestions", _endpoint(get_suggestions))
     app.router.add_post("/console/api/suggestions/preview", _endpoint(post_suggestions_preview, mutation=True))
+    app.router.add_post("/console/api/suggestions/not-wanted/undo", _endpoint(post_not_wanted_undo, mutation=True))
     app.router.add_post("/console/api/prepare/preview", _endpoint(post_prepare_preview, mutation=True))
     app.router.add_get("/console/api/prepared", _endpoint(get_prepared))
     app.router.add_post("/console/api/code/change", _endpoint(post_code_change, mutation=True))
@@ -1138,7 +1154,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/workstreams/move", "/console/api/workstreams/archive",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
-        "/console/api/suggestions/preview", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
+        "/console/api/suggestions/preview", "/console/api/suggestions/not-wanted/undo", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/run/dry", "/console/api/owner/message",
