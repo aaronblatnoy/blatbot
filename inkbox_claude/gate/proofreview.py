@@ -292,6 +292,35 @@ def failed_to_send(store: Any, token: str) -> None:
         _save(store, token, dict(item, status="unsent"))
 
 
+def set_pictures(store: Any, token: str, pictures: List[Dict[str, Any]]) -> None:
+    """The pictures of a deliverable of several (localproof.send_many), in order: each with its caption, its own
+    message (or why it failed) and its Outbox row. The item's buttons are on a message of their own."""
+    item = _load(store, token)
+    if item is None:
+        return
+    item["pictures"] = [{k: p.get(k) for k in ("n", "file", "caption", "kind", "message_id", "outbox_id", "failed")}
+                        for p in pictures]
+    _save(store, token, item)
+
+
+def message_ids(item: Dict[str, Any]) -> List[str]:
+    """Every message the item owns: the one with the buttons and, for a deliverable of several, each picture's.
+    A reply to any of them is his comment on the item."""
+    out = [str(item.get("message_id") or "")]
+    out += [str(p.get("message_id") or "") for p in item.get("pictures") or [] if isinstance(p, dict)]
+    return [m for m in out if m]
+
+
+def _pictures_line(item: Dict[str, Any]) -> str:
+    """For a deliverable of several: its pictures by caption, in order ("" for a single proof)."""
+    pics = [p for p in item.get("pictures") or [] if isinstance(p, dict)]
+    if not pics:
+        return ""
+    shown = "; ".join(" ".join(str(p.get("caption") or p.get("file") or "").split())[:80]
+                      + (" (not sent)" if p.get("failed") else "") for p in pics)
+    return f"{len(pics)} pictures: {shown}"
+
+
 def caption_line(action: str, call: Optional[Dict[str, Any]] = None) -> str:
     """The line under the caption that names what Approve does, so his tap is consent to exactly that: the action,
     and for a declared call who it reaches and when."""
@@ -441,6 +470,8 @@ def _review_of(item: Dict[str, Any], n: int) -> Optional[Dict[str, Any]]:
 def _body(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     """The inbox row's text: the verdict, the proof and his words."""
     caption = " ".join(str(item.get("caption") or "the proof").split())[:120]
+    if _pictures_line(item):
+        caption = f"{caption} ({_pictures_line(item)[:300]})"
     verdict = review.get("verdict")
     if verdict == "approve":
         act = on_approve(item)
@@ -463,6 +494,8 @@ def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
              "caption": item.get("caption") or "", "about": item.get("about") or "",
              "deliverable": item.get("deliverable") or "", "box": item.get("box") or "",
              "on_approve": on_approve(item), "from": dict(item.get("from") or {})}
+    if item.get("pictures"):
+        proof["pictures"] = _pictures_of(item)
     return {"proof": proof}, _body(item, review)
 
 
@@ -552,6 +585,8 @@ def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     who = instance.OWNER_FIRST
     caption = " ".join(str(item.get("caption") or "").split())
     proof = f"The proof: {caption}" + (f" ({item.get('about')})" if item.get("about") else "") + "."
+    if _pictures_line(item):
+        proof += f" It is one deliverable of {_pictures_line(item)}."
     if has_target(item):
         proof += f" Checklist: {item.get('deliverable')}, box {item.get('box')}."
     if review["verdict"] == "approve":
@@ -986,11 +1021,11 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     if replied:
         mid = replied.rsplit(":", 1)[-1]
         waiting = _waiting(store)
-        chosen = next((i for i in waiting if mid and mid in (str(i.get("message_id") or ""),
+        chosen = next((i for i in waiting if mid and mid in (*message_ids(i),
                                                               str((_asking(i) or {}).get("question_message_id") or ""),
                                                               str(i.get("question_message_id") or ""))), None)
         if chosen is None:
-            chosen = next((i for i in _replyable(store) if mid and mid == str(i.get("message_id") or "")), None)
+            chosen = next((i for i in _replyable(store) if mid and mid in message_ids(i)), None)
         if chosen is None:
             return False                      # a reply on some other message is about that message
     else:
@@ -1334,7 +1369,16 @@ def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, An
                     "from": dict(item.get("from") or {}), "status": item.get("status"),
                     "outcome": _answer(item) if item.get("status") in ("ticked", "failed", "approved") else status_line(item),
                     "comments": [c.get("text") for c in item.get("comments") or []],
-                    "reviews": reviews, "open": any(r["state"] == "open" for r in reviews)})
+                    "reviews": reviews, "open": any(r["state"] == "open" for r in reviews),
+                    **({"pictures": _pictures_of(item)} if item.get("pictures") else {})})
         if len(out) >= limit:
             break
     return out
+
+
+def _pictures_of(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A deliverable's pictures as `--reviews`, the console and the inbox event show them."""
+    return [{"n": p.get("n"), "caption": p.get("caption") or "", "file": p.get("file") or "",
+             "kind": p.get("kind") or "", "sent": not p.get("failed"),
+             **({"failed": p["failed"]} if p.get("failed") else {})}
+            for p in item.get("pictures") or [] if isinstance(p, dict)]

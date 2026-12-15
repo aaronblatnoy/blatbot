@@ -25,6 +25,9 @@ Telegram chat with the bot). A request that names any other destination is refus
                                    | {"session": "<session name>", "session_id": "<id>", "host": "<machine>"},
                            "fixes": "<review id of an earlier proof this one answers>"}
                            (everything after kind is optional; tick and on_approve do not go together)
+    request  POST /proof  {"files": [{"path", "caption", "kind"}, ...], "name": "<the deliverable>", "about", ...}
+                           several pictures or clips of ONE deliverable: one review item, an album, then one
+                           message with the name and the one row of buttons (send_many); one file goes as above
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
     request  POST /reviews {"session": "<name or session id>"}   every proof that carries the buttons (only
                            that sender's with a session), newest first, with their state, his comments, where
@@ -52,6 +55,7 @@ From a shell (the replacement proof scripts call this):
     python localproof.py <file> "<caption>" [--about "<what it shows, and the work it belongs to>"] [--kind clip]
                          [--deliverable "<title start>" --box "<box start>"] [--on-approve "<action>"]
                          [--request N | --task N | --session "<name>"] [--fixes <review id>]
+                         [--more <file2> "<caption2>" ...] [--name "<deliverable>"]
     python localproof.py --reviews [--session "<name or session id>"]
     python localproof.py --sync [--host "<machine>"] < {"claims": [...], "deliveries": [...]}
     python localproof.py --acted <review id> [--note "<what is live now>"]   (his Approve on it is acted on)
@@ -73,7 +77,7 @@ import sys
 import uuid
 from http.client import HTTPConnection
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 SOCKET_ENV = "GATE_LOCAL_SOCKET"
 REQUEST_ENV = "GATE_PROOF_REQUEST"     # set by Blatbot for its own code runs: the request a proof belongs to
@@ -156,6 +160,36 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
     return _post(ROUTE, payload, sock, timeout)
 
 
+def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str = "", tick: Optional[Dict[str, str]] = None,
+                    on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
+                    sock: Optional[str] = None, timeout: float = 300.0, live: bool = False) -> Dict[str, Any]:
+    """Ask the gateway to send several pictures or clips of one deliverable as one review item: the pictures in
+    order, each with its caption, then one message with the deliverable's name and the one Approve / Disapprove /
+    Comment row. One file is sent exactly as send_local sends it. Never raises: the answer says."""
+    files = [dict(f) for f in files or []]
+    if len(files) == 1:
+        one = files[0]
+        return send_local(one.get("path", ""), one.get("caption", ""), about=about, kind=one.get("kind", ""),
+                          tick=tick, on_approve=on_approve, sender=sender, fixes=fixes, sock=sock, timeout=timeout,
+                          live=live)
+    payload: Dict[str, Any] = {
+        "files": [{"path": str(Path(f.get("path") or "").expanduser().resolve()) if f.get("path") else "",
+                   "caption": f.get("caption") or "", "kind": f.get("kind") or ""} for f in files],
+        "name": name or "", "about": about or ""}
+    if tick:
+        payload["tick"] = dict(tick)
+    if on_approve:
+        payload["on_approve"] = on_approve
+    sender = sender if sender is not None else sender_from_env()
+    if sender:
+        payload["from"] = dict(sender)
+    if fixes:
+        payload["fixes"] = fixes
+    if live:
+        payload["live"] = True
+    return _post(ROUTE, payload, sock, timeout)
+
+
 def reviews_local(sock: Optional[str] = None, timeout: float = 30.0, session: str = "") -> Dict[str, Any]:
     """The proofs that carry the review buttons, as the gateway keeps them (only `session`'s when given). Never raises."""
     return _post(REVIEWS_ROUTE, {"session": session} if session else {}, sock, timeout)
@@ -215,6 +249,9 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--acted", default="", metavar="REVIEW_ID",
                         help="report that what his Approve asked on that proof is done (merged, pushed, live) and exit")
     parser.add_argument("--note", default="", help="with --acted: what is live now")
+    parser.add_argument("--more", nargs=2, action="append", default=[], metavar=("FILE", "CAPTION"),
+                        help="another picture or clip of the same deliverable, in order (repeat for each)")
+    parser.add_argument("--name", default="", help="the deliverable's name, on the one message that carries the buttons")
     parser.add_argument("--reviews", action="store_true", help="print the proofs that carry the review buttons and exit")
     parser.add_argument("--sync", action="store_true",
                         help="a machine's review job: claims and delivery reports as JSON on stdin; prints the reviews waiting")
@@ -252,11 +289,20 @@ def main(argv: Optional[list] = None) -> int:
     if sender and set(sender) == {"session"}:
         # A session that names itself still carries its own id and machine, when its shell has them.
         sender.update({k: v for k, v in sender_from_env().items() if k in ("session_id", "host")})
-    out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
-                     on_approve=args.on_approve, sender=sender or None, fixes=args.fixes, sock=args.socket or None,
-                     live=args.live)
-    # The same line the old scripts printed: ok, the message id, and the reason when it failed.
-    print(bool(out.get("ok")), out.get("message_id"), "" if out.get("ok") else out.get("error", ""))
+    if args.more:
+        files = [{"path": args.path, "caption": args.caption, "kind": args.kind}]
+        files += [{"path": f, "caption": c, "kind": ""} for f, c in args.more]
+        out = send_local_many(files, name=args.name, about=args.about, tick=tick, on_approve=args.on_approve,
+                              sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live)
+    else:
+        out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
+                         on_approve=args.on_approve, sender=sender or None, fixes=args.fixes,
+                         sock=args.socket or None, live=args.live)
+    # The same line the old scripts printed: ok, the message id, and the reason when it failed. Several pictures
+    # print the id of the message with the buttons, and name any picture that did not go.
+    lost = [p.get("file") for p in out.get("pictures") or [] if p.get("failed")]
+    print(bool(out.get("ok")), out.get("message_id"), "" if out.get("ok") else out.get("error", ""),
+          *(["not sent: " + ", ".join(str(x) for x in lost)] if lost else []))
     return 0 if out.get("ok") else 1
 
 
@@ -302,6 +348,14 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     caption and `about`. Raises Refused for anything it will not do."""
     if not isinstance(payload, dict):
         raise Refused("the request must be a JSON object")
+    if payload.get("files") not in (None, []):
+        files = payload.get("files")
+        if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
+            raise Refused("files must be a list of {path, caption, kind}")
+        if len(files) > 1:
+            return await send_many(manager, payload)
+        payload = {**{k: v for k, v in payload.items() if k != "files"}, **{k: files[0].get(k) for k in
+                                                                            ("path", "caption", "kind")}}
     for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
         if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
             raise Refused("this route sends only to the owner's own private chat")
@@ -398,6 +452,166 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
 async def sync(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from . import proofreview
     return await proofreview.sync(manager, payload or {})
+
+
+DELIVERABLE_MAX = 40       # pictures and clips in one deliverable (Telegram albums of up to 10 each)
+
+
+def _deliverable_name(payload: Dict[str, Any], tick: Optional[Dict[str, str]], files: List[Dict[str, Any]]) -> str:
+    """The deliverable's name for the message that carries the buttons: given, else the checklist deliverable,
+    else what the pictures show, else the first caption."""
+    from . import proofreview
+    for raw in (payload.get("name"), (tick or {}).get("deliverable"), payload.get("about"),
+                *(f.get("caption") for f in files)):
+        name = " ".join(str(raw or "").split())
+        if name:
+            return name[:proofreview.TEXT_MAX]
+    return "Proof"
+
+
+async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Several pictures or clips of one deliverable as ONE review item (2026-12-15, the owner: "if it's three
+    screenshots of one deliverable i don't need three different approve buttons"). The pictures go to his own
+    private Telegram chat together and in order, each with its own caption, as an album (Telegram puts no
+    buttons on an album); right after them one message with the deliverable's name (and "On Approve: ..." when
+    there is one) carries the single Approve / Disapprove / Comment row, so one tap settles the whole item. The
+    on-approve action, the box to tick, the sender and `fixes` belong to the item, once. Every message goes
+    through manager.send, so the Outbox keeps each, linked to the item (meta `proof_tick`).
+
+    A picture that cannot be used or does not go is recorded as failed and the rest still go; the row is sent
+    only when at least one picture went. Raises Refused for anything it will not do."""
+    for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
+        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
+            raise Refused("this route sends only to the owner's own private chat")
+    files = [dict(f) for f in payload.get("files") or []]
+    if len(files) > DELIVERABLE_MAX:
+        raise Refused(f"one deliverable has at most {DELIVERABLE_MAX} pictures or clips")
+    from . import imagetool, ownertext, proof, proofreview, secretsend
+    from .manager import OWNER_THREAD
+    try:
+        tick = proofreview.target_of(payload)
+        action = proofreview.action_of_payload(payload)
+        call = proofreview.call_of_payload(payload)
+        sender = proofreview.source_of(manager.store, payload)
+    except proofreview.Refused as exc:
+        raise Refused(str(exc)) from exc
+    if tick is not None and action:
+        raise Refused("a proof carries one on-approve action: a box to tick or an action in words, not both")
+    live = bool(payload.get("live"))
+    if live and action:
+        raise Refused("a proof is either already live or names what Approve will do, not both")
+    target, mode, meta = _owner_chat(manager)
+    if mode != "telegram":
+        raise Refused("several pictures as one deliverable need the owner's Telegram chat with the bot")
+    about = " ".join(str(payload.get("about") or "").split())
+    name = _deliverable_name(payload, tick, files)
+    root = imagetool.GENERATED_DIR / "proof"
+    pictures: List[Dict[str, Any]] = []
+    for n, f in enumerate(files, 1):
+        raw = str(f.get("path") or "").strip()
+        caption = " ".join(str(f.get("caption") or "").split())
+        if secretsend.found(caption):
+            caption = secretsend.mask(caption)
+        caption = ownertext.strip_ids(caption)
+        pic: Dict[str, Any] = {"n": n, "file": Path(raw).name if raw else "", "caption": caption, "kind": "",
+                               "message_id": "", "outbox_id": None, "failed": ""}
+        pictures.append(pic)
+        try:
+            if not raw or not os.path.isabs(raw) or not Path(raw).exists():
+                raise Refused("the file is missing or not an absolute path")
+            kind = kind_for(Path(raw), str(f.get("kind") or ""))
+            if kind not in ("photo", "clip"):
+                raise Refused("a deliverable of several goes as photos and clips")
+            if len(caption) > 1000:
+                raise Refused("a caption in a deliverable of several is at most 1000 characters")
+            pic["kind"] = kind
+            pic["kept"] = proof.keep(raw, root, video=kind == "clip")
+        except Exception as exc:  # noqa: BLE001 -- recorded on the picture; the rest still go
+            pic["failed"] = str(exc) if isinstance(exc, Refused) else f"the file could not be used ({type(exc).__name__})"
+    chat = str(meta.get("telegram_chat_id") or target.removeprefix("tg:"))
+    token = proofreview.new_item(manager.store, tick or {}, caption=name, about=about, kind="deliverable", chat=chat,
+                                 source=sender, on_approve=action, on_approve_call=call, live=live)
+    ready = [p for p in pictures if not p["failed"]]
+    for start in range(0, len(ready), 10):
+        await _send_pictures(manager, target, mode, meta, token, about, ready[start:start + 10])
+    went = [p for p in pictures if not p["failed"]]
+    proofreview.set_pictures(manager.store, token, pictures)
+    listed = [{"n": p["n"], "file": p["file"], "caption": p["caption"], "message_id": p["message_id"] or None,
+               **({"failed": p["failed"]} if p["failed"] else {})} for p in pictures]
+    if not went:
+        proofreview.failed_to_send(manager.store, token)
+        return {"ok": False, "error": "no picture of the deliverable could be sent", "pictures": listed}
+    line = proofreview.caption_line(action, call)
+    text = f"{name}\n\n{line}" if line else name
+    row_meta = dict(meta)
+    row_meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "_build_proof": True,
+                     "_prepared_exact": True, "_reply_shaped": True, "proof_about": about, "proof_source": "local",
+                     "proof_kind": "deliverable", "proof_tick": token, "proof_part": "buttons"})
+    try:
+        result = await manager.send(target, text, mode, row_meta, chat_id=OWNER_THREAD, kind="reply",
+                                    hold_exempt=True)
+    except Exception:
+        proofreview.failed_to_send(manager.store, token)
+        raise
+    if result is None or (isinstance(result, dict) and result.get("suppressed")):
+        proofreview.failed_to_send(manager.store, token)
+        return {"ok": False, "error": "the pictures went out but the gateway did not confirm the buttons",
+                "pictures": listed}
+    message_id = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
+    row = _outbox_row(manager, message_id)
+    short_id = message_id.rsplit(":", 1)[-1] if message_id else None
+    proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
+    out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id"), "review_id": token,
+           "buttons": ["Approve", "Disapprove", "Comment"], "pictures": listed}
+    if payload.get("fixes"):
+        out["fixes"] = proofreview.answered_by(manager.store, str(payload["fixes"]), token)
+    return out
+
+
+def _outbox_row(manager: Any, message_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        return manager.store.sent_outbox_by_provider_id(message_id) if message_id else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _send_pictures(manager: Any, target: str, mode: str, meta: Dict[str, Any], token: str, about: str,
+                         batch: List[Dict[str, Any]]) -> None:
+    """Up to ten pictures of one deliverable, in order: an album, or one picture alone when it is the only one
+    left. Each picture's message id (or why it failed) is written on it."""
+    from .manager import OWNER_THREAD
+    base = dict(meta)
+    base.update({"_build_proof": True, "_reply_shaped": True, "_prepared_exact": True, "proof_about": about,
+                 "proof_source": "local", "proof_tick": token, "proof_part": "pictures"})
+    text = "\n".join(p["caption"] or p["file"] for p in batch)
+    if len(batch) == 1:
+        p = batch[0]
+        base.update({"generated_images" if p["kind"] == "photo" else "generated_videos": [p["kept"]],
+                     "photo_caption": True, "proof_kind": p["kind"]})
+        text = p["caption"]
+    else:
+        base.update({"proof_album": [{"path": p["kept"], "kind": p["kind"], "caption": p["caption"]} for p in batch],
+                     "proof_kind": "album"})
+    try:
+        result = await manager.send(target, text, mode, base, chat_id=OWNER_THREAD, kind="reply", hold_exempt=True)
+    except Exception as exc:  # noqa: BLE001 -- these pictures did not go; the rest of the deliverable still does
+        for p in batch:
+            p["failed"] = f"not sent ({type(exc).__name__})"
+        return
+    if not isinstance(result, dict) or result.get("suppressed") or not result.get("id"):
+        for p in batch:
+            p["failed"] = "the gateway did not confirm the send"
+        return
+    row = _outbox_row(manager, str(result.get("id") or ""))
+    ids = result.get("ids") if isinstance(result.get("ids"), list) else [result.get("id")]
+    failed = result.get("failed") if isinstance(result.get("failed"), dict) else {}
+    for n, p in enumerate(batch):
+        p["outbox_id"] = (row or {}).get("id")
+        if str(n) in failed:
+            p["failed"] = f"not sent ({failed[str(n)]})"
+            continue
+        mid = str((ids[n] if n < len(ids) else "") or "")
+        p["message_id"] = mid.rsplit(":", 1)[-1] if mid else ""
 
 
 async def reviews(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
