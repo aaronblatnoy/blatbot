@@ -114,6 +114,12 @@ def test_text_and_context_checks():
     assert checks.run_started(o, True)[0] and not checks.no_run(o, True)[0]
 
 
+def test_answered_or_working():
+    assert checks.answered_or_working(outcome(sent=[{"to_owner": True, "text": "It came from the deck run."}]), True)[0]
+    assert checks.answered_or_working(outcome(runs=[{"request_id": 3, "summary": "Where the task came from"}]), True)[0]
+    assert not checks.answered_or_working(outcome(), True)[0]
+
+
 def test_violation_fails_every_check():
     case = cases.validate({"id": "a", "events": [1], "expect": [{"says": "no card", "check": "no_card"}]})
     got = checks.evaluate(case, outcome(violations=[{"what": "network to example.org:443"}]))
