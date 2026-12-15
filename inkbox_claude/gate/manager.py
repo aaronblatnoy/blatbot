@@ -3543,6 +3543,7 @@ class GateSessionManager:
         self.meetlinks = MeetLinks(self)
         self._feeds_task: Optional[asyncio.Task] = None
         self._suggest_task: Optional[asyncio.Task] = None
+        self._todos_task: Optional[asyncio.Task] = None
         self._outbox_task: Optional[asyncio.Task] = None
         self._outbox_wake = asyncio.Event()
         self._outbox_waiters: Dict[int, asyncio.Future] = {}
@@ -3578,6 +3579,8 @@ class GateSessionManager:
             self._suggest_task = asyncio.get_running_loop().create_task(_suggestions.loop(self))
             from . import goalbeat as _goalbeat
             self._goal_task = asyncio.get_running_loop().create_task(_goalbeat.loop(self))
+            from . import todos as _todos
+            self._todos_task = asyncio.get_running_loop().create_task(_todos.loop(self))
             self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
             from . import dream as _dream
             self._dream_task = asyncio.get_running_loop().create_task(_dream.loop(self))
@@ -3639,6 +3642,8 @@ class GateSessionManager:
             await asyncio.gather(self._feeds_task, return_exceptions=True)
         if self._suggest_task:
             self._suggest_task.cancel()
+        if self._todos_task:
+            self._todos_task.cancel()
         if self._outbox_task:
             self._outbox_task.cancel()
         for task in self._outbox_target_tasks.values():

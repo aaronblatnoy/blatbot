@@ -463,6 +463,25 @@ async def post_workstream_archive(request: web.Request) -> web.StreamResponse:
     return _json(workstreams.archive(_manager(request).store, await _payload(request)))
 
 
+async def get_todos(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    store = _manager(request).store
+    name = request.query.get("workstream")
+    if name is None:
+        return _json(todos.listing(store))
+    return _json(todos.workstream(store, str(name), closed=str(request.query.get("closed") or "") in ("1", "true")))
+
+
+async def post_todo_done(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    return _json(todos.done(_manager(request).store, await _payload(request)))
+
+
+async def post_todo_move(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    return _json(todos.move(_manager(request).store, await _payload(request)))
+
+
 async def get_health(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
     return _json(api.health(request.app["console.gateway"], manager.store))
@@ -1067,6 +1086,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/workstreams/rename", _endpoint(post_workstream_rename, mutation=True))
     app.router.add_post("/console/api/workstreams/move", _endpoint(post_workstream_move, mutation=True))
     app.router.add_post("/console/api/workstreams/archive", _endpoint(post_workstream_archive, mutation=True))
+    app.router.add_get("/console/api/todos", _endpoint(get_todos))
+    app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
+    app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
     app.router.add_get("/console/api/tasks/{id}", _endpoint(get_task))
     app.router.add_get("/console/api/schedules", _endpoint(get_schedules))
     app.router.add_get("/console/api/schedules/{id}/runs", _endpoint(get_schedule_runs))
