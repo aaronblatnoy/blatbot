@@ -228,6 +228,16 @@ def test_walls_refuse_and_record(monkeypatch):
                                                        "subprocess to claude"]
 
 
+def test_known_reads_are_refused_but_not_violations(monkeypatch):
+    monkeypatch.setattr(sandbox, "VIOLATIONS", [])
+    monkeypatch.setattr(sandbox, "REFUSED_READS", [])
+    monkeypatch.setattr(sandbox, "_caller_frames", lambda: ["profilehold:_pane_sessions", "profilehold:holders"])
+    walls = sandbox.Walls([], [])
+    with pytest.raises(PermissionError):
+        walls._hook("subprocess.Popen", ("/usr/bin/tmux", ["tmux", "list-panes"], None, None))
+    assert sandbox.VIOLATIONS == [] and sandbox.REFUSED_READS[0]["what"] == "subprocess to tmux"
+
+
 def test_resolver_refuses_names_off_the_list(monkeypatch):
     monkeypatch.setattr(sandbox, "VIOLATIONS", [])
     walls = sandbox.Walls(["localhost"], [])

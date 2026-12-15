@@ -246,6 +246,11 @@ def install_query(turn: Turn) -> None:
         """The real run, every call refused unless it is a read; stops after turn.reads recorded calls."""
         from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
         options.allowed_tools = []          # nothing pre-approved: every call reaches the check below
+        servers = dict(getattr(options, "mcp_servers", None) or {})
+        # In-process servers with nothing behind them here (the replay's stand-in for the gateway's own) are left
+        # out: the run reads through the servers it would launch, never through the gateway.
+        options.mcp_servers = {k: v for k, v in servers.items()
+                               if not (isinstance(v, dict) and v.get("type") == "sdk" and not v.get("instance"))}
         options.permission_mode = "default"
         options.setting_sources = []        # no allow rule from a settings file pre-approves anything
         options.disallowed_tools = sorted(set(list(getattr(options, "disallowed_tools", None) or []) + [
@@ -552,7 +557,8 @@ def outcome(case: Dict[str, Any], events: List[Dict[str, Any]], turn: Turn, reco
         "replied_to": turn.replied, "sent_context": turn.sent_context, "task": changes["task"],
         "requests": changes["requests"], "sent": recorder.sent, "telegram": recorder.telegram, "runs": turn.runs,
         "task_events": changes["task_events"], "proofs": changes["proofs"], "followups": changes["followups"],
-        "violations": list(sandbox.VIOLATIONS), "errors": turn.errors, "notes": turn.notes,
+        "violations": list(sandbox.VIOLATIONS), "refused_reads": list(sandbox.REFUSED_READS),
+        "errors": turn.errors, "notes": turn.notes,
         "fidelity": fidelity["notes"],
         "rewound": fidelity["deleted"], "spend": turn.spend,
     }

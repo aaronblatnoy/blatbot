@@ -88,6 +88,28 @@ def set_clock(at: float) -> Any:
 
 # ---- the walls ----------------------------------------------------------------------------------------
 
+# Reads of the machine's live state the gate makes in passing and copes without, refused like everything else
+# but not counted as violations (the state they read is today's, not the message's): the frame that asked,
+# and what it reads. Anything else refused is a violation.
+KNOWN_READS = {
+    ("chatfiles", "_account_window"): "the chat's messages through the owner's own account (the store is used)",
+    ("profilehold", "_pane_sessions"): "the machine's live tmux panes",
+    ("agentmux", "_tmux"): "the machine's live coding sessions",
+}
+REFUSED_READS: List[Dict[str, Any]] = []
+
+
+def _caller_frames() -> List[str]:
+    """module:function of the gate's own frames on the way to this point, innermost first."""
+    import traceback
+    out = []
+    for f in reversed(traceback.extract_stack()):
+        if "inkbox_claude" in f.filename and "/replay/" not in f.filename:
+            mod = os.path.splitext(os.path.basename(f.filename))[0]
+            out.append(f"{mod}:{f.name}")
+    return out[:6]
+
+
 def violation(what: str, **detail: Any) -> None:
     VIOLATIONS.append({"what": what, **detail})
 
@@ -156,10 +178,15 @@ class Walls:
             return False
 
     def _refuse(self, kind: str, what: str) -> None:
-        self.seen.append(f"{kind} {what}")
+        frames = _caller_frames()
+        self.seen.append(f"{kind} {what} from {' < '.join(frames[:3])}")
         if self.observe:
             return
-        violation(f"{kind} to {what}")
+        known = next((KNOWN_READS[(m, f)] for m, f in (x.split(":", 1) for x in frames) if (m, f) in KNOWN_READS), None)
+        if known:
+            REFUSED_READS.append({"what": f"{kind} to {what}", "reads": known})
+        else:
+            violation(f"{kind} to {what}", frames=frames)
         raise PermissionError(f"replay: {kind} to {what} is not allowed")
 
     def _hook(self, event: str, args: Any) -> None:
