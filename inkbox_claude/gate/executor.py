@@ -1035,6 +1035,16 @@ class Executor:
                 # Texts on the owner's own Mac: only the verified commander's own run, whatever scope it holds.
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=hosttools.MAC_MESSAGES_REFUSAL)
+            from . import approvedcall
+            if (owner_asked and isinstance((req.status or {}).get(approvedcall.KEY), dict)
+                    and not secretsend.found(input_data or {})
+                    and approvedcall.take(req, tool_name, input_data or {}, self.manager)):
+                # The one call his Approve on a proof bound to this request: runs once, as already approved.
+                from .jevagent import is_outbound_message as _out1, recipients_of as _recips1
+                if _out1(tool_name, input_data or {}):
+                    runguard.record_sent(f"{tool_name.split('__')[-1]} to "
+                                         f"{', '.join(_recips1(input_data or {})) or 'unknown'}", req.id)
+                return PermissionResultAllow()
             if tool_name == hosttools.IMESSAGE_SEND_TOOL:
                 if not owner_asked:
                     denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})

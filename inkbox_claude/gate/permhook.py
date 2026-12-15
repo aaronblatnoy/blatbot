@@ -124,7 +124,26 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
         from . import goalwork
         return goalwork.decide(req, name, args, lambda: _ordinary(req, name, args, allowed, **kwargs),
                                manager=manager, owner_handle=owner_handle, protected=protected)
-    return _ordinary(req, name, args, allowed, **kwargs)
+    return approved_call(req, name, args, manager, _ordinary(req, name, args, allowed, **kwargs))
+
+
+def approved_call(req: Any, name: str, args: Dict[str, Any], manager: Any,
+                  decision: tuple[str, str, str]) -> tuple[str, str, str]:
+    """The owner's Approve on a proof, bound to one exact call on this request (gate/approvedcall.py): a call that
+    would be held for his yes as a send or a change runs once, as already approved. Only a hold is lifted: a
+    refusal still refuses, and a message carrying a secret is still held masked. An allowed send that matches
+    uses the yes too, so the gateway's own hold on messages to others does not ask again."""
+    if not isinstance((getattr(req, "status", None) or {}).get("approved_call"), dict):
+        return decision
+    from . import approvedcall, secretsend
+    if secretsend.found(args or {}):
+        return decision
+    if decision[0] == "defer" and decision[2] in ("send", "destructive"):
+        if approvedcall.take(req, name, args, manager):
+            return "allow", "", "approved_call"
+    elif decision[0] == "allow" and is_outbound_message(name, args or {}):
+        approvedcall.take(req, name, args, manager)
+    return decision
 
 
 def _ordinary(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
