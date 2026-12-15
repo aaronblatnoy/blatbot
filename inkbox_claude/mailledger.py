@@ -18,7 +18,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from email.utils import getaddresses, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -176,6 +176,104 @@ def episode(server: str, account: str, msg: dict) -> dict | None:
     }]}
 
 
+# --- who the owner corresponds with --------------------------------------------------------
+# Each mail read keeps who it was from and to (address and the display name the mail gave), so
+# gate/personkeys.py can put an address on the right person. Nothing else of the mail is kept here.
+CORRESPONDENTS_MAX = 3000
+CORR_BACKFILL_BUDGET = 200       # message headers read per sweep until the backfill window is done
+
+
+def note_correspondents(state: dict, msg: dict, *, own: str = '', at: float | None = None) -> int:
+    """Keep the from/to/cc addresses of one message in state['correspondents']. A mail that may
+    concern patient data, an automated sender and the mailbox's own address are left out."""
+    from .gate.peopleindex import is_automated_email
+    heads = {f: str(msg.get(f) or '') for f in ('from', 'to', 'cc')}
+    if accountledger.excluded('\n'.join([*heads.values(), str(msg.get('subject') or '')])):
+        return 0
+    book = state.setdefault('correspondents', {})
+    now = time.time() if at is None else at
+    added = 0
+    for name, addr in getaddresses(list(heads.values())):
+        addr = addr.strip().lower()
+        if '@' not in addr or addr == own.strip().lower() or is_automated_email(addr):
+            continue
+        name = ' '.join(name.replace('"', '').split())
+        if '@' in name:
+            name = ''
+        ent = book.get(addr)
+        if ent is None:
+            book[addr] = ent = {'name': '', 'n': 0, 'last': 0}
+            added += 1
+        ent['n'] = int(ent.get('n') or 0) + 1
+        ent['last'] = max(float(ent.get('last') or 0), now)
+        if name and len(name) > len(ent.get('name') or ''):
+            ent['name'] = name
+    if len(book) > CORRESPONDENTS_MAX:
+        for addr in sorted(book, key=lambda a: (book[a].get('n') or 0, book[a].get('last') or 0))[:len(book) - CORRESPONDENTS_MAX]:
+            del book[addr]
+    return added
+
+
+def correspondents(state: dict | None = None) -> list[dict]:
+    """[{address, name, n, last}] the mail ledger has seen, most frequent first."""
+    book = (state if state is not None else load_state()).get('correspondents') or {}
+    rows = [{'address': a, 'name': str(v.get('name') or ''), 'n': int(v.get('n') or 0),
+             'last': float(v.get('last') or 0)} for a, v in book.items() if isinstance(v, dict)]
+    return sorted(rows, key=lambda r: (-r['n'], -r['last'], r['address']))
+
+
+def header_rows(text: str) -> list[dict]:
+    """From/to/cc/subject of each message in a metadata-only batch (JSON or the rendered text)."""
+    if text.lstrip().startswith(('{', '[')):
+        return feeds.rows(text, 'messages')
+    out = []
+    for block in re.split(r'(?m)^\s*Message ID:\s*', text)[1:]:
+        row = {}
+        for field in ('from', 'to', 'cc', 'subject'):
+            match = re.search(rf'(?im)^{field}:[ \t]*([^\n]*)', block)
+            row[field] = match.group(1) if match else ''
+        out.append(row)
+    return out
+
+
+async def backfill_correspondents(state: dict, reader: 'Reader', now: float | None = None,
+                                  budget: int = CORR_BACKFILL_BUDGET) -> int:
+    """Read the headers (never a body) of the mail already past the ledger's cursor, a page at a time,
+    so the people written to before this existed are known too. Returns headers read this call."""
+    now = time.time() if now is None else now
+    try:
+        days = max(0, int(os.getenv('MAIL_LEDGER_BACKFILL_DAYS') or 90))
+    except ValueError:
+        days = 90
+    read = 0
+    for server, account in accounts():
+        prog = state.setdefault('corr_backfill', {}).setdefault(account_key(server, account), {})
+        if prog.get('done'):
+            continue
+        prog.setdefault('before', int(now) + 1)
+        while read < budget:
+            args = {'user_google_email': account, 'page_size': 50,
+                    'query': f"{QUERY} after:{int(now - days * 86400)} before:{prog['before']}"}
+            if prog.get('page_token'):
+                args['page_token'] = prog['page_token']
+            ids, token = search_page(await reader.call(f'mcp__{server}__search_gmail_messages', args))
+            for i in range(0, len(ids), 25):
+                text = await reader.call(f'mcp__{server}__get_gmail_messages_content_batch',
+                                         {'user_google_email': account, 'message_ids': ids[i:i + 25],
+                                          'format': 'metadata'})
+                for row in header_rows(text):
+                    note_correspondents(state, row, own=account, at=now)
+            read += len(ids)
+            if not token or token == prog.get('page_token'):
+                prog['done'] = True
+                prog.pop('page_token', None)
+                break
+            prog['page_token'] = token
+        if read >= budget:
+            break
+    return read
+
+
 class Reader:
     async def call(self, tool: str, args: dict) -> str:
         short = tool.split('__')[-1]
@@ -225,6 +323,8 @@ async def sweep(state: dict, reader: Reader, post=graphmem.write_now,
                             raise ValueError('mail content batch incomplete')
                         ep = episode(server, account, by_id[mid])
                         if ep is not None:
+                            note_correspondents(state, by_id[mid], own=account, at=now)
+                        if ep is not None:
                             if not await asyncio.to_thread(post, ep):
                                 raise RuntimeError('graph rejected mail episode')
                             counts['episodes'] += 1
@@ -266,6 +366,10 @@ async def run(reader: Reader | None = None) -> None:
             if enabled():
                 state = load_state()
                 await sweep(state, reader, checkpoint=save_state)
+                try:
+                    await backfill_correspondents(state, reader)
+                except Exception as exc:
+                    logger.warning('[mail-ledger] correspondents backfill failed (%s)', type(exc).__name__)
                 save_state(state)
         except asyncio.CancelledError:
             raise

@@ -259,6 +259,18 @@ async def post_people_link(request: web.Request) -> web.StreamResponse:
     return _json(api.link_people_endpoint(_manager(request).store, await _payload(request)))
 
 
+async def get_people_review(request: web.Request) -> web.StreamResponse:
+    return _json(api.people_review(_manager(request).store))
+
+
+async def post_people_review_link(request: web.Request) -> web.StreamResponse:
+    return _json(api.people_review_link(_manager(request).store, await _payload(request)))
+
+
+async def post_people_review_dismiss(request: web.Request) -> web.StreamResponse:
+    return _json(api.people_review_dismiss(_manager(request).store, await _payload(request)))
+
+
 async def get_roles(request: web.Request) -> web.StreamResponse:
     return _json(api.roles(_manager(request).store))
 
@@ -1008,6 +1020,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/people/contact/move", _endpoint(post_people_contact_move, mutation=True))
     app.router.add_post("/console/api/people/contact/update", _endpoint(post_people_contact_update, mutation=True))
     app.router.add_post("/console/api/people/link", _endpoint(post_people_link, mutation=True))
+    app.router.add_get("/console/api/people/review", _endpoint(get_people_review))
+    app.router.add_post("/console/api/people/review/link", _endpoint(post_people_review_link, mutation=True))
+    app.router.add_post("/console/api/people/review/dismiss", _endpoint(post_people_review_dismiss, mutation=True))
     app.router.add_get("/console/api/roles", _endpoint(get_roles))
     app.router.add_post("/console/api/roles", _endpoint(post_roles, mutation=True))
     app.router.add_post("/console/api/roles/delete", _endpoint(post_roles_delete, mutation=True))
@@ -1145,6 +1160,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/people/directory", "/console/api/people/create", "/console/api/people/update",
         "/console/api/people/remove", "/console/api/people/contact/add", "/console/api/people/contact/remove",
         "/console/api/people/contact/move", "/console/api/people/contact/update", "/console/api/people/link",
+        "/console/api/people/review", "/console/api/people/review/link", "/console/api/people/review/dismiss",
         "/console/api/roles", "/console/api/roles/delete", "/console/api/roles/rename", "/console/api/roles/members/add",
         "/console/api/roles/members/remove", "/console/api/roles/scopes/add", "/console/api/roles/scopes/remove", "/console/api/roles/set_level", "/console/api/roles/set_send", "/console/api/roles/set_notes",
         "/console/api/roles/set_memory", "/console/api/knowledge",
