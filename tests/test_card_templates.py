@@ -205,3 +205,40 @@ def test_a_request_from_someone_in_a_group_names_who_and_what(tmp_path, monkeypa
     assert thin["telegram"].split("\n", 1)[0] == "Answer Sam Rivera in Weekend Hikers"
     for face in (got["telegram"], thin["telegram"]):
         assert "Robin" not in face and "telegram group" not in face and "your reply goes to" not in face
+
+
+# ---------------------------------------------------------------------------------------------
+# the card opened: the same headline first, and More only when it opens something
+# ---------------------------------------------------------------------------------------------
+
+def _plain(text):
+    return " ".join(str(text or "").split())
+
+
+@pytest.mark.parametrize("kind", list(cardcases.KINDS))
+def test_more_opens_the_same_headline_and_only_when_it_adds_something(kind, tmp_path, monkeypatch):
+    """The owner's decision (2026-12-14, "Headline first"): tapping More shows the card under the same
+    headline as at rest, never an icon and a name ("📅 your calendar") in its place, and More is there
+    only when the opened card shows more than the card at rest."""
+    got = cardcases.KINDS[kind](tmp_path, monkeypatch)
+    head = got["telegram"].split("\n", 1)[0]
+    if got["opened"]:
+        assert got["opened"].split("\n", 1)[0] == head
+    adds = bool(got["opened"]) and _plain(got["opened"]) != _plain(got["telegram"])
+    assert ("More" in got["buttons"]) == adds, (got["telegram"], got["opened"])
+
+
+@pytest.mark.parametrize("kind,place", [("calendar: add", "📅 your calendar"),
+                                        ("calendar: invite", "📅 sam.rivera@example.com")])
+def test_what_the_headline_does_not_name_is_kept_right_under_it(kind, place, tmp_path, monkeypatch):
+    got = cardcases.KINDS[kind](tmp_path, monkeypatch)
+    assert got["opened"].split("\n")[:2] == [got["telegram"].split("\n", 1)[0], place]
+    assert "More" in got["buttons"]
+
+
+def test_a_place_the_headline_names_is_not_said_again():
+    assert cardtemplates.opened_place("calendar cancel", "cancel Team lunch", "Cancel Team lunch") == ""
+    assert cardtemplates.opened_place("message", "Weekend Hikers", "Telegram Weekend Hikers — Hi") == ""
+    assert cardtemplates.opened_place("tool", "Example Crm · update deal", "Update deal on Example Crm") == ""
+    assert cardtemplates.opened_place("calendar add", "your calendar", "Add Team lunch", mark="📅") == \
+        "📅 your calendar"

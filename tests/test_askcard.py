@@ -94,7 +94,8 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'add_google_meet': True, 'description': 'Second round with the team.',
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
     lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    assert lines[0] == '📅 casey@example.org, jordan@example.org'
+    # Opened, the card starts with its headline, which names the invitees (2026-12-14: "Headline first").
+    assert lines[0] == 'Invite casey@example.org, jordan@example.org to Round 2 interview on Thu 12/10 10:30 AM'
     assert lines[2:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
                           'Second round with the team.']
     assert 'cal-123' not in text and 'owner@example.org' not in text

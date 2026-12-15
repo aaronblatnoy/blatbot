@@ -241,7 +241,10 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in full
     assert "→ V = (.5*40+.5*80)/.1 = $600" in full
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert labels == ["Submit", "Skip", "Edit", "More"]
+    # Every answer is on the card at rest: opened, it shows nothing more, so it has no More
+    # (the owner's decision, 2026-12-14: More only when expanding adds something).
+    assert full.split("\n", 1)[0] == lines[0]
+    assert labels == ["Submit", "Skip", "Edit"]
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 
