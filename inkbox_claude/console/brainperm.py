@@ -314,7 +314,8 @@ def set_access(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         if store.get_person(pid) is None:
             raise _validation("unknown person")
     chats = [_chat_of(store, str(c)) for c in payload.get("chats") or [] if str(c).strip()][:50]
-    _only_narrows(store, kind, ref, payload, mode, str(payload.get("team") or "").strip().lower(), people, chats)
+    from ..gate import brainaccess
+    _only_narrows(store, kind, ref, payload, mode, brainaccess.norm(payload.get("team")), people, chats)
     try:
         done = brainoverrides.set_override(kind, ref, None if mode == "default" else mode,
                                            team=str(payload.get("team") or ""), people=people, chats=chats)
