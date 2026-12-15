@@ -127,8 +127,14 @@ def test_one_tap_settles_the_item_once_and_repeat_taps_do_nothing(env):
 def test_a_reply_to_the_second_picture_is_his_comment_on_the_item(env):
     send(env)
     second = the_item(env)["pictures"][1]["message_id"]
+
+    class Feedback:            # the reply judgment (gate/proofreview.py): this reply is feedback on the work
+        async def judge_proof_feedback(self, **kw):
+            return 0.95
+    env.m.answer_judge = Feedback()
     out = say(env, "the card form is cut off on the right", reply_to_message_id=f"tg:{OWNER}:{second}")
-    assert [t for _c, t, _m, _meta in out] == ["Noted."]
+    assert [t for _c, t, _m, _meta in out] == [
+        "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."]
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == ["the card form is cut off on the right"]
     assert [r["verdict"] for r in item["reviews"]] == ["comment"]
