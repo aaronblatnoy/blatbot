@@ -4446,7 +4446,9 @@ class GateSessionManager:
             from . import alwaysrules
             always = held and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
                 held_call["tool"], held_call.get("args") or {}, req=req, manager=self)
-            answer = askcard.wants_words(req)
+            # A run's question, yes-or-no ones included, is laid out as that question with its own answers
+            # as buttons (askcard.laid_out_as_question): never a bare name over Allow / Skip.
+            answer = askcard.laid_out_as_question(req)
             if answer and held:
                 # A run waiting on his answer is asked that question, whatever step of it is also held:
                 # never a Run card for it (askcard.wants_words), at first send or on any re-send.

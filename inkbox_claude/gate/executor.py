@@ -34,7 +34,7 @@ from claude_agent_sdk import (
 )
 
 from .router import now_line
-from .outcomes import ASK_TOOL as _ASK_TOOL, ASK_TOOL_NAME as _ASK_TOOL_NAME
+from .outcomes import ASK_TOOL as _ASK_TOOL, ASK_TOOL_NAME as _ASK_TOOL_NAME, OWN_REQUEST_IS_HIS_YES as _OWN_REQUEST_IS_HIS_YES
 from . import replystyle as _replystyle
 from .scopes import BLATBOT_ADMIN_SCOPE, ORG_ACCOUNT, OWNER_ACCOUNT, SCOPES, blocks_requester_send, tools_for
 from . import hosttools
@@ -432,7 +432,8 @@ RUN_ENDINGS = (
     "a fact about him or his plans that no tool of yours holds): ask him, never report it as unknown. When the "
     f"message says something needs {_OWNER_FIRST}'s permission first, ask with kind \"permission\" before doing it; an "
     "earlier answer in the task record or conversation is not his answer for this task. The run pauses and "
-    "continues with his answer. For access to a system you were not given, call request_access instead.\n"
+    "continues with his answer. For access to a system you were not given, call request_access instead. "
+    + _OWN_REQUEST_IS_HIS_YES + "\n"
     "LONG WORK. When the task is long or has several steps, or something is due or waiting on someone later, "
     "call set_followup before this run ends so a later run checks back and finishes it; never promise to check "
     "back without one.\n"

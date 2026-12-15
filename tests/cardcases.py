@@ -242,6 +242,38 @@ def question(tmp_path, monkeypatch):
     return read_back(m, sent, m.store.get_request(req.id))
 
 
+def _permission(tmp_path, monkeypatch, *, options=None, sender=f"telegram:{OWNER_TG}", name="Robin Vale",
+                chat="owner"):
+    m, sent = owner_manager(tmp_path, monkeypatch)
+    q = "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?"
+    ask = {"question": q, "kind": "permission"}
+    if options is not None:
+        ask["options"] = options
+    status = {"deferred": {"kind": "ask", "id": "q-2", "session_id": "", "input": dict(ask)}, "ask": dict(ask)}
+    req = request(m, "for the orders page please add finer filters. send update when done", summary="Is this done",
+                  sender=sender, name=name, chat=chat)
+    m.store.set_state(req.id, "pending", status=status)
+    req = m.store.get_request(req.id)
+    asyncio.run(m.handle_ask(req, req.status, notify_sender=False))
+    return {**read_back(m, sent, m.store.get_request(req.id)), "manager": m}
+
+
+def permission_question(tmp_path, monkeypatch):
+    """A run's yes-or-no question on the owner's own request, with its own two answers."""
+    return _permission(tmp_path, monkeypatch, options=["Yes, the shop", "Not now"])
+
+
+def permission_question_bare(tmp_path, monkeypatch):
+    """The same with no answers given: it is answered Yes or No."""
+    return _permission(tmp_path, monkeypatch)
+
+
+def permission_question_for_someone(tmp_path, monkeypatch):
+    """A run's yes-or-no question on someone else's request."""
+    return _permission(tmp_path, monkeypatch, options=["Yes, the shop", "Not now"], sender="telegram:4242",
+                       name="Sam Rivera", chat="tg:4242")
+
+
 def someone_elses_request(tmp_path, monkeypatch):
     m, sent = owner_manager(tmp_path, monkeypatch)
     req = request(m, "can you add the hike photos to the shared folder?", summary="Add the hike photos to the shared folder",
@@ -308,6 +340,8 @@ KINDS = {
     "calendar: cancel": calendar_cancel, "merge": merge, "agent": agent, "agent without its brief": agent_no_brief,
     "submission": submit, "reaction": reaction, "web step": web_click, "page console read": page_console,
     "other tool": tool, "other tool, one-word name": tool_bare, "access": access, "question": question,
+    "yes-or-no question": permission_question, "yes-or-no question without answers": permission_question_bare,
+    "yes-or-no question on someone else's request": permission_question_for_someone,
     "someone else's request": someone_elses_request, "start": start, "request from someone in a group": deferral,
     "request from someone in a group, a fragment": deferral_thin, "roles question from someone in a group": deferral_roles,
 }
