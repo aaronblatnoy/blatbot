@@ -347,18 +347,56 @@ def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shorte
             lines.append(e["summary"])
         if e["media"] and e["shows"]:
             lines.append(f"shows: {e['shows']}")
+        lines.extend(review_lines(e.get("_meta") or {}, now))
         lines.extend(_record_lines(e))
         return "\n".join(lines)
     if e["media"]:
         lines.append(f"caption: {e['words']}" if e["words"] else "caption: (none)")
         if e["shows"]:
             lines.append(f"shows: {e['shows']}")
+        lines.extend(review_lines(e.get("_meta") or {}, now))
     elif e["words"]:
         lines.append(e["words"])
     elif replied:
         lines.append("(no words came with it)")
     lines.extend(_record_lines(e))
     return "\n".join(lines)
+
+
+_VERDICTS = {"approve": "approved", "disapprove": "disapproved", "comment": "comment"}
+
+
+def review_lines(meta: Dict[str, Any], now: float) -> List[str]:
+    """For a proof a Claude Code session sent: each of the owner's reviews and whether it reached that session,
+    from the review's own record (gate/proofreview.py). The session's machine takes reviews in by itself; this
+    is the record of it, so the answer to "has the session got it" is read here, never attempted by hand."""
+    review = meta.get("proof_review") if isinstance(meta.get("proof_review"), dict) else {}
+    source = review.get("from") if isinstance(review.get("from"), dict) else {}
+    if not source.get("session_id"):
+        return []
+    name = str(source.get("session") or f"session {str(source['session_id'])[:8]}")
+    where = f" on {source['host']}" if source.get("host") else ""
+    out = []
+    for r in review.get("reviews") or []:
+        if not isinstance(r, dict):
+            continue
+        words = " ".join(str(r.get("comment") or "").split())
+        head = f"review: {_VERDICTS.get(str(r.get('verdict')), str(r.get('verdict') or ''))}" + (f" “{words}”" if words else "")
+        d = r.get("delivery") if isinstance(r.get("delivery"), dict) else {}
+        state = d.get("state") or "pending"
+        if state == "delivered":
+            when = _when(float(d.get("at") or 0), now) if d.get("at") else "time not recorded"
+            tail = f"delivered to {name}{where} {when}"
+        elif state == "undelivered":
+            tail = f"not delivered to {name}{where}: {d.get('reason') or 'the session could not be reached'}"
+        else:
+            tail = f"on its way to {name}{where} (taken in by that machine by itself; not delivered yet)"
+        if r.get("acted"):
+            tail += " · acted on: " + (" ".join(str(r["acted"].get("note") or "").split()) or "reported done")
+        elif r.get("owed"):
+            tail += " · not reported shipped yet"
+        out.append(f"{head} · {tail}")
+    return out
 
 
 def _record_lines(e: Dict[str, Any]) -> List[str]:
