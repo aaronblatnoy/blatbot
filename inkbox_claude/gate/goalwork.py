@@ -144,6 +144,33 @@ def submit(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> bool:
         return False
 
 
+def answered(manager: Any, g: Dict[str, Any], request_id: int, answer: str) -> None:
+    """His answer to the goal's one question, back to the goal through the event inbox (an event of kind
+    "goal" carrying the answer, behind anything earlier in his inbox); with the inbox off, the goal is woken
+    at once. Never raises."""
+    from .manager import OWNER_THREAD
+    meta = {"origin": ORIGIN, "goal_id": int(g["id"]), "request_id": int(request_id),
+            "answer": ownertext.one_line(answer, 400), "what": "your answer"}
+    body = f"{ownertext.one_line(g.get('title') or '', 80)}: your answer"
+    queued = False
+    queue = getattr(manager, "queue_goal_event", None)
+    if callable(queue):
+        try:
+            queued = bool(queue(OWNER_THREAD, f"goal:{int(g['id'])}:answer:{int(request_id)}", meta, body))
+        except Exception as exc:  # noqa: BLE001 - woken at once instead
+            logger.warning("[goals] goal %s: the answer to #%s could not enter the inbox: %s", g.get("id"),
+                           request_id, exc)
+    if not queued:
+        _take_answer(manager, meta)
+
+
+def _take_answer(manager: Any, meta: Dict[str, Any]) -> None:
+    from . import goalbeat
+    gid = int(meta.get("goal_id") or 0)
+    goalbeat.wake(manager.store, gid, f"your answer: {meta.get('answer') or ''}", kind="answered")
+    goalbeat._poke()        # a goal with no plan is looked at by the next beat_due / beat as well
+
+
 async def enter(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> None:
     """A goal's work enters through the event inbox; with the inbox off, it is decided and started here."""
     if submit(manager, g, request_id, what):
@@ -187,7 +214,11 @@ def decide_event(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
 
 async def on_event(manager: Any, meta: Dict[str, Any], *, raise_errors: bool = False) -> Dict[str, Any]:
     """The inbox's handler for a goal's event (manager.handle_goal_event): decide it, then start its run in the
-    background (his own messages behind it are not held up), or close it with the reason."""
+    background (his own messages behind it are not held up), or close it with the reason. An event that
+    carries his answer to the goal's question (answered) only wakes the goal: nothing runs from it here."""
+    if "answer" in meta:
+        _take_answer(manager, meta)
+        return {"run": False, "why": "his answer, taken by the goal", "request": None}
     try:
         verdict = decide_event(manager, meta)
     except Exception as exc:

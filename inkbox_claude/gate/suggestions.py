@@ -861,6 +861,22 @@ async def run_pass(manager: Any, slot: str, *, model: Optional[Callable[[str, st
         return {"outcome": "failed", "sent": [], "note": str(exc)}
 
 
+async def offer(manager: Any, item: Dict[str, Any], *, origin: str, now: Optional[float] = None) -> List[int]:
+    """One offer made outside a pass (a blocked goal's next step the assistant can take itself, goalbeat):
+    the same screens as a pass (no group post, no kind he waved off, no repeat) and the same card. Nothing
+    while suggestions are off."""
+    store = manager.store
+    if not enabled() or not _ensure(store):
+        return []
+    now = time.time() if now is None else now
+    kept, dropped = screen(store, [dict(item)], {"retry candidates": []}, now)
+    for it, why in dropped:
+        logger.info("[suggest] %s screened out (%s): %s", origin, why, _short(it.get("text"), 120))
+    if not kept:
+        return []
+    return await _deliver(manager, f"{origin}-{datetime.now(TZ).strftime('%Y-%m-%dT%H:%M:%S')}", kept)
+
+
 async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]]) -> List[int]:
     """Send each offer to the owner on his Telegram chat with the bot as a card; on iMessage only when
     Telegram cannot reach him (ownerroute picks the fallback)."""
