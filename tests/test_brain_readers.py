@@ -123,9 +123,9 @@ def test_role_and_team_readers_hold_only_that_grant(world):
     friend = _view(store, "role", "friend")
     assert "olive's own chat" in friend and "owner's chat" in friend
     assert "team group transcript" not in friend and "personal mailbox" not in friend
-    # memory:groups opens every group chat's own conversation, a team's group chat included: the read rule
-    # lets a group's conversation be read by whoever may read that chat (gate/brainaccess.py).
-    assert _view(store, "role", "clubber") == {"said in the book club", "said in the team room with the bot"}
+    # memory:groups opens every group chat's own conversation but a team's: a team's chats are read only by
+    # the team's own people and the owner (2026-12-14, gate/brainaccess.py).
+    assert _view(store, "role", "clubber") == {"said in the book club"}
 
 
 def test_a_facts_readers_are_the_readers_readable_by_keeps_it_for(world):
@@ -213,3 +213,23 @@ def test_console_routes_show_readers_and_view_as_without_chat_keys(world, monkey
             none = await (await c.get("/console/api/memory/viewas?kind=chat&id=c-000000000000&q=club")).json()
             assert none["facts"] == []
     asyncio.run(go())
+
+
+def test_a_teams_chats_are_the_teams_alone_whatever_else_is_granted(world):
+    store, people, facts = world
+    room = "said in the team room with the bot"
+    # memory:groups (Dina's role) and even a grant naming the team's room open nothing of it.
+    assert room not in _view(store, "person", people["Dina"]) and room not in _recall(store, DINA)
+    store.set_role("roomer", ["memory:chat:tg:-900", "memory:chat:tg:501", "memory:chat:tg:-950"])
+    brainreaders.clear_cache()
+    assert _view(store, "role", "roomer") == {"said in the book club"}
+    # A team member still reads it, and so does the room's own turn; the owner reads everything.
+    assert room in _view(store, "person", people["Tess"])
+    assert _view(store, "chat", "tg:-900") == {room} == _recall(store, DINA, chat="tg:-900", group=True)
+    assert room in _view(store, "owner", "")
+    who = brainreaders.who_reads_facts(store, facts)[next(f["uuid"] for f in facts if f["fact"] == room)]
+    assert who == {"people": [people["Tess"]], "roles": [], "teams": [], "chats": ["tg:-900"]}
+    # Any error finding the team's chats gives a reader nothing rather than everything.
+    brainaccess.set_team_chats_lookup(lambda team: 1 / 0)
+    brainreaders.clear_cache()
+    assert _view(store, "person", people["Dina"]) == set() and _recall(store, DINA) == set()

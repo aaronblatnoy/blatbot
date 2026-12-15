@@ -32,8 +32,7 @@
    "Send",
    "Skip",
    "Edit",
-   "Always allow",
-   "More"
+   "Always allow"
   ]
  },
  "text": {
@@ -41,8 +40,7 @@
   "buttons": [
    "Send",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "held message": {
@@ -87,8 +85,7 @@
   "buttons": [
    "Delete",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "merge": {
@@ -96,8 +93,7 @@
   "buttons": [
    "Merge",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "agent": {
@@ -105,8 +101,7 @@
   "buttons": [
    "Build",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "agent without its brief": {
@@ -122,8 +117,7 @@
   "buttons": [
    "Submit",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "reaction": {
@@ -131,8 +125,7 @@
   "buttons": [
    "Send",
    "Skip",
-   "Edit",
-   "More"
+   "Edit"
   ]
  },
  "web step": {

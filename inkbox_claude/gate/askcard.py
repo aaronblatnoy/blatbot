@@ -1807,6 +1807,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
              "content": phrase}
     icon = ICONS.get(str(d["kind"]), "⚙️")
     who = ownertext.one_line(ownertext.scrub(_unmark(d["who"])))
+    place = who               # where it acts, for the opened card (cardtemplates.opened_place)
     if d["kind"] == "agent":
         # The repo or target, never the generic word "Agent" (2026-12-10).
         from . import wording
@@ -1814,6 +1815,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         who = ownertext.one_line(target) if target else (
             "" if who.strip().lower() == "agent" else who) or first_sentence(args.get("brief")) or \
             wording.work_name(getattr(req, "summary", ""))
+        place = ownertext.one_line(target) if target else ""     # never the brief or the request's name
     header = f"{icon} {who}" + (" ✏️" if p.get("revised") else "")
     fields = [_unmark(ownertext.one_line(ownertext.scrub(f, ids=False))) for f in d["fields"] if f]
     content = _unmark(d.get("content") or "")
@@ -1852,27 +1854,42 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
                               trig_summary=summary, bare=bare), chat)
 
     rest = at_rest()
-    full = _layout(header, _action(d, content, fields, opened=True), list(extras), trig, opened=True, note=note_full)
+    head = headline(req, rest, confirm, manager=manager)
+    detail = _norm(head.partition(" — ")[2])
+    # A message the headline carries whole, exactly, is not said again under it, opened or at rest.
+    carried = bool(detail and d["kind"] in _MESSAGE_KINDS and d["kind"] != "email" and content.strip()
+                   and detail == _norm(email_body(content)))
+    full = _layout(header, ("", False) if carried else _action(d, content, fields, opened=True), list(extras), trig,
+                   opened=True, note=note_full)
     if extra_why:
         # The sibling cards of a several-write job: opened only, under the trigger.
         full += "\n\n" + _unmark(ownertext.one_line(ownertext.scrub(extra_why)))
     full = no_ids(full, chat)
-    head = headline(req, rest, confirm, manager=manager)
     if d["kind"] == "email" or phrased:
         # Opened: the same order, under the same headline (a phrased step's opened card was headed by
         # its connection and tool, "⚙️ Playwright · browser click", on 2026-12-12).
         full = _join(head, _blocks(full)[1])
-    detail = _norm(head.partition(" — ")[2])
+    else:
+        # The owner's decision (2026-12-14, "Headline first"): the card opened starts with the same
+        # headline as at rest, never with an icon and a name ("📅 your calendar"). What that first line
+        # named that the headline does not (the calendar, the invitees' addresses) is the line right
+        # under the headline; a part the headline already says goes, as at rest, and an agent's brief
+        # that starts with the headline's sentence goes on from the next one (cardtemplates).
+        from . import cardtemplates
+        full = with_headline(head, opened(head, full))
+        line = cardtemplates.opened_place(cardtemplates.kind_of(req, confirm, d), place, head, mark=icon)
+        if line:
+            first, parts = _blocks(full)
+            full = _join(first, [(no_ids(line, chat), True)] + [(x, False) for x, _ in parts])
     if detail and d["kind"] == "agent" and not sums.get("action"):
         lead = first_sentence(content)
         if lead and _norm(lead) == detail:
             rest = at_rest(lead=lead)          # the headline carries its first sentence whole
-    elif detail and d["kind"] in _MESSAGE_KINDS and d["kind"] != "email" and content.strip() \
-            and detail == _norm(email_body(content)):
+    elif carried:
         rest = at_rest(omit=True)              # the headline carries the whole message, exactly
     rest = with_headline(head, rest)
-    if full == rest and d["kind"] != "email":
-        return rest           # (an email card keeps its More: "then the message you can open up")
+    # Both layouts, always: where the card is laid out (render_card), More is offered only when the
+    # opened card shows more than the card at rest.
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
 
 

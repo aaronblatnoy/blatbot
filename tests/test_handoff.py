@@ -119,8 +119,9 @@ def test_replayed_case_ends_in_one_held_card_not_i_could_not_finish(manager, mon
     from inkbox_claude.gate import ownertext
     from inkbox_claude import telegram
     full = telegram.visible(ownertext.unfold(card))
-    # What it will do (the call's fields), then the trigger: who asked and what the coding run found.
-    assert full.startswith("🔑 Dana Lee\n\nclub-admin: club_create_member\nemail: dana@example.org\n")
+    # Under its headline (2026-12-14: "Headline first"), what it will do (the call's fields), then the
+    # trigger: who asked and what the coding run found.
+    assert full.startswith("Change Dana Lee on Club Admin\n\nclub-admin: club_create_member\nemail: dana@example.org\n")
     assert "semester: F26" in full
     assert "\n🔧 " in full
     assert "You asked: “@blatbot create a login for dana lee” (Club Quant)." in full

@@ -68,7 +68,9 @@ def test_message_card_is_destination_message_source_and_their_words(manager):
     for gone in ('Why', 'from your Telegram', 'reply to their message', '→'):
         assert gone not in shown
     assert not re.search(r'#\d', shown)
-    assert _labels(markup) == ['Send', 'Skip', 'Edit', 'More']
+    # The headline carries the whole message: opened, the card shows nothing more, so it has no More
+    # (the owner's decision, 2026-12-14: More only when expanding adds something).
+    assert _labels(markup) == ['Send', 'Skip', 'Edit']
 
 
 def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
@@ -89,9 +91,9 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     assert '…' not in shown and 'Lee Park' not in shown
     full = askcard.full_text(card)
     opened = telegram.visible(full)
-    # Opened: the whole message and the whole trigger, each exactly once, header once.
+    # Opened: the whole message and the whole trigger, each exactly once, the same headline once.
     assert opened.count(words.strip()) == 1
-    assert opened.count('💬 Example Team Chat') == 1
+    assert opened.startswith('Telegram Example Team Chat\n') and opened.count('Example Team Chat') == 1
     assert opened.count('did this work for Bram?') == 1
     assert 'photo' not in opened          # only the message that asked
     assert 'Why' not in opened
@@ -110,7 +112,9 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     assert telegram.visible(rest).count('Verify the activities-tab fix') == 1 and '…' not in telegram.visible(rest)
     assert _labels(markup) == ['Build', 'Skip', 'Edit', 'More']
     full_html = telegram.to_html(askcard.full_text(card))
-    assert '<blockquote expandable>Verify the activities-tab fix' in full_html and 'Definition of done' in full_html
+    # Opened: the same headline, then the brief from where the headline's sentence ends, in a quote.
+    assert full_html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.</b>')
+    assert '<blockquote expandable>Background: Long detail' in full_html and 'Definition of done' in full_html
     # The one-line task is not repeated over the brief that starts with it.
     assert telegram.visible(askcard.full_text(card)).count('Verify the activities-tab fix') == 1
 

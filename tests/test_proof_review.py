@@ -231,11 +231,64 @@ def test_a_proof_with_a_box_goes_out_with_approve_and_disapprove_on_the_photo(en
     assert out["buttons"] == ["Approve", "Disapprove"]
 
 
-def test_a_proof_without_a_box_is_sent_exactly_as_before(env):
-    asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": CAPTION}))
+def test_a_file_without_a_box_is_sent_exactly_as_before(env):
+    doc = env.tmp / "notes.txt"
+    doc.write_text("notes")
+    asyncio.run(localproof.send(env.m, {"path": str(doc), "caption": CAPTION}))
     meta = env.sent[-1][3]
     assert "telegram_buttons" not in meta and "photo_buttons" not in meta
     assert proofreview.items(env.m.store) == []
+
+
+def send_plain(env, **extra):
+    out = asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": CAPTION, "about": "checkout page",
+                                              **extra}))
+    assert out["ok"], out
+    env.keys = env.sent[-1][3]["telegram_buttons"]
+    env.message_id = out["message_id"]
+    return out
+
+
+def test_every_photo_proof_carries_the_buttons_with_no_tick_target(env):
+    out = send_plain(env)
+    meta = env.sent[-1][3]
+    assert meta["photo_buttons"] and out["buttons"] == ["Approve", "Disapprove"]
+    assert [[b["text"] for b in r] for r in env.keys] == [["Approve", "Disapprove"]]
+    item = the_item(env)
+    assert item["status"] == "open" and not proofreview.has_target(item)
+    listed = proofreview.summary(env.m.store)
+    assert len(listed) == 1 and listed[0]["caption"] == CAPTION and listed[0]["status"] == "open"
+
+
+def test_approve_without_a_target_only_marks_it_approved(env):
+    send_plain(env)
+    assert press(env, "Approve") == "approved"
+    assert env.runner.calls == []
+    assert shown(env) == [["Approved"]]
+    assert the_item(env)["status"] == "approved"
+    assert proofreview.summary(env.m.store)[0]["outcome"] == "Approved"
+    assert press(env, "Approve") == "already" and env.runner.calls == []
+
+
+def test_disapprove_without_a_target_asks_what_to_change_and_keeps_the_reply(env):
+    send_plain(env)
+    assert press(env, "Disapprove") == "disapproved"
+    assert env.runner.calls == [] and shown(env) == [["Disapproved"]]
+    question = env.sent[-1]
+    assert question[1] == "What should change in this?"
+    out = say(env, "the heading is too small on the phone")
+    assert [t for _c, t, _m, _meta in out] == ["Noted."]
+    item = the_item(env)
+    assert [c["text"] for c in item["comments"]] == ["the heading is too small on the phone"]
+    assert proofreview.summary(env.m.store)[0]["comments"] == ["the heading is too small on the phone"]
+
+
+def test_the_tick_path_is_unchanged_with_a_target(env):
+    env.message_id = send_proof(env)["message_id"]
+    assert proofreview.has_target(the_item(env))
+    assert press(env, "Approve") == "ticked"
+    assert env.runner.calls and env.runner.calls[0]["box"] == BOX
+    assert shown(env) == [[f"Ticked: {BOX}"]]
 
 
 def test_a_tick_target_is_refused_when_it_cannot_work(env, tmp_path):

@@ -19,6 +19,11 @@ from words in a tool's name. The first pattern whose slots are all filled, and t
 specific kind gets the one generic pattern built from what the call is and where it acts: its own name
 parts turned into words and its connection's title ("Create task on Example Crm").
 
+The card opened (More, on Telegram) starts with the same headline as the card at rest, never with an
+icon and a name ("📅 your calendar"; the owner's decision, 2026-12-14: "Headline first"). Under it: the
+place or people the card reaches when the headline does not name them (opened_place), then every part
+whole, each said once. More is offered only when the opened card shows more than the card at rest.
+
 One check runs where an ask is laid out for delivery (askcard.render_card, which every surface goes
 through): a headline that is only a verb, only a filler ("a task", "Run", "Send", "Build a task"), or
 has an empty slot is not sent as it is. It is rebuilt from the generic pattern and the case is logged
@@ -173,6 +178,31 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              {"work": "the request's name", "why": "30 steps used / same step repeated"}, "Keep going",
              words="none", buttons=("{verb}", "Stop here")),
 )}
+
+# The kinds whose place is never its own line on the opened card: an email's recipients are their own
+# line under its subject, and a generic call, a browser step or a page read would be named by its
+# connection and tool ("Playwright · browser click"), which the owner did not want on a card (2026-12-12).
+_PLACE_SAID_ELSEWHERE = frozenset({"email", "email reply", "email forward", "email draft", "email draft reply",
+                                   "email draft forward", "tool", "web", "page read"})
+
+
+def _words(text: Any) -> str:
+    return " ".join(re.sub(r"[\W_]+", " ", str(text or "")).casefold().split())
+
+
+def opened_place(kind: str, place: str, headline: str, *, mark: str = "") -> str:
+    """The line right under the headline of the card opened: the place or the people it reaches (the
+    calendar it goes on, the invitees' addresses), kept from what the opened card was once headed by,
+    only when the headline does not name it already. "" when the headline names it, or for a kind
+    whose place is said elsewhere (_PLACE_SAID_ELSEWHERE)."""
+    place = _one(place)
+    if not place or kind in _PLACE_SAID_ELSEWHERE:
+        return ""
+    said = _words(place)
+    if not said or f" {said} " in f" {_words(headline)} ":
+        return ""
+    return f"{mark} {place}".strip()
+
 
 # A generic call's yes button: its action as one of these words; any other action is "Run".
 BUTTON_VERBS: Dict[str, str] = {
