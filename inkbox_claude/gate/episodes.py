@@ -708,9 +708,10 @@ def note_rows(store: Any, *, words_q: str = "", person: str = "", since: Optiona
 
 
 # ---- who may read an episode ----------------------------------------------------------------------------------------
-def allowed(ep: Dict[str, Any], groups: Any) -> bool:
+def allowed(ep: Dict[str, Any], groups: Any, overrides: bool = True) -> bool:
     """The memory rule for one whole episode. None: the owner, everything. Anyone else: the provenance
-    rule and the team rule (graphmem.readable_by's two halves) on the episode alone; any doubt is no."""
+    rule and the team rule (graphmem.readable_by's two halves) on the episode alone, narrowed by the owner's
+    override on it (overrides=False: the default rule alone, for the console); any doubt is no."""
     if groups is None:
         return True
     allowed_set = set(groups or [])
@@ -735,7 +736,7 @@ def allowed(ep: Dict[str, Any], groups: Any) -> bool:
             ok = brainaccess.fact_allowed({"episodes": [name]}, {}, allowed_set, graphmem.group_for, False)
         # The owner's own override on this episode narrows it further, and a forgotten one reads as nothing
         # (gate/brainoverrides.py).
-        return brainoverrides.episode_decide(name, allowed_set, ok)
+        return brainoverrides.episode_decide(name, allowed_set, ok) if overrides else ok
     except Exception as exc:  # noqa: BLE001 - an unresolved rule never widens access
         logger.info("[episodes] access check failed closed: %s", type(exc).__name__)
         return False

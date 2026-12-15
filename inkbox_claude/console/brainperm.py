@@ -10,6 +10,8 @@ The entity facts view (/memory/graph/facts) and one episode (/memory/episode) ca
   readers  {"people": [ids], "roles": [...], "teams": [...], "chats": [...]}  (the owner reads everything; with
            the owner's overrides applied, so this is who reads it now)
   override the owner's own override on it, or null: {"mode": owner|team|readers|forgotten, "team", "people", "chats"}
+  rule     the readers of the default rule alone, as readers: the most an override may keep. Overrides only narrow
+           (the owner, 2026-12-14: "Only narrow"), so the controls offer these and access/set refuses anyone else.
 
 A chat is always its opaque handle (episodes.chat_ref): chat keys carry numbers and addresses, which stay
 on the server.
@@ -63,15 +65,42 @@ def annotate_facts(store: Any, view: Dict[str, Any]) -> Dict[str, Any]:
         who = brainreaders.who_reads_facts(store, as_gate)
     except Exception:  # noqa: BLE001 - nobody shown as a reader rather than a guess
         who = {}
+    rule = _rule_readers(store, as_gate, who)
     out = []
     for f, g in zip(facts, as_gate):
         f = {k: v for k, v in f.items() if not k.startswith("_")}
         f["access"] = _access(graphmem.fact_label(g), label)
-        f["readers"] = _refs(who.get(str(g["uuid"])) or {v: [] for v in brainreaders.PLURAL.values()})
+        f["readers"] = _refs(who.get(str(g["uuid"])) or _nobody())
+        f["rule"] = _refs(rule.get(str(g["uuid"])) or _nobody())
         f["override"] = override_of("fact", str(g["uuid"]))
         out.append(f)
     _shown(out)
     return dict(view, facts=out)
+
+
+def _nobody() -> Dict[str, List[str]]:
+    return {v: [] for v in brainreaders.PLURAL.values()}
+
+
+def _rule_readers(store: Any, facts: List[Dict[str, Any]], who: Dict[str, Any]) -> Dict[str, Any]:
+    """fact uuid -> the readers of the default rule alone. Only a fact with an override on it, or on one of its
+    episodes, can differ from its readers now, so only those are worked out again. Nobody on any error."""
+    from ..gate import brainoverrides
+    try:
+        rows = brainoverrides.all_overrides()
+    except Exception:  # noqa: BLE001 - no choices offered rather than a guess
+        return {}
+    out = {str(f["uuid"]): who.get(str(f["uuid"])) for f in facts if f.get("uuid")}
+    touched = [f for f in facts if f.get("uuid") and (
+        brainoverrides.target("fact", str(f["uuid"])) in rows
+        or any(brainoverrides.target("episode", str(n)) in rows for n in f.get("episodes") or []))]
+    if touched:
+        try:
+            out.update(brainreaders.who_reads_facts(store, touched, overrides=False))
+        except Exception:  # noqa: BLE001
+            for f in touched:
+                out[str(f["uuid"])] = None
+    return out
 
 
 def _shown(facts: List[Dict[str, Any]]) -> None:
@@ -114,9 +143,13 @@ def episode_access(store: Any, ep: Dict[str, Any]) -> Dict[str, Any]:
     try:
         readers = brainreaders.who_reads_episode(store, ep)
     except Exception:  # noqa: BLE001
-        readers = {v: [] for v in brainreaders.PLURAL.values()}
+        readers = _nobody()
+    try:
+        rule = brainreaders.who_reads_episode(store, ep, overrides=False)
+    except Exception:  # noqa: BLE001
+        rule = _nobody()
     return {"access": _access(brainreaders.episode_label(ep), _labeler(store)), "readers": _refs(readers),
-            "override": override_of("episode", str(ep.get("graph") or ""))}
+            "rule": _refs(rule), "override": override_of("episode", str(ep.get("graph") or ""))}
 
 
 def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
@@ -136,6 +169,7 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
         who = brainreaders.who_reads_facts(store, facts)
     except Exception:  # noqa: BLE001
         who = {}
+    rule = _rule_readers(store, facts, who)
     label = _labeler(store)
     out: List[Dict[str, Any]] = []
     for f in facts:
@@ -145,7 +179,8 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
         out.append({"id": f.get("uuid"), "fact": text, "valid": str(f.get("valid_at") or ""),
                     "invalid": str(f.get("invalid_at") or ""), "learned": str(f.get("created_at") or ""),
                     "access": _access(graphmem.fact_label(f), label),
-                    "readers": _refs(who.get(str(f.get("uuid"))) or {v: [] for v in brainreaders.PLURAL.values()}),
+                    "readers": _refs(who.get(str(f.get("uuid"))) or _nobody()),
+                    "rule": _refs(rule.get(str(f.get("uuid"))) or _nobody()),
                     "override": override_of("fact", str(f.get("uuid") or ""))})
     _shown(out)
     return {"facts": out, "reads": got["reads"]}
@@ -154,7 +189,8 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
 # ---- control: overrides, forget, grants, the change list and undo (gate/brainoverrides.py) -------------------------
 #
 #   POST /console/api/memory/access/set      {target: fact|episode, id, mode: owner|team|readers|default, team,
-#                                             people: [person ids], chats: [chat handles]}
+#                                             people: [person ids], chats: [chat handles]}; only narrows: a team,
+#                                             person or chat the default rule does not let read it is refused
 #   POST /console/api/memory/access/forget   {target, id, confirm: "forget"}   the owner's own click, restorable
 #   GET  /console/api/memory/access/changes  every change, newest first, with what it was about
 #   POST /console/api/memory/access/undo     {id}   put back what one change replaced
@@ -228,6 +264,46 @@ def override_of(kind: str, ref: str) -> Any:
             "audit": last}
 
 
+def _fact_episodes(fact_id: str) -> List[str]:
+    from . import memgraph
+    if not memgraph.available():
+        raise RuntimeError("the graph is not reachable")
+    return memgraph.fact_episode_names(fact_id)
+
+
+def _rule_of(store: Any, kind: str, payload: Dict[str, Any], ref: str) -> tuple:
+    """(readers of the default rule alone, the teams the default rule labels it with) for one fact or episode.
+    Raises on any lookup failure."""
+    from ..gate import episodes as E
+    if kind == "fact":
+        names = _fact_episodes(ref)
+        if not names:
+            raise RuntimeError("no episodes")
+        fact = {"uuid": ref, "group_id": graphmem.SHARED_GROUP, "episodes": names}
+        return (brainreaders.who_reads_facts(store, [fact], overrides=False).get(ref) or _nobody(),
+                graphmem.fact_label(fact).get("teams") or [])
+    ep = E.get(store, str(payload.get("id") or "").strip()[:300])
+    if not ep:
+        raise RuntimeError("unknown episode")
+    return brainreaders.who_reads_episode(store, ep, overrides=False), brainreaders.episode_label(ep).get("teams") or []
+
+
+def _only_narrows(store: Any, kind: str, ref: str, payload: Dict[str, Any], mode: str, team: str,
+                  people: List[str], chats: List[str]) -> None:
+    """Refuse an override that names anyone the default rule does not let read it (overrides only narrow).
+    Owner only and back to the rule always narrow; any failure to work out the readers refuses."""
+    if mode not in ("team", "readers"):
+        return
+    try:
+        rule, teams = _rule_of(store, kind, payload, ref)
+    except Exception:  # noqa: BLE001 - unknown readers: nothing may be named
+        raise _validation("readers unknown") from None
+    if mode == "team" and team not in set(rule.get("teams") or []) | set(teams):
+        raise _validation("only narrows: that team does not read it")
+    if any(p not in (rule.get("people") or []) for p in people) or any(c not in (rule.get("chats") or []) for c in chats):
+        raise _validation("only narrows: not a reader of it")
+
+
 def set_access(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     kind, ref = _target(store, payload)
     mode = str(payload.get("mode") or "").strip()
@@ -238,6 +314,7 @@ def set_access(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         if store.get_person(pid) is None:
             raise _validation("unknown person")
     chats = [_chat_of(store, str(c)) for c in payload.get("chats") or [] if str(c).strip()][:50]
+    _only_narrows(store, kind, ref, payload, mode, str(payload.get("team") or "").strip().lower(), people, chats)
     try:
         done = brainoverrides.set_override(kind, ref, None if mode == "default" else mode,
                                            team=str(payload.get("team") or ""), people=people, chats=chats)

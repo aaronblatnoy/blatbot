@@ -537,13 +537,14 @@ def _chats_of(ids: List[int]) -> Dict[int, str]:
     return out
 
 
-def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> List[Dict[str, Any]]:
+def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", overrides: bool = True) -> List[Dict[str, Any]]:
     """The facts at least one of whose supporting messages was said in a chat whose
     group_for() key is in `allowed`, plus, when `allowed` carries a subject key
     (memtopics.key), the facts that pass that subject's rule wherever they were learned
     (memtopics.readable_on_subject: on the subject, not patient information, not credentials,
     and not asked for by a question fishing for either). Each kept fact is cut down to the
-    edge's own fields."""
+    edge's own fields. The owner's overrides then narrow it (gate/brainoverrides.py); overrides=False
+    answers with the default rule alone, which only the console asks for: who an override may keep."""
     from . import memtopics
     allowed = set(allowed or [])
     if not allowed:
@@ -559,7 +560,7 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
         chats = {}   # no provenance: only the subject rule can admit a fact
     # The owner's own overrides (gate/brainoverrides.py) are read before anything is kept: a failure to
     # read them raises, and the caller gives this reader nothing.
-    overrides = brainoverrides.all_overrides()
+    rows = brainoverrides.all_overrides() if overrides else {}
     # Every fact then passes the access labels of all its episodes (gate/brainaccess.py): a team
     # member reads only the team's episodes, and nobody else reads any of them.
     out = []
@@ -570,8 +571,8 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "") -> L
                 for i in _episode_ids(f))
             or any(c and (group_for(c) in allowed or ALL_CHATS in allowed) for c in _ledger_chats(f))
             or memtopics.readable_on_subject(f, subjects, query))
-        if overrides:
-            keep = brainoverrides.decide(f, allowed, keep, overrides)
+        if rows:
+            keep = brainoverrides.decide(f, allowed, keep, rows)
         if keep:
             out.append({k: f[k] for k in FACT_KEYS if k in f})
     return out

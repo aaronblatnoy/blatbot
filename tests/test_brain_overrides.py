@@ -43,24 +43,47 @@ def test_owner_only_hides_a_fact_from_everyone_but_the_owner(world):
     assert brainreaders.who_reads_facts(store, facts)[fid] == {"people": [], "roles": [], "teams": [], "chats": []}
 
 
-def test_a_team_override_sets_who_reads_it(world):
+def test_a_team_override_only_narrows_to_the_team(world):
     store, people, facts = world
     fid = _uuid(facts, "olive's own chat")
     brainoverrides.set_override("fact", fid, "team", team="cobalt")
-    assert "olive's own chat" in _view(store, "team", "cobalt")
-    assert "olive's own chat" in _view(store, "person", people["Tess"])
+    # Overrides only narrow (the owner, 2026-12-14): the team never read it, so it gains nothing,
+    # and the default reader outside the team loses it.
+    assert "olive's own chat" not in _view(store, "team", "cobalt")
+    assert "olive's own chat" not in _view(store, "person", people["Tess"])
     assert "olive's own chat" not in _view(store, "person", people["Olive"])
+    mail = _uuid(facts, "team mailbox")
+    brainoverrides.set_override("fact", mail, "team", team="cobalt")
+    assert "team mailbox" in _view(store, "team", "cobalt") and "team mailbox" in _view(store, "person", people["Tess"])
 
 
-def test_named_people_and_chats_read_it_and_nobody_else(world):
+def test_named_people_and_chats_keep_it_and_nobody_else(world):
+    store, people, facts = world
+    fid = _uuid(facts, "said in the book club")
+    before = brainreaders.who_reads_facts(store, facts)[fid]
+    assert set(before["people"]) == {people["Dina"], people["Olive"]} and before["chats"] == ["tg:-950"]
+    brainoverrides.set_override("fact", fid, "readers", people=[people["Dina"]])
+    assert "said in the book club" in _view(store, "person", people["Dina"])
+    assert "said in the book club" not in _view(store, "person", people["Olive"])
+    assert "said in the book club" not in _view(store, "chat", "tg:-950")
+    assert brainreaders.who_reads_facts(store, facts)[fid]["people"] == [people["Dina"]]
+    # The default rule's readers are still known: they are what an override may keep.
+    assert brainreaders.who_reads_facts(store, facts, overrides=False)[fid] == before
+
+
+def test_an_override_naming_someone_outside_the_default_reads_as_the_intersection(world):
     store, people, facts = world
     fid = _uuid(facts, "owner's chat")
+    # Written before overrides only narrowed: it names Dina and the book club, neither of whom read it.
     brainoverrides.set_override("fact", fid, "readers", people=[people["Dina"]], chats=["tg:-950"])
-    assert "owner's chat" in _view(store, "person", people["Dina"])
-    assert "owner's chat" in _view(store, "chat", "tg:-950")
-    # memory:all reads every chat by provenance, but this fact's readers are named.
+    assert "owner's chat" not in _view(store, "person", people["Dina"])
+    assert "owner's chat" not in _view(store, "chat", "tg:-950")
     assert "owner's chat" not in _view(store, "role", "friend")
-    assert "owner's chat" not in _view(store, "person", people["Olive"])
+    assert "owner's chat" in _view(store, "owner", "")
+    assert brainreaders.who_reads_facts(store, facts)[fid] == {"people": [], "roles": [], "teams": [], "chats": []}
+    # The same on an episode, and on a team: nobody the default rule refuses is let in.
+    brainoverrides.set_override("episode", "msg-2", "team", team="cobalt")
+    assert "olive's own chat" not in _view(store, "person", people["Tess"])
 
 
 def test_widening_never_hands_out_patient_details_or_credentials(world, monkeypatch):
@@ -151,7 +174,8 @@ def test_unreadable_overrides_give_a_non_owner_nothing_and_the_owner_everything(
 
 def test_a_named_person_with_no_lookup_fails_closed(world):
     store, people, facts = world
-    brainoverrides.set_override("fact", _uuid(facts, "owner's chat"), "readers", people=[people["Dina"]])
+    # On a fact Dina reads by default, so the override is consulted for her (overrides only narrow).
+    brainoverrides.set_override("fact", _uuid(facts, "said in the book club"), "readers", people=[people["Dina"]])
     brainoverrides.set_person_chats_lookup(None)
     try:
         assert _view(store, "person", people["Dina"]) == set()
@@ -169,9 +193,11 @@ def test_console_controls_set_forget_list_and_undo(world, monkeypatch):
     from inkbox_claude.console import access, brainperm, routes
     from inkbox_claude.gate.episodes import chat_ref
     store, people, facts = world
-    fid = _uuid(facts, "olive's own chat")
+    fid = _uuid(facts, "said in the book club")
+    owners = _uuid(facts, "owner's chat")
     monkeypatch.setattr(access, "is_tailnet_peer", lambda r: True)
-    monkeypatch.setattr(brainperm, "_fact_texts", lambda ids: {fid: "olive's own chat"})
+    monkeypatch.setattr(brainperm, "_fact_texts", lambda ids: {fid: "said in the book club"})
+    monkeypatch.setattr(brainperm, "_fact_episodes", lambda i: {fid: ["msg-5"], owners: ["msg-3"]}.get(i, []))
 
     async def go():
         app = web.Application()
@@ -191,17 +217,28 @@ def test_console_controls_set_forget_list_and_undo(world, monkeypatch):
             assert st == 200 and got["override"] == {"mode": "readers", "team": "", "people": [people["Dina"]],
                                                     "chats": [chat_ref("tg:-950")], "audit": got["audit"]}
             assert brainoverrides.get("fact", fid)["chats"] == ["tg:-950"]
-            assert "olive's own chat" in _view(store, "person", people["Dina"])
+            assert "said in the book club" in _view(store, "person", people["Dina"])
+            assert "said in the book club" not in _view(store, "person", people["Olive"])
             st, got = await post("/console/api/memory/access/set", {"target": "fact", "id": fid, "mode": "readers", "chats": ["c-000000000000"]})
             assert st == 400
+            # Overrides only narrow: naming anyone the default rule does not let read it is refused.
+            for body in ({"mode": "readers", "people": [people["Tess"]]}, {"mode": "team", "team": "cobalt"},
+                         {"mode": "readers", "people": [people["Dina"]], "id": owners}):
+                st, got = await post("/console/api/memory/access/set", {"target": "fact", "id": fid, **body})
+                assert st == 400 and "narrows" in got["error"], body
+            assert brainoverrides.get("fact", owners) is None and brainoverrides.get("fact", fid)["people"] == [people["Dina"]]
+            st, got = await post("/console/api/memory/access/set", {"target": "fact", "id": owners, "mode": "owner"})
+            assert st == 200
+            st, _ = await post("/console/api/memory/access/undo", {"id": got["audit"]})
+            assert st == 200 and brainoverrides.get("fact", owners) is None
             st, got = await post("/console/api/memory/access/forget", {"target": "fact", "id": fid})
             assert st == 400 and brainoverrides.get("fact", fid)["mode"] == "readers"
             st, got = await post("/console/api/memory/access/forget", {"target": "fact", "id": fid, "confirm": "forget"})
-            assert st == 200 and "olive's own chat" not in _view(store, "owner", "")
+            assert st == 200 and "said in the book club" not in _view(store, "owner", "")
             listed = await (await c.get("/console/api/memory/access/changes")).json()
-            assert [x["action"] for x in listed["changes"]] == ["forget", "override"]
-            assert listed["changes"][0]["undo"] and not listed["changes"][1]["undo"]
-            assert listed["changes"][0]["about"] == "olive's own chat" and "tg:-950" not in json.dumps(listed)
+            assert [x["action"] for x in listed["changes"]] == ["forget", "undo", "override", "override"]
+            assert listed["changes"][0]["undo"] and not listed["changes"][3]["undo"]
+            assert listed["changes"][0]["about"] == "said in the book club" and "tg:-950" not in json.dumps(listed)
             st, _ = await post("/console/api/memory/access/undo", {"id": listed["changes"][0]["id"]})
             assert st == 200 and brainoverrides.get("fact", fid)["mode"] == "readers"
             st, _ = await post("/console/api/memory/access/set", {"target": "fact", "id": fid, "mode": "default"})
@@ -291,3 +328,18 @@ def test_a_persons_grants_keep_what_was_kept_and_the_token_covers_the_roles(worl
     assert store.memory_grants_for_person(people["Dina"]) == ["memory:chat:tg:-950"]
     brainperm.undo(store, {"id": done["audit"]})
     assert set(store.memory_grants_for_person(people["Dina"])) == {"memory:groups", "memory:chat:tg:-950"}
+
+
+def test_the_console_marks_carry_the_default_readers_an_override_may_keep(world):
+    from inkbox_claude.console import brainperm
+    store, people, facts = world
+    fid = _uuid(facts, "said in the book club")
+    brainoverrides.set_override("fact", fid, "readers", people=[people["Dina"]])
+    got = brainperm.view_as(store, {"kind": "owner", "id": "", "q": "anything"})
+    row = next(f for f in got["facts"] if f["id"] == fid)
+    assert row["readers"]["people"] == [people["Dina"]]
+    assert set(row["rule"]["people"]) == {people["Dina"], people["Olive"]} and len(row["rule"]["chats"]) == 1
+    other = next(f for f in got["facts"] if f["fact"] == "olive's own chat")
+    assert other["rule"] == other["readers"]
+    ep = brainperm.episode_access(store, {"kind": "message", "graph": "msg-5", "_chat": "tg:-950"})
+    assert set(ep["rule"]["people"]) == {people["Dina"], people["Olive"]}
