@@ -1132,6 +1132,7 @@ Every text the console API returns passes one cleaner, the `clean_responses` mid
 | `inkbox_claude/gate/rooms.py`, `roommode.py` | Group chats on any channel |
 | `inkbox_claude/gate/jevagent.py`, `jevgraph.py` | The alternative executor (see below) |
 | `inkbox_claude/gate/settings.py` | The knobs, database first, environment second |
+| `inkbox_claude/gate/replay/`, `scripts/replay.sh` | Replays: a real message through the real gate against the store as it was, sandboxed, checked against plain expectations; the suite run before a restart |
 | `inkbox_claude/console/` | The console API, including `prepared.py` (prepared actions and learned notes), `memgraph.py` (the memory graph) and `workstreams.py` (the workstream list and thread) |
 | `inkbox_claude/console/terminal.py` | The runner terminal: tickets, the WebSocket shell under tmux, and the read-back into the bot's settings |
 | `inkbox_claude/telegram.py`, `whatsapp.py`, `live.py` | Telegram, WhatsApp, and the GPT-Live phone bridge |
@@ -1261,6 +1262,24 @@ cd ~/blatbot/app && git pull --ff-only github blatbot && systemctl --user restar
 ```
 
 That restarts a second instance too (`PartOf=blatbot.service`). `/health` on the console port reports the inbox and outbox. The console page is its own repo and its own deploy; see its README.
+
+### Before a restart: the replays (`gate/replay/`)
+
+The gate decides what a message means in a chain of steps (answer or not, which task, request or reply, scopes, name, card), each with its own slice of context, so a fix in one step can break another. A replay checks the whole exchange: one real message, fed through the real gate code with real model calls, against the store as it was the moment the message arrived, with what a person would expect written beside it. Run the suite against the commit about to be deployed, before the restart:
+
+```
+REPLAY_HOST=<the bot's server> scripts/replay.sh <commit>       # all cases; exit 0 only when every case passes
+REPLAY_HOST=<the bot's server> scripts/replay.sh <commit> --case <id>
+```
+
+The script copies the commit there with `git archive` (never the live checkout) and runs `python -m inkbox_claude.gate.replay run --code <that copy>` in the bot's own Python and environment. On the server itself: `python -m inkbox_claude.gate.replay snapshot | run | compare A B | show RUN CASE | new EVENT_ID`.
+
+- **Cases** are private: YAML files in the instance's private folder (`private/replays/cases/`), one real message each (its event-inbox id, so the body and meta are exactly what the gateway handed the gate) and plain checks: `no_card`, `run_started`, `name_not_question`, `name_matches`, `scopes_include` / `scopes_only` / `scopes_exclude`, `not_comment`, `not_answer` / `answer_to`, `tied_to_task` / `not_tied_to_task`, `feedback_on`, `context_has`, `nothing_matches` (nothing said to him matches), `replied`, `steered`, `no_card_repeating`, `card_question_with_options`, `tool_args_match`, `only_reads` (`checks.py`). Each has a `says:` sentence printed with its pass or fail. A new miss becomes a case first, then a fix.
+- **The store** is a frozen dump of the live one (`snapshot`, a read-only `pg_dump` into the private folder), restored into a temporary database named `blatbot_replay_*` and wound back to the message (`rewind.py`): later rows go, requests and proof reviews changed later are put back from their own events, and every guess is listed as a fidelity note with the result. The live database is only ever dumped, never opened by a replay.
+- **The walls** (`sandbox.py`): each case runs in bubblewrap with the filesystem read-only and the home folder a throw-away layer; inside, the network reaches only the model APIs, a process may start only for a tool-less Claude turn, and anything else is refused and fails the case. Every message the gate would send, and every Telegram call, is recorded with its text and buttons, never delivered. The clock reads the moment the message arrived. Long-term memory (the graph) is off in a replay, since it would hold what was learned later; coding-agent sessions show as none live.
+- **A run** is followed until Claude Code would start: its instructions, prompt, context, tools and model are recorded and it stops there. A case with `run_reads: N` lets the run make its first N calls, every one refused unless it is a read, and records their arguments.
+- **Cost**: model calls are real (the typed judgments, the reply writer, the tool-less Claude turns). A full run of 25 cases costs about $0.60 at list prices and takes about five minutes at four cases at a time; the runner stops starting cases past `--max-usd` (default $5) and stops any one case past 150 model calls. The typed-judgment calls are counted but not priced.
+- **Results** go to `private/replays/results/<time>-<label>/` (the table, each case's outcome and log). The models are not deterministic: a case that flips between runs is reported as it ran; run it again with `--case` before reading much into one flip.
 
 An approved merge whose deploy command ends by restarting this instance's own service never restarts it from inside a run: that would stop the run doing the deploy, any other running request and the result line on its way to me. The rest of the command runs, and the restart is handed to its own transient user unit (`gate/selfrestart.py`, the way `instances._restart_soon` restarts a built-in bot). That unit waits until the result has been handed to me and until `/health` reports inbox pending and running and outbox queued and sending all at zero, read twice a second apart; then it restarts the service. The result line says so ("Merged and deployed <PR>; it restarts as soon as nothing is running"). A command that restarts or stops this service anywhere but at its end is not run. Deploy commands get this user's `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (`devwork.user_bus_env`), so `systemctl --user` reaches the service manager (another instance on the same machine, for example). When a deploy fails I get one plain line ("Merged <PR>, but the deploy failed: its command stopped with an error (the output is in the deploy log)"); the command's own output stays in the deploy log under `logs/` and is never put in the message.
 
