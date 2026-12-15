@@ -129,7 +129,17 @@ def _request_model(request: Request) -> Dict[str, Any]:
         "revision": request.revision,
         "outcome": run_outcome(request),
         "tmux": _tmux_session(request),
+        # Which approval let a call through on this run: his Approve on a proof (gate/approvedcall.py).
+        "approved_by": _approved_by(request),
     }
+
+
+def _approved_by(request: Request) -> Optional[Dict[str, Any]]:
+    try:
+        from inkbox_claude.gate import approvedcall
+        return approvedcall.shown(request)
+    except Exception:  # noqa: BLE001 - the Runs page never fails over this
+        return None
 
 
 def _tmux_session(request: Request) -> str:

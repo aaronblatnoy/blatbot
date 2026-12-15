@@ -19,7 +19,8 @@ Telegram chat with the bot). A request that names any other destination is refus
     socket   GATE_LOCAL_SOCKET, default $INKBOX_CLAUDE_HOME/local.sock ("off" turns it off)
     request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file",
                            "tick": {"deliverable": "<title start>", "box": "<box start>"},
-                           "on_approve": "<the one action his Approve consents to>",
+                           "on_approve": "<the one action his Approve consents to>"
+                                         | {"action": "<words>", "call": {"tool": "<exact tool>", "args": {...}}},
                            "from": {"request_id": 12} | {"task_id": 7} | {"session": "<session name>"},
                            "fixes": "<review id of an earlier proof this one answers>"}
                            (everything after kind is optional; tick and on_approve do not go together)
@@ -254,6 +255,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise Refused(str(exc)) from exc
     try:
         action = proofreview.action_of_payload(payload)
+        call = proofreview.call_of_payload(payload)
         sender = proofreview.source_of(manager.store, payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
@@ -279,8 +281,9 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise Refused("Approve and Disapprove need the owner's Telegram chat with the bot")
     # Every photo or clip carries Approve / Disapprove / Comment (Telegram only), with or without an action.
     review = tick is not None or bool(action) or (kind in ("photo", "clip") and mode == "telegram")
-    line = proofreview.caption_line(action)
-    shown = f"{caption}\n\n{line}" if line and action.lower() not in caption.lower() else caption
+    line = proofreview.caption_line(action, call)
+    shown = (f"{caption}\n\n{line}" if line and (call or action.lower() not in caption.lower())
+             else caption)
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
@@ -290,7 +293,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if review:
         token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
-                                     source=sender, on_approve=action)
+                                     source=sender, on_approve=action, on_approve_call=call)
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
     try:
