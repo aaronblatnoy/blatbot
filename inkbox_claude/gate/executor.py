@@ -863,6 +863,10 @@ class Executor:
         from . import proof
         if from_owner or (self.manager is not None and getattr(self.manager, "_asked_by_owner", lambda _: False)(req)):
             scoped_allowed.append(proof.TOOL)
+            # His reply on a proof that turns out to be feedback on it is kept as his comment (gate/proofreview.py).
+            from .proofreview import COMMENT_TOOL
+            if not prepare_run and not feed_run and COMMENT_TOOL not in scoped_allowed:
+                scoped_allowed.append(COMMENT_TOOL)
         offered_work = workactions.offered_tools(req)
         from . import codework
         code_offered = codework.offered(self.manager, req, bool(from_owner))

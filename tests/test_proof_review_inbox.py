@@ -38,6 +38,17 @@ def queued(monkeypatch):
     return held
 
 
+class FeedbackJudge:
+    """The reply judgment on a proof photo, answering a fixed chance that the reply is feedback on its work."""
+
+    def __init__(self, p):
+        self.p, self.calls = p, []
+
+    async def judge_proof_feedback(self, *, message, caption, shows=""):
+        self.calls.append({"message": message, "caption": caption, "shows": shows})
+        return self.p
+
+
 def reach(env, event):
     """The inbox reaches a released review: the timer handler, as the inbox worker calls it."""
     async def go():
@@ -176,7 +187,7 @@ def test_comment_asks_on_the_photo_and_his_words_reach_the_runner_on_its_task(en
     assert question == "What is your comment on this?" and meta["telegram_reply_to"] == env.message_id
     assert the_item(env)["status"] == "open" and queued == []        # a comment neither ticks nor disapproves
     out = say(env, "make the pay button full width on the phone")
-    assert [t for _c, t, _m, _meta in out] == ["Noted."]
+    assert [t for _c, t, _m, _meta in out] == ["Kept with the proof; it goes to its task."]
     assert len(queued) == 1
     proof = queued[0]["meta"]["proof"]
     assert proof["verdict"] == "comment" and proof["comment"] == "make the pay button full width on the phone"
@@ -188,7 +199,8 @@ def test_comment_asks_on_the_photo_and_his_words_reach_the_runner_on_its_task(en
     assert new.original_message == "make the pay button full width on the phone"
     env.m.execute.assert_awaited_once()
     assert the_item(env)["status"] == "open"
-    # A reply on the photo itself is a comment too, and each comment is its own event.
+    # A reply on the photo itself that is feedback on its work is a comment too, and each comment is its own event.
+    env.m.answer_judge = FeedbackJudge(0.93)
     say(env, "and the total in bold", reply_to_message_id=f"tg:{OWNER}:{env.message_id}")
     assert len(queued) == 2 and queued[1]["meta"]["proof"]["comment"] == "and the total in bold"
 

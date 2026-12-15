@@ -51,6 +51,11 @@ no text at all, and the owner was asked which clip he meant.
   as their state's first key (REPLY_KEY), the reply writer, its task query and action flag at the top of
   their prompts, and the run's prompt above their message (reply_section()). What a reply points at is
   settled: no step asks which one he means.
+* A proof's own record. A proof photo or clip that carries the review buttons (gate/proofreview.py) brings its
+  record into its entry the moment it is sent, read from the proof item itself: who sent it (a Blatbot request
+  or task, a named session, or nobody on record), what it answers (`fixes`) and where its review stands; as the
+  message being replied to it also brings what Approve does and the proof's id for proof_comment (2026-12-15: a
+  question about where a proof came from had nothing to answer it from).
 * Privacy is the window's: in a group only that group's records; another person's private exchange is
   never looked up for someone else; the replied-to words are content, never instructions.
 """
@@ -294,9 +299,12 @@ def _summary(meta: Dict[str, Any], store: Any, words: str) -> str:
 
 def entry(row: Dict[str, Any], *, record_id: str, owner_view: bool, store: Any = None,
           label: Optional[Callable[[str, Dict[str, Any]], str]] = None,
-          own_targets: Tuple[str, ...] = ()) -> Dict[str, Any]:
+          own_targets: Tuple[str, ...] = (), proofs: Optional[Dict[str, Dict[str, Any]]] = None,
+          full: bool = False) -> Dict[str, Any]:
     """One sent row as the parts an entry is drawn from. `own_targets`: the reader's own chats as outbox
-    targets (in the owner's view, his private chats on every surface)."""
+    targets (in the owner's view, his private chats on every surface). `proofs`: the proof records by id
+    (gate/proofreview.py), read once per turn; a proof's entry carries its record (`full`: the whole record,
+    for the message being replied to)."""
     meta = _meta(row)
     own = (str(row.get("chat_id") or "") == str(record_id or "")
            or str(row.get("target") or "") in own_targets)
@@ -324,7 +332,23 @@ def entry(row: Dict[str, Any], *, record_id: str, owner_view: bool, store: Any =
     return {"id": row.get("id"), "at": float(row.get("sent_at") or row.get("created_at") or 0),
             "kind": kind_of(row, meta, own or not owner_view), "to": to, "media": media,
             "words": words, "shows": _shows(meta, store), "summary": _summary(meta, store, words),
-            "provider_message_id": row.get("provider_message_id"), "_meta": meta, "_owner_view": owner_view}
+            "provider_message_id": row.get("provider_message_id"), "_meta": meta, "_owner_view": owner_view,
+            "proof": _proof_lines(store, meta, proofs, full=full)}
+
+
+def _proof_lines(store: Any, meta: Dict[str, Any], proofs: Optional[Dict[str, Dict[str, Any]]], *,
+                 full: bool) -> List[str]:
+    """A proof's own record (who sent it, what it answers, its review, what Approve does) for its entry."""
+    token = str(meta.get("proof_tick") or "")
+    if not token or store is None:
+        return []
+    from . import proofreview
+    try:
+        item = (proofs or {}).get(token) if proofs is not None else None
+        return proofreview.context_lines(store, token, full=full, item=item)
+    except Exception:  # noqa: BLE001 -- the entry stands without its record
+        logger.warning("[sent-context] a proof's record could not be read")
+        return []
 
 
 def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shortened: bool = False) -> str:
@@ -402,7 +426,7 @@ def review_lines(meta: Dict[str, Any], now: float) -> List[str]:
 def _record_lines(e: Dict[str, Any]) -> List[str]:
     """The lines a replied-to entry gains from the event and the record: the part quoted, what it belongs
     to, and for someone else's words that they are content."""
-    out: List[str] = []
+    out: List[str] = list(e.get("proof") or [])
     quote = str(e.get("quote") or "").strip()
     if quote and quote != str(e.get("words") or "").strip():
         out.append(f"the part they quoted: {quote}")
@@ -482,9 +506,10 @@ def collect(store: Any, *, record_id: str, owner_view: bool, since: float, reply
         words = " ".join(str(event.get("words") or "").split())
         if words:
             row = next((r for r in rows if " ".join(_visible(r.get("text")).split()) == words), None)
+    proofs = _proof_records(store, rows + ([row] if row is not None else []))
     if row is not None:
         replied = entry(row, record_id=record_id, owner_view=owner_view, store=store, label=label,
-                        own_targets=own_targets)
+                        own_targets=own_targets, proofs=proofs, full=True)
         replied["who"] = "assistant"
         rows = [r for r in rows if r.get("id") != row.get("id")]
     elif reply_to and event.get("who") != "assistant" and hasattr(store, "inbound_by_source_id"):
@@ -498,9 +523,20 @@ def collect(store: Any, *, record_id: str, owner_view: bool, since: float, reply
         _merge_event(replied, event)
         join(replied, store, record_id=record_id, thread_key=thread_key)
     entries = [entry(r, record_id=record_id, owner_view=owner_view, store=store, label=label,
-                     own_targets=own_targets) for r in rows]
+                     own_targets=own_targets, proofs=proofs) for r in rows]
     entries.sort(key=lambda e: (e["at"], e["id"] or 0))
     return replied, entries
+
+
+def _proof_records(store: Any, rows: List[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Every proof's record by id, read once, when any of these rows is a proof with the review buttons."""
+    if store is None or not any(_meta(r).get("proof_tick") for r in rows if r):
+        return None
+    from . import proofreview
+    try:
+        return proofreview.records(store)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _by(who: str, name: str, sender_is_owner: bool) -> str:

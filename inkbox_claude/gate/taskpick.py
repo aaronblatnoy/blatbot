@@ -73,6 +73,22 @@ ANSWER_NOT_MAX = 0.2
 ANSWER_MIN = 0.6
 ANSWER_TIMEOUT_S = 8.0
 
+# Whether his reply on a proof photo (gate/proofreview.py) is feedback on the work it shows, kept with the proof
+# as his comment, or anything else (a question about it, where it came from, what it is, a new request), which
+# is his normal message and gets an answer. One noul. Only a clear yes (PROOF_FEEDBACK_MIN or more) is taken as a
+# comment; anything lower, and no judgment at all, is his normal message with the proof in context, so a
+# question is never swallowed as a comment.
+PROOF_FEEDBACK_QUESTION = (
+    "new_message is the owner's reply on a proof the assistant sent him (proof_caption, proof_shows). Is it "
+    "feedback on the work that proof shows: what to change, what is wrong with it, or what he wants instead, "
+    "as opposed to a question about it, a question about where it came from or what it is, or a request for "
+    "something else?")
+# Set from the measured gap (2026-12-15 trial, jev-latest, 3 invented proofs x 15 pieces of feedback and 15 other
+# replies x 3 rounds): the lowest p of feedback was 0.93 ("this is the old logo"), the highest of a question or other
+# request 0.12 ("what changed between these"). 0.8 sits nearer the feedback: a question swallowed as a comment is the
+# costly mistake, and feedback taken as his normal message still reaches the proof (proof_comment).
+PROOF_FEEDBACK_MIN = 0.8
+
 
 # A reply's own guidance, added only when the message being judged is a reply (sentcontext.reply_view()).
 REPLY_CLEAR = ("`" + sentcontext.REPLY_KEY + "` is the message they replied to. What their words point at is "
@@ -948,6 +964,54 @@ class TaskPicker:
             out[key] = float(raw)
         logger.info("answer judgment: %s", {k: round(v, 2) for k, v in out.items()})
         return out
+
+    async def judge_proof_feedback(self, *, message: str, caption: str, shows: str = "") -> Optional[float]:
+        """His reply on a proof photo: the chance it is feedback on the work the proof shows
+        (PROOF_FEEDBACK_QUESTION), or None when it could not be asked (no key, an error, no usable score)."""
+        if not self.api_key or not str(message or "").strip():
+            return None
+        body = {"state": {"new_message": str(message)[:1000], "proof_caption": str(caption or "")[:600] or "(none)",
+                          "proof_shows": str(shows or "")[:400] or "(not given)"},
+                "model": self.model, "questions": {"feedback": {
+                    "type": "noul",
+                    "instructions": {
+                        "question": PROOF_FEEDBACK_QUESTION,
+                        "count_as_yes": [
+                            "What to change in it, however short: \"make the title bigger\", \"and the total in "
+                            "bold\", \"too much space under the chart\", \"use the blue from slide 2\".",
+                            "What is wrong with it: \"the heading is cut off\", \"the numbers don't add up\", "
+                            "\"this is the old logo\".",
+                            "A verdict on it with or without a reason: \"looks good\", \"not quite there yet\", "
+                            "\"the first one was better\".",
+                        ],
+                        "count_as_no": [
+                            "A question about where it came from, who sent it, why it was sent, or what task it is "
+                            "for: \"where did this come from?\", \"who made this?\", \"what is this for?\".",
+                            "A question about what it shows or what it is: \"what is v6?\", \"which deck is this?\", "
+                            "\"is this live?\".",
+                            "A request for something else or other work: \"send it to the team\", \"what's on my "
+                            "calendar tomorrow\".",
+                        ],
+                    },
+                    "criteria": {"true": "It tells what to change, what is wrong, or what he wants instead in the "
+                                         "work shown, or gives his verdict on it.",
+                                 "false": "It asks about the proof, where it came from or what it is, or asks for "
+                                          "something else."}}}}
+        try:
+            async with httpx.AsyncClient(timeout=min(self.timeout, ANSWER_TIMEOUT_S)) as client:
+                r = await client.post(TYPESAFE_URL, headers={"Authorization": f"Bearer {self.api_key}"}, json=body)
+                r.raise_for_status()
+                answers = r.json()["answers"]
+        except Exception as exc:
+            logger.warning("proof feedback judgment via TypeSafe failed: %s", type(exc).__name__)
+            return None
+        raw = (answers.get("feedback") or {}).get("noul") if isinstance(answers, dict) and \
+            isinstance(answers.get("feedback"), dict) else None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0.0 <= float(raw) <= 1.0:
+            logger.warning("proof feedback judgment had no usable score: %r", raw)
+            return None
+        logger.info("proof feedback judgment: p(feedback on the work)=%.2f", float(raw))
+        return float(raw)
 
     async def judge_reply(self, *, reply: str, message: str) -> Dict[str, Any]:
         """Two nouls about a drafted reply, one call: does it promise work the assistant is
