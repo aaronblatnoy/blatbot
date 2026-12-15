@@ -1456,11 +1456,13 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
     for item in out["would_propose"]:
         g = create(store, title=item["title"], outcome=item["outcome"], kind="standing", metric=item["metric"],
                    status="proposed", set_by="proposed", origin=item["why"], cadence_s=86400)
-        req = store.create_request(chat_id=OWNER_THREAD, sender=f"{_OWNER_FIRST}", sender_name=f"{_OWNER_FIRST}", mode="imessage",
+        from . import goalwork
+        sender, sender_name = goalwork.sender_of(g)      # the goal is proposed to him; he did not ask for it
+        req = store.create_request(chat_id=OWNER_THREAD, sender=sender, sender_name=sender_name, mode="imessage",
                                    subject="", original_message=item["outcome"],
                                    summary=f"Goal proposal: {ownertext.one_line(item['title'], 120)}",
                                    scopes=[], prompt=item["outcome"], state=PROPOSED_STATE, task_id=task_id)
-        store.set_state(req.id, PROPOSED_STATE, status={"goal_proposal": g["id"]})
+        store.set_state(req.id, PROPOSED_STATE, status={"goal_proposal": g["id"], "origin": goalwork.ORIGIN})
         link(store, g["id"], req.id, "proposal")
         try:
             await manager.send_to_approver(proposal_text(req.id, item), kind="proactive", ask=req.id,

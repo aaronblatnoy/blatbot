@@ -707,21 +707,21 @@ async def start_run(manager: Any, g: Dict[str, Any], obs: Dict[str, Any], now: f
         item["key"] = f"goal:{g['id']}:{activity['id']}:{now:.3f}"
         item["activity"] = {k: activity[k] for k in ("id", "text", "kind", "hours")}
         task = f"Do one step of this goal ({g['outcome']}): {activity['text']}"
+    from . import goalwork
+    sender, sender_name = goalwork.sender_of(g)
     req, result = store.create_prepared_request(
         source="goal", item=item, task=task, kind="other", prompt=prompt_text(item, task), scopes=scopes(),
-        task_id=_task_id(store), limit=int(_settings.get("GOAL_RUNS_PER_HOUR")) - _events_last_hour(store, now))
+        task_id=_task_id(store), limit=int(_settings.get("GOAL_RUNS_PER_HOUR")) - _events_last_hour(store, now),
+        sender=sender, sender_name=sender_name, status_extra={"origin": goalwork.ORIGIN})
     if req is None:
         logger.info("[goals] goal %s check not started (%s)", g["id"], result)
         return None
     goals.link(store, g["id"], req.id, "activity" if activity is not None else "check")
     goals.add_event(store, g["id"], "check", f"a run started for: {activity['text']}" if activity is not None
                     else "a check run started", request_id=req.id)
-    async def go() -> None:
-        try:
-            await manager.execute(req, notify=False)
-        except Exception as exc:
-            logger.warning("[goals] check run #%s failed: %s", req.id, exc)
-    asyncio.get_running_loop().create_task(go())
+    # Into the event inbox as the goal's own event; the Decide step there starts the run (goalwork.on_event).
+    await goalwork.enter(manager, g, int(req.id), activity["text"] if activity is not None
+                         else ("plan the next steps" if planning else "look at where it stands"))
     return req.id
 
 
@@ -855,11 +855,14 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
         if req is not None and req.state in ("pending", goals.ASKED_STATE):
             return None
     from .manager import OWNER_THREAD
-    req = store.create_request(chat_id=OWNER_THREAD, sender=f"{_OWNER_FIRST}", sender_name=f"{_OWNER_FIRST}", mode="imessage",
+    from . import goalwork
+    sender, sender_name = goalwork.sender_of(g)      # the goal asks him; he did not ask this
+    req = store.create_request(chat_id=OWNER_THREAD, sender=sender, sender_name=sender_name, mode="imessage",
                                subject="", original_message=question, summary=f"Goal: {g['title']}",
                                scopes=[], prompt=question, state=goals.ASKED_STATE, task_id=_task_id(store))
     opts = [ownertext.one_line(c) for c in choices if str(c).strip()][:4]      # whole: a button shortens its own label
-    store.set_state(req.id, goals.ASKED_STATE, status={"goal_ask": g["id"], "choices": opts})
+    store.set_state(req.id, goals.ASKED_STATE, status={"goal_ask": g["id"], "choices": opts,
+                                                       "origin": goalwork.ORIGIN})
     goals.link(store, g["id"], req.id, "ask")
     goals._set(store, g["id"], ask_request_id=req.id, status="blocked")
     goals.add_event(store, g["id"], "ask", question, request_id=req.id)
