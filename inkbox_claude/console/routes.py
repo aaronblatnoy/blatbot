@@ -477,6 +477,11 @@ async def post_todo_done(request: web.Request) -> web.StreamResponse:
     return _json(todos.done(_manager(request).store, await _payload(request)))
 
 
+async def post_todo_add(request: web.Request) -> web.StreamResponse:
+    from . import todos
+    return _json(await todos.add(_manager(request), await _payload(request)))
+
+
 async def post_todo_move(request: web.Request) -> web.StreamResponse:
     from . import todos
     return _json(todos.move(_manager(request).store, await _payload(request)))
@@ -1089,6 +1094,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_get("/console/api/todos", _endpoint(get_todos))
     app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
+    app.router.add_post("/console/api/todos/add", _endpoint(post_todo_add, mutation=True))
     app.router.add_get("/console/api/tasks/{id}", _endpoint(get_task))
     app.router.add_get("/console/api/schedules", _endpoint(get_schedules))
     app.router.add_get("/console/api/schedules/{id}/runs", _endpoint(get_schedule_runs))
