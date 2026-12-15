@@ -325,6 +325,16 @@ def replied(o: Dict[str, Any], arg: Any) -> Result:
     return (True, _short(sent[0].get("text"))) if sent else (False, "nothing was said to him")
 
 
+def answered_or_working(o: Dict[str, Any], arg: Any) -> Result:
+    """Something was said to him, or a run was started to answer (its answer comes from the run, which a replay
+    stops before it begins)."""
+    ok, why = replied(o, arg)
+    if ok:
+        return ok, why
+    ok, why = run_started(o, arg)
+    return (True, why) if ok else (False, "nothing was said to him and no run started")
+
+
 def steered(o: Dict[str, Any], arg: Any) -> Result:
     got = (o.get("path") or {}).get("steered") or []
     if not got:
@@ -371,7 +381,7 @@ CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
     "not_tied_to_task": not_tied_to_task, "tied_to_sent": tied_to_sent, "context_has": context_has,
     "feedback_on": feedback_on,
     "nothing_matches": nothing_matches, "sent_matches": sent_matches, "replied": replied,
-    "steered": steered, "no_steer": no_steer, "tool_args_match": tool_args_match, "only_reads": only_reads,
+    "answered_or_working": answered_or_working, "steered": steered, "no_steer": no_steer, "tool_args_match": tool_args_match, "only_reads": only_reads,
 }
 
 
