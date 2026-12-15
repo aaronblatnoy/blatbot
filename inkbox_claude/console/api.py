@@ -1397,7 +1397,7 @@ def _chat_labeler(store: Store) -> Callable[[str], str]:
 
 
 _INBOX_KIND_WORDS = {"message": "Message", "timer": "Timer", "webhook": "Webhook",
-                     "schedule": "Schedule", "approval": "Your answer", "goal": "Goal"}
+                     "schedule": "Schedule", "approval": "Your answer", "goal": "Goal", "proof": "Proof"}
 
 
 def _preview_lines(text: Any) -> str:
@@ -1432,7 +1432,10 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
         said = {"from": "", "own": lane in ("owner", "console:owner"), "quote": "", "text": str(r.get("preview") or "")}
         if kind == "message":
             said = _who_said(r.get("preview"), owner_lane=said["own"], lane_label=entry["label"], store=store)
-        added_to = str(json.loads(r.get("meta_json") or "{}").get("added_to") or "")
+        meta = json.loads(r.get("meta_json") or "{}")
+        added_to = str(meta.get("added_to") or "")
+        if kind == "timer" and isinstance(meta.get("proof"), dict):
+            kind = "proof"          # a review of a proof, released from the follow-up queue (gate/proofreview.py)
         entry["events"].append({
             "id": r["id"], "status": status, "kind": kind,
             "kind_label": f"Added to {added_to}" if added_to else _INBOX_KIND_WORDS.get(kind, kind.title()),
@@ -1944,6 +1947,9 @@ def architecture(_gateway: Any, store: Any) -> Dict[str, Any]:
         # A goal's work enters the event inbox as the goal's own event and is decided here (gate/goalwork.py).
         from ..gate import goals as gate_goals
         add("decide", "goal_events", "Goal events", gate_goals.enabled(), **step("goal_events"))
+        # A review of a proof comes back from the follow-up queue and is decided here (gate/proofreview.py).
+        add("decide", "proof_events", "Proof reviews", bool(gate_settings.get("GATE_FOLLOWUPS")),
+            **step("proof_events"))
 
     def runs() -> None:
         import shutil

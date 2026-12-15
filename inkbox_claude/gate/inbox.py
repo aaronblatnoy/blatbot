@@ -18,7 +18,7 @@ class Inbox:
     def __init__(self, store: Any, session_factory: Callable[..., Any] | None = None,
                  record_id_for_event: Callable[[Dict[str, Any]], str] | None = None,
                  command_handler: Callable[[Dict[str, Any]], Awaitable[bool]] | None = None,
-                 timer_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
+                 timer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
                  external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
                  goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None):
         self.store = store
@@ -175,6 +175,7 @@ class Inbox:
                         continue
                     events = claimed
                     newest = events[-1]
+                    outcome = None
                     try:
                         meta = json.loads(newest["meta_json"])
                         meta["_inbox_arrived_at"] = newest["created_at"]
@@ -184,7 +185,9 @@ class Inbox:
                         if kind == "timer":
                             if self.timer_handler is None:
                                 raise RuntimeError("timer handler is unavailable")
-                            await self.timer_handler(newest)
+                            # A proof review whose work stays open for its sender outside Blatbot ends
+                            # "open", not "done" (gate/proofreview.py).
+                            outcome = await self.timer_handler(newest)
                         elif kind == "external":
                             if self.external_handler is None:
                                 raise RuntimeError("external handler is unavailable")
@@ -210,7 +213,7 @@ class Inbox:
                             self.store.finish_inbox_event(event["id"], "failed", str(exc))
                     else:
                         for event in events:
-                            self.store.finish_inbox_event(event["id"], "done")
+                            self.store.finish_inbox_event(event["id"], "open" if outcome == "open" else "done")
         except asyncio.CancelledError:
             healthy = False
             raise

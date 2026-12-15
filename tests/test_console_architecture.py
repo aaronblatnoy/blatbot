@@ -72,13 +72,13 @@ def test_every_graph_node_has_its_line_and_who_does_it():
     from inkbox_claude.gate import decidegraph
     nodes = [str(k) for k in decidegraph.build_graph().get_graph().nodes if not str(k).startswith("__")]
     assert nodes
-    for key in nodes + ["workstream_sort", "goal_events"]:
+    for key in nodes + ["workstream_sort", "goal_events", "proof_events"]:
         step = decidegraph.STEPS.get(key)
         assert step, f"decidegraph.STEPS has no line for {key}"
         assert step["by"] in {"jev", "writer", "claude", "code"}, (key, step)
         line = step["does"]
         assert line and "\n" not in line and len(line) <= 90 and not line.endswith("."), (key, line)
-    assert set(decidegraph.STEPS) == set(nodes) | {"workstream_sort", "goal_events"}, \
+    assert set(decidegraph.STEPS) == set(nodes) | {"workstream_sort", "goal_events", "proof_events"}, \
         "a line for a step that no longer exists"
 
 
