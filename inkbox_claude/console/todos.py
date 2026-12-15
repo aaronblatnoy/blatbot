@@ -63,3 +63,14 @@ def move(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     except ValueError as exc:
         raise ValidationError(str(exc)) from None
     return {"ok": True, "workstream": row["workstream"] or todo_log.UNSORTED_NAME}
+
+
+async def add(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A line he adds on the console: one the assistant may do itself starts at once, the rest stays his."""
+    from .api import ValidationError
+    try:
+        row = await todo_log.add_line(manager, str(payload.get("text") or ""), str(payload.get("workstream") or ""),
+                                      by="Console")
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "path": row["path"], "state": row["state"], "workstream": row["workstream"] or todo_log.UNSORTED_NAME}

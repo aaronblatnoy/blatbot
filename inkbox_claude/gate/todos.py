@@ -657,8 +657,11 @@ def _existing_for(store: Any, unit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if rows:
             return _decode(rows[0])
         return _owner_added_for(store, unit)
-    if unit.get("request_id") is not None and unit["source"] in ("goal", "school"):
-        rows = _rows(store, "SELECT * FROM todos WHERE source = 'task' AND request_id = ?", (int(unit["request_id"]),))
+    if unit.get("request_id") is not None:
+        # The entry that request already is: a goal step's or coursework item's run (a task entry), or a card
+        # the log forwarded (the suggestion it went out as).
+        rid = int(unit["request_id"])
+        rows = _rows(store, "SELECT * FROM todos WHERE request_id = ? OR card_request_id = ? ORDER BY id", (rid, rid))
         if rows:
             return _decode(rows[0])
     return None
@@ -712,7 +715,8 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
         for col in ("state", "due_at"):
             if u.get(col) != e.get(col) and not (col == "due_at" and u.get(col) is None):
                 changes[col] = u.get(col)
-        if e.get("placed_by") != "owner" and u["workstream"] != e.get("workstream") and u["placed_by"]:
+        if (e.get("placed_by") != "owner" and e["source"] not in ("feed", "owner") and u["workstream"] != e.get("workstream")
+                and u["placed_by"]):
             changes["workstream"], changes["placed_by"] = u["workstream"], u["placed_by"]
         if u.get("depends") and u["depends"] != e.get("depends"):
             changes["depends_json"] = json.dumps(u["depends"])
@@ -720,6 +724,10 @@ def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, 
             changes["card_request_id"] = u["card_request_id"]
         if e["source"] in ("owner", "feed") and u["source"] == "task" and u["state"] == "todo" and e["state"] != "todo":
             changes.pop("state", None)      # his own line or a forwarded item stays as it was until its task moves
+        if e["source"] == "feed" and u["state"] == "done":
+            # The help he said yes to is finished; the item itself is still his until he checks it off.
+            changes["state"] = "waiting"
+            u = {**u, "state": "waiting"}
         if changes:
             changes["updated_at"] = now
             sets = ", ".join(f"{k} = ?" for k in changes)
@@ -810,6 +818,276 @@ def move(store: Any, todo_id: int, workstream: str) -> Dict[str, Any]:
     _write(store, "UPDATE todos SET workstream = ?, placed_by = 'owner', updated_at = ? WHERE id = ?",
            (name, time.time(), int(e["id"])))
     return get(store, int(e["id"]))  # type: ignore[return-value]
+
+
+def add(store: Any, text: str, workstream: str, *, by: str = "Console", path: str = "owner",
+        now: Optional[float] = None) -> Dict[str, Any]:
+    """A line he adds himself, in the workstream he names (UNSORTED for the holding list)."""
+    if not ensure(store):
+        raise ValueError("the to-do log is unavailable")
+    words = " ".join(str(text or "").split()).strip(" .")
+    if not words:
+        raise ValueError("say what to add")
+    name = resolve(workstream)
+    if name is None:
+        raise ValueError("no such workstream")
+    now = time.time() if now is None else now
+    import secrets
+    title = _clean_title(words, 200) or words[:200]
+    row = {"source": "owner", "source_key": f"owner:{int(now * 1000)}:{secrets.token_hex(3)}", "task_id": None,
+           "request_id": None, "goal_id": None, "title": title[:1].upper() + title[1:], "workstream": name,
+           "placed_by": "owner", "path": path if path in PATHS else "owner", "state": "todo",
+           "origin_json": json.dumps({"kind": "owner", "surface": by}), "depends_json": "[]",
+           "item_json": json.dumps({"run": words}), "due_at": None, "card_request_id": None, "forwarded": "",
+           "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
+    return get(store, _insert(store, row))  # type: ignore[return-value]
+
+
+# -- done by the assistant itself, or forwarded to him ------------------------------------------------------
+
+def _claim(store: Any, todo_id: int, mark: str) -> bool:
+    """Take the one dispatch of an entry (a card or a start), so a racing call never makes a second."""
+    return _write(store, "UPDATE todos SET forwarded = ?, updated_at = ? WHERE id = ? AND forwarded = ''",
+                  (mark, time.time(), int(todo_id))) > 0
+
+
+def _set(store: Any, todo_id: int, **cols: Any) -> None:
+    cols["updated_at"] = time.time()
+    _write(store, "UPDATE todos SET " + ", ".join(f"{k} = ?" for k in cols) + " WHERE id = ?",
+           tuple(cols.values()) + (int(todo_id),))
+
+
+def consider(manager: Any, source: str, items: List[Dict[str, Any]]) -> None:
+    """Items a watched source just brought that the feed triage left as news (called beside
+    suggestions.consider). They are looked at once the suggestion pass on the same items has settled
+    (CONSIDER_DELAY_S), so an item it offered is that one card. Never raises, never blocks the inbox."""
+    try:
+        if not enabled() or not items:
+            return
+        buf = manager.__dict__.setdefault("_todo_items", [])
+        buf.extend({"source": str(source), "item": dict(it)} for it in items if isinstance(it, dict))
+        task = manager.__dict__.get("_todo_items_task")
+        if task is None or task.done():
+            manager.__dict__["_todo_items_task"] = asyncio.get_running_loop().create_task(_consider_later(manager))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[todos] could not take items from %s: %s", source, exc)
+
+
+async def _consider_later(manager: Any, delay: Optional[float] = None) -> None:
+    await asyncio.sleep(CONSIDER_DELAY_S if delay is None else delay)
+    entries = manager.__dict__.get("_todo_items") or []
+    manager.__dict__["_todo_items"] = []
+    for e in entries:
+        try:
+            await on_item(manager, e["source"], e["item"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[todos] an item from %s was not looked at: %s", e.get("source"), exc)
+
+
+def _own_card(store: Any, source: str, item: Dict[str, Any], ref: str) -> Optional[int]:
+    """The card this item already has: the suggestion made from it, else the prepared ask for it."""
+    for sql, params in (("SELECT suggestion_id AS rid FROM suggestion_items WHERE key = ?", (ref[:500],)),
+                        ("SELECT request_id AS rid FROM prepared_actions WHERE source = ? AND item_key = ? "
+                         "ORDER BY created_at DESC LIMIT 1", (source, str(item.get("key") or "")))):
+        try:
+            rows = _rows(store, sql, params)
+        except Exception:  # noqa: BLE001 - a table that does not exist yet holds no card
+            try:
+                store._db.rollback()
+            except Exception:
+                pass
+            continue
+        if rows and rows[0].get("rid"):
+            return int(rows[0]["rid"])
+    return None
+
+
+def _who(item: Dict[str, Any]) -> str:
+    raw = " ".join(str(item.get(k) or "") for k in ("detail", "from", "sender", "who")).strip()
+    name = re.sub(r"<[^>]*>", "", raw).strip().strip('"')
+    return _clean_title(name, 60) if name and "@" not in name else ""
+
+
+async def on_item(manager: Any, source: str, item: Dict[str, Any], *, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """One arriving item. Logged when it needs him (it asks him something directly, or carries a deadline or
+    money: notwanted.exception, code only), once, in the workstream its source or words place it in; his
+    path. Forwarded as one card when nothing else carded it. Plain news is not a to-do."""
+    store = manager.store
+    if not enabled() or not isinstance(item, dict) or not ensure(store):
+        return None
+    from . import notwanted, prepare, suggestions
+    needs = notwanted.exception(source, item)
+    if not needs:
+        return None
+    ref = suggestions.item_key(source, item)
+    key = f"feed:{ref}"[:500]
+    found = by_key(store, key)
+    if found:
+        return found
+    title = _clean_title(item.get("subject") or item.get("title") or prepare.item_words(item, source), 120)
+    if not title:
+        return None
+    ws, how = place(config(), source=source, title=f"{title} {item.get('gist') or ''}")
+    if ws is None:
+        return None
+    own = _own_card(store, source, item, ref)
+    if own is not None:
+        same = _rows(store, "SELECT * FROM todos WHERE request_id = ? OR card_request_id = ? ORDER BY id", (own, own))
+        if same:
+            return _decode(same[0])         # the suggestion or prepared ask it became is already this one entry
+    now = time.time() if now is None else now
+    keep = {k: item[k] for k in ("key", "title", "subject", "detail", "from", "gist", "thread", "when", "due")
+            if k in item and isinstance(item[k], (str, int, float))}
+    row = {"source": "feed", "source_key": key, "task_id": None, "request_id": own, "goal_id": None,
+           "title": title, "workstream": ws, "placed_by": how, "path": "owner", "state": "waiting",
+           "origin_json": json.dumps({"kind": "source", "source": source, "surface": "", "who": _who(item)}),
+           "depends_json": "[]", "item_json": json.dumps({"source": source, "item": keep, "needs": needs}),
+           "due_at": None, "card_request_id": own, "forwarded": "own card" if own else "",
+           "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
+    try:
+        tid = _insert(store, row)
+    except Exception:  # noqa: BLE001 - logged by a racing look a moment ago: that one entry stands
+        try:
+            store._db.rollback()
+        except Exception:
+            pass
+        return by_key(store, key)
+    if own is None:
+        await forward(manager, tid, now=now)
+    return get(store, tid)
+
+
+def _not_wanted(store: Any, source: str, item: Dict[str, Any]) -> bool:
+    """A family he marked not wanted (gate/notwanted.py): any open mark on this item's conversation. Unlike the
+    prepared and suggested paths, an item that asks him directly gets no card either; it stays on his list."""
+    from . import notwanted
+    try:
+        conv = notwanted.family_of(source, item)["conversation"]
+        return bool(conv) and any(r["conversation"] == conv for r in notwanted.active(store))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) -> str:
+    """Forward one of his to-dos as ONE card, only when nothing else carded it: through the suggestion card
+    path (his private Telegram chat, Yes / No, its screens), never for a family he marked not wanted. Returns
+    "card", "own card", "not wanted", "screened", "off" or "already"."""
+    store = manager.store
+    e = get(store, todo_id)
+    if e is None or e.get("closed_at") is not None or e["path"] != "owner":
+        return "already"
+    if e.get("card_request_id"):
+        if not e.get("forwarded"):
+            _set(store, int(e["id"]), forwarded="own card")
+        return "own card"
+    if e.get("forwarded"):
+        return "already"
+    if not forwarding():
+        _claim(store, int(e["id"]), "off")
+        return "off"
+    data = e.get("item") or {}
+    src, item = str(data.get("source") or ""), data.get("item")
+    from . import notwanted, suggestions
+    if src and isinstance(item, dict) and _not_wanted(store, src, item):
+        _claim(store, int(e["id"]), "not wanted")
+        return "not wanted"
+    if not _claim(store, int(e["id"]), "sending"):
+        return "already"
+    needs = str(data.get("needs") or "it needs you")
+    who = (e.get("origin") or {}).get("who") or ""
+    offer = {"kind": "reply" if "asks" in needs else "deadline", "title": e["title"][:90],
+             "text": f"{needs[:1].upper()}{needs[1:]}. I can prepare what it needs; nothing goes out without your yes.",
+             "task": (f"Prepare what this needs from {_OWNER_FIRST} and show it to him; send nothing and change "
+                      f"nothing: {e['title']}" + (f" (from {who} on {src})" if who else f" (from {src})" if src else "")),
+             "why": (f"{who} on {src}" if who and src else src or "a to-do of yours"), "refs": [f"todo:{e['id']}"],
+             "from_items": [{"source": src, "item": item}] if src and isinstance(item, dict) else []}
+    try:
+        sent = await suggestions.offer(manager, offer, origin="todo", now=now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[todos] #%s could not be forwarded: %s", e["id"], exc)
+        sent = []
+    if sent:
+        _set(store, int(e["id"]), forwarded="card", card_request_id=int(sent[0]),
+             request_id=e.get("request_id") or int(sent[0]))
+        return "card"
+    _set(store, int(e["id"]), forwarded="screened")
+    return "screened"
+
+
+# A line he adds: the assistant's or his, judged by the instance's fast model (tests swap CLASSIFY).
+CLASSIFY_SYSTEM = (
+    "You read one to-do line the owner added to his own list and say whose it is. \"assistant\": his assistant "
+    "can do all of it by itself by reading, looking things up, preparing, drafting, summarizing or checking, "
+    "sending nothing to anyone and changing nothing outside. \"owner\": it needs his own hand, voice, presence "
+    "or decision, or a message or change that only he may make; and anything that is his own studying, "
+    "reading or attending. When unsure, \"owner\". Answer only JSON: {\"path\": \"assistant\" | \"owner\"}."
+)
+CLASSIFY: Any = None
+
+
+async def classify(text: str) -> str:
+    """bot or owner for a line he added; owner on any doubt or failure. Text that looks like patient data never
+    reaches the model."""
+    try:
+        from . import macfiles
+        if macfiles._PHI.search(str(text or "")):
+            return "owner"
+        if CLASSIFY is not None:
+            raw = await CLASSIFY(CLASSIFY_SYSTEM, str(text))
+        else:
+            from .prepare import ask_model
+            raw = await asyncio.wait_for(ask_model(CLASSIFY_SYSTEM, json.dumps({"line": str(text)[:400]})), timeout=45)
+        m = re.search(r"\{.*\}", str(raw or ""), re.S)
+        path = str((json.loads(m.group()) if m else {}).get("path") or "")
+        return "bot" if path == "assistant" else "owner"
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[todos] an added line was taken as his own: %s", type(exc).__name__)
+        return "owner"
+
+
+async def add_line(manager: Any, text: str, workstream: str, *, by: str = "Console") -> Dict[str, Any]:
+    """He adds a line. Its path is judged; one the assistant may do itself starts at once with no card, the
+    rest stays on his list (he added it, so nothing is forwarded)."""
+    path = await classify(text)
+    e = add(manager.store, text, workstream, by=by, path=path)
+    if e["path"] == "bot":
+        await start(manager, int(e["id"]))
+    return get(manager.store, int(e["id"])) or e
+
+
+def _task_workstream_for(store: Any, name: str) -> str:
+    """The task workstream a run for this to-do workstream is opened in (its first that exists)."""
+    from . import workstreams
+    for s in config()["streams"]:
+        if s["name"] == name:
+            for cand in [s["name"]] + sorted(s["from"]):
+                ws = workstreams.by_name(store, cand)
+                if ws and not ws.get("archived"):
+                    return str(ws["name"])
+    return ""
+
+
+async def start(manager: Any, todo_id: int) -> bool:
+    """A to-do the assistant may do itself starts at once, as the owner's own message through his inbox
+    (gate/consolechat.py): the same router, run, roles and holds as anything he types, so a write, a send or
+    a merge inside it still asks him exactly as before. No card. The task it opens is this same entry."""
+    store = manager.store
+    e = get(store, todo_id)
+    if e is None or e["path"] != "bot" or e.get("closed_at") is not None or not _claim(store, int(e["id"]), "started"):
+        return False
+    from . import consolechat
+    body: Dict[str, Any] = {"text": str((e.get("item") or {}).get("run") or e["title"]), "client_id": f"todo-{e['id']}"}
+    ws_name = _task_workstream_for(store, e["workstream"]) if e["workstream"] else ""
+    if ws_name:
+        body["workstream"] = ws_name
+    try:
+        await consolechat.submit(getattr(manager, "gateway", None), manager, body)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[todos] #%s could not be started: %s", e["id"], exc)
+        _set(store, int(e["id"]), forwarded="")
+        return False
+    _set(store, int(e["id"]), state="doing")
+    return True
 
 
 # -- one workstream at a time ----------------------------------------------------------------------------
