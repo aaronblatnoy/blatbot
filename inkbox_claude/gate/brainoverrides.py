@@ -227,7 +227,8 @@ def set_override(kind: str, ref: str, mode: Optional[str], *, team: str = "", pe
     """Set (mode given) or clear (mode None) one override. Returns {"audit": id, "before", "after"}."""
     people = [str(p) for p in people if str(p).strip()]
     chats = [str(c) for c in chats if str(c).strip()]
-    team = str(team or "").strip().lower()
+    from . import brainaccess
+    team = brainaccess.norm(team)
     _check(kind, ref, mode, team, people, chats)
     tgt = target(kind, ref)
     after = None if mode is None else {"kind": kind, "ref": ref, "mode": mode, "team": team if mode == "team" else "",

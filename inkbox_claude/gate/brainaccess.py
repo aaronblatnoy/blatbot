@@ -23,7 +23,10 @@ carries back about where it came from) and written into its source description w
   anything else             owner.
 
 A team is held through a role: the role carries `memory:team:<team>` (the teams are the instance's own
-setting, each on a role of the same name). Who may read what, per fact (every supporting episode is checked, so a fact
+setting, each on a role of the same name). A team's name may be its role's whole name, spaces included
+("club exec": `memory:team:club exec`); names are compared in lower case with single spaces. The teams are
+the private folder's list (brainaccess.yaml `teams`) plus every team a ledger mailbox names
+(mailledger.yaml `mailboxes`), so a team mailbox always has its team. Who may read what, per fact (every supporting episode is checked, so a fact
 blended from a team chat and a private one goes to neither side):
 
   owner (approver)          everything;
@@ -55,7 +58,19 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from inkbox_claude.instance import private
 
-TEAMS = tuple(private("brainaccess", "teams", []))
+def norm(team: Any) -> str:
+    """A team's name as compared everywhere: lower case, single spaces."""
+    return " ".join(str(team or "").lower().split())
+
+
+def configured_teams(listed: Any, mailboxes: Any) -> Tuple[str, ...]:
+    """The teams: the listed ones, then each team a ledger mailbox names (in order, once each)."""
+    names = [norm(t) for t in (listed or [])]
+    names += [norm(m.get("team")) for m in (mailboxes or []) if isinstance(m, dict)]
+    return tuple(dict.fromkeys(n for n in names if n))
+
+
+TEAMS = configured_teams(private("brainaccess", "teams", []), private("mailledger", "mailboxes", []))
 GRANT_PREFIX = "memory:team:"
 TEAM_KEY = "team:"          # the key a team grant adds to a reader's memory groups
 MEMBER_KEY = "tgmember:"    # one per Telegram id the reader holds (chat-member check)
@@ -68,21 +83,21 @@ _WA = re.compile(r"wa-([0-9a-f]{12})-\d+-\d+")
 
 
 def known(team: Any) -> bool:
-    return str(team or "").strip().lower() in TEAMS
+    return bool(norm(team)) and norm(team) in TEAMS
 
 
 def grant(team: str) -> str:
-    return GRANT_PREFIX + str(team or "").strip().lower()
+    return GRANT_PREFIX + norm(team)
 
 
 def grant_team(name: Any) -> str:
     """The team a `memory:team:<team>` entry names, or ""."""
     low = str(name or "").strip().lower()
-    return low[len(GRANT_PREFIX):].strip() if low.startswith(GRANT_PREFIX) else ""
+    return norm(low[len(GRANT_PREFIX):]) if low.startswith(GRANT_PREFIX) else ""
 
 
 def key(team: str) -> str:
-    return TEAM_KEY + str(team or "").strip().lower()
+    return TEAM_KEY + norm(team)
 
 
 def member_key(telegram_id: Any) -> str:
@@ -137,7 +152,7 @@ def _load_tg() -> Dict[str, Dict[str, Any]]:
     out = {}
     for chat, v in ((data or {}).get("access") or {}).items():
         if isinstance(v, dict) and known(v.get("team")):
-            out[str(chat)] = {"team": str(v["team"]).lower(),
+            out[str(chat)] = {"team": norm(v["team"]),
                               "members": [str(m) for m in v.get("members") or []]}
     return out
 
@@ -149,9 +164,13 @@ def _load_mail() -> Dict[str, str]:
         pairs = mailledger.accounts()
     except Exception:  # noqa: BLE001 - a bad setting labels no mailbox as a team's
         return {}
+    try:
+        pairs = list(dict.fromkeys(list(pairs) + [(m["server"], m["account"]) for m in mailledger.mailboxes()]))
+    except Exception:  # noqa: BLE001
+        return {}
     for server, account in pairs:
-        team = mailledger.team_for(server, account)
-        if team:
+        team = norm(mailledger.team_for(server, account))
+        if team and known(team):
             out[mailledger.account_key(server, account)] = team
     return out
 

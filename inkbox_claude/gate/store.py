@@ -5350,14 +5350,14 @@ class Store:
         """The live people who hold a team's memory grant (`memory:team:<team>`), through one of
         their roles or on their own record (gate/brainaccess.py)."""
         from . import brainaccess
-        want = brainaccess.grant(team)
+        want = brainaccess.norm(team)
         role_scopes = {r["name"]: set(r["scopes"] or []) for r in self.roles()}
         out = []
         for p in self.list_people():
             held = set(p.get("scopes") or [])
             for name in role_names(p.get("role") or ""):
                 held |= role_scopes.get(name, set())
-            if want in held:
+            if want and any(brainaccess.grant_team(s) == want for s in held):
                 out.append(p)
         return out
 
