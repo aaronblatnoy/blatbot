@@ -126,7 +126,10 @@ def test_leaving_the_role_takes_access_away_at_once(world):
     store.update_person(people["Tess"], role="friend")
     brainaccess.clear_cache()
     got = _as(store, TESS)
-    assert not got & {"team group transcript", "team mailbox", "said in the team room with the bot"}
+    assert not got & {"team mailbox", "said in the team room with the bot"}
+    # The owner, 2026-12-15: everybody reads their own correspondence with him. The team group's transcript is a
+    # chat she is a member of, so it stays hers without the role; its messages to the bot in that room do not.
+    assert "team group transcript" in got
 
 
 def test_fails_closed(world, monkeypatch, tmp_path):

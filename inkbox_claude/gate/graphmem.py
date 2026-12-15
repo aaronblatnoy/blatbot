@@ -267,13 +267,17 @@ def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id
     call it for a person, a role or a team, so both use the one rule. Raises on a store error (the
     callers fail closed)."""
     groups = ([own] if own else []) + ([group_for(c) for c in store.memory_chats_for_person(person_id)] if person_id else [])
+    if person_id:
+        # Who they are, for their own correspondence (a mail they are on, their Telegram chats with the owner) and
+        # for an override that names them (gate/brainaccess.py, gate/brainoverrides.py): their person's contacts.
+        groups += [brainaccess.person_key(person_id)]
+        groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(person_id)]
+        groups += [brainaccess.addr_key(a) for a in store.emails_for_person(person_id)]
     teams = [brainaccess.grant_team(g) for g in grants if brainaccess.known(brainaccess.grant_team(g))]
     if teams:
         # A team member reads the team's memory and nothing wider: memory:all, memory:groups
         # and subject grants do not apply to them (gate/brainaccess.py).
         groups += [brainaccess.key(t) for t in teams]
-        if person_id:
-            groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(person_id)]
         groups += [g for g in (groups_from_grants([x for x in grants if str(x).strip().lower()
                                .startswith(MEMORY_PREFIX + "chat:")], []) or [])]
         return list(dict.fromkeys(groups))
