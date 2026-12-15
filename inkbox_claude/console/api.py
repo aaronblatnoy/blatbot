@@ -1511,6 +1511,9 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "preview": _preview_lines(said["text"][:240]), "attempts": r.get("attempts") or 0,
             "error": r.get("error") or "", "created_at": r.get("created_at"), "chars": r.get("chars") or 0,
             "started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
+            # One deliverable of several pictures is one item: its pictures listed (gate/localproof.py send_many).
+            **({"pictures": list(meta["proof"]["pictures"])} if kind == "proof"
+               and isinstance(meta["proof"].get("pictures"), list) else {}),
         })
     _mark_held(store, lanes)
     ordered = sorted(lanes.values(), key=lambda e: (-(e["counts"]["pending"] + e["counts"]["running"]), -e["last_at"]))

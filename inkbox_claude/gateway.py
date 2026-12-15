@@ -5368,6 +5368,18 @@ class InkboxGateway:
         result = await manager.send(target, text, mode, meta, record=False, kind="reply")
         return result if isinstance(result, dict) else {"id": ""}
 
+    @staticmethod
+    async def _send_album(tg_chat: str, items: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """An album of proof pictures (telegram.send_album): the id of the first that went, every item's id in
+        order ("" for one that did not go) and which failed. Raises when none went, so the Outbox row fails."""
+        ids, failed = await telegram.send_album(tg_chat, items)
+        if telegram.shadow():
+            return {"id": f"tg:{tg_chat}:0", "ids": ["" for _ in items], "failed": {}}
+        went = [f"tg:{tg_chat}:{i}" if i else "" for i in ids]
+        if not any(went):
+            raise RuntimeError("telegram: no picture of the album went out")
+        return {"id": next(w for w in went if w), "ids": went, "failed": {str(k): v for k, v in failed.items()}}
+
     async def send_to_contact(
         self, chat_id: str, content: str, mode: str, meta: Dict[str, Any]
     ) -> None:
@@ -5416,6 +5428,9 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
+            if meta.get("proof_album"):
+                # Several pictures of one deliverable, as one album (gate/localproof.py send_many).
+                return await self._send_album(tg_chat, list(meta["proof_album"]))
             photos = list(meta.get("generated_images") or [])
             # Buttons that belong on the photo or clip itself (Approve / Disapprove on a proof,
             # gate/proofreview.py); any other buttons go on a text message as before.

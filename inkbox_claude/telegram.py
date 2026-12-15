@@ -21,7 +21,7 @@ import os
 import re
 import secrets
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -476,6 +476,66 @@ async def send_document(chat_id: str, path: str, caption: str = "") -> Optional[
             return int(r.json()["result"]["message_id"])
         except (KeyError, TypeError, ValueError):
             return None
+
+
+ALBUM_MAX = 10              # Telegram's cap on the photos and videos of one album (sendMediaGroup)
+
+
+async def send_album(chat_id: str, items: list) -> Tuple[List[Optional[int]], Dict[int, str]]:
+    """Photos and clips that belong together, in order, each with its own caption: one album (sendMediaGroup,
+    2 to 10 of them). Telegram puts no buttons on an album, so the caller sends them on a message of its own.
+    Telegram refuses a whole album when one of its files is bad, so a refused album goes again one by one,
+    and only the ones that cannot go are lost. Returns (message id per item or None, {index: why it failed})."""
+    from pathlib import Path as _P
+    from .gate import replystyle
+    items = [dict(i) for i in items or []]
+    ids: List[Optional[int]] = [None] * len(items)
+    failed: Dict[int, str] = {}
+    if 2 <= len(items) <= ALBUM_MAX:
+        media, paths, shadowed = [], [], []
+        for n, item in enumerate(items):
+            kind = "video" if item.get("kind") == "clip" else "photo"
+            entry: Dict[str, Any] = {"type": kind, "media": f"attach://f{n}"}
+            caption = str(item.get("caption") or "")
+            if caption:
+                entry["caption"], entities = replystyle.entities(caption)
+                if entities:
+                    entry["caption_entities"] = entities
+            if kind == "video":
+                entry["supports_streaming"] = True
+            media.append(entry)
+            shadowed.append({"type": kind, "path": str(item.get("path")), "caption": caption})
+            paths.append(_P(str(item["path"])))
+        if _intercept("sendMediaGroup", {"chat_id": str(chat_id), "media": shadowed}) is not None:
+            return ids, failed
+        try:
+            upload = {f"f{n}": (p.name, p.read_bytes()) for n, p in enumerate(paths)}
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                r = await client.post(f"{API}/bot{token()}/sendMediaGroup",
+                                      data={"chat_id": str(chat_id), "media": json.dumps(media)}, files=upload)
+            body = r.json() if r.content else {}
+            if r.status_code < 400 and body.get("ok"):
+                sent = body.get("result") or []
+                for n in range(len(items)):
+                    try:
+                        ids[n] = int(sent[n]["message_id"])
+                    except (IndexError, KeyError, TypeError, ValueError):
+                        ids[n] = None
+                return ids, failed
+            logger.warning("[telegram] the album was refused (%s); its items go one by one", r.status_code)
+        except (OSError, ValueError, httpx.HTTPError) as exc:
+            logger.warning("[telegram] the album could not be sent (%s); its items go one by one",
+                           type(exc).__name__)
+    for n, item in enumerate(items):
+        try:
+            if item.get("kind") == "clip":
+                ids[n] = await send_video(str(chat_id), str(item["path"]), caption=str(item.get("caption") or ""))
+            else:
+                ids[n] = await send_photo(str(chat_id), str(item["path"]), caption=str(item.get("caption") or ""))
+        except Exception as exc:  # noqa: BLE001 -- one bad picture never sinks the rest
+            failed[n] = type(exc).__name__
+            logger.warning("[telegram] an album item could not be sent: %s", type(exc).__name__)
+    return ids, failed
 
 
 # ---- emoji reactions -------------------------------------------------------------------------
