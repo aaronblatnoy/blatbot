@@ -155,10 +155,20 @@ def _strip_inline(text: str) -> str:
     return out.text
 
 
+# The reply rule's tags sometimes arrive already escaped ("&lt;b&gt;Project completion&lt;/b&gt;"), and were then
+# shown as literal "<b>" (2026-12-14/15, a setup page and an answer on Telegram). An escaped formatting tag is the
+# same tag: it becomes the real one before the text is read, so it formats instead of showing.
+_ESCAPED_TAG_RE = re.compile(r"&lt;(/?)\s*(b|strong|i|em|u|s|code|blockquote)\s*&gt;", re.I)
+
+
+def _real_tags(text: str) -> str:
+    return _ESCAPED_TAG_RE.sub(lambda m: "<" + m.group(1) + m.group(2) + ">", text)
+
+
 def format_text(text: str) -> Tuple[str, List[Dict[str, Any]]]:
     """(plain text, Telegram entities) for a message written in Markdown and/or the reply rule's tags."""
     out = _Out()
-    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    lines = _real_tags(str(text or "")).replace("\r\n", "\n").split("\n")
     i = 0
     blank_pending = False
 

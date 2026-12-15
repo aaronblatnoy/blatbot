@@ -135,3 +135,21 @@ def test_exact_words_are_sent_as_written(monkeypatch):
     monkeypatch.setattr(telegram, "_call", fake_call)
     asyncio.run(telegram.send_message("1", "use *args and **kwargs", markdown=False))
     assert calls[-1]["text"] == "use *args and **kwargs"
+
+
+def test_escaped_formatting_tags_format_instead_of_showing():
+    """2026-12-15: an answer reached Telegram as "<b>Project completion</b>" in literal text."""
+    from inkbox_claude import tgformat
+    plain, ents = tgformat.format_text("&lt;b&gt;Project completion&lt;/b&gt;\n\nThe only form is the &lt;b&gt;PM Feedback Form&lt;/b&gt;, due &lt;i&gt;Dec 16&lt;/i&gt;.")
+    assert "<b>" not in plain and "&lt;" not in plain
+    assert plain.startswith("Project completion")
+    bold = [plain[e["offset"]:e["offset"] + e["length"]] for e in ents if e["type"] == "bold"]
+    italic = [plain[e["offset"]:e["offset"] + e["length"]] for e in ents if e["type"] == "italic"]
+    assert "Project completion" in bold and "PM Feedback Form" in bold and "Dec 16" in italic
+
+
+def test_other_escaped_text_stays_as_written():
+    """Only the formatting tags are read as tags; any other escaped text keeps its characters."""
+    from inkbox_claude import tgformat
+    plain, _ = tgformat.format_text("Use a &lt;div&gt; here and 3 &lt; 5.")
+    assert "<div>" in plain and "3 < 5" in plain
