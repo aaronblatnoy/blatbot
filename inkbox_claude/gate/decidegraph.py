@@ -390,12 +390,19 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
             out.reply = out2.reply
         else:
             # The writer insists the sender wants something done while the judgment said no.
-            # Silence reads as being ignored; ask the one question that resolves it.
-            logger.info("[gate %s] writer still promised an action; asking instead of going silent", s.chat_id)
             state = await _act_instead(state, config)
             out.request = state["request"]
-            out.confirm_start = True
-            out.reply = wording.work_name(out.task_title or state["body"])
+            if s.is_approver() and wording.is_clear_instruction(state["body"]):
+                # His plain instruction ("please add X ... send update when done") is his request:
+                # it runs like any other, with no start card (2026-12-15). The card is only for a
+                # message that may or may not be asking for work.
+                logger.info("[gate %s] writer promised the work and the owner plainly asked for it; it runs",
+                            s.chat_id)
+            else:
+                # Silence reads as being ignored; ask the one question that resolves it.
+                logger.info("[gate %s] writer still promised an action; asking instead of going silent", s.chat_id)
+                out.confirm_start = True
+                out.reply = wording.work_name(wording.request_name(out.task_title, state["body"]))
     # Both suppressions below exist because a result is coming. They key on the request
     # itself, not on the intent to act: when the gate asked instead of acting there is no
     # run behind the silence, and swallowing the question leaves the sender with nothing.
@@ -413,16 +420,24 @@ async def finalize(state: DecideState, config: RunnableConfig) -> Dict[str, Any]
     if task is not None:
         out.task = f"T{task['id']}"
         title = " ".join((out.task_title or "").split())
-        if title and title != task.get("title") and wording.looks_like_fallback_title(task.get("title"), state["body"]):
+        if (title and title != task.get("title") and not wording.is_question_title(title)
+                and wording.looks_like_fallback_title(task.get("title"), state["body"])):
             s.m.store.set_task_title(task["id"], title)
-            if out.request is not None and out.request.summary == task.get("title"):
-                out.request.summary = title
+            task = {**task, "title": title}
         if out.task_summary:
             s.m.store.set_task_summary(task["id"], out.task_summary)
     elif state["pick"] == "none" and not state["needs_action"]:
         out.task = None
     if out.needs_owner and not s.is_approver() and out.request is None:
         out.request = state.get("request")
+    if out.request is not None:
+        # The request (and its card) is named for the work THIS message asks for, in the sender's
+        # terms: the task's own short title, else the writer's title for this turn, else a name from
+        # the message. Never a question, and never a linked task's older ask (2026-12-15: a task
+        # titled by an old "is this done? <teammate's ask>" message named a new request "Is this done").
+        out.request.summary = wording.request_name(
+            out.task_title, state["body"],
+            ownertext.strip_group_tag((task or {}).get("title") or "") if task is not None else None)
     # _act_instead may attach a task late; hand it back so the caller does not crash.
     return {"out": out, "task": task}
 
