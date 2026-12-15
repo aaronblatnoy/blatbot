@@ -341,8 +341,10 @@ def expire_old(store: Any, now: Optional[float] = None, older_than: float = EXPI
         return 0
     cutoff = (time.time() if now is None else now) - older_than
     old = _rows(store, "SELECT id FROM suggestions WHERE status='pending' AND created_at<?", (cutoff,))
+    from . import notwanted
     for row in old:
         if _set_status(store, row["id"], "expired"):
+            notwanted.offer_outcome(store, int(row["id"]), "expired")
             try:
                 req = store.get_request(int(row["id"]))
                 if req is not None and req.state == SUGGESTED:
@@ -797,11 +799,18 @@ async def on_items(manager: Any, entries: List[Dict[str, Any]], *,
     if not enabled() or not _ensure(store):
         return {"outcome": "off", "sent": [], "note": ""}
     now = time.time() if now is None else now
+    from . import notwanted
     fresh = []
     for e in entries:
         ref = item_key(e["source"], e["item"])
-        if _claim_item(store, ref, now):
-            fresh.append({**e, "ref": ref})
+        if not _claim_item(store, ref, now):
+            continue
+        unwanted = notwanted.holds(store, e["source"], e["item"])
+        if unwanted is not None:
+            # He left an item of this same family without acting: nothing more is offered about it.
+            logger.info("[suggest] %s not looked at: its family is not wanted (%s)", ref, unwanted["family"])
+            continue
+        fresh.append({**e, "ref": ref})
     if not fresh:
         return {"outcome": "quiet", "sent": [], "note": "every item was looked at before"}
     blocks = event_blocks(manager, fresh, now)
@@ -810,6 +819,12 @@ async def on_items(manager: Any, entries: List[Dict[str, Any]], *,
     kept, dropped = screen(store, items, blocks, now, limit=MAX_PER_EVENT)
     for item, why in dropped:
         logger.info("[suggest] arriving items: screened out (%s): %s", why, _short(item["text"], 120))
+    for item in kept:
+        # The items each offer rests on (by the keys in its refs; the only item when there is one), so his
+        # No or his silence on it marks their family (notwanted.offer_outcome).
+        cited = " ".join(item.get("refs") or [])
+        rests = [e for e in fresh if e["ref"] in cited] or (fresh if len(fresh) == 1 else [])
+        item["from_items"] = [{"source": e["source"], "item": e["item"]} for e in rests]
     if not kept:
         note = quiet or ("every idea was screened out" if dropped else "nothing worth sending")
         logger.info("[suggest] %d arriving item(s), nothing to offer: %s", len(fresh), note)
@@ -1054,7 +1069,8 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *, toge
             original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
             scopes=[], prompt=item["task"], state=SUGGESTED, task_id=task_id)
         store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, askcard.OFFER_WHY: item["why"],
-                                                   askcard.OFFER_TITLE: item.get("title") or ""})
+                                                   askcard.OFFER_TITLE: item.get("title") or "",
+                                                   "from_items": item.get("from_items") or []})
         _write(store, "INSERT INTO suggestions(id, pass_slot, text, task, why, source_refs, dedupe_key, "
                       "kind, status, created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
                (req.id, slot, item["text"], item["task"], item["why"], json.dumps(item["refs"]),
@@ -1080,7 +1096,8 @@ def _record(store: Any, slot: str, item: Dict[str, Any], task_id: int, extra: Op
         original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
         scopes=[], prompt=item["task"], state=SUGGESTED, task_id=task_id)
     store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, askcard.OFFER_WHY: item["why"],
-                                               askcard.OFFER_TITLE: item.get("title") or "", **(extra or {})})
+                                               askcard.OFFER_TITLE: item.get("title") or "",
+                                               "from_items": item.get("from_items") or [], **(extra or {})})
     _write(store, "INSERT INTO suggestions(id, pass_slot, text, task, why, source_refs, dedupe_key, "
                   "kind, status, created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)",
            (req.id, slot, item["text"], item["task"], item["why"], json.dumps(item["refs"]),
@@ -1169,7 +1186,9 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     if decision == "no" and together and row["status"] not in open_states:
         # No on a card of offers, after a Yes on one of them: the rest are dismissed.
         gone = [one for one in together if _set_status(store, one, "dismissed", from_states=("pending", "expired"))]
+        from . import notwanted
         for one in gone:
+            notwanted.offer_outcome(store, one, "dismissed")
             try:
                 store.set_state(one, "rejected")
             except Exception:
@@ -1184,8 +1203,10 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     if decision == "no":
         # No on a card that carries several offers dismisses every one of them still open.
         ids = [sid] + together
+        from . import notwanted
         for one in ids:
             if _set_status(store, one, "dismissed", from_states=open_states):
+                notwanted.offer_outcome(store, one, "dismissed")
                 try:
                     store.set_state(one, "rejected")
                 except Exception:
@@ -1196,6 +1217,8 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
         return {"ok": False, "state": "", "error": f"no request #{sid}", "reply": ""}
     if not _set_status(store, sid, "accepted", request_id=sid, from_states=open_states):
         return {"ok": False, "state": "", "error": "That suggestion was already answered", "reply": ""}
+    from . import notwanted
+    notwanted.offer_outcome(store, sid, "accepted")
     from .scopes import BLATBOT_ADMIN_SCOPE, SCOPES
     scopes = [sc for sc in SCOPES if not sc.startswith("vault:")] + [BLATBOT_ADMIN_SCOPE]
     if session is not None:
@@ -1228,7 +1251,10 @@ def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
         rows.append({"id": r["id"], "text": r["text"], "task": r["task"], "why": r.get("why") or "",
                      "refs": refs, "status": r["status"], "created_at": r["created_at"],
                      "decided_at": r.get("decided_at"), "request_id": r.get("request_id"), "kind": kind_of(r)})
-    return {"enabled": enabled(), "times": [f"{h}:{m:02d}" for h, m in times()],
+    from . import notwanted
+    # No fixed times drive suggestions any more (they follow what comes up): "times" stays empty for an
+    # older console, "mode" says so, and "not_wanted" lists the families he left, each with an undo.
+    return {"enabled": enabled(), "times": [], "mode": "events", "not_wanted": notwanted.console_view(store),
             "pending": sum(1 for r in rows if r["status"] == "pending"),
             "avoided_kinds": {k: {"taken": t, "not_taken": n} for k, (t, n) in avoided_kinds(store).items()},
             "rows": rows, "passes": passes(store, 20)}

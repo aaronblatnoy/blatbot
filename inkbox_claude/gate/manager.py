@@ -6217,6 +6217,8 @@ class GateSessionManager:
                     return {"ok": False, "state": req.state, "error": "an edit needs instructions"}
                 if not self.store.claim_confirmation(req.id):
                     return {"ok": False, "state": req.state, "error": "That prepared ask was already answered."}
+                from . import notwanted
+                notwanted.prepared_edited(self.store, req)      # he wants this work: its family is wanted again
                 status = dict(req.status)
                 p = dict(status["prepare"])
                 previous = p.pop("held", None)
@@ -7932,6 +7934,13 @@ class GateSessionManager:
             if fresh_ask:
                 from . import goals as _goals
                 _goals.before_run(self, req)   # owner words may set a goal; never waits
+                try:
+                    if self._asked_by_owner(req):
+                        from . import notwanted
+                        # His own request about a family he had left: he wants work on it after all.
+                        notwanted.owner_asked(self.store, req.original_message or "", by=f"your request #{req.id}")
+                except Exception:
+                    logger.debug("[not wanted] could not read #%s for a family he asked about", req.id, exc_info=True)
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
             if outer:

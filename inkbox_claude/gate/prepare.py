@@ -137,6 +137,9 @@ def is_read(tool: str, args: dict) -> bool:
 def record(store: Any, rid: int, outcome: str) -> None:
     suggestions._write(store, "UPDATE prepared_actions SET outcome=?, decided_at=? WHERE request_id=?",
                        (outcome, time.time(), rid))
+    # Skipped or lapsed: the rest of its family is not prepared; taken or drafted clears that (notwanted.py).
+    from . import notwanted
+    notwanted.prepared_outcome(store, rid, outcome)
 
 
 def health(store: Any) -> dict:
@@ -1210,6 +1213,14 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
         if row["verdict"] == "tell":
             tell.append(item)
         elif row["verdict"] == "act":
+            from . import notwanted
+            unwanted = notwanted.holds(manager.store, source, item, row["kind"], row["task"])
+            if unwanted is not None:
+                # He left an item of this same family without acting: not prepared again (notwanted.py).
+                import logging
+                logging.getLogger(__name__).info("[prepare] %s not prepared: its family is not wanted (%s)",
+                                                 item.get("key"), unwanted["family"])
+                continue
             notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
             extra = action_extra(source, row)
             req, result = manager.store.create_prepared_request(
