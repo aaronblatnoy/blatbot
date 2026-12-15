@@ -21,13 +21,20 @@ Telegram chat with the bot). A request that names any other destination is refus
                            "tick": {"deliverable": "<title start>", "box": "<box start>"},
                            "on_approve": "<the one action his Approve consents to>"
                                          | {"action": "<words>", "call": {"tool": "<exact tool>", "args": {...}}},
-                           "from": {"request_id": 12} | {"task_id": 7} | {"session": "<session name>"},
+                           "from": {"request_id": 12} | {"task_id": 7}
+                                   | {"session": "<session name>", "session_id": "<id>", "host": "<machine>"},
                            "fixes": "<review id of an earlier proof this one answers>"}
                            (everything after kind is optional; tick and on_approve do not go together)
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
-    request  POST /reviews {"session": "<name>"}   every proof that carries the buttons (only that sender's
-                           with a session), newest first, with their state, his comments and where each of
-                           his reviews went (gate/proofreview.py)
+    request  POST /reviews {"session": "<name or session id>"}   every proof that carries the buttons (only
+                           that sender's with a session), newest first, with their state, his comments, where
+                           each of his reviews went and, for a session's proof, whether it reached the session
+    request  POST /acted   {"id": "<review id>", "note": "..."}: the session did what his Approve asked
+    request  POST /sync    {"host": "<machine>", "claims": [{"message_id", "from": {"session_id", "session",
+                           "host", "agent"}}], "deliveries": [{"id", "n", "state": "delivered|undelivered",
+                           "to", "how", "reason", "at"}]}: a machine's review job (gate/proofinbox.py) names
+                           the session that sent each proof, reports where each review went, and gets back
+                           the reviews still waiting for its sessions (gate/proofreview.py)
 
 Every photo or clip proof on Telegram goes with Approve, Disapprove and Comment under it. Each tap goes on
 the follow-up queue and from there into the event inbox (gate/proofreview.py). With a `tick` Approve ticks
@@ -35,14 +42,23 @@ that box of that deliverable in the checklist bot as the owner's own account; wi
 Approve is consent to that one action (named on the photo under the caption); with neither it only marks
 the proof approved. A proof from a Blatbot request or task (`from`) gets his change or the approved action as
 a new request of his on that task; a proof from outside Blatbot stays open for its sender, shown by
-`--reviews`. A Blatbot code run gets its request in GATE_PROOF_REQUEST, which the client sends as `from`.
+`--reviews`, and when it names that session's id and machine the machine's own job takes each review into the
+session by itself (gate/proofinbox.py). A Blatbot code run gets its request in GATE_PROOF_REQUEST, which the
+client sends as `from`; a Claude Code session's shell has CLAUDE_CODE_SESSION_ID, which the client sends as
+`from` when nothing else is named.
 
 From a shell (the replacement proof scripts call this):
 
     python localproof.py <file> "<caption>" [--about "<what it shows, and the work it belongs to>"] [--kind clip]
                          [--deliverable "<title start>" --box "<box start>"] [--on-approve "<action>"]
                          [--request N | --task N | --session "<name>"] [--fixes <review id>]
-    python localproof.py --reviews [--session "<name>"]
+    python localproof.py --reviews [--session "<name or session id>"]
+    python localproof.py --sync [--host "<machine>"] < {"claims": [...], "deliveries": [...]}
+    python localproof.py --acted <review id> [--note "<what is live now>"]   (his Approve on it is acted on)
+
+A proof of work that is not live yet says what Approve will do (`--on-approve "<merge PR #12 and deploy>"`);
+one whose work is already live says so (`--live`). His Approve on a session's proof that is not live is work the
+session owes: it ships it and reports it done (a later proof with `--fixes <id>`, or `--acted <id>`).
 
 The client half (send_local, main) is standard library only, so the file runs on its own as a script.
 """
@@ -63,8 +79,13 @@ SOCKET_ENV = "GATE_LOCAL_SOCKET"
 REQUEST_ENV = "GATE_PROOF_REQUEST"     # set by Blatbot for its own code runs: the request a proof belongs to
 TASK_ENV = "GATE_PROOF_TASK"
 SESSION_ENV = "GATE_PROOF_SESSION"     # a session outside Blatbot may name itself here
+SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID"   # set by Claude Code in its sessions' shells
+HOST_ENV = "GATE_PROOF_HOST"           # the machine a session runs on (default: this machine's short name)
 ROUTE = "/proof"
 REVIEWS_ROUTE = "/reviews"
+SYNC_ROUTE = "/sync"
+ACTED_ROUTE = "/acted"
+SYNC_MAX = 256 * 1024
 OWNER = "owner"
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 VIDEO_SUFFIXES = (".mp4",)
@@ -108,12 +129,16 @@ def sender_from_env() -> Dict[str, Any]:
         raw = (os.getenv(env) or "").strip()
         if raw:
             out[key] = raw
+    sid = (os.getenv(SESSION_ID_ENV) or "").strip()
+    if sid and not out.get("request_id") and not out.get("task_id"):
+        out["session_id"] = sid
+        out["host"] = (os.getenv(HOST_ENV) or "").strip() or socket.gethostname().split(".")[0]
     return out
 
 
 def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
                on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
-               sock: Optional[str] = None, timeout: float = 120.0) -> Dict[str, Any]:
+               sock: Optional[str] = None, timeout: float = 120.0, live: bool = False) -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
                                "about": about or "", "kind": kind or ""}
@@ -126,12 +151,24 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
         payload["from"] = dict(sender)
     if fixes:
         payload["fixes"] = fixes
+    if live:
+        payload["live"] = True
     return _post(ROUTE, payload, sock, timeout)
 
 
 def reviews_local(sock: Optional[str] = None, timeout: float = 30.0, session: str = "") -> Dict[str, Any]:
     """The proofs that carry the review buttons, as the gateway keeps them (only `session`'s when given). Never raises."""
     return _post(REVIEWS_ROUTE, {"session": session} if session else {}, sock, timeout)
+
+
+def acted_local(review_id: str, note: str = "", sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """A session reports it did what his Approve asked (merged, pushed, deployed). Never raises."""
+    return _post(ACTED_ROUTE, {"id": review_id, "note": note}, sock, timeout)
+
+
+def sync_local(payload: Dict[str, Any], sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """One round for a machine's review job: claims and delivery reports in, waiting reviews out. Never raises."""
+    return _post(SYNC_ROUTE, payload, sock, timeout)
 
 
 def _post(route: str, payload: Dict[str, Any], sock: Optional[str], timeout: float) -> Dict[str, Any]:
@@ -173,9 +210,35 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--task", default="", help="the Blatbot task this proof belongs to")
     parser.add_argument("--session", default="", help="the session outside Blatbot that sends it (and reads its reviews)")
     parser.add_argument("--fixes", default="", help="the review id of an earlier proof this one answers")
+    parser.add_argument("--live", action="store_true",
+                        help="the work this proof shows is already live: his Approve leaves nothing to ship")
+    parser.add_argument("--acted", default="", metavar="REVIEW_ID",
+                        help="report that what his Approve asked on that proof is done (merged, pushed, live) and exit")
+    parser.add_argument("--note", default="", help="with --acted: what is live now")
     parser.add_argument("--reviews", action="store_true", help="print the proofs that carry the review buttons and exit")
+    parser.add_argument("--sync", action="store_true",
+                        help="a machine's review job: claims and delivery reports as JSON on stdin; prints the reviews waiting")
+    parser.add_argument("--host", default="", help="with --sync: the machine whose sessions' reviews to return")
     parser.add_argument("--socket", default="")
     args = parser.parse_args(argv)
+    if args.sync:
+        raw = sys.stdin.read(SYNC_MAX + 1)
+        try:
+            payload = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict) or len(raw) > SYNC_MAX:
+            print(json.dumps({"ok": False, "error": "give one JSON object on stdin"}))
+            return 1
+        if args.host:
+            payload["host"] = args.host
+        out = sync_local(payload, sock=args.socket or None)
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
+    if args.acted:
+        out = acted_local(args.acted, args.note, sock=args.socket or None)
+        print(json.dumps(out, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
     if args.reviews:
         out = reviews_local(sock=args.socket or None, session=args.session or os.getenv(SESSION_ENV, ""))
         print(json.dumps(out, indent=1, ensure_ascii=False))
@@ -186,8 +249,12 @@ def main(argv: Optional[list] = None) -> int:
         parser.error("--deliverable and --box go together")
     tick = {"deliverable": args.deliverable, "box": args.box} if args.deliverable.strip() else None
     sender = {k: v for k, v in (("request_id", args.request), ("task_id", args.task), ("session", args.session)) if v}
+    if sender and set(sender) == {"session"}:
+        # A session that names itself still carries its own id and machine, when its shell has them.
+        sender.update({k: v for k, v in sender_from_env().items() if k in ("session_id", "host")})
     out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
-                     on_approve=args.on_approve, sender=sender or None, fixes=args.fixes, sock=args.socket or None)
+                     on_approve=args.on_approve, sender=sender or None, fixes=args.fixes, sock=args.socket or None,
+                     live=args.live)
     # The same line the old scripts printed: ok, the message id, and the reason when it failed.
     print(bool(out.get("ok")), out.get("message_id"), "" if out.get("ok") else out.get("error", ""))
     return 0 if out.get("ok") else 1
@@ -261,6 +328,9 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise Refused(str(exc)) from exc
     if tick is not None and action:
         raise Refused("a proof carries one on-approve action: a box to tick or an action in words, not both")
+    live = bool(payload.get("live"))
+    if live and action:
+        raise Refused("a proof is either already live or names what Approve will do, not both")
     if (tick is not None or action) and kind not in ("photo", "clip"):
         raise Refused("a tick target goes with a photo or a clip" if tick is not None
                       else "an on-approve action goes with a photo or a clip")
@@ -293,7 +363,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if review:
         token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
-                                     source=sender, on_approve=action, on_approve_call=call)
+                                     source=sender, on_approve=action, on_approve_call=call, live=live)
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
     try:
@@ -323,6 +393,11 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         if payload.get("fixes"):
             out["fixes"] = proofreview.answered_by(manager.store, str(payload["fixes"]), token)
     return out
+
+
+async def sync(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    from . import proofreview
+    return await proofreview.sync(manager, payload or {})
 
 
 async def reviews(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -371,9 +446,38 @@ def app(manager: Any, path: str):
             payload = {}
         return web.json_response(await reviews(manager, payload))
 
-    application = web.Application(client_max_size=64 * 1024)
+    async def handle_sync(request: "web.Request") -> "web.Response":
+        if not arrived_on(request, path):
+            raise web.HTTPNotFound()
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": "the request must be JSON"}, status=400)
+        try:
+            return web.json_response(await sync(manager, payload))
+        except Exception as exc:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("[local-proof] sync failed")
+            return web.json_response({"ok": False, "error": f"the sync failed ({type(exc).__name__})"}, status=500)
+
+    application = web.Application(client_max_size=SYNC_MAX)
     application.router.add_post(ROUTE, handle)
     application.router.add_post(REVIEWS_ROUTE, handle_reviews)
+    application.router.add_post(SYNC_ROUTE, handle_sync)
+
+    async def handle_acted(request: "web.Request") -> "web.Response":
+        if not arrived_on(request, path):
+            raise web.HTTPNotFound()
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": "the request must be JSON"}, status=400)
+        from . import proofreview
+        payload = payload if isinstance(payload, dict) else {}
+        return web.json_response(proofreview.mark_acted(manager.store, str(payload.get("id") or ""),
+                                                        note=str(payload.get("note") or "")))
+
+    application.router.add_post(ACTED_ROUTE, handle_acted)
     return application
 
 

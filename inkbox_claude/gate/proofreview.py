@@ -31,7 +31,11 @@ reaches it, the Decide step for proof reviews (run_review, code) routes it:
   of the gate as his own request. When the proof came from outside Blatbot (a local session, or no sender
   named), Blatbot does not attempt it: the event stays open in the inbox (status "open"), addressed to that
   session, and is shown with the proof in `localproof.py --reviews`; a later proof sent with `fixes: <id>`
-  closes it.
+  closes it. When that proof names the Claude Code session that sent it (its id and machine, given at the send
+  or claimed right after it by that machine), the machine's own job takes each decided review into that session
+  by itself and reports back; the review records whether it reached the session, and when (2026-12-15, the
+  owner: "make sure that comments actually make it back to the session"). See "back to the session" below and
+  gate/proofinbox.py.
 * Disapprove with no answer in ANSWER_WINDOW_S: the same event, "disapproved, no detail", left open.
 
 The taps. Approve: as above (the buttons become "Ticking", then the outcome, or "Approved"). Disapprove:
@@ -76,6 +80,10 @@ _DATA_RE = re.compile(r"^tick:([0-9a-f]{8}):([adcs])$")
 TEXT_MAX = 200
 ACTION_MAX = 300
 SESSION_MAX = 80
+HOST_MAX = 40
+_SESSION_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{3,79}")
+DELIVERY_DAYS = 7                  # a session's reviews older than this are no longer offered for delivery
+DELIVERY_STATES = ("delivered", "undelivered")
 ANSWER_WINDOW_S = 24 * 3600        # how long a Disapprove or Comment question waits for his words
 TAP_WAIT_S = 10.0                  # how long a tap waits for the tick before it is answered
 TICK_TIMEOUT_S = 60.0
@@ -233,19 +241,38 @@ def source_of(store: Any, payload: Any) -> Dict[str, Any]:
         if len(session) > SESSION_MAX:
             raise Refused(f"the session name is at most {SESSION_MAX} characters")
         out["session"] = session
+    out.update(_session_ids(raw))
+    return out
+
+
+def _session_ids(raw: Dict[str, Any]) -> Dict[str, str]:
+    """The session's own id, the machine it runs on and, for a proof a subagent sent, that subagent: checked."""
+    out: Dict[str, str] = {}
+    sid = str(raw.get("session_id") or "").strip()
+    if sid:
+        if not _SESSION_ID_RE.fullmatch(sid):
+            raise Refused("the session id is 4 to 80 letters, digits, dots, dashes or underscores")
+        out["session_id"] = sid
+    for key, limit in (("host", HOST_MAX), ("agent", SESSION_MAX)):
+        val = " ".join(str(raw.get(key) or "").split())
+        if val:
+            if len(val) > limit:
+                raise Refused(f"the {key} is at most {limit} characters")
+            out[key] = val
     return out
 
 
 def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
              source: Optional[Dict[str, Any]] = None, on_approve: str = "",
-             on_approve_call: Optional[Dict[str, Any]] = None) -> str:
+             on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False) -> str:
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
     _save(store, token, {**target, "caption": caption, "about": about, "kind": kind, "chat": str(chat),
                          "message_id": "", "outbox_id": None, "status": "sending", "at": time.time(),
                          "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
-                         "on_approve": on_approve or "", "on_approve_call": on_approve_call or None})
+                         "on_approve": on_approve or "", "on_approve_call": on_approve_call or None,
+                         **({"live": True} if live else {})})
     return token
 
 
@@ -376,6 +403,15 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
                                 "status": item.get("status"), "result": item.get("result") or "",
                                 "on_approve": item.get("on_approve") or "",
                                 "comments": [c.get("text") for c in item.get("comments") or []]}
+        if _session_sent(item):
+            # A session outside Blatbot sent it: who, and where each of his reviews went (sentcontext shows it).
+            meta["proof_review"]["from"] = {k: v for k, v in (item.get("from") or {}).items()
+                                            if k in ("session", "session_id", "host")}
+            meta["proof_review"]["reviews"] = [{"verdict": r.get("verdict"), "comment": r.get("words") or "",
+                                                "state": r.get("state"), "delivery": delivery_of(item, r),
+                                                **({"acted": r["acted"]} if r.get("acted") else
+                                                   {"owed": True} if owed(item, r) else {})}
+                                               for r in item.get("reviews") or []]
         store.set_outbox_meta(int(rid), meta)
     except Exception as exc:  # noqa: BLE001 -- the review itself is kept in its own row
         logger.warning("[proofreview] stored copy not updated: %s", type(exc).__name__)
@@ -505,7 +541,11 @@ def _source(store: Any, item: Dict[str, Any]) -> Tuple[int, Any]:
 
 def _sender_of(item: Dict[str, Any]) -> str:
     source = item.get("from") or {}
-    return str(source.get("session") or "a local session")
+    if source.get("session"):
+        return str(source["session"])
+    if source.get("session_id"):
+        return f"session {str(source['session_id'])[:8]}"
+    return "a local session"
 
 
 def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
@@ -596,6 +636,7 @@ async def decide(manager: Any, token: str, n: int) -> str:
     if review.get("request_id"):
         got.update(request_id=review["request_id"], task_id=review.get("task_id"))
     _save(store, token, item)
+    _to_outbox(store, item)
     if task_id and state != "started":
         try:
             store.task_event(task_id, "note", _body(item, got), chat_id=f"tg:{item.get('chat')}", state=None)
@@ -639,7 +680,10 @@ def _close_open(store: Any, token: str, by: str) -> None:
             review.update(state="answered", by=by, answered_at=time.time())
             if review.get("followup_id"):
                 ids.append(f"followup:{int(review['followup_id'])}")
+        if owed(item, review):
+            review["acted"] = {"at": time.time(), "how": "fixes", "by": by}
     _save(store, token, item)
+    _to_outbox(store, item)
     for sid in ids:
         try:
             from . import goals
@@ -1006,19 +1050,283 @@ async def lapse(manager: Any) -> int:
     return entered
 
 
+# --- back to the session that sent it --------------------------------------------------------------
+#
+# A proof sent from a Claude Code session outside Blatbot carries that session (its id, its name and the machine
+# it runs on). The machine's own job (gate/proofinbox.py) claims each proof its sessions send, reads the reviews
+# waiting for them (`pending`), puts each into that session and reports back here when it did (`mark_delivered`).
+# Blatbot never hands a review into a session itself: the record below is what it reads to say whether a
+# session has its review.
+
+def _session_sent(item: Dict[str, Any]) -> bool:
+    source = item.get("from") or {}
+    return bool(source.get("session_id")) and not source.get("request_id") and not source.get("task_id")
+
+
+def delivery_of(item: Dict[str, Any], review: Dict[str, Any]) -> Dict[str, Any]:
+    """Where one review stands on its way to the session: {"state": "pending" | "delivered" | "undelivered", ...}."""
+    got = review.get("delivery")
+    if isinstance(got, dict) and got.get("state") in DELIVERY_STATES:
+        return dict(got)
+    return {"state": "pending"} if _session_sent(item) else {}
+
+
+def _delivery_shown(d: Dict[str, Any]) -> Dict[str, Any]:
+    out = {k: v for k, v in d.items() if k != "at"}
+    if d.get("at"):
+        out["at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(d["at"])))
+    return out
+
+
+def claim(store: Any, message_id: Any, sender: Any) -> Dict[str, Any]:
+    """The session that sent the proof with this Telegram message id, named after the send by the machine it
+    runs on. Only a proof that names no Blatbot request or task, and no other session, takes it."""
+    mid = str(message_id or "").strip().rsplit(":", 1)[-1]
+    if not re.fullmatch(r"\d{1,20}", mid):
+        return {"message_id": mid, "ok": False, "error": "a claim names the proof's message id"}
+    try:
+        who = source_of(store, {"from": sender if isinstance(sender, dict) else {}})
+    except Refused as exc:
+        return {"message_id": mid, "ok": False, "error": str(exc)}
+    if not who.get("session_id") or who.get("request_id") or who.get("task_id"):
+        return {"message_id": mid, "ok": False, "error": "a claim names a session id and nothing else"}
+    now = time.time()
+    for item in items(store):
+        if str(item.get("message_id") or "") != mid or now - float(item.get("at") or 0) > DELIVERY_DAYS * 86400:
+            continue
+        token = item.pop("id")
+        source = dict(item.get("from") or {})
+        if source.get("request_id") or source.get("task_id"):
+            return {"message_id": mid, "ok": False, "id": token, "error": "that proof belongs to a Blatbot run"}
+        if source.get("session_id") and source["session_id"] != who["session_id"]:
+            return {"message_id": mid, "ok": False, "id": token, "error": "another session sent that proof"}
+        changed = {k: v for k, v in who.items() if not source.get(k)}
+        if changed:
+            source.update(changed)
+            item["from"] = source
+            for review in item.get("reviews") or []:
+                if review.get("state") == "open":
+                    review["for"] = _sender_of(item)
+            _record(item, "claimed", by=who["session_id"])
+            _save(store, token, item)
+            _to_outbox(store, item)
+            logger.info("[proofreview] a proof was claimed by the session that sent it")
+        return {"message_id": mid, "ok": True, "id": token, "changed": bool(changed)}
+    return {"message_id": mid, "ok": False, "error": "no recent proof has that message id"}
+
+
+def mark_delivered(store: Any, token: str, n: Any, state: str, *, to: Any = None, how: str = "", reason: str = "",
+                   at: Any = None) -> Dict[str, Any]:
+    """Record where one review went: "delivered" (into the session, and when) or "undelivered" (with why). Set once:
+    a delivered review stays delivered, and the same report twice changes nothing."""
+    token = str(token or "").strip().lower()
+    item = _load(store, token) if re.fullmatch(r"[0-9a-f]{8}", token) else None
+    try:
+        review = _review_of(item or {}, int(n))
+    except (TypeError, ValueError):
+        review = None
+    if item is None or review is None:
+        return {"id": token, "n": n, "ok": False, "error": "no such review"}
+    if state not in DELIVERY_STATES:
+        return {"id": token, "n": n, "ok": False, "error": "the state is delivered or undelivered"}
+    if not _session_sent(item):
+        return {"id": token, "n": n, "ok": False, "error": "that proof was not sent by a session"}
+    try:
+        dest = _session_ids(to if isinstance(to, dict) else {})
+    except Refused as exc:
+        return {"id": token, "n": n, "ok": False, "error": str(exc)}
+    source = item.get("from") or {}
+    if dest.get("session_id") and dest["session_id"] != source.get("session_id"):
+        return {"id": token, "n": n, "ok": False, "error": "that review belongs to another session"}
+    current = delivery_of(item, review)
+    if current.get("state") == "delivered":
+        return {"id": token, "n": int(n), "ok": True, "changed": False, "delivery": current}
+    reason = " ".join(str(reason or "").split())[:200]
+    if state == "undelivered" and current.get("state") == "undelivered" and current.get("reason") == reason:
+        return {"id": token, "n": int(n), "ok": True, "changed": False, "delivery": current}
+    try:
+        when = float(at) if at not in (None, "") else time.time()
+    except (TypeError, ValueError):
+        when = time.time()
+    when = min(when, time.time())
+    record = {"state": state, "to": {k: source[k] for k in ("session_id", "session", "host") if source.get(k)},
+              "at": when}
+    named = " ".join(str((to or {}).get("session") or "").split())[:SESSION_MAX] if isinstance(to, dict) else ""
+    if named and not record["to"].get("session"):
+        record["to"]["session"] = named
+    if how:
+        record["how"] = " ".join(str(how).split())[:20]
+    if reason:
+        record["reason"] = reason
+    review["delivery"] = record
+    _record(item, state, review=int(n))
+    _save(store, token, item)
+    _to_outbox(store, item)
+    logger.info("[proofreview] a review was %s", state)
+    return {"id": token, "n": int(n), "ok": True, "changed": True, "delivery": record}
+
+
+_VERDICT_WORDS = {"approve": "Approved", "disapprove": "Disapproved", "comment": "Comment"}
+
+
+def delivery_text(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> str:
+    """What the session is given: what the proof was, his exact words, and how a later proof closes it."""
+    who = instance.OWNER_FIRST
+    verdict = str(review.get("verdict") or "")
+    caption = " ".join(str(item.get("caption") or "").split()) or "(no caption)"
+    sent = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0)))
+    lines = [f"{who} reviewed a proof this session sent (review {token}, #{review.get('n')}), with the buttons under "
+             f"the proof in his own chat with the bot.",
+             f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
+    words = str(review.get("words") or "")
+    if words:
+        lines.append(f"His words, exactly: \"{words}\"")
+    elif verdict == "disapprove":
+        lines.append("He gave no words with it.")
+    lines.append(f"The proof: \"{caption}\" (sent {sent}" + (f"; it shows: {item['about']}" if item.get("about") else "")
+                 + ")")
+    act = on_approve(item)
+    if verdict == "approve" and act.get("kind") == "tick":
+        lines.append(f"His Approve was for ticking \"{item.get('box')}\": {_answer(item)}.")
+    elif verdict == "approve" and act.get("kind") == "run":
+        lines.append(f"Approved. His Approve is the yes for exactly this, and nothing else: {act['action']}. Do it "
+                     f"now, under this session's own repo rules, with no second ask, then confirm to him that it is "
+                     f"live: send the proof of the live result with --fixes {token}, or report it done with "
+                     f"acted.sh {token} \"<what is live>\".")
+    elif verdict == "approve" and owed(item, review):
+        lines.append(f"Approved. Ship what this proof shows now (merge, push, deploy: under this session's own repo "
+                     f"rules), with no second ask, then confirm to him that it is live: send the proof of the live "
+                     f"result with --fixes {token}, or report it done with acted.sh {token} \"<what is live>\".")
+    elif verdict == "approve":
+        lines.append("Approved. The proof was sent as already live, so there is nothing more to ship.")
+    sid = str((item.get("from") or {}).get("session_id") or "")
+    if sid:
+        where = instance.SERVER_NAME
+        lines.append(f"The record of it, to check it yourself: `localproof.py --reviews --session {sid}` on {where} "
+                     f"(from another machine: ssh {where} ~/proof-shots/reviews.sh {sid}).")
+    if owed(item, review):
+        lines.append("This session cannot end its turn until that is reported done.")
+    elif review.get("state") == "open":
+        lines.append(f"It stays open until a later proof is sent with --fixes {token} "
+                     f"(send.sh --fixes {token} <file> \"<caption>\", or localproof.py ... --fixes {token}).")
+    else:
+        lines.append("Nothing is left open on it.")
+    return "\n".join(lines)
+
+
+def owed(item: Dict[str, Any], review: Dict[str, Any]) -> bool:
+    """An Approve the sending session still has to act on: his Approve of a session's proof whose work is not
+    live yet (it was not sent with `live`, and no box is ticked for it), not yet reported done (2026-12-15, the
+    owner: "whenever i click approve and merge and whatever it needs to actually work")."""
+    return (review.get("verdict") == "approve" and _session_sent(item) and not item.get("live")
+            and on_approve(item).get("kind") != "tick" and not review.get("acted"))
+
+
+def mark_acted(store: Any, token: str, *, how: str = "mark", note: str = "") -> Dict[str, Any]:
+    """The session reports it did what his Approve asked (merged, pushed, deployed, live). Set once."""
+    token = str(token or "").strip().lower()
+    item = _load(store, token) if re.fullmatch(r"[0-9a-f]{8}", token) else None
+    if item is None:
+        return {"id": token, "ok": False, "error": "no such proof"}
+    done = []
+    for review in item.get("reviews") or []:
+        if owed(item, review):
+            review["acted"] = {"at": time.time(), "how": " ".join(str(how).split())[:20] or "mark",
+                               **({"note": " ".join(str(note).split())[:300]} if note else {})}
+            done.append(int(review.get("n") or 0))
+    if not done:
+        already = [int(r.get("n") or 0) for r in item.get("reviews") or [] if r.get("acted")]
+        return {"id": token, "ok": True, "changed": False, "acted": already,
+                **({} if already else {"note": "no Approve on that proof is waiting to be acted on"})}
+    _record(item, "acted", reviews=done)
+    _save(store, token, item)
+    _to_outbox(store, item)
+    logger.info("[proofreview] an approved proof was reported acted on")
+    return {"id": token, "ok": True, "changed": True, "acted": done}
+
+
+def owed_list(store: Any, host: str = "") -> List[Dict[str, Any]]:
+    """Approves on a machine's sessions' proofs not reported acted on yet (the Stop check lets go of the rest)."""
+    host = " ".join(str(host or "").split())
+    now = time.time()
+    out = []
+    for item in items(store):
+        source = item.get("from") or {}
+        if not _session_sent(item) or now - float(item.get("at") or 0) > DELIVERY_DAYS * 86400:
+            continue
+        if host and source.get("host") and source["host"] != host:
+            continue
+        for review in item.get("reviews") or []:
+            if owed(item, review):
+                out.append({"id": item["id"], "n": int(review.get("n") or 0), "session_id": source.get("session_id")})
+    return out
+
+
+def pending(store: Any, host: str = "") -> List[Dict[str, Any]]:
+    """The reviews a machine's sessions have not been given yet, oldest first: every decided review of a proof a
+    session sent (on `host`, when given) within DELIVERY_DAYS, unless it is already delivered."""
+    host = " ".join(str(host or "").split())
+    now = time.time()
+    out = []
+    for item in items(store):
+        if not _session_sent(item) or now - float(item.get("at") or 0) > DELIVERY_DAYS * 86400:
+            continue
+        source = item.get("from") or {}
+        if host and source.get("host") and source["host"] != host:
+            continue
+        token = item["id"]
+        for review in item.get("reviews") or []:
+            if review.get("state") not in ("open", "done"):
+                continue
+            d = delivery_of(item, review)
+            if d.get("state") == "delivered":
+                continue
+            out.append({"id": token, "n": int(review.get("n") or 0), "verdict": review.get("verdict"),
+                        "words": review.get("words") or "", "state": review.get("state"),
+                        "session_id": source.get("session_id"), "session": source.get("session") or "",
+                        "host": source.get("host") or "", "agent": source.get("agent") or "",
+                        "at": float(review.get("at") or 0), "delivery": d, "owed": owed(item, review),
+                        "caption": " ".join(str(item.get("caption") or "").split())[:120],
+                        "text": delivery_text(token, item, review)})
+    return sorted(out, key=lambda r: r["at"])
+
+
+async def sync(manager: Any, payload: Any) -> Dict[str, Any]:
+    """One round with a machine's review job: its claims and delivery reports in, the reviews waiting for its
+    sessions out."""
+    payload = payload if isinstance(payload, dict) else {}
+    store = manager.store
+    await lapse(manager)
+    claims = [claim(store, c.get("message_id"), c.get("from")) for c in (payload.get("claims") or [])[:200]
+              if isinstance(c, dict)]
+    recorded = [mark_delivered(store, d.get("id"), d.get("n"), str(d.get("state") or ""), to=d.get("to"),
+                               how=str(d.get("how") or ""), reason=str(d.get("reason") or ""), at=d.get("at"))
+                for d in (payload.get("deliveries") or [])[:200] if isinstance(d, dict)]
+    host = " ".join(str(payload.get("host") or "").split())[:HOST_MAX]
+    acted = [mark_acted(store, a.get("id"), how="mark", note=str(a.get("note") or ""))
+             for a in (payload.get("acted") or [])[:50] if isinstance(a, dict)]
+    return {"ok": True, "claimed": claims, "recorded": recorded, "acted": acted, "pending": pending(store, host),
+            "owed": owed_list(store, host)}
+
+
 # --- reading them back ----------------------------------------------------------------------------
 
 def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, Any]]:
     """What `localproof.py --reviews` prints: each proof with its box (if any), its on-approve action, who sent
-    it, its state, his comments and every review with where it went. With `session`, only that sender's."""
+    it, its state, his comments and every review with where it went; for a session's proof, whether each review
+    reached that session and when. With `session` (a name or a session id), only that sender's."""
     session = " ".join(str(session or "").split())
     out = []
     for item in items(store):
-        if session and str((item.get("from") or {}).get("session") or "") != session:
+        source = item.get("from") or {}
+        if session and session not in (str(source.get("session") or ""), str(source.get("session_id") or "")):
             continue
         reviews = [{"verdict": r.get("verdict"), "comment": r.get("words") or "", "state": r.get("state"),
                     **({"for": r["for"]} if r.get("for") else {}),
-                    **({"request_id": r["request_id"]} if r.get("request_id") else {})}
+                    **({"request_id": r["request_id"]} if r.get("request_id") else {}),
+                    **({"delivery": _delivery_shown(delivery_of(item, r))} if _session_sent(item) else {}),
+                    **({"acted": _delivery_shown(r["acted"])} if r.get("acted") else
+                       {"acted": "not yet"} if owed(item, r) else {})}
                    for r in item.get("reviews") or []]
         out.append({"id": item["id"], "sent": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0))),
                     "caption": item.get("caption") or "", "deliverable": item.get("deliverable"),
