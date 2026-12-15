@@ -57,12 +57,14 @@ def test_writer_fallback_creates_confirmation(tmp_path):
     picker.judge_reply = AsyncMock(return_value={'promises_action': True, 'is_acknowledgement': True})
     m.router.next = RouterOutput(reply="On it. I will build the donors tab.", task_title='Donors tab build')
     async def go():
-        await m.get('robin').handle_inbound('build donors tab.', 'imessage', approver_meta())
+        # A message that may or may not ask for work (a plain instruction runs instead: test_start_card.py).
+        await m.get('robin').handle_inbound('the donors tab.', 'imessage', approver_meta())
     asyncio.run(go())
     reqs = m.store.pending()
     assert len(reqs) == 1 and reqs[0].status.get('confirm_start')
     assert not m.executor.ran
-    assert any(t[1] == 'Donors tab build' for t in sent)
+    # The card is headed by the request's name; what would start follows it (test_start_card.py).
+    assert any(t[1].split('\n\n')[0] == 'Donors tab build' for t in sent)
 
 
 def test_which_buttons_have_clean_names(tmp_path):
