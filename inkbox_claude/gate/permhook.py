@@ -552,7 +552,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         if args.get("kind") not in ("permission", "input"):
             return "deny", 'kind must be "permission" (a yes or no) or "input" (a detail or a choice).', "ask"
         if askwords.asks_whether_to_do_it(str(args.get("question") or ""), args.get("kind")) and (
-                from_owner or hosttools.owner_asked_request(manager, req)):
+                from_owner or hosttools.owner_asked_request(manager, req)) and \
+                not askwords.asked_to_check_first(str(getattr(req, "original_message", "") or "")):
             # His own message asking for the work is his yes to it: the run is sent back once to do it.
             # A second ask from the same run goes through, so a step that truly needs his yes still reaches him.
             if askwords.own_work_sent_back(getattr(req, "id", None)):

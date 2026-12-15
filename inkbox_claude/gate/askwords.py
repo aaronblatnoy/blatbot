@@ -248,6 +248,11 @@ _OUTWARD_RE = re.compile(r"\b(?:send|sent|email|text|message|reply|forward|post|
                          r"delete|remove|drop|erase|wipe|cancel|archive|revoke|pay|charge|buy|purchase|refund|"
                          r"transfer|wire|book|invite|submit|share|sign|overwrite|reset|unsubscribe|close)"
                          r"(?:s|es|ed|d|ing)?\b", re.I)
+# His message itself asks to be checked with first ("ask me before you start", "wait for my ok"): then a
+# yes-or-no question before the work is what he asked for, and it goes.
+_CHECK_FIRST_RE = re.compile(r"\b(?:ask|check\s+with|confirm\s+with|run\s+(?:it|this|that)\s+by|clear\s+(?:it|this|that)"
+                             r"\s+with)\s+me\b|\bpermission\b|\bbefore\s+you\s+(?:start|do|make|build|go|change|begin)\b"
+                             r"|\bwait\s+for\s+my\b|\bmy\s+(?:ok|okay|approval|go[\s-]ahead|sign[\s-]?off|yes)\b", re.I)
 OWN_WORK_RETRIES = 1    # a run is sent back this many times for asking whether to do what he asked
 _OWN_WORK_REFUSED: Dict[int, int] = {}
 
@@ -267,6 +272,11 @@ def asks_whether_to_do_it(question: str, kind: Any) -> bool:
         return False
     body = _question_body(question)
     return bool(_DO_IT_RE.match(body)) and not _OUTWARD_RE.search(body)
+
+
+def asked_to_check_first(message: str) -> bool:
+    """His message asks to be checked with before the work ("ask me before you start")."""
+    return bool(_CHECK_FIRST_RE.search(str(message or "")))
 
 
 def own_work_sent_back(request_id: Optional[int]) -> bool:

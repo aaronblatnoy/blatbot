@@ -135,6 +135,13 @@ def test_his_plain_please_add_x_never_becomes_a_permission_ask_for_x(asking):
     assert decision == "defer"       # a second ask from the same run still reaches him
 
 
+def test_when_his_message_asks_to_be_checked_with_first_the_question_goes(asking):
+    for message in ("add finer filters to the orders page, but ask me before you start",
+                    "add finer filters to the orders page and wait for my ok"):
+        req = SimpleNamespace(id=5105, status={}, schedule_id=None, original_message=message)
+        assert _ask(req, QUESTION, options=OWN_OPTIONS)[0] == "defer", message
+
+
 def test_someone_elses_request_may_still_ask_him_whether_to_do_it(asking):
     req = SimpleNamespace(id=5102, status={}, schedule_id=None)
     assert _ask(req, QUESTION, from_owner=False)[0] == "defer"

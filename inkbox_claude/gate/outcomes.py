@@ -104,7 +104,8 @@ OWN_REQUEST_IS_HIS_YES = (
     "opens a PR; only the merge waits for his yes, and he gets that ask on his own. Ask only when something is "
     "truly undecided (which of two things he means, a choice only he can make: kind \"input\", with the "
     "choices as options), or before a step his message did not ask for that goes out to others or cannot be "
-    "undone (a send, a merge, a delete, a payment), or when a tool's answer says the step needs his yes."
+    "undone (a send, a merge, a delete, a payment), when a tool's answer says the step needs his yes, or when "
+    "his message itself asks you to check with him first."
 )
 ASK_DESCRIPTION = (
     f"ASK {_OWNER_FIRST.upper()}. When an essential detail is missing, or a decision only {_OWNER_FIRST} can make is needed, ask him "
