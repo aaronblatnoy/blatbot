@@ -2690,7 +2690,8 @@ class GateSession:
             task = task or self.m.resolve_task(self, out, message=body)
             req, created = self.m.store.create_request_once(
                 chat_id=self.chat_id, sender=self._sender(), sender_name=self._sender_name(), mode=self.mode,
-                subject="", original_message=body, summary=wording.work_name(out.task_title or body),
+                subject="", original_message=body,
+                summary=wording.work_name(out.request.summary or wording.request_name(out.task_title, body)),
                 scopes=out.request.scopes, prompt=out.request.prompt, state="pending", task_id=task["id"],
                 inbound_id=self.inbound_id)
             if created:
@@ -4454,7 +4455,8 @@ class GateSessionManager:
                 text = "Waiting — " + text
                 plain_text = "Waiting — " + plain_text
             if req is not None and (req.status or {}).get("confirm_start"):
-                text = plain_text = wording.work_name(req.summary)
+                # The start card: the work's name, then what would start in words. Never a bare name.
+                text = plain_text = askcard.start_card_text(req)
                 full, follow = "", []
                 markup = [[{"text": "Go", "callback_data": f"ask:{req.id}:yes"}]]
             if markup:

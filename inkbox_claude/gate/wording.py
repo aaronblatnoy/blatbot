@@ -193,6 +193,96 @@ def work_name(text: str, words: int = 5) -> str:
     return text[:1].upper() + text[1:] if text else "Request"
 
 
+# A closing "send an update when done" / "let me know when it's finished": it asks to be told when
+# the work is finished. It is never a question about whether something is done (2026-12-15: "send
+# update when doe" became a card titled "Is this done"). Typos in the last word are common.
+_REPORT_BACK_RE = re.compile(
+    r"[\s.,;:!-]*\b(?:(?:and|then)\s+)?(?:pls\s+|please\s+)?"
+    r"(?:(?:send|give)\s+(?:me\s+)?(?:an?\s+)?(?:update|word|note)|let\s+me\s+know|tell\s+me|ping\s+me|"
+    r"text\s+me|report\s+back|update\s+me|lmk)"
+    r"(?:\s+(?:when|once|after)\s+(?:it'?s\s+|it\s+is\s+|you'?re\s+|you\s+are\s+)?\w+)?[\s.!]*$", re.I)
+# The opening words of a question.
+_QUESTION_OPEN_RE = re.compile(
+    r"^(?:is|are|was|were|did|do|does|has|have|had|will|would|should|shall|am|what|why|how|when|where|who|"
+    r"which|whose|any)\b", re.I)
+# Words that open a plain instruction: "add the filters", "build the page".
+_INSTRUCTION_VERBS = (
+    "add", "build", "make", "create", "fix", "change", "update", "remove", "delete", "send", "draft", "write",
+    "book", "schedule", "set", "find", "check", "look", "pull", "move", "rename", "ship", "deploy", "merge",
+    "put", "give", "get", "show", "email", "text", "call", "reply", "forward", "cancel", "finish", "run",
+    "open", "close", "turn", "start", "stop", "edit", "post", "share", "invite", "order", "pay", "file",
+    "upload", "download", "export", "import", "sort", "filter", "clean", "redo", "rewrite", "replace",
+    "implement", "refactor", "test", "review", "research", "summarize", "list", "track", "remind", "save")
+_INSTRUCTION_RE = re.compile(
+    r"(?:^|[.,;:!]\s*|\b(?:please|pls|can you|could you|would you|will you)\s+)(?:please\s+|pls\s+)?(?:"
+    + "|".join(_INSTRUCTION_VERBS) + r")\b", re.I)
+_PLEASE_RE = re.compile(r"\b(?:please|pls)\s+(?!no\b|don'?t\b|stop\b)[a-z]", re.I)
+
+
+def own_words(message: str) -> str:
+    """What the person wrote, on one line: no group note, no replied-to message, no image reading."""
+    from . import ownertext
+    from ..imagememory import NOTE_MARK
+    raw = str(message or "").split(NOTE_MARK, 1)[0]
+    raw, _ = ownertext.split_reply_block(ownertext.strip_group_tag(raw))
+    return " ".join(_GROUP_TAG_RE.sub("", raw, count=1).split())
+
+
+def without_report_back(text: str) -> str:
+    """The text without a closing "send an update when done" (an ask to be told, not part of the work)."""
+    out = _REPORT_BACK_RE.sub("", str(text or "")).strip()
+    return out or str(text or "").strip()
+
+
+def is_question_title(text: str) -> bool:
+    """Whether a title is a question ("Is this done", "did it work?"). A request's title names the
+    work; it is never a question."""
+    t = " ".join(str(text or "").split()).strip(" \"'“”")
+    if not t:
+        return False
+    t = re.sub(r"^(?:please\s+)?(?:can you|could you|would you|will you)\s+", "", t, flags=re.I)
+    return t.endswith("?") or bool(_QUESTION_OPEN_RE.match(t))
+
+
+def is_clear_instruction(message: str) -> bool:
+    """Whether a message plainly asks for work ("please add X", "build the page", "do X and send an update
+    when done"). Such a message from the owner is his request and runs; it never waits on a start card
+    (decidegraph.finalize), which is only for a message that may or may not be asking for work."""
+    text = own_words(message)
+    if not text:
+        return False
+    work = without_report_back(text)
+    if work != text and len(work.split()) >= 2:
+        return True     # "... send update when done": he wants to hear back about work he just named
+    if _PLEASE_RE.search(text):
+        return True
+    if is_question_title(text) and not re.match(r"^(?:can|could|would|will) you\b", text, re.I):
+        return False
+    return bool(_INSTRUCTION_RE.search(text))
+
+
+def request_name(writer_title: Optional[str], message: str, task_title: Optional[str] = None) -> str:
+    """The name of the work a request is for, used as its summary and its card's headline. In order:
+    the task's own title when it is a short name, the writer's title for this turn, then a name from
+    the message itself. Never a question (2026-12-15: a card read "Is this done" for "please add finer
+    filters ... send update when done"), and never a linked task's older ask (a task titled by its
+    long first message, a question with a teammate's ask after it)."""
+    from . import cleantext
+    task = " ".join(str(task_title or "").split())
+    if task and not is_question_title(task) and len(task.split()) <= cleantext.TITLE_WORDS and len(task) <= 70:
+        return task
+    writer = cleantext.clean_text(" ".join(str(writer_title or "").split())).strip(" .")
+    if writer and not is_question_title(writer):
+        return writer
+    text = without_report_back(own_words(message))
+    text = re.sub(r"^(?:please\s+)?(?:can you|could you|would you|will you|i want you to)\s+", "", text, flags=re.I)
+    text = re.sub(r"\b(?:please|pls)\s+", "", text, flags=re.I).strip()
+    name = cleantext.clean_title(text)
+    if name and not is_question_title(name):
+        return name
+    return work_name(text) if text else (task or "Request")
+
+
 def failure_in_words(status: Dict[str, Any]) -> str:
     """A bounded cause from the failed system and error category, never an error dump."""
     category = _classify(status)
