@@ -356,8 +356,8 @@ def changes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
     latest: Dict[str, Any] = {}
     for r in rows:
         tgt = r["target"]
-        if tgt in latest:
-            continue
+        if tgt in latest or r["action"].startswith("binding:"):
+            continue                # a chat binding is changed back on the Roles page, not undone here
         if tgt.startswith(("fact:", "episode:")):
             try:
                 latest[tgt] = brainoverrides.latest(tgt)
@@ -383,7 +383,7 @@ def changes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
         state = r["after"] if isinstance(r["after"], dict) else {}
         out.append({"id": r["id"], "at": r["at"], "action": r["action"], "kind": kind,
                     "about": about, "mode": state.get("mode") or ("default" if r["action"] in ("clear", "undo") and not state else ""),
-                    "undo": bool(r["id"] == latest.get(r["target"]))})
+                    "undo": bool(r["id"] == latest.get(r["target"])) and not r["action"].startswith("binding:")})
     return {"changes": out}
 
 
@@ -443,7 +443,7 @@ def _plan(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Everything a grants change will do, worked out once: the preview shows it, its token covers all of it,
     and apply refuses unless a fresh plan has the same token."""
     from ..gate import accesscmd
-    from ..gate.store import role_names
+    from ..gate.store import held_role_names, role_names
     h = _holder(store, str(payload.get("kind") or ""), str(payload.get("id") or ""))
     wanted = sorted({_from_token(store, t, h["grants"]) for t in payload.get("grants") or []})
     current = sorted(h["grants"])
@@ -453,7 +453,7 @@ def _plan(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if h["kind"] == "role":
         plan["before"] = {"scopes": sorted(h["scopes"])}
         plan["after"] = {"scopes": sorted([s for s in h["scopes"] if not graphmem.is_memory_scope(s)] + wanted)}
-        plan["people"] = sorted(p["id"] for p in store.list_people() if h["id"] in role_names(p.get("role")))
+        plan["people"] = sorted(p["id"] for p in store.list_people() if h["id"] in held_role_names(p))
         involved = {h["id"]: plan["before"]["scopes"]}
     else:
         by_name = {r["name"]: set(r.get("scopes") or []) for r in store.roles()}

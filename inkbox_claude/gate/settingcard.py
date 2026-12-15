@@ -35,6 +35,10 @@ page's ``set_feed``), then the card is edited in place to the new state in a few
 buttons. Typing a button's label right after the card ("Turn on", "Not now") is the same tap, which is
 how the card works on iMessage, where there are no buttons.
 
+A role bound to a group chat (gate/chatroles.py, the Roles page's chat chips) is a switch too: "anyone in <chat> is
+<role>", "bind the <role> role to <chat>" (admincmd.match) open the card for that role and chat, with Bind / Unbind.
+The tap changes it through the console's own bind_role_chat / unbind_role_chat, audited like the console's change.
+
 Never by chat: a key, a token, a password or an OAuth client (``secret_name``). The card says it is
 changed in the console and never repeats what he typed.
 """
@@ -102,6 +106,8 @@ class Switch:
     kind: str                    # bool, choice, number, text
     knob: Dict[str, Any] = field(default_factory=dict)
     feed: str = ""               # a watched source's on/off, not a knob
+    binding: Dict[str, str] = field(default_factory=dict)   # {"role", "chat", "title"}: a role bound to a chat
+    store: Any = None            # the store a binding is read from and written to
 
     # -- values ------------------------------------------------------------------------------------
     @property
@@ -113,6 +119,12 @@ class Switch:
         return bool(self.knob.get("restart"))
 
     def current(self) -> Any:
+        if self.binding:
+            try:
+                return any(b["chat"] == self.binding["chat"]
+                           for b in self.store.role_chat_bindings().get(self.binding["role"], []))
+            except Exception:  # noqa: BLE001 - unknown reads as not bound
+                return False
         if self.feed:
             from . import feeds
             return self.feed not in feeds.disabled()
@@ -159,7 +171,7 @@ class Switch:
         return " ".join(str(a if a is not None else "").split()) == " ".join(str(b if b is not None else "").split())
 
     def valid(self, value: Any) -> bool:
-        if self.feed:
+        if self.feed or self.binding:
             return isinstance(value, bool)
         try:
             gate_settings.coerce(self.key, value)
@@ -243,7 +255,7 @@ class Switch:
         found = set()
         for p in self.phrases():
             found.update(_words(p))
-        if not self.feed:
+        if not self.feed and not self.binding:
             found.update(w for w in self.key.lower().split("_") if len(w) >= 3 and w not in ("gate", "min", "max"))
         return found
 
@@ -272,7 +284,38 @@ def switches() -> List[Switch]:
     return out
 
 
-def switch(key: str) -> Optional[Switch]:
+BIND_PREFIX = "bind:"
+
+
+def binding_switch(store: Any, role: str, chat: Any, title: str = "") -> Optional[Switch]:
+    """The switch for one role bound to one Telegram group chat (gate/chatroles.py). None for the locked role, an
+    unknown role or a chat that is not a Telegram group."""
+    from . import chatroles
+    role = " ".join(str(role or "").split()).lower()
+    c = chatroles.norm_chat(chat)
+    if store is None or not c or not role or role == store.COMMANDER_ROLE:
+        return None
+    if not any(r["name"] == role for r in store.roles()):
+        return None
+    title = " ".join(str(title or "").split()) or store.bound_chats().get(c) or next(
+        (g.get("title") or "" for g in store.known_group_chats() if chatroles.norm_chat(g.get("chat_id")) == c), "")
+    key = f"{BIND_PREFIX}{c}|{role}"
+    name = f"{role[:1].upper() + role[1:]} for everyone in {title or 'the chat'}"
+    knob = {"name": key, "kind": "bool", "label": name, "words": {"on": "Bound", "off": "Not bound"},
+            "verbs": {"on": "Bind", "off": "Unbind"}}
+    return Switch(key, name, "bool", knob, binding={"role": role, "chat": c, "title": title}, store=store)
+
+
+def for_binding(store: Any, role: str, chat: Any, title: str = "", *, on: bool = True) -> Optional[Ask]:
+    """The card that binds (or unbinds) a role to a group chat; nothing changes until he taps."""
+    sw = binding_switch(store, role, chat, title)
+    return Ask("change", [(sw, "on" if on else "off")]) if sw is not None else None
+
+
+def switch(key: str, store: Any = None) -> Optional[Switch]:
+    if key.startswith(BIND_PREFIX):
+        chat, _, role = key[len(BIND_PREFIX):].partition("|")
+        return binding_switch(store, role, chat)
     return next((s for s in switches() if s.key == key), None)
 
 
@@ -840,7 +883,10 @@ async def from_run(manager: Any, req: Any, key: str, value: Any) -> str:
 def _apply(manager: Any, store: Any, sw: Switch, value: Any) -> None:
     """The change, through the function the console's own endpoint calls."""
     from ..console import api as console_api
-    if sw.feed:
+    if sw.binding:
+        change = console_api.bind_role_chat if value else console_api.unbind_role_chat
+        change(store, {"name": sw.binding["role"], "chat": sw.binding["chat"]}, by="chat")
+    elif sw.feed:
         from ..console import prepared
         prepared.set_feed(store, {"source": sw.feed, "on": bool(value)})
     elif sw.key == "GATE_SCHEDULES_PAUSED" and getattr(manager, "schedules", None) is not None:
@@ -870,7 +916,7 @@ def _act(manager: Any, token: str, state: Dict[str, Any], action: str, tg: bool)
 
     kind = state.get("kind")
     if action == "no":
-        sw = switch(str(state.get("key") or ""))
+        sw = switch(str(state.get("key") or ""), store)
         text = kept_text(sw, tg) if sw is not None and kind != "pick" else "Nothing changed."
         return Outcome(with_head(Card(text)), "dismissed")
     if kind == "pick":
@@ -878,7 +924,7 @@ def _act(manager: Any, token: str, state: Dict[str, Any], action: str, tg: bool)
         options = state.get("options") or []
         if not 0 <= i < len(options):
             return Outcome(with_head(Card("Nothing changed.")), "stale")
-        sw = switch(str(options[i].get("key") or ""))
+        sw = switch(str(options[i].get("key") or ""), store)
         if sw is None:
             return Outcome(with_head(Card("Nothing changed.")), "stale")
         card = _single(sw, str(options[i].get("intent") or state.get("intent") or "change"),
@@ -893,7 +939,7 @@ def _act(manager: Any, token: str, state: Dict[str, Any], action: str, tg: bool)
             _save(store, token, fresh)
             return Outcome(card, "picked")
         return Outcome(with_head(card), "picked")
-    sw = switch(str(state.get("key") or ""))
+    sw = switch(str(state.get("key") or ""), store)
     if sw is None:
         return Outcome(with_head(Card("Nothing changed.")), "stale")
     if kind == "change" and action == "go":

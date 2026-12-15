@@ -28,7 +28,7 @@ import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import accesscmd, feedspecs, schedprop
-from .store import role_names
+from .store import held_role_names, role_names
 
 logger = logging.getLogger(__name__)
 
@@ -277,8 +277,8 @@ async def plan(message: str, history: List[Dict[str, Any]], store: Any, *,
         entry = {"display": p.get("display") or ""}
         if p.get("met_in"):
             entry["met_in"] = p.get("met_in")
-        if role_names(p.get("role")):
-            entry["roles"] = role_names(p.get("role"))
+        if held_role_names(p):
+            entry["roles"] = held_role_names(p)
         people.append(entry)
     facts = {"message": message,
              "recent_thread": [{"who": h.get("kind") or h.get("role") or "", "text": str(h.get("text") or "")[:600]}
@@ -335,7 +335,7 @@ def _settle_same_name(store: Any, person: Dict[str, Any], name: str, role: str, 
     if not others:
         return person, ""
     everyone = [person] + others
-    holders = [x for x in everyone if role in role_names(x.get("role"))]
+    holders = [x for x in everyone if role in held_role_names(x)]
     if len(holders) == 1:
         return holders[0], ""
     return person, _question({"question": f"Which {used.title() if used else 'one'}",

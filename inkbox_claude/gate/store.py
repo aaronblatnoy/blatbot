@@ -904,6 +904,18 @@ def role_names(value: Any) -> List[str]:
     return out
 
 
+def held_role_names(person: Any) -> List[str]:
+    """Every role one person holds: the ones given by hand (their role text) and, after those, any held through a
+    group chat bound to a role (gate/chatroles.py; "chat_roles" on a person from get_person/list_people, worked out
+    from who is in the chat, never written into the role text). Use role_names(person["role"]) to change roles."""
+    names = role_names((person or {}).get("role"))
+    for name in (person or {}).get("chat_roles") or []:
+        n = " ".join(str(name or "").split()).lower()
+        if n and n not in names:
+            names.append(n)
+    return names
+
+
 def _trust_key(value: str) -> str:
     """One handle, normalised. A phone is its digits, anything else is lowercase text, so
     the same person matches whether they arrive as +1 (555) 010-0001 or 15550100001."""
@@ -1017,6 +1029,7 @@ class Store:
         graphmem.set_chat_lookup(self.message_chats)
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
+        brainaccess.set_bound_lookup(self.bound_chat_members)
         from . import brainoverrides
         brainoverrides.set_person_chats_lookup(self.memory_chats_for_person)
         self.followups_available = True
@@ -1026,6 +1039,7 @@ class Store:
         # store itself never reads the environment and never logs these values.
         self._approver_telegram_id: str = ""
         self._approver_phone: str = ""
+        self._have_tables: set = set()
         with self._lock:
             if self._is_pg:
                 # Postgres always gets the final current shape in one shot --
@@ -2466,6 +2480,8 @@ class Store:
         with self._lock:
             self._db.execute("DELETE FROM roles WHERE name=?", (name,))
             self._strip_role_locked(name)
+            if self._has_table("role_chats"):
+                self._db.execute("DELETE FROM role_chats WHERE role=?", (name,))
             self._db.commit()
 
     def _strip_role_locked(self, name: str) -> None:
@@ -2507,6 +2523,8 @@ class Store:
                     "INSERT INTO roles(name,scopes,note,updated_at) VALUES(?,?,?,?)",
                     (new_name, existing["scopes"], existing["note"], now))
                 self._db.execute("DELETE FROM roles WHERE name=?", (old_name,))
+                if self._has_table("role_chats"):
+                    self._db.execute("UPDATE role_chats SET role=? WHERE role=?", (new_name, old_name))
                 for table, pk in (("persons", "id"), ("trust", "key")):
                     rows = self._db.execute(f"SELECT {pk} AS pk, role FROM {table}").fetchall()
                     for r in rows:
@@ -2526,6 +2544,191 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT * FROM roles ORDER BY name").fetchall()
         return [{"name": r["name"], "scopes": json.loads(r["scopes"] or "[]"), "note": r["note"]} for r in rows]
+
+    # -- roles bound to group chats (gate/chatroles.py) ------------------------
+    # A binding is the owner's own setting, kept here with the roles. Who holds a bound role is worked out from who is
+    # in the chat (the account ledger's lists and what the bot heard), never written into anyone's role text.
+
+    def _has_table(self, name: str) -> bool:
+        """Whether one of this module's lazily made tables exists (cached once it does). Reads never make one, so a
+        read-only look at a database leaves it as it was."""
+        if name in self._have_tables:
+            return True
+        if self._is_pg:
+            row = self._db.execute("SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() "
+                                   "AND table_name=?", (name,)).fetchone()
+        else:
+            row = self._db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        if row is not None:
+            self._have_tables.add(name)
+        return row is not None
+
+    def _binding_tables_locked(self) -> None:
+        real = "DOUBLE PRECISION" if self._is_pg else "REAL"
+        self._db.execute("CREATE TABLE IF NOT EXISTS role_chats (role TEXT NOT NULL, chat TEXT NOT NULL, "
+                         f"title TEXT NOT NULL DEFAULT '', created_at {real} NOT NULL DEFAULT 0, PRIMARY KEY (role, chat))")
+        self._db.execute("CREATE TABLE IF NOT EXISTS chat_seen (chat TEXT NOT NULL, tg_id TEXT NOT NULL, "
+                         f"at {real} NOT NULL DEFAULT 0, PRIMARY KEY (chat, tg_id))")
+        self._have_tables.update({"role_chats", "chat_seen"})
+
+    def _bindings_unlocked(self) -> Dict[str, List[Dict[str, str]]]:
+        if not self._has_table("role_chats"):
+            return {}
+        out: Dict[str, List[Dict[str, str]]] = {}
+        for r in self._db.execute("SELECT role, chat, title FROM role_chats ORDER BY role, created_at, chat").fetchall():
+            if r["role"] == self.COMMANDER_ROLE:
+                continue        # never a holder, whatever a manual edit left behind
+            out.setdefault(r["role"], []).append({"chat": r["chat"], "title": r["title"] or ""})
+        return out
+
+    def role_chat_bindings(self) -> Dict[str, List[Dict[str, str]]]:
+        """role -> [{"chat": Telegram chat id, "title"}]: the group chats whose members hold each role."""
+        with self._lock:
+            return self._bindings_unlocked()
+
+    def bind_role_chat(self, role: str, chat: Any, title: str = "") -> bool:
+        """Everyone in this Telegram group chat holds `role` while they are in it. True when it was not bound yet. The
+        commander role can never be bound; an unknown role or a chat that is not a Telegram group is refused."""
+        from . import chatroles
+        name = " ".join(str(role or "").split()).lower()
+        c = chatroles.norm_chat(chat)
+        if name == self.COMMANDER_ROLE:
+            raise PermissionError("the commander role cannot be bound to a chat")
+        if not c:
+            raise ValueError("only a Telegram group chat can be bound to a role")
+        self._ensure_trust()
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM roles WHERE name=?", (name,)).fetchone() is None:
+                raise KeyError(f"no such role: {name}")
+            self._binding_tables_locked()
+            if self._db.execute("SELECT 1 FROM role_chats WHERE role=? AND chat=?", (name, c)).fetchone():
+                if title:
+                    self._db.execute("UPDATE role_chats SET title=? WHERE role=? AND chat=?", (title, name, c))
+                    self._db.commit()
+                return False
+            self._db.execute("INSERT INTO role_chats(role,chat,title,created_at) VALUES(?,?,?,?)",
+                             (name, c, " ".join(str(title or "").split()), time.time()))
+            self._db.commit()
+        from . import brainaccess
+        brainaccess.clear_cache()
+        return True
+
+    def unbind_role_chat(self, role: str, chat: Any) -> bool:
+        """The chat no longer gives the role. True when it was bound. Hand grants are untouched."""
+        from . import chatroles
+        name = " ".join(str(role or "").split()).lower()
+        c = chatroles.norm_chat(chat)
+        with self._lock:
+            if not c or not self._has_table("role_chats"):
+                return False
+            hit = self._db.execute("SELECT 1 FROM role_chats WHERE role=? AND chat=?", (name, c)).fetchone()
+            if hit:
+                self._db.execute("DELETE FROM role_chats WHERE role=? AND chat=?", (name, c))
+                self._db.commit()
+        from . import brainaccess
+        brainaccess.clear_cache()
+        return bool(hit)
+
+    def bound_chats(self) -> Dict[str, str]:
+        """Every bound chat -> its title (any role)."""
+        out: Dict[str, str] = {}
+        for rows in self.role_chat_bindings().values():
+            for b in rows:
+                out[b["chat"]] = out.get(b["chat"]) or b["title"]
+        return out
+
+    def note_chat_seen(self, chat: Any, tg_id: Any, at: Optional[float] = None) -> bool:
+        """The bot heard this Telegram user in this group (the bot's own view of who is in a bound chat). Kept for
+        bound chats only; True when kept."""
+        from . import chatroles
+        c = chatroles.norm_chat(chat)
+        tid = str(tg_id or "").strip()
+        if not c or not tid.isdigit() or tid == str(self._approver_telegram_id or ""):
+            return False
+        with self._lock:
+            if not self._has_table("role_chats") or not self._db.execute(
+                    "SELECT 1 FROM role_chats WHERE chat=?", (c,)).fetchone():
+                return False
+            self._binding_tables_locked()
+            now = float(at) if at is not None else time.time()
+            self._db.execute("INSERT INTO chat_seen(chat,tg_id,at) VALUES(?,?,?) "
+                             "ON CONFLICT(chat, tg_id) DO UPDATE SET at=excluded.at", (c, tid, now))
+            self._db.commit()
+        return True
+
+    def _seen_unlocked(self, chats: List[str]) -> Dict[str, Dict[str, float]]:
+        if not chats or not self._has_table("chat_seen"):
+            return {}
+        marks = ",".join("?" for _ in chats)
+        out: Dict[str, Dict[str, float]] = {}
+        for r in self._db.execute(f"SELECT chat, tg_id, at FROM chat_seen WHERE chat IN ({marks})", list(chats)).fetchall():
+            out.setdefault(r["chat"], {})[str(r["tg_id"])] = float(r["at"] or 0)
+        return out
+
+    def _chat_state_unlocked(self) -> Tuple[Dict[str, List[str]], Dict[str, Any], Dict[str, Dict[str, float]], List[str]]:
+        from . import chatroles
+        bindings = {role: [b["chat"] for b in rows] for role, rows in self._bindings_unlocked().items()}
+        if not bindings:
+            return {}, {}, {}, []
+        chats = sorted({c for cs in bindings.values() for c in cs})
+        exclude = [x for x in (str(self._approver_telegram_id or ""),) if x]
+        return bindings, chatroles.raw_lists(), self._seen_unlocked(chats), exclude
+
+    def _chat_holds_unlocked(self, now: Optional[float] = None) -> Dict[str, Dict[str, List[str]]]:
+        """Telegram id -> {role: [chats]} for every role held through a bound chat now. Raises on a store error."""
+        from . import chatroles
+        bindings, lists, seen, exclude = self._chat_state_unlocked()
+        if not bindings:
+            return {}
+        return chatroles.holds(bindings, lists, seen, now, exclude)
+
+    def chat_holds(self, now: Optional[float] = None) -> Dict[str, Dict[str, List[str]]]:
+        with self._lock:
+            return self._chat_holds_unlocked(now)
+
+    def bound_chat_members(self) -> Dict[str, set]:
+        """Bound chat -> the Telegram ids in it now: who reads its stored contents (gate/brainaccess.py)."""
+        from . import chatroles
+        with self._lock:
+            bindings, lists, seen, exclude = self._chat_state_unlocked()
+        return chatroles.chat_members(bindings, lists, seen, None, exclude) if bindings else {}
+
+    def _commander_pin_unlocked(self) -> str:
+        if not self._has_table("settings"):
+            return ""
+        row = self._db.execute("SELECT value FROM settings WHERE name='commander_person_id'").fetchone()
+        return (self._resolve_person(str(row["value"])) or "") if row and row["value"] else ""
+
+    def _chat_roles_of(self, person_id: str, tg_ids: List[str], holds: Dict[str, Dict[str, List[str]]],
+                       commander: str) -> Dict[str, List[str]]:
+        """role -> [chats] one person holds through bound chats. The commander person never holds one this way."""
+        if not holds or (commander and person_id == commander):
+            return {}
+        out: Dict[str, List[str]] = {}
+        for tg in tg_ids:
+            for role, chats in (holds.get(str(tg)) or {}).items():
+                for c in chats:
+                    if c not in out.setdefault(role, []):
+                        out[role].append(c)
+        return out
+
+    def _attach_chat_roles(self, row: Dict[str, Any], holds: Optional[Dict[str, Dict[str, List[str]]]] = None,
+                           commander: Optional[str] = None) -> Dict[str, Any]:
+        """Put "chat_roles" (role names) and "chat_role_chats" ({role: [chats]}) on a person row that carries its
+        contacts. Any error leaves them empty: a person the lists cannot place holds nothing through a chat."""
+        try:
+            if holds is None:
+                holds = self._chat_holds_unlocked()
+            if commander is None:
+                commander = self._commander_pin_unlocked()
+            tg = [str(c["value"]) for c in row.get("contacts") or [] if c.get("kind") == "telegram"]
+            held = self._chat_roles_of(row.get("id") or "", tg, holds, commander)
+        except Exception:  # noqa: BLE001 - fails closed: no role through a chat
+            logger.warning("chat roles: could not work out the holds for a person", exc_info=True)
+            held = {}
+        row["chat_roles"] = sorted(held)
+        row["chat_role_chats"] = held
+        return row
 
     def set_trust(self, key: str, *, person: str = "", role: str = "", scopes: Optional[List[str]] = None,
                   note: str = "") -> None:
@@ -2621,9 +2824,21 @@ class Store:
                 "WHERE c.person_id IS NOT NULL AND p.merged_into IS NULL "
                 "ORDER BY p.display, c.value"
             ).fetchall()
+            try:
+                holds, cmdr = self._chat_holds_unlocked(), self._commander_pin_unlocked()
+            except Exception:  # noqa: BLE001 - fails closed
+                logger.warning("chat roles: could not work out the holds", exc_info=True)
+                holds, cmdr = {}, ""
+        tg_by_person: Dict[str, List[str]] = {}
+        for r in rows:
+            if r["kind"] == "telegram":
+                tg_by_person.setdefault(r["person_id"], []).append(str(r["value"]))
+        chat = {pid: self._chat_roles_of(pid, ids, holds, cmdr) for pid, ids in tg_by_person.items()}
         return [{"key": r["value"], "person": r["person"], "role": r["role"] or "",
                  "scopes": [], "note": r["note"] or "",
-                 "person_id": r["person_id"], "contact_id": r["contact_id"], "contact_kind": r["kind"]}
+                 "person_id": r["person_id"], "contact_id": r["contact_id"], "contact_kind": r["kind"],
+                 "chat_roles": sorted(chat.get(r["person_id"]) or {}),
+                 "chat_role_chats": chat.get(r["person_id"]) or {}}
                 for r in rows]
 
     def trust_for(self, keys: List[str]) -> Dict[str, Any]:
@@ -2863,7 +3078,10 @@ class Store:
             self._db.commit()
         return True
 
-    def get_person(self, person_id: str) -> Optional[Dict[str, Any]]:
+    def get_person(self, person_id: str, *, _holds: Optional[Dict[str, Any]] = None,
+                   _commander: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """One live person with their contacts, and the roles they hold through a bound group chat ("chat_roles",
+        "chat_role_chats"; the role text holds only what was given by hand)."""
         live = self._resolve_person(person_id)
         if live is None:
             return None
@@ -2871,7 +3089,7 @@ class Store:
         if row is None:
             return None
         row["contacts"] = self._contact_rows(live)
-        return row
+        return self._attach_chat_roles(row, _holds, _commander)
 
     def list_people(self) -> List[Dict[str, Any]]:
         """Every live person with their contacts, newest-created last; merged-away
@@ -2880,7 +3098,12 @@ class Store:
             rows = self._db.execute(
                 "SELECT id FROM persons WHERE merged_into IS NULL ORDER BY display, id"
             ).fetchall()
-            out = [self.get_person(r["id"]) for r in rows]
+            try:
+                holds, cmdr = self._chat_holds_unlocked(), self._commander_pin_unlocked()
+            except Exception:  # noqa: BLE001 - fails closed: nobody holds a role through a chat
+                logger.warning("chat roles: could not work out the holds", exc_info=True)
+                holds, cmdr = {}, ""
+            out = [self.get_person(r["id"], _holds=holds, _commander=cmdr) for r in rows]
         return [p for p in out if p is not None]
 
     def unlinked_contacts(self) -> List[Dict[str, Any]]:
@@ -3457,9 +3680,13 @@ class Store:
         return out
 
     def role_scopes_for_person(self, person_id: str) -> List[str]:
+        """The scopes one person holds through every role they hold, a bound chat's included."""
         with self._lock:
             row = self._person_row(person_id) or {}
-            return sorted(self._role_scope_set(role_names(row.get("role"))))
+            if row:
+                row["contacts"] = self._contact_rows(person_id)
+                self._attach_chat_roles(row)
+            return sorted(self._role_scope_set(held_role_names(row)))
 
     def memory_grants_for_person(self, person_id: str) -> List[str]:
         """The `memory:` entries one person holds through their roles: what resolve_handles hands
@@ -3746,8 +3973,14 @@ class Store:
         roles = {r["name"]: json.loads(r["scopes"] or "[]")
                  for r in self._db.execute("SELECT * FROM roles").fetchall()}
         role = person.get("role") or ""
+        # A role held through a bound group chat counts like one given by hand, while they are in the chat.
+        person["contacts"] = [{"kind": "telegram", "value": t} for t in self.telegram_ids_for_person(pid)]
+        chat_roles = self._attach_chat_roles(person).get("chat_roles") or []
+        held = held_role_names(person)
+        if chat_roles:
+            role = ", ".join(held)
         role_scopes: List[str] = []
-        for name in role_names(role):
+        for name in held:
             role_scopes += roles.get(name, [])
         scopes = sorted(set(role_scopes))
         # `memory:` entries say which long-term memory groups the person may recall
@@ -3755,7 +3988,7 @@ class Store:
         memory = [s for s in scopes if graphmem.is_memory_scope(s)]
         scopes = [s for s in scopes if not graphmem.is_memory_scope(s)]
         return {"role": role, "scopes": scopes, "person": person.get("display") or "",
-                "person_id": pid, "conflict": False, "memory": memory}
+                "person_id": pid, "conflict": False, "memory": memory, "chat_roles": list(chat_roles)}
 
     def _migrate_people_model(self) -> None:
         """One-time, idempotent: build persons+contacts from the legacy trust / people /
@@ -5355,7 +5588,7 @@ class Store:
         out = []
         for p in self.list_people():
             held = set(p.get("scopes") or [])
-            for name in role_names(p.get("role") or ""):
+            for name in held_role_names(p):
                 held |= role_scopes.get(name, set())
             if want and any(brainaccess.grant_team(s) == want for s in held):
                 out.append(p)

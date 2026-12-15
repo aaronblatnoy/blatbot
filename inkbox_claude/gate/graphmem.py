@@ -273,6 +273,7 @@ def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id
         groups += [brainaccess.person_key(person_id)]
         groups += [brainaccess.member_key(t) for t in store.telegram_ids_for_person(person_id)]
         groups += [brainaccess.addr_key(a) for a in store.emails_for_person(person_id)]
+        groups += bound_chat_groups(store, person_id)
     teams = [brainaccess.grant_team(g) for g in grants if brainaccess.known(brainaccess.grant_team(g))]
     if teams:
         # A team member reads the team's memory and nothing wider: memory:all, memory:groups
@@ -293,6 +294,29 @@ def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id
         extra = [g for g in extra if g not in team]
     groups += extra
     return list(dict.fromkeys(groups))
+
+
+def bound_chat_groups(store: Any, person_id: str) -> List[str]:
+    """The bound group chats (gate/chatroles.py) this person is in now: each chat's key and its bound mark, so they
+    read its stored messages. A bound chat that is also a team's chat is left to the team rule. Raises on a store
+    error (the callers fail closed)."""
+    if not hasattr(store, "bound_chat_members"):
+        return []
+    mine = set(store.telegram_ids_for_person(person_id))
+    if not mine:
+        return []
+    out: List[str] = []
+    team = None
+    for chat, ids in (store.bound_chat_members() or {}).items():
+        if not (mine & {str(i) for i in ids}):
+            continue
+        if team is None:
+            team = brainaccess.team_chat_keys(group_for)
+        key = group_for(f"tg:{chat}")
+        if key in team:
+            continue
+        out += [key, brainaccess.bound_key(key)]
+    return out
 
 
 def groups_for_request(store: Any, req: Any, from_owner: bool) -> Optional[List[str]]:
