@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from inkbox_claude.gate import askcard, askwords, codework, executor, outcomes, permhook, workactions
+from inkbox_claude.gate import askcard, askwords, codework, executor, outcomes, permhook, replystyle, workactions
 from tests import cardcases
 from test_prepare import manager  # noqa: F401
 
@@ -84,6 +84,12 @@ def test_no_ask_kind_reaches_him_as_a_bare_headline(kind, tmp_path, monkeypatch)
     got = cardcases.KINDS[kind](tmp_path, monkeypatch)
     lines = [ln for ln in got["telegram"].split("\n") if ln.strip()]
     own_answers = [b for b in got["buttons"] if b not in GENERIC]
+    # Whatever the ask holds to say is on the card: its question as words, its own answers as buttons.
+    ask = (got["req"].status or {}).get("ask") or {}
+    if ask.get("question"):
+        assert " ".join(ask["question"].split()) in " ".join(got["telegram"].split()), got["telegram"]
+    for option in ask.get("options") or []:
+        assert replystyle.short_label(option) in got["buttons"], (option, got["buttons"])
     if got["console"]["takes_words"]:
         # A question: the question is the card's words and its answers (when it has any) are its buttons.
         assert got["console"]["question"] and got["console"]["question"] in got["telegram"].replace("\n", " ")
