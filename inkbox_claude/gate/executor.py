@@ -1142,7 +1142,7 @@ class Executor:
                                              "denied": f"{_OWNER_FIRST} refused"})
                     return _secret_masked(signature.hook_result(permhook.hook_result(decision, reason), name, args), name, args)
                 decision, reason, kind = permhook.decide(
-                    req, name, args, allowed_set, from_owner=from_owner,
+                    req, name, permhook.absolute_read_args(name, args, self.cwd), allowed_set, from_owner=from_owner,
                     protected=self.protected, manager=self.manager,
                     confirm_sends=confirm_sends, owner_handle=_is_owner_handle,
                     read_dirs=run_output_dirs + workactions.read_dirs(req)
@@ -1165,6 +1165,10 @@ class Executor:
                 elif decision == "deny":
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 elif decision == "allow":
+                    shot = permhook.screenshot_file(name, args, self.cwd)
+                    if shot and shot not in run_output_dirs:
+                        # The screenshot this call writes is the run's own output: it may read it back.
+                        run_output_dirs.append(shot)
                     from .jevagent import is_outbound_message as _out, recipients_of as _recips
                     if (owner_steps is not None and not name.startswith(("mcp__host__", "mcp__inkbox__"))
                             and permhook.owner_task(req, self.manager, bool(from_owner))):

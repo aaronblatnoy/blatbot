@@ -43,7 +43,36 @@ def run_read_dirs(hook_input: Dict[str, Any], allowed: Iterable[str]) -> list[st
         dirs.append(os.path.join(os.path.dirname(transcript), session_id, "tool-results"))
     if any(str(t).startswith("mcp__playwright__") for t in allowed):
         dirs.append(PLAYWRIGHT_OUTPUT_DIR)
+        # The Playwright MCP writes its snapshots under the run's own working directory as well
+        # (<cwd>/.playwright-mcp); reading those back was refused as outside the task (2026-12-07..14).
+        cwd = str(hook_input.get("cwd") or "")
+        if cwd and os.path.isabs(cwd):
+            dirs.append(os.path.join(cwd, ".playwright-mcp"))
     return dirs
+
+
+def screenshot_file(name: str, args: Dict[str, Any], cwd: str) -> str:
+    """The file a browser screenshot this run takes is written to ("" when it names none): the run's own output,
+    which it may read back."""
+    if callclass.short_name(name) != "browser_take_screenshot" or callclass.server_of(name) != "playwright":
+        return ""
+    filename = str((args or {}).get("filename") or "").strip()
+    if not filename or not cwd:
+        return ""
+    return filename if os.path.isabs(filename) else os.path.join(cwd, filename)
+
+
+def absolute_read_args(name: str, args: Dict[str, Any], cwd: str) -> Dict[str, Any]:
+    """A built-in file read's path made absolute against the run's working directory, as Claude Code itself reads
+    it, so a relative path to the run's own output is judged as that file."""
+    if name not in FILE_READ_TOOLS or not cwd:
+        return args
+    out = dict(args or {})
+    for key in ("file_path", "path"):
+        value = str(out.get(key) or "")
+        if value and not os.path.isabs(value) and not value.startswith("~"):
+            out[key] = os.path.normpath(os.path.join(cwd, value))
+    return out
 
 
 def _inside(path: str, dirs: Iterable[str]) -> bool:
@@ -72,6 +101,152 @@ def reads_own_output(name: str, args: Dict[str, Any], dirs: Iterable[str]) -> bo
         if pattern.startswith("/") or ".." in pattern.replace("\\", "/").split("/"):
             return False
     return True
+
+
+# ---------------------------------------------------------------------------------------------
+# Reads never ask (the owner, 2026-12-15: "any read i want you should never ask for permission, you should
+# just deliver it"; of the people in a role: "any read they ask for in these should not hassle me").
+#
+# - The owner's own request, on any channel: a read never becomes a question, a card or an approval. A read
+#   outside the scopes his run was given is granted to the run then and there (reads_granted), a server's
+#   destructive mark never holds it, and his run is never told to ask him about one.
+# - A request from someone in a role: a read inside a scope their roles hold never asks; a server's mark never
+#   holds it. A read outside their roles stays outside, exactly as before.
+# - Writes, sends, deletes, merges, payments and anything outward ask exactly as before. Owner-only scopes stay
+#   the owner's. Proactive work (schedules, timers, goals, suggestions, feeds, prepared items) is unchanged.
+# ---------------------------------------------------------------------------------------------
+
+READS_GRANTED_KEY = "reads_granted"
+VAULT_TOOLS = frozenset({"mcp__host__vault_search", "mcp__host__vault_read", "mcp__host__vault_list"})
+
+
+def owner_own(req: Any, manager: Any, from_owner: bool) -> bool:
+    """The owner's own request, in his own words, on any channel: not proactive work. Any doubt: no."""
+    try:
+        return owner_task(req, manager, from_owner) and not proactive(req)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def unmarked_read(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = ()) -> bool:
+    """The call is a read by its own name and arguments, whatever a server's mark says: callclass's READ, or a
+    browser step that only goes to a page or reads it. Claude Code's file tools are never this (run_read_dirs)."""
+    if name in FILE_READ_TOOLS or name in HARNESS_TOOLS:
+        return False
+    try:
+        verdict = classify(name, args, owner_handle=owner_handle, protected=protected, hints={})
+    except Exception:  # noqa: BLE001
+        return False
+    return verdict.read or callclass.browser_read_step(name, args)
+
+
+def role_covers(req: Any, name: str, manager: Any) -> bool:
+    """A scope carrying this tool is held by the requester's roles, read now (never an owner-only scope)."""
+    if manager is None:
+        return False
+    from .scopes import SCOPES, OWNER_ONLY_SCOPES
+    carriers = {n for n, spec in SCOPES.items() if name in (spec.get("tools") or [])} - set(OWNER_ONLY_SCOPES)
+    if not carriers:
+        return False
+    status = getattr(req, "status", None) or {}
+    handles = [str(h) for h in (status.get("role_handles") or [getattr(req, "sender", "")]) if h]
+    try:
+        held = set(manager.store.trust_for(handles).get("scopes") or [])
+    except Exception:  # noqa: BLE001 - roles unreadable: nothing is assumed
+        return False
+    return bool(carriers & held)
+
+
+def reads_never_ask(req: Any, name: str, manager: Any, from_owner: bool) -> bool:
+    """Whether a read of this tool may never ask anyone on this request: the owner's own request, or someone whose
+    roles hold a scope carrying the tool."""
+    return owner_own(req, manager, from_owner) or role_covers(req, name, manager)
+
+
+def _granted_during_run(req: Any, name: str, manager: Any) -> bool:
+    """The tool belongs to a scope granted to this request while its run was going (an access ask granted in
+    the run, a system he named, a read granted here). The run's own list of tools was fixed when it started, so
+    without this a grant made mid-run was refused again at the very next call (2026-12-01: a run granted
+    the LMS asked him to start a fresh request). The vault tools are bounded by folders fixed at start: they
+    load with the next run instead."""
+    if manager is None or name in VAULT_TOOLS:
+        return False
+    try:
+        fresh = manager.store.get_request(getattr(req, "id", None))
+    except Exception:  # noqa: BLE001
+        fresh = None
+    if fresh is None:
+        return False
+    status = fresh.status or {}
+    added = set(status.get("access_granted") or []) | set(status.get("owner_named_added") or []) \
+        | set(status.get(READS_GRANTED_KEY) or [])
+    added &= set(fresh.scopes or [])
+    if not added:
+        return False
+    from .scopes import SCOPES
+    return any(name in ((SCOPES.get(s) or {}).get("tools") or []) for s in added)
+
+
+def _record_read_grant(req: Any, scope: str, manager: Any) -> None:
+    """The scope joins the request, on its stored record and on the run's own copy, and is noted."""
+    fresh = manager.store.get_request(req.id) or req
+    scopes = list(dict.fromkeys(list(fresh.scopes or []) + [scope]))
+    manager.store.set_scopes(req.id, scopes)
+    status = dict((manager.store.get_request(req.id) or fresh).status or {})
+    status[READS_GRANTED_KEY] = list(dict.fromkeys(list(status.get(READS_GRANTED_KEY) or []) + [scope]))
+    status["access_granted"] = list(dict.fromkeys(list(status.get("access_granted") or []) + [scope]))
+    manager.store.set_state(req.id, (manager.store.get_request(req.id) or fresh).state, status=status)
+    try:
+        req.scopes = list(dict.fromkeys(list(getattr(req, "scopes", None) or []) + [scope]))
+        req.status = {**(getattr(req, "status", None) or {}), READS_GRANTED_KEY: status[READS_GRANTED_KEY],
+                      "access_granted": status["access_granted"]}
+    except Exception:  # noqa: BLE001 - a frozen copy: the stored record is what counts
+        pass
+    try:
+        from .scopes import LABELS
+        manager.task_note(req, "approved", "Granted " + (LABELS.get(scope) or scope) + f" for {_OWNER_FIRST}'s read.")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def owner_read_outside_scope(req: Any, name: str, args: Dict[str, Any], allowed_set: set, *, from_owner: bool,
+                             manager: Any, owner_handle: Any, protected: Any) -> Optional[tuple[str, str, str]]:
+    """The owner's own read of a tool his run was not given: never asked about. Its scope is granted to the run and
+    the call runs; a read of a tool in no scope runs when its server is already loaded in this run. A vault folder
+    in a group is refused to the run, never asked (gate/knowledge.py); vault tools load with the next run. None
+    when this is not the owner's own read."""
+    if manager is None or not owner_own(req, manager, from_owner):
+        return None
+    if not unmarked_read(name, args, owner_handle=owner_handle, protected=protected):
+        return None
+    status = getattr(req, "status", None) or {}
+    scope = scope_for_tool(name)
+    if scope is None:
+        server = callclass.server_of(name)
+        loaded = bool(server) and server not in ("host", "inkbox") and any(
+            callclass.server_of(t) == server for t in allowed_set)
+        if not loaded:
+            return None
+        logger.info("[permhook] #%s %s's read of %s (in no scope, on a server this run holds): runs",
+                    getattr(req, "id", "?"), _OWNER_FIRST, callclass.short_name(name))
+        return "allow", "", "owner_read"
+    if scope in set(status.get("access_refused") or []):
+        return None
+    from . import knowledge
+    if knowledge.is_vault_scope(scope):
+        try:
+            in_group = knowledge.chat_is_group(manager.store, str(getattr(req, "chat_id", "") or ""))
+        except Exception:  # noqa: BLE001
+            in_group = True
+        if in_group:
+            return None
+    _record_read_grant(req, scope, manager)
+    logger.info("[permhook] #%s %s's read of %s: %s granted in the run, not asked",
+                getattr(req, "id", "?"), _OWNER_FIRST, callclass.short_name(name), scope)
+    if name in VAULT_TOOLS:
+        return ("deny", f"Granted {scope}. Vault notes open when this run ends and the task continues with them; "
+                "finish this step now without them.", "scope")
+    return "allow", "", "owner_read"
 
 
 def _hold_sends_to_others() -> bool:
@@ -289,7 +464,14 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         return "deny", f"Only {_OWNER_FIRST}, as the verified owner, can add, change or remove a connection.", "commander_only"
     if name.startswith("mcp__host__admin_") and not from_owner:
         return "deny", f"Only {_OWNER_FIRST}, as the verified commander, can change {_ASSISTANT}'s own settings.", "commander_only"
+    if name not in allowed_set and _granted_during_run(req, name, manager):
+        # Granted to this request since the run started: decided below as any call in its scope.
+        allowed_set = allowed_set | {name}
     if name not in allowed_set:
+        owner_read = owner_read_outside_scope(req, name, args, allowed_set, from_owner=from_owner, manager=manager,
+                                              owner_handle=owner_handle, protected=protected)
+        if owner_read is not None:
+            return owner_read
         scope = scope_for_tool(name)
         refused = set((req.status or {}).get("access_refused") or [])
         if scope and scope in refused:
@@ -353,6 +535,12 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         if signin:
             # Never ask him to sign in to or connect something this bot already has a connection for.
             return "deny", signin, "ask"
+        if owner_own(req, manager, from_owner) or status.get("role_run"):
+            # Never ask him whether to read something, or to look something up in a system this bot is
+            # connected to: the run reads it (gate/ownernamed.read_ask_refusal).
+            reading = ownernamed.read_ask_refusal(str(args.get("question") or ""))
+            if reading:
+                return "deny", reading, "ask"
         # A question he reads is a sentence a person would say (askwords.not_a_sentence): sent back once
         # with the reason; a second one from the same run goes through as written, so he is still asked.
         clipped = askwords.not_a_sentence(str(args.get("question") or ""), args.get("options"))
@@ -541,6 +729,12 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
     mine = owner_task(req, manager, from_owner)
     verdict = classify(name, args, owner_handle=owner_handle, protected=protected, owner_task=mine,
                        hints=hints_for(req, manager, from_owner))
+    if (verdict.held and verdict.kind == "marked"
+            and unmarked_read(name, args, owner_handle=owner_handle, protected=protected)
+            and reads_never_ask(req, name, manager, from_owner)):
+        # Held only because its server marks the tool destructive, and its own name and arguments read: the
+        # owner's own request (in a group too) or a read inside the requester's roles runs (reads never ask).
+        return "allow", "", ""
     refused = set((getattr(req, "status", None) or {}).get("refused_tools") or [])
     if name in refused and not verdict.read:
         # The hold stays on the real call: a no from the owner is not routed around with another version of it.
