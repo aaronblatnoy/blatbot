@@ -21,6 +21,11 @@ from tests.test_macmessages import mac, run  # noqa: F401  (fixture)
 # ---------------------------------------------------------------------------
 
 def test_brief_lists_what_waits_on_him_and_never_patient_data(mac, monkeypatch):
+    # The fixture's messages are dated 2026-12-01..03 and the brief looks back at most 14 days, so the clock is
+    # pinned just after them; read on the real clock the test began failing on 2026-12-15 as they aged out.
+    from datetime import timezone
+    pinned = datetime(2026, 12, 4, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(macmessages.time, "time", lambda: pinned)
     out = run("brief", hours=24 * 3650, limit=25)
     assert out["ok"]
     items = {it["title"]: it for it in out["items"]}
