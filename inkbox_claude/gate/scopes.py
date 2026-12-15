@@ -112,6 +112,10 @@ def load_hints() -> Dict[str, Dict[str, bool]]:
 
 
 TOOL_HINTS: Dict[str, Dict[str, bool]] = load_hints()
+if TOOL_HINTS:
+    logging.getLogger(__name__).info("[scopes] %d tool marks loaded (%d destructive) from %s", len(TOOL_HINTS),
+                                     sum(1 for h in TOOL_HINTS.values() if h.get("destructiveHint") is True),
+                                     ANNOTATIONS_PATH.name)
 
 
 def match_tools(server: str, available: List[str], include: List[str], exclude: List[str]) -> List[str]:

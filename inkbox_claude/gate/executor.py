@@ -1138,7 +1138,8 @@ class Executor:
                     if (owner_steps is not None and not name.startswith(("mcp__host__", "mcp__inkbox__"))
                             and permhook.owner_task(req, self.manager, bool(from_owner))):
                         verdict = permhook.classify(name, args, owner_handle=_is_owner_handle,
-                                                    protected=self.protected, owner_task=True)
+                                                    protected=self.protected, owner_task=True,
+                                                    hints=permhook.hints_for(req, self.manager, bool(from_owner)))
                         if verdict.cls == "step":
                             owner_steps.append({"tool": name, "kind": verdict.kind, "why": verdict.why})
                     if _out(name, args):
