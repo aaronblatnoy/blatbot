@@ -74,6 +74,14 @@ gives nothing, and a mail episode with unknown participants gives nobody anythin
 learned from a ledger episode is read only when every one of its episodes is readable by that reader, so a fact
 blended from their message and an unrelated one stays hidden.
 
+A Granola call shared as a link in a Telegram chat (gate/sharednotes.py, the owner, 2026-12-15):
+
+  granola-<note id>         the owner's alone, unless the note was shared: then also whoever may read a message it
+                            was shared in, by the rules above (note_readable): a share the bot heard is read like that
+                            stored message (msg-<id>), a share on the owner's own account like that chat's own
+                            transcripts (tgacct-<chat>-...). Shared in several chats: the readers of each. A note from
+                            his own account that nobody shared has no share and stays owner only.
+
 Unknown names, unknown chats and any error give a non-owner nothing (fails closed). Read-only.
 """
 
@@ -113,6 +121,7 @@ _MSG = re.compile(r"msg-(\d{1,11})")
 _TG = re.compile(r"tgacct-(-?\d+)-\d+-\d+")
 _MAIL = re.compile(r"gmail-([0-9a-f]{16})-.+")
 _WA = re.compile(r"wa-([0-9a-f]{12})-\d+-\d+")
+_NOTE = re.compile(r"granola-([A-Za-z0-9_-]{4,80})")
 
 
 def known(team: Any) -> bool:
@@ -172,6 +181,13 @@ _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": -1e9, "tg": {}, "mail": {}, "chats": {}, "wa": {}, "tgm": {}}
 _team_chats_lookup: Optional[Callable[[str], Iterable[str]]] = None
 _bound_lookup: Optional[Callable[[], Dict[str, Set[str]]]] = None
+_note_shares_lookup: Optional[Callable[[str], Iterable[Dict[str, Any]]]] = None
+
+
+def set_note_shares_lookup(fn: Optional[Callable[[str], Iterable[Dict[str, Any]]]]) -> None:
+    """Where a kept Granola note was shared (the store registers Store.note_shares)."""
+    global _note_shares_lookup
+    _note_shares_lookup = fn
 
 
 def set_bound_lookup(fn: Optional[Callable[[], Dict[str, Set[str]]]]) -> None:
@@ -347,6 +363,9 @@ def classify(name: str, msg_chat: Optional[str] = None) -> Tuple[str, Optional[s
     m = _MAIL.fullmatch(name)
     if m:
         return "mail", mail.get(m.group(1)), None
+    m = _NOTE.fullmatch(name)
+    if m:
+        return "note", None, m.group(1)
     if _WA.fullmatch(name):
         chat = ledger_chat(name)
         if chat:
@@ -384,6 +403,33 @@ def correspondent(name: str, allowed: Set[str]) -> bool:
     return False
 
 
+def note_readable(name: str, allowed: Set[str], chat_key: Callable[[str], str]) -> bool:
+    """Whether a reader (not the owner) may read a kept Granola note: it was shared in a message they may read
+    (see the module's notes). No share, an unknown share or any error: False."""
+    m = _NOTE.fullmatch(str(name or ""))
+    if not m or _note_shares_lookup is None or not allowed:
+        return False
+    from .graphmem import ALL_CHATS
+    try:
+        shares = list(_note_shares_lookup(m.group(1)) or [])
+    except Exception:  # noqa: BLE001 - fails closed
+        return False
+    for sh in shares:
+        chat, via, mid = str(sh.get("chat") or ""), str(sh.get("via") or ""), str(sh.get("message_id") or "")
+        if not chat or not mid.isdigit():
+            continue
+        if via == "bot":
+            base = chat_key(chat) in allowed or ALL_CHATS in allowed
+            ok = fact_allowed({"episodes": [f"msg-{mid}"]}, {int(mid): chat}, allowed, chat_key, base)
+        elif via == "account" and re.fullmatch(r"-?\d+", chat):
+            ok = fact_allowed({"episodes": [f"tgacct-{chat}-{mid}-{mid}"]}, {}, allowed, chat_key, False)
+        else:
+            ok = False
+        if ok:
+            return True
+    return False
+
+
 def _member_of(chat: str, members: Set[str]) -> bool:
     """A Telegram group the reader is a member of, on the team's list (its own bot chat)."""
     tg, _ = _lists()
@@ -412,6 +458,8 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
         for n, kind, team, detail in eps:
             if kind in ("tg", "mail") and correspondent(n, allowed):
                 continue                # their own correspondence, whosever mailbox or chat it is
+            if kind == "note" and note_readable(n, allowed, chat_key):
+                continue                # a call shared in a chat they may read
             if kind == "msg" and not team and detail and bound_key(chat_key(detail)) in allowed:
                 continue                # a bound chat they are in now: its own messages
             if team not in teams:
@@ -431,8 +479,9 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
             if kind == "msg":
                 if not (detail and (chat_key(detail) in allowed or (ALL_CHATS in allowed and not team))):
                     return False
-            elif not (kind in ("tg", "mail") and correspondent(n, allowed)):
-                return False        # ledger and other episodes: owner only, unless their own correspondence
+            elif not ((kind in ("tg", "mail") and correspondent(n, allowed))
+                      or (kind == "note" and note_readable(n, allowed, chat_key))):
+                return False        # ledger and other episodes: owner only, unless their own correspondence or a shared call
         return True
     if not base_ok:
         return False
