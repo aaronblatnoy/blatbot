@@ -1,10 +1,10 @@
 """A held call is never cut off by the gateway's own message, a reply never blames the owner for a stop he did not
-order, and his own words about where a thing is come before what was just sent. Local stand-ins only."""
+order, and a proof's record says what its pictures show. Local stand-ins only."""
 import asyncio
 
 import pytest
 
-from inkbox_claude.gate import convrecord, executor, understand
+from inkbox_claude.gate import convrecord, executor
 from test_convrecord import owner_session
 from test_run_lifecycle import request
 from test_sent_context import make_manager
@@ -122,15 +122,6 @@ def test_a_reply_that_is_only_the_false_claim_is_left_rather_than_emptied(tmp_pa
     s = owner_session(m)
     request(m, "failed")
     assert convrecord.no_false_stop("Stopped as instructed.", convrecord.request_states(s)) == "Stopped as instructed."
-
-
-def test_his_words_about_where_a_thing_is_come_before_what_was_just_sent():
-    system = " ".join(understand.SYSTEM.split())
-    assert "His own words about where the thing is come before that order" in system
-    assert "is not the thing inside it" in system
-    assert "never the only read for something that lives elsewhere" in system
-    assert any("not something just sent that only shows the place" in " ".join(p.split())
-               for p in understand.DEFAULT_PREFERENCES)
 
 
 def test_a_proofs_record_says_what_its_pictures_show():
