@@ -114,8 +114,8 @@ def pending(req, store=None) -> tuple[str, dict]:
                                    {"text": "Not now", "callback_data": "offer:no"}]]})
 
 
-def keep(path: str, root: Path, *, video: bool = False) -> str:
-    """Verify local evidence and copy it before coding-worktree cleanup."""
+def check(path: str, *, video: bool = False) -> Path:
+    """Every check `keep` makes on a proof file, without copying or storing anything (the validate-only send)."""
     source = Path(path).expanduser().resolve(strict=True)
     if not source.is_file() or source.stat().st_size > (45_000_000 if video else 10_000_000):
         raise ValueError("Proof file is missing or too large")
@@ -126,6 +126,12 @@ def keep(path: str, root: Path, *, video: bool = False) -> str:
         from PIL import Image
         with Image.open(source) as image:
             image.verify()
+    return source
+
+
+def keep(path: str, root: Path, *, video: bool = False) -> str:
+    """Verify local evidence and copy it before coding-worktree cleanup."""
+    source = check(path, video=video)
     root.mkdir(parents=True, exist_ok=True)
     dest = root / (uuid.uuid4().hex + source.suffix.lower())
     shutil.copyfile(source, dest)
