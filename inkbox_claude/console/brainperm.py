@@ -20,7 +20,7 @@ What the console withholds everywhere is withheld here too (memgraph.clean_fact)
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from ..gate import brainreaders, graphmem
 from ..gate.episodes import chat_ref
@@ -152,18 +152,41 @@ def episode_access(store: Any, ep: Dict[str, Any]) -> Dict[str, Any]:
             "rule": _refs(rule), "override": override_of("episode", str(ep.get("graph") or ""))}
 
 
+def _chat_key(store: Any, handle: str) -> str:
+    """The browser names a group chat by its handle; only a group chat the store knows is read ("" otherwise)."""
+    try:
+        return next((c for c in store.memory_group_chats() if chat_ref(c) == handle), "")
+    except Exception:  # noqa: BLE001 - an unknown chat reads nothing
+        return ""
+
+
+def reader_groups(store: Any, query: Dict[str, str]) -> Optional[List[str]]:
+    """The memory groups of the reader a request names with as_kind and as_id (the pair /memory/viewas takes as
+    kind and id), from the gate's own rule (brainreaders.groups_of). None: no reader named, or the owner (the full
+    view, exactly as without a reader). []: a reader who reads nothing, an unknown kind, or any error."""
+    kind = str(query.get("as_kind") or "").strip()
+    if not kind:
+        return None
+    if kind not in brainreaders.KINDS:
+        return []
+    ref = str(query.get("as_id") or "").strip()[:200]
+    if kind == "chat":
+        ref = _chat_key(store, ref)
+    return brainreaders.groups_of(store, kind, ref)
+
+
 def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
-    """What one reader's recall returns for q, through the live read path, each fact marked."""
+    """What one reader's recall returns for q, through the live read path, each fact marked. With no q, the newest
+    facts that reader may read."""
     from . import memgraph
     kind = str(query.get("kind") or "").strip()
     ref = str(query.get("id") or "").strip()[:200]
     q = " ".join(str(query.get("q") or "").split())[:300]
-    if kind not in brainreaders.KINDS or not q:
+    if kind not in brainreaders.KINDS:
         return {"facts": [], "reads": "nothing"}
     if kind == "chat":
-        # The browser names a group chat by its handle; only a group chat the store knows is read.
-        ref = next((c for c in store.memory_group_chats() if chat_ref(c) == ref), "")
-    got = brainreaders.view_as(store, kind, ref, q)
+        ref = _chat_key(store, ref)
+    got = brainreaders.view_as(store, kind, ref, q, limit=40 if not q else graphmem.MAX_FACTS)
     facts = got["facts"]
     try:
         who = brainreaders.who_reads_facts(store, facts)
@@ -184,6 +207,53 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
                     "override": override_of("fact", str(f.get("uuid") or ""))})
     _shown(out)
     return {"facts": out, "reads": got["reads"]}
+
+
+# ---- one reader's graph: the same views cut to what that reader may read (brainreaders.readable) ------------------
+#   /memory/graph, /memory/graph/search and /memory/graph/facts take as_kind and as_id too. Every cut goes through
+#   brainreaders.readable (graphmem.readable_by, the filter every live recall uses); a reader that reads nothing,
+#   and any error, sees an empty graph.
+def graph_as(groups: Optional[List[str]], view: Dict[str, Any], center: str = "") -> Dict[str, Any]:
+    """An overview or an entity's neighbourhood (memgraph) with only the facts this reader may read between its
+    entities, and only the entities holding one of them, each sized by how many."""
+    from . import memgraph
+    if groups is None:
+        return view
+    rows = list(view.get("nodes") or [])
+    kept = brainreaders.readable(groups, memgraph.edges_among([n.get("id") for n in rows])) if groups else []
+    out = memgraph.view_from_facts(rows, kept, center=center)
+    if "total" in view:
+        out["total"] = {"nodes": len(out["nodes"]), "facts": len(kept)}
+    return out
+
+
+SEARCH_EDGES = 400
+
+
+def graph_search_as(groups: Optional[List[str]], found: Dict[str, Any]) -> Dict[str, Any]:
+    """Entities a name search found, only those holding a fact this reader may read (among their newest
+    SEARCH_EDGES), each with how many of those."""
+    from . import memgraph
+    if groups is None:
+        return found
+    out = []
+    for r in ((found.get("results") or []) if groups else []):
+        kept = brainreaders.readable(groups, memgraph.node_edges(str(r.get("id") or ""), SEARCH_EDGES))
+        if kept:
+            out.append(dict(r, facts=len(kept)))
+    return {"results": out}
+
+
+def facts_as(groups: Optional[List[str]], view: Dict[str, Any]) -> Dict[str, Any]:
+    """One entity's facts (memgraph.facts) cut to those this reader may read; the episode names stay on them for
+    annotate_facts, which takes them off."""
+    facts = view.get("facts") if isinstance(view, dict) else None
+    if groups is None or not isinstance(facts, list):
+        return view
+    as_gate = [{"uuid": f.get("id"), "group_id": f.get("_group"), "episodes": list(f.get("_episodes") or []),
+                "fact": f.get("fact"), "name": f.get("rel")} for f in facts]
+    kept = {str(f.get("uuid")) for f in brainreaders.readable(groups, as_gate)} if groups else set()
+    return dict(view, facts=[f for f in facts if str(f.get("id")) in kept], withheld=0)
 
 
 # ---- control: overrides, forget, grants, the change list and undo (gate/brainoverrides.py) -------------------------

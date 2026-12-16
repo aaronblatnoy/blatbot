@@ -36,25 +36,45 @@ def _row(ep: Dict[str, Any], index: Optional[Dict[str, Any]] = None) -> Dict[str
     return out
 
 
+def _reader(store: Any, query: Dict[str, str]) -> Optional[List[str]]:
+    """The reader the request names (as_kind, as_id) as their memory groups; None for the owner's own view."""
+    from .brainperm import reader_groups
+    try:
+        return reader_groups(store, query)
+    except Exception:  # noqa: BLE001 - a reader that cannot be resolved reads nothing
+        return []
+
+
 def episodes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    """With a reader named (as_kind, as_id), only the episodes that reader may read (episodes.allowed, through
+    find, by_meaning and of_fact with the reader's groups); without one, exactly the owner's view."""
     q = str(query.get("q") or "").strip()[:200]
     limit = _int(query.get("limit"), E.PAGE, E.MAX_PAGE)
+    groups = _reader(store, query)
+    if groups is not None and not groups:
+        return {"episodes": [], "next": ""}
     index = E._index()
     if query.get("fact"):
-        found = E.of_fact(store, str(query.get("fact") or ""))
+        found = E.of_fact(store, str(query.get("fact") or ""), groups=groups)
         return {"episodes": [_row(e, index) for e in found], "next": ""}
     if q and str(query.get("meaning") or "") in ("1", "true", "yes"):
         from ..gate import brainreads
         with brainreads.reading("recall", skip=True):   # the owner looking from the console is nobody's read
-            found = E.by_meaning(store, q, limit=limit)
+            found = E.by_meaning(store, q, groups=groups, limit=limit)
         return {"episodes": [_row(e, index) for e in found], "next": ""}
     page = E.find(store, q=q, person=str(query.get("person") or "")[:120], chat=str(query.get("chat") or "")[:120],
-                  since=query.get("since"), until=query.get("until"), cursor=query.get("cursor"), limit=limit)
+                  since=query.get("since"), until=query.get("until"), cursor=query.get("cursor"), limit=limit,
+                  groups=groups)
     return {"episodes": [_row(e, index) for e in page["episodes"]], "next": page["next"]}
 
 
-def episode(store: Any, ref: str) -> Optional[Dict[str, Any]]:
-    ep = E.get(store, ref)
+def episode(store: Any, ref: str, query: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """One episode whole. With a reader named, None unless that reader may read it, and only the neighbours and
+    learned facts that reader may read."""
+    groups = _reader(store, query or {})
+    if groups is not None and not groups:
+        return None
+    ep = E.get(store, ref, groups=groups)
     if ep is None:
         return None
     index = E._index()
@@ -62,11 +82,25 @@ def episode(store: Any, ref: str) -> Optional[Dict[str, Any]]:
     out = E.public(ep)
     out.pop("_row", None)
     out["files"] = [E.public_file(f) for f in E.files_of(ep, index, names)]
-    out["facts"] = [] if ep.get("withheld") else _fact_names(store, E.facts_of(ep))
+    out["facts"] = [] if ep.get("withheld") else _fact_names(store, _readable_learned(groups, E.facts_of(ep)))
     from .brainperm import episode_access
     out.update(episode_access(store, ep))      # its access mark and who can read it (episodes.allowed)
-    before, after = E.conversation(store, ep, 3)
+    before, after = E.conversation(store, ep, 3, groups=groups)
     return {"episode": out, "before": [_row(e, index) for e in before], "after": [_row(e, index) for e in after]}
+
+
+def _readable_learned(groups: Optional[List[str]], facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What was learned from an episode, cut to what one reader may read (brainreaders.readable, the live recall's
+    filter, on each fact with all its episodes). None: all of it. Any doubt: none of it."""
+    if groups is None or not facts:
+        return facts
+    from ..gate import brainreaders
+    from . import memgraph
+    try:
+        kept = {f["uuid"] for f in brainreaders.readable(groups, memgraph.facts_by_ids([f.get("id") for f in facts]))}
+    except Exception:  # noqa: BLE001
+        return []
+    return [f for f in facts if f.get("id") in kept]
 
 
 def _fact_names(store: Any, facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -103,10 +137,15 @@ def facets(store: Any) -> Dict[str, Any]:
 
 
 def files(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
+    """With a reader named (as_kind, as_id), only the files that reader may read (episodes.file_allowed: through
+    the episode each came with); without one, exactly the owner's view."""
+    groups = _reader(store, query)
+    if groups is not None and not groups:
+        return {"files": [], "next": ""}
     page = E.find_files(store, q=str(query.get("q") or "")[:200], person=str(query.get("person") or "")[:120],
                         chat=str(query.get("chat") or "")[:120], since=query.get("since"), until=query.get("until"),
                         cursor=query.get("cursor"), limit=_int(query.get("limit"), E.PAGE, E.MAX_PAGE),
-                        episode=str(query.get("episode") or "")[:80])
+                        episode=str(query.get("episode") or "")[:80], groups=groups)
     return {"files": [E.public_file(f) for f in page["files"]], "next": page["next"]}
 
 
