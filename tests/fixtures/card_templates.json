@@ -23,6 +23,14 @@
       "More"
     ]
   },
+  "email draft: delete": {
+    "telegram": "📧 Your drafts\nDelete the draft “Trail notes”\n↩ make sure the trail notes are in my drafts. they aren't there. and each one should have the map attached. · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Delete",
+      "Skip",
+      "Edit"
+    ]
+  },
   "Telegram message": {
     "telegram": "💬 Weekend Hikers\nSee you at the trailhead at 7.\n↩ tell the hikers when we meet · Fri 12/12 5:40 PM",
     "buttons": [

@@ -767,8 +767,10 @@ def _verbatim(text: Any) -> str:
 
 
 def _flat(text: Any) -> str:
-    """Words on one line, whole: a blank line reads ": ", a line break a space."""
-    return ownertext.one_line(re.sub(r"\s*\n\s*", " ", re.sub(r"\n\s*\n", ": ", str(text or ""))))
+    """Words on one line, whole: a blank line reads ": " (a space after a sentence's own end), a line break a
+    space."""
+    text = re.sub(r"([.!?…)\]\"”])\s*\n\s*\n", r"\1 ", str(text or ""))
+    return ownertext.one_line(re.sub(r"\s*\n\s*", " ", re.sub(r"\n\s*\n", ": ", text)))
 
 
 def short_when(value: Any, now: Optional[float] = None) -> str:
