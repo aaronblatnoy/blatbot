@@ -385,7 +385,7 @@ def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shorte
     if shortened:
         if e["summary"]:
             lines.append(e["summary"])
-        if e["media"] and e["shows"]:
+        if e["media"] and e["shows"] and f"shows: {e['shows']}" not in (e.get("proof") or []):
             lines.append(f"shows: {e['shows']}")
         lines.extend(review_lines(e.get("_meta") or {}, now))
         lines.extend(_record_lines(e))
@@ -393,7 +393,7 @@ def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shorte
         return "\n".join(lines)
     if e["media"]:
         lines.append(f"caption: {e['words']}" if e["words"] else "caption: (none)")
-        if e["shows"]:
+        if e["shows"] and f"shows: {e['shows']}" not in (e.get("proof") or []):
             lines.append(f"shows: {e['shows']}")
         lines.extend(review_lines(e.get("_meta") or {}, now))
     elif e["words"]:

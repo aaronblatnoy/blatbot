@@ -458,7 +458,24 @@ def first_seen_under(o: Dict[str, Any], arg: Any) -> Result:
     return (float(t) < float(arg)), f"first seen at {t} s ({(o.get('timing') or {}).get('first_seen')})"
 
 
+def runs_at_most(o: Dict[str, Any], arg: Any) -> Result:
+    """At most this many runs were started in the turn (a run started over from nothing counts again)."""
+    runs = o.get("runs") or []
+    ids = ", ".join(f"#{r.get('request_id')}" for r in runs) or "none"
+    return len(runs) <= int(arg), f"{len(runs)} run(s): {ids}"
+
+
+def no_request_state(o: Dict[str, Any], arg: Any) -> Result:
+    """No request this turn made or ran is left in this state (e.g. failed while its run went on)."""
+    bad = [r for r in o.get("requests") or [] if str(r.get("state") or "") == str(arg)]
+    if bad:
+        return False, f"#{bad[0].get('id')} is {arg} ({_short(bad[0].get('name'), 50)})"
+    states = ", ".join(f"#{r.get('id')} {r.get('state')}" for r in subject_requests(o)) or "no request"
+    return True, f"none {arg}: {states}"
+
+
 CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
+    "runs_at_most": runs_at_most, "no_request_state": no_request_state,
     "card_layout": card_layout, "card_buttons_at_most": card_buttons_at_most, "card_replies": card_replies,
     "first_seen_under": first_seen_under,
     "decision_matches": decision_matches,

@@ -450,10 +450,16 @@ class GateSession:
     def owner_context(self) -> List[Dict[str, Any]]:
         if not self.reads_all_tasks():
             return []
-        return self.m.store.surface_history(
+        history = self.m.store.surface_history(
             limit=int(_settings.get("OWNER_CONTEXT_MESSAGES")),
             chars=int(_settings.get("OWNER_CONTEXT_CHARS")),
             hours=float(_settings.get("OWNER_CONTEXT_HOURS")), exclude_message=self.inbound_id or 0)
+        if self.is_approver() and not self.in_group():
+            from . import convrecord
+            facts = convrecord.render_requests(convrecord.request_states(self))
+            if facts:
+                history.append({"kind": "system", "text": facts})
+        return history
 
     def history_chat(self) -> str:
         """The one chat task history may come from on this turn: a group's own chat in a
@@ -1186,7 +1192,9 @@ class GateSession:
             # No judgment: everything he has, less what the other workstreams hold. With no workstream
             # known, no workstream's systems: a read the run needs is granted in the run.
             plan = workscope.plan_for(choice.streams, choice.how, None) if siloed else workscope.Plan()
-            scopes = [sc for sc in standing if plan.keeps(sc)]
+            from . import ownernamed
+            named = ownernamed.named_scopes(said) if not self.in_group() else []
+            scopes = [sc for sc in dict.fromkeys(standing + named) if plan.keeps(sc)]
             self._scope_plan = plan if siloed else None
             out.request.scopes = scopes
             logger.info("[gate %s] scopes granted (owner, no judgment%s): %s", self.chat_id,
@@ -1214,7 +1222,10 @@ class GateSession:
         # at hand, the request itself is read.
         if workscope.about_admin(said or f"{out.request.summary} {out.request.prompt}"):
             chosen.append(BLATBOT_ADMIN_SCOPE)
-        chosen = self._owner_named(list(dict.fromkeys(chosen)), said)
+        from . import ownernamed
+        named = (ownernamed.named_scopes(said) if writes else ownernamed.named_reads(said)) if not self.in_group() else []
+        chosen = list(dict.fromkeys(chosen + [sc for sc in named if plan.keeps(sc)]))
+        chosen = self._owner_named(chosen, said)
         self._scope_plan = plan if siloed else None
         out.request.scopes = chosen
         logger.info("[gate %s] scopes granted (owner, tree%s%s): %s", self.chat_id,
@@ -3170,6 +3181,9 @@ class GateSession:
         one 'answer' go out. A second of either is refused here, whatever produced it.
         Returns whether it was sent."""
         from . import ownerdeferral
+        if role == "answer" and self.is_approver() and not self.in_group():
+            from . import convrecord
+            text = convrecord.truthful_reply(text, convrecord.build(self, "").requests)
         if (role == "answer" and not self.is_approver() and not (extra_meta or {}).get("_owner_approved_reply")
                 and ownerdeferral.is_deferral(text)):
             # Final delivery guard also covers legacy writers and a run's own final prose.
@@ -3866,6 +3880,15 @@ class GateSessionManager:
         (GATE_HOLD_SENDS_TO_OTHERS); hold_exempt is for the short holding notice only."""
         meta = dict(meta or {})
         is_owner = self._is_owner_target(target, meta)
+        if is_owner and kind in ("reply", "late_result") and not knowledge.chat_is_group(self.store, target):
+            from . import convrecord
+            session = self.get(target)
+            record = convrecord.build(session, "")
+            corrected = convrecord.truthful_reply(text, record.requests)
+            fallback = meta.get("_fallback")
+            if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
+                meta["_fallback"] = {**fallback, "text": corrected}
+            text = corrected
         from . import secretsend
         if (not is_owner or meta.get("_build_proof")) and secretsend.found(text):
             # A key, token or password never goes out in a message (gate/secretsend.py). Build proof to him has
@@ -7575,15 +7598,25 @@ class GateSessionManager:
         asyncio.create_task(self.execute(grown))
 
     # -- executor --------------------------------------------------------------
+    async def _resume_granted(self, req: Request, context: str, status: Dict[str, Any],
+                              model: Optional[str]) -> Dict[str, Any]:
+        sid = status.get("session_id") or (req.status or {}).get("session_id")
+        if not sid:
+            return {**status, "ok": False, "error": "Cannot continue: the saved session is unavailable."}
+        return await self.executor.run(req, context=context, model=model,
+                                       from_owner=_owner_request(self, req), resume_session=sid,
+                                       continuation="Access granted. Continue from where you stopped. "
+                                       "Do not repeat finished steps.")
+
     async def _grant_what_it_asked_for(self, req: Request, status: Dict[str, Any], context: str,
                                        model: Optional[str]) -> Dict[str, Any]:
         """A run that stops because it was not given the tool it needed has diagnosed itself
         better than any judgment could. The scopes were a guess made before the work began;
         this is the work reporting what the guess missed.
 
-        For the owner's own requests the named scope is granted and the run repeated once.
+        For the owner's own requests the named scope is granted and the same session resumes.
         For anyone else the scopes are what he approved, so it is reported rather than widened."""
-        if (status.get("confirm") or status.get("access_request") or status.get("ok")
+        if (status.get("confirm") or status.get("access_request") or status.get("ok") or status.get("running")
                 or "mcp__host__request_access" in (status.get("tool_calls") or [])):
             return status
         said = f"{status.get('summary') or ''}\n{status.get('error') or ''}\n{status.get('raw') or ''}"
@@ -7593,12 +7626,11 @@ class GateSessionManager:
         if not wanted or not _owner_request(self, req) or req.schedule_id or (req.status or {}).get("followup_id"):
             return status
         grown = list(req.scopes) + wanted
-        logger.info("[gate] #%s stopped for want of %s; granting and running again",
+        logger.info("[gate] #%s stopped for want of %s; granting and resuming",
                     req.id, ", ".join(wanted))
         self.store.set_scopes(req.id, grown)
         again = self.store.get_request(req.id) or req
-        out = await self.executor.run(again, context=context, model=model,
-                                      from_owner=True)
+        out = await self._resume_granted(again, context, status, model)
         out["widened_scopes"] = wanted
         return out
 
@@ -7696,24 +7728,27 @@ class GateSessionManager:
                 if sched is not None:
                     run_kwargs = {"timezone": sched.timezone, "note": sched.last_note}
             if continuation:
+                if not resume_session and continuation.startswith("Access granted"):
+                    return {"ok": False, "error": "Cannot continue: the saved session is unavailable.", "resume_failed": True}
                 run_kwargs["continuation"] = continuation if resume_session else ""
                 run_kwargs["resume_session"] = resume_session or ""
                 if not resume_session and (req.status or {}).get("raw"):
                     run_kwargs["prior_work"] = str(req.status["raw"])
             status = await self.executor.run(req, context=context, model=model,
                                              from_owner=_owner_request(self, req), **run_kwargs)
+            if status.get("running"):
+                return status
             if status.get("quota_error"):
                 return await self._run_quota_fallback(req, context, status)
             if continuation:
                 return status
-            if (status.get("access_granted") and
-                    any(d.get("reason") == "scope" for d in status.get("denied") or [])):
+            if (status.get("reload_scopes") or (status.get("access_granted") and
+                    any(d.get("reason") == "scope" for d in status.get("denied") or []))):
                 # A newly covered MCP server is loaded by the next run. Keep the
                 # completed work in view so Claude can continue from the refusal.
                 fresh = self.store.get_request(req.id) or req
-                status = await self.executor.run(
-                    fresh, context=context, prior_work=status.get("raw") or "",
-                    model=model, from_owner=_owner_request(self, fresh), resume_session="")
+                status = await self._resume_granted(
+                    fresh, context, status, model)
             elif not status.get("deferred"):
                 # He named a system in a follow-up while this ran: its read scopes were added to the
                 # request (gate/ownernamed.py) and load only in a new run, so it continues with them.
@@ -7722,9 +7757,7 @@ class GateSessionManager:
                 added = ownernamed.added_during(req, fresh)
                 if added:
                     logger.info("[gate] #%s continues with what he named: %s", req.id, added)
-                    status = await self.executor.run(
-                        fresh, context=context, prior_work=status.get("raw") or "",
-                        model=model, from_owner=_owner_request(self, fresh), resume_session="")
+                    status = await self._resume_granted(fresh, context, status, model)
             if status.get("deferred"):
                 return status
             status = await self._grant_what_it_asked_for(req, status, context, model)
@@ -7782,7 +7815,8 @@ class GateSessionManager:
 
     SLOW_ACK_AFTER_S = 7.0      # the default; the live value is read per run below
 
-    PROGRESS_AFTER_S = 60.0     # a run of his past this says where it stands, once
+    PROGRESS_AFTER_S = 60.0
+    PROGRESS_EVERY_S = 120.0
 
     def _owner_private(self, session: "GateSession", req: Request) -> bool:
         """His own message in his own private chat: the only place a working line goes on its own."""
@@ -7798,8 +7832,8 @@ class GateSessionManager:
         Counted from when his message arrived, not from when the run began (the reading before it counts
         too). In his own private chat the line is never skipped: when no acknowledgement was written for
         it (the reply judgment did not take the writer's line as one, 2026-12-15), the work's name is said.
-        A run of his that passes PROGRESS_AFTER_S says once where it stands. Each line goes once per request
-        (a run resumed after a question does not say it again), and never to a group."""
+        A run of his that passes PROGRESS_AFTER_S reports its latest tool step, then at most every
+        PROGRESS_EVERY_S while still running. Resumes share the same cadence; groups get no progress."""
         said = self.__dict__.setdefault("_working_said", set())
         try:
             wait = float(_settings.get("GATE_SLOW_ACK_AFTER_S") or self.SLOW_ACK_AFTER_S)
@@ -7816,7 +7850,6 @@ class GateSessionManager:
             return
         line, session.deferred_ack = session.deferred_ack, None
         if not line and own:
-            from . import wording
             name = wording.work_name(req.summary or "", 10)
             line = f"On it: {name}." if name else "On it."
         if len(said) > 4000:
@@ -7824,31 +7857,35 @@ class GateSessionManager:
         if line and ("ack", req.id) not in said:
             said.add(("ack", req.id))
             await self._say_working(session, req, line)
-        if not own or ("progress", req.id) in said:
+        if not own:
             return
-        try:
-            await asyncio.sleep(max(0.0, self.PROGRESS_AFTER_S - (time.time() - started)))
-        except asyncio.CancelledError:
-            return
-        fresh = self.store.get_request(req.id)
-        if fresh is None or fresh.state != "running" or ("progress", req.id) in said:
-            return
-        said.add(("progress", req.id))
-        from . import wording
-        step = wording.latest_step_from_tool_calls((fresh.status or {}).get("tool_calls"))
-        name = wording.work_name(req.summary or "") or "it"
-        minutes = max(1, int((time.time() - started) // 60))
-        line = (f"Still on {name}, {minutes} min in: {step}." if step
-                else f"Still on {name}, {minutes} min in.")
-        await self._say_working(session, req, line)
+        last = self.__dict__.setdefault("_progress_at", {})
+        while True:
+            due = last.get(req.id, started + self.PROGRESS_AFTER_S - self.PROGRESS_EVERY_S) + self.PROGRESS_EVERY_S
+            try:
+                await asyncio.sleep(max(0.0, due - time.time()))
+            except asyncio.CancelledError:
+                return
+            fresh = self.store.get_request(req.id)
+            if fresh is None or fresh.state != "running":
+                return
+            if time.time() < last.get(req.id, 0) + self.PROGRESS_EVERY_S:
+                continue
+            last[req.id] = time.time()
+            step = wording.latest_step_from_tool_calls((fresh.status or {}).get("tool_calls"))
+            name = wording.work_name(req.summary or "") or "it"
+            minutes = max(1, int((time.time() - started) // 60))
+            line = (f"Still on {name}, {minutes} min in: {step}." if step
+                    else f"Still on {name}, {minutes} min in.")
+            await self._say_working(session, req, line, progress=True)
 
-    async def _say_working(self, session: "GateSession", req: Request, line: str) -> None:
+    async def _say_working(self, session: "GateSession", req: Request, line: str, *, progress: bool = False) -> None:
         try:
             async with session._lock:
                 prev = session.inbound_id
                 session.inbound_id = req.inbound_id or prev
                 try:
-                    await session.send_to_sender(line, role="ack")
+                    await session.send_to_sender(line, role=f"progress:{req.id}:{int(time.time())}" if progress else "ack")
                 finally:
                     session.inbound_id = prev
             session.typing_start()           # the send stopped the pulse; the run continues
@@ -8059,6 +8096,10 @@ class GateSessionManager:
         if the fast timeout path already told the person something in the meantime."""
         fresh = self.store.get_request(req.id)
         req = fresh or req
+        if status.get("reload_scopes"):
+            status = await self._resume_granted(req, "", status, await self._pick_model(req))
+            if status.get("running"):
+                return
         held_agent = (req.status or {}).get("confirm") or {}
         if held_agent.get("tool") == "mcp__host__start_agent":
             status = {**(req.status or {}), **status, "confirm": held_agent}
@@ -8102,7 +8143,7 @@ class GateSessionManager:
                     fresh = self.store.get_request(req.id) or req
                     saved_session = (fresh.status or {}).get("session_id") or status.get("session_id")
                     asyncio.create_task(self.execute(fresh,
-                                                     continuation=next_prompt if saved_session else "",
+                                                     continuation=next_prompt,
                                                      resume_session=saved_session))
             if next_prompt is not False:
                 return
@@ -8165,8 +8206,11 @@ class GateSessionManager:
             session._outbox_kind = previous_kind
 
     async def _fallback_deferred(self, req: Request, context: str) -> Optional[Dict[str, Any]]:
-        """A lost Claude session uses the older single-call path or starts access work afresh."""
+        """A lost session may perform an approved single call, but never restart a grant's work."""
         deferred = (req.status or {}).get("deferred") or {}
+        if deferred.get("kind") == "access":
+            return {"ok": False, "resume_failed": True,
+                    "error": "Cannot continue: the saved session is unavailable."}
         decision = (req.status or {}).get("deferred_decision") or {}
         try:
             key = self.executor._session_key(req)
@@ -8384,10 +8428,17 @@ class GateSessionManager:
             else:
                 status = await self._run_executor(req, context)
         finally:
-            if slow_ack is not None and not slow_ack.done():
+            if slow_ack is not None and not slow_ack.done() and not (status or {}).get("running"):
                 slow_ack.cancel()
             if not notify:
                 session.typing_stop()
+        if (status or {}).get("running"):
+            # The process owns the final transition and delivery. Do not overwrite a
+            # result that arrived between returning the timeout and this continuation.
+            fresh = self.store.get_request(req.id) or req
+            if fresh.state == "running" and req.id in self.executor.late_runs:
+                self.store.set_state(req.id, "running", status={**(fresh.status or {}), **status})
+            return ""
         if runguard.is_cancelled(req.id):
             # The owner stopped it while the executor ran: nothing is recorded, phrased or sent.
             session.typing_stop()
@@ -8456,7 +8507,7 @@ class GateSessionManager:
                 fresh = self.store.get_request(req.id) or req
                 saved_session = (fresh.status or {}).get("session_id") or status.get("session_id")
                 return await self.execute(fresh, notify=notify,
-                                          continuation=next_prompt if saved_session else "",
+                                          continuation=next_prompt,
                                           resume_session=saved_session)
         if status.get("outcome") == "held" and not req.schedule_id:
             # The run's message to someone else is held for the owner's yes and he has been

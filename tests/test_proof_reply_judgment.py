@@ -106,7 +106,7 @@ def test_a_question_on_a_proof_photo_is_not_a_comment_and_starts_a_run_with_the_
     item = the_item(env)
     assert item["comments"] == [] and item["reviews"] == [] and item["status"] == "open"
     said = [t for _c, t, _m, _meta in out]
-    assert not any(t.startswith(("Noted", "Kept with the proof")) for t in said)
+    assert not any(t.startswith(("Noted", "Saved")) for t in said)
     # The judgment saw his words alone, with the proof it is about.
     assert env.m.answer_judge.calls == [{"message": QUESTION, "caption": CAPTION, "shows": ABOUT}]
     # A normal turn answered it, and its run has the proof's whole record first.
@@ -145,7 +145,7 @@ def test_feedback_on_a_proof_photo_is_kept_as_his_words_only(env):
     assert SERVER_PATH not in stored and "THE MESSAGE THIS REPLIES TO" not in stored
     outbox = json.loads(env.m.store.get_outbox(item["outbox_id"])["meta_json"])
     assert outbox["proof_review"]["comments"] == [FEEDBACK]
-    assert [t for _c, t, _m, _meta in out] == [f"Kept with the proof for {WORK}; not delivered to it yet."]
+    assert [t for _c, t, _m, _meta in out] == [f"Saved for {WORK}. It has not reached it yet."]
 
 
 # --- after a Comment tap, his next reply is the comment ----------------------------------------------
@@ -196,7 +196,7 @@ def test_the_run_can_keep_his_message_as_the_comment_itself(env):
                                      state="approved", task_id=int(env.m.store.create_task("Checkout", [])["id"]))
     env.m._asked_by_owner = lambda r: True
     line = asyncio.run(proofreview.run_comment({"proof": token}, env.m, req))
-    assert line == f"Kept with the proof for {WORK}; not delivered to it yet."
+    assert line == f"Saved for {WORK}. It has not reached it yet."
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == [FEEDBACK] and item["reviews"][0]["words"] == FEEDBACK
     # Kept once; never someone else's run, never an unknown proof.
@@ -245,16 +245,16 @@ def test_the_acknowledgment_says_what_happened_to_his_words(env):
     send(env)
     out = reply_on_photo(env, FEEDBACK)
     assert [t for _c, t, _m, _meta in out] == [
-        "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."]
+        "Saved, but no record says who sent this, so it has nowhere to go yet."]
     req = blatbot_request(env)
     send(env, **{"from": {"request_id": req.id}})
     env.m.execute = AsyncMock()
     out = reply_on_photo(env, FEEDBACK)
-    assert [t for _c, t, _m, _meta in out] == ["Kept with the proof and passed to its task."]
+    assert [t for _c, t, _m, _meta in out] == ["Saved, and the work on this has it now."]
     # A proof a Claude Code session sent (its id and machine named) goes back to that session by itself.
     send(env, **{"from": {"session": "deck build", "session_id": "a1b2c3d4e5", "host": "laptop"}})
     out = reply_on_photo(env, FEEDBACK)
-    assert [t for _c, t, _m, _meta in out] == [f"Kept with the proof and on its way to {WORK}; not delivered yet."]
+    assert [t for _c, t, _m, _meta in out] == [f"Saved, and being passed to {WORK} now."]
     assert not any(t == "Noted." for _c, t, _m, _meta in env.sent)
 
 
@@ -287,7 +287,7 @@ def test_feedback_typed_right_after_a_proof_is_a_comment_on_that_proof(run_env):
     assert [c["text"] for c in item["comments"]] == [ANIMATION]
     assert item["reviews"][-1]["verdict"] == "comment" and item["reviews"][-1]["words"] == ANIMATION
     assert env.m.answer_judge.calls == [{"message": ANIMATION, "caption": CAPTION, "shows": ABOUT, "threaded": False}]
-    assert [t for _c, t, _m, _meta in out] == [f"Kept with the proof and on its way to {WORK}; not delivered yet."]
+    assert [t for _c, t, _m, _meta in out] == [f"Saved, and being passed to {WORK} now."]
     # Not linked to the older task that shares a word: no turn, no new request.
     assert env.routed == [] and len(requests(env)) == before
 

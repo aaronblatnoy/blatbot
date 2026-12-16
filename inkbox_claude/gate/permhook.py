@@ -599,7 +599,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                     "back on the surface they wrote from.", "requester")
         return "deny", "Do not message the requester; the gateway delivers your result. Put the answer in your final status and stop.", "requester"
     if name == "mcp__host__request_access":
-        if int((req.status or {}).get("access_ask_count") or 0) >= 2:
+        if int((req.status or {}).get("access_ask_count") or 0) >= 2 and not owner_own(req, manager, from_owner):
             return "deny", "You have already asked twice; finish with what you have.", "access"
         choices = hosttools.access_choices(req, bool(from_owner) or hosttools.owner_asked_request(manager, req))
         names = args.get("access")
@@ -611,10 +611,10 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return "deny", hosttools.NO_SUCH_ACCESS, "access"
         if not str(args.get("why") or "").strip():
             return "deny", "Say in one sentence why this task needs that access.", "access"
-        # An access ask always ends the run here. What this person's role and their own
-        # grants already cover is given at once and the same session continues with those
-        # tools loaded; only what is left over goes to the owner (manager.handle_access_ask).
-        # Granting inside the run would hand over tools whose servers this run never loaded.
+        if owner_own(req, manager, from_owner):
+            from .knowledge import chat_is_group, is_vault_scope
+            if not any(is_vault_scope(n) and chat_is_group(manager.store, req.chat_id) for n in names):
+                return "allow", "", ""
         return "defer", "Checking this access before continuing.", "access"
     return decide_step(req, name, args, from_owner=from_owner, protected=protected, manager=manager,
                        confirm_sends=confirm_sends, owner_handle=owner_handle)

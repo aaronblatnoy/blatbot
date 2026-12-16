@@ -25,7 +25,7 @@ CAPTION = "Checkout page, desktop and phone"
 DELIVERABLE = "SHOP 2. Checkout"
 BOX = "Payment form"
 # What he is told after his words on a proof that names no sender are kept (never a bare "Noted.").
-NOBODY = "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."
+NOBODY = "Saved, but no record says who sent this, so it has nowhere to go yet."
 
 
 # --- a checklist bot that is not Telegram ---------------------------------------------------------

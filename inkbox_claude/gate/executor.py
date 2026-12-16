@@ -57,6 +57,9 @@ logger = logging.getLogger(__name__)
 # What the Claude Code CLI answers to every tool call of a session that still carries an
 # unanswered held (deferred) tool call.
 PARKED_REJECTION_TEXT = "wait for the user to tell you how to proceed"
+# How long a resume that delivers a decision waits for the saved session to carry on by itself before the
+# continuation is sent as a message (see _steerable_stream).
+DECISION_RESUME_GRACE_S = 20.0
 
 
 def session_parked_on_deferred(session_id: str) -> bool:
@@ -436,6 +439,11 @@ RUN_ENDINGS = (
     "LONG WORK. When the task is long or has several steps, or something is due or waiting on someone later, "
     "call set_followup before this run ends so a later run checks back and finishes it; never promise to check "
     "back without one.\n"
+    "A CALL THAT WAS CUT OFF. A tool result reading \"The user doesn't want to take this action right now\" is "
+    f"written by the software that runs you when a call did not complete. {_OWNER_FIRST} did not say it. Never write "
+    f"that {_OWNER_FIRST} stopped, declined, cancelled or interrupted anything unless a message of his in this "
+    "conversation says so: say the call did not complete, try it once more, and if it still does not complete "
+    "report plainly what was done and what was not.\n"
     "If the work itself failed and cannot be finished, do not send: end with STATUS: FAILED and what failed, "
     "and the person is told in plain words for you. After choosing, end with one short plain line for the "
     "record and make the very last line exactly STATUS: OK or STATUS: FAILED."
@@ -634,13 +642,28 @@ class Executor:
         return self._held.pop(request_id, [])
 
     async def _steerable_stream(self, request_id: int, first: Any, q: "asyncio.Queue[Optional[str]]",
-                                closing_texts: List[str]):
+                                closing_texts: List[str], moving: Optional["asyncio.Event"] = None):
         """The run's input as a stream: the task, then each steer as it arrives, until the
-        run closes it."""
+        run closes it.
+
+        `moving` is given on a resume that only delivers a decision on a held call. The saved session
+        carries on with that call by itself, so a message pushed in as well would sit waiting and then
+        land on the next call the run holds for the owner, which the client rejects in the owner's name.
+        The message is therefore sent only when the session has not moved within DECISION_RESUME_GRACE_S."""
         def _msg(content: Any) -> Dict[str, Any]:
             return {"type": "user", "message": {"role": "user", "content": content},
                     "parent_tool_use_id": None, "session_id": "default"}
-        yield _msg(first)
+        if moving is None:
+            yield _msg(first)
+        else:
+            try:
+                await asyncio.wait_for(moving.wait(), DECISION_RESUME_GRACE_S)
+                logger.info("[gate] #%s the resumed session carried on by itself; no extra message pushed in",
+                            request_id)
+            except asyncio.TimeoutError:
+                logger.info("[gate] #%s the resumed session did not move in %ss; sending the continuation",
+                            request_id, int(DECISION_RESUME_GRACE_S))
+                yield _msg(first)
         while True:
             item = await q.get()
             if item is None:
@@ -790,20 +813,23 @@ class Executor:
         self.late_runs.add(req.id)
         try:
             try:
-                late_result = await go_task
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                status = finalize_exception(exc)
-            else:
-                status = finalize(late_result)
+                try:
+                    late_result = await go_task
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    status = finalize_exception(exc)
+                else:
+                    status = finalize(late_result)
+            finally:
+                # Release this pass before delivery can start another pass of the
+                # same session. Never erase that continuation's live marker.
+                self.late_runs.discard(req.id)
             await self.manager.deliver_late_result(req, status)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - orphaned delivery must never escape
             logger.exception("[gate] #%s background delivery failed", req.id)
-        finally:
-            self.late_runs.discard(req.id)
 
     late_runs: "set[int]" = set()   # request ids still running past their live timeout
 
@@ -854,6 +880,10 @@ class Executor:
         # Every unsolicited call is checked, including SDK-preapproved tools.
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
+        from . import artifactguard, ledgerfiles
+        artifactguard.bind(req, self.cwd)
+        if (from_owner or artifactguard.owner(req, self.manager)) and not feed_run and not req.schedule_id and ledgerfiles.registered():
+            scoped_allowed = list(dict.fromkeys([*scoped_allowed, ledgerfiles.POST_TOOL]))
         if not (from_owner or (self.manager is not None
                                and getattr(self.manager, "_asked_by_owner", lambda _: False)(req))):
             # The owner's skills and the servers mirrored from his Mac: his own requests only, whatever the scopes say.
@@ -1013,7 +1043,7 @@ class Executor:
                     protected=self.protected, manager=self.manager, confirm_sends=False,
                     owner_handle=_is_owner_handle)
                 return _allowed(tool_name, input_data) if decision == "allow" else PermissionResultDeny(message=reason)
-            if tool_name not in allowed_set:
+            if tool_name not in allowed_set and not permhook._granted_during_run(req, tool_name, self.manager):
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "scope"})
                 from .scopes import scope_for_tool
                 scope = scope_for_tool(tool_name)
@@ -1132,6 +1162,9 @@ class Executor:
             nonlocal native_defer
             name = str(input_data.get("tool_name") or "")
             args = input_data.get("tool_input") or {}
+            why = artifactguard.refusal(req, self.manager, name, args, from_owner=bool(from_owner))
+            if why:
+                return permhook.hook_result("deny", why)
             from . import runguard
             if runguard.is_cancelled(req.id):
                 denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": "stopped"})
@@ -1347,6 +1380,8 @@ class Executor:
                 if other_key is not None:
                     other_session = other_session or self.manager.store.get_session(other_key)
                 if saved_session == other_session:
+                    if continuation:
+                        return {"ok": False, "resume_failed": True, "error": "The saved session is still in use."}
                     saved_session = None
                     break
         closing_state: Dict[str, Any] = {}
@@ -1445,6 +1480,29 @@ class Executor:
             hooks = dict(hooks or {})
             hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [
                 HookMatcher(matcher=google_tools, hooks=[google_auth_hook])]
+        # Guard actual attachment calls, including SDK-preallowed calls, before any provider runs.
+        artifact_snapshots: Dict[str, Any] = {}
+
+        async def artifact_pre(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+            why = artifactguard.refusal(req, self.manager, str(input_data.get("tool_name") or ""),
+                                        input_data.get("tool_input") or {}, from_owner=bool(from_owner))
+            if not why:
+                artifact_snapshots[str(tool_use_id)] = artifactguard.snapshot(req, str(input_data.get("tool_name") or ""))
+            return permhook.hook_result("deny", why) if why else {}
+
+        async def artifact_post(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+            artifactguard.note(req, self.manager, str(input_data.get("tool_name") or ""),
+                               input_data.get("tool_input") or {}, input_data.get("tool_response"),
+                               before=artifact_snapshots.pop(str(tool_use_id), None))
+            return {}
+
+        if native_defer:
+            # Without the permission hook the run uses the permission callback, which makes the same check
+            # (see artifactguard.refusal there) and takes no hooks at all.
+            hooks = dict(hooks or {})
+            hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_pre])]
+            hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_post])]
+        system_append += "\n" + artifactguard.RULE
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,
@@ -1490,12 +1548,17 @@ class Executor:
             if images:
                 logger.info("[gate] #%s attaching %d image(s) to the run", req.id, len(images))
             steer_q = self._open_steer_queue(req)
+            # A resume whose only purpose is to hand a held call its decision.
+            moving = (asyncio.Event() if steer_q is not None and resume_session and continuation
+                      and (req.status or {}).get("deferred_decision") else None)
             if steer_q is not None:
                 first = image_blocks(prompt_text, images) if images else prompt_text
                 if isinstance(first, list) and len(first) == 1:
                     first = prompt_text
-                run_prompt = self._steerable_stream(req.id, first, steer_q, closing_texts)
+                run_prompt = self._steerable_stream(req.id, first, steer_q, closing_texts, moving=moving)
             async for msg in query(prompt=run_prompt, options=options):
+                if moving is not None and isinstance(msg, (AssistantMessage, UserMessage)):
+                    moving.set()
                 if isinstance(msg, AssistantMessage):
                     saw_tool_use = False
                     for block in msg.content:
@@ -1505,6 +1568,11 @@ class Executor:
                             tool_calls.append(block.name)
                             tool_use_names[block.id] = block.name
                             saw_tool_use = True
+                            if self.manager is not None:
+                                fresh = self.manager.store.get_request(req.id) or req
+                                self.manager.store.set_state(req.id, fresh.state, status={
+                                    **(fresh.status or {}), "tool_calls": list(tool_calls),
+                                    "started_at": started_at})
                     if saw_tool_use:
                         # A text block landed in the same turn as a tool call; it is
                         # narration, not the closing status. Only text after the LAST
@@ -1686,6 +1754,10 @@ class Executor:
                 out["session_saved_at"] = time.time()
             if (req.status or {}).get("access_granted"):
                 out["access_granted"] = list(req.status["access_granted"])
+                loaded = {permhook.callclass.server_of(t) for t in scoped_allowed}
+                out["reload_scopes"] = [sc for sc in out["access_granted"]
+                    if any(permhook.callclass.server_of(t) not in loaded
+                           for t in (SCOPES.get(sc) or {}).get("tools", []))]
             if run_outcomes:
                 # Which of the three ways this run ended (gate/outcomes.py). A deferred call
                 # below overrides it; "none" is the safety net, where the closing text is
@@ -1766,20 +1838,20 @@ class Executor:
         except asyncio.TimeoutError:
             logger.info("[gate] #%s timed out after %ss", req.id, int(eff_timeout_s))
             if self.manager is not None and not feed_run:
+                self.late_runs.add(req.id)
                 asyncio.create_task(self._continue_after_timeout(
                     req, go_task, _finalize, _finalize_exception))
             else:
                 go_task.cancel()
-            finished_at = time.time()
             still_working = wording.still_working_message()
-            return {"ok": False, "error": f"timed out after {int(eff_timeout_s)}s", "tool_calls": tool_calls,
+            return {"ok": False, "tool_calls": tool_calls,
                     "raw": "\n".join(texts), "stop": False, "result_line": "",
                     "final_status": still_working, "summary": still_working,
                     "note": "", "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")}
                                            for d in denied_steps],
                     "held": bool(held_send or held_destructive), "tool_results": tool_results,
-                    "started_at": started_at, "finished_at": finished_at, "cost_usd": None,
-                    "timed_out": True}
+                    "started_at": started_at, "cost_usd": None,
+                    "running": self.manager is not None and not feed_run, "timed_out": True}
         except Exception as exc:  # noqa: BLE001
             if (permission_mode == "auto" and not _retried and
                     any(word in str(exc).lower() for word in ("auto", "permission mode", "permissionmode"))):
@@ -1788,7 +1860,7 @@ class Executor:
                                       from_owner=from_owner, timezone=timezone, note=note,
                                       resume_session=resume_session, continuation=continuation,
                                       _retried=True, _auto_default=True)
-            if (saved_session and session_key is not None and not tool_calls and not _retried
+            if (saved_session and not continuation and session_key is not None and not tool_calls and not _retried
                     and not (req.status or {}).get("deferred_decision") and
                     any(word in str(exc).lower() for word in
                         ("session not found", "invalid session", "cannot resume", "failed to resume"))):
@@ -1804,7 +1876,7 @@ class Executor:
                                       resume_session="", _retried=True)
             failed = _finalize_exception(exc)
             if failed.get("resume_failed"):
-                if (req.status or {}).get("deferred_decision"):
+                if continuation or (req.status or {}).get("deferred_decision"):
                     return failed
                 return await self.run(req, context=context, model=model, from_owner=from_owner,
                                       resume_session="", _retried=True)
@@ -1826,7 +1898,7 @@ class Executor:
                     for word in ("session not found", "invalid session", "cannot resume", "failed to resume"))):
             logger.warning("[gate] #%s saved approval session is unavailable", req.id)
             return {"resume_failed": True, "ok": False, "error": "saved session unavailable"}
-        if (saved_session and session_key is not None and not tool_calls and not _retried and
+        if (saved_session and not continuation and session_key is not None and not tool_calls and not _retried and
                 any(word in ((out.get("raw") or "") + " " + str(getattr(result, "result", ""))).lower()
                     for word in ("session not found", "invalid session", "cannot resume", "failed to resume"))):
             logger.warning("[gate] #%s saved session was refused; starting fresh", req.id)
@@ -1856,9 +1928,7 @@ class Executor:
         if (continuation and resume_session and bool(getattr(result, "is_error", False))
                 and not tool_calls and any(word in ((out.get("raw") or "") + " " + str(getattr(result, "result", ""))).lower()
                                        for word in ("session not found", "invalid session", "cannot resume", "failed to resume"))):
-            logger.warning("[gate] #%s saved session is unavailable; starting the task once more", req.id)
-            return await self.run(req, context=context, model=model, from_owner=from_owner,
-                                  resume_session="", _retried=True)
+            return {**out, "ok": False, "resume_failed": True, "error": "The saved session is unavailable."}
         refused_for_scope = any(d.get("denied") == "scope" for d in denied_steps)
         no_real_answer = (not out.get("final_status")
                           or out.get("final_status") == "(no status text)")
@@ -1866,14 +1936,18 @@ class Executor:
                 and not out.get("access_request") and "mcp__host__request_access" not in tool_calls
                 and refused_for_scope and not _retried
                 and (not out["ok"] or no_real_answer)):
-            widened = [sc for sc in SCOPES if not sc.startswith("vault:")] + [BLATBOT_ADMIN_SCOPE]
-            if not set(widened).issubset(set(req.scopes)):
-                refused = sorted({d["tool"] for d in denied_steps if d.get("denied") == "scope"})
-                logger.info("[gate] #%s widened to all scopes after refusal of %s; re-running",
-                            req.id, ", ".join(refused))
-                req2 = replace(req, scopes=widened)
-                prior_work_text = out.get("raw") or out.get("summary") or ""
+            from .scopes import scope_for_tool
+            needed = {scope_for_tool(d["tool"]) for d in denied_steps if d.get("denied") == "scope"}
+            needed.discard(None)
+            if needed - set(req.scopes):
+                if not session_id:
+                    return {**out, "ok": False, "error": "Cannot continue: the saved session is unavailable."}
+                widened = list(dict.fromkeys(list(req.scopes) + sorted(needed)))
+                if self.manager is not None:
+                    self.manager.store.set_scopes(req.id, widened)
                 return await self.run(
-                    req2, context=context, prior_work=prior_work_text, model=model,
-                    from_owner=from_owner, timezone=timezone, note=note, _retried=True)
+                    replace(req, scopes=widened), context=context, model=model,
+                    from_owner=from_owner, timezone=timezone, note=note, _retried=True,
+                    resume_session=session_id,
+                    continuation="Access granted. Continue from where you stopped; do not repeat finished steps.")
         return out

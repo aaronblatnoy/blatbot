@@ -33,7 +33,7 @@
       "count": 2
     },
     "inkbox_claude/gate/ledgerfiles.py::post -> mod.send_document": {
-      "body": "0a2800cde396422934ae2ad3639a10b43b78807665d7987006f13605653263c7",
+      "body": "7ede1e97dc4575f37771a0bb50550de4e35dc7180e934f7d8e42bf371b0be9e6",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._edit_owner_message -> .telegram.edit_message": {
@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "21e525c92b5ab26686dbcfd08544e2d7e15b7399ae893c0abfb8ad4f594e1517",
+      "body": "f5e760d4d06d607eddf4bdc22234523563a10086e2deb245ea2f46b669ba440e",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
@@ -579,7 +579,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._owner_scopes -> picker.judge_scopes_tree": {
-      "body": "42ce4dda22b25b4a3cf70bd868877e8484b3c0fcef22e7ec174be71f7eaf213a",
+      "body": "9107c60f061e5d49e266742db0324f4ec39c1e263c1c14fe903d5b0f4dc5c446",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._plan_query_safely -> self.m.router.plan_query": {

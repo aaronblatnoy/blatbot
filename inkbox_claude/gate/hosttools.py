@@ -104,7 +104,7 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
             from .scopes import LABELS
             labels = [LABELS.get(str(n), str(n)) for n in args.get("access") or []]
             return "Access granted: " + ", ".join(labels) + ". Continue."
-        if int(status.get("access_ask_count") or 0) >= 2:
+        if int(status.get("access_ask_count") or 0) >= 2 and not owner_asked_request(manager, fresh):
             manager.task_note(request, "rejected", "A third access request was refused; this task may ask only twice.")
             return "You have already asked twice; finish with what you have."
         if status.get("access_request"):
@@ -126,7 +126,7 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
         why = " ".join(str(args.get("why") or "").replace("—", ", ").split())[:500].strip()
         if not why:
             return "Say in one sentence why this task needs that access."
-        if get("GATE_NATIVE_DEFER"):
+        if get("GATE_NATIVE_DEFER") or owner_asked_request(manager, fresh):
             try:
                 from .scopes import EXPLICIT_ONLY_SCOPES
                 session = manager.get(request.chat_id)
@@ -142,7 +142,7 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
                         or (owner and n not in EXPLICIT_ONLY_SCOPES)) for n in names):
                     manager.store.set_scopes(request.id, list(fresh.scopes) + names)
                     status["access_ask_count"] = int(status.get("access_ask_count") or 0) + 1
-                    status["access_granted"] = names
+                    status["access_granted"] = list(dict.fromkeys(list(status.get("access_granted") or []) + names))
                     manager.store.set_state(request.id, "running", status=status)
                     request.status = status
                     request.scopes = list(dict.fromkeys(list(request.scopes) + names))

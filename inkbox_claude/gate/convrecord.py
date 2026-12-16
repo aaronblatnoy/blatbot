@@ -88,6 +88,7 @@ class Record:
     open_asks: List[Dict[str, Any]] = field(default_factory=list)
     proof_questions: List[Dict[str, Any]] = field(default_factory=list)   # a proof's "what is your comment" waiting
     running: List[Dict[str, Any]] = field(default_factory=list)
+    requests: List[Dict[str, Any]] = field(default_factory=list)
     tasks: List[Dict[str, Any]] = field(default_factory=list)
     inbox: List[Dict[str, Any]] = field(default_factory=list)
     sent_views: Tuple[str, str, str] = ("", "", "")   # sentcontext's views of the same read, for the run's prompt
@@ -152,7 +153,7 @@ class Record:
         return head + "\n" + "\n\n".join(drawn)
 
     def _render_state(self) -> str:
-        out: List[str] = []
+        out: List[str] = [render_requests(self.requests)] if self.requests else []
         if self.open_asks or self.proof_questions:
             out.append("=== OPEN: waiting on him now (newest first) ===")
         for q in self.proof_questions:
@@ -477,7 +478,7 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
         lines = []
         if e.get("media"):
             lines.append(f"caption: {e['words']}" if e.get("words") else "caption: (none)")
-            if e.get("shows"):
+            if e.get("shows") and f"shows: {e['shows']}" not in (e.get("proof") or []):
                 lines.append(f"shows: {e['shows']}")
             lines += sentcontext.review_lines(e.get("_meta") or {}, now)
         lines += list(e.get("proof") or [])
@@ -587,6 +588,8 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
 
     chats = _owner_chats(session)
     _open_asks(rec, store, chats, here_targets, open_rids)
+    rec.requests = request_states(session, [i.request_id for i in rec.here if i.request_id]
+                                  + [a["request_id"] for a in rec.open_asks])
     _running(rec, store, chats)
     _tasks(rec, store, str(session.record_id))
     _inbox(rec, store, str(session.record_id), (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids") or [])
@@ -709,3 +712,93 @@ def summary(rec: Record) -> Dict[str, Any]:
     return {"here": len(rec.here), "background": len(rec.background), "open": len(rec.open_asks) + len(rec.proof_questions),
             "running": len(rec.running), "tasks": len(rec.tasks), "inbox": len(rec.inbox),
             "reply": rec.replied is not None, **rec.sources}
+
+
+def request_states(session: Any, referenced: Optional[List[int]] = None) -> List[Dict[str, Any]]:
+    """Recent request evidence, plus older cards explicitly present in this conversation."""
+    store = session.m.store
+    chats = set(_owner_chats(session))
+    rows = {r.id: r for r in store.recent_requests(limit=100) if r.chat_id in chats}
+    for rid in referenced or []:
+        req = store.get_request(rid)
+        if req is not None:
+            rows[req.id] = req
+    return [{"id": r.id, "name": r.summary, "state": r.state,
+             "created": r.created_at, "updated": r.updated_at,
+             "started": (r.status or {}).get("started_at"),
+             "finished": (r.status or {}).get("finished_at"),
+             "stopped": (r.status or {}).get("cancelled_at") if (r.status or {}).get("cancelled") else None,
+             "evidence": r.state in ("done", "drafted") or
+             any(t.get("ok") for t in (r.status or {}).get("tool_results", [])) or
+             bool((r.status or {}).get("sends"))}
+            for r in rows.values()]
+
+
+def render_requests(rows: List[Dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    return ("=== REQUEST STATES (recorded facts; a pending card is not completed work) ===\n" +
+            "\n".join(f"R{r['id']} · {r['name']} · {r['state']} · created {r['created']} · "
+                      f"updated {r['updated']} · started {r['started'] or 'not recorded'} · "
+                      f"finished {r['finished'] or 'not recorded'} · "
+                      f"completion evidence: {'yes' if r['evidence'] else 'none'}" for r in rows))
+
+
+_COMPLETED = re.compile(r"\b(?:(?:is|are|was|were|has been|have been)\s+(?:already\s+)?"
+                        r"(?:done|finished|completed|sent|created|saved)|"
+                        r"(?:I|we|I've|we've)\s+(?:have\s+)?(?:already\s+)?"
+                        r"(?:finished|completed|sent|created|saved))\b", re.I)
+
+
+def truthful_reply(text: str, rows: List[Dict[str, Any]]) -> str:
+    """Correct only explicit completion claims naming an item without completion evidence."""
+    parts = re.split(r"(?<=[.!?])\s+|\n", text)
+    for i, sentence in enumerate(parts):
+        if not _COMPLETED.search(sentence) or sentence.rstrip().endswith("?"):
+            continue
+        for r in rows:
+            name = str(r['name'] or '').strip()
+            named = (len(name) >= 4 and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", sentence, re.I))
+            if not named and not re.search(r"(?:#|\bR)" + str(r['id']) + r"\b", sentence):
+                continue
+            if r['evidence']:
+                continue
+            state = r['state']
+            detail = "pending; it has not run" if state in ("pending", "approved", "suggested") and not r['started'] else state
+            parts[i] = f"{name or 'That request'} is {detail}."
+            break
+    return no_false_stop(" ".join(parts) if parts != re.split(r"(?<=[.!?])\s+|\n", text) else text, rows)
+
+
+# "Stopped as instructed." at the start of a line or sentence, and "... before you stopped the run": the two ways a
+# run words a stop it believes the owner ordered. Only the run, task, request or work itself: "I stopped the
+# server as you asked" is about something else and is left alone.
+_STOP_PREFIX = re.compile(
+    r"(^[ \t]*(?:[\u2022*-][ \t]+)?|(?<=[.!?]\s))(?:I(?:'ve| have)?\s+)?(?:stopped|halted|paused|cancell?ed)"
+    r"(?:\s+(?:here|the (?:run|task|work|request)))?,?\s+as\s+(?:you\s+)?"
+    r"(?:instructed|asked|requested|told|directed)(?:\s+me)?(?:\s+to)?[ \t]*(?:[.!:;,]|[\u2014\u2013-])?[ \t]*(\w)?",
+    re.I | re.M)
+_YOU_STOPPED = re.compile(
+    r",?\s*\b(?:before|after|when|once|because|since|as|until)\s+you\s+"
+    r"(?:stopped|cancell?ed|interrupted|halted|declined|rejected|paused)\s+"
+    r"(?:(?:the|this|that)\s+(?:run|task|request|work)|me)\b", re.I)
+RECENT_STOP_S = 1800
+
+
+def no_false_stop(text: str, rows: List[Dict[str, Any]]) -> str:
+    """A reply may say the owner stopped the work only when the record shows he did.
+
+    A call that is cut off comes back to the run with the client's stock words ("The user doesn't want to take
+    this action right now"), and a run can take that for the owner's order and report "Stopped as instructed".
+    When no request of his was stopped by him in the last half hour, that claim is taken out and the rest of
+    the reply (what was done, what was not) stands."""
+    now = time.time()
+    if any(r.get("stopped") and now - float(r["stopped"]) < RECENT_STOP_S for r in rows):
+        return text
+    out = _STOP_PREFIX.sub(lambda m: m.group(1) + (m.group(2) or "").upper(), text)
+    out = _YOU_STOPPED.sub("", out)
+    if out == text:
+        return text
+    lines = [ln for ln in out.split("\n") if ln.strip() not in ("\u2022", "*", "-")]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return out or text

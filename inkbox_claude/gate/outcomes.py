@@ -592,6 +592,10 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         dest = resolve(manager, request, args.get("to"), args.get("surface"))
     except ValueError as exc:
         return str(exc)
+    from . import artifactguard
+    refusal = artifactguard.refusal(request, manager, "mcp__host__send_message", args)
+    if refusal:
+        return refusal
     if feed_run and not confirmed:
         if not dest["owner"] or dest["mode"] == "email" or args.get("images") or args.get("files"):
             return f"Feed runs may send only one short text to {_OWNER_FIRST}."
@@ -757,6 +761,7 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
                                             "target": dest["target"], "text": text[:600]})
     logger.info("[outcomes] #%s sent to %s%s", request.id, describe(dest),
                 " (the person who asked)" if dest["requester"] else "")
+    artifactguard.note(request, manager, "mcp__host__send_message", args, {"ok": True})
     if held:
         return f"Queued for {describe(dest)}; it goes out shortly with the next messages."
     return f"Sent to {describe(dest)}."

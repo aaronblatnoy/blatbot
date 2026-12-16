@@ -93,9 +93,12 @@ POST_DESCRIPTION = (
     "POST A STORED FILE (the original document, PDF, deck, photo) into this chat, the one the request came "
     "from. Use it when someone asks to send, share, circulate, forward, resend or post a file that was "
     "posted in the team's chats. Give the stored_name search_stored_files printed. It can post only here.")
-POST_SCHEMA = {"type": "object", "required": ["stored_name"], "properties": {
+POST_SCHEMA = {"type": "object", "properties": {
     "stored_name": {"type": "string", "description": "the stored_name from search_stored_files"},
-}}
+    "path": {"type": "string", "description": "a file held in this run's working area"},
+    "caption": {"type": "string", "description": "caption to send with the file"},
+}, "oneOf": [{"required": ["stored_name"]}, {"required": ["path"]}], "additionalProperties": False}
+
 
 PURPOSE = {
     SEARCH_TOOL: "FIND A FILE POSTED IN THE TEAM'S CHATS (a document, writeup, debrief, deck, PDF, transcript, "
@@ -153,7 +156,8 @@ STORE_GUIDANCE = (
 
 
 def guidance() -> str:
-    return GUIDANCE if ledger_mode() else STORE_GUIDANCE
+    from .artifactguard import RULE
+    return (GUIDANCE if ledger_mode() else STORE_GUIDANCE) + "\n" + RULE
 
 
 # Words that name a kind of document: asking for one also matches the others.
@@ -459,7 +463,7 @@ def _request_chat(manager: Any, request: Any) -> Optional[str]:
 
 
 async def post(args: Dict[str, Any], manager: Any, request: Any) -> str:
-    if not ledger_mode():
+    if args.get("path") or not ledger_mode():
         return await _post_from_store(args, manager, request)
     from .. import teamledger
     if not teamledger.files_enabled():
@@ -489,26 +493,63 @@ async def _post_from_store(args: Dict[str, Any], manager: Any, request: Any) -> 
     media directory's file names never go out."""
     import shutil
     from .. import filestore
-    if not filestore.enabled():
+    if not filestore.enabled() and not ledger_mode():
         return "Posting stored files is off."
     if manager is None or request is None or getattr(request, "schedule_id", None):
         return "This request did not come from a chat, so there is nowhere to post the file."
-    mod = _lib()
-    stored = _resolve(mod, str(args.get("stored_name") or ""), manager, request)
-    if not stored:
-        return "No stored file by that name. Use the stored_name search_stored_files printed."
-    ent = mod.load_index()[stored]
-    name = ent.get("original_name") or stored
-    from . import outcomes
+    from . import artifactguard, outcomes, replyfiles
+    if args.get("path") and args.get("stored_name"):
+        return "Give path or stored_name, not both."
     try:
         dest = outcomes._to_requester(manager, request, None)
     except Exception:  # noqa: BLE001
         dest = None
     if not dest or not dest.get("requester"):
         return "This request did not come from a chat, so there is nowhere to post the file."
-    src = _path(mod, stored, ent)
+    if args.get("path"):
+        if not artifactguard.owner(request, manager):
+            return "Local file posting is only available for the owner's own request."
+        src = artifactguard.own_path(request, str(args["path"]))
+        if not src:
+            return "That path is outside this run's working area and recorded output files."
+        name = os.path.basename(src)
+        stored = None
+    else:
+        mod = _lib()
+        stored = _resolve(mod, str(args.get("stored_name") or ""), manager, request)
+        if not stored:
+            return "No stored file by that name. Use the stored_name search_stored_files printed."
+        ent = mod.load_index()[stored]
+        name = ent.get("original_name") or stored
+        src = _path(mod, stored, ent)
     if not os.path.isfile(src):
-        return f"The original of {name} is no longer on disk."
+        return f"The original of {name} is no longer on disk or is not a regular file."
+    caption = str(args.get("caption") or name)
+    reason = artifactguard.refusal(request, manager, POST_TOOL, {"path": src, "caption": caption})
+    if reason:
+        return reason
+    kind = replyfiles.kind_of_path(name)
+    # Telegram's playable-video endpoint accepts MP4; other video containers go as documents.
+    if dest["mode"] == "telegram" and kind == "clip" and not name.lower().endswith(".mp4"):
+        kind = "file"
+    if dest["mode"] == "telegram" and kind == "photo" and not name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+        kind = "file"
+    limits = {"telegram": 10 if kind == "photo" else 50, "email": 20, "imessage": 100,
+              "sms": 5, "whatsapp": 5 if kind == "photo" else 16 if kind == "clip" else 100}
+    limit = limits.get(dest["mode"])
+    if limit is None:
+        return f"File delivery is not supported on {dest['mode']}."
+    if os.path.getsize(src) > limit * 1024 * 1024:
+        return f"Cannot post {name}: exceeds the {limit} MB {dest['mode']} attachment limit."
+    if not stored:
+        try:
+            stored = filestore.add(path=src, original_name=name, channel=dest["mode"],
+                                   chat_id=request.chat_id, copy_into_store=True)
+        except OSError:
+            return f"Could not store {name} for delivery."
+        if not stored:
+            return f"Could not store {name} for delivery."
+        src = filestore.file_path(stored)
     outdir = os.path.join(filestore.store_dir(), "outgoing", stored)
     out = os.path.join(outdir, filestore.safe_name(name))
     try:
@@ -518,12 +559,13 @@ async def _post_from_store(args: Dict[str, Any], manager: Any, request: Any) -> 
     except OSError as exc:
         return f"Could not prepare {name} to post ({type(exc).__name__})."
     meta = dict(dest.get("meta") or {})
-    meta["generated_images"] = [out]
+    meta["photo_caption"] = True
+    meta[{"photo": "generated_images", "clip": "generated_videos"}.get(kind, "generated_files")] = [out]
     if dest.get("mode") == "email":
         meta.setdefault("subject", name)
     from .manager import HELD_FOR_OWNER
     try:
-        result = await manager.send(dest["target"], name, dest["mode"], meta, chat_id=dest["record"],
+        result = await manager.send(dest["target"], caption, dest["mode"], meta, chat_id=dest["record"],
                                     record=False, kind="reply")
     except Exception as exc:  # noqa: BLE001
         logger.error("[ledgerfiles] post of %s failed: %s", stored, type(exc).__name__)
@@ -539,3 +581,9 @@ if not ledger_mode():
     SEARCH_DESCRIPTION, READ_DESCRIPTION, POST_DESCRIPTION = (STORE_SEARCH_DESCRIPTION, STORE_READ_DESCRIPTION,
                                                               STORE_POST_DESCRIPTION)
     PURPOSE = dict(STORE_PURPOSE)
+
+# Same one-call handoff on both stores and both execution engines.
+POST_DESCRIPTION = ("Give the owner a file with path (downloaded, captured or generated) or stored_name, "
+                    "and an optional caption, directly in this request's chat; no extra scope, approval, "
+                    "mail or other workaround is needed for his own reply.")
+PURPOSE[POST_TOOL] = POST_DESCRIPTION
