@@ -187,7 +187,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._handle_inbound -> <definition>": {
-      "body": "2793e907b64f71fa8cbcb1936cb22545f5815bc7649531f67a138ba7b7c6ea3f",
+      "body": "94590be05413455168854053a4e8bc9c5fc5f9a2bb2d5fa7e1c54406846c2c0c",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._maybe_stop_running -> <definition>": {
@@ -195,7 +195,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
-      "body": "0a2190032bd00e008522dbc445e0c9cbb4fffa85cc2e11a492c5e846fcb576fb",
+      "body": "e7ae9a136c36b7c8a2182ba530a2717da9ca9b5ec840c538d6870f6dacb90856",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
@@ -575,7 +575,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._group_plain_talk -> self.m.router.plain_talk": {
-      "body": "d0556301e49b150dbf69477b66dd002a4df4bf0754f2bbcd380fcedae7882663",
+      "body": "da75508cac152e6f60bfc7ad8f227ea7acb43428cfd2c5a5a8089ec1cde1463b",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._owner_scopes -> picker.judge_scopes_tree": {
@@ -587,7 +587,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
-      "body": "0a2190032bd00e008522dbc445e0c9cbb4fffa85cc2e11a492c5e846fcb576fb",
+      "body": "e7ae9a136c36b7c8a2182ba530a2717da9ca9b5ec840c538d6870f6dacb90856",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {
@@ -615,7 +615,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_event -> picker.judge_event": {
-      "body": "a876fa96d8d6d92117cac296c69c3c915a206a8ba349690c07b1a3ae2851d01f",
+      "body": "d5784c5ed3de71627aeb44a6678de1e3322a688c3eb5a8ab9aa8e0926c9b130d",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_knowledge -> picker.judge_vault_tree": {

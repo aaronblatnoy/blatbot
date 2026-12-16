@@ -864,6 +864,11 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         reply = ""
     if wants in ("answer", "information", "nothing"):
         if reply:
+            hold = getattr(session, "hold_answer_for_later_messages", None)
+            if hold is not None and asyncio.iscoroutinefunction(hold):
+                # A later message of his still waiting that belongs to this is taken in first, and the
+                # turn is answered again with it (raises past this step): one answer for both.
+                await hold()
             session._understand_acted = True
             await session.send_to_sender(str(d.get("reply")).strip(), role="answer")
             return f"{wants}: replied"

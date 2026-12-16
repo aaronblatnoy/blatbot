@@ -5217,6 +5217,25 @@ class Store:
                              (arrived_at, json.dumps(context), mid))
             self._db.commit()
 
+    def append_inbound_text(self, mid: int, added: str) -> None:
+        """A later message from the same sender joined the turn answering this inbound
+        message before its answer went out: kept as one message, the way the inbox keeps
+        several messages of one turn (their bodies joined by a blank line). The added words
+        go to long-term memory under the same message."""
+        from ..logredact import mask_credentials
+        added = mask_credentials(str(added or "")).strip()
+        if not mid or not added:
+            return
+        with self._lock:
+            row = self._db.execute("SELECT chat_id,mode FROM messages WHERE id=?", (int(mid),)).fetchone()
+            if row is None:
+                return
+            self._db.execute("UPDATE messages SET text=text || ? WHERE id=?", ("\n\n" + added, int(mid)))
+            self._db.commit()
+        if graphmem.enabled():
+            graphmem.record(row["chat_id"], "inbound", added, row["mode"] or "", message_id=int(mid),
+                            speaker=self.memory_speaker(row["chat_id"]))
+
     def sender_burst(self, mid: Optional[int], sender: str, chat_id: str,
                      runs: List[Request], *, arrived_at: Optional[float] = None,
                      record_id: str = "") -> Optional[Dict[str, Any]]:
@@ -6519,16 +6538,17 @@ class Store:
 
     def task_event(self, task_id: int, kind: str, text: str, *, chat_id: str = "",
                    request_id: Optional[int] = None, state: Optional[str] = None,
-                   title: Optional[str] = None) -> None:
+                   title: Optional[str] = None) -> int:
         # Whole, always. The ledger is the only record of what happened on a task, and a
         # cut here is permanent: no later reader can recover what was removed.
         text = (text or "").strip()
         now = time.time()
         with self._lock:
-            self._db.execute(
+            cur = self._db.execute(
                 "INSERT INTO task_events(task_id,kind,chat_id,request_id,text,created_at) VALUES(?,?,?,?,?,?)",
                 (task_id, kind, chat_id, request_id, text, now),
             )
+            event_id = int(cur.lastrowid)
             sets, args = ["updated_at=?"], [now]
             if state:
                 sets.append("state=?"); args.append(state)
@@ -6539,6 +6559,25 @@ class Store:
             self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
             self._db.commit()
         self.reindex_task(task_id)
+        return event_id
+
+    def rewrite_task_event(self, event_id: int, kind: str, text: str, *, state: Optional[str] = None) -> None:
+        """The same turn's ledger line, written again once later messages joined that turn: one
+        line for one piece of work, never a second line beside the first."""
+        text = (text or "").strip()
+        now = time.time()
+        with self._lock:
+            row = self._db.execute("SELECT task_id FROM task_events WHERE id=?", (int(event_id),)).fetchone()
+            if row is None:
+                return
+            self._db.execute("UPDATE task_events SET kind=?, text=? WHERE id=?", (kind, text, int(event_id)))
+            sets, args = ["updated_at=?"], [now]
+            if state:
+                sets.append("state=?"); args.append(state)
+            args.append(row["task_id"])
+            self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
+            self._db.commit()
+        self.reindex_task(int(row["task_id"]))
 
     def link_request_task(self, rid: int, task_id: int) -> None:
         with self._lock:

@@ -180,10 +180,16 @@ class Inbox:
                     events = claimed
                     newest = events[-1]
                     outcome = None
+                    meta: Dict[str, Any] = {}
                     try:
                         meta = json.loads(newest["meta_json"])
                         meta["_inbox_arrived_at"] = newest["created_at"]
                         meta["_inbox_event_ids"] = [event["id"] for event in events]
+                        # The inbox this turn is drained from: a later message from the same sender
+                        # that arrives before an inline answer goes out joins this turn instead of
+                        # getting a second answer (GateSession.hold_answer_for_later_messages). The
+                        # session claims those events and lists them in meta["_inbox_folded_ids"].
+                        meta["_inbox_lane"] = chat_id
                         body = "\n\n".join(event["body"] for event in events)
                         kind = newest.get("kind", "message")
                         if kind == "timer":
@@ -217,11 +223,11 @@ class Inbox:
                                     await session.handle_inbound(body, newest["mode"], meta)
                     except Exception as exc:
                         logger.warning("[inbox] chat %s turn failed: %s", chat_id, exc)
-                        for event in events:
-                            self.store.finish_inbox_event(event["id"], "failed", str(exc))
+                        for event_id in self._turn_event_ids(events, meta):
+                            self.store.finish_inbox_event(event_id, "failed", str(exc))
                     else:
-                        for event in events:
-                            self.store.finish_inbox_event(event["id"], "open" if outcome == "open" else "done")
+                        for event_id in self._turn_event_ids(events, meta):
+                            self.store.finish_inbox_event(event_id, "open" if outcome == "open" else "done")
         except asyncio.CancelledError:
             healthy = False
             raise
@@ -238,6 +244,20 @@ class Inbox:
                             self.wake(chat_id)
                     except Exception as exc:
                         logger.warning("[inbox] chat %s restart failed: %s", chat_id, exc)
+
+    @staticmethod
+    def _turn_event_ids(events: list, meta: Dict[str, Any]) -> list:
+        """Every event this turn handled: the ones it was started with, then any later message
+        of the same sender the session took into the same answer. All end in the same state."""
+        ids = [event["id"] for event in events]
+        for raw in (meta or {}).get("_inbox_folded_ids") or []:
+            try:
+                event_id = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if event_id not in ids:
+                ids.append(event_id)
+        return ids
 
     def recover(self) -> None:
         for event in self.store.recover_inbox_events(self.record_id_for_event):

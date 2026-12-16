@@ -62,6 +62,22 @@ CHAT_CONTEXT_TIMEOUT_S = float(os.getenv("BLATBOT_CHAT_CONTEXT_TIMEOUT_S") or 30
 _MISSING = object()
 _OUTBOX_HELD = object()
 
+# How many later messages' worth of re-answering one turn does before its answer goes out anyway.
+LATER_MESSAGE_FOLDS_MAX = 3
+
+
+class LaterMessagesJoin(BaseException):
+    """Raised just before an inline answer would go out, when later messages from the same
+    sender in the same chat are waiting in the inbox and belong to the same piece of work: the
+    answer is not sent, those messages join the turn, and the turn is answered again with them
+    (GateSession._handle_inbound). A BaseException so no `except Exception` on the way up
+    can mistake it for a failure and answer anyway."""
+
+    def __init__(self, events: List[Dict[str, Any]], reasons: List[str]):
+        super().__init__(f"{len(events)} later message(s) join this turn")
+        self.events = events
+        self.reasons = reasons
+
 SendFn = Callable[[str, str, str, Dict[str, Any]], Awaitable[Any]]
 
 HANDOFF_LINE = (
@@ -618,7 +634,16 @@ class GateSession:
             new_state = TASK_WAITING_OWNER
         elif task.get("state") in ("done", "failed") and kind in ("asked_for_something", "changed_or_corrected"):
             new_state = "open"
-        self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state)
+        turn_lines = getattr(self, "_turn_event_lines", None) if self._fold_meta is not None else None
+        earlier = (turn_lines or {}).get(int(task["id"])) if self._folds else None
+        if earlier:
+            # Answered again after later messages joined: the first pass's line on this task is
+            # rewritten with the whole message, not written a second time.
+            self.m.store.rewrite_task_event(earlier, kind, line, state=new_state)
+        else:
+            written = self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state)
+            if turn_lines is not None and written:
+                turn_lines[int(task["id"])] = int(written)
         waiting = res.get("waiting_on")
         if waiting in ("owner", "other", "nobody"):
             people = ", ".join(p.get("display") or p.get("key") or "" for p in task.get("participants") or [])
@@ -1622,44 +1647,218 @@ class GateSession:
             self._turn_task_id = t["id"] if t is not None else None
             if t is not None:
                 self.m.store.task_event(t["id"], "inbound", body, chat_id=self.record_id)
+            # Later messages from the same sender that join this turn before its answer goes out
+            # (hold_answer_for_later_messages) are reported back to the inbox through its meta.
+            self._fold_meta, self._fold_body, self._folds = meta, body, 0
+            self._fold_task_id = self._turn_resolved_task_id = None
+            self._turn_event_lines = {}
+            notify = body
             try:
-                burst = self._burst_target(body)
-                if burst is not None and await self._steer_into_run(burst, body, body):
-                    return
-                if self.mode != "voice" and await self._maybe_stop_running(body):
-                    return
-                if self.is_approver() and self.mode != "voice":
-                    # The owner's own message in his own chat, read in one step with the whole conversation
-                    # (gate/understand.py), when GATE_UNDERSTAND is on; shadow only logs beside the steps below.
-                    from . import understand
-                    if understand.mode() != "off" and await understand.handle(self, body):
-                        return
-                if self.is_approver() and self.mode != "voice" and await self.m.handle_approver_command(self, body):
-                    return
-                if self.mode != "voice" and await self.m.handle_followup_phrase(self, body):
-                    return
-                if self.is_approver() and self.mode != "voice":
-                    # A fixed handler that kept his message and then declined it hands it to the understanding
-                    # step (when it is on), never straight to the older chain.
-                    from . import understand
-                    if await understand.after_fixed_handler(self, body):
-                        return
-                is_group = body.lstrip().startswith(("[inkbox:group_sms ", "[inkbox:group_imessage "))
-                if not self.is_approver() and self.mode != "voice" and not is_group:
-                    # Deterministic FYI to the owner for every direct inbound; group chatter is
-                    # context only and never forwarded (the owner, 2026-12-01: no copy of every message).
-                    await self.m.notify_inbound(self, body)
-                if not await self._route_and_act(body):
-                    await self._never_silent(body, sent_before)
+                while True:
+                    try:
+                        await self._inbound_chain(body, notify, sent_before)
+                        break
+                    except LaterMessagesJoin as joined:
+                        # Nothing went out for this turn yet: answer it again with the later words in.
+                        notify = await self._take_in_later_messages(joined, meta)
+                        body = self._fold_body = f"{body}\n\n{notify}"
             except Exception as exc:
                 logger.exception("[gate %s] turn failed", self.chat_id)
                 await self.m.report_outage(exc, self.chat_id)
                 if raise_errors:
                     raise
             finally:
+                self._fold_meta = None
                 self.typing_stop()
                 if self.m.store.thread_state(self.chat_id) == "routing":
                     self.m.store.set_thread(self.chat_id, "idle")
+
+    _fold_meta: Optional[Dict[str, Any]] = None   # set only while an inbound turn runs
+    _fold_body: str = ""
+    _folds: int = 0
+    _fold_task_id: Optional[int] = None           # the task a pass answered again reuses
+    _turn_resolved_task_id: Optional[int] = None  # the task this turn's pass settled on
+    _turn_event_lines: Optional[Dict[int, int]] = None   # task id -> this turn's typed ledger line
+
+    async def _inbound_chain(self, body: str, notify: str, sent_before: int) -> None:
+        """One inbound turn's steps, in order, each of which may take the message."""
+        burst = self._burst_target(body)
+        if burst is not None and await self._steer_into_run(burst, body, body):
+            return
+        if self.mode != "voice" and await self._maybe_stop_running(body):
+            return
+        if self.is_approver() and self.mode != "voice":
+            # The owner's own message in his own chat, read in one step with the whole conversation
+            # (gate/understand.py), when GATE_UNDERSTAND is on; shadow only logs beside the steps below.
+            from . import understand
+            if understand.mode() != "off" and await understand.handle(self, body):
+                return
+        if self.is_approver() and self.mode != "voice" and await self.m.handle_approver_command(self, body):
+            return
+        if self.mode != "voice" and await self.m.handle_followup_phrase(self, body):
+            return
+        if self.is_approver() and self.mode != "voice":
+            # A fixed handler that kept his message and then declined it hands it to the understanding
+            # step (when it is on), never straight to the older chain.
+            from . import understand
+            if await understand.after_fixed_handler(self, body):
+                return
+        is_group = body.lstrip().startswith(("[inkbox:group_sms ", "[inkbox:group_imessage "))
+        if not self.is_approver() and self.mode != "voice" and not is_group:
+            # Deterministic FYI to the owner for every direct inbound; group chatter is
+            # context only and never forwarded (the owner, 2026-12-01: no copy of every message).
+            # After later messages joined the turn, only their words are new to him.
+            await self.m.notify_inbound(self, notify)
+        if not await self._route_and_act(body):
+            await self._never_silent(body, sent_before)
+
+    async def hold_answer_for_later_messages(self) -> None:
+        """Called just before an inline answer (no run behind it) goes out. A later message from
+        the same sender, in the same chat, still waiting in this turn's inbox, is part of the
+        same piece of work when the steer rules say so: the sender's burst rule (a fragment
+        within 90 seconds) and reply rule (a reply to the message being answered) take it in
+        directly, otherwise the steer-or-parallel judgment decides, with this answer as the
+        work in progress. Then the answer is not sent: LaterMessagesJoin carries those events
+        up to _handle_inbound, which answers the turn again with them in, so one answer goes
+        out for all of them. Never another sender's message, a timer or other non-message
+        event, a command, a stop or a progress question, and never after an answer went out.
+        Returns (and the answer goes out) when nothing joins."""
+        meta = self._fold_meta
+        if meta is None or not self.inbound_id or self._folds >= LATER_MESSAGE_FOLDS_MAX:
+            return
+        here = self.reply_meta or {}
+        lane = str(here.get("_inbox_lane") or "")
+        sender = str(here.get("sender") or "")
+        if not lane or not sender or not here.get("_inbox_event_ids"):
+            return      # not a turn from the inbox, or no sender to match: nothing can join
+        given = self.m.store.responses_to(self.inbound_id)
+        if "answer" in given:
+            return      # an answer already went out for this turn; never retracted or redone
+        try:
+            pending = self.m.store.list_pending_inbox(lane)
+        except Exception:  # noqa: BLE001 - the answer goes out as it is
+            logger.warning("[gate %s] could not read the inbox for later messages", self.chat_id, exc_info=True)
+            return
+        # Only the later messages next in line: the first event that could not join ends the
+        # search, so nothing is ever answered out of its order.
+        candidates: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        for event in pending:
+            try:
+                emeta = json.loads(event.get("meta_json") or "{}")
+            except (TypeError, ValueError):
+                break
+            text = str(event.get("body") or "")
+            words = ownertext.split_group_tag(text)[2] or text
+            if (event.get("kind", "message") != "message" or event.get("chat_id") != self.chat_id
+                    or event.get("mode") != self.mode or str(emeta.get("sender") or "") != sender
+                    or int(event.get("attempts") or 0) > 3 or emeta.get("reaction")
+                    or emeta.get("_inbox_mode_command") or is_inbox_command(text) or is_inbox_command(words)
+                    or wording.parse_stop(text)[0] or wording.parse_stop(words)[0]
+                    or wording.is_progress_question(words) or wording.is_fixed_progress_phrase(words)):
+                break
+            candidates.append((event, emeta))
+        if not candidates:
+            return
+        if getattr(self.m, "answer_judge", None) is not None and self.is_approver() and self.m._open_questions(self):
+            # A question waits on him in this chat: his next message may be its answer, judged
+            # on its own turn (as _burst_target does), never folded into this answer by shape.
+            return
+        joined: List[Dict[str, Any]] = []
+        reasons: List[str] = []
+        previous_id = str(here.get("message_id") or "")
+        previous_at = float(here.get("_inbox_arrived_at") or 0.0)
+        for event, emeta in candidates:
+            reason = await self._later_message_joins(event, emeta, previous_id, previous_at)
+            if not reason:
+                break
+            if not self.m.store.claim_inbox_event(int(event["id"])):
+                break
+            joined.append(event)
+            reasons.append(reason)
+            previous_id = str(emeta.get("message_id") or "")
+            previous_at = float(event.get("created_at") or previous_at)
+        if joined:
+            raise LaterMessagesJoin(joined, reasons)
+
+    async def _later_message_joins(self, event: Dict[str, Any], emeta: Dict[str, Any],
+                                   previous_id: str, previous_at: float) -> str:
+        """Why this later message belongs to the answer being written ("reply", "burst" or
+        "judged"), or "" when it is its own ask. The same rules a steer into a run uses."""
+        from .taskpick import BURST_WINDOW_S, burst_fragment
+        text = str(event.get("body") or "")
+        words = ownertext.split_group_tag(text)[2] or text
+        reply = str(emeta.get("reply_to_message_id") or emeta.get("reply_to_id") or "")
+        if reply and previous_id and reply == previous_id:
+            return "reply"
+        gap = float(event.get("created_at") or 0.0) - previous_at
+        if 0 <= gap <= BURST_WINDOW_S and burst_fragment(words):
+            return "burst"
+        judge = self._steer_judge()
+        if judge is None:
+            return ""
+        now = time.time()
+        first_at = float((self._fold_meta or {}).get("_inbox_arrived_at") or previous_at or now)
+        work = {"id": int(self.inbound_id or 0), "asked": self._fold_body, "summary": self._fold_body[:200],
+                "asked_by": self._sender_name() or self._sender() or "", "started": True,
+                "asked_seconds_ago": max(0.0, now - first_at),
+                "seconds_since_last_message": max(0.0, gap), "burst_eligible": True,
+                "doing_now": "Writing the answer to this message; the answer has not gone out yet."}
+        try:
+            verdict = await judge(
+                message=text, sender_label=self._sender_name() or self._sender() or "", runs=[work],
+                history=self.m.store.history(self.record_id, limit=20)[:-1], in_group=self.in_group(),
+                addressed=wording.addressed_to_assistant(text))
+        except Exception as exc:  # noqa: BLE001 - its own ask, as a failed steer judgment is
+            logger.warning("[gate %s] judging a later message failed (%s); it gets its own answer", self.chat_id, exc)
+            return ""
+        return "judged" if (verdict or {}).get("steer_id") == work["id"] else ""
+
+    async def _take_in_later_messages(self, joined: "LaterMessagesJoin", meta: Dict[str, Any]) -> str:
+        """Make the later messages part of this turn, exactly as if the inbox had handed them in
+        with the first one: one inbound message holding all their words, the newest one's meta
+        (where the answer goes), every event id on the turn. Returns their words."""
+        from .. import imagememory
+        events = joined.events
+        self._folds += 1
+        added = "\n\n".join(x for x in (
+            (_strip_quoted(str(e.get("body") or "")) if self.mode == "email" else str(e.get("body") or "").strip())
+            for e in events) if x)
+        newest = events[-1]
+        try:
+            fresh = dict(json.loads(newest.get("meta_json") or "{}"))
+        except (TypeError, ValueError):
+            fresh = dict(self.reply_meta or {})
+        ids = [int(x) for x in (self.reply_meta or {}).get("_inbox_event_ids") or []]
+        ids += [int(e["id"]) for e in events if int(e["id"]) not in ids]
+        fresh.update(_inbox_arrived_at=float(newest.get("created_at") or time.time()), _inbox_event_ids=ids,
+                     _inbox_lane=(self.reply_meta or {}).get("_inbox_lane"))
+        meta.setdefault("_inbox_folded_ids", []).extend(int(e["id"]) for e in events)
+        logger.info("[gate %s] later message(s) %s from the same sender joined the answer being written (%s); "
+                    "answering inbound #%s again with them", self.chat_id, [int(e["id"]) for e in events],
+                    ", ".join(joined.reasons), self.inbound_id)
+        self.reply_meta = fresh
+        if fresh.get("replied_to") or fresh.get("reply_to_message_id"):
+            from . import replyfiles
+            replyfiles.attach(self.m.store, self.reply_meta, record_id=str(self.record_id))
+        for key in ("_ledger_memory", "_ledger_candidates", "_ledger_fast_id"):
+            self.__dict__.pop(key, None)
+        self.deferred_ack = None
+        self.referent_note = ""
+        self.m.store.set_thread(self.chat_id, "routing", self.mode, self.reply_meta_for_store())
+        self.m.store.append_inbound_text(self.inbound_id, added)
+        self.m.store.record_inbound_arrival(
+            self.inbound_id, arrived_at=float(fresh["_inbox_arrived_at"]), sender=self._sender(),
+            chat_id=self.chat_id, source_id=str(fresh.get("message_id") or ""))
+        imagememory.schedule(self.m.store, self.record_id, added, self.mode)
+        await self._read_chat_context(fresh)
+        # The first pass's task (one it created, or the one it continued) stays this work's task:
+        # the later words go under it, and the next pass resolves to it instead of a new one.
+        self._fold_task_id = self._turn_resolved_task_id or self._fold_task_id
+        t = self.m.store.get_task(int(self._fold_task_id)) if self._fold_task_id else self.task()
+        if t is not None:
+            self.m.store.task_event(t["id"], "inbound", added, chat_id=self.record_id)
+            self._turn_task_id = t["id"]
+        return added
 
     NO_OUTCOME_LINE = "I read that and could not act on it."
 
@@ -2367,6 +2566,7 @@ class GateSession:
         from . import ownerdeferral
         if ownerdeferral.is_deferral(reply):
             return await ownerdeferral.open_ask(self, body)
+        await self.hold_answer_for_later_messages()
         sent = await self.send_to_sender(reply, role="answer")
         if sent:
             logger.info("[gate %s] plain talk: replied in the room without approval (inbound #%s, %d words)",
@@ -2986,6 +3186,10 @@ class GateSession:
                     role="answer", extra_meta=self._held_notice_meta())
         if out.request is None:
             if out.reply:
+                if not system_note:
+                    # The answer is written inline (no run behind it): a later message of the same
+                    # piece of work still waiting is taken in first, so one answer goes out.
+                    await self.hold_answer_for_later_messages()
                 return await self.send_to_sender(out.reply, role="answer")
             return False
         # Validate scopes (pydantic already rejected unknown ones).
@@ -5395,8 +5599,17 @@ class GateSessionManager:
         choice = (out.task or "").strip().lower()
 
         chosen: Optional[Dict[str, Any]] = None
+        pinned = getattr(session, "_fold_task_id", None) if getattr(session, "_fold_meta", None) is not None else None
+        if pinned:
+            # Later messages joined this turn and it is being answered again: the task its first
+            # pass already settled on (often one it created) is this work's task. One piece of
+            # work, one task: never a second one beside it.
+            cand = self.store.get_task(int(pinned))
+            if cand and cand["state"] != "closed":
+                chosen = cand
+                choice = ""
         console_task = (session.reply_meta or {}).get("console_task") if session.mode == "console" else None
-        if console_task:
+        if chosen is None and console_task:
             # Typed in a session's view: the message continues that session's task, whatever the router thought.
             cand = self.store.get_task(int(console_task))
             if cand and cand["state"] != "closed":
@@ -5443,6 +5656,8 @@ class GateSessionManager:
 
         if out.task_summary:
             self.store.set_task_summary(chosen["id"], out.task_summary)
+        if getattr(session, "_fold_meta", None) is not None:
+            session._turn_resolved_task_id = int(chosen["id"])   # what a pass answered again reuses
         # Participants: the sender (unless it is the owner) and any named counterpart.
         if not approver:
             self.store.add_participant(chosen["id"], session.person())
