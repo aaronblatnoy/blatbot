@@ -113,6 +113,8 @@ How to read:
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": thanks, banter, an acknowledgement.
+   - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
+     a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
    run itself, so never ask before starting work for that reason.
 5. Choose reads and writes only from the SYSTEMS list, by their exact scope names: only what this work needs, inside
@@ -128,8 +130,8 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
 {"refers_to": {"ref": "<S12 | Q34 | R56 | T78 | M90 | E12; leave out for something new>", "what": "<what it is>"},
  "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
- "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing>",
- "forward": {"to": "<only when he asks to send the message he replies to on as it is: the chat's or person's name>", "words": "<words he wrote to go with it; else empty>"},
+ "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
+ "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
  "reads": ["<scope>"], "writes": ["<scope>"],
