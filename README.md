@@ -924,7 +924,7 @@ Capabilities are **scopes** grouped into **systems** in `inkbox_claude/gate/scop
 
 **A Telegram group's photo** (`telegram_set_group_photo`, `gate/tgphoto.py`). The image is a file someone sent the assistant (its stored name), an image file a run already has (a Drive file a Drive tool downloaded, a screenshot), or a link to the image; only a JPEG or PNG up to 10 MB is taken. It is set through my own account where I am an admin of the group (Telethon's `EditChatPhotoRequest` for a basic group, `channels.EditPhotoRequest` for a supergroup), else through the bot where the bot is an admin with the right to change the group's info (`setChatPhoto`). Everyone in the group sees the change, so it waits for my yes on a card ("Change the photo of <group> on Telegram") unless my own request, asked just now, named both the group (its title, a small typo allowed, or the group I asked in) and the image (its file name, or a photo I sent with the ask); a schedule, timer, goal or prepared item never runs it without my yes. When neither my account nor the bot can do it, the reply says in one line what stopped it. No reply ever gives me the steps to do something myself instead of doing it (2026-12-14: asked to set a group's photo with no tool for it, a run wrote "open the group, tap the title, Edit"); the reply rule, the run prompts and the answer to an access ask that does not exist all say so (`replystyle.NO_DIRECTIONS`).
 
-Host tools every run has: `send_message`, `where_to_reach`, `nothing_to_send`, `ask_owner`, `set_followup` / `cancel_followup`, `react_message` (Telegram emoji), `memory_search`, and filtering and counting over a result already gathered.
+Host tools every run has: `send_message`, `where_to_reach`, `nothing_to_send`, `ask_owner`, `set_followup` / `cancel_followup`, `wait_for` (the run's own task waits on another task, to-do, goal, step, reply or time, and starts again by itself when it is done; gate/waitfor.py), `react_message` (Telegram emoji), `memory_search`, and filtering and counting over a result already gathered.
 
 From me only:
 
@@ -1248,6 +1248,7 @@ These are in the console's Settings (the database wins over the environment, and
 | `GOAL_HEARTBEAT_MIN` | 30 (5 to 1440) | minutes between goal heartbeats |
 | `GOAL_EVENTS` | on | a planned goal's steps that need my yes run as ordinary tasks, waits and set times are timers (off: one prepared run each) |
 | `GOAL_RUNS_PER_HOUR` | 4 (0 to 30) | goal check runs per rolling hour |
+| `GOAL_MEMORY` | on | each heartbeat compares the open goals with what is new in long-term memory; a goal something new bears on gets one follow-up and looks again with the reason in its log (at most one quick model turn per heartbeat, none when nothing is new; `gate/goalmemory.py`) |
 | `GOAL_PROPOSALS` | on | propose standing goals with the daily suggestion sweep (also needs `GATE_SUGGESTIONS`) |
 | `GOAL_NOTICE_BATCH_S` | 120 (environment) | goal changes this close together are one message |
 | `GOAL_IMPLIED` | off (environment) | an unfinished request of mine opens an outcome goal (off: it stays a task) |

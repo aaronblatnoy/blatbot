@@ -646,7 +646,8 @@ async def run(agent: "ja.JevAgent", req: Any, context: str = "") -> Dict[str, An
         allowed = list(dict.fromkeys([*allowed, ledgerfiles.POST_TOOL]))
     context += "\n" + artifactguard.RULE
     if req.schedule_id:
-        allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__request_access")]
+        allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup",
+                                                   "mcp__host__wait_for", "mcp__host__request_access")]
     if (req.status or {}).get("followup_id"):
         allowed = [t for t in allowed if t != "mcp__host__request_access"]
     if req.schedule_kind == "continue":

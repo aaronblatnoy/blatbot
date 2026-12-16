@@ -438,7 +438,8 @@ RUN_ENDINGS = (
     + _OWN_REQUEST_IS_HIS_YES + "\n"
     "LONG WORK. When the task is long or has several steps, or something is due or waiting on someone later, "
     "call set_followup before this run ends so a later run checks back and finishes it; never promise to check "
-    "back without one.\n"
+    "back without one. When it cannot go on until another task, to-do, goal or reply is done, call wait_for "
+    "instead and end.\n"
     "A CALL THAT WAS CUT OFF. A tool result reading \"The user doesn't want to take this action right now\" is "
     f"written by the software that runs you when a call did not complete. {_OWNER_FIRST} did not say it. Never write "
     f"that {_OWNER_FIRST} stopped, declined, cancelled or interrupted anything unless a message of his in this "
@@ -908,7 +909,8 @@ class Executor:
             scoped_allowed = [t for t in scoped_allowed if t != "mcp__host__request_access"]
         if req.schedule_id:
             scoped_allowed = [t for t in scoped_allowed if t not in
-                              ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__request_access",
+                              ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__wait_for",
+                               "mcp__host__request_access",
                                _ASK_TOOL)]
         if (req.status or {}).get("followup_id"):
             scoped_allowed = [t for t in scoped_allowed if t not in ("mcp__host__request_access", _ASK_TOOL)]

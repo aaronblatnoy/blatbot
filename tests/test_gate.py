@@ -1695,7 +1695,7 @@ def test_host_read_scope_maps_to_the_status_tool():
     assert "WebSearch" in web
     assert [t for t in tools_for(["host_read"]) if t not in web] == ["mcp__host__host_status", "mcp__host__rows_where",
                                        "mcp__host__set_followup", "mcp__host__cancel_followup",
-                                       "mcp__host__request_access", "mcp__host__send_message",
+                                       "mcp__host__wait_for", "mcp__host__request_access", "mcp__host__send_message",
                                        "mcp__host__nothing_to_send", "mcp__host__where_to_reach",
                                        "mcp__host__react_message", "mcp__host__ask_owner"]
     out = asyncio.run(hosttools.host_status({"parts": ["uptime_load", "nope"]}))

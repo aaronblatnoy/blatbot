@@ -931,6 +931,13 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _cancel_followup(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": cancel_followup(args, manager, request)}]}
 
+    from . import waitfor as _waitfor
+
+    @tool("wait_for", _waitfor.DESCRIPTION, _waitfor.SCHEMA)
+    async def _wait_for(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(_waitfor.run_tool, args or {}, manager,
+                                                                             request)}]}
+
     @tool("request_access", access_description(request, bool(owner_asked) if owner_asked is not None else bool(is_commander))
           if request is not None else "Ask for access to a missing system.", REQUEST_ACCESS_SCHEMA)
     async def _request_access(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1106,7 +1113,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
-             _cancel_followup, _request_access,
+             _cancel_followup, _wait_for, _request_access,
              _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_find, _saved_text_save,

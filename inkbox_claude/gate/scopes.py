@@ -438,7 +438,8 @@ def tools_for(scopes: List[str]) -> List[str]:
         from .settings import get as get_setting
         try:
             if get_setting("GATE_FOLLOWUPS"):
-                out += [t for t in ("mcp__host__set_followup", "mcp__host__cancel_followup") if t not in out]
+                out += [t for t in ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__wait_for")
+                        if t not in out]
             if get_setting("GATE_ACCESS_ASKS") and "mcp__host__request_access" not in out:
                 out.append("mcp__host__request_access")
             # Every run with any scope can end the article's three ways: send a message,

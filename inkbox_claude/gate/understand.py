@@ -103,6 +103,8 @@ How to read:
      Never promise to look into something in a reply: if it needs looking into, it is work.
    - "work": he wants something done, looked up, drafted, built, fixed, merged or deployed. Start it with sensible
      defaults. Ask first only when no reasonable reading exists and a wrong guess would waste real work.
+     Only when his words make it wait until something else finishes ("after", "once", "when ... is done", "as soon
+     as ... replies"), name that thing in "after".
    - "feedback": his words say what is wrong with, or what to change in, an item sent to him (a proof, a clip, a
      photo, a result, a draft). Name that item in refers_to. "fix it", "not quite there yet", "there should be X" on
      it is a clear ask to change that work: never ask which item or what is off.
@@ -132,6 +134,7 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
  "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
+ "after": {"ref": "<T78 | R56 | Q34, or reply T78 for a reply on that task>", "what": "<it, in his words>"},
  "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
@@ -936,6 +939,13 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         kept = await _proof_feedback(session, body, ref, record)
         if kept == "delivered":
             return "feedback kept with its proof and passed on"
+    if wants == "work" and d.get("after") and not verdict.ask:
+        # He asked for it after something else finishes: kept waiting on that thing, started when it is done
+        # (gate/waitfor.py). Nothing it resolves to, or already done: it starts now, as below.
+        from . import waitfor
+        held = await waitfor.hold_owner_work(session, body, d, verdict.name)
+        if held:
+            return held
     return await _start_work(session, body, call, verdict, record, task_ref=task_ref)
 
 

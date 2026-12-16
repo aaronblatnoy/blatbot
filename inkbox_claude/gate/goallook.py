@@ -47,7 +47,7 @@ MIN_LOOK_S = 60.0
 # ("event", goalwork.py) and its one question ("ask"). A feed item tied to it is "signal".
 WORK_ROLES = ("activity", "check", "event", "ask")
 # What is new and means the plan itself may have to change: one planning run.
-PLAN_NEWS = ("signal", "answered", "reply", "found", "moved")
+PLAN_NEWS = ("signal", "answered", "reply", "found", "moved", "memory")
 # Goal log kinds that are news when they were written after the last look.
 NEWS_EVENTS = ("signal", "reply", "found", "timer")
 _KEEP_WORK = 30
@@ -288,7 +288,8 @@ def plan_reasons(acts: List[Dict[str, Any]], snap: Dict[str, Any], now: float, *
     for n in snap["new"]:
         if n["kind"] in PLAN_NEWS:
             out.append({"signal": "new information", "answered": "your answer", "reply": "a reply came",
-                        "found": "a task found something new", "moved": "the check's number moved"}[n["kind"]]
+                        "found": "a task found something new", "moved": "the check's number moved",
+                        "memory": "something new in memory"}[n["kind"]]
                        + (f": {n['text']}" if n.get("text") else ""))
     for a in acts:
         if a["state"] in goalplan.STOPPED and not a.get("replanned"):
