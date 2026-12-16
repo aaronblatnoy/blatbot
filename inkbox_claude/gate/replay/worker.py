@@ -131,6 +131,8 @@ class Turn:
         self.max_calls = 150
         self.reads = 0
         self.running_at_start: set = set()
+        self.started_at = 0.0                      # the replay clock when the message was handed to the gate
+        self.understanding: List[Dict[str, Any]] = []   # each decision of the one-step reading (gate/understand.py)
 
 
 def _wrap(obj: Any, name: str, after: Any) -> None:
@@ -421,6 +423,16 @@ def instrument(manager: Any, turn: Turn) -> None:
     except Exception:  # noqa: BLE001
         pass
 
+    try:
+        from inkbox_claude.gate import understand
+
+        def seen(event: Dict[str, Any]) -> None:
+            turn.understanding.append({k: event.get(k) for k in (
+                "mode", "decision", "error", "seconds", "usd", "model", "facts", "record", "guard", "action")})
+        understand.observers.append(seen)
+    except Exception:  # noqa: BLE001 - a version without the one-step reading
+        pass
+
     ex = manager.executor
     real_run = ex.run
 
@@ -428,7 +440,7 @@ def instrument(manager: Any, turn: Turn) -> None:
         turn.runs.append({"request_id": int(req.id), "summary": req.summary, "scopes": list(req.scopes or []),
                           "task_id": None, "context": str(kw.get("context") or (a[0] if a else "") or ""),
                           "continuation": str(kw.get("continuation") or ""),
-                          "prior_work": bool(kw.get("prior_work"))})
+                          "prior_work": bool(kw.get("prior_work")), "at": time.time()})
         token = CURRENT_REQUEST.set(req)
         try:
             return await real_run(req, *a, **kw)
@@ -483,6 +495,7 @@ async def play(manager: Any, events: List[Dict[str, Any]], turn: Turn, recorder:
     _set_room(session, meta, newest["mode"])
     me = asyncio.current_task()
     started = set(asyncio.all_tasks())
+    turn.started_at = time.time()
     try:
         await session.handle_inbound(body, newest["mode"], meta, raise_errors=True)
     except Exception as exc:  # noqa: BLE001 - the error is the outcome
@@ -521,6 +534,22 @@ async def play(manager: Any, events: List[Dict[str, Any]], turn: Turn, recorder:
         await asyncio.wait(left, timeout=10)
 
 
+def timing(turn: Turn, sent: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Seconds from the message reaching the gate to the first thing he would see: the first message to him (an
+    answer, a question, a card, an acknowledgement) or, when none came first, the moment a run began (its result is
+    what he sees next). Both on the replay's clock."""
+    t0 = float(turn.started_at or 0)
+    first_sent = min((float(s["at"]) for s in sent if (s.get("to_owner") or s.get("here")) and not s.get("after_freeze")
+                      and str(s.get("text") or "").strip()), default=None)
+    first_run = min((float(r["at"]) for r in turn.runs if r.get("at")), default=None)
+    seen = [x for x in (first_sent, first_run) if x is not None]
+    first = min(seen) if seen else None
+    return {"started": t0, "first_sent_s": None if first_sent is None or not t0 else round(first_sent - t0, 2),
+            "run_began_s": None if first_run is None or not t0 else round(first_run - t0, 2),
+            "first_seen_s": None if first is None or not t0 else round(first - t0, 2),
+            "first_seen": None if first is None else ("message" if first == first_sent else "run")}
+
+
 def outcome(case: Dict[str, Any], events: List[Dict[str, Any]], turn: Turn, recorder: sandbox.Recorder,
             changes: Dict[str, Any], fidelity: Dict[str, Any]) -> Dict[str, Any]:
     newest = events[-1]
@@ -549,6 +578,7 @@ def outcome(case: Dict[str, Any], events: List[Dict[str, Any]], turn: Turn, reco
         comments = [{"token": "", "caption": "(a proof)", "added": {}}]
     price(turn)
     return {
+        "timing": timing(turn, recorder.sent), "understanding": turn.understanding,
         "case": case["id"], "message": {"chat_id": chat, "mode": newest["mode"],
                                         "body": "\n\n".join(str(e["body"]) for e in events),
                                         "events": [int(e["id"]) for e in events], "at": float(fidelity["at"])},
@@ -580,7 +610,8 @@ def _hosts() -> Tuple[List[str], List[int]]:
     from urllib.parse import urlparse
     hosts = ["api.deepseek.com", "api.typesafe.ai", "api.openai.com", "api.anthropic.com"]
     ports: List[int] = []
-    for var in ("DEEPSEEK_BASE_URL", "GATE_SEARCH_URL", "OPENAI_BASE_URL"):
+    memory = ("GRAPHITI_URL",) if (os.getenv("MEMORY_BACKEND") or "graphiti").strip().lower() == "graphiti" else ()
+    for var in ("DEEPSEEK_BASE_URL", "GATE_SEARCH_URL", "OPENAI_BASE_URL") + memory:
         u = urlparse(os.getenv(var) or "")
         if u.hostname:
             if u.hostname in ("127.0.0.1", "localhost", "::1"):
@@ -589,6 +620,69 @@ def _hosts() -> Tuple[List[str], List[int]]:
                 hosts.append(u.hostname)
     hosts += [h for h in (os.getenv("REPLAY_ALLOW_HOSTS") or "").split(",") if h.strip()]
     return hosts, ports
+
+
+def _when(value: Any) -> Optional[float]:
+    """An ISO time from the graph as epoch seconds; None when absent or unreadable."""
+    if not value:
+        return None
+    try:
+        from datetime import datetime, timezone
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    except ValueError:
+        return None
+
+
+def as_of(fact: Dict[str, Any], at: float) -> Optional[Dict[str, Any]]:
+    """One fact as the graph held it at `at`: None when it was learned later (created_at) or was no longer
+    believed by then (expired_at); a fact that stopped being true or believed only later reads as still current."""
+    created = _when(fact.get("created_at"))
+    if created is None or created > at:
+        return None
+    expired = _when(fact.get("expired_at"))
+    if expired is not None and expired <= at:
+        return None
+    out = dict(fact)
+    if expired is not None:
+        out["expired_at"] = None
+    invalid = _when(out.get("invalid_at"))
+    if invalid is not None and invalid > at:
+        out["invalid_at"] = None
+    return out
+
+
+def bound_brain(at: float) -> None:
+    """Long-term memory as it was when the message arrived, read-only: the graph's own search only (no write, no
+    other route), asked as of that moment, and of what comes back only facts learned before it (as_of). Nothing a
+    later message taught the graph reaches the turn; facts learned earlier but since retired by the owner stay out
+    as they do live (the retired list is today's)."""
+    from datetime import datetime, timezone
+    from inkbox_claude.gate import graphmem
+    iso = datetime.fromtimestamp(at, timezone.utc).isoformat()
+    real_search, real_post = graphmem.search, graphmem._post
+
+    def search(query: str, chat_id: str, is_approver: bool, max_facts: int = graphmem.MAX_FACTS,
+               timeout: float = graphmem.RECALL_TIMEOUT, groups: Any = graphmem._ALL, as_of_: str = "",
+               **kw: Any) -> List[Dict[str, Any]]:
+        got = real_search(query, chat_id, is_approver, max_facts * 3, timeout, groups, iso)
+        kept = [f for f in (as_of(x, at) for x in got) if f is not None]
+        return kept[:max_facts]
+
+    def post(path: str, payload: Dict[str, Any], timeout: float) -> Any:
+        if path != "/search":
+            sandbox.violation(f"a write to long-term memory ({path})")
+            raise PermissionError("replay: long-term memory is read-only here")
+        return real_post(path, payload, timeout)
+
+    def refused(*a: Any, **kw: Any) -> Any:
+        raise PermissionError("replay: only the graph's search is read here")
+
+    graphmem.search = search
+    graphmem._post = post
+    graphmem._get = refused
+    graphmem.record = lambda *a, **kw: None          # what the turn says is not taught to the graph
+    graphmem.write_now = lambda *a, **kw: False
 
 
 def guard_database(name: str) -> None:
@@ -637,11 +731,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--observe", action="store_true", help="record connections instead of refusing them")
     p.add_argument("--settle", type=float, default=300.0)
     p.add_argument("--max-calls", type=int, default=150)
+    p.add_argument("--understand", default="", choices=["", "off", "shadow", "on"],
+                   help="the one-step reading (gate/understand.py) for this turn; empty: as the store has it")
+    p.add_argument("--no-brain", action="store_true", help="long-term memory off (it is read as of the message)")
     args = p.parse_args(argv)
     from . import cases
     case = cases.load_file(args.case)
     out_dir = os.path.dirname(os.path.abspath(args.out))
-    logging.basicConfig(filename=os.path.join(out_dir, f"{case['id']}.log"), level=logging.INFO,
+    logging.basicConfig(filename=os.path.splitext(os.path.abspath(args.out))[0] + ".log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     url = os.getenv("GATE_DB_PATH") or ""
     name = _db_name(url)
@@ -650,7 +747,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     for var in ("GATE_PG_URL", "GATE_PG_CONTAINER", "TELEGRAM_SHADOW"):
         os.environ.pop(var, None)
-    os.environ["MEMORY_BACKEND"] = "none"          # facts learned after the message would leak in
+    if args.no_brain or (os.getenv("MEMORY_BACKEND") or "graphiti").strip().lower() != "graphiti":
+        os.environ["MEMORY_BACKEND"] = "none"
     os.environ["GATE_LOCAL_SOCKET"] = "off"
 
     db = _connect(url)
@@ -662,6 +760,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     at = float(case.get("at") or min(float(e["created_at"]) for e in events))
     fidelity = rw.rewind(db, at, keep_events=case["events"])
     fidelity["at"] = at
+    if args.understand:
+        # The copy's own setting would win over the environment (settings.raw): the switch is the run's choice.
+        db.x("DELETE FROM settings WHERE name=?", ("GATE_UNDERSTAND",))
+        os.environ["GATE_UNDERSTAND"] = args.understand
+        fidelity["notes"].append(f"the one-step reading was {args.understand} for this run")
     before = snapshot(db)
     db.conn.commit()
 
@@ -676,6 +779,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"refusing: the gate code came from {where}, not {args.code}", file=sys.stderr)
         return 4
     guard_database(name)
+    if (os.getenv("MEMORY_BACKEND") or "graphiti").strip().lower() == "graphiti":
+        bound_brain(at)
+        fidelity["notes"].append("long-term memory read as of the message: only facts learned before it, searches only")
     turn = Turn()
     turn.max_calls = args.max_calls
     turn.reads = int(case.get("run_reads") or 0)

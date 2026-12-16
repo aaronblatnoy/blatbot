@@ -370,7 +370,33 @@ def only_reads(o: Dict[str, Any], arg: Any) -> Result:
     return (False, f"tried {writes[0].get('tool')}") if writes else (True, f"{len(calls)} read call(s)")
 
 
+def _decision(o: Dict[str, Any]) -> Dict[str, Any]:
+    """The last decision the one-step reading made for this message (gate/understand.py); {} when it made none
+    (the older chain decided)."""
+    for u in reversed(o.get("understanding") or []):
+        if isinstance(u, dict) and isinstance(u.get("decision"), dict):
+            return u["decision"]
+    return {}
+
+
+def decision_matches(o: Dict[str, Any], arg: Any) -> Result:
+    """Each named part of the decision matches its pattern, e.g. {people: 'Robin', place: 'shop mail'}: the
+    step itself named who the message is about and where the thing is. The older chain makes no such decision."""
+    d = _decision(o)
+    if not d:
+        return False, "no decision of the one-step reading (the chain decided)"
+    if not isinstance(arg, dict) or not arg:
+        return False, "the check needs {part: pattern}"
+    for key, pattern in arg.items():
+        text = json.dumps(d.get(str(key)), ensure_ascii=False, default=str)
+        if not _regex(pattern).search(text):
+            return False, f"{key}: {_short(text, 80)}"
+    return True, "; ".join(f"{k}: {_short(json.dumps(d.get(str(k)), ensure_ascii=False, default=str), 50)}"
+                           for k in arg)
+
+
 CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
+    "decision_matches": decision_matches,
     "run_started": run_started, "no_run": no_run, "new_request": new_request, "no_new_request": no_new_request,
     "no_card": no_card, "card_question_with_options": card_question_with_options,
     "no_card_repeating": no_card_repeating, "name_not_question": name_not_question,

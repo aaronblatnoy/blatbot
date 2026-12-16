@@ -384,3 +384,85 @@ def test_table_counts_and_spend():
              "calls": 11}]
     text = runner.table(rows, {"a": {"group": "works"}, "b": {"group": "failure"}})
     assert "1 passed, 1 failed, 0 could not run" in text and "$0.05" in text and "(20 model calls)" in text
+
+
+# ---- the one-step reading, timing, repeated runs, memory as of the message -------------------------------------
+
+def test_memory_is_read_as_it_was_when_the_message_arrived():
+    at = datetime.datetime(2026, 3, 2, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+    before, after = "2026-03-01T09:00:00Z", "2026-03-03T09:00:00Z"
+    assert worker.as_of({"fact": "Robin works at the lakeside club", "created_at": after}, at) is None
+    assert worker.as_of({"fact": "x", "created_at": before, "expired_at": "2026-03-01T10:00:00Z"}, at) is None
+    kept = worker.as_of({"fact": "Sam is a work contact", "created_at": before, "invalid_at": after,
+                         "expired_at": after}, at)
+    assert kept["fact"] == "Sam is a work contact" and kept["invalid_at"] is None and kept["expired_at"] is None
+    assert worker.as_of({"fact": "no date"}, at) is None
+
+
+def test_memory_in_a_replay_is_searched_only_and_bounded(monkeypatch):
+    from inkbox_claude.gate import graphmem
+    at = datetime.datetime(2026, 3, 2, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+    asked = []
+
+    def real_search(query, chat_id, is_approver, max_facts=12, timeout=4.0, groups=None, as_of=""):
+        asked.append(as_of)
+        return [{"fact": "old", "created_at": "2026-03-01T09:00:00Z"}, {"fact": "new", "created_at": "2026-03-05T09:00:00Z"}]
+    for name in ("search", "_post", "_get", "record", "write_now"):
+        monkeypatch.setattr(graphmem, name, getattr(graphmem, name))
+    monkeypatch.setattr(graphmem, "search", real_search)
+    monkeypatch.setattr(sandbox, "VIOLATIONS", [])
+    worker.bound_brain(at)
+    assert [f["fact"] for f in graphmem.search("q", "owner", True)] == ["old"]
+    assert asked and asked[0].startswith("2026-03-02T12:00")
+    with pytest.raises(PermissionError):
+        graphmem._post("/messages", {}, 1.0)
+    assert sandbox.VIOLATIONS and "write to long-term memory" in sandbox.VIOLATIONS[0]["what"]
+    assert graphmem.record("owner", "inbound", "x") is None
+
+
+def test_timing_is_the_first_message_or_the_run_whichever_came_first():
+    turn = worker.Turn()
+    turn.started_at = 100.0
+    turn.runs = [{"request_id": 1, "at": 107.5}]
+    sent = [{"at": 103.0, "to_owner": True, "text": "Which one?"}, {"at": 101.0, "to_owner": False, "text": "x"}]
+    t = worker.timing(turn, sent)
+    assert t["first_seen_s"] == 3.0 and t["first_seen"] == "message" and t["run_began_s"] == 7.5
+    t = worker.timing(turn, [])
+    assert t["first_seen_s"] == 7.5 and t["first_seen"] == "run"
+
+
+def test_the_decision_check_reads_what_the_step_named():
+    o = {"understanding": [{"decision": {"people": [{"name": "Sam Ortiz"}], "place": "the Cobalt mailbox"}}]}
+    ok, why = checks.decision_matches(o, {"people": "Sam", "place": "(?i)cobalt"})
+    assert ok, why
+    ok, why = checks.decision_matches(o, {"place": "home"})
+    assert not ok and "place" in why
+    ok, why = checks.decision_matches({"understanding": []}, {"people": "Sam"})
+    assert not ok and "chain decided" in why
+    c = cases.validate({"id": "a", "events": [1], "expect": [
+        {"says": "names Sam", "check": {"decision_matches": {"people": "Sam"}}}]})
+    assert c["expect"][0]["arg"] == {"people": "Sam"}
+
+
+def test_repeated_runs_are_tallied_per_case():
+    rows = [{"id": "a", "status": "PASS", "why": "", "usd": 0.02, "first_seen_s": 6.0},
+            {"id": "a", "status": "FAIL", "why": "no card: a card was sent", "usd": 0.04, "first_seen_s": 8.0},
+            {"id": "a", "status": "PASS", "why": "", "usd": 0.03, "first_seen_s": 7.0},
+            {"id": "b", "status": "PASS", "why": "", "usd": 0.01, "first_seen_s": None}]
+    text = runner.tally(rows, {"a": {"group": "works"}, "b": {"group": "works"}}, 3)
+    line_a = next(ln for ln in text.splitlines() if ln.startswith("a "))
+    assert "2/3" in line_a and "7.0 s" in line_a and "$0.030" in line_a and "no card" in line_a
+    assert "3/4 case runs passed" in text
+
+
+def test_the_worker_takes_the_step_switch_and_the_memory_switch():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--understand", default="", choices=["", "off", "shadow", "on"])
+    p.add_argument("--no-brain", action="store_true")
+    from inkbox_claude.gate.replay import __main__ as cli
+    import inspect
+    src = inspect.getsource(cli.main)
+    assert "--runs" in src and "--understand" in src and "--no-brain" in src
+    src = inspect.getsource(worker.main)
+    assert '"--understand"' in src and '"--no-brain"' in src and "bound_brain(at)" in src
