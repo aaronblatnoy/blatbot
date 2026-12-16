@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -112,9 +112,3 @@ def takes_next(manager: Any, session: Any) -> Optional[Any]:
 def recent(req: Any, now: Optional[float] = None) -> bool:
     """Whether the tap is recent enough for the older, judged rule to read a message as the edit."""
     return (time.time() if now is None else now) - asked_at(req) < JUDGED_WINDOW_S
-
-
-def open_note(req: Any, now: float) -> Dict[str, Any]:
-    """What the conversation record shows of a card waiting on his change: when it was asked and the question."""
-    return {"request_id": req.id, "asked_at": asked_at(req), "age_s": max(0.0, now - asked_at(req)),
-            "question": "Changes?"}
