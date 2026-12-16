@@ -240,7 +240,9 @@ def _stamp(item: Item, now: float) -> str:
 
 def _whole(item: Item, now: float) -> str:
     body = item.text.strip() or "(no words)"
-    return "\n".join([_stamp(item, now), body] + list(item.lines))
+    # Its files by kind, name and size, only when the item is shown whole (an older item's one line stays as it
+    # was, so the record's budget reaches as far back as before); where each is stored stays with the reference.
+    return "\n".join([_stamp(item, now), body] + list(item.lines) + _file_line(item.files))
 
 
 def _one_line(item: Item, now: float) -> str:
@@ -403,7 +405,6 @@ def _inbox_item(rec: Record, e: Dict[str, Any], mode: str, index: Optional[Dict[
     other = ownertext.SURFACE.get(str(e.get("mode") or ""), str(e.get("mode") or ""))
     lines = [f"(a reply to {pointer})"] if pointer else []
     files = _message_files(str(e.get("body") or ""), e.get("meta_json"), index) if here else []
-    lines += _file_line(files)
     item = Item(at=at, ref=ref, who="he", kind="message", text=words, here=here,
                 where="" if here else f"on his {other} chat with you", lines=lines, files=files)
     (rec.here if here else rec.background).append(item)
@@ -469,8 +470,6 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
                 lines.append(f"shows: {e['shows']}")
             lines += sentcontext.review_lines(e.get("_meta") or {}, now)
         lines += list(e.get("proof") or [])
-        if here:
-            lines += _file_line(list(e.get("files") or []))
         m = e.get("_meta") or {}
         labels = _buttons(m)
         rid = m.get("ask_request_id") or m.get("_request_id") or m.get("action_request_id")
@@ -499,7 +498,7 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
         text = "" if e.get("media") else str(e.get("words") or "")
         item = Item(at=float(e.get("at") or 0), ref=f"S{e.get('id')}", who="you", kind=str(e.get("kind") or "reply"),
                     text=text, here=here, where="" if here else str(e.get("to") or ""), lines=lines,
-                    request_id=int(rid) if rid else None, files=list(e.get("files") or []),
+                    request_id=int(rid) if rid else None, files=list(e.get("files") or []) if here else [],
                     words=str(e.get("words") or ""))
         if not here and e.get("media"):
             item.text = " ".join(lines[:2])

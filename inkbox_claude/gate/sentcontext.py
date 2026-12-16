@@ -413,7 +413,7 @@ def _file_lines(e: Dict[str, Any], *, replied: bool) -> List[str]:
     if not files:
         return []
     if not replied:
-        return ["files: " + "; ".join(replyfiles.line(f) for f in files)]
+        return ["files: " + "; ".join(replyfiles.short(f) for f in files)]
     inbody = bool(e.get("files_in_body"))
     return (replyfiles.lines(files, e.get("album") or [])
             + replyfiles.content_lines(files, read_docs=not inbody, images_in_body=inbody))
