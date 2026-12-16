@@ -35,27 +35,48 @@ def owner(req: Any, manager: Any) -> bool:
     return False
 
 
-def state(req: Any) -> dict:
+# The run's working folder, by request id. Kept here, not in the request's status: a request with nothing to
+# record carries no trace of this module.
+_CWD: dict[Any, str] = {}
+
+
+def state(req: Any, *, create: bool = False) -> dict:
+    """What is recorded for this request. Read-only callers get a detached dict when nothing is recorded yet;
+    only a caller about to record something (create=True) attaches one to the request."""
     if req is None:
         return {}
-    if getattr(req, "status", None) is None:
-        req.status = {}
-    return req.status.setdefault(KEY, {"files": {}})
+    status = getattr(req, "status", None)
+    found = status.get(KEY) if isinstance(status, dict) else None
+    if isinstance(found, dict):
+        found.setdefault("cwd", _CWD.get(getattr(req, "id", None), ""))
+        return found
+    fresh = {"files": {}, "cwd": _CWD.get(getattr(req, "id", None), "")}
+    if create:
+        if not isinstance(status, dict):
+            req.status = status = {}
+        status[KEY] = fresh
+    return fresh
 
 
 def save(req: Any, manager: Any) -> None:
+    """Persist what was recorded. Recording is a side note to the call it follows: it never fails that call."""
+    recorded = (getattr(req, "status", None) or {}).get(KEY)
+    if not isinstance(recorded, dict) or not (recorded.get("files") or "page_empty" in recorded):
+        return
     store = getattr(manager, "store", None)
-    if store is not None:
+    try:
         fresh = store.get_request(req.id)
         if fresh is not None:
             status = dict(fresh.status or {})
-            status[KEY] = state(req)
+            status[KEY] = recorded
             store.set_state(req.id, fresh.state, status=status)
+    except Exception:  # noqa: BLE001 - a store without these (or a failed write) must not break a send
+        pass
 
 
 def bind(req: Any, cwd: str) -> None:
     if req is not None and cwd:
-        state(req)["cwd"] = os.path.realpath(cwd)
+        _CWD[getattr(req, "id", None)] = os.path.realpath(cwd)
 
 
 def absolute(req: Any, value: str) -> str:
@@ -212,7 +233,7 @@ def note(req: Any, manager: Any, tool: str, args: dict, result: Any, *, before: 
     outbound = is_outbound_message(tool, args)
     if not (browser or generated or download or outbound or tool.startswith("mcp__playwright__")):
         return
-    s = state(req)
+    s = state(req, create=True)
     if tool.startswith("mcp__playwright__") and short in {"browser_snapshot", "browser_navigate", "browser_click", "browser_evaluate", "browser_tabs"}:
         s["page_empty"] = bool(EMPTY.search(raw)) or empty_data(result)
     if browser or generated or download:

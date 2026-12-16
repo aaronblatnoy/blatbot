@@ -1496,9 +1496,12 @@ class Executor:
                                before=artifact_snapshots.pop(str(tool_use_id), None))
             return {}
 
-        hooks = dict(hooks or {})
-        hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_pre])]
-        hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_post])]
+        if native_defer:
+            # Without the permission hook the run uses the permission callback, which makes the same check
+            # (see artifactguard.refusal there) and takes no hooks at all.
+            hooks = dict(hooks or {})
+            hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_pre])]
+            hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_post])]
         system_append += "\n" + artifactguard.RULE
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
