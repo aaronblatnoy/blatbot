@@ -1799,6 +1799,38 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def inbox_events_since(self, lane: str, since: float, *, limit: int = 200) -> List[Dict[str, Any]]:
+        """Every event of one inbox (its lane) that arrived since `since`, whatever became of it, oldest first:
+        the loop's own record of what reached the gate and from where. For the conversation record."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,chat_id,source,kind,mode,body,meta_json,status,created_at FROM inbox_events "
+                "WHERE lane=? AND created_at>=? ORDER BY id DESC LIMIT ?", (lane, float(since), int(limit))).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def note_inbox_decision(self, event_ids: List[int], key: str, value: Dict[str, Any]) -> None:
+        """What was decided about an event, kept on the event itself (as added_to and request_id are)."""
+        with self._lock:
+            for event_id in event_ids or []:
+                row = self._db.execute("SELECT meta_json FROM inbox_events WHERE id=?", (int(event_id),)).fetchone()
+                if row is None:
+                    continue
+                meta = json.loads(row["meta_json"] or "{}")
+                meta[key] = value
+                self._db.execute("UPDATE inbox_events SET meta_json=? WHERE id=?", (json.dumps(meta, default=str),
+                                                                                    int(event_id)))
+            self._db.commit()
+
+    def open_inbox_events(self, lane: str, exclude: List[int], limit: int = 6) -> List[Dict[str, Any]]:
+        """Events of one inbox (its lane) not handled yet (pending or running), newest first, without the ones
+        named in `exclude` (the message being read). For the conversation record (gate/convrecord.py)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,kind,mode,body,created_at FROM inbox_events WHERE lane=? AND status IN ('pending','running') "
+                "ORDER BY id DESC LIMIT ?", (lane, int(limit) + len(exclude or []))).fetchall()
+        skip = {int(x) for x in exclude or []}
+        return [dict(r) for r in rows if int(r["id"]) not in skip][: int(limit)]
+
     def claim_inbox_event(self, event_id: int) -> bool:
         with self._lock:
             row = self._db.execute(
@@ -6267,6 +6299,17 @@ class Store:
             self._db.execute("UPDATE followups SET status=?,result=? WHERE id=? AND status='fired'",
                              ("failed" if failed else "fired", result, followup_id))
             self._db.commit()
+
+    def decision_events(self, chat_id: str, since: float, *, kinds: Tuple[str, ...] = ("approved", "rejected"),
+                        limit: int = 60) -> List[Dict[str, Any]]:
+        """The ledger lines one chat's decisions on asks wrote since `since` (a tap or a typed yes, no or answer),
+        oldest first. For the conversation record (gate/convrecord.py)."""
+        marks = ",".join("?" * len(kinds))
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id,task_id,kind,request_id,text,created_at FROM task_events WHERE chat_id=? AND created_at>=? "
+                f"AND kind IN ({marks}) ORDER BY id DESC LIMIT ?", (chat_id, float(since), *kinds, int(limit))).fetchall()
+        return [dict(r) for r in reversed(rows)]
 
     def task_event(self, task_id: int, kind: str, text: str, *, chat_id: str = "",
                    request_id: Optional[int] = None, state: Optional[str] = None,
