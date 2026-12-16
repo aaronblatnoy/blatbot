@@ -5217,6 +5217,25 @@ class Store:
                              (arrived_at, json.dumps(context), mid))
             self._db.commit()
 
+    def append_inbound_text(self, mid: int, added: str) -> None:
+        """A later message from the same sender joined the turn answering this inbound
+        message before its answer went out: kept as one message, the way the inbox keeps
+        several messages of one turn (their bodies joined by a blank line). The added words
+        go to long-term memory under the same message."""
+        from ..logredact import mask_credentials
+        added = mask_credentials(str(added or "")).strip()
+        if not mid or not added:
+            return
+        with self._lock:
+            row = self._db.execute("SELECT chat_id,mode FROM messages WHERE id=?", (int(mid),)).fetchone()
+            if row is None:
+                return
+            self._db.execute("UPDATE messages SET text=text || ? WHERE id=?", ("\n\n" + added, int(mid)))
+            self._db.commit()
+        if graphmem.enabled():
+            graphmem.record(row["chat_id"], "inbound", added, row["mode"] or "", message_id=int(mid),
+                            speaker=self.memory_speaker(row["chat_id"]))
+
     def sender_burst(self, mid: Optional[int], sender: str, chat_id: str,
                      runs: List[Request], *, arrived_at: Optional[float] = None,
                      record_id: str = "") -> Optional[Dict[str, Any]]:
