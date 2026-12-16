@@ -143,7 +143,7 @@ def sender_from_env() -> Dict[str, Any]:
 def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
                on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                sock: Optional[str] = None, timeout: float = 120.0, live: bool = False,
-               change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+               action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
                                "about": about or "", "kind": kind or ""}
@@ -158,13 +158,13 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
-    _fields(payload, change, ask)
+    _fields(payload, action, ask)
     return _post(ROUTE, payload, sock, timeout)
 
 
-def _fields(payload: Dict[str, Any], change: Optional[Dict[str, Any]], ask: Optional[Dict[str, Any]]) -> None:
-    if change:
-        payload["change"] = dict(change)
+def _fields(payload: Dict[str, Any], action: Optional[Dict[str, Any]], ask: Optional[Dict[str, Any]]) -> None:
+    if action:
+        payload["action"] = dict(action)
     if ask:
         payload["ask"] = dict(ask)
 
@@ -172,7 +172,7 @@ def _fields(payload: Dict[str, Any], change: Optional[Dict[str, Any]], ask: Opti
 def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str = "", tick: Optional[Dict[str, str]] = None,
                     on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                     sock: Optional[str] = None, timeout: float = 300.0, live: bool = False,
-                    change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                    action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask the gateway to send several pictures or clips of one deliverable as one review item: the pictures in
     order, each with its caption, then one message with the deliverable's name and the one Approve / Disapprove /
     Comment row. One file is sent exactly as send_local sends it. Never raises: the answer says."""
@@ -181,7 +181,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         one = files[0]
         return send_local(one.get("path", ""), one.get("caption", ""), about=about, kind=one.get("kind", ""),
                           tick=tick, on_approve=on_approve, sender=sender, fixes=fixes, sock=sock, timeout=timeout,
-                          live=live, change=change, ask=ask)
+                          live=live, action=action, ask=ask)
     payload: Dict[str, Any] = {
         "files": [{"path": str(Path(f.get("path") or "").expanduser().resolve()) if f.get("path") else "",
                    "caption": f.get("caption") or "", "kind": f.get("kind") or ""} for f in files],
@@ -197,7 +197,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
-    _fields(payload, change, ask)
+    _fields(payload, action, ask)
     return _post(ROUTE, payload, sock, timeout)
 
 
@@ -269,11 +269,28 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--deploy", default="", help="with --acted: the deploy (its id or address)")
     parser.add_argument("--deploy-ok", choices=("", "yes", "no"), default="", help="with --acted: whether it succeeded")
     parser.add_argument("--checked", default="", help="with --acted: what was checked live")
+    parser.add_argument("--sent-message-id", default="", help="with --acted, an email: the sent message's id")
+    parser.add_argument("--sent-thread", default="", help="with --acted, an email: its thread")
+    parser.add_argument("--sent-at", default="", help="with --acted, an email: when it went")
+    parser.add_argument("--sent-to", action="append", default=[], help="with --acted, an email: who it went to (repeat)")
+    parser.add_argument("--draft-id", default="", help="with --acted, an email saved as a draft: the draft's id")
     parser.add_argument("--repo", default="", help="the code change this proof shows: its repository (owner/name)")
     parser.add_argument("--pr", default="", help="... its pull request number")
     parser.add_argument("--branch", default="", help="... its branch")
     parser.add_argument("--commit", default="", help="... its head commit")
     parser.add_argument("--ships", default="", help="what Approve does to it: merge, deploy, or merge,deploy")
+    parser.add_argument("--email-from", default="", help="an email this proof shows: the mailbox it goes from")
+    parser.add_argument("--email-thread", default="", help="... the thread it answers")
+    parser.add_argument("--email-reply-to", default="", help="... the message it answers")
+    parser.add_argument("--email-draft", default="", help="... the draft's id, where one exists")
+    parser.add_argument("--email-to", action="append", default=[], help="... who it goes to (repeat)")
+    parser.add_argument("--email-cc", action="append", default=[], help="... cc (repeat)")
+    parser.add_argument("--email-bcc", action="append", default=[], help="... bcc (repeat)")
+    parser.add_argument("--email-subject", default="", help="... its subject")
+    parser.add_argument("--email-attach", action="append", default=[], help="... an attachment by name (repeat)")
+    parser.add_argument("--email-body-file", default="", help="... a file holding the exact body that will go out")
+    parser.add_argument("--email-does", default="", choices=("", "send", "draft"),
+                        help="... what Approve does: send it, or save it as a draft")
     parser.add_argument("--ask", default="", help="the owner's words this work answers")
     parser.add_argument("--ask-where", default="", help="where he said them (the chat or channel)")
     parser.add_argument("--ask-at", default="", help="when he said them")
@@ -303,7 +320,9 @@ def main(argv: Optional[list] = None) -> int:
     if args.acted:
         facts = {k: v for k, v in (("merge_commit", args.merge_commit), ("deploy", args.deploy),
                                    ("deploy_ok", {"yes": True, "no": False}.get(args.deploy_ok)),
-                                   ("checked_live", args.checked)) if v not in ("", None)}
+                                   ("checked_live", args.checked), ("sent_message_id", args.sent_message_id),
+                                   ("sent_thread_id", args.sent_thread), ("sent_at", args.sent_at),
+                                   ("sent_to", args.sent_to), ("draft_id", args.draft_id)) if v not in ("", None, [])}
         out = acted_local(args.acted, args.note, sock=args.socket or None, facts=facts or None)
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out.get("ok") else 1
@@ -321,19 +340,32 @@ def main(argv: Optional[list] = None) -> int:
     if sender and set(sender) == {"session"}:
         # A session that names itself still carries its own id and machine, when its shell has them.
         sender.update({k: v for k, v in sender_from_env().items() if k in ("session_id", "host")})
-    change = {k: v for k, v in (("repo", args.repo), ("pr", args.pr), ("branch", args.branch), ("commit", args.commit),
+    action = {k: v for k, v in (("repo", args.repo), ("pr", args.pr), ("branch", args.branch), ("commit", args.commit),
                                 ("ships", [w for w in args.ships.replace(",", " ").split() if w])) if v}
+    action = dict(action, kind="code") if action else {}
+    if any((args.email_to, args.email_subject, args.email_body_file, args.email_does)):
+        body = ""
+        if args.email_body_file:
+            try:
+                body = Path(args.email_body_file).expanduser().read_text(encoding="utf-8")
+            except OSError as exc:
+                parser.error(f"the email body file could not be read ({type(exc).__name__})")
+        action = {k: v for k, v in (("kind", "email"), ("mailbox", args.email_from), ("thread", args.email_thread),
+                                    ("in_reply_to", args.email_reply_to), ("draft_id", args.email_draft),
+                                    ("to", args.email_to), ("cc", args.email_cc), ("bcc", args.email_bcc),
+                                    ("subject", args.email_subject), ("attachments", args.email_attach),
+                                    ("body", body), ("does", args.email_does)) if v}
     ask = {k: v for k, v in (("words", args.ask), ("where", args.ask_where), ("at", args.ask_at)) if v}
     if args.more:
         files = [{"path": args.path, "caption": args.caption, "kind": args.kind}]
         files += [{"path": f, "caption": c, "kind": ""} for f, c in args.more]
         out = send_local_many(files, name=args.name, about=args.about, tick=tick, on_approve=args.on_approve,
                               sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live,
-                              change=change or None, ask=ask or None)
+                              action=action or None, ask=ask or None)
     else:
         out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
                          on_approve=args.on_approve, sender=sender or None, fixes=args.fixes,
-                         sock=args.socket or None, live=args.live, change=change or None, ask=ask or None)
+                         sock=args.socket or None, live=args.live, action=action or None, ask=ask or None)
     # The same line the old scripts printed: ok, the message id, and the reason when it failed. Several pictures
     # print the id of the message with the buttons, and name any picture that did not go.
     lost = [p.get("file") for p in out.get("pictures") or [] if p.get("failed")]
@@ -417,6 +449,8 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         extra = proofreview.fields_of(payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
+    if not action and extra.get("action"):
+        action = proofreview.action_words(extra["action"])     # what Approve does, named from the declared action
     if tick is not None and action:
         raise Refused("a proof carries one on-approve action: a box to tick or an action in words, not both")
     live = bool(payload.get("live"))
@@ -477,6 +511,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     short_id = message_id.rsplit(":", 1)[-1] if message_id else None
     if token:
         proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
+        await _show_email(manager, token, extra.get("action"), short_id or "")
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id")}
     if token:
         out["buttons"] = ["Approve", "Disapprove", "Comment"]
@@ -485,6 +520,27 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         if fixed is not None:
             out["fixes"] = fixed
     return out
+
+
+async def _show_email(manager: Any, token: str, action: Any, reply_to: str) -> None:
+    """An email proof: the email as it will go out, whole (its recipients, its subject and the exact body), as a reply
+    under the proof, so his Approve is his yes for that exact text and those exact recipients."""
+    from . import proofreview
+    from .manager import OWNER_THREAD
+    if not isinstance(action, dict) or action.get("kind") != "email":
+        return
+    try:
+        target, mode, meta = _owner_chat(manager)
+        meta.update({"_prepared_exact": True, "_reply_shaped": True, "proof_email": token,
+                     **({"telegram_reply_to": reply_to} if reply_to else {})})
+        result = await manager.send(target, proofreview.email_text(action), mode, meta, chat_id=OWNER_THREAD,
+                                    kind="reply", hold_exempt=True)
+        mid = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
+        proofreview.note_email_shown(manager.store, token, mid.rsplit(":", 1)[-1] if mid else "")
+    except Exception as exc:  # noqa: BLE001 -- the proof went out; his Approve stays tied to the stored action
+        import logging
+        logging.getLogger(__name__).warning("[local-proof] the email text did not go under its proof: %s",
+                                            type(exc).__name__)
 
 
 async def _entered_from_session(manager: Any, token: str, fixes: str) -> Optional[bool]:
@@ -572,6 +628,8 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         extra = proofreview.fields_of(payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
+    if not action and extra.get("action"):
+        action = proofreview.action_words(extra["action"])     # what Approve does, named from the declared action
     if tick is not None and action:
         raise Refused("a proof carries one on-approve action: a box to tick or an action in words, not both")
     live = bool(payload.get("live"))
@@ -638,6 +696,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     row = _outbox_row(manager, message_id)
     short_id = message_id.rsplit(":", 1)[-1] if message_id else None
     proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
+    await _show_email(manager, token, extra.get("action"), short_id or "")
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id"), "review_id": token,
            "buttons": ["Approve", "Disapprove", "Comment"], "pictures": listed}
     fixed = await _entered_from_session(manager, token, str(payload.get("fixes") or ""))

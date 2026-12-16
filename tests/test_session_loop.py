@@ -62,7 +62,7 @@ def test_a_proof_with_an_origin_enters_as_an_inbound_with_it(env):
     assert ev["meta"]["origin"] == {"surface": "session", "session_id": SID, "host": "laptop",
                                     "session": "laptop build", "agent": "worker-2"}
     assert ev["meta"]["payload"]["ids"] == {"proof": out["review_id"], "proof_outbox": out["outbox_id"]}
-    assert the_item(env)["change"] == CHANGE and the_item(env)["ask"] == ASK
+    assert the_item(env)["action"] == dict(CHANGE, kind="code") and the_item(env)["ask"] == ASK
 
 
 def test_a_proof_with_no_origin_is_refused(env):
@@ -269,11 +269,11 @@ def test_one_review_arrives_in_the_session_exactly_as_it_entered_and_comes_back_
                                  "agent": "worker-2"}
     proof = entered["proof"]
     assert proof["id"] == out["review_id"] and proof["caption"] == "Deal panel" and proof["name"] == "Deal panel"
-    assert proof["about"] == "the deal panel margin" and proof["change"] == CHANGE
+    assert proof["about"] == "the deal panel margin" and proof["action"] == dict(CHANGE, kind="code")
     assert proof["on_approve"] == {"kind": "run", "action": "merge PR #934 and deploy"}
     assert [(p["n"], p["caption"], "message_id" in p, "outbox_id" in p) for p in proof["pictures"]] == [
         (1, "Panel, desktop", True, True), (2, "Panel, phone", True, True)]
-    assert entered["ask"] == ASK and entered["stored"]["change"] == CHANGE and entered["stored"]["from"] == SESSION
+    assert entered["ask"] == ASK and entered["stored"]["action"] == dict(CHANGE, kind="code") and entered["stored"]["from"] == SESSION
     assert entered["review"]["verdict"] == "approve" and entered["review"]["reply_to"] == out["message_id"]
     assert entered["ids"]["proof"] == out["review_id"] and entered["ids"]["review"] == 1 and entered["ids"]["followup"]
     assert [s["step"] for s in entered["steps"]] == ["reviewed", "inbox"]
@@ -344,3 +344,91 @@ def test_a_review_given_under_the_older_answer_is_not_given_again_after_the_chan
                                               "host": "laptop", "payload": payload}], "ended": [], "owed": []})
     assert [(r["outbox_id"], r["state"]) for r in last["reports"]] == [(8, "delivered")]
     assert not (folder / "ob8.json").exists() and _take(monkeypatch, capsys) == ""
+
+
+
+# --- an email takes the same path as a code change ------------------------------------------------------
+
+EMAIL = {"kind": "email", "mailbox": "work", "thread": "thr-77", "in_reply_to": "msg-76", "draft_id": "dr-5",
+         "to": ["dana@example.com"], "cc": ["lee@example.com"], "subject": "Re: the panel",
+         "attachments": ["panel.pdf"], "body": "Hi Dana,\n\n  The panel is fixed; see the attached.  \n\nBest,\n",
+         "does": "send"}
+
+
+def test_an_email_proof_enters_with_its_fields_and_shows_him_the_exact_email(env):
+    out = asyncio.run(localproof.accept(env.m, {"path": str(env.shot), "caption": "Draft to Dana", "from": SESSION,
+                                                "action": EMAIL}))
+    proof_msg = next(m for m in env.sent if "telegram_buttons" in m[3])
+    assert "On Approve: send the email to dana@example.com (cc lee@example.com)" in proof_msg[1]
+    shown = env.sent[-1]
+    assert shown[3]["telegram_reply_to"] == out["message_id"]
+    # The exact body, inner spaces and line breaks included (a chat message cannot end in a line break, so the one
+    # at its very end is the only thing a chat leaves off; the stored action, what goes out, keeps it).
+    assert shown[1] == ("To: dana@example.com\nCc: lee@example.com\nSubject: Re: the panel\nAttachments: panel.pdf"
+                        "\n\n" + EMAIL["body"]).rstrip("\n")
+    assert the_item(env)["action"] == EMAIL
+    [ev] = events(env, "proof")
+    assert ev["meta"]["origin"]["session_id"] == SID
+
+
+def test_an_email_action_is_refused_without_what_goes_out(env):
+    for bad in (dict(EMAIL, body=""), dict(EMAIL, to=[]), dict(EMAIL, does="maybe"), dict(EMAIL, colour="red")):
+        with pytest.raises(localproof.Refused):
+            asyncio.run(localproof.accept(env.m, {"path": str(env.shot), "caption": "Draft", "from": SESSION,
+                                                  "action": bad}))
+    assert env.sent == []
+
+
+def test_an_approved_email_arrives_exactly_and_comes_back_with_the_sent_ids(env, queued, mac, monkeypatch, capsys):
+    out = asyncio.run(localproof.accept(env.m, {"path": str(env.shot), "caption": "Draft to Dana", "from": SESSION,
+                                                "action": EMAIL, "ask": ASK}))
+    env.message_id = out["message_id"]
+    env.keys = next(m[3]["telegram_buttons"] for m in reversed(env.sent) if "telegram_buttons" in m[3])
+    press(env, "Approve")
+    entered = queued[-1]["meta"]["payload"]
+    assert entered["proof"]["action"] == EMAIL and entered["stored"]["action"] == EMAIL
+    env.m.execute = AsyncMock()
+    reach(env, queued[-1])
+    env.m.execute.assert_not_awaited()                 # Blatbot sends nothing itself: the session does, on his yes
+    [row] = session_rows(env)
+    answer = asyncio.run(localproof.sync(env.m, {"host": "laptop"}))
+    _round(mac, json.loads(json.dumps(answer)))
+    text = _take(monkeypatch, capsys)
+    arrived = _json_block(text)
+    assert arrived == sessionloop.item_of(row)["payload"] and sessionloop.extends(entered, arrived)
+    assert arrived["proof"]["action"]["body"] == EMAIL["body"]
+    assert "His Approve is his yes for exactly this email" in text and "--sent-message-id" in text
+    facts = {"sent_message_id": "msg-90", "sent_thread_id": "thr-77", "sent_at": "2026-12-15T19:40:00Z",
+             "sent_to": ["dana@example.com", "lee@example.com"]}
+    asyncio.run(sessionloop.report_acted(env.m, out["review_id"], "sent the reply", facts))
+    [ev] = events(env, "acted")
+    assert ev["meta"]["payload"] == arrived and ev["meta"]["return"]["facts"] == facts
+    assert ev["meta"]["answers"]["outbox"] == row["id"]
+    assert [m[1] for m in env.sent].count("Sent: sent the reply") == 1
+
+
+def _pre(monkeypatch, capsys, cmd):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID, "tool_name": "Bash",
+                                                             "tool_input": {"command": cmd}})))
+    proofinbox.hook("pre")
+    out = capsys.readouterr().out
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else None
+
+
+def test_with_the_switch_on_a_send_of_an_unsent_email_or_unshipped_code_needs_its_fields(mac, monkeypatch, capsys):
+    origin = f"--session-id {SID} --session-host laptop"
+    draft = f"ssh server \"~/proof-shots/send.sh {origin} --live /tmp/d.png 'Draft to Dana' 'the reply to Dana'\""
+    code = (f"ssh server \"~/proof-shots/send.sh {origin} --on-approve 'merge PR #12 and deploy' /tmp/a.png "
+            f"'Panel fixed' 'the panel margin'\"")
+    assert _pre(monkeypatch, capsys, draft) is None and _pre(monkeypatch, capsys, code) is None    # switch off
+    (mac / "inbox").mkdir(exist_ok=True)
+    (mac / "inbox" / "require-fields").write_text("")
+    assert "--email-body-file" in _pre(monkeypatch, capsys, draft)
+    assert "--repo" in _pre(monkeypatch, capsys, code)
+    full_email = draft.replace("--live ", "--email-to dana@example.com --email-subject 'Re: the panel' "
+                                         "--email-body-file /tmp/body.txt --email-does send ")
+    full_code = code.replace("--on-approve", "--repo example/web --pr 12 --ships merge,deploy --on-approve")
+    assert _pre(monkeypatch, capsys, full_email) is None and _pre(monkeypatch, capsys, full_code) is None
+    # Mentioning email in what a code proof shows does not make it an email.
+    other = code.replace("'the panel margin'", "'the email settings page'")
+    assert "--email" not in (_pre(monkeypatch, capsys, other) or "")
