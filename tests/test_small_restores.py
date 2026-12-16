@@ -63,7 +63,7 @@ def test_a_trailing_offer_line_goes_whole_with_its_bullet_and_through_tags():
     # The offer sentence goes whole, its bullet with it, and one line says what the button does.
     assert text == "Not live yet.\n\n• Donors tab is waiting.\n• I can restart the backend fix."
     text, action = replystyle.offer("Not live yet.\n\n• <b>Say the word</b> and I'll restart the backend fix.")
-    assert action == "Restart the backend fix" and text == "Not live yet.\nI can restart the backend fix."
+    assert action == "Restart the backend fix" and text == "Not live yet.\n• I can restart the backend fix."
     text, action = replystyle.offer("Donors tab is not built. Want me to start it?")
     assert action == "Start it" and text == "Donors tab is not built.\nI can start it."
     assert replystyle.offer("Nothing is running.") == ("Nothing is running.", "")
