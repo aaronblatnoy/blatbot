@@ -6,12 +6,19 @@ actually make it back to the session". A proof from a session outside Blatbot wa
 the machine's half that does. Standard library only: it runs on its own on the machine the sessions run on
 (deploy/mac/install_proofinbox.sh), as Claude Code hooks and as one small background job.
 
-Who sent a proof. A session sends a proof by running the proof script (send.sh / send-video.sh, or
-localproof.py) in its shell, usually over ssh to the server, so the server cannot see which session asked.
-The PostToolUse hook sees the command and its output, and records a claim: the proof's message id, the
-session's id (a subagent's hook carries its parent's session id, so a subagent's proof belongs to the session
-that started it), the session's name and this machine. The job hands the claims to the gateway, which writes
-them on the proof (proofreview.claim). A session needs to remember nothing.
+Who sent a proof: its origin, carried by the send itself. A session sends a proof by running the proof script
+(send.sh / send-video.sh, or localproof.py) in its shell, usually over ssh to the server, so the server cannot see
+which session asked. The PreToolUse hook reads the command the way the shell does (quotes, `;`, `&&`, pipes, a
+quoted remote command) and refuses any proof send that does not name this session (`--session-id <id>
+--session-host <machine> --session "<name>"`, the exact words in its reason), so the gateway stores the origin at
+the moment it sends; a subagent's hook carries its parent's session id, so a subagent's proof belongs to the session
+that started it. A proof from a session with no origin does not go out.
+
+2026-12-15: reading the origin back from the send's output only after the fact missed five proofs of six: the
+shell had run each send in the background, so the tool's output was "running in background" and never the
+`True <message id>` line. That claim stays as a second net (a proof sent in the background is followed to its output
+file) and as the check that fails loudly: a proof that the gateway had to have named after the send, or could not
+name at all, is an error in job.log, and `localproof.py --reviews` shows its origin as missing.
 
 Taking a review in. Each round (every ROUND_S) the job makes one ssh call to the server (`--sync`): its claims
 and delivery reports go up, and the decided reviews still waiting for this machine's sessions come back with
@@ -78,6 +85,10 @@ _PROOF_CMD = re.compile(r"send(?:-video)?\.sh|localproof")
 _SEND_CMD = re.compile(r"(?:send(?:-video)?\.sh|localproof\.py)\s(?:[^;&|]*\s)?['\"]?[^\s'\"]+\.(?:png|jpe?g|webp|gif|mp4|pdf)\b",
                        re.I)
 _STATED = re.compile(r"--on-approve\b|--live\b")
+_MEDIA = re.compile(r"\.(?:png|jpe?g|webp|gif|mp4|pdf)$", re.I)
+_SCRIPT = re.compile(r"(?:^|/)(?:send(?:-video)?\.sh|localproof\.py)$")
+_BACKGROUND = re.compile(r"Output is being written to: (\S+?\.output)")
+SEND_WAIT_S = 30 * 60           # how long a proof sent in the background is waited for before it is given up
 _FIXES = re.compile(r"--fixes[=\s]+['\"]?([0-9a-f]{8})")
 _ACTED = re.compile(r"(?:acted\.sh|--acted)[=\s]+['\"]?([0-9a-f]{8})")
 OWED_BLOCKS = 3                 # a Stop is held at most this many times for one approved proof not acted on
@@ -243,14 +254,90 @@ def _held_stop(sid: str) -> str:
                       "His Approve is the go-ahead; no second ask:"] + lines)
 
 
-def _pre(data: Dict[str, Any]) -> Optional[str]:
-    """Before a proof is sent: it must say what Approve will do (or that the work is already live)."""
+def proof_sends(cmd: str) -> List[List[str]]:
+    """Each proof send in a shell command, as its arguments: `send.sh`, `send-video.sh` or `localproof.py` with a
+    picture or clip among them. The command is read the way the shell reads it (quotes, `;`, `&&`, pipes), and a
+    quoted remote command (ssh host '...', bash -c '...') is read the same way inside. Reading or copying the scripts
+    is not a send."""
+    import shlex
+    out: List[List[str]] = []
+
+    def walk(text: str, depth: int) -> None:
+        try:
+            lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            tokens = text.split()
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if depth < 3 and any(c.isspace() for c in tok) and _PROOF_CMD.search(tok):
+                walk(tok, depth + 1)
+            elif _SCRIPT.search(tok) and _runs(next((t for t in reversed(tokens[:i]) if not t.startswith("-")), "")):
+                args = []
+                j = i + 1
+                while j < len(tokens) and not set(tokens[j]) <= set(";&|()<>"):
+                    args.append(tokens[j])
+                    j += 1
+                if any(_MEDIA.search(a) for a in args) and not any(a in ("--reviews", "--sync", "--acted") for a in args):
+                    out.append(args)
+                i = j
+                continue
+            i += 1
+    walk(cmd, 0)
+    return out
+
+
+_RUNNERS = ("bash", "sh", "zsh", "exec", "env", "nohup", "time", "command", "sudo")
+
+
+def _runs(before: str) -> bool:
+    """Whether the word before a script name puts it in command position (it runs; `cat send.sh` does not)."""
+    if not before or set(before) <= set(";&|()"):
+        return True
+    base = before.rsplit("/", 1)[-1]
+    return base in _RUNNERS or base.startswith("python") or "=" in before
+
+
+def _flag(args: List[str], name: str) -> List[str]:
+    """The values a flag takes in one send's arguments (`--name value` or `--name=value`)."""
+    vals = []
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            vals.append(args[i + 1])
+        elif a.startswith(name + "="):
+            vals.append(a[len(name) + 1:])
+    return vals
+
+
+def origin_args(sid: str) -> str:
+    """The exact words a proof from this session carries so its reviews come back to it."""
+    rec = registry().get(sid) or {}
+    name = " ".join(str(rec.get("name") or "").split())[:80]
+    words = f"--session-id {sid} --session-host {host()}"
+    return words + (f' --session "{name}"' if name and '"' not in name else "")
+
+
+def _pre(data: Dict[str, Any], sid: str = "") -> Optional[str]:
+    """Before a proof is sent: it carries the session it comes from (its origin, so his review comes back here), and
+    says what Approve will do (or that the work is already live). A send without its origin does not go out."""
     if data.get("tool_name") != "Bash":
         return None
     cmd = str((data.get("tool_input") or {}).get("command") or "")
-    if not _SEND_CMD.search(cmd) or _STATED.search(cmd):
+    need = []
+    for args in proof_sends(cmd):
+        ids = _flag(args, "--session-id")
+        hosts = _flag(args, "--session-host")
+        if not ids or any(i != sid for i in ids) or not hosts or any(h != host() for h in hosts):
+            need.append(f"This proof must carry the session it comes from, so his review comes back to this session: "
+                        f"add {origin_args(sid)} before the file (send.sh, send-video.sh and localproof.py all take "
+                        f"them), then send it again.")
+        if not any(a in ("--on-approve", "--live") or a.startswith("--on-approve=") for a in args):
+            need.append(STATE_IT)
+    if not need:
         return None
-    return STATE_IT
+    return " ".join(dict.fromkeys(need))
 
 
 def _claim(data: Dict[str, Any], sid: str) -> None:
@@ -258,12 +345,13 @@ def _claim(data: Dict[str, Any], sid: str) -> None:
     if data.get("tool_name") != "Bash":
         return
     cmd = str((data.get("tool_input") or {}).get("command") or "")
-    if not _PROOF_CMD.search(cmd):
+    if not _PROOF_CMD.search(cmd) or not proof_sends(cmd):
         return
     resp = data.get("tool_response")
     out = str(resp.get("stdout") or "") if isinstance(resp, dict) else str(resp or "")
     ids = _SENT_LINE.findall(out)
-    if not ids:
+    later = _BACKGROUND.findall(out) if not ids else []
+    if not ids and not later:
         return
     rec = registry().get(sid) or {}
     who = {"session_id": sid, "host": host()}
@@ -273,6 +361,10 @@ def _claim(data: Dict[str, Any], sid: str) -> None:
         who["agent"] = str(data["agent_id"])[:80]
     for mid in ids:
         _append(inbox_dir() / "claims.jsonl", {"message_id": mid, "from": who, "at": time.time()})
+    for path in later:
+        # Sent in the background (the shell ran it detached): its `True <id>` line lands in that output file,
+        # which the job reads (_resolve_sends).
+        _append(inbox_dir() / "sends.jsonl", {"output": path, "from": who, "at": time.time()})
 
 
 def _watch(sid: str) -> int:
@@ -316,7 +408,7 @@ def hook(mode: str) -> int:
         if not _SID.fullmatch(sid):
             return 0
         if mode == "pre":
-            reason = _pre(data)
+            reason = _pre(data, sid)
             if reason:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                          "permissionDecisionReason": reason}}))
@@ -350,6 +442,7 @@ def hook(mode: str) -> int:
 def _log(line: str) -> None:
     path = inbox_dir() / "job.log"
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and path.stat().st_size > 1_000_000:
             os.replace(path, path.with_suffix(".log.1"))
         with open(path, "a", encoding="utf-8") as fh:
@@ -545,6 +638,75 @@ def _tidy() -> None:
             pass
 
 
+def _resolve_sends() -> None:
+    """Proofs sent in the background: once their output file has the `True <id>` line, that is a claim."""
+    work = inbox_dir() / "sends.work"
+    records = _drain_to(inbox_dir() / "sends.jsonl", work)
+    keep = []
+    for rec in records:
+        try:
+            text = Path(str(rec.get("output") or "")).read_text(errors="replace")
+        except OSError:
+            text = ""
+        ids = _SENT_LINE.findall(text)
+        for mid in ids:
+            _append(inbox_dir() / "claims.jsonl", {"message_id": mid, "from": rec.get("from") or {}, "at": time.time()})
+        if ids:
+            continue
+        if "[exited with code" in text or re.search(r"(?m)^False None", text):
+            continue                      # it ended without a proof going out
+        if time.time() - float(rec.get("at") or 0) < SEND_WAIT_S:
+            keep.append(rec)
+        else:
+            _log(f"error: a proof sent in the background never showed its message id ({rec.get('output')})")
+    tmp = work.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep))
+    os.replace(tmp, work)
+
+
+def _drain_to(live: Path, work: Path) -> List[Dict[str, Any]]:
+    if live.exists():
+        try:
+            with open(live, "r", encoding="utf-8") as fh:
+                chunk = fh.read()
+            os.unlink(live)
+            with open(work, "a", encoding="utf-8") as fh:
+                fh.write(chunk)
+        except OSError:
+            pass
+    out = []
+    try:
+        for line in work.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                out.append(rec)
+    except OSError:
+        pass
+    return out
+
+
+def _check_origins(claimed: Any) -> List[str]:
+    """Fail loudly: a proof that went out from this machine with no origin is an error in the log."""
+    errors = []
+    for c in claimed if isinstance(claimed, list) else []:
+        if not isinstance(c, dict):
+            continue
+        mid = c.get("message_id")
+        if c.get("ok") and c.get("changed"):
+            errors.append(f"error: proof message {mid} (review {c.get('id')}) went out with no origin; "
+                          f"its session was named only after the send")
+        elif not c.get("ok") and "another session" not in str(c.get("error") or "") \
+                and "Blatbot run" not in str(c.get("error") or ""):
+            errors.append(f"error: proof message {mid} went out from this machine and its origin is not "
+                          f"recorded ({c.get('error')})")
+    for line in errors:
+        _log(line)
+    return errors
+
+
 def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: bool = True) -> Dict[str, Any]:
     """One round: claims and reports up, waiting reviews down into the sessions' inboxes, idle sessions woken."""
     inbox_dir().mkdir(parents=True, exist_ok=True)
@@ -554,6 +716,10 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
         pass
     state = _load_state()
     me = host()
+    try:
+        _resolve_sends()
+    except Exception as exc:  # noqa: BLE001
+        _log(f"error: background sends could not be read ({type(exc).__name__})")
     payload = {"host": me, "claims": _drain("claims"), "deliveries": _drain("acks")}
     if feed is not None:
         try:
@@ -567,6 +733,7 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
         answer = _server(payload)
     if answer.get("ok"):
         _settle()
+        _check_origins(answer.get("claimed"))
     else:
         _log(f"round: {str(answer.get('error') or 'no answer')[:200]}")
     reg = registry()

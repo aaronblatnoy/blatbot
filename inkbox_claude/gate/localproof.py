@@ -243,6 +243,8 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--request", default="", help="the Blatbot request this proof belongs to")
     parser.add_argument("--task", default="", help="the Blatbot task this proof belongs to")
     parser.add_argument("--session", default="", help="the session outside Blatbot that sends it (and reads its reviews)")
+    parser.add_argument("--session-id", default="", help="that session's own id (the origin its reviews go back to)")
+    parser.add_argument("--session-host", default="", help="the machine that session runs on")
     parser.add_argument("--fixes", default="", help="the review id of an earlier proof this one answers")
     parser.add_argument("--live", action="store_true",
                         help="the work this proof shows is already live: his Approve leaves nothing to ship")
@@ -285,7 +287,8 @@ def main(argv: Optional[list] = None) -> int:
     if bool(args.deliverable.strip()) != bool(args.box.strip()):
         parser.error("--deliverable and --box go together")
     tick = {"deliverable": args.deliverable, "box": args.box} if args.deliverable.strip() else None
-    sender = {k: v for k, v in (("request_id", args.request), ("task_id", args.task), ("session", args.session)) if v}
+    sender = {k: v for k, v in (("request_id", args.request), ("task_id", args.task), ("session", args.session),
+                                ("session_id", args.session_id), ("host", args.session_host)) if v}
     if sender and set(sender) == {"session"}:
         # A session that names itself still carries its own id and machine, when its shell has them.
         sender.update({k: v for k, v in sender_from_env().items() if k in ("session_id", "host")})

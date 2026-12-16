@@ -1637,6 +1637,17 @@ async def run_comment(args: Dict[str, Any], manager: Any, request: Any) -> str:
 
 # --- reading them back ----------------------------------------------------------------------------
 
+def _origin(item: Dict[str, Any]) -> str:
+    """Where the proof came from, as the record shows it: "at the send" (it named its sender when it went out), "claimed
+    after the send" (its machine named it afterwards), or "missing" (nothing names it, so its reviews reach no one)."""
+    source = item.get("from") or {}
+    if not any(source.get(k) for k in ("request_id", "task_id", "session", "session_id")):
+        return "missing"
+    if any(h.get("what") == "claimed" for h in item.get("history") or []):
+        return "claimed after the send"
+    return "at the send"
+
+
 def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, Any]]:
     """What `localproof.py --reviews` prints: each proof with its box (if any), its on-approve action, who sent
     it, its state, his comments and every review with where it went; for a session's proof, whether each review
@@ -1657,7 +1668,7 @@ def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, An
         out.append({"id": item["id"], "sent": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0))),
                     "caption": item.get("caption") or "", "deliverable": item.get("deliverable"),
                     "box": item.get("box"), "on_approve": item.get("on_approve") or "",
-                    "from": dict(item.get("from") or {}), "status": item.get("status"),
+                    "from": dict(item.get("from") or {}), "origin": _origin(item), "status": item.get("status"),
                     "outcome": _answer(item) if item.get("status") in ("ticked", "failed", "approved") else status_line(item),
                     "comments": [c.get("text") for c in item.get("comments") or []],
                     "reviews": reviews, "open": any(r["state"] == "open" for r in reviews),
