@@ -1612,6 +1612,12 @@ class GateSession:
                     return
                 if self.mode != "voice" and await self._maybe_stop_running(body):
                     return
+                if self.is_approver() and self.mode != "voice":
+                    # The owner's own message in his own chat, read in one step with the whole conversation
+                    # (gate/understand.py), when GATE_UNDERSTAND is on; shadow only logs beside the steps below.
+                    from . import understand
+                    if understand.mode() != "off" and await understand.handle(self, body):
+                        return
                 if self.is_approver() and self.mode != "voice" and await self.m.handle_approver_command(self, body):
                     return
                 if self.mode != "voice" and await self.m.handle_followup_phrase(self, body):

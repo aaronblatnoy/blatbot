@@ -1,0 +1,836 @@
+"""One understanding step for the owner's own messages in his own chats.
+
+Why. His message used to be decided in a chain of narrow steps (is it an answer to something waiting, which task,
+request or reply, which scopes, the name, whether to ask, the card), each with a slice of context, and the capable
+model only started after the request was already framed. Each misfire got its own rule in one step, and the rules
+broke each other. Here one call to the capable model reads the whole recent conversation (gate/convrecord.py) the
+way a person in that conversation would and decides, as one structured result, what his message means:
+
+* what it refers to: the message it replies to, the thing just sent, an open card or question, running work, a task,
+  or something new; references ("his", "that", "it", "the last one") are resolved in the conversation the message
+  arrived in first; the other chats are background only;
+* who and what it names, from the conversation and the long-term memory (looked up before the call for the people and
+  things in the conversation): who they are, which workstream they belong to, how they are reached;
+* what he wants: an answer, work done, feedback on a named item, an answer to an open question, a change to running
+  work, a stop, a setting, information, or nothing;
+* the workstream; what the work needs to read and any write his words ask for; the one place the thing lives;
+* a name for the work (never a question, never an older message);
+* whether something truly has to be asked first (one question with its choices), else it starts with defaults and
+  says what it assumed; and the context the run starts with.
+
+His standing preferences are part of the call (DEFAULT_PREFERENCES here, plus the lines of the instance's private
+understand.yaml, `preferences:`), with his workstreams and the systems the registry offers.
+
+Guards. Nothing here decides who may do what: the decision is checked by code before anything happens (guard()):
+only scopes the registry knows; a write only when his words ask for one, and every write, send or merge still asks at
+the moment it happens (the run's permission hook, unchanged); scopes that need a task-specific choice only when his
+words name them; another workstream's systems left out when workstreams are siloed; a named open ask or running
+request must exist; a setting, an unreadable decision or a malformed question goes back to the older chain, logged.
+Owner-only scopes, the stealth rule and the patient-data blocks act where they always did, at run and tool time.
+
+Where. Only the owner's own messages in his own private chats (telegram, imessage, console). Groups, other people,
+feed events and timers keep the chain. Fixed commands handled by code before any model (tapbacks on a card, "#12
+yes", the edit after an Edit tap, admin, access, setting and to-do phrasings, stop and status phrases) keep their
+handlers too: they are protocol, not meaning.
+
+The switch: GATE_UNDERSTAND (a console setting, off by default). off: nothing here runs. shadow: the decision is
+computed beside the chain and logged (shadow.jsonl in the instance's private understand folder, and the log), never
+acted on. on: the decision acts, and a refusal or failure falls back to the chain, logged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from . import settings as _settings
+
+logger = logging.getLogger(__name__)
+
+KNOB = "GATE_UNDERSTAND"
+MODEL_KNOB = "GATE_UNDERSTAND_MODEL"
+TIMEOUT_KNOB = "GATE_UNDERSTAND_TIMEOUT_S"
+EFFORT_KNOB = "GATE_UNDERSTAND_EFFORT"
+MODES = ("off", "shadow", "on")
+SURFACES = ("telegram", "imessage", "console")
+WANTS = ("answer", "work", "feedback", "answer_open_ask", "change_running", "stop_running", "setting",
+         "information", "nothing")
+BRAIN_FACTS = 12
+DESCRIPTION_CHARS = 170
+# Who sees what each decision was, for the replay and tests (worker.py appends one). Called with a dict; never raises.
+observers: List[Callable[[Dict[str, Any]], None]] = []
+
+DEFAULT_PREFERENCES = [
+    "Start the work with sensible defaults and say what was assumed; ask while working, not before. Ask first only "
+    "when no reasonable reading exists and a wrong guess would waste real work.",
+    "Reads never ask: any read the work needs is simply done. Writes, sends, deletes and merges ask at the moment "
+    "they happen (the run's own check), never before the work starts; a merge or deploy he asks for is started.",
+    "A reply is about the message it replies to. Otherwise the last thing sent to him in this chat, minutes ago, is "
+    "the first candidate for what a short message is about, then the lines just before it.",
+    "Never ask him for something the conversation or the long-term memory already holds, and never ask which item "
+    "he means when he replied to it or it was just sent.",
+    "A question about the state of something the record shows (a review delivered or not, work running or not, what "
+    "was sent) is answered from the record, never by starting work to find out.",
+    "A run's question that is still open stays open when his new message asks for something else.",
+]
+
+SYSTEM = """You are the understanding step of a personal assistant. You read one new message from its owner and decide
+what it means, the way a capable person who was in the conversation would. You decide; code then acts on your decision.
+
+How to read:
+1. It is a conversation. Read his message as the next line of the conversation it arrived in (the section THE
+   CONVERSATION HIS MESSAGE ARRIVED IN). Resolve "his", "her", "it", "that", "this", "the last one", "the animation"
+   there first: when his message is a reply, the message it replies to is what his words are about; otherwise the last
+   thing sent to him there minutes ago is the first candidate, then the lines just before. The BACKGROUND section is
+   only an idea of what is going on elsewhere: never resolve a reference there unless he names it.
+2. For every person, company or thing his words refer to, use the conversation and the LONG-TERM MEMORY facts to know
+   who they are, which of his workstreams they belong to and how they are reached (which mailbox, which chat, which
+   system). Name the one place the thing lives. Never take every mailbox; never ask him which when the conversation
+   or the memory settles it.
+3. Decide what he wants:
+   - "answer": a question the record or the memory already answers and whose answer cannot have moved since (what
+     you sent or were told, what he said he wanted, whether a review reached its session, whether work is running,
+     a fixed fact such as a due date stated earlier); put the answer in "reply". A question whose answer moves
+     (what is coming up, what came in, what is on his plate now, the state of a site, a repo, a calendar or a
+     mailbox) is "work": read the system now with the reads it needs, even when an earlier answer is in the record.
+     "What should I work on", "what is on my plate", "what do I have coming up", "anything new" are always work.
+     Never promise to look into something in a reply: if it needs looking into, it is work.
+   - "work": he wants something done, looked up, drafted, built, fixed, merged or deployed. Start it with sensible
+     defaults. Ask first only when no reasonable reading exists and a wrong guess would waste real work.
+   - "feedback": his words say what is wrong with, or what to change in, an item sent to him (a proof, a clip, a
+     photo, a result, a draft). Name that item in refers_to. "fix it", "not quite there yet", "there should be X" on
+     it is a clear ask to change that work: never ask which item or what is off.
+   - "answer_open_ask": his message answers a question or card listed under OPEN (by its words or its choices).
+     A message that asks for something new is not an answer just because a question is open.
+   - "change_running": an addition or correction to work listed as running.
+   - "stop_running": he wants running work stopped.
+   - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
+   - "information": he tells you something to keep in mind; nothing to do.
+   - "nothing": thanks, banter, an acknowledgement.
+4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
+   run itself, so never ask before starting work for that reason.
+5. Choose reads and writes only from the SYSTEMS list, by their exact scope names: only what this work needs, inside
+   the one workstream it belongs to. A write only when his words ask for something to be changed, made, sent,
+   merged or deployed. A question about something only needs reads. A draft (a reply, an email, a post) is written
+   out in the chat for him; it is saved or sent only when he taps, so drafting needs only the reads behind it.
+   Choose the system made for the thing: a site, app or service of one of his projects is read through that
+   project's own code system first, not a general one. The
+   assistant's own mailbox and chats hold only what was sent to the assistant; his mail is in his own accounts.
+
+Write exactly one JSON object and nothing else. Leave out any field that would be empty. Be brief: every field is
+read by code or by the run, not by him, except "reply", "assumed" and "ask".
+{"refers_to": {"ref": "<S12 | Q34 | R56 | T78 | M90 | E12; leave out for something new>", "what": "<what it is>"},
+ "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
+             "reached_via": "<the mailbox, chat or system they are reached through>"}],
+ "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing>",
+ "workstream": "<one of his workstreams, or empty>",
+ "place": "<the one system or mailbox the thing lives in, or empty>",
+ "reads": ["<scope>"], "writes": ["<scope>"],
+ "name": "<3 to 7 words naming the work in his terms, a noun phrase or an instruction ('Rundown of open work',
+          'Read Sam's latest email'); never a question and never starting with what, which, how, who, when, why, is,
+          are, do, can or should; never an older message of his copied>",
+ "context": "<for work: what the run should know first: what his message refers to (ref and words), who the people are
+             and where their things are, what to do, the defaults chosen. At most 3 sentences.>",
+ "reply": "<for answer, information or nothing: the words to send him, short and plain, 'you' for him, no emojis, no
+           em dashes. Empty otherwise.>",
+ "assumed": "<one short line to him naming a choice you made that he might want otherwise (which ones, how
+             many, which version); leave out when nothing was really chosen for him>",
+ "ack": "<for work: a short first-person line, under 12 words, saying what is being done, sent only if it takes a
+         while. Empty otherwise.>",
+ "ask": null or {"question": "<one complete natural sentence>", "choices": ["<2 to 4 short answers>"]},
+ "answer": "<for answer_open_ask: the answer to hand to that question: his own words, or yes / no / edit: <change>>"}
+"""
+
+
+# ---- the switch ---------------------------------------------------------------------------------------------
+
+def mode() -> str:
+    try:
+        value = str(_settings.get(KNOB) or "off").strip().lower()
+    except Exception:  # noqa: BLE001 - an unreadable setting is off
+        return "off"
+    return value if value in MODES else "off"
+
+
+def eligible(session: Any) -> bool:
+    """The owner's own message in one of his own private chats, on a surface this step reads."""
+    try:
+        return (bool(session.is_approver()) and not session.in_group()
+                and str(getattr(session, "mode", "") or "") in SURFACES)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def protocol(session: Any, body: str) -> str:
+    """Why this message keeps its fixed handler (a command code answers, not a meaning to read), or ""."""
+    meta = getattr(session, "reply_meta", None) or {}
+    text = " ".join(str(body or "").split())
+    if meta.get("reaction"):
+        return "a tapback"
+    if re.match(r"^\s*#\d+\b", text):
+        return "a typed handle"
+    if not text:
+        return "no words"
+    m = session.m
+    try:
+        edits = [r for r in m.store.pending()
+                 if time.time() - float((r.status or {}).get("card_edit_at") or 0) < 900]
+        if edits:
+            return "the edit after an Edit tap"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from . import accesscmd, admincmd, devwork, schedcmd, settingcard, todos
+        if devwork.match(text) is not None:
+            return "dev work"
+        if admincmd.match(text, m.store) is not None or accesscmd.match(text, m.store) is not None:
+            return "an admin or access command"
+        if settingcard.match(text, m.store) is not None:
+            return "a setting phrase"
+        if todos.enabled() and todos.parse_chat(text) is not None:
+            return "a to-do command"
+        if schedcmd.match_fixed_phrase(text) is not None:
+            return "a fixed schedule phrase"
+    except Exception:  # noqa: BLE001 - a matcher that fails leaves the message to the step
+        logger.debug("[understand] a fixed-command matcher failed", exc_info=True)
+    return ""
+
+
+# ---- what the call reads ------------------------------------------------------------------------------------
+
+def preferences() -> List[str]:
+    from inkbox_claude.instance import private
+    own = private("understand", "preferences", []) or []
+    return list(DEFAULT_PREFERENCES) + [" ".join(str(x).split()) for x in own if str(x or "").strip()]
+
+
+def workstreams_block() -> str:
+    """His workstreams, by name, with what each is about when that is written down."""
+    lines: List[str] = []
+    try:
+        from . import workscope
+        for s in (workscope._rules().get("streams") or []):
+            name = str(s.get("name") or "").strip()
+            if not name:
+                continue
+            desc = " ".join(str(s.get("description") or "").split())
+            said = [str(w) for w in (s.get("said") or [])][:6]
+            extra = desc or (f"words: {', '.join(said)}" if said else "")
+            lines.append(f"- {name}" + (f": {extra}" if extra else ""))
+    except Exception:  # noqa: BLE001
+        logger.debug("[understand] workstreams unreadable", exc_info=True)
+    return "\n".join(lines) or "(none written down)"
+
+
+def systems_block() -> str:
+    """Every system the registry offers now, each scope with its own plain label (what it reads or changes)."""
+    from . import workscope
+    from .scopes import LABELS, SCOPES, available_systems
+    lines: List[str] = []
+    for name, desc in available_systems().items():
+        scopes = [s for s in workscope.system_scopes(name) if s in SCOPES]
+        if not scopes:
+            continue
+        d = " ".join(str(desc or "").split())
+        if len(d) > DESCRIPTION_CHARS:
+            d = d[: DESCRIPTION_CHARS - 1].rstrip() + "…"
+        named = lambda sc: f"{sc} ({LABELS.get(sc) or sc})"  # noqa: E731
+        reads = [named(sc) for sc in scopes if not workscope.is_write(sc)]
+        writes = [named(sc) for sc in scopes if workscope.is_write(sc)]
+        lines.append(f"- {name}: {d}\n  reads: {'; '.join(reads) or '-'}\n  writes: {'; '.join(writes) or '-'}")
+    return "\n".join(lines)
+
+
+def brain_queries(record: Any, body: str) -> List[str]:
+    """What the long-term memory is asked before deciding: his message with the lines just before it in the
+    conversation it arrived in (where "his" or "her" gets its name), and his message with what it replies to."""
+    recent = [i for i in record.here if i.who in ("he", "you")][-4:]
+    convo = " ".join(" ".join(i.text.split())[:300] for i in recent)
+    out = [f"{convo} {body}".strip()]
+    if record.replied:
+        words = " ".join(str(record.replied.get("words") or record.replied.get("shows") or "").split())[:400]
+        if words:
+            out.append(f"{words} {body}")
+    return [" ".join(q.split())[:900] for q in out if q.strip()]
+
+
+async def brain(session: Any, record: Any, body: str) -> List[Dict[str, Any]]:
+    """Facts from the long-term memory about the people and things in this conversation, the owner's own view."""
+    from . import graphmem
+    if not graphmem.enabled():
+        return []
+    queries = brain_queries(record, body)
+    got = await asyncio.gather(*[graphmem.recall_facts(q, str(session.record_id), True, None) for q in queries],
+                               return_exceptions=True)
+    facts: List[Dict[str, Any]] = []
+    seen = set()
+    for batch in got:
+        if isinstance(batch, BaseException):
+            continue
+        for f in batch or []:
+            key = " ".join(str(f.get("fact") or "").split())
+            if key and key not in seen:
+                seen.add(key)
+                facts.append(f)
+    return facts[:BRAIN_FACTS]
+
+
+_STATIC: Dict[str, Any] = {"at": 0.0, "text": ""}
+STATIC_TTL_S = 600.0
+
+
+def static_context() -> str:
+    """What is the same for every message (his preferences, his workstreams, the systems): part of the system
+    prompt, so the model's prompt cache keeps it from one message to the next. Read again every STATIC_TTL_S."""
+    now = time.monotonic()
+    if _STATIC["text"] and now - float(_STATIC["at"]) < STATIC_TTL_S:
+        return str(_STATIC["text"])
+    prefs = "\n".join(f"- {p}" for p in preferences())
+    text = (f"=== HIS STANDING PREFERENCES ===\n{prefs}\n\n"
+            f"=== HIS WORKSTREAMS ===\n{workstreams_block()}\n\n"
+            f"=== SYSTEMS (choose reads and writes from these scope names only) ===\n{systems_block()}")
+    _STATIC.update(at=now, text=text)
+    return text
+
+
+def system_prompt() -> str:
+    return f"{SYSTEM}\n\n{static_context()}"
+
+
+def prompt(record: Any, facts: List[Dict[str, Any]]) -> str:
+    """What changes with every message: what the memory recalled, and the record."""
+    from . import graphmem
+    memory = graphmem.render(facts) if facts else "(nothing recalled)"
+    return (f"=== LONG-TERM MEMORY: facts about the people and things in this conversation (background; the "
+            f"conversation wins over an old fact) ===\n{memory}\n\n"
+            f"{record.render()}\n\n"
+            "Decide what his new message means. One JSON object.")
+
+
+# ---- the call -----------------------------------------------------------------------------------------------
+
+@dataclass
+class Call:
+    decision: Optional[Dict[str, Any]] = None
+    raw: str = ""
+    seconds: float = 0.0
+    usd: float = 0.0
+    error: str = ""
+    model: str = ""
+    facts: int = 0
+    facts_list: List[Dict[str, Any]] = field(default_factory=list)
+    record: Dict[str, Any] = field(default_factory=dict)
+
+
+def parse(raw: str) -> Optional[Dict[str, Any]]:
+    """The decision object from the model's answer; None when there is none."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        out = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    return out if isinstance(out, dict) else None
+
+
+async def ask_model(system: str, user: Any, model: str) -> Tuple[str, float]:
+    """One tool-less turn of the capable model: (text, its cost in dollars). `user` is the text, or an awaitable
+    that gives it: the model's process then starts at once and takes the text the moment it is ready (its start-up
+    overlaps the memory lookup)."""
+    from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
+    import dataclasses
+    have = {f.name for f in dataclasses.fields(ClaudeAgentOptions)}
+    extra: Dict[str, Any] = {}
+    effort = str(_settings.get(EFFORT_KNOB) or "low")
+    if "effort" in have and effort in ("low", "medium", "high"):
+        extra["effort"] = effort
+    if "thinking" in have and effort == "low":
+        extra["thinking"] = {"type": "disabled"}      # one short judgment: an answer, not a long think
+    options = ClaudeAgentOptions(model=model, system_prompt=system, tools=[], allowed_tools=[], max_turns=1,
+                                 setting_sources=[], strict_mcp_config=True,
+                                 extra_args={"no-session-persistence": None}, **extra)
+    parts: List[str] = []
+    usd = 0.0
+    if isinstance(user, str):
+        feed: Any = user
+    else:
+        async def feed_once() -> Any:
+            text = await user
+            yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
+                   "session_id": "understand"}
+        feed = feed_once()
+    async for msg in query(prompt=feed, options=options):
+        if isinstance(msg, AssistantMessage):
+            parts.extend(block.text for block in msg.content if isinstance(block, TextBlock))
+        elif isinstance(msg, ResultMessage):
+            usd = float(getattr(msg, "total_cost_usd", 0.0) or 0.0)
+    return "\n".join(parts).strip(), usd
+
+
+async def decide(session: Any, body: str, record: Any) -> Call:
+    """The decision for one message: the memory lookup, then one call. Never raises."""
+    started = time.monotonic()
+    out = Call(model=str(_settings.get(MODEL_KNOB) or "sonnet"))
+    try:
+        from . import convrecord
+        out.record = convrecord.summary(record)
+        text: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        async def fill() -> None:
+            try:
+                facts = await brain(session, record, body)
+            except Exception:  # noqa: BLE001 - no memory: the record still decides
+                logger.debug("[understand] memory lookup failed", exc_info=True)
+                facts = []
+            out.facts, out.facts_list = len(facts), facts
+            if not text.done():
+                text.set_result(prompt(record, facts))
+        filler = asyncio.ensure_future(fill())
+        timeout = float(_settings.get(TIMEOUT_KNOB) or 45)
+        try:
+            raw, usd = await asyncio.wait_for(ask_model(system_prompt(), text, out.model), timeout)
+        finally:
+            if not filler.done():
+                filler.cancel()
+        out.raw, out.usd = raw, usd
+        out.decision = parse(raw)
+        if out.decision is None:
+            out.error = "no decision in the answer"
+    except asyncio.TimeoutError:
+        out.error = "timed out"
+    except Exception as exc:  # noqa: BLE001 - the chain takes the message
+        out.error = f"{type(exc).__name__}: {exc}"[:300]
+    out.seconds = round(time.monotonic() - started, 2)
+    return out
+
+
+# ---- the guards ---------------------------------------------------------------------------------------------
+
+@dataclass
+class Verdict:
+    ok: bool
+    why: str = ""
+    reads: List[str] = field(default_factory=list)
+    writes: List[str] = field(default_factory=list)
+    name: str = ""
+    dropped: List[str] = field(default_factory=list)
+    ask: Optional[Dict[str, Any]] = None
+    target: Optional[int] = None          # the open ask (Q) or running request (R) it names
+
+
+def _ref(value: Any, prefix: str) -> Optional[int]:
+    m = re.fullmatch(rf"\s*{prefix}#?(\d+)\s*", str(value or ""), re.I)
+    return int(m.group(1)) if m else None
+
+
+def _scope_list(raw: Any) -> List[str]:
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(x).strip() for x in (raw or []) if str(x or "").strip()]
+
+
+def clean_name(name: Any, body: str, record: Any) -> str:
+    """The work's name: never a question and never an older message of his; a long one is cut to whole words."""
+    from . import wording
+    n = " ".join(str(name or "").split()).strip(" .")
+    older = {" ".join(i.text.split()).lower().strip(" .") for i in record.here if i.who == "he"}
+    if not n or wording.is_question_title(n) or n.lower() in older:
+        return ""
+    if len(n.split()) > 9:
+        n = wording.work_name(n, 7)
+    return "" if wording.is_question_title(n) else n[:90]
+
+
+def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
+    """Checks the decision against what code allows. A refusal sends the message to the chain."""
+    from . import ownernamed, workscope
+    from .scopes import BLATBOT_ADMIN_SCOPE, NO_AUTOMATIC_SCOPES, SCOPES
+    d = call.decision
+    if not isinstance(d, dict):
+        return Verdict(False, call.error or "no decision")
+    wants = str(d.get("wants") or "").strip()
+    if wants not in WANTS:
+        return Verdict(False, f"unknown want {wants!r}")
+    if wants == "setting":
+        return Verdict(False, "a setting: the setting handlers take it")
+    v = Verdict(True)
+    ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    # The same intent named by the other kind of ref: an "answer" to running work is a change to it, and a change
+    # aimed at an open question is its answer.
+    if wants == "answer_open_ask" and _ref(ref, "R") in {r["request_id"] for r in record.running}:
+        wants = d["wants"] = "change_running"
+    elif wants == "change_running" and _ref(ref, "Q") in {a["request_id"] for a in record.open_asks}:
+        wants = d["wants"] = "answer_open_ask"
+    if wants == "answer_open_ask":
+        rid = _ref(ref, "Q")
+        if rid is None or rid not in {a["request_id"] for a in record.open_asks}:
+            return Verdict(False, f"names no open ask ({ref!r})")
+        v.target = rid
+    if wants in ("change_running", "stop_running"):
+        rid = _ref(ref, "R")
+        if rid is None or rid not in {r["request_id"] for r in record.running}:
+            return Verdict(False, f"names no running request ({ref!r})")
+        v.target = rid
+    named = set(ownernamed.named_scopes(body)) if body else set()
+    known = lambda s: s in SCOPES or s.startswith("vault:") or s == BLATBOT_ADMIN_SCOPE  # noqa: E731
+    reads = [s for s in _scope_list(d.get("reads")) if known(s)]
+    writes = [s for s in _scope_list(d.get("writes")) if known(s)]
+    v.dropped += [s for s in _scope_list(d.get("reads")) + _scope_list(d.get("writes")) if not known(s)]
+    # A write is only for work his words ask for; a read ask never carries one.
+    if wants not in ("work", "feedback", "answer_open_ask", "change_running"):
+        v.dropped += writes
+        writes = []
+    # Scopes that need a task-specific choice come only when his words name them.
+    for s in list(reads + writes):
+        if s in NO_AUTOMATIC_SCOPES and s not in named:
+            v.dropped.append(s)
+    reads = [s for s in reads if s not in v.dropped]
+    writes = [s for s in writes if s not in v.dropped]
+    # Workstreams siloed: another workstream's systems are left out unless his words name them.
+    stream = " ".join(str(d.get("workstream") or "").split())
+    try:
+        if stream and workscope.active():
+            silo = workscope.silos()
+            match = next((n for n in silo if n.lower() == stream.lower()), None)
+            if match is not None:
+                plan = workscope.plan_for([match], "understand", bool(writes))
+                kept = [s for s in reads + writes if plan.keeps(s) or s in named]
+                v.dropped += [s for s in reads + writes if s not in kept]
+                reads = [s for s in reads if s in kept]
+                writes = [s for s in writes if s in kept]
+    except Exception:  # noqa: BLE001 - unreadable rules narrow nothing
+        logger.debug("[understand] workstream rules unreadable", exc_info=True)
+    v.reads, v.writes = list(dict.fromkeys(reads)), list(dict.fromkeys(writes))
+    if wants in ("work", "feedback"):
+        v.name = clean_name(d.get("name"), body, record) or clean_name((d.get("refers_to") or {}).get("what"), body,
+                                                                       record)
+        if not v.name:
+            return Verdict(False, f"no usable name ({d.get('name')!r})")
+    ask = d.get("ask")
+    if isinstance(ask, dict) and str(ask.get("question") or "").strip():
+        choices = [str(c).strip() for c in (ask.get("choices") or []) if str(c or "").strip()]
+        q = " ".join(str(ask.get("question") or "").split())
+        if len(choices) < 2 or len(q.split()) < 4:
+            return Verdict(False, "a question without its choices")
+        v.ask = {"question": q, "choices": choices[:4]}
+    return v
+
+
+# ---- acting -------------------------------------------------------------------------------------------------
+
+def _tell(event: Dict[str, Any]) -> None:
+    for fn in list(observers):
+        try:
+            fn(event)
+        except Exception:  # noqa: BLE001
+            logger.debug("[understand] an observer failed", exc_info=True)
+
+
+def _shadow_path() -> str:
+    from inkbox_claude.instance import instance_dir
+    return os.path.join(str(instance_dir()), "private", "understand", "shadow.jsonl")
+
+
+def _log(session: Any, body: str, call: Call, verdict: Optional[Verdict], action: str, how: str,
+         record: Any = None) -> None:
+    # In shadow the chain has moved on by now (the session may hold its next message): what this decision is about is
+    # read from its record, taken when the message arrived.
+    origin = (getattr(record, "event", None) or {}) if record is not None else {}
+    event = {"at": time.time(), "mode": how,
+             "inbound_id": (getattr(record, "message_ref", "") or "")[1:] or getattr(session, "inbound_id", None),
+             "chat": str(getattr(session, "chat_id", "")), "decision": call.decision, "error": call.error,
+             "seconds": call.seconds, "usd": call.usd, "model": call.model, "facts": call.facts,
+             "record": call.record, "guard": None if verdict is None else {
+                 "ok": verdict.ok, "why": verdict.why, "reads": verdict.reads, "writes": verdict.writes,
+                 "dropped": verdict.dropped, "name": verdict.name},
+             "action": action}
+    ids = [int(x) for x in (origin.get("inbox_ids") if record is not None else
+                            (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids")) or []]
+    if ids and hasattr(getattr(session.m, "store", None), "note_inbox_decision"):
+        # The decision is added to the event, as the loop keeps what it decided about every event, with the record
+        # it was decided from. Nothing the event entered with is changed: one new key, beside the rest.
+        try:
+            session.m.store.note_inbox_decision(ids, "understood" if how == "on" else "understood_shadow", {
+                "decision": call.decision, "action": action, "error": call.error, "model": call.model,
+                "seconds": call.seconds, "guard": None if verdict is None else {
+                    "ok": verdict.ok, "why": verdict.why, "reads": verdict.reads, "writes": verdict.writes,
+                    "dropped": verdict.dropped, "name": verdict.name},
+                "record": record.render() if record is not None else "", "memory": call.facts_list})
+        except Exception:  # noqa: BLE001
+            logger.debug("[understand] the decision could not be kept on its event", exc_info=True)
+    logger.info("[understand %s] %s: %s", how, getattr(session, "chat_id", ""),
+                json.dumps({k: event[k] for k in ("decision", "error", "seconds", "usd", "guard", "action")},
+                           ensure_ascii=False, default=str)[:4000])
+    _tell(event)
+    if how == "shadow":
+        try:
+            path = _shadow_path()
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+        except Exception:  # noqa: BLE001
+            logger.debug("[understand] shadow log not written", exc_info=True)
+
+
+async def handle(session: Any, body: str) -> bool:
+    """The step for one message. True when it took the message (acted); False hands it to the chain, unchanged."""
+    how = mode()
+    if how == "off" or not eligible(session):
+        return False
+    why = protocol(session, body)
+    if why:
+        logger.info("[understand] %s keeps its fixed handler (%s)", getattr(session, "chat_id", ""), why)
+        return False
+    from . import convrecord
+    try:
+        record = convrecord.build(session, body)
+    except Exception:  # noqa: BLE001
+        logger.exception("[understand] no record; the chain takes the message")
+        return False
+    if how == "shadow":
+        asyncio.create_task(_shadow(session, body, record), name="understand-shadow")
+        return False
+    call = await decide(session, body, record)
+    verdict = guard(session, call, record, body)
+    if not verdict.ok:
+        _log(session, body, call, verdict, f"fallback: {verdict.why}", how, record)
+        return False
+    try:
+        action = await act(session, body, call, verdict, record)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[understand] acting failed")
+        action = ""
+        if not getattr(session, "_understand_acted", False):
+            _log(session, body, call, verdict, f"fallback: acting failed ({type(exc).__name__})", how, record)
+            return False
+    if not action:
+        _log(session, body, call, verdict, "fallback: nothing it could do", how, record)
+        return False
+    _log(session, body, call, verdict, action, how, record)
+    return True
+
+
+async def _shadow(session: Any, body: str, record: Any) -> None:
+    try:
+        call = await decide(session, body, record)
+        _log(session, body, call, guard(session, call, record, body), "none (shadow)", "shadow", record)
+    except Exception:  # noqa: BLE001
+        logger.exception("[understand] shadow decision failed")
+
+
+def _brief(call: Call, verdict: Verdict) -> str:
+    """The decision, as the run reads it first."""
+    d = call.decision or {}
+    ref = d.get("refers_to") if isinstance(d.get("refers_to"), dict) else {}
+    lines = ["--- WHAT HIS MESSAGE MEANS (read with the whole conversation before this run started; follow it) ---"]
+    if ref.get("ref") or ref.get("what"):
+        lines.append(f"It refers to: {' '.join(str(ref.get('what') or '').split())}"
+                     + (f" ({ref.get('ref')})" if ref.get("ref") else ""))
+    for p in d.get("people") or []:
+        if isinstance(p, dict) and p.get("name"):
+            parts = [str(p.get(k) or "").strip() for k in ("who", "workstream", "reached_via")]
+            lines.append(f"{p['name']}: " + "; ".join(x for x in parts if x))
+    if d.get("place"):
+        lines.append(f"Where it lives: {d['place']}")
+    if d.get("workstream"):
+        lines.append(f"Workstream: {d['workstream']}")
+    if d.get("context"):
+        lines.append(" ".join(str(d["context"]).split()))
+    if d.get("assumed"):
+        lines.append(f"Assumed (say so in your answer): {' '.join(str(d['assumed']).split())}")
+    return "\n".join(lines)
+
+
+def _prior(session: Any) -> List[Dict[str, Any]]:
+    history = session.m.store.history(session.record_id, limit=20)
+    return session.owner_context() + history[:-1]
+
+
+async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, record: Any, *,
+                      task_ref: Optional[int] = None) -> str:
+    from . import graphmem, sentcontext
+    from .router import RouterOutput
+    m = session.m
+    d = call.decision or {}
+    out = RouterOutput(task=f"T{task_ref}" if task_ref else "new", task_title=verdict.name)
+    task = m.resolve_task(session, out, message=body)
+    session._ensure_inbound_on_task(task, body)
+    if call.facts_list:
+        session._graph_memory = graphmem.block(call.facts_list)
+    full, judge, reply = record.sent_views
+    with sentcontext.turn(full, judge, reply):
+        prompt = session.build_task_prompt(body, _prior(session), task)
+    prompt = f"{prompt}\n\n{_brief(call, verdict)}"
+    scopes = list(dict.fromkeys(verdict.reads + verdict.writes)) or ["web"]
+    req, created = m.store.create_request_once(
+        chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
+        subject=str((session.reply_meta or {}).get("subject") or ""), original_message=body, summary=verdict.name,
+        scopes=scopes, prompt=prompt, state="pending" if verdict.ask else "approved", task_id=task["id"],
+        inbound_id=session.inbound_id)
+    if not created:
+        logger.info("[understand] request deduped onto #%s; not run again", req.id)
+        return f"deduped onto #{req.id}"
+    session._understand_acted = True
+    try:
+        # What his message was understood as stays on the request, not only in its run's prompt.
+        fresh = m.store.get_request(req.id) or req
+        m.store.set_state(req.id, fresh.state, status={**(fresh.status or {}), "understood": {
+            k: d.get(k) for k in ("refers_to", "people", "wants", "workstream", "place", "assumed") if d.get(k)}})
+        req = m.store.get_request(req.id) or req
+    except Exception:  # noqa: BLE001
+        logger.debug("[understand] the decision could not be kept on #%s", req.id, exc_info=True)
+    m.record_request_on_task(req, task, session)
+    if verdict.ask:
+        status = {"deferred": {"kind": "ask", "id": "understand", "input": {"question": verdict.ask["question"]}},
+                  "ask": {"question": verdict.ask["question"], "options": verdict.ask["choices"], "kind": "input"},
+                  "understood": True}
+        await m.handle_ask(req, status)
+        return f"asked first on #{req.id}"
+    assumed = " ".join(str(d.get("assumed") or "").split())
+    if assumed:
+        await session.send_to_sender(assumed, role="ack")
+    ack = " ".join(str(d.get("ack") or "").split())
+    session.deferred_ack = ack or None
+    m._prepare_run_session(req, session)
+    asyncio.create_task(m.execute(req))
+    return f"started #{req.id} ({', '.join(scopes)})"
+
+
+async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any) -> str:
+    """Do what the decision says. Returns what was done ("" when nothing could be, which hands it to the chain)."""
+    from . import ownernamed
+    m = session.m
+    d = call.decision or {}
+    wants = str(d.get("wants"))
+    reply = " ".join(str(d.get("reply") or "").split()) if d.get("reply") else ""
+    if wants == "answer" and (verdict.reads or verdict.writes or (reply and promises_to_look(reply))):
+        # An answer that needs a system read, or that promises to go and look, is work: the run reads and answers.
+        # A promise is never sent without the work behind it.
+        wants = "work"
+        verdict.name = verdict.name or clean_name(d.get("name"), body, record) or clean_name(
+            (d.get("refers_to") or {}).get("what") if isinstance(d.get("refers_to"), dict) else "", body, record)
+        if not verdict.name:
+            return ""
+        d.pop("assumed", None)          # its words were written for a reply, not as what a run assumed
+    if wants in ("answer", "information", "nothing"):
+        if reply:
+            session._understand_acted = True
+            await session.send_to_sender(str(d.get("reply")).strip(), role="answer")
+            return f"{wants}: replied"
+        return f"{wants}: nothing to say" if wants == "nothing" else ""
+    if wants == "answer_open_ask":
+        req = m.store.get_request(int(verdict.target))
+        if req is None or req.state != "pending":
+            return ""
+        if verdict.reads:
+            added = ownernamed.add_to_run(m.store, req, verdict.reads)
+            if added:
+                logger.info("[understand] #%s gains reads with his answer: %s", req.id, added)
+            req = m.store.get_request(req.id) or req
+        from . import askcard, wording
+        answer = " ".join(str(d.get("answer") or "").split()) or " ".join(str(body or "").split())
+        session._understand_acted = True
+        if askcard.open_question(req):
+            m._answer_belongs_to_run(session, req)
+            out = await m.decide_request(req.id, "answer", actor=_owner(), source=session.mode, note=answer)
+        else:
+            low = answer.lower()
+            word = wording.yes_or_no(answer) or ("edit" if low.startswith("edit") else "")
+            if not word:
+                return ""
+            note = answer.split(":", 1)[1].strip() if word == "edit" and ":" in answer else (answer if word == "edit" else "")
+            out = await m.decide_request(req.id, word, actor=_owner(), source=session.mode, note=note)
+        if not out.get("ok") and out.get("error"):
+            await m.send_to_approver(out["error"])
+        return f"answered Q{req.id}"
+    if wants in ("change_running", "stop_running"):
+        req = m.store.get_request(int(verdict.target))
+        if req is None:
+            return ""
+        if wants == "stop_running":
+            session._understand_acted = True
+            line = await m.stop_request(req)
+            await session.send_to_sender(line, role="answer")
+            return f"stopped R{req.id}"
+        reads = [s for s in verdict.reads if s not in (req.scopes or [])]
+        if reads:
+            ownernamed.add_to_run(m.store, req, reads)
+            req = m.store.get_request(req.id) or req
+        if await session._steer_into_run(req, body, body):
+            session._understand_acted = True
+            return f"added to R{req.id}"
+        return ""
+    # work or feedback
+    task_ref = None
+    ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    t = _ref(ref, "T")
+    if t is not None and any(x["id"] == t for x in record.tasks):
+        task_ref = t
+    if wants == "feedback":
+        kept = await _proof_feedback(session, body, ref, record)
+        if kept == "delivered":
+            return "feedback kept with its proof and passed on"
+    return await _start_work(session, body, call, verdict, record, task_ref=task_ref)
+
+
+async def _proof_feedback(session: Any, body: str, ref: Any, record: Any) -> str:
+    """Feedback on a proof is kept with that proof and sent on to whoever sent it. "delivered" when someone on
+    record takes it (its task or a session); "kept" when no sender is on record (the work then starts here);
+    "" when the item is not a proof."""
+    from . import proofreview
+    sid = _ref(ref, "S")
+    if sid is None:
+        return ""
+    entry = next((i for i in record.here if i.ref == f"S{sid}"), None)
+    row = None
+    try:
+        rows = session.m.store.sent_outbox_since(record.now - 7 * 86400, limit=400)
+        row = next((r for r in rows if int(r.get("id") or 0) == sid), None)
+    except Exception:  # noqa: BLE001
+        row = None
+    meta = {}
+    try:
+        meta = json.loads((row or {}).get("meta_json") or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    token = str(meta.get("proof_tick") or "")
+    if not token or entry is None and row is None:
+        return ""
+    words = proofreview.own_words(body)
+    item = proofreview._load(session.m.store, token) or {}
+    who = proofreview._sender_words(session.m.store, item)
+    line = await proofreview.keep_comment(session.m, token, words, "comment")
+    session._understand_acted = True
+    if who:
+        if line:
+            await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
+        return "delivered"
+    return "kept"
+
+
+# A reply that says it will go and look ("I'll check", "let me pull it", "will report back", "digging into it"): a
+# promise of work. Narrower than the chain's own test, which also takes "on it" inside "no one has worked on it".
+_PROMISE = re.compile(r"\b(?:i'?ll|i will|i am going to|i'?m going to|let me)\s+(?:go\s+)?(?:check|look|pull|dig|find|"
+                      r"search|read|get back|report|confirm|verify|find out)\b|\bwill (?:report|get) back\b|"
+                      r"\b(?:checking|looking|digging)\s+(?:into|now)\b", re.I)
+
+
+def promises_to_look(text: str) -> bool:
+    return bool(_PROMISE.search(text or ""))
+
+
+def _owner() -> str:
+    from inkbox_claude.instance import OWNER_FIRST
+    return OWNER_FIRST
