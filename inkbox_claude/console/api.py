@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..gate.scopes import SCOPES, SCOPE_SYSTEM
-from ..gate.store import (SYSTEM_TIMER_KINDS, THREAD_AWAITING_OWNER, WATCH_TIMER, Request, Store, TaskRequired,
+from ..gate.store import (GOAL_TIMER, SYSTEM_TIMER_KINDS, THREAD_AWAITING_OWNER, Request, Store, TaskRequired,
                           held_role_names, role_names)
 from ..gate import cadence as cadence_mod, cleantext, graphmem, schedprop, wording
 from ..gate import schedules as sched_mod
@@ -1267,8 +1267,8 @@ _WATCH_OUTCOMES = {"complete": "complete", "failed": "failed", "not set up": "bl
 
 
 def _watch_last_run(schedule: Any) -> Optional[Dict[str, Any]]:
-    """A watch timer keeps no run history (it polls thousands of times a day): its last poll is
-    read from the timer itself."""
+    """A code timer keeps no run history (a watch timer polls thousands of times a day): its last
+    run is read from the timer itself."""
     if schedule.last_run is None:
         return None
     outcome = _WATCH_OUTCOMES.get(schedule.last_outcome, "complete" if not schedule.last_outcome else "failed")
@@ -1281,11 +1281,12 @@ def _watch_last_run(schedule: Any) -> Optional[Dict[str, Any]]:
 
 
 def _watch_view(service: Any, schedule: Any) -> Dict[str, Any]:
-    """A watched source's timer in the shape of a schedule row: name, how often, last run, next
-    run and state. Its only actions are pause and resume (its source off and on)."""
+    """A code timer (a watched source, the goal check) in the shape of a schedule row: name, how
+    often, last run, next run and state. Its only actions are pause and resume (its switch)."""
     cadence = dict(schedule.cadence or {})
     next_run = schedule.next_run if schedule.state == "active" else None
-    running = str(cadence.get("source") or "") in getattr(getattr(service.manager, "feeds", None), "inflight", ())
+    handler = getattr(service, "code_timers", {}).get(schedule.kind)
+    running = bool(handler is not None and handler.is_running(schedule))
     failing = schedule.state == "active" and schedule.consecutive_failures > 0
     return {
         "id": schedule.id, "title": schedule.title, "prompt": "", "kind": schedule.kind,
@@ -1356,8 +1357,9 @@ def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
 
 def schedule_list(store: Store, service: Any) -> Dict[str, Any]:
     rows = [_schedule_view(store, service, schedule) for schedule in store.schedules()]
-    # Every watched source is a timer too, listed after the owner's own schedules.
-    rows += [_watch_view(service, timer) for timer in store.system_timers(WATCH_TIMER)]
+    # The code timers (each watched source, the goal check), listed after the owner's own schedules.
+    rows += [_watch_view(service, timer) for kind in SYSTEM_TIMER_KINDS for timer in store.system_timers(kind)
+             if timer.state != "ended" or kind != GOAL_TIMER]
     capability_options = [
         {"scope": name, "label": schedprop.label(name), "tools": list(info.get("tools") or [])}
         for name, info in SCOPES.items()

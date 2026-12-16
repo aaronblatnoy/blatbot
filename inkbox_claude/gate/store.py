@@ -856,9 +856,11 @@ class Request:
 
 # Schedule kinds whose firing runs code instead of a model request: the scheduler owns their
 # clock, but they are never proposed, never approved, never send a notice of their own, and
-# store.schedules() leaves them out. "watch": one watched source's poll (feeds.py).
+# store.schedules() leaves them out. "watch": one watched source's poll (feeds.py). "goals": the
+# scheduled check on every open goal (goalbeat.GoalCheck); exactly one exists.
 WATCH_TIMER = "watch"
-SYSTEM_TIMER_KINDS = (WATCH_TIMER,)
+GOAL_TIMER = "goals"
+SYSTEM_TIMER_KINDS = (WATCH_TIMER, GOAL_TIMER)
 
 
 @dataclass

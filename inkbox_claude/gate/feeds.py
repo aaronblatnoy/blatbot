@@ -844,6 +844,9 @@ class Feeds:
             changes['next_run'] = self.due_at(source, time.time())
         self.store.update_schedule(timer_id, **changes)
 
+    def is_running(self, timer: Any) -> bool:
+        return str((timer.cadence or {}).get('source') or '') in self.inflight
+
     def actions(self, timer: Any) -> list[str]:
         if timer.state == 'ended' or not settings.get('GATE_FEEDS'):
             return []
