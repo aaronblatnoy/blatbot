@@ -3569,6 +3569,18 @@ def _owner_request(manager: Any, req: Request) -> bool:
         return False
 
 
+def _held_for_owner(status: Dict[str, Any]) -> bool:
+    """Whether the run ended with a step waiting on the owner's decision: a call the hook held
+    (a question, an access ask, a send or a destructive step), a call shown as a confirmation,
+    an access ask, or a message held for his yes. What comes next is the card for it. Nothing may
+    resume the session before he answers: his answer resumes it (deferred_decision), and that
+    run loads whatever was granted in this one. A resume started now would drop the held call's
+    card and meet the still-pending call again as a second hold."""
+    st = status or {}
+    return bool(st.get("deferred") or st.get("confirm") or st.get("access_request")
+                or st.get("held_sends") or st.get("outcome") == "held")
+
+
 _ACTION_WORDS = ("delete", "remove", "trash", "cancel", "replace", "clear", "purge", "archive",
                  "move", "create", "update", "add", "restart", "stop", "deploy", "publish", "submit")
 
@@ -7742,6 +7754,10 @@ class GateSessionManager:
                 return await self._run_quota_fallback(req, context, status)
             if continuation:
                 return status
+            if _held_for_owner(status):
+                # A step waits on his decision; its card comes next, and his answer resumes the
+                # session. A grant earlier in this run is loaded by that resume.
+                return status
             if (status.get("reload_scopes") or (status.get("access_granted") and
                     any(d.get("reason") == "scope" for d in status.get("denied") or []))):
                 # A newly covered MCP server is loaded by the next run. Keep the
@@ -7749,7 +7765,7 @@ class GateSessionManager:
                 fresh = self.store.get_request(req.id) or req
                 status = await self._resume_granted(
                     fresh, context, status, model)
-            elif not status.get("deferred"):
+            else:
                 # He named a system in a follow-up while this ran: its read scopes were added to the
                 # request (gate/ownernamed.py) and load only in a new run, so it continues with them.
                 from . import ownernamed
@@ -8096,7 +8112,8 @@ class GateSessionManager:
         if the fast timeout path already told the person something in the meantime."""
         fresh = self.store.get_request(req.id)
         req = fresh or req
-        if status.get("reload_scopes"):
+        if status.get("reload_scopes") and not _held_for_owner(status):
+            # A held step is decided first (its card below); his answer's resume loads the grant.
             status = await self._resume_granted(req, "", status, await self._pick_model(req))
             if status.get("running"):
                 return
