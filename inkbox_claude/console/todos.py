@@ -23,7 +23,9 @@ def _shown(e: Dict[str, Any]) -> Dict[str, Any]:
         if origin.get(k):
             origin[k] = _clean(origin[k])
     return {**e, "title": _clean(e["title"]) or "To do", "comment": _clean(e.get("comment")), "origin": origin,
-            "depends_on": [{**d, "title": _clean(d["title"])} for d in e.get("depends_on") or []]}
+            "depends_on": [{**d, "title": _clean(d["title"])} for d in e.get("depends_on") or []],
+            "waits_on": [{**w, "name": _clean(w["name"])} for w in e.get("waits_on") or []],
+            "waited_by": [{**w, "name": _clean(w["name"])} for w in e.get("waited_by") or []]}
 
 
 def listing(store: Any) -> Dict[str, Any]:

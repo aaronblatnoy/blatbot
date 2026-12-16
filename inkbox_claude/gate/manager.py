@@ -3990,6 +3990,8 @@ class GateSessionManager:
             self.schedules.add_code_timer(GOAL_TIMER, self.goal_check)
             from . import todos as _todos
             self._todos_task = _todos.begin(self)
+            from . import deps as _deps
+            _deps.begin(self)               # a finish settles what waits on it, as it happens
             self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
             from . import dream as _dream
             self._dream_task = asyncio.get_running_loop().create_task(_dream.loop(self))
@@ -9209,6 +9211,10 @@ class GateSessionManager:
             from . import proofreview
             extra, body = proofreview.event_meta(self.store, row)
             meta.update(extra)
+        if row.get("kind") in ("ready", "wait"):
+            from . import deps              # a cleared wait carries where it came from: what finished, the link
+            meta.update(deps.event_meta(self.store, row))
+            body = str(row.get("note") or "")
         return self.queue_timer(row["chat_id"], f"followup:{row['id']}", meta, body=body)
 
     async def _followup_loop(self) -> None:
@@ -9216,6 +9222,9 @@ class GateSessionManager:
             await asyncio.sleep(30)
             try:
                 if _settings.get("GATE_FOLLOWUPS") and self.store.followups_available:
+                    from . import deps
+                    # The safety net for waits: a finish nobody announced still clears its waiters (once).
+                    await asyncio.to_thread(deps.sweep, self.store)
                     for row in self.store.due_followups():
                         # Claim before starting any work. A restart cannot repeat it.
                         if self.store.mark_followup_fired(row["id"]):
@@ -9374,6 +9383,14 @@ class GateSessionManager:
         if row.get("kind") == "goal":
             from . import goalwork          # a goal's timer: a reply's expected time or a set time
             await goalwork.timer_fired(self, row)
+            return
+        if row.get("kind") == "ready":
+            from . import deps              # what a waiter waited on is done (or held it up): its path, in code
+            await deps.on_ready(self, row)
+            return
+        if row.get("kind") == "wait":
+            from . import deps              # a set time some waits are on came
+            await deps.time_fired(self, row)
             return
         if row.get("kind") in ("remind", "checkback"):
             try:

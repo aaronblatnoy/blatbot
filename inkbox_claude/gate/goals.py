@@ -1530,6 +1530,7 @@ def next_step(g: Dict[str, Any], store: Any = None) -> str:
 
 
 def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
+    from . import deps as _deps
     rows = []
     for g in listing(store)[:limit]:
         req_links = links(store, g["id"])
@@ -1537,7 +1538,7 @@ def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
                      "check": describe_check(g["done_when"]) if g.get("done_when") else
                      describe_check((g.get("metric") or {}).get("read") or {}),
                      "events": events(store, g["id"], 40), "links": req_links,
-                     "project": project_view(store, g)})
+                     "project": project_view(store, g), **_deps.fields(store, f"goal:{int(g['id'])}")})
     return {"enabled": enabled(), "settings": {n: _settings.get(n) for n in SETTING_NAMES},
             "heartbeat": heartbeat_state(store), "goals": rows}
 
