@@ -1,0 +1,574 @@
+"""One ordered record of the owner's recent conversation with the assistant, for the step that reads his message.
+
+Why. Each of the gate's older steps reads his message with a slice of context of its own (the last few sends, a task
+retrieval, the question just asked). The understanding step (gate/understand.py) reads it once, as a person in the
+conversation would, and needs the whole recent conversation in one place, in order. This module builds that record
+from the stores; it decides nothing and writes nothing.
+
+Two layers, kept apart, because they have different jobs (the owner, 2026-12-15: "the context of other channels is
+for the model just to have an idea of what's going on"):
+
+* The conversation the message arrived in (`here`). His messages on that surface and everything the assistant sent
+  into that same chat, oldest first, newest last: answers, questions, cards (their words, their buttons and whether
+  each is still open), proofs with their whole record (gate/sentcontext.py, gate/proofreview.py), and his decisions
+  on cards (a tap or a typed yes or no, from the task ledger). References in his message ("his", "that", "it", "the
+  last one") are resolved here. The last stretch (LAST_STRETCH_S, at least LAST_ITEMS items) is whole; older items
+  of the window are one line each. The message he replies to, when it is a reply, is shown whole in a section of its
+  own, whatever its age.
+* Background (`background`): his messages on his other surfaces with the assistant and what the assistant sent
+  elsewhere (to other people, to groups), each marked with where it happened, one line each and within a small
+  budget. Only an idea of what is going on: never a second place to look for what his words point at.
+
+And the state around it: what is open and waiting on him (`open_asks`: a run's question, an approval card, a held
+message, an offer), what is running or queued for him (`running`), the tasks this record touched last (`tasks`),
+and what is still unhandled in his event inbox besides this message (`inbox`).
+
+What it draws from: the messages table (his own messages, by surface), the outbox (every send, via sentcontext.collect,
+which also joins proofs to their review record and a reply to the message it points at), task_events (his decisions on
+cards), requests (open asks, running and queued work, with each one's task), tasks, and inbox_events. Privacy is the
+owner's own view: this record is built only for the owner's own messages in his own chats (the caller checks).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+WINDOW_S = 24 * 3600          # how far back the record reaches
+LAST_STRETCH_S = 90 * 60      # within this, every item of the arriving conversation is whole
+LAST_ITEMS = 14               # and at least this many of its newest items are whole, however old
+HERE_BUDGET = 10000           # characters the arriving conversation may use
+BACKGROUND_BUDGET = 2000      # characters the background may use
+LINE_CHARS = 160              # an older or background item's one line
+HIS_MESSAGES = 120            # his newest stored messages read for the window
+DECISION_KINDS = ("approved", "rejected")
+OPEN_ASKS_MAX = 6
+RUNNING_MAX = 8
+TASKS_MAX = 6
+INBOX_MAX = 6
+
+_REPLY_PREFIX = re.compile(r"^\s*--- THE MESSAGE THIS REPLIES TO:(?P<head>[^\n]*)---\n(?P<quoted>.*?)\n--- END OF THE "
+                           r"REPLIED-TO MESSAGE[^\n]*---\n?(?P<rest>.*)$", re.S)
+
+
+@dataclass
+class Item:
+    """One thing that happened, in the words the record shows."""
+    at: float
+    ref: str                  # M<id> his message, S<id> a send (outbox row), D<id> a decision (task event)
+    who: str                  # "he" | "you" | "decision"
+    kind: str                 # "message", or a send's kind ("reply", "question", "proof photo", ...), or "tap"
+    text: str
+    here: bool = True         # part of the conversation the message arrived in
+    where: str = ""           # for the background: where it happened
+    lines: List[str] = field(default_factory=list)
+    request_id: Optional[int] = None
+
+
+@dataclass
+class Record:
+    """The record for one message (build()). render() is what the understanding step reads."""
+    now: float
+    surface: str                                  # "Telegram", "iMessage", ...
+    message: str
+    message_ref: str = ""
+    event: Dict[str, Any] = field(default_factory=dict)   # what is being read: kind, inbox ids, origin
+    replied: Optional[Dict[str, Any]] = None      # sentcontext's entry for the message it replies to
+    replied_text: str = ""
+    here: List[Item] = field(default_factory=list)
+    background: List[Item] = field(default_factory=list)
+    open_asks: List[Dict[str, Any]] = field(default_factory=list)
+    running: List[Dict[str, Any]] = field(default_factory=list)
+    tasks: List[Dict[str, Any]] = field(default_factory=list)
+    inbox: List[Dict[str, Any]] = field(default_factory=list)
+    sent_views: Tuple[str, str, str] = ("", "", "")   # sentcontext's views of the same read, for the run's prompt
+    sources: Dict[str, int] = field(default_factory=dict)
+
+    # -- what the model reads --------------------------------------------------------------------------
+
+    def render(self, *, here_budget: int = HERE_BUDGET, background_budget: int = BACKGROUND_BUDGET) -> str:
+        parts = [self._render_here(here_budget)]
+        if self.replied_text:
+            parts.append("=== HIS MESSAGE IS A REPLY. THE MESSAGE IT REPLIES TO (this is what his words are about) "
+                         "===\n" + self.replied_text)
+        what = ("HIS NEW MESSAGE" if (self.event or {}).get("kind", "message") == "message"
+                else f"THE NEW EVENT ({self.event.get('kind')})")
+        parts.append(f"=== {what} (on {self.surface}, the one to understand) ===\n{self.message.strip()}")
+        parts.append(self._render_state())
+        back = self._render_background(background_budget)
+        if back:
+            parts.append(back)
+        return "\n\n".join(p for p in parts if p)
+
+    def _render_here(self, budget: int) -> str:
+        head = (f"=== THE CONVERSATION HIS MESSAGE ARRIVED IN: his private chat with you on {self.surface} "
+                f"(oldest first, newest last; resolve what his words point at here first) ===")
+        if not self.here:
+            return head + "\n(nothing in the last day)"
+        whole_from = self.now - LAST_STRETCH_S
+        keep_whole = {id(i) for i in self.here[-LAST_ITEMS:]} | {id(i) for i in self.here if i.at >= whole_from}
+        drawn: List[str] = []
+        left = budget
+        dropped = 0
+        for i, item in enumerate(reversed(self.here)):           # newest first, within the budget
+            text = _whole(item, self.now) if id(item) in keep_whole else _one_line(item, self.now)
+            if len(text) + 2 > left and id(item) in keep_whole:
+                text = _one_line(item, self.now)
+            if len(text) + 2 > left:
+                dropped = len(self.here) - i
+                break
+            drawn.append(text)
+            left -= len(text) + 2
+        drawn.reverse()
+        if dropped:
+            drawn.insert(0, f"({dropped} earlier item{'s' if dropped != 1 else ''} of the last day left out for length)")
+        return head + "\n" + "\n\n".join(drawn)
+
+    def _render_state(self) -> str:
+        out: List[str] = []
+        if self.open_asks:
+            out.append("=== OPEN: waiting on him now (newest first) ===")
+            for a in self.open_asks:
+                line = f"{a['ref']} · {a['kind']}"
+                if a.get("about"):
+                    line += f" · for: {a['about']}"
+                if a.get("task"):
+                    line += f" · task {a['task']}"
+                if a.get("asked_at"):
+                    line += f" · asked {_ago(self.now, a['asked_at'])}"
+                if a.get("card_here"):
+                    line += " · its card is in this chat"
+                if a.get("question"):
+                    line += f"\n  question: {a['question']}"
+                if a.get("options"):
+                    line += f"\n  its choices: {' | '.join(a['options'])}"
+                out.append(line)
+        if self.running:
+            out.append("=== WORK RUNNING OR QUEUED FOR HIM ===")
+            for r in self.running:
+                line = f"{r['ref']} · {r['name']} · {r['state']} · started {_ago(self.now, r['started'])}"
+                if r.get("task"):
+                    line += f" · task {r['task']}"
+                if r.get("step"):
+                    line += f"\n  last step: {r['step']}"
+                out.append(line)
+        if self.tasks:
+            out.append("=== HIS TASKS TOUCHED LATELY (newest first) ===")
+            out += [f"T{t['id']} · {t['title']} · {t['state']} · last touched {_ago(self.now, t['updated'])}"
+                    for t in self.tasks]
+        if self.inbox:
+            out.append("=== ALSO IN HIS EVENT INBOX, NOT HANDLED YET ===")
+            out += [f"E{e['id']} · {e['kind']} · {_ago(self.now, e['at'])} · {e['text']}" for e in self.inbox]
+        return "\n".join(out)
+
+    def _render_background(self, budget: int) -> str:
+        if not self.background:
+            return ""
+        head = ("=== BACKGROUND: what happened elsewhere lately (his other chats with you, what you sent to other "
+                "people and groups). Only for an idea of what is going on; his words do not point here unless he "
+                "names it ===")
+        lines: List[str] = []
+        left = budget
+        for item in reversed(self.background):
+            text = _one_line(item, self.now)
+            if len(text) + 1 > left:
+                break
+            lines.append(text)
+            left -= len(text) + 1
+        lines.reverse()
+        return head + "\n" + "\n".join(lines) if lines else ""
+
+
+# ---- drawing items ----------------------------------------------------------------------------------------
+
+def _ago(now: float, at: Any) -> str:
+    try:
+        age = max(0.0, float(now) - float(at or 0))
+    except (TypeError, ValueError):
+        return "at an unknown time"
+    if not at:
+        return "at an unknown time"
+    if age < 60:
+        return "just now"
+    if age < 3600:
+        return f"{int(age // 60)} min ago"
+    if age < 48 * 3600:
+        return f"{age / 3600:.1f} h ago"
+    return f"{int(age // 86400)} days ago"
+
+
+def _stamp(item: Item, now: float) -> str:
+    when = time.strftime("%a %H:%M", time.localtime(item.at)) if item.at else "time not recorded"
+    who = {"he": "he wrote", "you": f"you sent · {item.kind}", "decision": "his decision",
+           "event": f"reached the gate · {item.kind}"}.get(item.who, item.who)
+    where = f" · {item.where}" if item.where else ""
+    return f"[{when} · {_ago(now, item.at)} · {item.ref} · {who}{where}]"
+
+
+def _whole(item: Item, now: float) -> str:
+    body = item.text.strip() or "(no words)"
+    return "\n".join([_stamp(item, now), body] + list(item.lines))
+
+
+def _one_line(item: Item, now: float) -> str:
+    words = " ".join(item.text.split()) or " ".join(" ".join(item.lines).split()) or "(no words)"
+    if len(words) > LINE_CHARS:
+        words = words[: LINE_CHARS - 1].rstrip() + "…"
+    return f"{_stamp(item, now)} {words}"
+
+
+def his_words(stored: str) -> Tuple[str, str]:
+    """(his own words, the first line of what they reply to) from a stored message of his. A reply is stored with
+    the message it replies to quoted on top; the record shows that once, as a pointer."""
+    text = str(stored or "")
+    m = _REPLY_PREFIX.match(text)
+    if not m:
+        return text.strip(), ""
+    quoted = next((ln.strip() for ln in m.group("quoted").splitlines() if ln.strip()), "")
+    head = " ".join(m.group("head").split())
+    pointer = f"{head}: {quoted}" if quoted else head
+    return m.group("rest").strip(), pointer[:LINE_CHARS]
+
+
+# ---- reading the stores -------------------------------------------------------------------------------------
+
+def _meta(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        out = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+def _buttons(meta: Dict[str, Any]) -> List[str]:
+    labels = []
+    for row in meta.get("telegram_buttons") or meta.get("buttons") or []:
+        for b in (row if isinstance(row, list) else [row]):
+            label = str((b or {}).get("text") if isinstance(b, dict) else b or "").strip()
+            if label:
+                labels.append(label)
+    return labels
+
+
+def _owner_chats(session: Any) -> List[str]:
+    """Every chat id the owner's own requests and sends are kept under."""
+    from . import ownerroute
+    chats = {str(session.chat_id), str(getattr(session, "record_id", "") or "")}
+    try:
+        for target, meta in ownerroute.targets(session.m).values():
+            chats.add(str(target))
+            conv = str((meta or {}).get("conversation_id") or "")
+            if conv:
+                chats.add(conv)
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(c for c in chats if c)
+
+
+def _here_targets(session: Any) -> set:
+    """The outbox targets of the chat the message arrived in."""
+    from . import ownerroute
+    out = {str(session.chat_id)}
+    try:
+        got = ownerroute.targets(session.m).get(str(getattr(session, "mode", "") or ""))
+        if got:
+            out.add(str(got[0]))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _ask_kind(req: Any) -> str:
+    from . import askcard, suggestions
+    status = getattr(req, "status", None) or {}
+    if req.state == suggestions.SUGGESTED:
+        return "an offer (yes or no)"
+    if askcard.open_question(req):
+        return "a question from a run (any words answer it)"
+    if (status.get("ask") or {}).get("kind") == "permission":
+        return "a yes-or-no question from a run"
+    if status.get("held_message"):
+        return "a message held for his yes (yes / no / edit)"
+    if status.get("access_request") or (status.get("deferred") or {}).get("kind") == "access":
+        return "an access ask (yes / no)"
+    if (status.get("deferred") or {}).get("kind") in ("send", "destructive") or status.get("confirm"):
+        return "a change held for his yes (yes / no / edit)"
+    if status.get("confirm_start"):
+        return "whether to start this work (yes / no)"
+    return "an approval (yes / no / edit)"
+
+
+def _ask_question(req: Any) -> str:
+    from . import askcard
+    q = askcard.open_question(req)
+    if q:
+        return q
+    status = getattr(req, "status", None) or {}
+    ask = status.get("ask") or {}
+    held = status.get("held_message") or {}
+    words = " ".join(str(ask.get("question") or held.get("label") or "").split())
+    return words
+
+
+_EVENT_KINDS = {"timer": "a follow-up or a review of a proof", "external": "an item from a feed",
+                "goal": "a goal's work", "proof": "a review of a proof"}
+
+
+def _inbox_item(rec: Record, e: Dict[str, Any], mode: str) -> None:
+    """One inbox event as an item: his message (here when on the arriving surface), or another event of his inbox."""
+    from . import ownertext
+    kind = str(e.get("kind") or "message")
+    at = float(e.get("created_at") or 0)
+    ref = str(e.get("_ref") or f"E{e.get('id')}")
+    if kind != "message":
+        first = " ".join(str(e.get("body") or "").split())
+        rec.here.append(Item(at=at, ref=ref, who="event", kind=_EVENT_KINDS.get(kind, kind), text=first[:600]))
+        return
+    words, pointer = his_words(str(e.get("body") or ""))
+    words = ownertext.strip_routing(words)
+    here = str(e.get("mode") or "") == mode
+    other = ownertext.SURFACE.get(str(e.get("mode") or ""), str(e.get("mode") or ""))
+    lines = [f"(a reply to {pointer})"] if pointer else []
+    item = Item(at=at, ref=ref, who="he", kind="message", text=words, here=here,
+                where="" if here else f"on his {other} chat with you", lines=lines)
+    (rec.here if here else rec.background).append(item)
+
+
+def build(session: Any, body: str, *, now: Optional[float] = None, since_s: float = WINDOW_S,
+          kind: str = "message") -> Record:
+    """The record around one event of the owner's (`kind`: his message by default; a tap, a proof's review, a feed
+    item or a follow-up coming due read the same record), in one of his own chats, read from the loop's stores now.
+    Never raises: a part that cannot be read is left out and logged."""
+    from . import ownertext, sentcontext
+    now = time.time() if now is None else float(now)
+    store = session.m.store
+    mode = str(getattr(session, "mode", "") or "")
+    surface = ownertext.SURFACE.get(mode, mode or "chat")
+    rec = Record(now=now, surface=surface, message=str(body or ""))
+    since = now - since_s
+    inbound_id = getattr(session, "inbound_id", None)
+    rec.message_ref = f"M{inbound_id}" if inbound_id else ""
+    meta0 = getattr(session, "reply_meta", None) or {}
+    rec.event = {"kind": kind, "inbox_ids": [int(x) for x in meta0.get("_inbox_event_ids") or []],
+                 "origin": {"channel": surface, "chat": str(getattr(session, "chat_id", "")),
+                            "reply_to": sentcontext.reply_to_of(meta0) or "",
+                            "session": str(meta0.get("claude_session") or meta0.get("session_id") or "")}}
+
+    # The assistant's sends, everywhere (the owner's own view), with proofs joined to their records and the reply
+    # joined to the message it points at: one read, through the same function every step's context comes from, so
+    # what the record shows and what a run is later handed cannot differ.
+    try:
+        full, judge, reply, replied = sentcontext.read_for_session(session, now=now)
+        rec.sent_views = (full, judge, reply)
+        rec.replied = replied
+        if replied is not None:
+            rec.replied_text = sentcontext.render_entry(replied, now, replied=True)
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] the reply could not be read")
+    here_targets = _here_targets(session)
+    try:
+        meta = getattr(session, "reply_meta", None) or {}
+        event = meta.get("replied_to") if isinstance(meta.get("replied_to"), dict) else None
+        own = tuple(sorted(set(_owner_chats(session)) | here_targets))
+        _, entries = sentcontext.collect(store, record_id=str(session.record_id), owner_view=True, since=since,
+                                         reply_to=sentcontext.reply_to_of(meta), event=event,
+                                         label=getattr(session.m, "_recipient_label", None), own_targets=own)
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] the sends could not be read")
+        entries = []
+    here_to = {f"to this chat on {surface}", "to this chat"} if surface else {"to this chat"}
+    open_rids = set()
+    for e in entries:
+        here = str(e.get("to") or "") in here_to
+        lines = []
+        if e.get("media"):
+            lines.append(f"caption: {e['words']}" if e.get("words") else "caption: (none)")
+            if e.get("shows"):
+                lines.append(f"shows: {e['shows']}")
+            lines += sentcontext.review_lines(e.get("_meta") or {}, now)
+        lines += list(e.get("proof") or [])
+        m = e.get("_meta") or {}
+        labels = _buttons(m)
+        rid = m.get("ask_request_id") or m.get("_request_id") or m.get("action_request_id")
+        req = None
+        if rid:
+            try:
+                req = store.get_request(int(rid))
+            except Exception:  # noqa: BLE001
+                req = None
+        if labels:
+            lines.append("buttons: " + " | ".join(labels))
+        if m.get("ask_request_id") and req is not None:
+            state = "still open" if req.state == "pending" else f"closed ({req.state})"
+            if req.state == "pending":
+                open_rids.add(req.id)
+            lines.append(f"this card: {state} (Q{req.id})")
+        elif req is not None:
+            lines.append(f"belongs to: R{req.id} \"{ownertext.one_line(req.summary or '', 120)}\" ({req.state})")
+        text = "" if e.get("media") else str(e.get("words") or "")
+        item = Item(at=float(e.get("at") or 0), ref=f"S{e.get('id')}", who="you", kind=str(e.get("kind") or "reply"),
+                    text=text, here=here, where="" if here else str(e.get("to") or ""), lines=lines,
+                    request_id=int(rid) if rid else None)
+        if not here and e.get("media"):
+            item.text = " ".join(lines[:2])
+            item.lines = []
+        (rec.here if here else rec.background).append(item)
+    rec.sources["sends"] = len(entries)
+
+    # What reached the gate in his inbox (the loop's own record of every event, with where it came from): his own
+    # messages (the arriving surface is the conversation; his other surfaces are background) and the other events of
+    # his inbox (proof reviews, feed items, follow-ups and timers). Before the inbox kept every event, his messages
+    # were only in the message log: read from there when his inbox has none.
+    current = {int(x) for x in (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids") or []}
+    try:
+        events = (store.inbox_events_since(str(session.record_id), since, limit=HIS_MESSAGES * 2)
+                  if hasattr(store, "inbox_events_since") else [])
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] the inbox could not be read")
+        events = []
+    if any(e.get("kind") == "message" for e in events):
+        for e in events:
+            if int(e.get("id") or 0) in current:
+                continue                                # the event being read is shown on its own
+            _inbox_item(rec, e, mode)
+        rec.sources["inbox_events"] = len(events)
+    else:
+        try:
+            msgs = [r for r in store.history_rows(str(session.record_id), limit=HIS_MESSAGES)
+                    if r.get("kind") == "inbound" and float(r.get("created_at") or 0) >= since]
+        except Exception:  # noqa: BLE001
+            logger.exception("[record] his messages could not be read")
+            msgs = []
+        for r in msgs:
+            if inbound_id and int(r.get("id") or 0) == int(inbound_id):
+                continue
+            _inbox_item(rec, {"id": r.get("id"), "kind": "message", "mode": r.get("mode"), "body": r.get("text"),
+                              "created_at": r.get("created_at"), "_ref": f"M{r.get('id')}"}, mode)
+        rec.sources["his_messages"] = len(msgs)
+
+    # His decisions on cards (a tap, or a typed yes or no), from the task ledger.
+    try:
+        events = store.decision_events(str(session.record_id), since, kinds=DECISION_KINDS) \
+            if hasattr(store, "decision_events") else []
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] his decisions could not be read")
+        events = []
+    for ev in events:
+        rec.here.append(Item(at=float(ev.get("created_at") or 0), ref=f"D{ev.get('id')}", who="decision",
+                             kind="tap", text=" ".join(str(ev.get("text") or "").split()),
+                             request_id=int(ev["request_id"]) if ev.get("request_id") else None))
+    rec.sources["decisions"] = len(events)
+    rec.here.sort(key=lambda i: (i.at, i.ref))
+    rec.background.sort(key=lambda i: (i.at, i.ref))
+
+    chats = _owner_chats(session)
+    _open_asks(rec, store, chats, here_targets, open_rids)
+    _running(rec, store, chats)
+    _tasks(rec, store, str(session.record_id))
+    _inbox(rec, store, str(session.record_id), (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids") or [])
+    return rec
+
+
+def _task_label(store: Any, rid: int) -> str:
+    try:
+        tid = store.task_id_for_request(int(rid))
+        task = store.get_task(int(tid)) if tid else None
+    except Exception:  # noqa: BLE001
+        return ""
+    if not task:
+        return ""
+    from . import ownertext
+    return f"T{task['id']} \"{ownertext.one_line(task.get('title') or '', 100)}\""
+
+
+def _open_asks(rec: Record, store: Any, chats: List[str], here_targets: set, open_rids: set) -> None:
+    from . import ownertext
+    try:
+        pending = [r for r in store.pending() if r.chat_id in chats or r.id in open_rids]
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] open asks could not be read")
+        return
+    try:
+        from . import suggestions
+        pending += [r for r in store.recent_requests(state=suggestions.SUGGESTED, limit=20)
+                    if r.chat_id in chats and r.id not in {p.id for p in pending}]
+    except Exception:  # noqa: BLE001
+        pass
+    pending.sort(key=lambda r: float(r.updated_at or 0), reverse=True)
+    for req in pending[:OPEN_ASKS_MAX]:
+        status = req.status or {}
+        options = [str(o) for o in ((status.get("ask") or {}).get("options") or []) if str(o or "").strip()]
+        rec.open_asks.append({
+            "ref": f"Q{req.id}", "request_id": req.id, "kind": _ask_kind(req),
+            "about": ownertext.one_line(req.summary or req.original_message or "", 140),
+            "question": _ask_question(req), "options": options, "asked_at": float(req.updated_at or 0),
+            "task": _task_label(store, req.id), "card_here": req.id in open_rids})
+
+
+def _running(rec: Record, store: Any, chats: List[str]) -> None:
+    from . import ownertext, wording
+    try:
+        rows = [r for state in ("running", "approved") for r in store.requests_in_state(state)
+                if r.chat_id in chats and not r.schedule_id and not (r.status or {}).get("feed_source")]
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] running work could not be read")
+        return
+    rows.sort(key=lambda r: float(r.created_at or 0), reverse=True)
+    for req in rows[:RUNNING_MAX]:
+        step = ""
+        try:
+            step = wording.latest_step_from_tool_calls((req.status or {}).get("tool_calls")) or ""
+        except Exception:  # noqa: BLE001
+            step = ""
+        rec.running.append({"ref": f"R{req.id}", "request_id": req.id,
+                            "name": ownertext.one_line(req.summary or "", 120),
+                            "state": "running" if req.state == "running" else "queued to run",
+                            "started": float(req.created_at or 0), "task": _task_label(store, req.id),
+                            "step": ownertext.one_line(str(step), 160), "scopes": list(req.scopes or [])})
+
+
+def _tasks(rec: Record, store: Any, record_id: str) -> None:
+    from . import ownertext
+    try:
+        ids = store.task_ids_for_chat(record_id, limit=TASKS_MAX)
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] tasks could not be read")
+        return
+    for tid in ids:
+        try:
+            t = store.get_task(int(tid))
+        except Exception:  # noqa: BLE001
+            t = None
+        if t:
+            rec.tasks.append({"id": int(t["id"]), "title": ownertext.one_line(t.get("title") or "", 120),
+                              "state": str(t.get("state") or ""), "updated": float(t.get("updated_at") or 0)})
+
+
+def _inbox(rec: Record, store: Any, lane: str, exclude: List[Any]) -> None:
+    from . import ownertext
+    if not hasattr(store, "open_inbox_events"):
+        return
+    try:
+        rows = store.open_inbox_events(lane, [int(x) for x in exclude or []], limit=INBOX_MAX)
+    except Exception:  # noqa: BLE001
+        logger.exception("[record] the event inbox could not be read")
+        return
+    for r in rows:
+        rec.inbox.append({"id": int(r["id"]), "kind": str(r.get("kind") or "message"),
+                          "at": float(r.get("created_at") or 0),
+                          "text": ownertext.one_line(his_words(str(r.get("body") or ""))[0], 160)})
+
+
+def summary(rec: Record) -> Dict[str, Any]:
+    """What the record holds, by count, for a log line (never its words)."""
+    return {"here": len(rec.here), "background": len(rec.background), "open": len(rec.open_asks),
+            "running": len(rec.running), "tasks": len(rec.tasks), "inbox": len(rec.inbox),
+            "reply": rec.replied is not None, **rec.sources}
