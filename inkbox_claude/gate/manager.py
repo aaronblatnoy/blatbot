@@ -7765,7 +7765,7 @@ class GateSessionManager:
         line, session.deferred_ack = session.deferred_ack, None
         if not line and own:
             from . import wording
-            name = wording.work_name(req.summary or "")
+            name = wording.work_name(req.summary or "", 10)
             line = f"On it: {name}." if name else "On it."
         if len(said) > 4000:
             said.clear()

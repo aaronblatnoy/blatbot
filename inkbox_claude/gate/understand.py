@@ -131,7 +131,7 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
  "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
- "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<other words he gave to send; else empty>"},
+ "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
  "reads": ["<scope>"], "writes": ["<scope>"],
@@ -974,7 +974,7 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
     d = call.decision or {}
     fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
     files, words = _forward_files(record, d)
-    given = " ".join(str(fwd.get("words") or "").split())
+    given = _given_words(fwd.get("words"), body)
     text = given or words
     missing = [f for f in files if not os.path.isfile(str(f.get("path") or ""))]
     if (not files and not text) or missing:
@@ -1011,6 +1011,19 @@ async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record
                           "trigger_words": own, "compact": True}}
     await m.ask_confirmation(req, status)
     return f"forward held for his yes on #{req.id} (to {dest['to']}, {len(files)} file(s))"
+
+
+_SEND_VERB = re.compile(r"^\W*(?:please\s+)?(?:send|forward|share|post|pass|drop|put)\b", re.I)
+
+
+def _given_words(raw: Any, body: str) -> str:
+    """Other words he gave to go with the thing: only words he wrote himself, never his instruction ("send the
+    video"); otherwise the thing goes with its own words."""
+    given = " ".join(str(raw or "").split()).strip(" \"'“”")
+    if not given or _SEND_VERB.match(given):
+        return ""
+    own = " ".join(str(_owner_words(body)).split()).lower()
+    return given if given.lower() in own else ""
 
 
 def _owner_words(body: str) -> str:

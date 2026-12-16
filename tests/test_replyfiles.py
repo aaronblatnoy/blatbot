@@ -315,3 +315,11 @@ def test_work_that_names_where_to_send_a_held_file_is_a_forward_and_an_album_ite
     args = req.status["confirm"]["args"]
     assert args["to"] == "Harbor Team Chat" and args["text"] == "the flow"
     assert [f["path"] for f in args["files"]] == [str(c)]
+
+
+def test_his_instruction_is_never_the_words_sent_and_words_he_wrote_are():
+    body = "--- THE MESSAGE THIS REPLIES TO: Bot, Tue 21:51 ---\n(a clip)\nThe flow.\n--- END OF THE REPLIED-TO MESSAGE; " \
+           "the request below is about it ---\nsend this to the team with: first cut, feedback welcome"
+    assert understand._given_words("send the video", body) == ""
+    assert understand._given_words("something he never wrote", body) == ""
+    assert understand._given_words("first cut, feedback welcome", body) == "first cut, feedback welcome"
