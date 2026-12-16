@@ -300,12 +300,38 @@ _KEY_ID_RE = re.compile(r"\b(?:conversation_id|contact_id|chat_id|message_id|thr
                         re.I)
 
 
+# The line of a proof's card that says what his Approve will do ("On Approve: merge PR #12, then deploy"). It
+# is the sender's own words for the action he consents to, so it is shown exactly as written, references and
+# all: taking "PR #12" out of it would leave "merge, then deploy", which no longer says what is merged.
+_ON_APPROVE_LINE_RE = re.compile(r"^[ \t]*on approve:", re.I)
+
+
 def strip_ids(text: object) -> str:
     """Text for the owner with every internal identifier taken out (links kept whole). The last guard at the
-    outbound layer: whatever a run, a prompt or a button handed on, no id reaches him."""
+    outbound layer: whatever a run, a prompt or a button handed on, no id reaches him. A proof card's
+    "On Approve:" line is never changed."""
     raw = str(text or "")
     if not raw:
         return raw
+    lines = raw.split("\n")
+    if any(_ON_APPROVE_LINE_RE.match(ln) for ln in lines):
+        out_lines: List[str] = []
+        chunk: List[str] = []
+        for ln in lines:
+            if _ON_APPROVE_LINE_RE.match(ln):
+                if chunk:
+                    out_lines.append(_strip_ids_text("\n".join(chunk)))
+                    chunk = []
+                out_lines.append(ln)
+            else:
+                chunk.append(ln)
+        if chunk:
+            out_lines.append(_strip_ids_text("\n".join(chunk)))
+        return "\n".join(out_lines)
+    return _strip_ids_text(raw)
+
+
+def _strip_ids_text(raw: str) -> str:
     out: List[str] = []
     pos = 0
     for m in _URL_RE.finditer(raw):
@@ -340,10 +366,36 @@ _GONE_TIDY = (
 )
 
 
+# A pull request or issue number ("PR #12", "#12") is decoration, and is taken out, only where taking it out
+# leaves the sentence whole: a bracket that holds it (the whole bracket goes), a number set off by commas or a
+# dash at the end of a sentence, or a list marker leading a line ("#12 - tidy the board"). Anywhere else it is
+# part of the sentence ("merge PR #12 and backend PR #13, then deploy", "I merged #12.") and stays: deleting it
+# there left "merge and backend, then deploy" (2026-12-15). Two numbers joined by "and" or a comma are one.
+_REF = r"(?:\b(?:PR|pull request)[ \t]*#?\d+\b|(?<![\w/])#\d+\b)"
+_REFS = rf"{_REF}(?:[ \t]*(?:,|&|\+|/|\band\b)?[ \t]*{_REF})*"
+_REF_RES = (
+    # a bracket holding nothing but numbers: "(PR #12)", "[#12 and #13]"
+    (re.compile(rf"[ \t]*[(\[][ \t,;:+&]*(?:{_REFS}[ \t,;:+&]*)+[)\]]", re.I), ""),
+    # set off by commas: "Fixed, PR #12, and deployed", "(merged, PR #12)"
+    (re.compile(rf"[ \t]*,[ \t]*{_REFS}(?=[ \t]*(?:[,.;:!?)\]]|\n|$))", re.I), ""),
+    # set off by a dash at the end of a sentence: "Fixed - #12."
+    (re.compile(rf"[ \t]*[\u2013\u2014-][ \t]*{_REFS}(?=[ \t]*(?:[.!?]|\n|$))", re.I), ""),
+    # leading a line as its marker: "#12 - tidy", "PR #12: tidy"
+    (re.compile(rf"(^|\n)[ \t]*{_REFS}[ \t]*[:,;\u2013\u2014-][ \t]*", re.I), r"\1"),
+    # any other bracket that holds a number goes whole, never the number alone
+    (re.compile(rf"[ \t]*[(\[][^()\[\]\n]*?{_REF}[^()\[\]\n]*[)\]]", re.I), ""),
+)
+
+
+def _strip_refs(t: str) -> str:
+    for rx, to in _REF_RES:
+        t = rx.sub(to, t)
+    return t
+
+
 def _strip_ids_plain(t: str) -> str:
     before = t
-    t = re.sub(r",?[ \t]*\b(?:PR|pull request)[ \t]*#?\d+\b", _GONE, t, flags=re.I)
-    t = re.sub(r"(?<![\w/])#\d+\b:?[ \t]*", _GONE, t)
+    t = _strip_refs(t)
     for rx in (_ID_PAREN_RE, _KEY_ID_RE, _ID_PHRASE_RE, _UUID_RE, _HEX_ID_RE, _TG_GROUP_ID_RE):
         t = rx.sub(_GONE, t)
     if t != before:

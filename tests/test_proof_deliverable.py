@@ -283,7 +283,7 @@ def test_a_refused_album_goes_one_by_one_and_only_the_bad_one_is_lost(monkeypatc
     monkeypatch.setattr(telegram, "send_photo", photo)
     items = [{"path": str(shot(tmp_path / n)), "kind": "photo", "caption": n} for n in ("a.png", "bad.png", "c.png")]
     ids, failed = asyncio.run(telegram.send_album("123", items))
-    assert ids == [20, None, 21] and failed == {1: "RuntimeError"}
+    assert ids == [20, None, 21] and failed == {1: "telegram sendPhoto failed (400)"}
 
 
 def test_dry_run_builds_the_album_and_exactly_one_row_without_sending(monkeypatch, tmp_path):
