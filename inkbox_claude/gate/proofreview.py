@@ -270,9 +270,44 @@ def _session_ids(raw: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
+CHANGE_KEYS = ("repo", "pr", "branch", "commit", "ships")
+SHIPS = ("merge", "deploy")
+ASK_KEYS = ("words", "where", "at", "request_id", "message_id")
+
+
+def fields_of(payload: Any) -> Dict[str, Any]:
+    """The structured fields a proof may carry, checked: the code change it shows ({"repo", "pr", "branch", "commit",
+    "ships": ["merge", "deploy"]}) and the ask the work answers ({"words", "where", "at", ...}). Kept exactly."""
+    out: Dict[str, Any] = {}
+    raw = payload.get("change") if isinstance(payload, dict) else None
+    if raw not in (None, "", {}):
+        if not isinstance(raw, dict) or set(raw) - set(CHANGE_KEYS):
+            raise Refused(f"change is an object with {', '.join(CHANGE_KEYS)}")
+        change = {k: (str(v) if k != "ships" else v) for k, v in raw.items() if v not in (None, "", [])}
+        ships = change.get("ships")
+        if ships is not None:
+            ships = [ships] if isinstance(ships, str) else ships
+            if not isinstance(ships, list) or not all(s in SHIPS for s in ships):
+                raise Refused("change.ships is merge, deploy, or both")
+            change["ships"] = list(ships)
+        if any(len(str(v)) > TEXT_MAX for k, v in change.items() if k != "ships"):
+            raise Refused(f"each change field is at most {TEXT_MAX} characters")
+        out["change"] = change
+    raw = payload.get("ask") if isinstance(payload, dict) else None
+    if raw not in (None, "", {}):
+        if not isinstance(raw, dict) or set(raw) - set(ASK_KEYS):
+            raise Refused(f"ask is an object with {', '.join(ASK_KEYS)}")
+        ask = {k: v for k, v in raw.items() if v not in (None, "")}
+        if len(str(ask.get("words") or "")) > 4000:
+            raise Refused("the ask's words are at most 4000 characters")
+        out["ask"] = ask
+    return out
+
+
 def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
              source: Optional[Dict[str, Any]] = None, on_approve: str = "",
-             on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False) -> str:
+             on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False,
+             change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> str:
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
@@ -280,7 +315,8 @@ def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, ki
                          "message_id": "", "outbox_id": None, "status": "sending", "at": time.time(),
                          "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
                          "on_approve": on_approve or "", "on_approve_call": on_approve_call or None,
-                         **({"live": True} if live else {})})
+                         **({"live": True} if live else {}), **({"change": dict(change)} if change else {}),
+                         **({"ask": dict(ask)} if ask else {})})
     return token
 
 
@@ -445,7 +481,7 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
             meta["proof_review"]["from"] = {k: v for k, v in (item.get("from") or {}).items()
                                             if k in ("session", "session_id", "host")}
             meta["proof_review"]["reviews"] = [{"verdict": r.get("verdict"), "comment": r.get("words") or "",
-                                                "state": r.get("state"), "delivery": delivery_of(item, r),
+                                                "state": r.get("state"), "delivery": delivery_of(item, r, store),
                                                 **({"acted": r["acted"]} if r.get("acted") else
                                                    {"owed": True} if owed(item, r) else {})}
                                                for r in item.get("reviews") or []]
@@ -496,15 +532,56 @@ def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     proof, its box, its on-approve action, who sent it, his words), and the inbox row's text."""
     found = _find(store, int(row.get("id") or 0))
     if found is None:
-        return {}, ""
+        owed_found = _find_owed(store, int(row.get("id") or 0))
+        if owed_found is None:
+            return {}, ""
+        token, item, review = owed_found
+        from . import sessionloop
+        rid = review.get("outbox_id")
+        payload = sessionloop.item_of(store.get_outbox(int(rid)) if rid else None).get("payload") \
+            or review.get("payload") or {}
+        caption = " ".join(str(item.get("caption") or "the proof").split())[:120]
+        return ({"proof_owed": {"id": token, "n": review["n"], "followup_id": int(row.get("id") or 0)},
+                 "payload": payload}, f"Approved, not reported live yet: {caption}.")
     token, item, review = found
+    payload = _entered(store, token, review, int(row.get("id") or 0))
     proof = {"id": token, "n": review["n"], "verdict": review["verdict"], "comment": review.get("words") or "",
              "caption": item.get("caption") or "", "about": item.get("about") or "",
              "deliverable": item.get("deliverable") or "", "box": item.get("box") or "",
              "on_approve": on_approve(item), "from": dict(item.get("from") or {})}
     if item.get("pictures"):
         proof["pictures"] = _pictures_of(item)
-    return {"proof": proof}, _body(item, review)
+    return {"proof": proof, **({"payload": payload} if payload else {})}, _body(item, review)
+
+
+def _entered(store: Any, token: str, review: Dict[str, Any], followup_id: int) -> Dict[str, Any]:
+    """The review's payload as it enters the event inbox: the step that says so, added once and kept on the review,
+    so every later stage carries it on."""
+    from . import sessionloop
+    item = _load(store, token)
+    got = _review_of(item or {}, int(review["n"]))
+    if item is None or got is None:
+        return {}
+    payload = got.get("payload")
+    if not isinstance(payload, dict):
+        payload = got["payload"] = payload_of(token, item, got)
+    if not sessionloop.has_step(payload, "inbox", followup=followup_id):
+        sessionloop.add_ids(payload, followup=followup_id)
+        sessionloop.add_step(payload, "inbox", followup=followup_id)
+        _save(store, token, item)
+    return sessionloop.frozen(payload)
+
+
+def _find_owed(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
+    """The review whose "not acted on yet" follow-up this is (gate/sessionloop.py arm_owed)."""
+    if not followup_id:
+        return None
+    for item in items(store):
+        for review in item.get("reviews") or []:
+            if followup_id in [int(f) for f in review.get("owed_followups") or []]:
+                token = item.pop("id")
+                return token, item, review
+    return None
 
 
 def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]]:
@@ -518,15 +595,22 @@ def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], D
     return None
 
 
-async def _enter(manager: Any, token: str, verdict: str, words: str = "") -> Optional[Dict[str, Any]]:
+async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
+                 reply_to: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """One review (one tap, or his words after one) onto the follow-up queue, due at once, and released from
-    there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review."""
+    there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review.
+
+    The review carries one payload from here on (payload_of): every later stage passes it on and only adds to it.
+    `reply_to` is the message he answered: the photo for a tap, the photo or the question for his words ("" when
+    his words were not a reply)."""
     store = manager.store
     item = _load(store, token)
     if item is None:
         return None
     reviews = item.setdefault("reviews", [])
-    review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued"}
+    review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued",
+              "reply_to": str(item.get("message_id") or "") if reply_to is None else str(reply_to or "")}
+    review["payload"] = payload_of(token, item, review)
     reviews.append(review)
     if verdict == "approve" and has_target(item):
         item["ticking_review"] = review["n"]
@@ -547,6 +631,8 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "") -> Opt
             got = _review_of(item, review["n"])
             if got is not None:
                 got["followup_id"] = fid
+                from . import sessionloop
+                sessionloop.add_ids(got.setdefault("payload", {}), followup=int(fid))
                 review = got
             _save(store, token, item)
             row = store.get_followup(fid)
@@ -679,6 +765,11 @@ async def decide(manager: Any, token: str, n: int) -> str:
     if review.get("request_id"):
         got.update(request_id=review["request_id"], task_id=review.get("task_id"))
     _save(store, token, item)
+    if _session_sent(item) and state in ("open", "done"):
+        # Decide's outcome for a session's proof: send this review to the session it came from, as an Outbox item
+        # on the session surface (gate/sessionloop.py). Nothing waits addressed to a session outside the Outbox.
+        _send_to_session(store, token, n)
+        item = _load(store, token) or item
     _to_outbox(store, item)
     if task_id and state != "started":
         try:
@@ -689,12 +780,45 @@ async def decide(manager: Any, token: str, n: int) -> str:
     return "open" if state == "open" else "done"
 
 
+def _send_to_session(store: Any, token: str, n: int) -> Optional[int]:
+    """One Outbox item that takes review n to the origin session, carrying its payload with what Decide added (the
+    inbox event's id and the decision). Never twice for one review. An Approve the session owes arms its follow-up."""
+    from . import sessionloop
+    item = _load(store, token)
+    got = _review_of(item or {}, n)
+    if item is None or got is None or got.get("outbox_id"):
+        return None
+    payload = got.get("payload") if isinstance(got.get("payload"), dict) else payload_of(token, item, got)
+    fid = got.get("followup_id")
+    event = store.inbox_event_by_source("timer", f"followup:{int(fid)}") if fid and hasattr(
+        store, "inbox_event_by_source") else None
+    sessionloop.add_ids(payload, inbox_event=(event or {}).get("id"))
+    sessionloop.add_step(payload, "decided", outcome="send to the origin session", state=got.get("state"),
+                         note=got.get("note"))
+    is_owed = owed(item, got)
+    rid = sessionloop.queue_review(store, token, n, payload, owed=is_owed)
+    item = _load(store, token) or item
+    got = _review_of(item, n) or got
+    got.update(outbox_id=rid, payload=payload)
+    _save(store, token, item)
+    if is_owed:
+        sessionloop.arm_owed(store, token, n)
+    logger.info("[proofreview] a review goes to its session through the Outbox")
+    return rid
+
+
 async def run_review(manager: Any, row: Dict[str, Any], *, raise_errors: bool = False) -> str:
     """The follow-up queue's handler for a proof review (manager._run_followup for kind "proof"), reached through
-    the event inbox: decide it, then close the follow-up. Returns "open" when the work stays open."""
+    the event inbox: decide it, then close the follow-up. Returns "open" when the work stays open. A follow-up armed
+    for an Approve not yet acted on is decided by gate/sessionloop.py (run_owed)."""
     store = manager.store
     found = _find(store, int(row.get("id") or 0))
     if found is None:
+        owed_found = _find_owed(store, int(row.get("id") or 0))
+        if owed_found is not None:
+            from . import sessionloop
+            token, _item, review = owed_found
+            return await sessionloop.run_owed(manager, row, token, int(review["n"]))
         store.finish_followup(int(row["id"]), "The proof is gone.")
         return "done"
     token, _item, review = found
@@ -734,6 +858,33 @@ def _close_open(store: Any, token: str, by: str) -> None:
                                 "WHERE source='timer' AND source_event_id=? AND status='open'", (time.time(), sid))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[proofreview] an open inbox event was not closed: %s", type(exc).__name__)
+
+
+def close_review(store: Any, token: str, n: int, by: str) -> bool:
+    """An Approve the session reports done: the review, and its inbox event, are closed. False when it was not open."""
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
+    if item is None or review is None or review.get("state") != "open":
+        return False
+    review.update(state="answered", by=by, answered_at=time.time())
+    _save(store, token, item)
+    _to_outbox(store, item)
+    if review.get("followup_id"):
+        try:
+            from . import goals
+            goals._write(store, "UPDATE inbox_events SET status='done', finished_at=? "
+                                "WHERE source='timer' AND source_event_id=? AND status='open'",
+                         (time.time(), f"followup:{int(review['followup_id'])}"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[proofreview] an open inbox event was not closed: %s", type(exc).__name__)
+    return True
+
+
+def note_fixes(store: Any, new: str, old: str) -> None:
+    """What a new proof answers, kept on it at the send (its own record says so before Decide closes the old one)."""
+    later = _load(store, str(new or ""))
+    if later is not None and not later.get("fixes"):
+        _save(store, str(new), dict(later, fixes=old))
 
 
 def answered_by(store: Any, old: str, new: str) -> bool:
@@ -1101,7 +1252,7 @@ def kept_line(store: Any, token: str, kind: str = "comment") -> str:
     return line
 
 
-async def keep_comment(manager: Any, token: str, words: str, kind: str = "comment") -> str:
+async def keep_comment(manager: Any, token: str, words: str, kind: str = "comment", *, reply_to: str = "") -> str:
     """His words kept with the proof and sent on as a review (the follow-up queue into the event inbox). Returns
     the line that says what happened to them."""
     store = manager.store
@@ -1115,7 +1266,7 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] his words on a proof were kept (%s)", kind)
-    await _enter(manager, token, kind, words)
+    await _enter(manager, token, kind, words, reply_to=reply_to)
     return kept_line(store, token, kind)
 
 
@@ -1177,7 +1328,7 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     token = chosen.pop("id")
     item = _load(store, token) or chosen
     kind = (_asking(item) or {}).get("kind") or "comment"
-    line = await keep_comment(manager, token, words, kind)
+    line = await keep_comment(manager, token, words, kind, reply_to=replied.rsplit(":", 1)[-1] if replied else "")
     await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
     return True
 
@@ -1207,19 +1358,35 @@ async def lapse(manager: Any) -> int:
 
 # --- back to the session that sent it --------------------------------------------------------------
 #
-# A proof sent from a Claude Code session outside Blatbot carries that session (its id, its name and the machine
-# it runs on). The machine's own job (gate/proofinbox.py) claims each proof its sessions send, reads the reviews
-# waiting for them (`pending`), puts each into that session and reports back here when it did (`mark_delivered`).
-# Blatbot never hands a review into a session itself: the record below is what it reads to say whether a
-# session has its review.
+# A proof sent from a Claude Code session outside Blatbot carries that session (its origin: its id, its name, the
+# machine it runs on and the agent inside it). Decide's outcome for each review of it is an Outbox item on the
+# session surface (gate/sessionloop.py), which that machine's transport (gate/proofinbox.py) carries into the
+# session. The review keeps the item's id; where it stands is read from the item.
 
 def _session_sent(item: Dict[str, Any]) -> bool:
     source = item.get("from") or {}
     return bool(source.get("session_id")) and not source.get("request_id") and not source.get("task_id")
 
 
-def delivery_of(item: Dict[str, Any], review: Dict[str, Any]) -> Dict[str, Any]:
-    """Where one review stands on its way to the session: {"state": "pending" | "delivered" | "undelivered", ...}."""
+def delivery_of(item: Dict[str, Any], review: Dict[str, Any], store: Any = None) -> Dict[str, Any]:
+    """Where one review stands on its way to the session: {"state": "pending" | "delivered" | "undelivered", ...},
+    read from its Outbox item when the store is at hand (the record on the review mirrors it otherwise)."""
+    if store is not None and review.get("outbox_id"):
+        from . import sessionloop
+        row = store.get_outbox(int(review["outbox_id"]))
+        got = sessionloop.item_of(row)
+        status = str((row or {}).get("status") or "")
+        to = {k: v for k, v in (got.get("payload") or {}).get("origin", {}).items()
+              if k in ("session_id", "session", "host")}
+        if status == "delivered":
+            d = got.get("delivered") or {}
+            return {"state": "delivered", "to": to, "at": d.get("at"), **({"how": d["how"]} if d.get("how") else {}),
+                    "outbox_id": int(review["outbox_id"])}
+        if status == "failed":
+            f = got.get("failed") or {}
+            return {"state": "undelivered", "to": to, "at": f.get("at"), "reason": row.get("last_error") or
+                    f.get("reason") or "", "outbox_id": int(review["outbox_id"])}
+        return {"state": "pending", "outbox": status, "outbox_id": int(review["outbox_id"])}
     got = review.get("delivery")
     if isinstance(got, dict) and got.get("state") in DELIVERY_STATES:
         return dict(got)
@@ -1270,103 +1437,22 @@ def claim(store: Any, message_id: Any, sender: Any) -> Dict[str, Any]:
     return {"message_id": mid, "ok": False, "error": "no recent proof has that message id"}
 
 
-def mark_delivered(store: Any, token: str, n: Any, state: str, *, to: Any = None, how: str = "", reason: str = "",
-                   at: Any = None) -> Dict[str, Any]:
-    """Record where one review went: "delivered" (into the session, and when) or "undelivered" (with why). Set once:
-    a delivered review stays delivered, and the same report twice changes nothing."""
-    token = str(token or "").strip().lower()
-    item = _load(store, token) if re.fullmatch(r"[0-9a-f]{8}", token) else None
-    try:
-        review = _review_of(item or {}, int(n))
-    except (TypeError, ValueError):
-        review = None
+def show_delivery(store: Any, token: str, n: int, state: str, **extra: Any) -> None:
+    """The review's own record follows its Outbox item (delivered, undelivered with why, or pending again)."""
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
     if item is None or review is None:
-        return {"id": token, "n": n, "ok": False, "error": "no such review"}
-    if state not in DELIVERY_STATES:
-        return {"id": token, "n": n, "ok": False, "error": "the state is delivered or undelivered"}
-    if not _session_sent(item):
-        return {"id": token, "n": n, "ok": False, "error": "that proof was not sent by a session"}
-    try:
-        dest = _session_ids(to if isinstance(to, dict) else {})
-    except Refused as exc:
-        return {"id": token, "n": n, "ok": False, "error": str(exc)}
+        return
     source = item.get("from") or {}
-    if dest.get("session_id") and dest["session_id"] != source.get("session_id"):
-        return {"id": token, "n": n, "ok": False, "error": "that review belongs to another session"}
-    current = delivery_of(item, review)
-    if current.get("state") == "delivered":
-        return {"id": token, "n": int(n), "ok": True, "changed": False, "delivery": current}
-    reason = " ".join(str(reason or "").split())[:200]
-    if state == "undelivered" and current.get("state") == "undelivered" and current.get("reason") == reason:
-        return {"id": token, "n": int(n), "ok": True, "changed": False, "delivery": current}
-    try:
-        when = float(at) if at not in (None, "") else time.time()
-    except (TypeError, ValueError):
-        when = time.time()
-    when = min(when, time.time())
     record = {"state": state, "to": {k: source[k] for k in ("session_id", "session", "host") if source.get(k)},
-              "at": when}
-    named = " ".join(str((to or {}).get("session") or "").split())[:SESSION_MAX] if isinstance(to, dict) else ""
-    if named and not record["to"].get("session"):
-        record["to"]["session"] = named
-    if how:
-        record["how"] = " ".join(str(how).split())[:20]
-    if reason:
-        record["reason"] = reason
-    review["delivery"] = record
+              **{k: v for k, v in extra.items() if v not in (None, "")}}
+    if state == "pending":
+        review.pop("delivery", None)
+    else:
+        review["delivery"] = record
     _record(item, state, review=int(n))
     _save(store, token, item)
     _to_outbox(store, item)
-    logger.info("[proofreview] a review was %s", state)
-    return {"id": token, "n": int(n), "ok": True, "changed": True, "delivery": record}
-
-
-_VERDICT_WORDS = {"approve": "Approved", "disapprove": "Disapproved", "comment": "Comment"}
-
-
-def delivery_text(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> str:
-    """What the session is given: what the proof was, his exact words, and how a later proof closes it."""
-    who = instance.OWNER_FIRST
-    verdict = str(review.get("verdict") or "")
-    caption = " ".join(str(item.get("caption") or "").split()) or "(no caption)"
-    sent = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(item.get("at") or 0)))
-    lines = [f"{who} reviewed a proof this session sent (review {token}, #{review.get('n')}), with the buttons under "
-             f"the proof in his own chat with the bot.",
-             f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
-    words = str(review.get("words") or "")
-    if words:
-        lines.append(f"His words, exactly: \"{words}\"")
-    elif verdict == "disapprove":
-        lines.append("He gave no words with it.")
-    lines.append(f"The proof: \"{caption}\" (sent {sent}" + (f"; it shows: {item['about']}" if item.get("about") else "")
-                 + ")")
-    act = on_approve(item)
-    if verdict == "approve" and act.get("kind") == "tick":
-        lines.append(f"His Approve was for ticking \"{item.get('box')}\": {_answer(item)}.")
-    elif verdict == "approve" and act.get("kind") == "run":
-        lines.append(f"Approved. His Approve is the yes for exactly this, and nothing else: {act['action']}. Do it "
-                     f"now, under this session's own repo rules, with no second ask, then confirm to him that it is "
-                     f"live: send the proof of the live result with --fixes {token}, or report it done with "
-                     f"acted.sh {token} \"<what is live>\".")
-    elif verdict == "approve" and owed(item, review):
-        lines.append(f"Approved. Ship what this proof shows now (merge, push, deploy: under this session's own repo "
-                     f"rules), with no second ask, then confirm to him that it is live: send the proof of the live "
-                     f"result with --fixes {token}, or report it done with acted.sh {token} \"<what is live>\".")
-    elif verdict == "approve":
-        lines.append("Approved. The proof was sent as already live, so there is nothing more to ship.")
-    sid = str((item.get("from") or {}).get("session_id") or "")
-    if sid:
-        where = instance.SERVER_NAME
-        lines.append(f"The record of it, to check it yourself: `localproof.py --reviews --session {sid}` on {where} "
-                     f"(from another machine: ssh {where} ~/proof-shots/reviews.sh {sid}).")
-    if owed(item, review):
-        lines.append("This session cannot end its turn until that is reported done.")
-    elif review.get("state") == "open":
-        lines.append(f"It stays open until a later proof is sent with --fixes {token} "
-                     f"(send.sh --fixes {token} <file> \"<caption>\", or localproof.py ... --fixes {token}).")
-    else:
-        lines.append("Nothing is left open on it.")
-    return "\n".join(lines)
 
 
 def owed(item: Dict[str, Any], review: Dict[str, Any]) -> bool:
@@ -1377,17 +1463,43 @@ def owed(item: Dict[str, Any], review: Dict[str, Any]) -> bool:
             and on_approve(item).get("kind") != "tick" and not review.get("acted"))
 
 
-def mark_acted(store: Any, token: str, *, how: str = "mark", note: str = "") -> Dict[str, Any]:
-    """The session reports it did what his Approve asked (merged, pushed, deployed, live). Set once."""
+def owed_reviews(store: Any, token: str) -> List[int]:
+    item = _load(store, str(token or "").strip().lower()) if _TOKEN_RE.fullmatch(str(token or "").strip().lower()) else None
+    return [int(r.get("n") or 0) for r in (item or {}).get("reviews") or [] if owed(item or {}, r)]
+
+
+ACTED_FACTS = ("merge_commit", "deploy", "deploy_ok", "checked_live")
+
+
+def acted_facts(raw: Any) -> Dict[str, Any]:
+    """The facts shipping left, checked: the merge commit, the deploy (its id or address) and whether it succeeded,
+    and what was checked live."""
+    if raw in (None, "", {}):
+        return {}
+    if not isinstance(raw, dict) or set(raw) - set(ACTED_FACTS):
+        raise Refused(f"facts is an object with {', '.join(ACTED_FACTS)}")
+    out = {k: v for k, v in raw.items() if v not in (None, "")}
+    if "deploy_ok" in out and not isinstance(out["deploy_ok"], bool):
+        raise Refused("facts.deploy_ok is true or false")
+    return {k: (v if k == "deploy_ok" else str(v)[:300]) for k, v in out.items()}
+
+
+def mark_acted(store: Any, token: str, *, how: str = "mark", note: str = "", only: Optional[int] = None,
+               facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The session did what his Approve asked (merged, pushed, deployed, live): recorded on the review. Set once.
+    `only`: that one review (the event names the exact Approve it completes)."""
     token = str(token or "").strip().lower()
     item = _load(store, token) if re.fullmatch(r"[0-9a-f]{8}", token) else None
     if item is None:
         return {"id": token, "ok": False, "error": "no such proof"}
     done = []
     for review in item.get("reviews") or []:
+        if only is not None and int(review.get("n") or 0) != int(only):
+            continue
         if owed(item, review):
             review["acted"] = {"at": time.time(), "how": " ".join(str(how).split())[:20] or "mark",
-                               **({"note": " ".join(str(note).split())[:300]} if note else {})}
+                               **({"note": " ".join(str(note).split())[:300]} if note else {}),
+                               **({"facts": dict(facts)} if facts else {})}
             done.append(int(review.get("n") or 0))
     if not done:
         already = [int(r.get("n") or 0) for r in item.get("reviews") or [] if r.get("acted")]
@@ -1417,51 +1529,120 @@ def owed_list(store: Any, host: str = "") -> List[Dict[str, Any]]:
     return out
 
 
-def pending(store: Any, host: str = "") -> List[Dict[str, Any]]:
-    """The reviews a machine's sessions have not been given yet, oldest first: every decided review of a proof a
-    session sent (on `host`, when given) within DELIVERY_DAYS, unless it is already delivered."""
-    host = " ".join(str(host or "").split())
-    now = time.time()
-    out = []
-    for item in items(store):
-        if not _session_sent(item) or now - float(item.get("at") or 0) > DELIVERY_DAYS * 86400:
-            continue
-        source = item.get("from") or {}
-        if host and source.get("host") and source["host"] != host:
-            continue
-        token = item["id"]
-        for review in item.get("reviews") or []:
-            if review.get("state") not in ("open", "done"):
-                continue
-            d = delivery_of(item, review)
-            if d.get("state") == "delivered":
-                continue
-            out.append({"id": token, "n": int(review.get("n") or 0), "verdict": review.get("verdict"),
-                        "words": review.get("words") or "", "state": review.get("state"),
-                        "session_id": source.get("session_id"), "session": source.get("session") or "",
-                        "host": source.get("host") or "", "agent": source.get("agent") or "",
-                        "at": float(review.get("at") or 0), "delivery": d, "owed": owed(item, review),
-                        "caption": " ".join(str(item.get("caption") or "").split())[:120],
-                        "text": delivery_text(token, item, review)})
-    return sorted(out, key=lambda r: r["at"])
-
-
 async def sync(manager: Any, payload: Any) -> Dict[str, Any]:
-    """One round with a machine's review job: its claims and delivery reports in, the reviews waiting for its
-    sessions out."""
-    payload = payload if isinstance(payload, dict) else {}
-    store = manager.store
-    await lapse(manager)
-    claims = [claim(store, c.get("message_id"), c.get("from")) for c in (payload.get("claims") or [])[:200]
-              if isinstance(c, dict)]
-    recorded = [mark_delivered(store, d.get("id"), d.get("n"), str(d.get("state") or ""), to=d.get("to"),
-                               how=str(d.get("how") or ""), reason=str(d.get("reason") or ""), at=d.get("at"))
-                for d in (payload.get("deliveries") or [])[:200] if isinstance(d, dict)]
-    host = " ".join(str(payload.get("host") or "").split())[:HOST_MAX]
-    acted = [mark_acted(store, a.get("id"), how="mark", note=str(a.get("note") or ""))
-             for a in (payload.get("acted") or [])[:50] if isinstance(a, dict)]
-    return {"ok": True, "claimed": claims, "recorded": recorded, "acted": acted, "pending": pending(store, host),
-            "owed": owed_list(store, host)}
+    """One round with a machine's transport (gate/sessionloop.py sync)."""
+    from . import sessionloop
+    return await sessionloop.sync(manager, payload)
+
+
+# --- the review's record, as the session loop reads and adds to it ---------------------------------
+
+_TOKEN_RE = re.compile(r"[0-9a-f]{8}")
+
+
+def record_of(store: Any, token: str) -> Optional[Dict[str, Any]]:
+    """One proof's item with its id, or None."""
+    token = str(token or "").strip().lower()
+    item = _load(store, token) if _TOKEN_RE.fullmatch(token) else None
+    return dict(item, id=token) if item is not None else None
+
+
+def review_outbox_ids(store: Any, token: str, n: int) -> List[int]:
+    """The Outbox items on the session surface that carried review n: the review, then any reminder."""
+    item = _load(store, token) or {}
+    review = _review_of(item, n) or {}
+    out = [review.get("outbox_id")] + list(review.get("reminders") or [])
+    return [int(r) for r in out if r]
+
+
+def note_owed_followup(store: Any, token: str, n: int, followup_id: int) -> None:
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
+    if item is None or review is None:
+        return
+    review.setdefault("owed_followups", []).append(int(followup_id))
+    _save(store, token, item)
+
+
+def note_reminder(store: Any, token: str, n: int, outbox_id: int) -> None:
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
+    if item is None or review is None:
+        return
+    review["reminded"] = time.time()
+    review.setdefault("reminders", []).append(int(outbox_id))
+    _record(item, "reminded", review=int(n))
+    _save(store, token, item)
+
+
+def note_carried(store: Any, token: str, n: int, outbox_id: int, payload: Dict[str, Any]) -> None:
+    """The change-over: this review now has its Outbox item (never carried twice)."""
+    item = _load(store, token)
+    review = _review_of(item or {}, n)
+    if item is None or review is None or review.get("outbox_id"):
+        return
+    review.update(outbox_id=int(outbox_id), carried=time.time())
+    review.setdefault("payload", payload)
+    _record(item, "carried over", review=int(n))
+    _save(store, token, item)
+    _to_outbox(store, item)
+
+
+def first_tell(store: Any, token: str, key: str) -> bool:
+    """Whether he has not been told this yet (one line per key, ever)."""
+    item = _load(store, str(token or ""))
+    if item is None:
+        return False
+    return key not in (item.get("told") or {})
+
+
+def told(store: Any, token: str, key: str, outbox_id: Any) -> None:
+    item = _load(store, str(token or ""))
+    if item is None:
+        return
+    item.setdefault("told", {})[key] = {"at": time.time(), "outbox_id": outbox_id}
+    _save(store, token, item)
+
+
+def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict[str, Any]:
+    """The one structured payload a review carries through every stage (gate/sessionloop.py): where it came from,
+    the proof's own record, his verdict and his words exactly as stored, the message he answered, the ids that tie it
+    to its rows and the time of each step. Later stages only add to it."""
+    from . import sessionloop
+    source = item.get("from") or {}
+    origin = sessionloop.origin_of(source) or {k: source[k] for k in ("session_id", "host", "session", "agent")
+                                               if source.get(k)}
+    act = on_approve(item)
+    proof = {"id": token, "kind": item.get("kind") or "", "caption": item.get("caption") or "",
+             "about": item.get("about") or "", "deliverable": item.get("deliverable") or "",
+             "box": item.get("box") or "", "name": (item.get("caption") or "") if item.get("kind") == "deliverable" else "",
+             "on_approve": act, "on_approve_line": caption_line(act.get("action") or "", act.get("call")),
+             "approve_ships": bool(_session_sent(item) and not item.get("live") and act.get("kind") != "tick"),
+             "live": bool(item.get("live")), "fixes": item.get("fixes") or "",
+             "message_id": str(item.get("message_id") or ""), "outbox_id": item.get("outbox_id"),
+             "sent_at": item.get("at"), "change": dict(item.get("change") or {})}
+    if item.get("pictures"):
+        proof["pictures"] = [{k: p.get(k) for k in ("n", "caption", "message_id", "outbox_id", "kind", "file", "failed")}
+                             for p in item.get("pictures") or [] if isinstance(p, dict)]
+    ids: Dict[str, Any] = {"proof": token, "review": int(review.get("n") or 0)}
+    if item.get("outbox_id"):
+        ids["proof_outbox"] = item["outbox_id"]
+    for key, name in (("request_id", "request"), ("task_id", "task")):
+        if source.get(key):
+            ids[name] = source[key]
+    # The proof's whole stored record, every field as it stands when he reviewed (its reviews without their own
+    # payloads), so nothing about it is left behind on the way to the session.
+    record = {k: v for k, v in item.items() if k != "id"}
+    record["reviews"] = [{k: v for k, v in r.items() if k != "payload"} for r in item.get("reviews") or []
+                         if isinstance(r, dict)]
+    payload = {"v": 1, "kind": "proof_review", "origin": origin, "proof": proof, "ask": dict(item.get("ask") or {}),
+               "stored": record,
+               "review": {"n": int(review.get("n") or 0), "verdict": review.get("verdict") or "",
+                          "words": review.get("words") or "", "reply_to": review.get("reply_to") or "",
+                          "at": review.get("at"), "by": instance.OWNER_FIRST},
+               "ids": ids, "record": {"server": instance.SERVER_NAME},
+               "steps": [{"step": "reviewed", "at": float(review.get("at") or time.time())}]}
+    return sessionloop.frozen(payload)
 
 
 # --- what a proof is, for the run that reads his message ------------------------------------------
@@ -1661,7 +1842,7 @@ def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, An
         reviews = [{"verdict": r.get("verdict"), "comment": r.get("words") or "", "state": r.get("state"),
                     **({"for": r["for"]} if r.get("for") else {}),
                     **({"request_id": r["request_id"]} if r.get("request_id") else {}),
-                    **({"delivery": _delivery_shown(delivery_of(item, r))} if _session_sent(item) else {}),
+                    **({"delivery": _delivery_shown(delivery_of(item, r, store))} if _session_sent(item) else {}),
                     **({"acted": _delivery_shown(r["acted"])} if r.get("acted") else
                        {"acted": "not yet"} if owed(item, r) else {})}
                    for r in item.get("reviews") or []]
@@ -1672,10 +1853,21 @@ def summary(store: Any, limit: int = 20, session: str = "") -> List[Dict[str, An
                     "outcome": _answer(item) if item.get("status") in ("ticked", "failed", "approved") else status_line(item),
                     "comments": [c.get("text") for c in item.get("comments") or []],
                     "reviews": reviews, "open": any(r["state"] == "open" for r in reviews),
+                    **({"loop": _loop_of(store, item["id"])} if _session_sent(item) else {}),
                     **({"pictures": _pictures_of(item)} if item.get("pictures") else {})})
         if len(out) >= limit:
             break
     return out
+
+
+def _loop_of(store: Any, token: str) -> List[Dict[str, Any]]:
+    """Where each review of a session's proof stands in the loop: its event, its Outbox items and their times."""
+    from . import sessionloop
+    try:
+        return sessionloop.where(store, token)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the loop record could not be read: %s", type(exc).__name__)
+        return []
 
 
 def _pictures_of(item: Dict[str, Any]) -> List[Dict[str, Any]]:

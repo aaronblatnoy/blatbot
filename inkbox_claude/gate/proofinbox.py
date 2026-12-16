@@ -20,11 +20,15 @@ shell had run each send in the background, so the tool's output was "running in 
 file) and as the check that fails loudly: a proof that the gateway had to have named after the send, or could not
 name at all, is an error in job.log, and `localproof.py --reviews` shows its origin as missing.
 
-Taking a review in. Each round (every ROUND_S) the job makes one ssh call to the server (`--sync`): its claims
-and delivery reports go up, and the decided reviews still waiting for this machine's sessions come back with
-the words to give the session (proofreview.pending, delivery_text). Each review becomes one file in that
-session's inbox folder (INBOX/<session id>/<review>.json). Whoever renames the file first delivers it, so a
-review is given once:
+This is only the transport of the loop's session surface (gate/sessionloop.py): it carries Outbox items to the
+sessions here and brings back what happens to them. It reads no reviews and decides nothing. Each round (every
+ROUND_S) the job makes one ssh call to the server (`--sync`): its claims and its reports on each item (sent,
+delivered, retry, failed with why, requeue) go up, and the Outbox items on this machine's sessions not yet delivered
+come back, each with its one structured payload (the origin, the proof's record, his verdict and words, the ids and
+the time of each step). Each item becomes one file in that session's inbox folder (INBOX/<session id>/ob<outbox
+id>.json, reported "sent"), the payload in it as it came; the words the session reads are rendered from it at the
+last step (`render`), and the payload itself, whole, comes along under them. Whoever renames the file first
+delivers it, so an item is given once:
 
 * a busy session: the PostToolUse hook (main thread only; a subagent's tool calls leave it for the parent)
   gives it as added context at its next tool round, the Stop hook keeps the session going with it before it
@@ -36,8 +40,13 @@ review is given once:
 * an idle session with no watcher (it went idle before these hooks were installed, or its watcher was
   stopped): after WAKE_AFTER_S the job itself sends the review into the session as a cross-session message
   (the same headless relay as gate/ccsend.py), checked, and retried with a back-off when it fails;
-* a session that has ended (no running process for it on this machine): reported undelivered, with why. The
-  review stays open, and is taken in if that session is running again later.
+* a session that has ended (no running process for it on this machine): reported failed, with why (Decide tells
+  the owner once). The server lists such items back as `ended`; when that session is running again, the job
+  reports "requeue" and the item comes back to be carried again.
+
+A wake that fails is reported "retry" with why, and after WAKE_MAX_TRIES "failed". Until the server runs the loop
+version of the sync (it answers `items`), the job also takes the older answer (`pending`, with the words to give) the
+way it did before, so nothing is lost while the two halves change over.
 
 His Approve (2026-12-15, the owner: "whenever i click approve and merge and whatever it needs to actually work").
 An Approve is given to the session like a comment. Unless the proof was sent as already live, it tells the session
@@ -79,7 +88,7 @@ WATCH_MAX_S = 12 * 3600         # a watcher ends after this (the next Stop start
 KEEP_TAKEN_DAYS = 8
 SSH_TIMEOUT_S = 45
 _SID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{3,79}")
-_KEY = re.compile(r"[0-9a-f]{8}\.\d{1,4}")
+_KEY = re.compile(r"(?:[0-9a-f]{8}\.\d{1,4}|ob\d{1,12})")
 _PROOF_CMD = re.compile(r"send(?:-video)?\.sh|localproof")
 # A command that sends a proof file (not one that reads, edits or copies the scripts).
 _SEND_CMD = re.compile(r"(?:send(?:-video)?\.sh|localproof\.py)\s(?:[^;&|]*\s)?['\"]?[^\s'\"]+\.(?:png|jpe?g|webp|gif|mp4|pdf)\b",
@@ -186,15 +195,102 @@ def take(sid: str, how: str) -> str:
             entry = json.loads(dst.read_text())
         except (OSError, ValueError):
             continue
-        texts.append(str(entry.get("text") or ""))
+        texts.append(render(entry["payload"]) if isinstance(entry.get("payload"), dict) else str(entry.get("text") or ""))
         if entry.get("owed"):
             _owe(sid, entry)
-        _append(inbox_dir() / "acks.jsonl", {"id": entry.get("id"), "n": entry.get("n"), "state": "delivered",
-                                            "how": how, "at": time.time(), "to": {"session_id": sid}})
+        _ack(entry, "delivered", sid, how=how)
     texts = [t for t in texts if t]
     if not texts:
         return ""
     return "\n\n".join(["[Proof review, taken in automatically from the proof's review buttons]"] + texts)
+
+
+def _ack(entry: Dict[str, Any], state: str, sid: str, **extra: Any) -> None:
+    """A report on one item for the next round: by its Outbox id (the loop's items), or by review id and number
+    (an item from the older answer)."""
+    rec: Dict[str, Any] = ({"outbox_id": int(entry["outbox_id"])} if entry.get("outbox_id") else
+                           {"id": entry.get("id"), "n": entry.get("n")})
+    rec.update({"state": state, "at": time.time(), "to": {"session_id": sid}})
+    rec.update({k: v for k, v in extra.items() if v not in (None, "")})
+    _append(inbox_dir() / "acks.jsonl", rec)
+
+
+_VERDICT_WORDS = {"approve": "Approved", "disapprove": "Disapproved", "comment": "Comment"}
+
+
+def _at(when: Any) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when)))
+    except (TypeError, ValueError):
+        return "time not recorded"
+
+
+def render(payload: Dict[str, Any]) -> str:
+    """The words a session is given, rendered from the review's payload at the last step, with the payload itself,
+    every field exactly as stored, under them."""
+    proof = payload.get("proof") if isinstance(payload.get("proof"), dict) else {}
+    review = payload.get("review") if isinstance(payload.get("review"), dict) else {}
+    origin = payload.get("origin") if isinstance(payload.get("origin"), dict) else {}
+    ids = payload.get("ids") if isinstance(payload.get("ids"), dict) else {}
+    steps = [s for s in payload.get("steps") or [] if isinstance(s, dict)]
+    who = str(review.get("by") or "The owner")
+    token = str(proof.get("id") or ids.get("proof") or "")
+    verdict = str(review.get("verdict") or "")
+    lines = []
+    if steps and steps[-1].get("step") == "reminder":
+        lines.append("Reminder: his Approve below is still not reported done.")
+    lines += [f"{who} reviewed a proof this session sent (review {token}, #{review.get('n')}), with the buttons under "
+              f"the proof in his own chat with the bot.", f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
+    words = str(review.get("words") or "")
+    if words:
+        lines.append(f"His words, exactly: \"{words}\"")
+    elif verdict == "disapprove":
+        lines.append("He gave no words with it.")
+    if review.get("reply_to"):
+        lines.append(f"He answered message {review['reply_to']}"
+                     + (" (the proof)" if str(review["reply_to"]) == str(proof.get("message_id") or "") else "") + ".")
+    caption = " ".join(str(proof.get("caption") or "").split()) or "(no caption)"
+    lines.append(f"The proof: \"{caption}\" (sent {_at(proof.get('sent_at'))}"
+                 + (f"; it shows: {proof['about']}" if proof.get("about") else "") + ")")
+    pics = [p for p in proof.get("pictures") or [] if isinstance(p, dict)]
+    if pics:
+        lines.append("Its pictures: " + "; ".join(f"{p.get('n')}. \"{p.get('caption') or p.get('file') or ''}\""
+                                                 + (f" (message {p['message_id']})" if p.get("message_id") else "")
+                                                 + (f" (not sent: {p['failed']})" if p.get("failed") else "")
+                                                 for p in pics))
+    if proof.get("fixes"):
+        lines.append(f"It answers the earlier proof {proof['fixes']}.")
+    act = proof.get("on_approve") if isinstance(proof.get("on_approve"), dict) else {}
+    decided = next((s for s in reversed(steps) if s.get("step") == "decided"), {})
+    if verdict == "approve" and act.get("kind") == "tick":
+        lines.append(f"His Approve was for ticking \"{act.get('box') or proof.get('box')}\": "
+                     f"{decided.get('note') or 'decided'}")
+    elif verdict == "approve" and act.get("kind") == "run":
+        lines.append(f"Approved. His Approve is the yes for exactly this, and nothing else: {act.get('action')}. Do it "
+                     f"now, under this session's own repo rules, with no second ask, then confirm to him that it is "
+                     f"live: send the proof of the live result with --fixes {token}, or report it done with "
+                     f"acted.sh {token} \"<what is live>\".")
+    elif verdict == "approve" and proof.get("approve_ships"):
+        lines.append(f"Approved. Ship what this proof shows now (merge, push, deploy: under this session's own repo "
+                     f"rules), with no second ask, then confirm to him that it is live: send the proof of the live "
+                     f"result with --fixes {token}, or report it done with acted.sh {token} \"<what is live>\".")
+    elif verdict == "approve":
+        lines.append("Approved. The proof was sent as already live, so there is nothing more to ship.")
+    sid = str(origin.get("session_id") or "")
+    where = str((payload.get("record") or {}).get("server") or "the server")
+    if sid:
+        lines.append(f"The record of it, to check it yourself: `localproof.py --reviews --session {sid}` on {where} "
+                     f"(from another machine: ssh {where} ~/proof-shots/reviews.sh {sid}).")
+    if verdict == "approve" and (act.get("kind") == "run" or proof.get("approve_ships")):
+        lines.append("This session cannot end its turn until that is reported done.")
+    elif verdict in ("comment", "disapprove"):
+        lines.append(f"It stays open until a later proof is sent with --fixes {token} "
+                     f"(send.sh --fixes {token} <file> \"<caption>\", or localproof.py ... --fixes {token}).")
+    else:
+        lines.append("Nothing is left open on it.")
+    lines.append("The review as stored (every field, exactly):\n```json\n"
+                 + json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n```")
+    return "\n".join(lines)
 
 
 def _owe(sid: str, entry: Dict[str, Any]) -> None:
@@ -524,6 +620,24 @@ def _server(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": False, "error": f"the server's sync did not answer ({tail})"}
 
 
+def _write_item(sid: str, item: Dict[str, Any]) -> bool:
+    """One Outbox item into its session's inbox folder, its payload exactly as it came. False when already there."""
+    key = f"ob{int(item['outbox_id'])}"
+    folder = inbox_dir() / sid
+    if any((folder / f"{key}.{ext}").exists() for ext in ("json", "taken", "waking", "failed")):
+        return False
+    payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+    ids = payload.get("ids") if isinstance(payload.get("ids"), dict) else {}
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f"{key}.tmp"
+    tmp.write_text(json.dumps({"outbox_id": int(item["outbox_id"]), "payload": payload, "owed": bool(item.get("owed")),
+                               "id": ids.get("proof"), "n": ids.get("review"),
+                               "caption": (payload.get("proof") or {}).get("caption") or "",
+                               "session_id": sid, "written_at": time.time()}, ensure_ascii=False))
+    os.replace(tmp, folder / f"{key}.json")
+    return True
+
+
 def _write_entry(sid: str, review: Dict[str, Any]) -> bool:
     key = f"{review['id']}.{int(review['n'])}"
     folder = inbox_dir() / sid
@@ -601,18 +715,27 @@ def _wake_idle(reg: Dict[str, Dict[str, Any]], state: Dict[str, Any], relay: boo
                 os.rename(waking, path)
                 report.append({"id": entry.get("id"), "n": entry.get("n"), "dry_wake": sid})
                 continue
-            out = _relay(sid, str(entry.get("text") or ""))
+            text = render(entry["payload"]) if isinstance(entry.get("payload"), dict) else str(entry.get("text") or "")
+            out = _relay(sid, text)
             if out.get("ok"):
                 os.rename(waking, folder / f"{key}.taken")
                 wakes.pop(key, None)
-                _append(inbox_dir() / "acks.jsonl", {"id": entry.get("id"), "n": entry.get("n"), "state": "delivered",
-                                                    "how": "message", "at": time.time(), "to": {"session_id": sid}})
+                if entry.get("owed"):
+                    _owe(sid, entry)
+                _ack(entry, "delivered", sid, how="message")
                 _log(f"wake {key}: delivered as a message")
             else:
-                os.rename(waking, path)
                 n = int(tries.get("n") or 0) + 1
+                why = str(out.get("reason") or "the relay did not confirm")[:160]
                 wakes[key] = {"n": n, "next": now + WAKE_BACKOFF_S * n}
-                _log(f"wake {key}: failed ({str(out.get('reason') or '')[:160]}); try {n} of {WAKE_MAX_TRIES}")
+                if n >= WAKE_MAX_TRIES and entry.get("outbox_id"):
+                    os.rename(waking, folder / f"{key}.failed")
+                    _ack(entry, "failed", sid, reason=f"the idle session could not be woken ({why})")
+                else:
+                    os.rename(waking, path)
+                    if entry.get("outbox_id"):
+                        _ack(entry, "retry", sid, reason=why)
+                _log(f"wake {key}: failed ({why}); try {n} of {WAKE_MAX_TRIES}")
 
 
 def _dirs() -> List[Path]:
@@ -720,7 +843,9 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
         _resolve_sends()
     except Exception as exc:  # noqa: BLE001
         _log(f"error: background sends could not be read ({type(exc).__name__})")
-    payload = {"host": me, "claims": _drain("claims"), "deliveries": _drain("acks")}
+    acks = _drain("acks")
+    payload = {"host": me, "claims": _drain("claims"), "reports": [a for a in acks if a.get("outbox_id")],
+               "deliveries": [a for a in acks if not a.get("outbox_id")]}
     if feed is not None:
         try:
             answer = json.loads(Path(feed).read_text())
@@ -739,7 +864,9 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
     reg = registry()
     report: List[Dict[str, Any]] = []
     gone = state.setdefault("gone", {})
-    for review in answer.get("pending") or [] if answer.get("ok") else []:
+    if answer.get("ok") and "items" in answer:
+        _carry(answer, reg, me, gone, report)
+    for review in answer.get("pending") or [] if answer.get("ok") and "items" not in answer else []:
         try:
             sid = str(review.get("session_id") or "")
             key = f"{review['id']}.{int(review['n'])}"
@@ -791,6 +918,61 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
         _append(Path(out), {"reports": _drain("acks"), "claims": _drain("claims"), "local": report})
         _settle()
     return {"ok": bool(answer.get("ok")), "local": report, "error": answer.get("error") or ""}
+
+
+def _carry(answer: Dict[str, Any], reg: Dict[str, Dict[str, Any]], me: str, gone: Dict[str, Any],
+           report: List[Dict[str, Any]]) -> None:
+    """The loop's items for this machine's sessions: each into its session's inbox (reported sent), or reported failed
+    when its session has ended; an item whose session had ended and runs again is reported for requeue."""
+    for item in answer.get("items") or []:
+        try:
+            rid = int(item["outbox_id"])
+            sid = str(item.get("session_id") or "")
+        except (KeyError, TypeError, ValueError):
+            continue
+        key = f"ob{rid}"
+        if not _SID.fullmatch(sid) or (item.get("host") and item["host"] != me):
+            continue
+        entry = {"outbox_id": rid}
+        folder = inbox_dir() / sid
+        taken = folder / f"{key}.taken"
+        if taken.exists():
+            # Delivered here, but the server has not recorded it yet (a report lost on the way): report it again.
+            if time.time() - taken.stat().st_mtime > ROUND_S * 3:
+                _ack(entry, "delivered", sid, how="again")
+            continue
+        if sid not in reg:
+            if key not in gone:
+                reason = f"the session has ended (no running Claude Code process for it on {me})"
+                _ack(entry, "failed", sid, reason=reason)
+                gone[key] = time.time()
+                report.append({"outbox_id": rid, "failed": sid})
+                _log(f"item {key}: failed, the session has ended")
+            continue
+        gone.pop(key, None)
+        ids = (item.get("payload") or {}).get("ids") or {}
+        legacy = folder / f"{ids.get('proof')}.{ids.get('review')}"
+        if Path(f"{legacy}.taken").exists():
+            _ack(entry, "delivered", sid, how="before the change-over")   # given here under the older answer
+            continue
+        if any(Path(f"{legacy}.{ext}").exists() for ext in ("json", "waking")):
+            _ack(entry, "sent", sid, how="before the change-over")        # waiting here under the older answer
+            continue
+        if _write_item(sid, item):
+            _ack(entry, "sent", sid)
+            report.append({"outbox_id": rid, "inbox": sid, "status": reg[sid].get("status") or ""})
+            _log(f"item {key}: into the inbox of a {reg[sid].get('status') or 'running'} session")
+        elif item.get("status") == "queued" and (folder / f"{key}.json").exists():
+            _ack(entry, "sent", sid, how="again")
+    for item in answer.get("ended") or []:
+        try:
+            rid, sid = int(item["outbox_id"]), str(item.get("session_id") or "")
+        except (KeyError, TypeError, ValueError):
+            continue
+        if sid in reg:
+            _ack({"outbox_id": rid}, "requeue", sid, reason="the session is running again")
+            gone.pop(f"ob{rid}", None)
+            report.append({"outbox_id": rid, "requeue": sid})
 
 
 def run() -> int:

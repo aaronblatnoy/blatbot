@@ -20,7 +20,8 @@ class Inbox:
                  command_handler: Callable[[Dict[str, Any]], Awaitable[bool]] | None = None,
                  timer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
                  external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
-                 goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None):
+                 goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
+                 session_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None):
         self.store = store
         self.session_factory = session_factory
         self.record_id_for_event = record_id_for_event
@@ -30,6 +31,9 @@ class Inbox:
         # A goal's work (kind "goal"): decided by the goal's own Decide step, never run as the owner's
         # message (gate/goalwork.py on_event).
         self.goal_handler = goal_handler
+        # An event from a Claude Code session (kind "session"): a proof it sent, "acted", a delivery that failed.
+        # Decided by the session surface's own Decide step (gate/sessionloop.py on_event).
+        self.session_handler = session_handler
         self.tasks: Dict[str, asyncio.Task] = {}
         self._wakes: Dict[str, asyncio.Event] = {}
         self._closed = False
@@ -196,6 +200,10 @@ class Inbox:
                             if self.goal_handler is None:
                                 raise RuntimeError("goal handler is unavailable")
                             await self.goal_handler(newest)
+                        elif kind == "session":
+                            if self.session_handler is None:
+                                raise RuntimeError("session handler is unavailable")
+                            outcome = await self.session_handler(newest)
                         else:
                             handled = bool(self.command_handler and meta.get("_inbox_mode_command")
                                            and await self.command_handler(newest))

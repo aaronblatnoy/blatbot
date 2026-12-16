@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from inkbox_claude.gate import localproof, proofinbox, proofreview, sentcontext
+from inkbox_claude.gate import localproof, proofinbox, proofreview, sentcontext, sessionloop
 from test_proof_review import CAPTION, OWNER, env, press, say, the_item  # noqa: F401
 from test_proof_review_inbox import queued, reach, send  # noqa: F401
 
@@ -83,21 +83,30 @@ def test_a_session_shell_names_its_session_and_machine(monkeypatch):
     assert localproof.sender_from_env() == {"request_id": "42"}
 
 
-# --- listed for its sender, and offered to its machine ----------------------------------------------
+# --- listed for its sender, and offered to its machine as an Outbox item -------------------------------
+
+def work(env, host="laptop"):
+    return sessionloop.work_for(env.m.store, host)["items"]
+
+
+def rep(env, rid, state, **extra):
+    return asyncio.run(sessionloop.report(env.m, {"outbox_id": rid, "state": state, **extra}))
+
 
 def test_a_review_is_listed_for_its_sender_and_offered_to_its_machine(env, queued):
     token = commented(env, queued, **SESSION)
     listed = proofreview.summary(env.m.store, session=SID)
     assert listed[0]["id"] == token and listed[0]["from"] == SESSION
-    assert listed[0]["reviews"][0]["delivery"] == {"state": "pending"} and listed[0]["reviews"][0]["for"] == "laptop build"
+    assert listed[0]["reviews"][0]["delivery"]["state"] == "pending" and listed[0]["reviews"][0]["for"] == "laptop build"
     assert proofreview.summary(env.m.store, session="laptop build")[0]["id"] == token
     assert proofreview.summary(env.m.store, session=OTHER) == []
-    waiting = proofreview.pending(env.m.store, "laptop")
-    assert [(r["id"], r["n"], r["verdict"], r["session_id"]) for r in waiting] == [(token, 1, "comment", SID)]
-    text = waiting[0]["text"]
+    waiting = work(env)
+    assert [(w["payload"]["ids"]["proof"], w["payload"]["ids"]["review"], w["payload"]["review"]["verdict"],
+             w["session_id"]) for w in waiting] == [(token, 1, "comment", SID)]
+    text = proofinbox.render(waiting[0]["payload"])
     assert "His words, exactly: \"the heading is cut off\"" in text and CAPTION in text
     assert f"--fixes {token}" in text and "Verdict: Comment" in text
-    assert proofreview.pending(env.m.store, "another machine") == []
+    assert work(env, "another machine") == []
 
 
 def test_a_review_still_being_decided_is_not_offered_yet(env, queued):
@@ -105,7 +114,7 @@ def test_a_review_still_being_decided_is_not_offered_yet(env, queued):
     press(env, "Comment")
     say(env, "bigger logo")
     assert the_item(env)["reviews"][0]["state"] == "queued"
-    assert proofreview.pending(env.m.store) == []
+    assert sessionloop.work_for(env.m.store, "")["items"] == []
 
 
 def test_an_approve_reaches_the_session_and_tells_it_to_ship_with_no_second_ask(env, queued):
@@ -114,9 +123,9 @@ def test_an_approve_reaches_the_session_and_tells_it_to_ship_with_no_second_ask(
     press(env, "Approve")
     env.m.execute = AsyncMock()
     reach(env, queued[0])
-    [review] = proofreview.pending(env.m.store)
-    assert review["verdict"] == "approve" and review["owed"] is True
-    text = review["text"]
+    [item] = work(env)
+    assert item["payload"]["review"]["verdict"] == "approve" and item["owed"] is True
+    text = proofinbox.render(item["payload"])
     assert "Approved. Ship what this proof shows now (merge, push, deploy" in text and "no second ask" in text
     assert f"--fixes {out['review_id']}" in text and f"acted.sh {out['review_id']}" in text
     assert "cannot end its turn" in text
@@ -130,9 +139,10 @@ def test_an_approve_on_a_proof_with_its_action_says_exactly_that_action(env, que
     env.m.execute = AsyncMock()
     assert reach(env, queued[0]) == "open"
     env.m.execute.assert_not_awaited()
-    [review] = proofreview.pending(env.m.store)
-    assert "His Approve is the yes for exactly this, and nothing else: merge the pull request and deploy" in review["text"]
-    assert review["owed"]
+    [item] = work(env)
+    text = proofinbox.render(item["payload"])
+    assert "His Approve is the yes for exactly this, and nothing else: merge the pull request and deploy" in text
+    assert item["owed"]
 
 
 def test_an_approve_on_a_live_proof_leaves_nothing_to_ship(env, queued):
@@ -140,8 +150,8 @@ def test_an_approve_on_a_live_proof_leaves_nothing_to_ship(env, queued):
     press(env, "Approve")
     env.m.execute = AsyncMock()
     reach(env, queued[0])
-    [review] = proofreview.pending(env.m.store)
-    assert not review["owed"] and "nothing more to ship" in review["text"]
+    [item] = work(env)
+    assert not item["owed"] and "nothing more to ship" in proofinbox.render(item["payload"])
     assert proofreview.owed_list(env.m.store) == []
     with pytest.raises(localproof.Refused, match="not both"):
         asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": CAPTION, "live": True,
@@ -171,6 +181,9 @@ def test_an_approve_is_acted_on_once_by_a_mark_or_a_fixes_proof(env, queued):
     assert third["fixes"] is True and proofreview.owed_list(store) == []
     acted = next(i for i in proofreview.items(store) if i["id"] == second["review_id"])["reviews"][0]["acted"]
     assert acted["how"] == "fixes" and acted["by"] == third["review_id"]
+    # He is told it is live, once, as a line under the approved proof.
+    told = [m for m in env.sent if m[1] == "Live."]
+    assert len(told) == 1 and told[0][3]["telegram_reply_to"] == second["message_id"]
 
 
 # --- delivered, once -----------------------------------------------------------------------------------
@@ -178,53 +191,60 @@ def test_an_approve_is_acted_on_once_by_a_mark_or_a_fixes_proof(env, queued):
 def test_delivery_is_recorded_once_and_a_second_report_changes_nothing(env, queued):
     token = commented(env, queued, **SESSION)
     store = env.m.store
-    first = proofreview.mark_delivered(store, token, 1, "delivered", to={"session_id": SID}, how="tool round",
-                                       at=time.time() - 5)
-    assert first["ok"] and first["changed"] and first["delivery"]["to"] == SESSION
-    again = proofreview.mark_delivered(store, token, 1, "delivered", to={"session_id": SID}, how="wake")
-    assert again["ok"] and not again["changed"] and again["delivery"]["how"] == "tool round"
-    # A late "undelivered" never undoes a delivery.
-    late = proofreview.mark_delivered(store, token, 1, "undelivered", reason="the session has ended")
+    [item] = work(env)
+    rid = item["outbox_id"]
+    first = rep(env, rid, "delivered", to={"session_id": SID}, how="tool round", at=time.time() - 5)
+    assert first["ok"] and first["changed"] and store.get_outbox(rid)["status"] == "delivered"
+    again = rep(env, rid, "delivered", to={"session_id": SID}, how="wake")
+    assert again["ok"] and not again["changed"]
+    # A late failure never undoes a delivery.
+    late = rep(env, rid, "failed", reason="the session has ended")
     assert late["ok"] and not late["changed"]
     review = the_item(env)["reviews"][0]
     assert review["delivery"]["state"] == "delivered" and review["state"] == "open"
-    assert proofreview.pending(store) == []
+    assert work(env) == []
     shown = proofreview.summary(store, session=SID)[0]["reviews"][0]["delivery"]
     assert shown["state"] == "delivered" and shown["how"] == "tool round" and len(shown["at"]) == 16
-    # Another session cannot report it, and an unknown review is refused.
-    assert not proofreview.mark_delivered(store, token, 1, "delivered", to={"session_id": OTHER})["ok"]
-    assert not proofreview.mark_delivered(store, token, 9, "delivered")["ok"]
+    # Another session cannot report it, and an unknown item is refused.
+    assert not rep(env, rid, "delivered", to={"session_id": OTHER})["ok"]
+    assert not rep(env, 9999, "delivered")["ok"]
+    assert token
 
 
 def test_an_ended_session_leaves_the_review_open_and_marked_undelivered(env, queued):
-    token = commented(env, queued, **SESSION)
+    commented(env, queued, **SESSION)
     store = env.m.store
-    got = proofreview.mark_delivered(store, token, 1, "undelivered", reason="the session has ended")
+    [item] = work(env)
+    rid = item["outbox_id"]
+    got = rep(env, rid, "failed", reason="the session has ended")
     assert got["changed"] and the_item(env)["reviews"][0]["state"] == "open"
-    assert not proofreview.mark_delivered(store, token, 1, "undelivered", reason="the session has ended")["changed"]
+    assert store.get_outbox(rid)["status"] == "failed"
+    assert not rep(env, rid, "failed", reason="the session has ended")["changed"]
     shown = proofreview.summary(store)[0]["reviews"][0]
     assert shown["delivery"]["state"] == "undelivered" and shown["delivery"]["reason"] == "the session has ended"
-    # Still offered, so the session gets it if it runs again; then delivered for good.
-    assert [r["delivery"]["state"] for r in proofreview.pending(store)] == ["undelivered"]
-    assert proofreview.mark_delivered(store, token, 1, "delivered", to={"session_id": SID})["changed"]
-    assert proofreview.pending(store) == []
+    # Still listed, so the session gets it if it runs again; then delivered for good.
+    assert [e["outbox_id"] for e in sessionloop.work_for(store, "laptop")["ended"]] == [rid]
+    assert rep(env, rid, "requeue")["changed"] and store.get_outbox(rid)["status"] == "queued"
+    assert rep(env, rid, "delivered", to={"session_id": SID})["changed"]
+    assert work(env) == [] and sessionloop.work_for(store, "laptop")["ended"] == []
 
 
 def test_blatbots_own_record_of_the_proof_says_whether_the_session_has_it(env, queued):
-    token = commented(env, queued, **SESSION)
+    commented(env, queued, **SESSION)
     store = env.m.store
     row = store.get_outbox(int(the_item(env)["outbox_id"]))
     meta = json.loads(row["meta_json"])
-    assert meta["proof_review"]["reviews"][0]["delivery"] == {"state": "pending"}
+    assert meta["proof_review"]["reviews"][0]["delivery"]["state"] == "pending"
     assert "not delivered yet" in sentcontext.review_lines(meta, time.time())[0]
-    proofreview.mark_delivered(store, token, 1, "delivered", to={"session_id": SID}, how="wake")
+    [item] = work(env)
+    rep(env, item["outbox_id"], "delivered", to={"session_id": SID}, how="wake")
     meta = json.loads(store.get_outbox(int(the_item(env)["outbox_id"]))["meta_json"])
     [line] = sentcontext.review_lines(meta, time.time())
     assert line.startswith("review: comment “the heading is cut off”") and "delivered to laptop build on laptop" in line
 
 
 def test_one_sync_round_takes_claims_and_reports_and_returns_what_waits(env, queued):
-    out = send(env)
+    out = send(env, **{"from": SESSION})
     press(env, "Comment")
     say(env, "move the total up")
     env.m.execute = AsyncMock()
@@ -233,12 +253,13 @@ def test_one_sync_round_takes_claims_and_reports_and_returns_what_waits(env, que
     first = asyncio.run(localproof.sync(env.m, {"host": "laptop", "claims": [
         {"message_id": out["message_id"], "from": SESSION}]}))
     assert first["ok"] and first["claimed"][0]["ok"]
-    assert [(r["id"], r["n"]) for r in first["pending"]] == [(token, 1)]
-    second = asyncio.run(localproof.sync(env.m, {"host": "laptop", "deliveries": [
-        {"id": token, "n": 1, "state": "delivered", "how": "before stopping", "to": {"session_id": SID}}]}))
-    assert second["recorded"][0]["changed"] and second["pending"] == []
-    third = asyncio.run(localproof.sync(env.m, {"host": "laptop", "deliveries": [
-        {"id": token, "n": 1, "state": "delivered", "to": {"session_id": SID}}]}))
+    assert [i["payload"]["ids"]["proof"] for i in first["items"]] == [token]
+    rid = first["items"][0]["outbox_id"]
+    second = asyncio.run(localproof.sync(env.m, {"host": "laptop", "reports": [
+        {"outbox_id": rid, "state": "delivered", "how": "before stopping", "to": {"session_id": SID}}]}))
+    assert second["recorded"][0]["changed"] and second["items"] == []
+    third = asyncio.run(localproof.sync(env.m, {"host": "laptop", "reports": [
+        {"outbox_id": rid, "state": "delivered", "to": {"session_id": SID}}]}))
     assert not third["recorded"][0]["changed"]
 
 
@@ -251,8 +272,7 @@ def test_an_old_proof_with_no_sender_is_unchanged(env, queued):
     listed = proofreview.summary(env.m.store)[0]
     assert listed["reviews"] == [{"verdict": "comment", "comment": "the heading is cut off", "state": "open",
                                   "for": "a local session"}]
-    assert proofreview.pending(env.m.store) == []
-    assert not proofreview.mark_delivered(env.m.store, token, 1, "delivered")["ok"]
+    assert sessionloop.work_for(env.m.store, "")["items"] == []
     meta = json.loads(env.m.store.get_outbox(int(item["outbox_id"]))["meta_json"])
     assert "reviews" not in meta["proof_review"] and sentcontext.review_lines(meta, time.time()) == []
     # A proof too old is not claimed after the fact either.
@@ -286,9 +306,24 @@ def hook(monkeypatch, mode, data, capsys):
 
 
 def review(token="0a1b2c3d", n=1, sid=SID, **extra):
+    """A review as the server answered before the loop (`pending`, with its words): still taken while the two halves
+    change over."""
     return {"id": token, "n": n, "verdict": "comment", "words": "bigger", "state": "open", "session_id": sid,
             "session": "laptop build", "host": "laptop", "delivery": {"state": "pending"},
             "text": f"The owner reviewed a proof this session sent (review {token}, #{n}).", **extra}
+
+
+def item(token="0a1b2c3d", n=1, sid=SID, rid=41, verdict="comment", owed=False, caption="Checkout page"):
+    """An Outbox item on the session surface as the server hands it to the machine: its payload, whole."""
+    payload = {"v": 1, "kind": "proof_review", "origin": {"surface": "session", "session_id": sid, "host": "laptop",
+                                                         "session": "laptop build"},
+               "proof": {"id": token, "caption": caption, "about": "the checkout page", "approve_ships": owed,
+                         "on_approve": {}, "message_id": "6690", "sent_at": time.time() - 60},
+               "review": {"n": n, "verdict": verdict, "words": "bigger" if verdict != "approve" else "",
+                          "reply_to": "6690", "at": time.time() - 30, "by": "The owner"},
+               "ids": {"proof": token, "review": n, "outbox": rid}, "record": {"server": "server"},
+               "steps": [{"step": "reviewed", "at": time.time() - 30}]}
+    return {"outbox_id": rid, "status": "queued", "session_id": sid, "host": "laptop", "payload": payload, "owed": owed}
 
 
 def test_the_hook_claims_a_proof_its_session_sent_and_a_subagents_for_the_parent(mac, monkeypatch, capsys):
@@ -308,21 +343,24 @@ def test_the_hook_claims_a_proof_its_session_sent_and_a_subagents_for_the_parent
 
 def test_a_busy_session_gets_it_at_its_next_tool_round_once_and_never_in_a_subagent(mac, monkeypatch, capsys):
     mac.live(SID, "busy")
-    proofinbox.cycle(feed=_feed(mac, [review()]), out=mac.tmp / "out.jsonl")
-    assert (mac.inbox / SID / "0a1b2c3d.1.json").exists()
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    assert (mac.inbox / SID / "ob41.json").exists()
     code, out = hook(monkeypatch, "post", {"session_id": SID, "tool_name": "Read", "agent_id": "a1"}, capsys)
-    assert out.out == "" and (mac.inbox / SID / "0a1b2c3d.1.json").exists()
+    assert out.out == "" and (mac.inbox / SID / "ob41.json").exists()
     code, out = hook(monkeypatch, "post", {"session_id": SID, "tool_name": "Read"}, capsys)
     given = json.loads(out.out)["hookSpecificOutput"]
     assert given["hookEventName"] == "PostToolUse" and "review 0a1b2c3d" in given["additionalContext"]
     assert hook(monkeypatch, "post", {"session_id": SID, "tool_name": "Read"}, capsys)[1].out == ""
+    rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
+    assert [(r["outbox_id"], r["state"]) for r in rounds[-1]["reports"]] == [(41, "sent")]
     [ack] = [json.loads(x) for x in (mac.inbox / "acks.jsonl").read_text().splitlines()]
-    assert ack["state"] == "delivered" and ack["how"] == "tool round" and ack["to"] == {"session_id": SID}
+    assert ack["outbox_id"] == 41 and ack["state"] == "delivered" and ack["how"] == "tool round"
+    assert ack["to"] == {"session_id": SID}
 
 
 def test_a_session_about_to_stop_is_kept_going_with_the_review(mac, monkeypatch, capsys):
     mac.live(SID, "busy")
-    proofinbox.cycle(feed=_feed(mac, [review()]), out=mac.tmp / "out.jsonl")
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
     code, out = hook(monkeypatch, "stop", {"session_id": SID}, capsys)
     got = json.loads(out.out)
     assert got["decision"] == "block" and "review 0a1b2c3d" in got["reason"]
@@ -330,20 +368,27 @@ def test_a_session_about_to_stop_is_kept_going_with_the_review(mac, monkeypatch,
 
 def test_an_idle_sessions_watcher_wakes_it_with_the_review(mac, monkeypatch, capsys):
     mac.live(SID, "idle")
-    proofinbox.cycle(feed=_feed(mac, [review()]), out=mac.tmp / "out.jsonl")
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
     code, out = hook(monkeypatch, "watch", {"session_id": SID}, capsys)
     assert code == 2 and "review 0a1b2c3d" in out.err
 
 
-def test_an_ended_session_is_reported_undelivered_once(mac, monkeypatch):
-    proofinbox.cycle(feed=_feed(mac, [review(sid=OTHER)]), out=mac.tmp / "out.jsonl")
+def test_an_ended_session_is_reported_failed_once(mac, monkeypatch):
+    proofinbox.cycle(feed=_feed(mac, [item(sid=OTHER)]), out=mac.tmp / "out.jsonl")
     rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
     [report] = rounds[-1]["reports"]
-    assert report["state"] == "undelivered" and "ended" in report["reason"] and report["to"] == {"session_id": OTHER}
-    assert not (mac.inbox / OTHER).exists()
-    proofinbox.cycle(feed=_feed(mac, [review(sid=OTHER)]), out=mac.tmp / "out.jsonl")
+    assert report["state"] == "failed" and "ended" in report["reason"] and report["to"] == {"session_id": OTHER}
+    assert report["outbox_id"] == 41 and not (mac.inbox / OTHER).exists()
+    proofinbox.cycle(feed=_feed(mac, [item(sid=OTHER)]), out=mac.tmp / "out.jsonl")
     rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
     assert rounds[-1]["reports"] == []
+    # The session runs again: the transport asks for the item back.
+    mac.live(OTHER, "busy")
+    path = mac.tmp / "feed3.json"
+    path.write_text(json.dumps({"ok": True, "items": [], "ended": [{"outbox_id": 41, "session_id": OTHER}], "owed": []}))
+    proofinbox.cycle(feed=path, out=mac.tmp / "out.jsonl")
+    rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
+    assert [(r["outbox_id"], r["state"]) for r in rounds[-1]["reports"]] == [(41, "requeue")]
 
 
 def test_the_hooks_fail_open(mac, monkeypatch, capsys):
@@ -353,10 +398,23 @@ def test_the_hooks_fail_open(mac, monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
-def _feed(mac, pending):
+def _feed(mac, entries, **extra):
     path = mac.tmp / "feed.json"
-    path.write_text(json.dumps({"ok": True, "pending": pending}))
+    if entries and "outbox_id" in entries[0]:
+        path.write_text(json.dumps({"ok": True, "items": entries, "ended": [], "owed": [], **extra}))
+    else:
+        path.write_text(json.dumps({"ok": True, "pending": entries, **extra}))
     return path
+
+
+def test_the_older_answer_is_still_taken_while_the_halves_change_over(mac, monkeypatch, capsys):
+    mac.live(SID, "busy")
+    proofinbox.cycle(feed=_feed(mac, [review()]), out=mac.tmp / "out.jsonl")
+    assert (mac.inbox / SID / "0a1b2c3d.1.json").exists()
+    given = json.loads(hook(monkeypatch, "post", {"session_id": SID, "tool_name": "Read"}, capsys)[1].out)
+    assert "review 0a1b2c3d" in given["hookSpecificOutput"]["additionalContext"]
+    [ack] = [json.loads(x) for x in (mac.inbox / "acks.jsonl").read_text().splitlines()]
+    assert ack["id"] == "0a1b2c3d" and ack["state"] == "delivered"
 
 
 def test_a_proof_send_must_say_what_approve_will_do(mac, monkeypatch, capsys):
@@ -377,7 +435,7 @@ def test_a_proof_send_must_say_what_approve_will_do(mac, monkeypatch, capsys):
 
 def test_a_session_cannot_stop_with_an_approve_it_has_not_acted_on(mac, monkeypatch, capsys):
     mac.live(SID, "busy")
-    proofinbox.cycle(feed=_feed(mac, [review(verdict="approve", owed=True, caption="Checkout page")]),
+    proofinbox.cycle(feed=_feed(mac, [item(verdict="approve", owed=True, caption="Checkout page")]),
                      out=mac.tmp / "out.jsonl")
     assert "review 0a1b2c3d" in json.loads(hook(monkeypatch, "stop", {"session_id": SID}, capsys)[1].out)["reason"]
     # Given, but not acted on: the next Stop is held with what it owes.
@@ -392,7 +450,7 @@ def test_a_session_cannot_stop_with_an_approve_it_has_not_acted_on(mac, monkeypa
 
 def test_the_stop_hold_gives_way_after_a_few_tries_and_when_the_server_says_it_is_done(mac, monkeypatch, capsys):
     mac.live(SID, "busy")
-    feed = _feed(mac, [review(verdict="approve", owed=True)])
+    feed = _feed(mac, [item(verdict="approve", owed=True)])
     proofinbox.cycle(feed=feed, out=mac.tmp / "out.jsonl")
     hook(monkeypatch, "post", {"session_id": SID, "tool_name": "Read"}, capsys)
     for _ in range(proofinbox.OWED_BLOCKS):
@@ -400,6 +458,6 @@ def test_the_stop_hold_gives_way_after_a_few_tries_and_when_the_server_says_it_i
     assert hook(monkeypatch, "stop", {"session_id": SID}, capsys)[1].out == ""
     assert list((mac.inbox / SID).glob("*.owed"))
     path = mac.tmp / "feed2.json"
-    path.write_text(json.dumps({"ok": True, "pending": [], "owed": []}))
+    path.write_text(json.dumps({"ok": True, "items": [], "ended": [], "owed": []}))
     proofinbox.cycle(feed=path, out=mac.tmp / "out.jsonl")
     assert not list((mac.inbox / SID).glob("*.owed"))

@@ -62,7 +62,8 @@ def send(env, **extra):
     out = asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": CAPTION, "about": "checkout page",
                                               **extra}))
     assert out["ok"], out
-    env.keys = env.sent[-1][3]["telegram_buttons"]
+    # The proof's own message (a line under an earlier proof may follow it, e.g. "Live." when it fixes one).
+    env.keys = next(m[3]["telegram_buttons"] for m in reversed(env.sent) if "telegram_buttons" in m[3])
     env.message_id = out["message_id"]
     return out
 
