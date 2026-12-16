@@ -22,6 +22,11 @@ def main(argv=None) -> int:
     r.add_argument("--python", default="", help="the interpreter with the bot's packages")
     r.add_argument("--keep", action="store_true", help="keep the job folder")
     r.add_argument("--observe", action="store_true", help="record connections instead of refusing them")
+    r.add_argument("--runs", type=int, default=1, help="run every case this many times; the table gives passes of N")
+    r.add_argument("--understand", default="", choices=["", "off", "shadow", "on"],
+                   help="the one-step reading for these runs (on: in place of the chain); empty: as the store has it")
+    r.add_argument("--no-brain", action="store_true",
+                   help="long-term memory off (by default it is read as of each message, read-only)")
     r.add_argument("--no-sandbox", action="store_true", help=argparse.SUPPRESS)
     c = sub.add_parser("compare", help="two runs side by side")
     c.add_argument("a")

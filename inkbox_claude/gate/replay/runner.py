@@ -132,9 +132,11 @@ def _bwrap(job: str, code: str, argv: List[str]) -> List[str]:
 
 
 def run_case(case: Dict[str, Any], *, code: str, python: str, job: str, base_db: str, url: str,
-             n: int, lock: threading.Lock, sandbox: bool = True, observe: bool = False) -> Dict[str, Any]:
+             n: int, lock: threading.Lock, sandbox: bool = True, observe: bool = False, rep: int = 0,
+             understand: str = "", brain: bool = True) -> Dict[str, Any]:
     name = f"{PREFIX}c_{os.getpid()}_{n}"
-    out = os.path.join(job, "outcomes", f"{case['id']}.json")
+    stem = case["id"] + (f".r{rep}" if rep else "")
+    out = os.path.join(job, "outcomes", f"{stem}.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     started = time.time()
     with lock:
@@ -149,17 +151,21 @@ def run_case(case: Dict[str, Any], *, code: str, python: str, job: str, base_db:
         argv = [python, "-m", "blatbot_replay.worker", "--case", case_file, "--out", out, "--code", code]
         if observe:
             argv.append("--observe")
+        if understand:
+            argv += ["--understand", understand]
+        if not brain:
+            argv.append("--no-brain")
         cmd = _bwrap(job, code, argv) if sandbox else argv
         try:
             r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CASE_TIMEOUT_S)
             stderr, code_rc = r.stderr, r.returncode
         except subprocess.TimeoutExpired:
             stderr, code_rc = f"timed out after {CASE_TIMEOUT_S} s", -1
-        with open(os.path.join(job, "outcomes", f"{case['id']}.stderr"), "w") as f:
+        with open(os.path.join(job, "outcomes", f"{stem}.stderr"), "w") as f:
             f.write(stderr or "")
         if code_rc != 0 or not os.path.exists(out):
             last = [ln for ln in (stderr or "").strip().splitlines() if ln.strip()][-1:] or ["no output"]
-            return {"id": case["id"], "status": "ERROR", "why": f"worker exit {code_rc}: {last[0][:200]}",
+            return {"id": case["id"], "rep": rep, "status": "ERROR", "why": f"worker exit {code_rc}: {last[0][:200]}",
                     "checks": [], "usd": 0.0, "seconds": round(time.time() - started)}
         with open(out) as f:
             outcome = json.load(f)
@@ -168,9 +174,15 @@ def run_case(case: Dict[str, Any], *, code: str, python: str, job: str, base_db:
         status = "ERROR" if broken else ("PASS" if all(r["passed"] for r in results) else "FAIL")
         failed = [r for r in results if not r["passed"]]
         why = (failed[0]["says"] + ": " + failed[0]["why"]) if failed else "all checks pass"
-        return {"id": case["id"], "status": status, "why": why, "checks": results,
+        steps = [u for u in outcome.get("understanding") or [] if isinstance(u, dict)]
+        return {"id": case["id"], "rep": rep, "status": status, "why": why, "checks": results,
                 "usd": float((outcome.get("spend") or {}).get("usd") or 0.0),
                 "calls": sum(((outcome.get("spend") or {}).get("calls") or {}).values()),
+                "first_seen_s": (outcome.get("timing") or {}).get("first_seen_s"),
+                "first_seen": (outcome.get("timing") or {}).get("first_seen"),
+                "decided_by": ("step" if any(str(u.get("action") or "").split(":")[0] not in ("", "fallback")
+                                              for u in steps) else ("chain (step fell back)" if steps else "chain")),
+                "step_action": next((str(u.get("action") or "") for u in reversed(steps)), ""),
                 "fidelity": outcome.get("fidelity") or [], "seconds": round(time.time() - started)}
     finally:
         with lock:
@@ -181,6 +193,36 @@ def run_case(case: Dict[str, Any], *, code: str, python: str, job: str, base_db:
 
 
 # ---- a run ---------------------------------------------------------------------------------------------
+
+def _median(xs: List[float]) -> Optional[float]:
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2
+
+
+def tally(rows: List[Dict[str, Any]], cases: Dict[str, Dict[str, Any]], runs: int) -> str:
+    """Each case's passes out of its runs, the median seconds to the first thing he would see, and the mean model
+    spend per message (Claude and DeepSeek priced; TypeSafe calls counted, not priced)."""
+    lines = [f"{'CASE':<28} {'GROUP':<12} {'PASS':<6} {'FIRST SEEN':<11} {'$/MSG':<7} LAST FAILURE"]
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by.setdefault(r["id"], []).append(r)
+    total_pass = 0
+    for cid, rs in by.items():
+        c = cases.get(cid, {})
+        ok = sum(1 for r in rs if r["status"] == "PASS")
+        total_pass += ok
+        med = _median([r.get("first_seen_s") for r in rs])
+        usd = sum(r.get("usd") or 0.0 for r in rs) / max(1, len(rs))
+        fail = next((r["why"] for r in reversed(rs) if r["status"] != "PASS"), "")
+        lines.append(f"{cid[:28]:<28} {c.get('group', '')[:12]:<12} {f'{ok}/{len(rs)}':<6} "
+                     f"{(f'{med:.1f} s' if med is not None else '-'):<11} {f'${usd:.3f}':<7} {fail[:120]}")
+    usd = sum(r.get("usd") or 0.0 for r in rows)
+    lines.append(f"{total_pass}/{len(rows)} case runs passed ({len(by)} cases x {runs}); model spend about ${usd:.2f}")
+    return "\n".join(lines)
+
 
 def table(rows: List[Dict[str, Any]], cases: Dict[str, Dict[str, Any]]) -> str:
     lines = [f"{'CASE':<28} {'GROUP':<12} {'RESULT':<7} {'CHECKS':<7} REASON"]
@@ -240,25 +282,31 @@ def run(args: argparse.Namespace) -> int:
             raise SystemExit(f"pg_restore failed: {real_errors[0][:300]}")
         python = args.python or sys.executable
 
-        def one(i_case: Tuple[int, Dict[str, Any]]) -> Dict[str, Any]:
-            i, c = i_case
-            at = c.get("at")
+        runs = max(1, int(getattr(args, "runs", 1) or 1))
+        understand = str(getattr(args, "understand", "") or "")
+        brain = not bool(getattr(args, "no_brain", False))
+
+        def one(i_case: Tuple[int, Tuple[int, Dict[str, Any]]]) -> Dict[str, Any]:
+            i, (rep, c) = i_case
             if spent[0] >= args.max_usd:
-                return {"id": c["id"], "status": "SKIPPED", "why": f"spend cap ${args.max_usd:.2f} reached",
-                        "checks": [], "usd": 0.0}
+                return {"id": c["id"], "rep": rep, "status": "SKIPPED",
+                        "why": f"spend cap ${args.max_usd:.2f} reached", "checks": [], "usd": 0.0}
             try:
                 got = run_case(c, code=code, python=python, job=job, base_db=base_db, url=url, n=i, lock=lock,
-                               sandbox=not args.no_sandbox, observe=args.observe)
+                               sandbox=not args.no_sandbox, observe=args.observe, rep=rep if runs > 1 else 0,
+                               understand=understand, brain=brain)
             except Exception as exc:  # noqa: BLE001
-                got = {"id": c["id"], "status": "ERROR", "why": f"{type(exc).__name__}: {exc}"[:200],
+                got = {"id": c["id"], "rep": rep, "status": "ERROR", "why": f"{type(exc).__name__}: {exc}"[:200],
                        "checks": [], "usd": 0.0}
             spent[0] += got.get("usd") or 0.0
-            print(f"{got['status']:<7} {c['id']} ({got.get('seconds', 0)} s, ${got.get('usd') or 0:.3f})",
-                  file=sys.stderr, flush=True)
+            print(f"{got['status']:<7} {c['id']}{f' run {rep}' if runs > 1 else ''} ({got.get('seconds', 0)} s, "
+                  f"${got.get('usd') or 0:.3f}, first seen {got.get('first_seen_s')} s)", file=sys.stderr, flush=True)
             return got
 
+        # Every case once, then every case again: a run that stops at the spend cap still covers every case.
+        order = [(rep, c) for rep in range(1, runs + 1) for c in cases]
         with cf.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            rows = list(pool.map(one, list(enumerate(cases))))
+            rows = list(pool.map(one, list(enumerate(order))))
     finally:
         try:
             _psql(url, f"DROP DATABASE IF EXISTS {_ident(base_db)} WITH (FORCE)")
@@ -270,10 +318,13 @@ def run(args: argparse.Namespace) -> int:
         if not args.keep:
             shutil.rmtree(job, ignore_errors=True)
     by_id = {c["id"]: c for c in cases}
-    text = table(rows, by_id)
+    runs = max(1, int(getattr(args, "runs", 1) or 1))
+    text = tally(rows, by_id, runs) if runs > 1 else table(rows, by_id)
     late = [c["id"] for c in cases if float(c.get("at") or 0) > taken]
     with open(os.path.join(results_dir, "summary.json"), "w") as f:
-        json.dump({"code": code, "label": label, "base_taken_at": taken, "rows": rows}, f, indent=1, default=str)
+        json.dump({"code": code, "label": label, "base_taken_at": taken, "runs": runs,
+                   "understand": str(getattr(args, "understand", "") or ""),
+                   "brain": not bool(getattr(args, "no_brain", False)), "rows": rows}, f, indent=1, default=str)
     with open(os.path.join(results_dir, "table.txt"), "w") as f:
         f.write(text + "\n")
     print(text)
@@ -289,12 +340,29 @@ def compare(a: str, b: str, base_dir: str) -> int:
         with open(os.path.join(path, "summary.json")) as f:
             return json.load(f)
     ra, rb = load(a), load(b)
-    left = {r["id"]: r for r in ra["rows"]}
-    right = {r["id"]: r for r in rb["rows"]}
-    print(f"{'CASE':<28} {ra['label'][:18]:<18} {rb['label'][:18]:<18} REASON ({rb['label'][:18]})")
+
+    def grouped(rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(r["id"], []).append(r)
+        return out
+
+    def cell(rs: List[Dict[str, Any]]) -> str:
+        if not rs:
+            return "-"
+        if len(rs) == 1:
+            return rs[0].get("status", "-")
+        med = _median([r.get("first_seen_s") for r in rs])
+        usd = sum(r.get("usd") or 0.0 for r in rs) / len(rs)
+        ok = sum(1 for r in rs if r.get("status") == "PASS")
+        return f"{ok}/{len(rs)} {f'{med:.1f}s' if med is not None else '-'} ${usd:.3f}"
+
+    left, right = grouped(ra["rows"]), grouped(rb["rows"])
+    print(f"{'CASE':<28} {ra['label'][:24]:<24} {rb['label'][:24]:<24} LAST FAILURE ({rb['label'][:18]})")
     for cid in list(dict.fromkeys(list(left) + list(right))):
-        x, y = left.get(cid, {}), right.get(cid, {})
-        print(f"{cid[:28]:<28} {x.get('status', '-'):<18} {y.get('status', '-'):<18} {str(y.get('why') or x.get('why') or '')[:140]}")
+        x, y = left.get(cid, []), right.get(cid, [])
+        why = next((r.get("why") for r in reversed(y) if r.get("status") != "PASS"), "") or ""
+        print(f"{cid[:28]:<28} {cell(x):<24} {cell(y):<24} {str(why)[:120]}")
     return 0
 
 
@@ -327,6 +395,15 @@ def show(run_name: str, case_id: str, base_dir: str, lines: int = 25) -> int:
         print(f"VIOLATION: {v}")
     for e in o.get("errors") or []:
         print(f"ERROR: {e}")
+    for u in o.get("understanding") or []:
+        print(f"understanding ({u.get('mode')}, {u.get('model')}, {u.get('seconds')} s, ${u.get('usd')}, "
+              f"{u.get('facts')} memory facts): {u.get('action')}")
+        print(f"  decision: {json.dumps(u.get('decision'), ensure_ascii=False, default=str)[:1500]}")
+        if u.get("guard"):
+            print(f"  guard: {json.dumps(u.get('guard'), ensure_ascii=False, default=str)[:400]}")
+        if u.get("error"):
+            print(f"  error: {u.get('error')}")
+    print(f"timing: {o.get('timing')}")
     print(f"spend: {o.get('spend')}")
     return 0
 
