@@ -72,7 +72,9 @@ DEFAULT_PREFERENCES = [
     "Reads never ask: any read the work needs is simply done. Writes, sends, deletes and merges ask at the moment "
     "they happen (the run's own check), never before the work starts; a merge or deploy he asks for is started.",
     "A reply is about the message it replies to. Otherwise the last thing sent to him in this chat, minutes ago, is "
-    "the first candidate for what a short message is about, then the lines just before it.",
+    "the first candidate for what a short message is about, then the lines just before it. When his words say "
+    "where the thing is (in an email, attached to a draft, in a document), it is what is inside that place, not "
+    "something just sent that only shows the place.",
     "Never ask him for something the conversation or the long-term memory already holds, and never ask which item "
     "he means when he replied to it or it was just sent.",
     "A question about the state of something the record shows (a review delivered or not, work running or not, what "
@@ -89,6 +91,11 @@ How to read:
    there first: when his message is a reply, the message it replies to is what his words are about; otherwise the last
    thing sent to him there minutes ago is the first candidate, then the lines just before. The BACKGROUND section is
    only an idea of what is going on elsewhere: never resolve a reference there unless he names it.
+   His own words about where the thing is come before that order. When he says where it is ("in those emails",
+   "attached to the drafts", "inside the document", "on the page", "in the folder"), the thing is what is inside
+   that place, and it must be read from that place. Something just sent to him that only shows or mentions the
+   place (a picture of an email, a summary of a file, a link) is not the thing inside it: never hand that back as
+   if it were. refers_to then names the place he said, and reads include the system that holds it.
 2. For every person, company or thing his words refer to, use the conversation and the LONG-TERM MEMORY facts to know
    who they are, which of his workstreams they belong to and how they are reached (which mailbox, which chat, which
    system). Name the one place the thing lives. Never take every mailbox; never ask him which when the conversation
@@ -123,7 +130,10 @@ How to read:
    merged or deployed. A question about something only needs reads. A draft (a reply, an email, a post) is written
    out in the chat for him; it is saved or sent only when he taps, so drafting needs only the reads behind it.
    Choose the system made for the thing: a site, app or service of one of his projects is read through that
-   project's own code system first, not a general one. The
+   project's own code system first, not a general one. A file, picture or attachment he asks for is read from the
+   system that holds it (the mailbox for what is attached to an email or a draft, the drive for a document); the
+   assistant's stored files hold only what was already sent or received in chat, so they are never the only read
+   for something that lives elsewhere. The
    assistant's own mailbox and chats hold only what was sent to the assistant; his mail is in his own accounts.
 
 Write exactly one JSON object and nothing else. Leave out any field that would be empty. Be brief: every field is

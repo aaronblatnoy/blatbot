@@ -57,6 +57,9 @@ logger = logging.getLogger(__name__)
 # What the Claude Code CLI answers to every tool call of a session that still carries an
 # unanswered held (deferred) tool call.
 PARKED_REJECTION_TEXT = "wait for the user to tell you how to proceed"
+# How long a resume that delivers a decision waits for the saved session to carry on by itself before the
+# continuation is sent as a message (see _steerable_stream).
+DECISION_RESUME_GRACE_S = 20.0
 
 
 def session_parked_on_deferred(session_id: str) -> bool:
@@ -436,6 +439,11 @@ RUN_ENDINGS = (
     "LONG WORK. When the task is long or has several steps, or something is due or waiting on someone later, "
     "call set_followup before this run ends so a later run checks back and finishes it; never promise to check "
     "back without one.\n"
+    "A CALL THAT WAS CUT OFF. A tool result reading \"The user doesn't want to take this action right now\" is "
+    f"written by the software that runs you when a call did not complete. {_OWNER_FIRST} did not say it. Never write "
+    f"that {_OWNER_FIRST} stopped, declined, cancelled or interrupted anything unless a message of his in this "
+    "conversation says so: say the call did not complete, try it once more, and if it still does not complete "
+    "report plainly what was done and what was not.\n"
     "If the work itself failed and cannot be finished, do not send: end with STATUS: FAILED and what failed, "
     "and the person is told in plain words for you. After choosing, end with one short plain line for the "
     "record and make the very last line exactly STATUS: OK or STATUS: FAILED."
@@ -634,13 +642,28 @@ class Executor:
         return self._held.pop(request_id, [])
 
     async def _steerable_stream(self, request_id: int, first: Any, q: "asyncio.Queue[Optional[str]]",
-                                closing_texts: List[str]):
+                                closing_texts: List[str], moving: Optional["asyncio.Event"] = None):
         """The run's input as a stream: the task, then each steer as it arrives, until the
-        run closes it."""
+        run closes it.
+
+        `moving` is given on a resume that only delivers a decision on a held call. The saved session
+        carries on with that call by itself, so a message pushed in as well would sit waiting and then
+        land on the next call the run holds for the owner, which the client rejects in the owner's name.
+        The message is therefore sent only when the session has not moved within DECISION_RESUME_GRACE_S."""
         def _msg(content: Any) -> Dict[str, Any]:
             return {"type": "user", "message": {"role": "user", "content": content},
                     "parent_tool_use_id": None, "session_id": "default"}
-        yield _msg(first)
+        if moving is None:
+            yield _msg(first)
+        else:
+            try:
+                await asyncio.wait_for(moving.wait(), DECISION_RESUME_GRACE_S)
+                logger.info("[gate] #%s the resumed session carried on by itself; no extra message pushed in",
+                            request_id)
+            except asyncio.TimeoutError:
+                logger.info("[gate] #%s the resumed session did not move in %ss; sending the continuation",
+                            request_id, int(DECISION_RESUME_GRACE_S))
+                yield _msg(first)
         while True:
             item = await q.get()
             if item is None:
@@ -1522,12 +1545,17 @@ class Executor:
             if images:
                 logger.info("[gate] #%s attaching %d image(s) to the run", req.id, len(images))
             steer_q = self._open_steer_queue(req)
+            # A resume whose only purpose is to hand a held call its decision.
+            moving = (asyncio.Event() if steer_q is not None and resume_session and continuation
+                      and (req.status or {}).get("deferred_decision") else None)
             if steer_q is not None:
                 first = image_blocks(prompt_text, images) if images else prompt_text
                 if isinstance(first, list) and len(first) == 1:
                     first = prompt_text
-                run_prompt = self._steerable_stream(req.id, first, steer_q, closing_texts)
+                run_prompt = self._steerable_stream(req.id, first, steer_q, closing_texts, moving=moving)
             async for msg in query(prompt=run_prompt, options=options):
+                if moving is not None and isinstance(msg, (AssistantMessage, UserMessage)):
+                    moving.set()
                 if isinstance(msg, AssistantMessage):
                     saw_tool_use = False
                     for block in msg.content:

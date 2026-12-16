@@ -727,6 +727,7 @@ def request_states(session: Any, referenced: Optional[List[int]] = None) -> List
              "created": r.created_at, "updated": r.updated_at,
              "started": (r.status or {}).get("started_at"),
              "finished": (r.status or {}).get("finished_at"),
+             "stopped": (r.status or {}).get("cancelled_at") if (r.status or {}).get("cancelled") else None,
              "evidence": r.state in ("done", "drafted") or
              any(t.get("ok") for t in (r.status or {}).get("tool_results", [])) or
              bool((r.status or {}).get("sends"))}
@@ -766,4 +767,38 @@ def truthful_reply(text: str, rows: List[Dict[str, Any]]) -> str:
             detail = "pending; it has not run" if state in ("pending", "approved", "suggested") and not r['started'] else state
             parts[i] = f"{name or 'That request'} is {detail}."
             break
-    return " ".join(parts) if parts != re.split(r"(?<=[.!?])\s+|\n", text) else text
+    return no_false_stop(" ".join(parts) if parts != re.split(r"(?<=[.!?])\s+|\n", text) else text, rows)
+
+
+# "Stopped as instructed." at the start of a line or sentence, and "... before you stopped the run": the two ways a
+# run words a stop it believes the owner ordered. Only the run, task, request or work itself: "I stopped the
+# server as you asked" is about something else and is left alone.
+_STOP_PREFIX = re.compile(
+    r"(^[ \t]*(?:[\u2022*-][ \t]+)?|(?<=[.!?]\s))(?:I(?:'ve| have)?\s+)?(?:stopped|halted|paused|cancell?ed)"
+    r"(?:\s+(?:here|the (?:run|task|work|request)))?,?\s+as\s+(?:you\s+)?"
+    r"(?:instructed|asked|requested|told|directed)(?:\s+me)?(?:\s+to)?[ \t]*(?:[.!:;,]|[\u2014\u2013-])?[ \t]*(\w)?",
+    re.I | re.M)
+_YOU_STOPPED = re.compile(
+    r",?\s*\b(?:before|after|when|once|because|since|as|until)\s+you\s+"
+    r"(?:stopped|cancell?ed|interrupted|halted|declined|rejected|paused)\s+"
+    r"(?:(?:the|this|that)\s+(?:run|task|request|work)|me)\b", re.I)
+RECENT_STOP_S = 1800
+
+
+def no_false_stop(text: str, rows: List[Dict[str, Any]]) -> str:
+    """A reply may say the owner stopped the work only when the record shows he did.
+
+    A call that is cut off comes back to the run with the client's stock words ("The user doesn't want to take
+    this action right now"), and a run can take that for the owner's order and report "Stopped as instructed".
+    When no request of his was stopped by him in the last half hour, that claim is taken out and the rest of
+    the reply (what was done, what was not) stands."""
+    now = time.time()
+    if any(r.get("stopped") and now - float(r["stopped"]) < RECENT_STOP_S for r in rows):
+        return text
+    out = _STOP_PREFIX.sub(lambda m: m.group(1) + (m.group(2) or "").upper(), text)
+    out = _YOU_STOPPED.sub("", out)
+    if out == text:
+        return text
+    lines = [ln for ln in out.split("\n") if ln.strip() not in ("\u2022", "*", "-")]
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return out or text
