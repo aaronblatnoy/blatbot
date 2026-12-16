@@ -256,7 +256,7 @@ class Recorder:
         touch()
         meta = dict(meta or {})
         n = next(self._ids)
-        from .. import cardcontract
+        from inkbox_claude.gate import cardcontract
         buttons = cardcontract.keyboard_of(meta) or meta.get("buttons")
         try:
             to_owner = bool(self.owner_target(target, meta))

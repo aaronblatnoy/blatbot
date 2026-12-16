@@ -598,7 +598,7 @@ def outcome(case: Dict[str, Any], events: List[Dict[str, Any]], turn: Turn, reco
 def card_problems(recorder: sandbox.Recorder) -> List[Dict[str, Any]]:
     """Every message of this case that broke the card contract: each send the gateway would have made (checked as
     it was handed over) and every Telegram call the gate itself had to rebuild, repair or send minimal."""
-    from .. import cardcontract
+    from inkbox_claude.gate import cardcontract
     out = [{"n": s["n"], "kind": s.get("card_kind") or "", "problems": s["card_problems"]}
            for s in recorder.sent if s.get("card_problems")]
     for row in cardcontract.health().get("last") or []:
