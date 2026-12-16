@@ -728,8 +728,11 @@ def _existing_for(store: Any, unit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _close(store: Any, todo_id: int, by: str, now: float, state: str = "done") -> None:
-    _write(store, "UPDATE todos SET state = ?, closed_at = ?, closed_by = ?, updated_at = ? WHERE id = ? "
-                  "AND closed_at IS NULL", (state, now, by, now, int(todo_id)))
+    n = _write(store, "UPDATE todos SET state = ?, closed_at = ?, closed_by = ?, updated_at = ? WHERE id = ? "
+                      "AND closed_at IS NULL", (state, now, by, now, int(todo_id)))
+    notify = getattr(store, "notify_change", None)
+    if n and callable(notify):
+        notify("todo", int(todo_id))        # what waits on this entry hears it closed (gate/deps.py)
 
 
 def apply(store: Any, units: List[Dict[str, Any]], now: Optional[float] = None, *,
@@ -1147,11 +1150,14 @@ def _not_wanted(store: Any, source: str, item: Dict[str, Any]) -> bool:
 async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) -> str:
     """Forward one of his to-dos as ONE card, only when nothing else carded it: through the suggestion card
     path (his private Telegram chat, Yes / No, its screens), never for a family he marked not wanted. Returns
-    "card", "own card", "not wanted", "screened", "off" or "already"."""
+    "card", "own card", "not wanted", "screened", "off", "held" (it still waits on something) or "already"."""
     store = manager.store
     e = get(store, todo_id)
     if e is None or e.get("closed_at") is not None or e["path"] != "owner":
         return "already"
+    from . import deps
+    if deps.held(store, f"todo:{int(e['id'])}"):
+        return "held"                       # it still waits on something: offered when that clears (deps.on_ready)
     if e.get("card_request_id"):
         if not e.get("forwarded"):
             _set(store, int(e["id"]), forwarded="own card")
@@ -1252,6 +1258,9 @@ async def start(manager: Any, todo_id: int) -> bool:
     a merge inside it still asks him exactly as before. No card. The task it opens is this same entry."""
     store = manager.store
     e = get(store, todo_id)
+    from . import deps
+    if e is not None and deps.held(store, f"todo:{int(e['id'])}"):
+        return False                        # it still waits on something: started when that clears (deps.on_ready)
     if e is None or e["path"] != "bot" or e.get("closed_at") is not None or not _claim(store, int(e["id"]), "started"):
         return False
     from . import consolechat
@@ -1282,6 +1291,7 @@ def _order(e: Dict[str, Any]) -> Tuple[int, float]:
 def view(store: Any, workstream: Optional[str], *, closed: bool = False) -> List[Dict[str, Any]]:
     """One workstream's entries as the console and the chat show them: each with its state, its path, where
     it came from and the titles of what it depends on (from the same workstream only)."""
+    from . import deps as _waits
     rows = entries(store, workstream, closed=closed)
     if not closed:
         rows.sort(key=_order)
@@ -1301,7 +1311,8 @@ def view(store: Any, workstream: Optional[str], *, closed: bool = False) -> List
                     "task_id": e.get("task_id"), "goal_id": e.get("goal_id"),
                     "comment": (e.get("item") or {}).get("comment") or "",
                     "depends_on": [{"id": int(d["id"]), "title": d["title"],
-                                    "state": "done" if d["closed_at"] is not None else d["state"]} for d in deps]})
+                                    "state": "done" if d["closed_at"] is not None else d["state"]} for d in deps],
+                    **_waits.fields(store, f"todo:{int(e['id'])}")})
     return out
 
 

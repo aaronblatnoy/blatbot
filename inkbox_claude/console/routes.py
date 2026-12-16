@@ -434,6 +434,18 @@ async def get_task(request: web.Request) -> web.StreamResponse:
     return _json(row) if row else _json({"error": f"no task {task_id}"}, status=404)
 
 
+async def get_waits(request: web.Request) -> web.StreamResponse:
+    return _json(api.waits(_manager(request).store, str(request.query.get("ref") or "")))
+
+
+async def post_wait(request: web.Request) -> web.StreamResponse:
+    return _json(api.set_wait(_manager(request).store, await _payload(request)))
+
+
+async def post_wait_clear(request: web.Request) -> web.StreamResponse:
+    return _json(api.clear_wait(_manager(request).store, await _payload(request)))
+
+
 async def get_workstreams(request: web.Request) -> web.StreamResponse:
     from . import workstreams
     return _json(workstreams.listing(_manager(request).store))
@@ -1125,6 +1137,9 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
     app.router.add_post("/console/api/todos/add", _endpoint(post_todo_add, mutation=True))
     app.router.add_get("/console/api/tasks/{id}", _endpoint(get_task))
+    app.router.add_get("/console/api/waits", _endpoint(get_waits))
+    app.router.add_post("/console/api/waits", _endpoint(post_wait, mutation=True))
+    app.router.add_post("/console/api/waits/clear", _endpoint(post_wait_clear, mutation=True))
     app.router.add_get("/console/api/schedules", _endpoint(get_schedules))
     app.router.add_get("/console/api/schedules/{id}/runs", _endpoint(get_schedule_runs))
     app.router.add_post("/console/api/schedules", _endpoint(post_schedules, mutation=True))

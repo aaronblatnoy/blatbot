@@ -162,6 +162,11 @@ async def check_goal(manager: Any, g: Dict[str, Any], now: float, *, force: bool
                      allow_run: bool = True) -> Dict[str, Any]:
     """One goal, one beat. Returns what happened, for the report."""
     store = manager.store
+    from . import deps
+    if deps.held(store, f"goal:{int(g['id'])}"):
+        # It waits on something recorded (another goal, a task...): no look, no step, until that clears; the
+        # clearing wakes it (deps.on_ready).
+        return {"id": g["id"], "title": g["title"], "changed": False, "result": "held"}
     obs = await observe(manager, g)
     fp = _fingerprint(obs)
     changed = fp != (g.get("fingerprint") or "")
@@ -409,6 +414,10 @@ async def advance(manager: Any, g: Dict[str, Any], obs: Dict[str, Any], now: flo
     if events_on:
         # The follow-up code just added starts in this same look.
         work += [x for x in goalplan.ready(acts) if x.get("added") and x not in work]
+    from . import deps
+    # A ready step that also waits on something recorded outside its plan (a task, another goal...) is not
+    # started until that clears; the clearing wakes the goal (deps.on_ready).
+    work = [a for a in work if not deps.held(store, f"step:{int(g['id'])}:{a['id']}")]
     for a in work:
         if room <= 0:
             break

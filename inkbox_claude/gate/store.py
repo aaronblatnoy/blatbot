@@ -1074,6 +1074,7 @@ class Store:
         brainoverrides.set_person_chats_lookup(self.memory_chats_for_person)
         self.followups_available = True
         self.saved_texts_available = True
+        self.waits_available = False
         # The commander's two verified handles. Set once by the manager via
         # set_approver_handles() after it reads the environment/config; the
         # store itself never reads the environment and never logs these values.
@@ -1295,6 +1296,20 @@ class Store:
                 except Exception:
                     pass
                 logging.getLogger(__name__).warning("[gate] saved-text storage unavailable: %s", exc)
+            # What waits on what (gate/deps.py): a new table on both backends, made here like the two above,
+            # so a failure leaves the gate taking messages with nothing held.
+            try:
+                from . import deps as _deps
+                self._db.executescript(_deps.SCHEMA_PG if self._is_pg else _deps.SCHEMA)
+                self._db.commit()
+                self.waits_available = True
+            except Exception as exc:
+                self.waits_available = False
+                try:
+                    self._db.rollback()
+                except Exception:
+                    pass
+                logging.getLogger(__name__).warning("[gate] wait storage unavailable: %s", exc)
             n_tasks = self._db.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"]
             n_fts = self._db.execute("SELECT COUNT(*) AS n FROM task_fts").fetchone()["n"]
         if n_fts < n_tasks:
@@ -6559,6 +6574,11 @@ class Store:
             self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
             self._db.commit()
         self.reindex_task(task_id)
+        # What waits on this task or on a reply on it hears it now (gate/deps.py).
+        if kind == "inbound":
+            self.notify_change("reply", int(task_id))
+        if state:
+            self.notify_change("task_state", int(task_id))
         return event_id
 
     def rewrite_task_event(self, event_id: int, kind: str, text: str, *, state: Optional[str] = None) -> None:

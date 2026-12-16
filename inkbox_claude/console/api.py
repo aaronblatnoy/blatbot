@@ -1108,6 +1108,7 @@ def _task_runs(requests_: List[Request]) -> List[Dict[str, Any]]:
 
 
 def tasks(store: Store) -> List[Dict[str, Any]]:
+    from ..gate import deps as _deps
     rows = [dict(row) for row in store.recent_tasks(limit=50) if row]
     store.fill_display_titles(rows)
     by_task = store.console_task_requests([row.get("id") for row in rows])
@@ -1115,6 +1116,7 @@ def tasks(store: Store) -> List[Dict[str, Any]]:
         runs = _task_runs(by_task.get(int(row["id"]), []))
         row["runs"] = runs[:10]
         row["outcome"] = next((r["outcome"] for r in runs if r["outcome"] and r["outcome"].get("text")), None)
+        row.update(_deps.fields(store, f"task:{int(row['id'])}"))
     return rows
 
 
@@ -1587,7 +1589,44 @@ def task(store: Store, task_id: int) -> Optional[Dict[str, Any]]:
     out["runs"] = _task_runs(store.console_task_requests([int(task_id)]).get(int(task_id), []))
     from . import workstreams as _ws
     out["workstream"] = _ws.task_workstreams(store, [int(task_id)]).get(int(task_id), "")
+    from ..gate import deps as _deps
+    out.update(_deps.fields(store, f"task:{int(task_id)}"))     # what it waits on, what waits on it
     return out
+
+
+def waits(store: Store, thing: str) -> Dict[str, Any]:
+    """What one goal, goal step, task or to-do waits on and what waits on it (gate/deps.py)."""
+    from ..gate import deps as _deps
+    try:
+        ref = _deps.normalize(thing)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ref": ref, "name": _deps.name_of(store, ref), **_deps.fields(store, ref)}
+
+
+def set_wait(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner records that a to-do entry, task or goal waits on something: {"waiter": "todo:7", "on": "task:3"}.
+    Refused when either does not exist or it would make a loop. Nothing runs from this; it only holds."""
+    from ..gate import deps as _deps
+    try:
+        row = _deps.add(store, str(payload.get("waiter") or ""), str(payload.get("on") or ""), origin="owner")
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "id": int(row["id"]), "link": row["state"], **waits(store, row["waiter"])}
+
+
+def clear_wait(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner takes a wait off: {"id": <link>}. When it was the last thing holding its waiter, the waiter goes
+    on through the follow-up queue (gate/deps.py), as on any clearing."""
+    from ..gate import deps as _deps
+    try:
+        link_id = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise ValidationError("id must be a number") from None
+    row = _deps.remove(store, link_id, by="owner")
+    if row is None:
+        raise ValidationError("that wait is not open")
+    return {"ok": True, "link": row["state"], **waits(store, row["waiter"])}
 
 
 # ---------------------------------------------------------------------------
