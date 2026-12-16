@@ -142,7 +142,8 @@ def sender_from_env() -> Dict[str, Any]:
 
 def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
                on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
-               sock: Optional[str] = None, timeout: float = 120.0, live: bool = False) -> Dict[str, Any]:
+               sock: Optional[str] = None, timeout: float = 120.0, live: bool = False,
+               change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
                                "about": about or "", "kind": kind or ""}
@@ -157,12 +158,21 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
+    _fields(payload, change, ask)
     return _post(ROUTE, payload, sock, timeout)
+
+
+def _fields(payload: Dict[str, Any], change: Optional[Dict[str, Any]], ask: Optional[Dict[str, Any]]) -> None:
+    if change:
+        payload["change"] = dict(change)
+    if ask:
+        payload["ask"] = dict(ask)
 
 
 def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str = "", tick: Optional[Dict[str, str]] = None,
                     on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
-                    sock: Optional[str] = None, timeout: float = 300.0, live: bool = False) -> Dict[str, Any]:
+                    sock: Optional[str] = None, timeout: float = 300.0, live: bool = False,
+                    change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask the gateway to send several pictures or clips of one deliverable as one review item: the pictures in
     order, each with its caption, then one message with the deliverable's name and the one Approve / Disapprove /
     Comment row. One file is sent exactly as send_local sends it. Never raises: the answer says."""
@@ -171,7 +181,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         one = files[0]
         return send_local(one.get("path", ""), one.get("caption", ""), about=about, kind=one.get("kind", ""),
                           tick=tick, on_approve=on_approve, sender=sender, fixes=fixes, sock=sock, timeout=timeout,
-                          live=live)
+                          live=live, change=change, ask=ask)
     payload: Dict[str, Any] = {
         "files": [{"path": str(Path(f.get("path") or "").expanduser().resolve()) if f.get("path") else "",
                    "caption": f.get("caption") or "", "kind": f.get("kind") or ""} for f in files],
@@ -187,6 +197,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
+    _fields(payload, change, ask)
     return _post(ROUTE, payload, sock, timeout)
 
 
@@ -195,9 +206,12 @@ def reviews_local(sock: Optional[str] = None, timeout: float = 30.0, session: st
     return _post(REVIEWS_ROUTE, {"session": session} if session else {}, sock, timeout)
 
 
-def acted_local(review_id: str, note: str = "", sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
-    """A session reports it did what his Approve asked (merged, pushed, deployed). Never raises."""
-    return _post(ACTED_ROUTE, {"id": review_id, "note": note}, sock, timeout)
+def acted_local(review_id: str, note: str = "", sock: Optional[str] = None, timeout: float = 30.0,
+                facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A session reports it did what his Approve asked (merged, pushed, deployed), with the facts it left (the merge
+    commit, the deploy and whether it succeeded, what was checked live) beside its words. Never raises."""
+    return _post(ACTED_ROUTE, {"id": review_id, "note": note, **({"facts": dict(facts)} if facts else {})}, sock,
+                 timeout)
 
 
 def sync_local(payload: Dict[str, Any], sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
@@ -251,6 +265,18 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--acted", default="", metavar="REVIEW_ID",
                         help="report that what his Approve asked on that proof is done (merged, pushed, live) and exit")
     parser.add_argument("--note", default="", help="with --acted: what is live now")
+    parser.add_argument("--merge-commit", default="", help="with --acted: the merge commit")
+    parser.add_argument("--deploy", default="", help="with --acted: the deploy (its id or address)")
+    parser.add_argument("--deploy-ok", choices=("", "yes", "no"), default="", help="with --acted: whether it succeeded")
+    parser.add_argument("--checked", default="", help="with --acted: what was checked live")
+    parser.add_argument("--repo", default="", help="the code change this proof shows: its repository (owner/name)")
+    parser.add_argument("--pr", default="", help="... its pull request number")
+    parser.add_argument("--branch", default="", help="... its branch")
+    parser.add_argument("--commit", default="", help="... its head commit")
+    parser.add_argument("--ships", default="", help="what Approve does to it: merge, deploy, or merge,deploy")
+    parser.add_argument("--ask", default="", help="the owner's words this work answers")
+    parser.add_argument("--ask-where", default="", help="where he said them (the chat or channel)")
+    parser.add_argument("--ask-at", default="", help="when he said them")
     parser.add_argument("--more", nargs=2, action="append", default=[], metavar=("FILE", "CAPTION"),
                         help="another picture or clip of the same deliverable, in order (repeat for each)")
     parser.add_argument("--name", default="", help="the deliverable's name, on the one message that carries the buttons")
@@ -275,7 +301,10 @@ def main(argv: Optional[list] = None) -> int:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out.get("ok") else 1
     if args.acted:
-        out = acted_local(args.acted, args.note, sock=args.socket or None)
+        facts = {k: v for k, v in (("merge_commit", args.merge_commit), ("deploy", args.deploy),
+                                   ("deploy_ok", {"yes": True, "no": False}.get(args.deploy_ok)),
+                                   ("checked_live", args.checked)) if v not in ("", None)}
+        out = acted_local(args.acted, args.note, sock=args.socket or None, facts=facts or None)
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out.get("ok") else 1
     if args.reviews:
@@ -292,15 +321,19 @@ def main(argv: Optional[list] = None) -> int:
     if sender and set(sender) == {"session"}:
         # A session that names itself still carries its own id and machine, when its shell has them.
         sender.update({k: v for k, v in sender_from_env().items() if k in ("session_id", "host")})
+    change = {k: v for k, v in (("repo", args.repo), ("pr", args.pr), ("branch", args.branch), ("commit", args.commit),
+                                ("ships", [w for w in args.ships.replace(",", " ").split() if w])) if v}
+    ask = {k: v for k, v in (("words", args.ask), ("where", args.ask_where), ("at", args.ask_at)) if v}
     if args.more:
         files = [{"path": args.path, "caption": args.caption, "kind": args.kind}]
         files += [{"path": f, "caption": c, "kind": ""} for f, c in args.more]
         out = send_local_many(files, name=args.name, about=args.about, tick=tick, on_approve=args.on_approve,
-                              sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live)
+                              sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live,
+                              change=change or None, ask=ask or None)
     else:
         out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
                          on_approve=args.on_approve, sender=sender or None, fixes=args.fixes,
-                         sock=args.socket or None, live=args.live)
+                         sock=args.socket or None, live=args.live, change=change or None, ask=ask or None)
     # The same line the old scripts printed: ok, the message id, and the reason when it failed. Several pictures
     # print the id of the message with the buttons, and name any picture that did not go.
     lost = [p.get("file") for p in out.get("pictures") or [] if p.get("failed")]
@@ -381,6 +414,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         action = proofreview.action_of_payload(payload)
         call = proofreview.call_of_payload(payload)
         sender = proofreview.source_of(manager.store, payload)
+        extra = proofreview.fields_of(payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
     if tick is not None and action:
@@ -420,7 +454,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if review:
         token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
-                                     source=sender, on_approve=action, on_approve_call=call, live=live)
+                                     source=sender, on_approve=action, on_approve_call=call, live=live, **extra)
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
     try:
@@ -447,9 +481,48 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if token:
         out["buttons"] = ["Approve", "Disapprove", "Comment"]
         out["review_id"] = token
-        if payload.get("fixes"):
-            out["fixes"] = proofreview.answered_by(manager.store, str(payload["fixes"]), token)
+        fixed = await _entered_from_session(manager, token, str(payload.get("fixes") or ""))
+        if fixed is not None:
+            out["fixes"] = fixed
     return out
+
+
+async def _entered_from_session(manager: Any, token: str, fixes: str) -> Optional[bool]:
+    """After a proof went out: a session's proof enters the event inbox as an inbound from that session, carrying
+    its origin; what it fixes is decided there (gate/sessionloop.py). Any other sender's `fixes` is closed at once,
+    as before. Returns whether the proof it fixes is known (None when it fixes nothing)."""
+    from . import proofreview, sessionloop
+    rec = proofreview.record_of(manager.store, token) or {}
+    known = None
+    if fixes:
+        known = proofreview.record_of(manager.store, fixes.strip().lower()) is not None
+    if not sessionloop.origin_of(rec.get("from")):
+        return proofreview.answered_by(manager.store, fixes, token) if fixes else None
+    if known:
+        proofreview.note_fixes(manager.store, token, fixes.strip().lower())
+    try:
+        await sessionloop.proof_sent(manager, token, fixes=fixes.strip().lower() if known else "")
+    except Exception as exc:  # noqa: BLE001 -- the proof went out; its event is recorded on the next try
+        import logging
+        logging.getLogger(__name__).warning("[local-proof] the proof's inbound event was not recorded: %s",
+                                            type(exc).__name__)
+    return known
+
+
+async def accept(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """What the socket's /proof route does: a proof enters only with its origin (the Blatbot request or task it
+    belongs to, or the session that sends it with its machine), then goes out (send)."""
+    from . import proofreview, sessionloop
+    if not isinstance(payload, dict):
+        raise Refused("the request must be a JSON object")
+    for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
+        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
+            raise Refused("this route sends only to the owner's own private chat")
+    try:
+        sessionloop.check_origin(proofreview.source_of(manager.store, payload))
+    except (proofreview.Refused, sessionloop.Refused) as exc:
+        raise Refused(str(exc)) from exc
+    return await send(manager, payload)
 
 
 async def sync(manager: Any, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -496,6 +569,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         action = proofreview.action_of_payload(payload)
         call = proofreview.call_of_payload(payload)
         sender = proofreview.source_of(manager.store, payload)
+        extra = proofreview.fields_of(payload)
     except proofreview.Refused as exc:
         raise Refused(str(exc)) from exc
     if tick is not None and action:
@@ -533,7 +607,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
             pic["failed"] = str(exc) if isinstance(exc, Refused) else f"the file could not be used ({type(exc).__name__})"
     chat = str(meta.get("telegram_chat_id") or target.removeprefix("tg:"))
     token = proofreview.new_item(manager.store, tick or {}, caption=name, about=about, kind="deliverable", chat=chat,
-                                 source=sender, on_approve=action, on_approve_call=call, live=live)
+                                 source=sender, on_approve=action, on_approve_call=call, live=live, **extra)
     ready = [p for p in pictures if not p["failed"]]
     for start in range(0, len(ready), 10):
         await _send_pictures(manager, target, mode, meta, token, about, ready[start:start + 10])
@@ -566,8 +640,9 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id"), "review_id": token,
            "buttons": ["Approve", "Disapprove", "Comment"], "pictures": listed}
-    if payload.get("fixes"):
-        out["fixes"] = proofreview.answered_by(manager.store, str(payload["fixes"]), token)
+    fixed = await _entered_from_session(manager, token, str(payload.get("fixes") or ""))
+    if fixed is not None:
+        out["fixes"] = fixed
     return out
 
 
@@ -645,7 +720,7 @@ def app(manager: Any, path: str):
         except Exception:  # noqa: BLE001
             return web.json_response({"ok": False, "error": "the request must be JSON"}, status=400)
         try:
-            out = await send(manager, payload)
+            out = await accept(manager, payload)
         except Refused as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=403)
         except Exception as exc:  # noqa: BLE001
@@ -689,10 +764,11 @@ def app(manager: Any, path: str):
             payload = await request.json()
         except Exception:  # noqa: BLE001
             return web.json_response({"ok": False, "error": "the request must be JSON"}, status=400)
-        from . import proofreview
+        from . import sessionloop
         payload = payload if isinstance(payload, dict) else {}
-        return web.json_response(proofreview.mark_acted(manager.store, str(payload.get("id") or ""),
-                                                        note=str(payload.get("note") or "")))
+        return web.json_response(await sessionloop.report_acted(manager, str(payload.get("id") or ""),
+                                                                note=str(payload.get("note") or ""),
+                                                                facts=payload.get("facts")))
 
     application.router.add_post(ACTED_ROUTE, handle_acted)
     return application

@@ -280,7 +280,9 @@ def test_the_route_answers_only_on_its_own_socket(tmp_path, monkeypatch):
         from aiohttp import web
         runner = await localproof.start(m)
         assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
-        ok = await asyncio.to_thread(localproof.send_local, clip, CLIP_CAPTION, about=CLIP_ABOUT, sock=sock)
+        # Every proof names where it came from (its origin); one with none is refused (tests/test_session_loop.py).
+        ok = await asyncio.to_thread(localproof.send_local, clip, CLIP_CAPTION, about=CLIP_ABOUT, sock=sock,
+                                     sender={"session_id": "0f0e0d0c-1111-4222-8333-944455556666", "host": "laptop"})
         refused = await asyncio.to_thread(
             lambda: json.loads(_post_unix(sock, {"path": clip, "caption": "x", "to": "tg:-1009"})))
         # The same app reached over TCP on loopback (where the public tunnel arrives) answers nothing.

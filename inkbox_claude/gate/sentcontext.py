@@ -421,10 +421,14 @@ def review_lines(meta: Dict[str, Any], now: float) -> List[str]:
             tail = f"delivered to {name}{where} {when}"
         elif state == "undelivered":
             tail = f"not delivered to {name}{where}: {d.get('reason') or 'the session could not be reached'}"
+        elif d.get("outbox") == "sent":
+            tail = f"handed to {name}{where}, not taken in by the session yet (its Outbox item says so)"
         else:
-            tail = f"on its way to {name}{where} (taken in by that machine by itself; not delivered yet)"
+            tail = f"on its way to {name}{where} (an Outbox item that machine carries by itself; not delivered yet)"
         if r.get("acted"):
+            facts = r["acted"].get("facts") if isinstance(r["acted"].get("facts"), dict) else {}
             tail += " · acted on: " + (" ".join(str(r["acted"].get("note") or "").split()) or "reported done")
+            tail += "".join(f"; {k.replace('_', ' ')}: {v}" for k, v in facts.items())
         elif r.get("owed"):
             tail += " · not reported shipped yet"
         out.append(f"{head} · {tail}")

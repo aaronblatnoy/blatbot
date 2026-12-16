@@ -152,7 +152,7 @@ def _tmux_session(request: Request) -> str:
 
 
 _SURFACE_WORDS = {"console": "Console", "telegram": "Telegram", "imessage": "iMessage", "sms": "text", "text": "text",
-                  "email": "email", "voice": "phone"}
+                  "email": "email", "voice": "phone", "session": "Claude Code session"}
 
 
 def _surface_word(mode: Any) -> str:
@@ -1734,7 +1734,30 @@ def _who_said(raw: Any, owner_lane: bool = False, lane_label: str = "", store: A
 
 
 _OUTBOX_KIND_WORDS = {"reply": "Reply", "schedule": "Schedule", "proactive": "On its own",
-                      "approval": "Approval ask", "notice": "Notice"}
+                      "approval": "Approval ask", "notice": "Notice", "review": "Proof review"}
+
+
+def _session_item(store: Store, row: Dict[str, Any]) -> Dict[str, Any]:
+    """An Outbox item on the Claude Code session surface (gate/sessionloop.py): who it goes to, and its sent,
+    delivered and acted times, read from the item itself."""
+    from ..gate import sessionloop
+    try:
+        full = store.get_outbox(int(row["id"]))
+    except Exception:  # noqa: BLE001
+        full = None
+    got = sessionloop.item_of(full)
+    payload = got.get("payload") or {}
+    origin = payload.get("origin") or {}
+    states = got.get("states") or []
+    first = lambda s: next((x.get("at") for x in states if x.get("state") == s), None)  # noqa: E731
+    name = origin.get("session") or f"session {str(origin.get('session_id') or '')[:8]}"
+    return {"to": f"{name} on {origin.get('host')}" if origin.get("host") else name,
+            "session": {"session": origin.get("session") or "", "host": origin.get("host") or "",
+                        "agent": origin.get("agent") or "", "why": got.get("why") or "review",
+                        "verdict": (payload.get("review") or {}).get("verdict") or "",
+                        "sent_at": first("sent"), "delivered_at": (got.get("delivered") or {}).get("at"),
+                        "acted_at": (got.get("acted") or {}).get("at"),
+                        "states": [{"state": x.get("state"), "at": x.get("at")} for x in states]}}
 
 
 def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
@@ -1758,6 +1781,8 @@ def outbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             "failed_line": cleantext.failure_line(_read(r.get("preview"))) if cleantext.is_raw_failure(r.get("preview")) else "",
             "created_at": r.get("created_at"), "sent_at": r.get("sent_at"),
         })
+        if str(r.get("mode") or "") == "session":
+            rows[-1].update(_session_item(store, r))
     return {"counts": store.outbox_counts(), "rows": rows}
 
 

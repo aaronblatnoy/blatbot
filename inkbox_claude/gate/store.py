@@ -2027,7 +2027,9 @@ class Store:
     def due_outbox(self, now: float, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM outbox WHERE status='queued' AND not_before<=? "
+                # A Claude Code session's item (mode "session") is carried by that machine's own transport, never
+                # by this dispatcher (gate/sessionloop.py).
+                "SELECT * FROM outbox WHERE status='queued' AND not_before<=? AND mode<>'session' "
                 "AND NOT EXISTS (SELECT 1 FROM outbox AS earlier "
                 "WHERE earlier.target=outbox.target AND earlier.id<outbox.id "
                 "AND earlier.status IN ('queued','sending')) "
@@ -2039,7 +2041,7 @@ class Store:
         with self._lock:
             cur = self._db.execute(
                 "UPDATE outbox SET status='failed',last_error='too old to send after restart' "
-                "WHERE status='queued' AND created_at<?", (cutoff,))
+                "WHERE status='queued' AND created_at<? AND mode<>'session'", (cutoff,))
             self._db.commit()
             return cur.rowcount
 
@@ -2211,11 +2213,38 @@ class Store:
             return [dict(row) for row in rows]
 
     def outbox_counts(self) -> Dict[str, int]:
-        counts = {status: 0 for status in ("queued", "sending", "sent", "failed", "held")}
+        counts = {status: 0 for status in ("queued", "sending", "sent", "delivered", "failed", "held")}
         with self._lock:
             rows = self._db.execute("SELECT status,COUNT(*) AS n FROM outbox GROUP BY status").fetchall()
         counts.update({row["status"]: int(row["n"]) for row in rows})
         return counts
+
+    # -- the Claude Code session surface (gate/sessionloop.py) ------------------------------------------
+    def session_outbox(self, *, statuses: Tuple[str, ...] = ("queued", "sent"), since: float = 0,
+                       target_prefix: str = "session:") -> List[Dict[str, Any]]:
+        """Outbox items on the session surface in these states, oldest first (the transport's work list)."""
+        marks = ",".join("?" for _ in statuses)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM outbox WHERE mode='session' AND status IN ({marks}) AND created_at>=? "
+                "AND target LIKE ? ORDER BY id", (*statuses, since, target_prefix + "%")).fetchall()
+            return [dict(row) for row in rows]
+
+    def set_session_outbox(self, row_id: int, status: str, meta: Dict[str, Any], *, error: str = "",
+                           sent_at: Optional[float] = None, attempt: bool = False) -> None:
+        """A session item's state as its transport reports it. Its first sent time is kept through delivery."""
+        with self._lock:
+            self._db.execute(
+                "UPDATE outbox SET status=?, last_error=?, meta_json=?, attempts=attempts+?, "
+                "sent_at=COALESCE(sent_at, ?) WHERE id=? AND mode='session'",
+                (status, error, json.dumps(meta, default=str), 1 if attempt else 0, sent_at, int(row_id)))
+            self._db.commit()
+
+    def inbox_event_by_source(self, source: str, source_event_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM inbox_events WHERE source=? AND source_event_id=?",
+                                   (source, source_event_id)).fetchone()
+            return dict(row) if row else None
 
     def recent_outbox(self, since: float) -> List[Dict[str, Any]]:
         with self._lock:
