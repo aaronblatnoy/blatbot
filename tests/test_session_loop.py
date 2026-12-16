@@ -115,7 +115,8 @@ def test_an_ended_session_makes_it_failed_with_the_reason_and_he_is_told_once(en
     stored = env.m.store.get_outbox(row["id"])
     assert stored["status"] == "failed" and "ended" in stored["last_error"]
     told = env.sent[before:]
-    assert len(told) == 1 and told[0][1].startswith("Not delivered to laptop build: the session has ended")
+    assert len(told) == 1 and told[0][1].startswith("Not delivered to the session that sent “") and "laptop" not in told[0][1]
+    assert "the session has ended" in told[0][1]
     assert told[0][3]["telegram_reply_to"] == out["message_id"]
     assert len(events(env, "failed")) == 1
     # A retry, reported by the transport, keeps the item and counts the attempt.

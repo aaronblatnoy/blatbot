@@ -232,6 +232,8 @@ def _resolve_any(want: str, machine: str) -> Dict[str, Any]:
     if machine in ("mac", _SERVER_NAME):
         pool = [r for r in pool if r["machine"].lower() == machine]
     hits = [r for r in pool if r["s"]["id"].lower().startswith(want_l)] if re.fullmatch(r"[0-9a-f-]{4,36}", want_l) else []
+    if not hits:        # a session id of any shape, whole (the handle a proof's record carries)
+        hits = [r for r in pool if str(r["s"]["id"]).lower() == want_l]
     if not hits:
         words = want_l.split()
         hits = [r for r in pool if all(w in " ".join(str(r["s"].get(k) or "") for k in

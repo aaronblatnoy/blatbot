@@ -4,6 +4,7 @@ The rule: the console's retry of a feed run keeps the prepared run's status, so 
 lists no permissions, and never quotes the run's own instruction text.
 """
 import asyncio
+from unittest.mock import AsyncMock
 
 from inkbox_claude.gate import ownertext, prepare, goalbeat
 from test_prepare import manager, make_request  # noqa: F401
@@ -58,3 +59,36 @@ def test_a_long_trigger_is_whole_when_opened_and_ends_on_a_sentence_when_short(m
     assert LONG.strip() in detail and '…' not in detail            # the whole text, nothing cut
     short = ownertext.quote(LONG, limit=400)
     assert short.endswith('.”') and '…' not in short and len(short) < len(LONG)
+
+
+def _failed_plain_feed_run(manager):
+    task = manager.store.create_task('Feed updates', [])
+    req = manager.store.create_request(
+        chat_id='owner', sender='Robin', sender_name='Robin', mode='imessage', subject='',
+        original_message='Nobody asked. Items arrived by themselves.', summary='Feed: example-mail',
+        scopes=['example_mail_read'], prompt='Items arrived by themselves.', state='approved', task_id=task['id'])
+    manager.store.set_state(req.id, 'failed', status={'feed_source': 'example-mail', 'ok': False, 'error': 'boom'})
+    return manager.store.get_request(req.id)
+
+
+def test_a_rerun_of_a_plain_feed_run_needs_no_card_and_stays_a_feed_run(manager):
+    failed = _failed_plain_feed_run(manager)
+    assert manager.retry_approval_for_request(failed) is True        # the original ran without asking
+    new = manager.retry_request(failed, approved=True)
+    assert new.state == 'approved' and new.scopes == failed.scopes   # never widened
+    assert new.status['feed_source'] == 'example-mail'
+
+
+def test_the_console_rerun_of_a_plain_feed_run_sends_no_approval_card(manager):
+    from inkbox_claude.console import api as console_api
+    failed = _failed_plain_feed_run(manager)
+    manager.execute = AsyncMock()
+    manager.send_approval_text = AsyncMock()
+
+    async def go():
+        res = await console_api.retry_request_endpoint(manager, {'id': failed.id})
+        await asyncio.sleep(0)
+        return res
+    res = asyncio.run(go())
+    assert res['needs_approval'] is False
+    manager.send_approval_text.assert_not_called()

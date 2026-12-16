@@ -89,6 +89,8 @@ _SESSION_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{3,79}")
 DELIVERY_DAYS = 7                  # a session's reviews older than this are no longer offered for delivery
 DELIVERY_STATES = ("delivered", "undelivered")
 ANSWER_WINDOW_S = 24 * 3600        # how long a Disapprove or Comment question waits for his words
+TAKES_NEXT_S = 600                 # after he taps Comment or Disapprove, his next message in that chat is the
+                                   # comment, with no judgment, for this long
 TAP_WAIT_S = 10.0                  # how long a tap waits for the tick before it is answered
 TICK_TIMEOUT_S = 60.0
 FOLLOWUP_KIND = "proof"            # the follow-up queue's kind for a review (manager._run_followup)
@@ -435,7 +437,7 @@ def _pictures_line(item: Dict[str, Any]) -> str:
     pics = [p for p in item.get("pictures") or [] if isinstance(p, dict)]
     if not pics:
         return ""
-    shown = "; ".join(" ".join(str(p.get("caption") or p.get("file") or "").split())[:80]
+    shown = "; ".join(" ".join(str(p.get("caption") or p.get("file") or "").split())
                       + (" (not sent)" if p.get("failed") else "") for p in pics)
     return f"{len(pics)} pictures: {shown}"
 
@@ -548,6 +550,7 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
         if keyboard is not None:
             meta["telegram_buttons"] = keyboard
         meta["proof_review"] = {"deliverable": item.get("deliverable"), "box": item.get("box"),
+                                "caption": item.get("caption") or "", "kind": item.get("kind") or "",
                                 "status": item.get("status"), "result": item.get("result") or "",
                                 "on_approve": item.get("on_approve") or "",
                                 "comments": [c.get("text") for c in item.get("comments") or []]}
@@ -588,9 +591,9 @@ def _review_of(item: Dict[str, Any], n: int) -> Optional[Dict[str, Any]]:
 
 def _body(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     """The inbox row's text: the verdict, the proof and his words."""
-    caption = " ".join(str(item.get("caption") or "the proof").split())[:120]
+    caption = " ".join(str(item.get("caption") or "the proof").split())
     if _pictures_line(item):
-        caption = f"{caption} ({_pictures_line(item)[:300]})"
+        caption = f"{caption} ({_pictures_line(item)})"
     verdict = review.get("verdict")
     if verdict == "approve":
         act = on_approve(item)
@@ -615,7 +618,7 @@ def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
         rid = review.get("outbox_id")
         payload = sessionloop.item_of(store.get_outbox(int(rid)) if rid else None).get("payload") \
             or review.get("payload") or {}
-        caption = " ".join(str(item.get("caption") or "the proof").split())[:120]
+        caption = " ".join(str(item.get("caption") or "the proof").split())
         return ({"proof_owed": {"id": token, "n": review["n"], "followup_id": int(row.get("id") or 0)},
                  "payload": payload}, f"Approved, not reported live yet: {caption}.")
     token, item, review = found
@@ -671,7 +674,7 @@ def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], D
 
 
 async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
-                 reply_to: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                 reply_to: Optional[str] = None, tap: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """One review (one tap, or his words after one) onto the follow-up queue, due at once, and released from
     there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review.
 
@@ -685,6 +688,8 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
     reviews = item.setdefault("reviews", [])
     review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued",
               "reply_to": str(item.get("message_id") or "") if reply_to is None else str(reply_to or "")}
+    if tap:
+        review["tap"] = dict(tap)          # which proof, which button, when: it travels with his words
     review["payload"] = payload_of(token, item, review)
     reviews.append(review)
     if verdict == "approve" and has_target(item):
@@ -701,7 +706,7 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
             fid = goals._insert(store, "INSERT INTO followups(task_id,request_id,chat_id,requester,scopes_json,due_at,"
                                        "note,status,created_at,kind) VALUES(?,?,?,?,?,?,?,?,?,?)",
                                 (tid, rid, OWNER_THREAD, instance.OWNER_FIRST, "[]", time.time(),
-                                 _body(item, review)[:500], "pending", time.time(), FOLLOWUP_KIND))
+                                 _body(item, review), "pending", time.time(), FOLLOWUP_KIND))
             item = _load(store, token) or item
             got = _review_of(item, review["n"])
             if got is not None:
@@ -741,13 +746,36 @@ def _source(store: Any, item: Dict[str, Any]) -> Tuple[int, Any]:
     return 0, None
 
 
-def _sender_of(item: Dict[str, Any]) -> str:
+LABEL_WORDS = 8
+
+
+def work_label(item: Dict[str, Any]) -> str:
+    """What the work is, in words he knows: the deliverable's name when the proof has one, else the first words
+    of its caption (whole words). Never a session's name, id or machine: those stay in the record and the logs."""
+    name = str(item.get("deliverable") or "")
+    if not name.strip() and item.get("kind") == "deliverable":
+        name = str(item.get("caption") or "")
+    name = " ".join(name.split())
+    if not name:
+        words = " ".join(str(item.get("caption") or "").split()).split()
+        name = " ".join(words[:LABEL_WORDS]).rstrip(",;:-")
+    return name
+
+
+def _session_name(item: Dict[str, Any]) -> str:
+    """The session's own name, for the record the session itself reads (its review list), never for him."""
     source = item.get("from") or {}
     if source.get("session"):
         return str(source["session"])
     if source.get("session_id"):
         return f"session {str(source['session_id'])[:8]}"
     return "a local session"
+
+
+def _sender_of(item: Dict[str, Any]) -> str:
+    """The session that sent a proof, as said to him: by its work, never by its internal name."""
+    label = work_label(item)
+    return f"the session that sent “{label}”" if label else "the session that sent it"
 
 
 def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
@@ -831,12 +859,12 @@ async def decide(manager: Any, token: str, n: int) -> str:
         review.update(request_id=req.id, task_id=task_id)
         state, note = "started", f"Started on its task (#{req.id})."
     else:
-        state, note = "open", f"Open for {_sender_of(item)}."
+        state, note = "open", f"Open for {_session_name(item)}."
     item = _load(store, token) or item
     got = _review_of(item, n) or review
     got.update(state=state, note=note, decided_at=time.time())
     if state == "open":
-        got["for"] = _sender_of(item)
+        got["for"] = _session_name(item)
     if review.get("request_id"):
         got.update(request_id=review["request_id"], task_id=review.get("task_id"))
     _save(store, token, item)
@@ -1081,9 +1109,12 @@ def _answer(item: Dict[str, Any]) -> str:
 
 
 async def _ask(manager: Any, token: str, item: Dict[str, Any], kind: str) -> None:
-    """The one short question after Disapprove or Comment, as a reply to the photo."""
+    """The one short question after Disapprove or Comment, as a reply to the photo. The tap that opened it is
+    stored with the question (which proof, which button, when) and travels with his comment."""
     store = manager.store
-    item["asking"] = {"kind": kind, "at": time.time()}
+    now = time.time()
+    item["asking"] = {"kind": kind, "at": now,
+                      "tap": {"proof": token, "button": "comment" if kind == "comment" else "disapprove", "at": now}}
     _save(store, token, item)
     question = question_for(item, kind)
     from . import localproof
@@ -1118,15 +1149,33 @@ async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
     await _ask(manager, token, item, "disapprove")
 
 
+def _other_button(store: Any, token: str, action: str) -> None:
+    """He tapped another button on a proof that is asking for his words: the next message is no longer taken
+    as that comment without judgment."""
+    item = _load(store, token)
+    asking = (item or {}).get("asking")
+    if isinstance(asking, dict) and asking.get("kind") in ("comment", "disapprove"):
+        own = "c" if asking["kind"] == "comment" else "d"
+        if action != own and not asking.get("other_tap_at"):
+            asking["other_tap_at"] = time.time()
+            _save(store, token, item)
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     """A tap on Approve, Disapprove, Comment, Try again or the outcome. Only the owner, in his own chat, on that photo."""
     from .. import telegram
+
+    after: List[Callable[[], Any]] = []         # writes that wait until the tap is answered
 
     async def say(text: str = "") -> None:
         try:
             await telegram.answer_tap(t["id"], text)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[proofreview] could not answer a tap: %s", type(exc).__name__)
+            # str(exc) is safe to log: telegram._call builds it from the method, the status and Telegram's own
+            # description, never the URL or the token.
+            logger.warning("[proofreview] could not answer a tap (%s): %s", type(exc).__name__, exc)
+        while after:
+            after.pop(0)()
 
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     if (not owner or str(t.get("from_id") or "") != owner or t.get("is_bot")
@@ -1144,9 +1193,14 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     if status == "ticking" and not _lock(token).locked() and token not in _inflight:
         # A tick that was cut off (a restart while it ran): it may or may not have gone in.
         item.update(status="failed", result="unconfirmed")
-        _record(item, "interrupted")
-        _save(manager.store, token, item)
         status = "failed"
+        if action == "s":
+            after.append(lambda: (_record(item, "interrupted"), _save(manager.store, token, item)))
+        else:
+            _record(item, "interrupted")      # the tick that follows starts from this state
+            _save(manager.store, token, item)
+    if action in ("a", "s", "d"):
+        after.append(lambda: _other_button(manager.store, token, action))
     if action == "s":
         await say(status_line(item))
         if status != "ticking":
@@ -1154,6 +1208,13 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "status"}
     if action == "c":
         await say("")
+        item = _load(manager.store, token) or item
+        asking = _asking(item)
+        if (asking and asking.get("kind") == "comment"
+                and time.time() - float(asking.get("at") or 0) <= TAKES_NEXT_S):
+            # He tapped it again while it is already asking (the first tap looked stuck): the tap is answered
+            # and nothing else happens, so he is not asked twice for one intent.
+            return {"result": "asking"}
         _record(item, "comment asked")
         await _ask(manager, token, item, "comment")
         return {"result": "comment"}
@@ -1176,16 +1237,23 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("Disapproved. Nothing was ticked.")
         await _disapprove(manager, token, item)
         return {"result": "disapproved"}
+    # Approve with no box to tick has no outcome to wait for: the tap is answered first (the spinner stops), then
+    # the work (writes, the review's send) is done.
+    early = not has_target(item)
+    if early:
+        await say("Approved.")
     work = asyncio.create_task(_approve(manager, token), name="proof-tick")
     _tasks.add(work)
     work.add_done_callback(_tasks.discard)
     done, _ = await asyncio.wait({work}, timeout=TAP_WAIT_S)
     if not done:
         # The answer cannot wait longer; the buttons show the outcome when the tick is done.
-        await say(f"Ticking {item.get('box')}.")
+        if not early:
+            await say(f"Ticking {item.get('box')}.")
         return {"result": "ticking"}
     end = work.result()
-    await say(_answer(end))
+    if not early:
+        await say(_answer(end))
     return {"result": end.get("status") if end.get("status") in ("ticked", "approved") else "failed"}
 
 
@@ -1342,14 +1410,33 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
     if item is None:
         return ""
     asking = _asking(item)
-    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind})
+    tap_record = dict((asking or {}).get("tap") or {}) if isinstance(asking, dict) else {}
+    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind,
+                                            **({"tap": tap_record} if tap_record else {})})
     item["asking"] = False if asking else item.get("asking")
     _record(item, "comment")
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] his words on a proof were kept (%s)", kind)
-    await _enter(manager, token, kind, words, reply_to=reply_to)
+    await _enter(manager, token, kind, words, reply_to=reply_to, tap=tap_record)
     return kept_line(store, token, kind)
+
+
+def _takes_next(store: Any, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """The proof whose Comment or Disapprove question his next message answers with no judgment: the newest
+    question tapped within TAKES_NEXT_S, unless he tapped another button on that proof since. None otherwise
+    (his message is then judged as before)."""
+    now = time.time() if now is None else now
+    best: Optional[Dict[str, Any]] = None
+    best_at = 0.0
+    for i in items(store):
+        asking = _asking(i)
+        if not asking or asking.get("other_tap_at"):
+            continue
+        at = float(asking.get("at") or 0)
+        if now - at <= TAKES_NEXT_S and at >= best_at:
+            best, best_at = i, at
+    return best
 
 
 async def comment(manager: Any, session: Any, text: str) -> bool:
@@ -1388,6 +1475,10 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
                 return False                  # his normal message, with the proof in context
             chosen = on_photo
     else:
+        chosen = _takes_next(store)
+        if chosen is not None:
+            logger.info("[proofreview] his next message after a %s tap is taken as the comment",
+                        (_asking(chosen) or {}).get("kind"))
         try:
             last = store.recent_sent_outbox(f"tg:{session.chat_id.removeprefix('tg:')}", 1)
         except Exception:  # noqa: BLE001
@@ -1395,8 +1486,14 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
         last_meta = json.loads((last[0].get("meta_json") or "{}")) if last else {}
         fresh = [i for i in _waiting(store) if (_asking(i) or {}).get("question_message_id")
                  or i.get("question_message_id")]
-        chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
-        if chosen is not None:
+        if chosen is None:
+            chosen = next((i for i in fresh if last_meta.get("proof_tick_question") == i["id"]), None)
+            judged = chosen is not None
+        else:
+            judged = False
+        if chosen is not None and not judged:
+            pass                                  # taken as the comment, no judgment
+        elif chosen is not None:
             question = question_for(chosen, (_asking(chosen) or {}).get("kind") or "disapprove")
             if not await _answers(manager, chosen, words, question):
                 return False
@@ -1510,7 +1607,7 @@ def claim(store: Any, message_id: Any, sender: Any) -> Dict[str, Any]:
             item["from"] = source
             for review in item.get("reviews") or []:
                 if review.get("state") == "open":
-                    review["for"] = _sender_of(item)
+                    review["for"] = _session_name(item)
             _record(item, "claimed", by=who["session_id"])
             _save(store, token, item)
             _to_outbox(store, item)
@@ -1727,7 +1824,8 @@ def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict
                "stored": record,
                "review": {"n": int(review.get("n") or 0), "verdict": review.get("verdict") or "",
                           "words": review.get("words") or "", "reply_to": review.get("reply_to") or "",
-                          "at": review.get("at"), "by": instance.OWNER_FIRST},
+                          "at": review.get("at"), "by": instance.OWNER_FIRST,
+                          **({"tap": dict(review["tap"])} if review.get("tap") else {})},
                "ids": ids, "record": {"server": instance.SERVER_NAME},
                "steps": [{"step": "reviewed", "at": float(review.get("at") or time.time())}]}
     return sessionloop.frozen(payload)
@@ -1779,15 +1877,15 @@ def _sent_by(store: Any, item: Dict[str, Any], full: bool = True) -> str:
         title = " ".join(str((task or {}).get("title") or "").split())
         return f"a Blatbot task: “{title}”" if title else "a Blatbot task"
     if source.get("session") or source.get("session_id"):
-        name = str(source.get("session") or "")
+        # Said by its work, never by the session's name, id or machine: whatever is written here can be quoted to
+        # him. The handle claude_session_read needs is its own line, marked internal (context_lines).
+        out = f"a Claude Code session working on {work_label(item) and '“' + work_label(item) + '”' or 'this'}"
         sid = str(source.get("session_id") or "")
-        out = f"the Claude Code session “{name}”" if name else f"a Claude Code session ({sid[:8]})"
-        out += f" on {source['host']}" if source.get("host") else ""
-        if source.get("agent"):
-            out += f", its subagent “{source['agent']}”"
-        if not full:
-            return out
-        return out + f"; read that session with claude_session_read (session: {name or sid[:8]}) to say what it was doing"
+        if full and sid:
+            # The lookup handle is the session's opaque id, never its name: for the tool's session argument only.
+            out += (f"; to say what it was doing, read it with claude_session_read (session: {sid}); that id is for "
+                    "the tool only and is never written to him, nor is the session's name or machine")
+        return out
     if not full:
         return "nobody on record (no Blatbot request, task or session named)"
     return ("nobody on record: the proof names no Blatbot request, task or session, so where it came from is not "
@@ -1801,7 +1899,7 @@ def _answers_line(store: Any, item: Dict[str, Any], token: str) -> str:
     old = _load(store, old_id)
     if old is None:
         return "answers: an earlier proof that is no longer on record"
-    caption = " ".join(str(old.get("caption") or "").split())[:160]
+    caption = " ".join(str(old.get("caption") or "").split())
     said = [r for r in old.get("reviews") or [] if r.get("by") == token] or list(old.get("reviews") or [])[-1:]
     review = "; ".join(f"{_RECORD_VERDICTS.get(str(r.get('verdict')), r.get('verdict'))}"
                        + (f" {_quoted(r.get('words'))}" if own_words(r.get("words")) else "") for r in said)
@@ -1827,7 +1925,7 @@ def _review_line(item: Dict[str, Any]) -> str:
     reviews = item.get("reviews") or []
     if reviews:
         last = reviews[-1]
-        where = (f"open for {last['for']}" if last.get("state") == "open" and last.get("for")
+        where = (f"open for {_sender_of(item)}" if last.get("state") == "open" and last.get("for")
                  else _REVIEW_STATE_WORDS.get(str(last.get("state")), str(last.get("state") or "")))
         parts.append(f"his last review: {_RECORD_VERDICTS.get(str(last.get('verdict')), last.get('verdict'))}"
                      + (f", {where}" if where else ""))

@@ -411,10 +411,10 @@ async def proof_sent(manager: Any, token: str, *, fixes: str = "") -> Optional[s
     if rec.get("pictures"):
         payload["proof"]["pictures"] = [{k: p.get(k) for k in ("n", "caption", "message_id", "outbox_id", "kind",
                                                                "file", "failed")} for p in rec["pictures"]]
-    caption = " ".join(str(rec.get("caption") or "").split())[:200]
+    caption = " ".join(str(rec.get("caption") or "").split())          # whole: never cut in the middle of a word
     return await submit(manager, "proof", origin, key=token, payload=frozen(payload),
                         ret={"fixes": fixes} if fixes else None,
-                        body=f"A proof from {origin.get('session') or 'a session'}: {caption}")
+                        body=f"A proof from a session: {caption}")
 
 
 async def report_acted(manager: Any, token: str, note: str = "", facts: Any = None) -> Dict[str, Any]:
@@ -532,7 +532,8 @@ async def _decide_failed(manager: Any, ev: Dict[str, Any], event: Dict[str, Any]
     token = str(answers.get("proof") or "")
     reason = " ".join(str((ev.get("return") or {}).get("reason") or "").split())
     origin = ev.get("origin") or {}
-    name = origin.get("session") or f"session {str(origin.get('session_id') or '')[:8]}"
+    from . import proofreview
+    name = proofreview._sender_of(proofreview.record_of(manager.store, token) or {})    # by its work, never its name
     await tell(manager, token, f"failed:{answers.get('outbox')}",
                f"Not delivered to {name}: {reason or 'the session could not be reached'}.")
     return "done"

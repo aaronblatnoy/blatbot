@@ -193,7 +193,8 @@ def test_spacing_entities_and_nonblank_cap():
 @pytest.mark.parametrize('ending', ["Say the word and I'll start the MVP slice?", "Want me to start it?", "Say the word and I'll start it."])
 def test_offer_becomes_action_buttons(ending):
     text, meta = replystyle.prepare('The spec is ready.\n\n' + ending, 'telegram', {})
-    assert text == 'The spec is ready.'
+    # The offer sentence is replaced whole by a line that says what the button does.
+    assert text.startswith('The spec is ready.\n\nI can start ') and text.endswith('.')
     assert meta['reply_action'].lower().startswith('start')
     assert [b['callback_data'] for b in meta['telegram_buttons'][0]] == ['offer:go', 'offer:no']
     assert meta['telegram_buttons'][0][-1]['text'] == 'Not now'

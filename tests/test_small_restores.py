@@ -60,11 +60,12 @@ def test_a_vague_offer_stays_as_written_and_a_concrete_one_is_a_button():
 def test_a_trailing_offer_line_goes_whole_with_its_bullet_and_through_tags():
     text, action = replystyle.offer("Not live yet.\n\n• Donors tab is waiting.\n\n• Say the word and I'll restart the backend fix.")
     assert action == "Restart the backend fix"
-    assert text == "Not live yet.\n\n• Donors tab is waiting."          # no "•" left behind
+    # The offer sentence goes whole, its bullet with it, and one line says what the button does.
+    assert text == "Not live yet.\n\n• Donors tab is waiting.\n• I can restart the backend fix."
     text, action = replystyle.offer("Not live yet.\n\n• <b>Say the word</b> and I'll restart the backend fix.")
-    assert action == "Restart the backend fix" and text == "Not live yet."
+    assert action == "Restart the backend fix" and text == "Not live yet.\n• I can restart the backend fix."
     text, action = replystyle.offer("Donors tab is not built. Want me to start it?")
-    assert action == "Start it" and text == "Donors tab is not built."
+    assert action == "Start it" and text == "Donors tab is not built.\nI can start it."
     assert replystyle.offer("Nothing is running.") == ("Nothing is running.", "")
 
 
@@ -79,7 +80,7 @@ def test_a_quick_reply_that_ends_in_an_offer_gets_a_button_in_his_private_chat(t
     row = [s for s in sent if s[0] == private.chat_id][-1]
     shown = telegram.visible(row[1])
     assert "Say the word" not in shown and shown.rstrip().endswith("still open.")
-    assert [b["text"] for r in row[3]["telegram_buttons"] for b in r] == ["Restart the backend", "Not now"]
+    assert [b["text"] for r in row[3]["telegram_buttons"] for b in r] == ["Restart the backend fix", "Not now"]
     assert row[3]["reply_options"] == ["Restart the backend fix"]
     # A group, with him speaking: the line stays as written and carries no buttons.
     sent.clear()

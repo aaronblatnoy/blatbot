@@ -76,15 +76,27 @@ _TAGS = {"b": "bold", "strong": "bold", "i": "italic", "em": "italic", "blockquo
 _TAG_RE = re.compile(r"</?\s*(b|strong|i|em|blockquote)\s*>", re.I)
 _BULLET_RE = re.compile(r"^\s*(?:[•·‣∙\-*]|\d{1,2}[.)])\s+")
 _WRAPUP_RE = re.compile(r"^\s*(?:<[^>]+>\s*)*(so[,\s]|so$|in short\b|overall\b|bottom line\b|net:|tl;?dr\b|"
-                        r"in summary\b|to sum up\b|let me know\b|happy to\b|want me to\b)", re.I)
+                        r"in summary\b|to sum up\b)", re.I)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z<\"'(])")
 
 
-_DIRECTION_RE = re.compile(r"^(?:say\b.*\b(?:I['’]ll|I will)|start it now\?|shall I\b|would you like me to\b)", re.I)
+# Offers and directions: dropped only when another card's buttons already carry them. A sentence is never removed
+# without a button taking its place (2026-12-15), so with none an offer line stays, whole.
+_DIRECTION_RE = re.compile(r"^(?:say\b.*\b(?:I['’]ll|I will)|start it now\?|shall I\b|would you like me to\b|want me to\b|"
+                           r"let me know\b|happy to\b)", re.I)
 _OFFER_RE = re.compile(r"(?:say the word(?:\s+and)?\s+(?:I['’]ll|I will)|want me to|would you like me to|shall I)\s+(.+?)[?.!]*$", re.I)
 
 
-_VAGUE_OFFER_RE = re.compile(r"\b(?:anything|something)\b", re.I)
+_VAGUE_OFFER_RE = re.compile(r"\b(?:anything|something|whatever|anywhere|else)\b", re.I)
+_VAGUE_VERBS = frozenset({"help", "assist", "handle", "do", "manage"})
+_LEAD_IN_RE = re.compile(r"(?:(?:do|would|did) you|and|so|also|then|okay|ok|if so|if you like|btw|next(?: step)?)\s*[,:]?", re.I)
+_ALTERNATIVES_RE = re.compile(r",|;|\bor\b", re.I)
+# A label never ends on one of these: that is a phrase cut short, not an action.
+_DANGLING = frozenset("to the a an of for with and or in on at by from into your my its their this that".split())
+# Words that name no thing: what is left of an action once these (and its verb) go is what it acts on.
+_FILLER = _DANGLING | frozenset("it them these those you me i us we he she they there here then also just now".split())
+OFFER_LABEL_MAX = 40      # a whole action in his words; a longer one is not a button, it stays a sentence
+ROW_LABEL_CHARS = 22      # two labels share a row only while both are this short
 
 
 def spaced(text: str) -> str:
@@ -103,10 +115,56 @@ def short_label(text: str) -> str:
     return label if label and len(label) <= 22 else "Continue"
 
 
-def offer(text: str) -> Tuple[str, str]:
-    """Extract only a trailing opt-in offer; never execute it without a tap. The offer is the end
-    of the last line. A line that is nothing but the offer goes whole, its bullet mark with it (a
-    lone "•" used to be left behind), and tags inside the sentence do not hide it."""
+def offer_label(action: str, *, single: bool = True) -> str:
+    """The button label for an action: the whole action in his words, or "" when it cannot be one.
+
+    Never a cut phrase (the owner, 2026-12-15: a button read "Push, reschedule, or"). A label is the action as
+    written, up to OFFER_LABEL_MAX characters; one that is longer, ends on a joining word, or (single) lists
+    alternatives or names nothing in particular ("anything", "help") is not a label, and what it came from
+    stays a sentence. `single` is False for choices he is given as a list, where each item is its own label."""
+    label = re.split(r"[(:]|\.\.\.|…", plain(str(action or "")), 1)[0].strip(" ?.!,;")
+    label = re.sub(r"^(?:please |I['’]ll |I will )", "", label, flags=re.I).strip()
+    words = label.split()
+    if not words or len(label) > OFFER_LABEL_MAX or words[-1].lower().strip(".,") in _DANGLING:
+        return ""
+    if single and (_ALTERNATIVES_RE.search(label) or _VAGUE_OFFER_RE.search(label)
+                   or words[0].lower() in _VAGUE_VERBS):
+        return ""
+    return label[0].upper() + label[1:]
+
+
+def offer_rows(action: str, go: str = "offer:go") -> list:
+    """The buttons for an offer: its whole label, and Not now. A long label gets a row of its own."""
+    label = offer_label(action)
+    go_button, no_button = {"text": label, "callback_data": go}, {"text": "Not now", "callback_data": "offer:no"}
+    return [[go_button, no_button]] if len(label) <= ROW_LABEL_CHARS else [[go_button], [no_button]]
+
+
+def _object_words(action: str) -> List[str]:
+    """What an action acts on: its words after the verb, without pronouns and joining words."""
+    words = [w.lower().strip(".,'’\"") for w in re.findall(r"[\w'’-]+", plain(action))][1:]
+    return [w for w in words if w not in _FILLER and len(w) > 2]
+
+
+def _names_object(shown: str, action: str) -> bool:
+    """Whether the lines above already name what the action acts on (a word of five letters is enough to match)."""
+    wanted = _object_words(action)
+    seen = plain(shown).lower()
+    return bool(wanted) and 2 * sum(1 for w in wanted if w[:5] in seen) >= len(wanted)
+
+
+def offer(text: str, *, buttons: bool = True) -> Tuple[str, str]:
+    """Extract only a trailing opt-in offer; never execute it without a tap. The offer is the last SENTENCE
+    of the last line, taken whole (the owner, 2026-12-15: a reply was cut after "Anything you" and its button
+    read "Push, reschedule, or"): earlier sentences stay as written, the offer sentence goes with its bullet
+    mark, and tags inside the sentence do not hide it. A sentence the trigger sits in the middle of ("Anything
+    you want me to ...") is not an offer, and neither is one that names no single thing to do ("anything",
+    "push, reschedule, or cover"): it stays as written, with no button.
+
+    With `buttons`, what is returned also says what tapping will do: a line "I can <action>." goes where the
+    offer was, unless the lines above already name what it acts on; an action that is only a pronoun ("start
+    it") needs words above it to stand on, else it is no offer. Without them (the buttons are another card's)
+    the sentence is simply taken out."""
     lines = str(text or "").rstrip().split("\n")
     idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
     if idx is None:
@@ -118,27 +176,48 @@ def offer(text: str) -> Tuple[str, str]:
     match = _OFFER_RE.search(body)
     if not match:
         return text, ""
-    action = match.group(1).strip(" ?.! ")
-    if not action or _VAGUE_OFFER_RE.search(action):
-        # "Want me to check anything?" names nothing to do: it stays as written. Turned into a
-        # button it left "Hey!" over [Check anything].
+    raw_action = match.group(1).strip(" ?.! ")
+    if not raw_action:
         return text, ""
-    before = body[:match.start()].rstrip()
+    starts = [m.end() for m in _SENTENCE_END_RE.finditer(body) if m.end() <= match.start()]
+    sentence_start = starts[-1] if starts else 0
+    lead_in = body[sentence_start:match.start()].strip()
+    if lead_in and not _LEAD_IN_RE.fullmatch(lead_in):
+        return text, ""         # "Anything you want me to ...": the offer is a part of a sentence, never all of one
+    if (_VAGUE_OFFER_RE.search(body[sentence_start:]) or _ALTERNATIVES_RE.search(raw_action)
+            or raw_action.split()[0].lower() in _VAGUE_VERBS):
+        # "Want me to check anything?" or "...push, reschedule, or cover?" names nothing to do. Turned into a
+        # button it left "Hey!" over [Check anything], or a label cut to "Push, reschedule, or".
+        return text, ""
+    if buttons and not offer_label(raw_action):
+        return text, ""
+    before = body[:sentence_start].rstrip()
+    kept = lines[:idx]
     if before:
-        raw = _OFFER_RE.search(last)
-        # An untagged line is cut where the offer starts; a tagged one keeps its earlier words, plain.
-        lines[idx] = (last[:raw.start()].rstrip() if raw and "<" not in last
-                      else (mark.group(0) if mark else "") + html.escape(before, quote=False))
-        kept = lines[:idx + 1]
-    else:
-        kept = lines[:idx]
-    return "\n".join(kept).rstrip(), action[0].upper() + action[1:]
+        if "<" not in last and "&" not in last:
+            cut = last.index(bare) + (mark.end() if mark else 0) + sentence_start
+            kept.append(last[:cut].rstrip())
+        else:
+            kept.append((mark.group(0) if mark else "") + html.escape(before, quote=False))
+    above = "\n".join(kept).rstrip()
+    if buttons:
+        pronoun_only = not _object_words(raw_action)
+        if pronoun_only and not plain(above):
+            return text, ""
+        if pronoun_only or not _names_object(above, raw_action):
+            first = raw_action.split()[0]
+            said = raw_action[0].lower() + raw_action[1:] if first.istitle() and first != "I" else raw_action
+            above = (above + "\n" if above else "") + (mark.group(0) if mark else "") + "I can " + html.escape(said, quote=False) + "."
+    return above, raw_action[0].upper() + raw_action[1:]
 
 
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(\S.*?)\s*$")
 _QUESTION_WORDS = ("is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "will", "should",
                    "have", "has", "what", "which", "who", "when", "where", "why", "how", "if", "whether")
 _OR_SPLIT_RE = re.compile(r",\s*(?:or\s+)?|\s+or\s+", re.I)
+# The first "item" of a question that is only the start of its sentence ("want me to push", "should I open"):
+# what follows is not a list of choices but the rest of one question.
+_ASKING_RE = re.compile(r"\b(?:want|like|need|prefer|shall|should|can|could|you|me)\b|^i\b", re.I)
 
 
 def options_in(text: str) -> Tuple[str, List[str], bool]:
@@ -170,11 +249,14 @@ def options_in(text: str) -> Tuple[str, List[str], bool]:
     if not last.endswith("?") or _NUMBERED_RE.match(last) or _BULLET_RE.match(last):
         return raw, [], False
     sentence = _SENTENCE_END_RE.split(last)[-1].rstrip("?").strip()
+    if _VAGUE_OFFER_RE.search(sentence):
+        return raw, [], False      # "anything you want me to push, reschedule, or cover?" lists no choices
     lead, colon, tail = sentence.rpartition(":")
     tail = tail if colon else sentence
     items = [p.strip(" .") for p in _OR_SPLIT_RE.split(tail) if p.strip(" .")]
     if (2 <= len(items) <= 4 and (colon or len(items) >= 3) and all(len(p.split()) <= 6 for p in items)
-            and items[0].split()[0].lower() not in _QUESTION_WORDS and len(set(items)) == len(items)):
+            and items[0].split()[0].lower() not in _QUESTION_WORDS and len(set(items)) == len(items)
+            and not _ASKING_RE.search(items[0])):
         return raw, [it[0].upper() + it[1:] for it in items], False
     return raw, [], False
 
@@ -304,22 +386,24 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
     """A reply to the owner made ready for its surface, always whole: on Telegram with its formatting,
     elsewhere plain. Collapsing an egregiously long one under a summary is prepare_summarized's."""
     meta = dict(meta or {})
-    text, action = offer(clean_notes(text))
-    if action and not meta.get("telegram_buttons"):
+    own = not meta.get("telegram_buttons")      # buttons already on the reply are another card's; mine are made here
+    text, action = offer(clean_notes(text), buttons=own)
+    if action and own:
         meta["reply_action"] = action
         if meta.get("_request_id"):
             meta["action_request_id"] = meta["_request_id"]
-        meta["telegram_buttons"] = [[{"text": short_label(action), "callback_data": "offer:go"},
-                                     {"text": "Not now", "callback_data": "offer:no"}]]
+        meta["telegram_buttons"] = offer_rows(action)
     if not meta.get("telegram_buttons") and meta.get("conversation_kind", "direct") == "direct":
         shown, choices, _ = options_in(text)
-        if choices and mode == "telegram":
+        labels = [offer_label(c, single=False) for c in choices]
+        if choices and mode == "telegram" and all(labels):
             text = shown            # the buttons carry the list; iMessage and SMS keep it as written
             meta["reply_options"] = choices
+            per = 2 if all(len(x) <= ROW_LABEL_CHARS for x in labels) else 1
             meta["telegram_buttons"] = [
-                [{"text": short_label(c), "callback_data": f"offer:o{i}"} for i, c in enumerate(choices) if i // 2 == row]
-                for row in range((len(choices) + 1) // 2)]
-    full, _ = shape(text or "Choose the next step.", buttons=bool(meta.get("telegram_buttons")))
+                [{"text": labels[i], "callback_data": f"offer:o{i}"} for i in range(row * per, min(len(labels), (row + 1) * per))]
+                for row in range((len(labels) + per - 1) // per)]
+    full, _ = shape(text or "Choose the next step.", buttons=not own)
     meta["_reply_shaped"] = True
     if mode == "telegram":
         fb = meta.get("_fallback")
