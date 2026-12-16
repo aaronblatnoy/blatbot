@@ -265,6 +265,7 @@ class Recorder:
                           "buttons": _button_labels(buttons), "card": bool(buttons) or bool(meta.get("ask_request_id")),
                           "ask_request_id": meta.get("ask_request_id"), "kind": meta.get("_kind") or meta.get("kind"),
                           "photo": bool(meta.get("photo") or meta.get("media")), "to_owner": to_owner,
+                          "reply_to": str(meta.get("telegram_reply_to") or ""),
                           "after_freeze": self.frozen, "at": _time.time()})
         chat = str(meta.get("telegram_chat_id") or (str(target)[3:] if str(target).startswith("tg:") else ""))
         return {"message_id": f"tg:{chat}:{900000000 + n}" if chat else f"replay-{n}", "id": f"replay-{n}"}

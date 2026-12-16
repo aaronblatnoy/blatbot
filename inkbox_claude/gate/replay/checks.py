@@ -395,7 +395,72 @@ def decision_matches(o: Dict[str, Any], arg: Any) -> Result:
                            for k in arg)
 
 
+def _parts(text: Any) -> List[str]:
+    """A card's parts as he sees them: its visible words, split at blank lines (formatting marks left out)."""
+    plain = re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", str(text or ""))
+    return [p.strip() for p in re.split(r"\n\s*\n", plain) if p.strip()]
+
+
+def card_layout(o: Dict[str, Any], arg: Any) -> Result:
+    """Some card is laid out as {header, body, attachment, parts}: its first part matches `header`, its second
+    `body`, one part is the attachment line matching `attachment`, exactly one part is the trigger line (↩), and
+    it has `parts` parts in all (so nothing else, such as a quoted message, is on it)."""
+    arg = arg if isinstance(arg, dict) else {}
+    cards = _cards(o)
+    if not cards:
+        return False, "no card"
+    why = ""
+    for c in cards:
+        parts = _parts(c.get("text"))
+        problems = []
+        if arg.get("header") and not (parts and _regex(arg["header"]).search(parts[0])):
+            problems.append(f"header {_short(parts[0] if parts else '', 50)!r}")
+        if arg.get("body") and not (len(parts) > 1 and _regex(arg["body"]).search(parts[1])):
+            problems.append(f"body {_short(parts[1] if len(parts) > 1 else '', 50)!r}")
+        clips = [p for p in parts if p.startswith("📎")]
+        if arg.get("attachment") and not (len(clips) == 1 and _regex(arg["attachment"]).search(clips[0])):
+            problems.append(f"attachment lines {clips!r}")
+        trig = [p for p in parts if p.startswith("↩")]
+        if len(trig) != 1:
+            problems.append(f"{len(trig)} trigger lines")
+        if arg.get("parts") and len(parts) != int(arg["parts"]):
+            problems.append(f"{len(parts)} parts")
+        if not problems:
+            return True, " | ".join(_short(p, 40) for p in parts)
+        why = why or "; ".join(problems)
+    return False, why
+
+
+def card_buttons_at_most(o: Dict[str, Any], arg: Any) -> Result:
+    cards = _cards(o)
+    if not cards:
+        return False, "no card"
+    labels = _labels(cards[0])
+    return (len(labels) <= int(arg), ", ".join(labels))
+
+
+def card_replies(o: Dict[str, Any], arg: Any) -> Result:
+    """The card is sent as a reply to his message (the one this turn read)."""
+    cards = _cards(o)
+    if not cards:
+        return False, "no card"
+    mid = str(((o.get("message") or {}).get("message_id")) or "")
+    got = str(cards[0].get("reply_to") or "")
+    if got and (not mid or mid.rsplit(":", 1)[-1] == got):
+        return True, f"a reply to message {got}"
+    return False, f"not a reply to his message (reply_to {got or 'none'})"
+
+
+def first_seen_under(o: Dict[str, Any], arg: Any) -> Result:
+    t = (o.get("timing") or {}).get("first_seen_s")
+    if t is None:
+        return False, "nothing was seen"
+    return (float(t) < float(arg)), f"first seen at {t} s ({(o.get('timing') or {}).get('first_seen')})"
+
+
 CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
+    "card_layout": card_layout, "card_buttons_at_most": card_buttons_at_most, "card_replies": card_replies,
+    "first_seen_under": first_seen_under,
     "decision_matches": decision_matches,
     "run_started": run_started, "no_run": no_run, "new_request": new_request, "no_new_request": no_new_request,
     "no_card": no_card, "card_question_with_options": card_question_with_options,

@@ -2009,6 +2009,11 @@ class InkboxGateway:
 
     async def _inbox_or_direct(self, chat_id: str, source: str, source_event_id: str,
                                mode: str, body: str, meta: Dict[str, Any]) -> str:
+        store = getattr(self.sessions, "store", None) if self.sessions is not None else None
+        if store is not None:
+            # A reply carries the files of the message it replies to, by where they are stored (gate/replyfiles.py).
+            from .gate import replyfiles
+            replyfiles.attach(store, meta, record_id="")
         if self._inbox_enabled():
             try:
                 return self._ensure_inbox().submit(chat_id, source, source_event_id, mode,
@@ -2572,6 +2577,9 @@ class InkboxGateway:
                 files = await chatfiles.read_media(reply["media"], chat_id, float(reply.get("date") or 0),
                                                    self._telegram_origin(reply, u))
             text = chatfiles.reply_block(reply, files) + chr(10) + text
+            if files and isinstance(meta.get("replied_to"), dict):
+                # Its photo or document as read is in the message itself; the stored references still go with it.
+                meta["replied_to"]["read_in_body"] = True
         # The run reads this chat's recent messages (everyone's, files as read) when it
         # starts; only this chat's, keyed by the chat the message came from.
         meta["_context_chat"] = {"chat_id": chat_id, "is_group": bool(u["is_group"]),

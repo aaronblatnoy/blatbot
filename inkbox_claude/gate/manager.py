@@ -96,7 +96,7 @@ OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
 _TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
                                  "photo_caption", "photo_buttons", "card_more", "card_more_follow", "telegram_reply_to",
-                                 "ask_options"})
+                                 "ask_options", "card_more_buttons"})
 OUTBOX_BACKOFF = (30, 120, 600)
 
 
@@ -1560,6 +1560,10 @@ class GateSession:
             self.__dict__.pop("_ledger_fast_id", None)
             self.mode = mode
             self.reply_meta = dict(meta or {})
+            if self.reply_meta.get("replied_to") or self.reply_meta.get("reply_to_message_id"):
+                # The replied-to message's files, when the event came without them (gate/replyfiles.py).
+                from . import replyfiles
+                replyfiles.attach(self.m.store, self.reply_meta, record_id=str(self.record_id))
             self.m.store.set_thread(self.chat_id, "routing", mode, self.reply_meta_for_store())
             if self.is_approver():
                 # Remembered on disk: notices have to land here even when no session is loaded. Only
@@ -4539,7 +4543,7 @@ class GateSessionManager:
         if ask:
             # A card for a request he was already told about goes under that heads-up (gate/headsup.py).
             from . import headsup
-            under = headsup.reply_target(self.store, int(ask))
+            under = headsup.reply_target(self.store, int(ask)) or self._asking_message(int(ask))
             if under:
                 extra["telegram_reply_to"] = under
         if exact:
@@ -4632,6 +4636,10 @@ class GateSessionManager:
                     # The same ask asked again (revised, or new messages folded in): the older card
                     # loses its buttons, so only the newest one can be tapped.
                     await askcard.settle(self, int(ask), "Replaced by the newer card below.")
+                if held and held_call.get("compact"):
+                    # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
+                    extra["card_more_buttons"] = askcard.toggled(markup, opened=True, label=askcard.more_label(text))
+                    markup = askcard.compact_buttons(markup)
                 extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
                 if full:
@@ -4673,6 +4681,25 @@ class GateSessionManager:
         target, meta = chats["imessage"]
         extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
         await self.send(target, text, "imessage", {**meta, **extra}, kind=kind, hold_exempt=True)
+
+    def _asking_message(self, rid: int) -> str:
+        """The Telegram id of his own message that asked for this request, when he asked in his own Telegram
+        chat: the card answers it as a reply, so it stays tied to what he asked. "" otherwise."""
+        try:
+            req = self.store.get_request(int(rid))
+            if req is None or str(req.mode or "") != "telegram" or not req.inbound_id:
+                return ""
+            if (req.status or {}).get("feed_source") or req.schedule_id:
+                return ""
+            from . import ownerroute
+            own = ownerroute.targets(self).get("telegram")
+            source = str(self.store.message_source_id(req.inbound_id) or "")
+            m = re.match(r"^tg:(-?\d+):(\d+)$", source)
+            if not own or not m or str(own[0]) != f"tg:{m.group(1)}" or str(req.chat_id) != f"tg:{m.group(1)}":
+                return ""
+            return m.group(2)
+        except Exception:  # noqa: BLE001 - a card goes out either way
+            return ""
 
     async def _edit_owner_message(self, target: str, key: str, text: str, *, kind: str) -> bool:
         """Replace the newest message in his Telegram chat in place when it carries the same
@@ -7693,18 +7720,67 @@ class GateSessionManager:
 
     SLOW_ACK_AFTER_S = 7.0      # the default; the live value is read per run below
 
+    PROGRESS_AFTER_S = 60.0     # a run of his past this says where it stands, once
+
+    def _owner_private(self, session: "GateSession", req: Request) -> bool:
+        """His own message in his own private chat: the only place a working line goes on its own."""
+        try:
+            return bool(session.is_approver()) and not session.in_group() and self._is_owner_request(req)
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _ack_if_slow(self, session: "GateSession", req: Request) -> None:
         """A request that is still running after a few seconds gets one short, casual line
-        so the wait does not read as silence. A fast one gets its answer and nothing else."""
+        so the wait does not read as silence. A fast one gets its answer and nothing else.
+
+        Counted from when his message arrived, not from when the run began (the reading before it counts
+        too). In his own private chat the line is never skipped: when no acknowledgement was written for
+        it (the reply judgment did not take the writer's line as one, 2026-12-15), the work's name is said.
+        A run of his that passes PROGRESS_AFTER_S says once where it stands. Each line goes once per request
+        (a run resumed after a question does not say it again), and never to a group."""
+        said = self.__dict__.setdefault("_working_said", set())
         try:
-            await asyncio.sleep(float(_settings.get("GATE_SLOW_ACK_AFTER_S") or self.SLOW_ACK_AFTER_S))
+            wait = float(_settings.get("GATE_SLOW_ACK_AFTER_S") or self.SLOW_ACK_AFTER_S)
+            arrived = float((getattr(session, "reply_meta", None) or {}).get("_inbox_arrived_at") or 0)
+            if not arrived or arrived > time.time() or time.time() - arrived > 600:
+                arrived = time.time()
+            started = arrived
+            await asyncio.sleep(max(0.0, wait - (time.time() - arrived)))
         except asyncio.CancelledError:
             return
-        if self.store.get_request(req.id).state != "running":
+        own = self._owner_private(session, req)
+        fresh = self.store.get_request(req.id)
+        if fresh is None or fresh.state != "running":
             return
         line, session.deferred_ack = session.deferred_ack, None
-        if not line:
-            return                      # the writer gave no acknowledgement; the typing bubble is enough
+        if not line and own:
+            from . import wording
+            name = wording.work_name(req.summary or "")
+            line = f"On it: {name}." if name else "On it."
+        if len(said) > 4000:
+            said.clear()
+        if line and ("ack", req.id) not in said:
+            said.add(("ack", req.id))
+            await self._say_working(session, req, line)
+        if not own or ("progress", req.id) in said:
+            return
+        try:
+            await asyncio.sleep(max(0.0, self.PROGRESS_AFTER_S - (time.time() - started)))
+        except asyncio.CancelledError:
+            return
+        fresh = self.store.get_request(req.id)
+        if fresh is None or fresh.state != "running" or ("progress", req.id) in said:
+            return
+        said.add(("progress", req.id))
+        from . import wording
+        step = wording.latest_step_from_tool_calls((fresh.status or {}).get("tool_calls"))
+        name = wording.work_name(req.summary or "") or "it"
+        minutes = max(1, int((time.time() - started) // 60))
+        line = (f"Still on {name}, {minutes} min in: {step}." if step
+                else f"Still on {name}, {minutes} min in.")
+        await self._say_working(session, req, line)
+
+    async def _say_working(self, session: "GateSession", req: Request, line: str) -> None:
         try:
             async with session._lock:
                 prev = session.inbound_id

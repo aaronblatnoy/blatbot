@@ -665,11 +665,25 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         except ValueError as exc:
             return str(exc)
     if args.get("files"):
-        from . import workround
+        from . import replyfiles, workround
+        entries = args.get("files") if isinstance(args.get("files"), list) else []
+        paths = [str(f.get("path") or "") if isinstance(f, dict) else str(f) for f in entries]
+        # A file the assistant itself holds (one it sent or was sent, gate/replyfiles.py) goes as what it is: a
+        # photo as a photo, a clip as a clip. Any other file only as a file fetched from his Mac, as before.
+        stored = [p for p in paths if replyfiles.is_stored(p)]
+        rest = [p for p in paths if p not in stored]
         try:
-            meta["generated_files"] = workround.allowed_files(args.get("files"))
+            fetched = workround.allowed_files(rest) if rest else []
         except ValueError as exc:
             return str(exc)
+        kinds = {p: replyfiles.kind_of_path(p) for p in stored}
+        if any(k == "photo" for k in kinds.values()):
+            meta["generated_images"] = list(meta.get("generated_images") or []) + [p for p in stored if kinds[p] == "photo"]
+        if any(k == "clip" for k in kinds.values()):
+            meta["generated_videos"] = [p for p in stored if kinds[p] == "clip"]
+        others = [p for p in stored if kinds[p] not in ("photo", "clip")] + fetched
+        if others:
+            meta["generated_files"] = others
     subject = str(args.get("subject") or "").strip()
     if dest["mode"] == "email":
         if subject:
