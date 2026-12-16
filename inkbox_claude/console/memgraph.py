@@ -92,8 +92,24 @@ Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids 
 Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail-' AND e.name > $after "
               "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
 Q_EP_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH $prefix RETURN e.name AS name"
+# One reader's view (console/brainperm.py): facts with the names of the episodes they were learned from, which is what
+# the gate's read rule (graphmem.readable_by) needs. Read-only like the rest.
+_WITH_EPS = ("OPTIONAL MATCH (e:Episodic) WHERE e.uuid IN r.episodes "
+             "WITH r, s, t, collect(e.name) AS eps "
+             "RETURN r.uuid AS id, r.name AS rel, r.fact AS fact, toString(r.valid_at) AS valid, "
+             "toString(r.invalid_at) AS invalid, toString(r.created_at) AS created, "
+             "toString(coalesce(r.valid_at, r.created_at)) AS seen, s.uuid AS s, t.uuid AS t, eps")
+Q_EDGES_AMONG = ("MATCH (s:Entity {group_id: $g})-[r:RELATES_TO]->(t:Entity {group_id: $g}) "
+                 "WHERE s.uuid IN $ids AND t.uuid IN $ids AND r.dream_retired IS NULL " + _WITH_EPS)
+Q_NODE_EDGES = ("MATCH (n:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(:Entity) WHERE r.dream_retired IS NULL "
+                "WITH DISTINCT r ORDER BY coalesce(r.valid_at, r.created_at) DESC LIMIT $limit "
+                "MATCH (s:Entity)-[r]->(t:Entity) " + _WITH_EPS)
+Q_NEWEST = ("MATCH (s:Entity {group_id: $g})-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.dream_retired IS NULL "
+            "WITH r, s, t ORDER BY r.created_at DESC SKIP $skip LIMIT $limit " + _WITH_EPS)
+Q_FACTS_BY_IDS = ("MATCH (s:Entity)-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.uuid IN $ids " + _WITH_EPS)
 ALL_QUERIES = (Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
-               Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS)
+               Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS,
+               Q_EDGES_AMONG, Q_NODE_EDGES, Q_NEWEST, Q_FACTS_BY_IDS)
 
 # ---- who a node is: the relations that say so, then the shape of its name --------------------------------
 _PERSON_OUT = ("WORKS_AT", "WORKS_FOR", "HAS_ROLE", "HAS_POSITION", "INTERVIEWED_BY", "SENT_EMAIL",
@@ -424,6 +440,78 @@ def fact_episode_names(fact_id: str) -> List[str]:
         return []
     rows = _run(Q_FACT_EPS, {"g": group(), "id": str(fact_id)[:80]})
     return [str(r["name"]) for r in sorted(rows, key=lambda r: str(r.get("at") or ""), reverse=True) if r.get("name")]
+
+
+# ---- one reader's view: facts as the gate's read rule takes them (console/brainperm.py decides nothing here) ----------
+def _as_gate(rows: List[Dict[str, Any]], g: str) -> List[Dict[str, Any]]:
+    """Rows of the _WITH_EPS queries as graphmem.readable_by takes facts: uuid, group_id, episodes (their names), and
+    the words (the subject rule reads them), with the two ends and dates the views draw from."""
+    out = []
+    for r in rows:
+        if not r.get("id"):
+            continue
+        out.append({"uuid": str(r["id"]), "group_id": g, "name": str(r.get("rel") or ""), "fact": str(r.get("fact") or ""),
+                    "episodes": [str(e) for e in r.get("eps") or [] if e], "valid_at": r.get("valid") or "",
+                    "invalid_at": r.get("invalid") or "", "created_at": r.get("created") or "",
+                    "_s": r.get("s"), "_t": r.get("t"), "_seen": _iso(r.get("seen"))})
+    return out
+
+
+def edges_among(ids: List[str]) -> List[Dict[str, Any]]:
+    """Every fact between two of these entities, with its episodes' names (cached as the overview is)."""
+    g = group()
+    ids = sorted({str(i)[:80] for i in ids if i})[:MAX_NODES]
+    if len(ids) < 2:
+        return []
+    return _cached(("edges", g, tuple(ids)), lambda: _as_gate(_run(Q_EDGES_AMONG, {"g": g, "ids": ids}), g))
+
+
+def node_edges(node_id: str, limit: int = 400) -> List[Dict[str, Any]]:
+    """One entity's newest facts, with their episodes' names."""
+    g = group()
+    return _as_gate(_run(Q_NODE_EDGES, {"g": g, "id": str(node_id or "")[:80], "limit": max(1, min(1000, int(limit)))}), g)
+
+
+def newest_facts(skip: int = 0, limit: int = 200) -> List[Dict[str, Any]]:
+    """The newest facts learned, with their episodes' names."""
+    g = group()
+    return _as_gate(_run(Q_NEWEST, {"g": g, "skip": max(0, int(skip)), "limit": max(1, min(1000, int(limit)))}), g)
+
+
+def facts_by_ids(ids: List[str]) -> List[Dict[str, Any]]:
+    """Some facts by id, with their episodes' names."""
+    g = group()
+    ids = [str(i)[:80] for i in ids if i][:200]
+    return _as_gate(_run(Q_FACTS_BY_IDS, {"g": g, "ids": ids}), g) if ids else []
+
+
+def view_from_facts(rows: List[Dict[str, Any]], kept: List[Dict[str, Any]], *, center: str = "") -> Dict[str, Any]:
+    """A graph view (as overview and neighbours draw it) made from the kept facts alone: the entities of `rows`
+    that hold at least one of them, in their order, each sized by how many it holds, and the links among them."""
+    count: Dict[str, int] = {}
+    seen: Dict[str, str] = {}
+    pairs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for f in kept:
+        s, t = str(f.get("_s") or ""), str(f.get("_t") or "")
+        if not s or not t:
+            continue
+        for n in (s, t):
+            count[n] = count.get(n, 0) + 1
+            seen[n] = max(seen.get(n, ""), f.get("_seen") or "")
+        p = pairs.setdefault((s, t), {"s": s, "t": t, "n": 0, "live": 0, "rel": [], "seen": ""})
+        p["n"] += 1
+        p["live"] += 0 if f.get("invalid_at") else 1
+        if f.get("name") and len(p["rel"]) < 3:
+            p["rel"].append(str(f["name"]))
+        p["seen"] = max(p["seen"], f.get("_seen") or "")
+    nodes = [dict(n, facts=count[n["id"]], seen=seen.get(n["id"], n.get("seen") or ""))
+             for n in rows if n.get("id") in count]
+    keep = {n["id"] for n in nodes}
+    links = [p for p in pairs.values() if p["s"] in keep and p["t"] in keep]
+    view: Dict[str, Any] = {"nodes": nodes, "links": links}
+    if center:
+        view["center"] = center
+    return view
 
 
 def fact_texts(ids: List[str]) -> Dict[str, str]:

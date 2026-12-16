@@ -1160,16 +1160,46 @@ def episode_of_file(store: Any, row: Dict[str, Any], names: Names) -> str:
     return msg_ref(min(got, key=lambda r: abs(float(r["created_at"]) - at))["id"]) if got else ""
 
 
+def file_allowed(store: Any, row: Dict[str, Any], names: Names, groups: Any,
+                 index: Optional[Dict[str, Dict[str, Any]]] = None, seen: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether a reader may read one stored file. A run reads a file only through the episode it came with
+    (files_of an episode it may read), so a file is this reader's when the episode it came with is one this
+    reader may read (get with groups, which is allowed) and that episode's own files hold it. None: the owner,
+    every file. A file tied to no episode, and any doubt, is no. `seen` caches each episode's answer."""
+    if groups is None:
+        return True
+    if not groups:
+        return False
+    try:
+        handle = row.get("episode") or episode_of_file(store, row, names)
+        row["episode"] = handle
+        if not handle:
+            return False
+        cache = seen if seen is not None else {}
+        if handle not in cache:
+            ep = get(store, handle, groups=groups)
+            idx = index if index is not None else _index()
+            cache[handle] = {f["stored_name"] for f in files_of(ep, idx, names)} if ep else set()
+        return row["stored_name"] in cache[handle]
+    except Exception as exc:  # noqa: BLE001 - an unresolved rule never widens access
+        logger.info("[episodes] file access check failed closed: %s", type(exc).__name__)
+        return False
+
+
 def find_files(store: Any, *, q: str = "", person: str = "", chat: str = "", since: Any = None, until: Any = None,
-               cursor: Any = "", limit: int = PAGE, episode: str = "", visible: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Dict[str, Any]:
-    """Stored files newest first, by name or kept text, person, chat, time, or the episode they came with."""
+               cursor: Any = "", limit: int = PAGE, episode: str = "", visible: Optional[Callable[[Dict[str, Any]], bool]] = None,
+               groups: Any = None) -> Dict[str, Any]:
+    """Stored files newest first, by name or kept text, person, chat, time, or the episode they came with.
+    groups: what one reader may read (None = the owner, every file; [] = none); see file_allowed."""
     limit = max(1, min(MAX_PAGE, int(limit or PAGE)))
+    if groups is not None and not groups:
+        return {"files": [], "next": ""}
     idx = _index()
     if visible is not None:
         idx = {k: v for k, v in idx.items() if visible(v)}
     names = Names(store)
     if episode:
-        ep = get(store, episode)
+        ep = get(store, episode, groups=groups)
         rows = files_of(ep, idx, names) if ep else []
         return {"files": rows, "next": ""}
     lo, hi = day_bound(since), day_bound(until, end=True)
@@ -1199,9 +1229,20 @@ def find_files(store: Any, *, q: str = "", person: str = "", chat: str = "", sin
                 continue
         rows.append(row)
     rows.sort(key=lambda r: (r["at"], r["stored_name"]), reverse=True)
+    if groups is not None:
+        # Newest first, only this reader's, until a page and one more are found.
+        seen: Dict[str, Any] = {}
+        kept = []
+        for r in rows:
+            if file_allowed(store, r, names, groups, idx, seen):
+                kept.append(r)
+                if len(kept) > limit:
+                    break
+        rows = kept
     page = rows[:limit]
     for r in page:
-        r["episode"] = episode_of_file(store, r, names)
+        if "episode" not in r:
+            r["episode"] = episode_of_file(store, r, names)
         with_line(r)
     nxt = f"{page[-1]['at']!r}:" if len(rows) > limit and page else ""
     return {"files": page, "next": nxt}

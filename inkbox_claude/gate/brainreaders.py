@@ -148,15 +148,67 @@ def episode_label(ep: Dict[str, Any]) -> Dict[str, Any]:
     return graphmem.fact_label({"episodes": [name]})
 
 
+def readable(groups: Optional[List[str]], facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The facts one reader may read, through the filter every live recall uses (graphmem.readable_by), each
+    kept whole. None (the owner): all of them. [] and any error: none. A look from the console is nobody's read."""
+    if groups is None:
+        return list(facts)
+    if not groups:
+        return []
+    from . import brainreads
+    try:
+        with brainreads.reading("recall", skip=True):
+            kept = {str(f.get("uuid")) for f in graphmem.readable_by(facts, groups)}
+    except Exception as exc:  # noqa: BLE001 - this reader reads nothing
+        graphmem._log_error("reader view", exc)
+        return []
+    return [f for f in facts if str(f.get("uuid")) in kept]
+
+
+NEWEST_SCAN = 300          # facts read per pass while filling a reader's newest page
+NEWEST_PASSES = 6
+
+
+def _newest(groups: Optional[List[str]], limit: int) -> List[Dict[str, Any]]:
+    """The newest facts this reader may read, newest first: pages of the graph's newest facts through readable()."""
+    from ..console import memgraph
+    if not memgraph.available():
+        return []
+    retired = graphmem.retired_ids()
+    out: List[Dict[str, Any]] = []
+    for i in range(NEWEST_PASSES):
+        rows = memgraph.newest_facts(i * NEWEST_SCAN, NEWEST_SCAN)
+        if groups is None:
+            # What the owner told it to forget is left out of his view too, as from his recall.
+            from . import brainoverrides
+            try:
+                overrides = brainoverrides.all_overrides()
+                rows = [f for f in rows if not (overrides and brainoverrides.is_forgotten(f, overrides))]
+            except Exception as exc:  # noqa: BLE001
+                graphmem._log_error("overrides", exc)
+        out += [f for f in readable(groups, rows) if str(f.get("uuid")) not in retired]
+        if len(out) >= limit or len(rows) < NEWEST_SCAN:
+            break
+    return out[:limit]
+
+
 def view_as(store: Any, kind: str, ref: str, query: str, limit: int = graphmem.MAX_FACTS) -> Dict[str, Any]:
-    """What one reader's recall returns for a query: graphmem.search with that reader's groups."""
+    """What one reader's recall returns for a query: graphmem.search with that reader's groups. With no query,
+    the newest facts that reader may read (graphmem.readable_by, the same filter)."""
     if kind not in KINDS:
         return {"facts": [], "reads": "nothing"}
     groups = groups_of(store, kind, ref)
     if groups is not None and not groups:
         return {"facts": [], "reads": "nothing"}
     from . import brainreads
+    limit = max(1, min(40, int(limit)))
     with brainreads.reading("recall", skip=True):     # a look from the console is nobody's read
-        facts = graphmem.search(query, f"viewas:{kind}", groups is None, max_facts=max(1, min(40, int(limit))),
-                                timeout=8.0, groups=groups)
+        if " ".join(str(query or "").split()):
+            facts = graphmem.search(query, f"viewas:{kind}", groups is None, max_facts=limit, timeout=8.0, groups=groups)
+        else:
+            try:
+                facts = _newest(groups, limit)
+            except Exception as exc:  # noqa: BLE001 - nothing shown rather than a guess
+                graphmem._log_error("reader view", exc)
+                facts = []
     return {"facts": facts, "reads": "everything" if groups is None else "some"}

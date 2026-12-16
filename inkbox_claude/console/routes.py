@@ -792,16 +792,40 @@ async def _graph_call(fn, *args) -> web.StreamResponse:
         return web.json_response({"error": str(exc), "available": True}, status=503)
 
 
+def _graph_reader(request: web.Request):
+    """The reader a graph read names (as_kind, as_id) as their memory groups (brainperm.reader_groups); None
+    for the owner's own view. A reader that cannot be resolved reads nothing."""
+    if not request.query.get("as_kind"):
+        return None
+    from . import brainperm
+    try:
+        return brainperm.reader_groups(_manager(request).store, dict(request.query))
+    except Exception:  # noqa: BLE001
+        return []
+
+
 async def get_memory_graph(request: web.Request) -> web.StreamResponse:
-    from . import memgraph
+    from . import brainperm, memgraph
     center = request.query.get("center")
+    groups = _graph_reader(request)
+    if groups is not None:
+        # One reader's graph: only the entities and facts that reader may read (brainperm.graph_as).
+        if center:
+            run = _named(request, lambda c, n: brainperm.graph_as(groups, memgraph.neighbours(c, n), center=c))
+            return await _graph_call(run, center, _limit(request, memgraph.NEIGHBOUR_LIMIT, 100))
+        run = _named(request, lambda n: brainperm.graph_as(groups, memgraph.overview(n)))
+        return await _graph_call(run, _limit(request, memgraph.DEFAULT_NODES, memgraph.MAX_NODES))
     if center:
         return await _graph_call(_named(request, memgraph.neighbours), center, _limit(request, memgraph.NEIGHBOUR_LIMIT, 100))
     return await _graph_call(_named(request, memgraph.overview), _limit(request, memgraph.DEFAULT_NODES, memgraph.MAX_NODES))
 
 
 async def get_memory_graph_search(request: web.Request) -> web.StreamResponse:
-    from . import memgraph
+    from . import brainperm, memgraph
+    groups = _graph_reader(request)
+    if groups is not None:
+        return await _graph_call(_named(request, lambda q: brainperm.graph_search_as(groups, memgraph.search(q))),
+                                 request.query.get("q", ""))
     return await _graph_call(_named(request, memgraph.search), request.query.get("q", ""))
 
 
@@ -809,10 +833,15 @@ async def get_memory_graph_facts(request: web.Request) -> web.StreamResponse:
     from . import brainperm, memgraph
     store = _manager(request).store
     named = _named(request, memgraph.facts)
+    groups = _graph_reader(request)
 
     def run(node_id: str, limit: int):
-        # Each fact with its access mark and who can read it (brainperm.annotate_facts, the gate's own rules).
-        return brainperm.annotate_facts(store, named(node_id, limit))
+        # Each fact with its access mark and who can read it (brainperm.annotate_facts, the gate's own rules); with a
+        # reader named, only the facts that reader may read.
+        view = named(node_id, limit)
+        if groups is not None:
+            view = brainperm.facts_as(groups, view)
+        return brainperm.annotate_facts(store, view)
     return await _graph_call(run, request.query.get("id", ""), _limit(request, memgraph.MAX_FACTS, 400))
 
 
@@ -892,7 +921,7 @@ async def get_memory_episodes(request: web.Request) -> web.StreamResponse:
 async def get_memory_episode(request: web.Request) -> web.StreamResponse:
     import asyncio
     from . import brain
-    found = await asyncio.to_thread(brain.episode, _manager(request).store, request.query.get("ref", ""))
+    found = await asyncio.to_thread(brain.episode, _manager(request).store, request.query.get("ref", ""), dict(request.query))
     if found is None:
         return _json({"error": "no such episode"}, status=404)
     return _json(found)
