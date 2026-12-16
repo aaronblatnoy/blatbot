@@ -238,6 +238,22 @@ def _mail_account(item: Dict[str, Any]) -> str:
     return _ACCOUNT_NAMES.get(account, account)
 
 
+_DRAFT_DELETE = frozenset({"delete", "remove", "trash", "discard", "destroy"})
+_DRAFT_UPDATE = frozenset({"update", "edit", "modify", "replace", "change"})
+
+
+def draft_action(args: Any) -> str:
+    """What a mail draft call does: "delete", "update" or "create", from its own arguments (`action`, or a
+    draft id given with no words to save)."""
+    a = args if isinstance(args, dict) else {}
+    action = str(a.get("action") or a.get("operation") or a.get("mode") or "").strip().lower()
+    if action in _DRAFT_DELETE:
+        return "delete"
+    if action in _DRAFT_UPDATE:
+        return "update"
+    return "create"
+
+
 def mail_draft(tool: str) -> bool:
     """A mail connection's draft tool: it saves a draft in his own mailbox and sends nothing
     (draft_gmail_message on any server, and every draft tool referent.DRAFT_TOOLS maps a send to)."""
@@ -437,7 +453,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         kind = _SURFACE.get(str(args.get("surface") or "").lower(), "message")
         if args.get("images"):
             fields.append("with " + ", ".join(prepare.attachment_names({"images": args["images"]})))
-        return {"kind": kind, "who": to or "someone", "fields": fields, "content": text_of("text", "message")}
+        return {"kind": kind, "who": to or "", "fields": fields, "content": text_of("text", "message")}
     if short in ("inkbox_send_whatsapp", "send_whatsapp"):
         return {"kind": "WhatsApp", "who": _names(args.get("to")) or "the chat", "fields": fields,
                 "content": text_of("text", "message")}
@@ -446,7 +462,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
                 "content": text_of("text", "message")}
 
     # --- email -----------------------------------------------------------------------------
-    draft = mail_draft(tool)
+    draft = mail_draft(tool) or ("draft" in short and "mail" in short)
     if draft or ("gmail" in short and ("send" in short or "reply" in short)) or short in (
             "inkbox_send_email", "send_email", "crm_send_email", "reply_email", "send_mail", "reply_to_email") \
             or ("forward" in short and "mail" in short):
@@ -473,10 +489,15 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             from . import draftcopy
             if draftcopy.saved(req):
                 fields.append(draftcopy.MARK)     # saved to his drafts with the card (gate/draftcopy.py)
-        out = {"kind": "email", "who": who or "someone", "fields": fields, "content": body, "subject": subject,
+        out = {"kind": "email", "who": who or "", "fields": fields, "content": body, "subject": subject,
                **people}
         if draft:
             out["draft"] = True      # saved in his own drafts, nothing sent: "Draft" / "Save draft"
+            # What the call does to his drafts comes from its arguments, never from the tool's name alone: a
+            # delete or an update of a draft is not the making of one (2026-12-16).
+            out["draft_action"] = draft_action(args)
+            if out["draft_action"] == "delete":
+                out["content"] = ""          # a delete saves no words; whatever body it carries is not shown
         return out
 
     # --- calendar --------------------------------------------------------------------------
@@ -1026,7 +1047,9 @@ _NEXT_MESSAGE_RE = re.compile(r"\n\s*\n(?=[ \t]*\[(?:(?:telegram|imessage|sms|wh
 def split_messages(raw: Any, *, who: str, when: Any = None, store: Any = None, chat: str = "") -> List[Dict[str, Any]]:
     """Several messages that arrived together and were stored as one turn, each on its own: its words
     clean (said_words), who wrote it and, where the chat's inbox kept it, when. One message: a list of one."""
-    parts = [p for p in _NEXT_MESSAGE_RE.split(str(raw or "")) if p.strip()]
+    from . import wording
+    # His own messages only: a note the gateway wrote for the run between them (wording.steer_note) is not his.
+    parts = [p for p in _NEXT_MESSAGE_RE.split(wording.strip_model_notes(raw)) if p.strip()]
     out: List[Dict[str, Any]] = []
     for i, part in enumerate(parts):
         words_ = said_words(part)
@@ -1167,7 +1190,10 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
         # A held send made straight from his words (gate/understand.py, a forward): those words are the one
         # trigger line, as he wrote them; the message they reply to is the thing being sent, never quoted again.
         return out(_source_line("You", "", short_when(getattr(req, "created_at", 0) or 0)), own_words)
-    said = str(getattr(req, "original_message", "") or "")
+    from . import wording
+    # The merged prompt of a request he added to while it ran carries notes written for the run: the trigger is
+    # built from his words only (wording.strip_model_notes), never from those notes.
+    said = wording.strip_model_notes(getattr(req, "original_message", "") or "")
     words, asker, group, own = "", "", "", True
     if manager is not None:
         try:
@@ -1181,6 +1207,7 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
         # A deferral is always someone else's ask (the owner is the one asked): never "You", even when
         # the chat it came from also has the owner in it.
         own = False
+    words = wording.strip_model_notes(words)
     if not words:
         words = ownertext.scrub(ownertext.split_group_tag(said)[2] if said.lstrip().startswith("[") else said)
     if ownertext.is_internal(said):
@@ -1794,6 +1821,9 @@ async def held_card_data(manager: Any, req: Any, confirm: Dict[str, Any], *, ext
             dest = ownertext.one_line(d.get("people") or d.get("person") or "") or "your calendar"
         elif d["kind"] == "email":
             dest = ownertext.one_line(d.get("to_name") or "") or who
+            if not dest:
+                # No recipient in the call: the card says so plainly, never a filler word (2026-12-16).
+                dest = "Your drafts" if d.get("draft") else "No recipient given"
         elif d["kind"] == "agent" and (not dest or _norm(dest) in cardtemplates.FILLERS or thin_name(dest)):
             # No repo or target named: where the agent runs, never a filler like "A task".
             dest = ownertext.one_line(str(args.get("repo") or args.get("target") or "")) or _SERVER_NAME or "the server"
@@ -1801,7 +1831,19 @@ async def held_card_data(manager: Any, req: Any, confirm: Dict[str, Any], *, ext
             from . import agentmodel
             dest = (dest or "") + agentmodel.mark(args.get("model"))       # the model it runs on, one value
         card.header = no_ids(dest or head, chat) + edited
-        if d["kind"] == "email":
+        if d["kind"] == "email" and d.get("draft_action") in ("delete", "update"):
+            # A delete or an update of a draft says what it does to which draft, never "Save draft".
+            subject = _verbatim(d.get("subject") or "")
+            what = "the draft" + (f" “{subject}”" if subject else "")
+            to = ownertext.one_line(d.get("to_name") or who or "")
+            if to and _norm(to) != _norm(dest):
+                what += f" to {to}"
+            if d["draft_action"] == "delete":
+                card.body = "Delete " + what + ("" if subject or to else " (the call names no subject or recipient)")
+            else:
+                body = email_body(content)
+                card.body = "Update " + what + (":\n" + body if body else "")
+        elif d["kind"] == "email":
             from . import draftcopy
             subject = _verbatim(d.get("subject") or "")
             body = email_body(content)
@@ -1875,7 +1917,7 @@ async def held_card_data(manager: Any, req: Any, confirm: Dict[str, Any], *, ext
 
 # The template kinds laid out as A (a send, or a one-line task with a destination); every other held step is B.
 SEND_TEMPLATES = frozenset({"email", "email reply", "email forward", "email draft", "email draft reply",
-                            "email draft forward", "message", "held message", "reaction", "calendar add",
+                            "email draft forward", "email draft delete", "email draft update", "message", "held message", "reaction", "calendar add",
                             "calendar invite", "calendar change", "calendar cancel", "calendar answer", "merge",
                             "agent", "school", "submit", "post"})
 

@@ -339,8 +339,22 @@ def deferral_roles(tmp_path, monkeypatch):
     return _deferral(tmp_path, monkeypatch, permissions=True)
 
 
+def email_draft_delete(tmp_path, monkeypatch):
+    """The card the owner got on 2026-12-16 ("Draft to someone"), rebuilt with invented words: a run deleting an
+    old duplicate draft (and wrongly passing a body), on a request he added a second message to while it ran."""
+    from inkbox_claude.gate import wording
+    m, sent = owner_manager(tmp_path, monkeypatch)
+    merged = ("make sure the trail notes are in my drafts. they aren't there.\n\n"
+              + wording.steer_note("Robin Vale", "and each one should have the map attached."))
+    req = held(m, merged, "mcp__example-google__draft_gmail_message",
+               {"action": "delete", "draft_id": "r-old-2", "subject": "Trail notes", "body": "Old words."},
+               summary="Trail notes in drafts")
+    return read_back(m, sent, req)
+
+
 KINDS = {
     "email reply": email_reply, "email": email_new, "email draft": email_draft,
+    "email draft: delete": email_draft_delete,
     "Telegram message": message_telegram, "text": message_text, "held message": message_held,
     "calendar: add": calendar_add, "calendar: invite": calendar_invite, "calendar: change": calendar_change,
     "calendar: cancel": calendar_cancel, "merge": merge, "agent": agent, "agent without its brief": agent_no_brief,

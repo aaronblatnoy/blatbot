@@ -254,3 +254,59 @@ def test_an_outcome_keeps_the_card_and_drops_its_buttons(tmp_path, monkeypatch):
     r = cc.render(card)
     assert lines_of(r.text)[:2] == lines_of(text)[:2] and lines_of(r.text)[-1] == "Sent."
     assert r.keyboard == [] and cc.validate(r) == []
+
+
+# ---------------------------------------------------------------------------------------------
+# 2026-12-16: "Draft to someone" for a call that deletes a draft, with the run's note on it
+# ---------------------------------------------------------------------------------------------
+
+def test_a_draft_delete_says_delete_names_the_draft_and_carries_only_his_words(tmp_path, monkeypatch):
+    from inkbox_claude.gate import wording
+    got = cardcases.KINDS["email draft: delete"](tmp_path, monkeypatch)
+    lines = got["telegram"].split("\n")
+    assert lines[0] == "📧 Your drafts"                                 # no recipient in the call: said plainly
+    assert lines[1] == "Delete the draft “Trail notes” "[:-1] or lines[1].startswith("Delete the draft “Trail notes”")
+    assert "Old words." not in got["telegram"] + got["opened"]          # a delete shows no body it does not save
+    assert got["buttons"][0] == "Delete" and "Save draft" not in got["buttons"] + [
+        b["text"] for row in got["opened_keyboard"] for b in row]
+    trig = [ln for ln in lines if ln.startswith("↩")]
+    assert len(trig) == 1
+    for face in (got["telegram"], got["opened"], got["imessage"]):
+        assert not any(p.lower() in face.lower() for p in wording.MODEL_ONLY_PHRASES)
+    whole = got["opened"] or got["telegram"]
+    assert "they aren't there." in whole and "each one should have the map attached." in whole
+    assert "someone" not in got["telegram"].lower()
+    assert cc.validate(cc.render(cc.card_of(got["meta"]))) == []
+    assert got["req"].state == "pending"                                 # never "made at once": he decides
+
+
+def test_the_trigger_is_his_messages_never_the_note_written_for_the_run():
+    from inkbox_claude.gate import wording
+    merged = "check the drafts.\n\n" + wording.steer_note("Robin Vale", "and attach the map.")
+    assert wording.strip_model_notes(merged) == "check the drafts.\n\nand attach the map."
+    parts = askcard.split_messages(merged, who="You")
+    assert " ".join(" ".join(p["words"] for p in parts).split()) == "check the drafts. and attach the map."
+
+
+@pytest.mark.parametrize("change,rule", [
+    (dict(header="someone"), "a filler word in place of the destination"),
+    (dict(header="Draft to someone"), "a filler word in place of the destination"),
+    (dict(body=""), "no words"),
+    (dict(trigger="↩ make sure Robin Vale sent this while you were working on the request above · 5:40 PM"),
+     "text written for the model"),
+    (dict(body="It does not widen what you are allowed to use; if it needs a tool you were not given, say so "
+               "in your result."), "text written for the model"),
+])
+def test_the_validator_rejects_fillers_empty_words_and_model_notes(change, rule):
+    assert any(p.startswith(rule) for p in cc.validate(cc.render(_send(**change)))), rule
+
+
+def test_repair_states_the_plain_truth_and_strips_the_run_note():
+    from inkbox_claude.gate import wording
+    bad = _send(header="someone", body="", trigger="↩ " + wording.steer_note("Robin Vale", "attach the map.")
+                .replace("\n", " ") + " · 5:40 PM")
+    fixed = cc.repair(bad)
+    r = cc.render(fixed)
+    assert fixed.header == "No recipient given" and fixed.body
+    assert "attach the map." in fixed.trigger and not cc._model_text(r.text)
+    assert cc.validate(r) == []

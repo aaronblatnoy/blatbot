@@ -792,6 +792,18 @@ def parse(text: Any) -> Parsed:
     return p
 
 
+# A fallback word where the card's destination belongs ("Draft to someone"): never a header (2026-12-16).
+_FILLER_TARGET_RE = re.compile(r"(?i)^(?:.*\b(?:to|for|with|from)\s+)?(?:someone|somebody|them|unknown|"
+                               r"a person|the recipient|recipient)\s*(?:✏️)?$")
+
+
+def _model_text(text: str) -> bool:
+    """Whether `text` carries any note written for the model (gate/wording.py MODEL_ONLY_PHRASES)."""
+    from . import wording
+    low = str(text or "").lower()
+    return any(ph.lower() in low for ph in wording.MODEL_ONLY_PHRASES)
+
+
 def validate(rendered: Rendered) -> List[str]:
     """What breaks the contract in a rendered card (empty when nothing does). Each problem is the rule's short
     name, then what it found where; nothing of the card's own words is in a problem's name."""
@@ -828,6 +840,8 @@ def validate(rendered: Rendered) -> List[str]:
     if rendered.opened and MORE in labels:
         problems.append("More on the opened card")
     if not spec.marks:
+        if _model_text(visible(text)):
+            problems.append("text written for the model, not for him")
         if p.marks and card.kind != PROOF:
             problems.append("card marks on a message laid out by its sender")
         if p.blockquote:
@@ -836,6 +850,8 @@ def validate(rendered: Rendered) -> List[str]:
     # -- the layout --------------------------------------------------------------------------------
     if p.blockquote:
         problems.append("a blockquote")
+    if _model_text(visible(text)):
+        problems.append("text written for the model, not for him")
     if not p.header or not p.header_bold:
         problems.append("no bold header on the first line")
     limit = spec.header_max + (3 if spec.icon else 0)
@@ -850,6 +866,12 @@ def validate(rendered: Rendered) -> List[str]:
             problems.append("a channel word where the icon belongs")
         if not dest:
             problems.append("header without a destination")
+        if _FILLER_TARGET_RE.search(dest):
+            problems.append("a filler word in place of the destination")
+    if card.kind == SEND and not one_line(_body(card, spec, True)):
+        problems.append("no words: the card does not say what would go out or be done")
+    if _FILLER_TARGET_RE.search(re.sub(r"^\S+\s+", "", p.header) if spec.icon else p.header):
+        problems.append("a filler word in place of the destination")
     if spec.trigger == "one" and len(p.triggers) != 1:
         problems.append(f"trigger lines: {len(p.triggers)} (exactly 1)")
     if spec.trigger == "optional" and len(p.triggers) > 1:
@@ -943,11 +965,26 @@ def repair(card: Card) -> Card:
             line = rx.sub("", line)
         return " ".join(line.split())
 
+    from . import wording
+    # Notes written for the model come out of every slot (his words around them stay).
+    for name in ("header", "body", "body_full", "trigger", "trigger_full", "footer", "text"):
+        v = getattr(c, name, "")
+        if v and _model_text(v):
+            setattr(c, name, " ".join(wording.strip_model_notes(v).split()) if name.startswith("trigger")
+                    else wording.strip_model_notes(v))
+    c.lines = [wording.strip_model_notes(x) for x in c.lines if not _model_text(x) or wording.strip_model_notes(x)]
+    c.extra = [x for x in c.extra if not _model_text(x)]
     c.header = scrub(c.header)
     if spec.icon:
         if c.icon not in ICONS:
             c.icon = ICONS[0]
         c.header = _CHANNEL_WORD_RE.sub("", c.header).strip(" —-:") or c.header
+    if _FILLER_TARGET_RE.search(c.header):
+        # The plain truth instead of a filler: the call does not say who it reaches.
+        c.header = "No recipient given" if c.kind == SEND else re.sub(
+            r"(?i)\s*\b(?:to|for|with|from)\s+(?:someone|somebody|them|unknown)\b", "", c.header) or "Request"
+    if c.kind == SEND and not one_line(c.body or c.body_full):
+        c.body = "The held call carries no words to show."
     c.lines = [scrub(x) for x in c.lines if scrub(x) and not _LABEL_RE.match(x) and not _HELD_BOILER_RE.search(x)]
     c.extra = [scrub(x) for x in c.extra if scrub(x) and not _LABEL_RE.match(x) and not _HELD_BOILER_RE.search(x)]
     c.trigger, c.trigger_full = scrub(c.trigger), scrub(c.trigger_full)

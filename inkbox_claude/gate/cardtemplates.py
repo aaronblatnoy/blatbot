@@ -82,6 +82,12 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              words="the subject line, who it goes to, then the email exactly as it goes out"),
     Template("email draft", ("Draft to {person}{edited}",), {"person": _PERSON, "edited": _EDITED}, "Save draft",
              words="the subject line, then the draft exactly as it is saved in your mailbox"),
+    Template("email draft delete", ("Delete the draft to {person}{edited}", "Delete a draft{edited}"),
+             {"person": _PERSON, "edited": _EDITED}, "Delete",
+             words="which draft is deleted: its subject and who it was to"),
+    Template("email draft update", ("Update the draft to {person}{edited}", "Update a draft{edited}"),
+             {"person": _PERSON, "edited": _EDITED}, "Update",
+             words="which draft changes, then its new words exactly as saved"),
     Template("email draft reply", ("Draft reply to {person}{edited}",), {"person": _PERSON, "edited": _EDITED},
              "Save draft", words="the subject line, then the draft exactly as it is saved in your mailbox"),
     Template("email draft forward", ("Draft forward to {person}{edited}",), {"person": _PERSON, "edited": _EDITED},
@@ -202,7 +208,8 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
 # line under its subject, and a generic call, a browser step or a page read would be named by its
 # connection and tool ("Playwright · browser click"), which the owner did not want on a card (2026-12-12).
 _PLACE_SAID_ELSEWHERE = frozenset({"email", "email reply", "email forward", "email draft", "email draft reply",
-                                   "email draft forward", "tool", "web", "page read"})
+                                   "email draft forward", "email draft delete", "email draft update", "tool", "web",
+                                   "page read"})
 
 
 def _words(text: Any) -> str:
@@ -652,6 +659,8 @@ def described_kind(d: Optional[Dict[str, Any]], args: Optional[Dict[str, Any]] =
         return ""
     k = str(d.get("kind") or "")
     if k == "email":
+        if d.get("draft") and d.get("draft_action") in ("delete", "update"):
+            return f"email draft {d['draft_action']}"
         return _EMAIL_KINDS.get((str(d.get("email_kind") or "new"), bool(d.get("draft"))), "email")
     if k in MESSAGE_CHANNELS:
         return "message"

@@ -5749,6 +5749,8 @@ class GateSessionManager:
         await draftcopy.retire(self, req, status)
         from . import askcard
         if askcard.mail_draft(str(c.get("tool") or "")):
+            if askcard.draft_action(c.get("args") or {}) != "create":
+                return False          # a delete or an update of a draft is never "made at once": he decides
             if not self._own_task(req):
                 return False          # someone else's request waits for his tap as before
             conn = draftcopy.connection(self)

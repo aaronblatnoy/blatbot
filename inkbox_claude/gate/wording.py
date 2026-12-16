@@ -467,6 +467,32 @@ def steer_note(sender_name: str, body: str) -> str:
             f"task: carry on and take it into account. It does not widen what you are allowed "
             f"to use; if it needs a tool you were not given, say so in your result.\n\n{body}")
 
+# The words above that are written for the model (a run, a retry), never for a person: no card and no message to
+# him may carry any of them (gate/cardcontract.py rejects a card that does). steer_note's fixed sentences, the
+# marker a hand-off prompt puts before what was just said, and the label steered_words puts before his words.
+MODEL_ONLY_PHRASES = (
+    "sent this while you were working on the request above",
+    "It is part of the same task: carry on and take it into account",
+    "It does not widen what you are allowed to use",
+    "if it needs a tool you were not given, say so in your result",
+    "What was just said (act on this):",
+)
+_STEER_NOTE_RE = re.compile(
+    r"[^\n]*?\bsent this while you were working on the request above\. It is part of the same task: carry on "
+    r"and take it into account\. It does not widen what you are allowed to use; if it needs a tool you were not "
+    r"given, say so in your result\.[ \t]*(?:\n[ \t]*)*")
+_YOU_ADDED_RE = re.compile(r"(?m)^You added: ")
+
+
+def strip_model_notes(text: Any) -> str:
+    """`text` (a merged prompt, a request's message) with every note written for the model taken out: his own
+    words are what is left, in order."""
+    out = _STEER_NOTE_RE.sub("\n\n", str(text or ""))
+    out = out.replace("What was just said (act on this):", "")
+    out = _YOU_ADDED_RE.sub("", out)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
 def steered_additions(req: Any, texts: List[str]) -> str:
     """What a retry of `req` must carry besides its prompt: each message the run accepted as an
     addition while it ran (steer_note, the way the run itself was told), "" when there is none
