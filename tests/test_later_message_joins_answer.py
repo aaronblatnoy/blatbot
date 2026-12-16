@@ -55,7 +55,7 @@ def chat(setup, monkeypatch):
         if later is not None:
             later()                        # arrives while this answer is being written
         await asyncio.sleep(0)
-        return RouterOutput(reply=f"Answer: {kw['message']}")
+        return RouterOutput(reply=f"Answer: {kw['message']}", task=state.get("router_task"))
     m.router.route = route
     state.update(m=m, sent=sent, inbox=inbox, clock=clock, submit=submit)
     return state
@@ -267,3 +267,82 @@ def test_a_single_message_is_answered_with_no_added_wait(chat):
     assert m.task_picker.steer_calls == []
     assert len(held) == 1 and held[0] < 0.05
     assert took < 1.0
+
+
+def task_rows(m):
+    with m.store._lock:
+        return [dict(r) for r in m.store._db.execute("SELECT id, title FROM tasks ORDER BY id")]
+
+
+def task_lines(m, task_id):
+    with m.store._lock:
+        return [dict(r) for r in m.store._db.execute(
+            "SELECT kind, text FROM task_events WHERE task_id=? ORDER BY id", (task_id,))]
+
+
+@pytest.mark.parametrize("where", [PRIVATE, IN_GROUP], ids=["private", "group"])
+def test_answered_again_the_turn_keeps_the_one_task_its_first_pass_created(chat, where):
+    chat_id, meta = where
+    m = chat["m"]
+    # The first pass starts a new task for this work while answering inline (the router names
+    # the task, then the picker's judgments are applied to it).
+    m.router_defines_requests = True
+    chat["router_task"] = "new"
+    m.task_picker.event = {"kind": "asked_for_something", "kind_conf": 0.9, "waiting_on": "nobody",
+                           "resolves_task": 0.0}
+    before = {t["id"] for t in task_rows(m)}
+    start = chat["clock"].now
+
+    def second():
+        m.task_picker.steer_to(m.get(chat_id).inbound_id)
+        chat["submit"](chat_id, SECOND, meta, at=start + 3.5)
+    chat["arrive"][1] = second
+
+    async def go():
+        chat["submit"](chat_id, FIRST, meta, at=start)
+        await drained(chat, 2)
+        await chat["inbox"].close()
+    asyncio.run(go())
+
+    assert len(answers(chat, chat_id)) == 1
+    assert len(chat["routes"]) == 2                      # answered, held, answered again
+    created = [t for t in task_rows(m) if t["id"] not in before]
+    assert len(created) == 1, created
+    lines = task_lines(m, created[0]["id"])
+    said = " ".join(x["text"] for x in lines if x["kind"] == "inbound")
+    assert FIRST in said and SECOND in said
+    typed = [x["text"] for x in lines if x["kind"] == "asked_for_something"]
+    assert len(typed) == 1 and FIRST in typed[0] and SECOND in typed[0]
+
+
+def test_answered_again_the_turn_stays_on_the_task_its_first_pass_continued(chat):
+    chat_id, meta = PRIVATE
+    m = chat["m"]
+    first = m.store.create_task("Planner service")
+    other = m.store.create_task("Something else entirely")
+    m.task_picker.choice = f"T{first['id']}"
+    m.task_picker.event = {"kind": "asked_for_something", "kind_conf": 0.9, "waiting_on": "nobody",
+                           "resolves_task": 0.0}
+    before = {t["id"] for t in task_rows(m)}
+    start = chat["clock"].now
+
+    def second():
+        m.task_picker.steer_to(m.get(chat_id).inbound_id)
+        m.task_picker.choice = f"T{other['id']}"          # the second pass would pick another task
+        chat["submit"](chat_id, SECOND, meta, at=start + 3.5)
+    chat["arrive"][1] = second
+
+    async def go():
+        chat["submit"](chat_id, FIRST, meta, at=start)
+        await drained(chat, 2)
+        await chat["inbox"].close()
+    asyncio.run(go())
+
+    assert len(answers(chat, chat_id)) == 1
+    assert {t["id"] for t in task_rows(m)} == before     # nothing new
+    lines = task_lines(m, first["id"])
+    said = " ".join(x["text"] for x in lines if x["kind"] == "inbound")
+    assert FIRST in said and SECOND in said
+    typed = [x["text"] for x in lines if x["kind"] == "asked_for_something"]
+    assert len(typed) == 1 and SECOND in typed[0]
+    assert task_lines(m, other["id"]) == []

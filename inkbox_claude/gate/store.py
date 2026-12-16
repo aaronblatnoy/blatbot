@@ -6538,16 +6538,17 @@ class Store:
 
     def task_event(self, task_id: int, kind: str, text: str, *, chat_id: str = "",
                    request_id: Optional[int] = None, state: Optional[str] = None,
-                   title: Optional[str] = None) -> None:
+                   title: Optional[str] = None) -> int:
         # Whole, always. The ledger is the only record of what happened on a task, and a
         # cut here is permanent: no later reader can recover what was removed.
         text = (text or "").strip()
         now = time.time()
         with self._lock:
-            self._db.execute(
+            cur = self._db.execute(
                 "INSERT INTO task_events(task_id,kind,chat_id,request_id,text,created_at) VALUES(?,?,?,?,?,?)",
                 (task_id, kind, chat_id, request_id, text, now),
             )
+            event_id = int(cur.lastrowid)
             sets, args = ["updated_at=?"], [now]
             if state:
                 sets.append("state=?"); args.append(state)
@@ -6558,6 +6559,25 @@ class Store:
             self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
             self._db.commit()
         self.reindex_task(task_id)
+        return event_id
+
+    def rewrite_task_event(self, event_id: int, kind: str, text: str, *, state: Optional[str] = None) -> None:
+        """The same turn's ledger line, written again once later messages joined that turn: one
+        line for one piece of work, never a second line beside the first."""
+        text = (text or "").strip()
+        now = time.time()
+        with self._lock:
+            row = self._db.execute("SELECT task_id FROM task_events WHERE id=?", (int(event_id),)).fetchone()
+            if row is None:
+                return
+            self._db.execute("UPDATE task_events SET kind=?, text=? WHERE id=?", (kind, text, int(event_id)))
+            sets, args = ["updated_at=?"], [now]
+            if state:
+                sets.append("state=?"); args.append(state)
+            args.append(row["task_id"])
+            self._db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", args)
+            self._db.commit()
+        self.reindex_task(int(row["task_id"]))
 
     def link_request_task(self, rid: int, task_id: int) -> None:
         with self._lock:

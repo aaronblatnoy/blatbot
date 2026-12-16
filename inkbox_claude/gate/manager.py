@@ -634,7 +634,16 @@ class GateSession:
             new_state = TASK_WAITING_OWNER
         elif task.get("state") in ("done", "failed") and kind in ("asked_for_something", "changed_or_corrected"):
             new_state = "open"
-        self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state)
+        turn_lines = getattr(self, "_turn_event_lines", None) if self._fold_meta is not None else None
+        earlier = (turn_lines or {}).get(int(task["id"])) if self._folds else None
+        if earlier:
+            # Answered again after later messages joined: the first pass's line on this task is
+            # rewritten with the whole message, not written a second time.
+            self.m.store.rewrite_task_event(earlier, kind, line, state=new_state)
+        else:
+            written = self.m.store.task_event(task["id"], kind, line, chat_id=self.record_id, state=new_state)
+            if turn_lines is not None and written:
+                turn_lines[int(task["id"])] = int(written)
         waiting = res.get("waiting_on")
         if waiting in ("owner", "other", "nobody"):
             people = ", ".join(p.get("display") or p.get("key") or "" for p in task.get("participants") or [])
@@ -1641,6 +1650,8 @@ class GateSession:
             # Later messages from the same sender that join this turn before its answer goes out
             # (hold_answer_for_later_messages) are reported back to the inbox through its meta.
             self._fold_meta, self._fold_body, self._folds = meta, body, 0
+            self._fold_task_id = self._turn_resolved_task_id = None
+            self._turn_event_lines = {}
             notify = body
             try:
                 while True:
@@ -1665,6 +1676,9 @@ class GateSession:
     _fold_meta: Optional[Dict[str, Any]] = None   # set only while an inbound turn runs
     _fold_body: str = ""
     _folds: int = 0
+    _fold_task_id: Optional[int] = None           # the task a pass answered again reuses
+    _turn_resolved_task_id: Optional[int] = None  # the task this turn's pass settled on
+    _turn_event_lines: Optional[Dict[int, int]] = None   # task id -> this turn's typed ledger line
 
     async def _inbound_chain(self, body: str, notify: str, sent_before: int) -> None:
         """One inbound turn's steps, in order, each of which may take the message."""
@@ -1837,7 +1851,10 @@ class GateSession:
             chat_id=self.chat_id, source_id=str(fresh.get("message_id") or ""))
         imagememory.schedule(self.m.store, self.record_id, added, self.mode)
         await self._read_chat_context(fresh)
-        t = self.task()
+        # The first pass's task (one it created, or the one it continued) stays this work's task:
+        # the later words go under it, and the next pass resolves to it instead of a new one.
+        self._fold_task_id = self._turn_resolved_task_id or self._fold_task_id
+        t = self.m.store.get_task(int(self._fold_task_id)) if self._fold_task_id else self.task()
         if t is not None:
             self.m.store.task_event(t["id"], "inbound", added, chat_id=self.record_id)
             self._turn_task_id = t["id"]
@@ -5582,8 +5599,17 @@ class GateSessionManager:
         choice = (out.task or "").strip().lower()
 
         chosen: Optional[Dict[str, Any]] = None
+        pinned = getattr(session, "_fold_task_id", None) if getattr(session, "_fold_meta", None) is not None else None
+        if pinned:
+            # Later messages joined this turn and it is being answered again: the task its first
+            # pass already settled on (often one it created) is this work's task. One piece of
+            # work, one task: never a second one beside it.
+            cand = self.store.get_task(int(pinned))
+            if cand and cand["state"] != "closed":
+                chosen = cand
+                choice = ""
         console_task = (session.reply_meta or {}).get("console_task") if session.mode == "console" else None
-        if console_task:
+        if chosen is None and console_task:
             # Typed in a session's view: the message continues that session's task, whatever the router thought.
             cand = self.store.get_task(int(console_task))
             if cand and cand["state"] != "closed":
@@ -5630,6 +5656,8 @@ class GateSessionManager:
 
         if out.task_summary:
             self.store.set_task_summary(chosen["id"], out.task_summary)
+        if getattr(session, "_fold_meta", None) is not None:
+            session._turn_resolved_task_id = int(chosen["id"])   # what a pass answered again reuses
         # Participants: the sender (unless it is the owner) and any named counterpart.
         if not approver:
             self.store.add_participant(chosen["id"], session.person())
