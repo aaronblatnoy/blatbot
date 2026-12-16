@@ -1,0 +1,694 @@
+{
+  "channel": {
+    "inkbox_claude/gate/askcard.py::_edit_tapped -> .telegram.edit_message": {
+      "body": "514641c64cd1b94c9796f2b41583b0f5700335c2754a493545124871d876db1d",
+      "count": 1
+    },
+    "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
+      "body": "683aa55e00bdfc81b8e3b308fe9e1ec9ed6b4c54ca6e6aa2cdec72869115fba1",
+      "count": 2
+    },
+    "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
+      "body": "c4fba97004a7358794cb8016a30ac24e59cbeac1cc019cc955a0e0bb1ab2d2fd",
+      "count": 1
+    },
+    "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
+      "body": "953ae6bbd77fc26ee3b82eae00936c4f5584e3c98c6d71d13c23c6d3e77af6fa",
+      "count": 1
+    },
+    "inkbox_claude/gate/askcard.py::settle -> .telegram.edit_message": {
+      "body": "ba8c8012fd6b677cd82c3e5e994855154594e12474b29fdb698193e202267330",
+      "count": 1
+    },
+    "inkbox_claude/gate/imsgbrief.py::_relabel -> .telegram.edit_message": {
+      "body": "d586a08ed25f516d1e0de9e83f43ddf930e473650b6a3bdc288e52b0fc03a32f",
+      "count": 1
+    },
+    "inkbox_claude/gate/imsgbrief.py::tap -> .telegram.edit_message": {
+      "body": "82080e6147e1c282819f18e6dda129fb70d4a230a5eafb0a791d00f851a2c759",
+      "count": 1
+    },
+    "inkbox_claude/gate/imsgbrief.py::tap -> .telegram.send_message": {
+      "body": "82080e6147e1c282819f18e6dda129fb70d4a230a5eafb0a791d00f851a2c759",
+      "count": 2
+    },
+    "inkbox_claude/gate/ledgerfiles.py::post -> mod.send_document": {
+      "body": "0a2800cde396422934ae2ad3639a10b43b78807665d7987006f13605653263c7",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._edit_owner_message -> .telegram.edit_message": {
+      "body": "bcac950f4a58a48f0390e9df6c76289b760236ffe87c3c371a53e2666fb4f54e",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
+      "body": "21e525c92b5ab26686dbcfd08544e2d7e15b7399ae893c0abfb8ad4f594e1517",
+      "count": 2
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
+      "body": "8f23f42bb48a922ded887e1d8219e570a42d45b0a4e2c83649e9ce015e1a23a2",
+      "count": 2
+    },
+    "inkbox_claude/gate/proofreview.py::_show -> .telegram.edit_buttons": {
+      "body": "89215cb6220ecd14960838b9e33dfd485c83e6ddc44732776938af35c3aaac6d",
+      "count": 1
+    },
+    "inkbox_claude/gate/replystyle.py::tap -> .telegram.edit_message": {
+      "body": "5c82b435aa2f6d8a6061124301908ee3566a69ff14c11b6074259630349d0b3d",
+      "count": 1
+    },
+    "inkbox_claude/gate/settingcard.py::_replace -> .telegram.edit_message": {
+      "body": "c813083474ea6d7d203eefbab5c5068091a53bd7f6398af92c06c0e63ae09a83",
+      "count": 1
+    },
+    "inkbox_claude/gate/stalebuttons.py::_push -> .telegram.edit_message": {
+      "body": "381260487ee22039ae5c0314fc9f296028c3022f2332671b849af58277789b84",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._send_telegram_mode_reply -> telegram.send_message": {
+      "body": "5f355e2b2668433612b6e9ccc6fc22f82c6019afe3f8fe13d32199f7e2095c0e",
+      "count": 1
+    },
+    "inkbox_claude/sessions.py::ContactSession._escalate -> self.send_fn": {
+      "body": "259643ac00036ca7078a6d5f8df56892967d43daf76a69111208d03110dec07e",
+      "count": 2
+    },
+    "inkbox_claude/sessions.py::ContactSession._handoff_to_approver -> self.send_fn": {
+      "body": "f1890b607b06b96886daa0962cc82bd7fd90f96984f91d7bc804d4bb6f5c17e8",
+      "count": 2
+    },
+    "inkbox_claude/sessions.py::ContactSession._reply -> self.send_fn": {
+      "body": "3b2a32ecedcd27e673815fd53c3203e7aca208ff6064b1840fdac3922f47d249",
+      "count": 1
+    },
+    "inkbox_claude/setup_wizard.py::_wait_for_imessage_first_message -> identity.send_imessage": {
+      "body": "9c3f9999fe9263be67d76ed46a81233fea414e9ef2befd803ad566f19f5442b0",
+      "count": 1
+    },
+    "inkbox_claude/tools.py::build_inkbox_mcp_server.inkbox_send_email._run -> _identity().send_email": {
+      "body": "5406462fe5e62a23343a98e0c3b3eef109ebf9eb2f5336f3bf910435e55d2931",
+      "count": 1
+    },
+    "inkbox_claude/tools.py::build_inkbox_mcp_server.inkbox_send_imessage._run -> identity.send_imessage": {
+      "body": "1e83b9ad1e13ec5a1ac4e1c575347467554ce52dcb75ca8de41723227c4827fe",
+      "count": 1
+    },
+    "inkbox_claude/tools.py::build_inkbox_mcp_server.inkbox_send_sms._run -> identity.send_text": {
+      "body": "f6d4dfa5da93c61584d1bc28003b0353617f371ae76a6b2a832cb8598a2082ab",
+      "count": 1
+    },
+    "inkbox_claude/tools.py::build_inkbox_mcp_server.inkbox_send_whatsapp._run -> _wa.require_method(channel method)": {
+      "body": "27deb091353501b4188221be7fe49cd77bcc6824c464b5523f932d55e5e1c55c",
+      "count": 1
+    }
+  },
+  "decisions": {
+    "inkbox_claude/console/api.py::architecture.decide -> <definition>": {
+      "body": "e035d9718463bae46c6c9ac70ccd45d87e918fbbbcf8e948267cedacaef8d354",
+      "count": 1
+    },
+    "inkbox_claude/console/api.py::decide_request -> <definition>": {
+      "body": "b339dccad075658ab6b2b10cf36c1dfe860426eeb870131e3e84224d73e7ebaa",
+      "count": 1
+    },
+    "inkbox_claude/gate/accesscmd.py::match -> <definition>": {
+      "body": "f0d2959aa9f9642c423dcc4100e8ec336d434dba6b3b0f494de3b7f9fca3e7a5",
+      "count": 1
+    },
+    "inkbox_claude/gate/admincmd.py::match -> <definition>": {
+      "body": "6ffbe0b5641fa7491596d95e76eb837d7f4fb81a997e9ac40d3839e5584bb51f",
+      "count": 1
+    },
+    "inkbox_claude/gate/adminphrase.py::translate -> <definition>": {
+      "body": "c2b1e08969d5cf199bd745e3e1fe779ea0c2f6a8cf45035cca4373c16fde80ae",
+      "count": 1
+    },
+    "inkbox_claude/gate/agentmodel.py::decide -> <definition>": {
+      "body": "747c678d03b81744bb2e19d15d2341c46f764ddfe6340bf87eb3176e90da9add",
+      "count": 1
+    },
+    "inkbox_claude/gate/brainoverrides.py::decide -> <definition>": {
+      "body": "601cc5d0cf89e6854592b7865b44c44b4affb4ea77938dfefa156e8e63ac0174",
+      "count": 1
+    },
+    "inkbox_claude/gate/connections.py::capture_chat_secret -> <definition>": {
+      "body": "323c1f2fbc8c3344690d5626a323ea33cecd2dc1ae84dbf59b892600032e5cf6",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::decide -> <definition>": {
+      "body": "57898e4b82efe50547985e3679da0d52d8c40b6913aac525afaacaae1d4bbbd6",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::judge_action -> <definition>": {
+      "body": "f492d5354389952f454a93167faa9b18e411a386a50ed4b521d81ba5823ab561",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::judge_actionable -> <definition>": {
+      "body": "8ba33e0e7cc8c0b7e764046c169b63b1c5d643a7b336adfe003d0534b3bf7d93",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::judge_request -> <definition>": {
+      "body": "0f4d1671f9a92ea8b25ae659c20d37f483188e8bb0f61b47465a9d15e2135dda",
+      "count": 1
+    },
+    "inkbox_claude/gate/devwork.py::match -> <definition>": {
+      "body": "625be567c4ce83c5fe3bffd74f0f49a162e5f8e2075c7f6a8e485188f77aca7c",
+      "count": 1
+    },
+    "inkbox_claude/gate/dream.py::plan -> <definition>": {
+      "body": "653c89b0cd315add9653d8afcd909b767af5f2f64817643b263c1bc0c3466a11",
+      "count": 1
+    },
+    "inkbox_claude/gate/goals.py::decide -> <definition>": {
+      "body": "0dff1d7ae840d18f7ea13b72899b15439f4c7443962198ff8c4bbaf3d30829f9",
+      "count": 1
+    },
+    "inkbox_claude/gate/goalwork.py::decide -> <definition>": {
+      "body": "c2cabc96f8172776f1f37dba8563bb5586344c18a285af0e22ff4bd42984dfc3",
+      "count": 1
+    },
+    "inkbox_claude/gate/goalwork.py::decide_event -> <definition>": {
+      "body": "7a9cea890bf11228fa5af5d45b1dc5a88ad4bb9c13ab16103bd036f494809a90",
+      "count": 1
+    },
+    "inkbox_claude/gate/googleaccounts.py::matcher -> <definition>": {
+      "body": "5cd3e3a392dfe614dd31be1f5eddcf09c93c61afc8f920797225af8277d22f4e",
+      "count": 1
+    },
+    "inkbox_claude/gate/groupnames.py::match -> <definition>": {
+      "body": "e1d74243fefd80a13a46029cc764e9cb44a6bdcc94c7e4e955570237f1fe4e1d",
+      "count": 1
+    },
+    "inkbox_claude/gate/macmessages.py::match_key -> <definition>": {
+      "body": "e48b8600e59f5c71cbb4e3e3a84347db18ca89bb7cd3c4b56511af9d3bb8bd80",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._burst_target -> <definition>": {
+      "body": "134a4f4fd59d695d1deaea6f62ab1f6283ef4ab53139f64248457bd5fe39065e",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._handle_inbound -> <definition>": {
+      "body": "2793e907b64f71fa8cbcb1936cb22545f5815bc7649531f67a138ba7b7c6ea3f",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._maybe_stop_running -> <definition>": {
+      "body": "b380bf85861cf6375b07bdc34e793df17e2475b857dbb152efce39e462c9e9cf",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
+      "body": "0a2190032bd00e008522dbc445e0c9cbb4fffa85cc2e11a492c5e846fcb576fb",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
+      "body": "1e4b07de92418740f852e78cbb6f46f69241590d50800141b2f919014d5859b5",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._decide_held_message -> <definition>": {
+      "body": "a5624cfb83990f71598d856057b93c85576b27e80bb8fc1606e3f770f2a221c4",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
+      "body": "6c0c9a8173776dc298c82ea8417ad041063b264af60221ca360f29f5a3c21128",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
+      "body": "1bae44a5808d7e3433eaa3e38d799fe6838b6b023207e35d2d5f7d65b4bce83d",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager.handle_followup_phrase -> <definition>": {
+      "body": "053c8c5ed01b01715ecac2058ee6c3d038856e1cec669f26a4841dcf8c1dd3c8",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager.handle_task_command -> <definition>": {
+      "body": "ac0c5a78f4561fa484e401378157b4bbb36bd4991874470d275879bfb3be898e",
+      "count": 1
+    },
+    "inkbox_claude/gate/ownerdeferral.py::decide -> <definition>": {
+      "body": "c8f6d704f1bdfd3e3004fd5dab8fc6705bc2ebe0bda13a6c22d8fba562740fb1",
+      "count": 1
+    },
+    "inkbox_claude/gate/permhook.py::decide -> <definition>": {
+      "body": "ad09049d55a90db639493dc7cbfee1fff6289660a33ef34e69eca2e8062c8cf2",
+      "count": 1
+    },
+    "inkbox_claude/gate/permhook.py::decide_step -> <definition>": {
+      "body": "46f177e11e5b3322b607ce5e6544138f963b8fbdc9d1f5804c3a905e90dcf7db",
+      "count": 1
+    },
+    "inkbox_claude/gate/permhook.py::decide_unjudged -> <definition>": {
+      "body": "6219eb7b70ea26de08bd21d1d812b3ea7d9b0fef52519b5175d683458a3b3530",
+      "count": 1
+    },
+    "inkbox_claude/gate/personkeys.py::plan -> <definition>": {
+      "body": "5a813bd3c4643a6421936b053a688b856b2e563abe8dc91795762b497c88c879",
+      "count": 1
+    },
+    "inkbox_claude/gate/proofreview.py::decide -> <definition>": {
+      "body": "045daa05ecfc8898cc1fb715463fc70504f0b781011b959c05d16243d736a030",
+      "count": 1
+    },
+    "inkbox_claude/gate/replay/worker.py::instrument.decided -> <definition>": {
+      "body": "595b2695794a900031e43531f192caeacb1660dfe3ab278c5e7ef18a22b945ed",
+      "count": 1
+    },
+    "inkbox_claude/gate/reporesolve.py::decide -> <definition>": {
+      "body": "c7477d3c71dbebe2467f4f7db0e43c15ffa218c8d83ef260fc5a6571ea9861ef",
+      "count": 1
+    },
+    "inkbox_claude/gate/rolework.py::plan -> <definition>": {
+      "body": "2115ecb3584a230c5459d04a7996ead9607aee78b8f56a291e3f3e106a3dbc73",
+      "count": 1
+    },
+    "inkbox_claude/gate/router.py::Router.judge_group_reply_fallback -> <definition>": {
+      "body": "20b285e7e1f048d5459be959a4a55b27da4c06ef7499d2192be0fdd4c0395681",
+      "count": 1
+    },
+    "inkbox_claude/gate/router.py::Router.judge_needs_action -> <definition>": {
+      "body": "0475b40f05c74f59265152afb26ff716efd49946593bafd6618bf8d6536b68d9",
+      "count": 1
+    },
+    "inkbox_claude/gate/runstatus.py::answer -> <definition>": {
+      "body": "3bf6cc85722aa00c14776d06b66d103093aaafcbf41265289b2e82051b00de64",
+      "count": 1
+    },
+    "inkbox_claude/gate/runstatus.py::matches -> <definition>": {
+      "body": "9634dc0e3c94cc8322966bd1a83cbc60745155b3885e2e47b7de5d488842c1b1",
+      "count": 1
+    },
+    "inkbox_claude/gate/schedcmd.py::match_fixed_phrase -> <definition>": {
+      "body": "5f3111c55cf87ee4529b60449a5fb9eea5af1d6713cd6d43d82fd4a475417925",
+      "count": 1
+    },
+    "inkbox_claude/gate/schedules.py::ScheduleService.decide -> <definition>": {
+      "body": "ba88ad439dd45b6a1ad6fc8347c50010d7524973042c2c467deb470ab61bc7a7",
+      "count": 1
+    },
+    "inkbox_claude/gate/schedules.py::ScheduleService.decide_proposal -> <definition>": {
+      "body": "dd376485d749cbd91c87a3b9656026cc213f3ed61c2c4a187af1ae0e463d9155",
+      "count": 1
+    },
+    "inkbox_claude/gate/schoolwork.py::answer -> <definition>": {
+      "body": "4dc2242307e4cbefb9c276ebd0ab991269f286fdd130fa13be2c8e223c1e09ad",
+      "count": 1
+    },
+    "inkbox_claude/gate/scopes.py::match_tools -> <definition>": {
+      "body": "8ab4918363d527bfb685dfde450219478e25008112d9d98ac49e4a7bd4d446af",
+      "count": 1
+    },
+    "inkbox_claude/gate/sessionloop.py::_decide_acted -> <definition>": {
+      "body": "d2e4a1e5a3e1ef41973c1951fa50d0f48250dd4d56895063297dab79aa8e7f01",
+      "count": 1
+    },
+    "inkbox_claude/gate/sessionloop.py::_decide_failed -> <definition>": {
+      "body": "d9ec97aff7bef7ef4cd21d55c79521c9ddd177210399f91274185d282ec3d192",
+      "count": 1
+    },
+    "inkbox_claude/gate/sessionloop.py::_decide_proof -> <definition>": {
+      "body": "cd88cb46d7a7ce97e787c31706eb2a8284fdbf58d97622a826c6ff2381be569b",
+      "count": 1
+    },
+    "inkbox_claude/gate/settingcard.py::match -> <definition>": {
+      "body": "b3142d9d8ad7b0e124e5892b972f7df2aeadfb8edc02ec9327fc78dee25dc11f",
+      "count": 1
+    },
+    "inkbox_claude/gate/settingcard.py::translate -> <definition>": {
+      "body": "49d4002d70e2abd96abbe6a2d72e25ef1dbd8d85b10ff5f25ac273337256c15e",
+      "count": 1
+    },
+    "inkbox_claude/gate/stalebuttons.py::settle_offers.match -> <definition>": {
+      "body": "130398b9c647ad740ef2db93a53fa45b75e58ff0602af5c6421cd9b18e210044",
+      "count": 1
+    },
+    "inkbox_claude/gate/steplimit.py::decide -> <definition>": {
+      "body": "4c5a343f3d61a91a48121daf76b91a1a22051695231f9bab79eb06d65a0ef9ec",
+      "count": 1
+    },
+    "inkbox_claude/gate/suggestions.py::decide -> <definition>": {
+      "body": "6a49124495f6f53c67548083480891a7e119c9a272ae911a8aab23f5dd198782",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_action -> <definition>": {
+      "body": "f63db6fa713092f44a4006f0c329247bbb42923f12d912f95bd6b877f1886a65",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_actionable -> <definition>": {
+      "body": "47442945a919d539446df502bf0292f554368fac2a5f97e409cfbb35b0facc49",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_answers -> <definition>": {
+      "body": "549f8cf92a87f5410fa8f3262b88601fa51d076b1721e88a8cae639f57b17346",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_carried_step -> <definition>": {
+      "body": "08413982cb1090d00e8f04fdf5e38bce97da726fc23b652d011847cdd532fa5f",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_complexity -> <definition>": {
+      "body": "4380c6054c203fccef22a79d592b28cf7560dd56c53ec402f72f8c186b5f32e2",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_event -> <definition>": {
+      "body": "aa4276d6d686ecc153d3358a33b0be3c725a82a3d7167dacb0787526908894f5",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_grounded -> <definition>": {
+      "body": "50fb677f7110b4ff05830ee78cfba7cc1bbb55cc2994020ba9b110bf2c67fbfa",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_group_reply -> <definition>": {
+      "body": "7dbdb70eb1ce37dbd09d260d774a43af053c60f5635cd80f089fe0af5a6bc3b4",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_ledger_tree -> <definition>": {
+      "body": "5121bf1305a04124b31ad102ed49fcf02cec041d15e6abbb7bf1dffaa8f64ea5",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_proof_feedback -> <definition>": {
+      "body": "7bee550fc42869a1d5e20f73a45dc761d8137c3d6add31189fd10be04533d138",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_reply -> <definition>": {
+      "body": "f620c45f27abdc458aeb312352c4a107acd1c6ad03f04d797d83b0942bbd311a",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes -> <definition>": {
+      "body": "d41e2e2682f3d6f1c3f61239f8d52287528c54d2d825e2165bcbb45dc6ba2fb9",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes_tree -> <definition>": {
+      "body": "dcb84c2fb8dae0ec128a637ec8e2c167f3a5f36591e76d68435db4d31a0f6e6d",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_steer_or_parallel -> <definition>": {
+      "body": "46d60e02bb8ae2eeaa6c9ac23ced9ea1a08d41f0c9e90c2ef13d6328af7f31b5",
+      "count": 1
+    },
+    "inkbox_claude/gate/taskpick.py::TaskPicker.judge_vault_tree -> <definition>": {
+      "body": "c45fdcfbf9e608bb51a29be256f56286e907bf51aaf9ba6d2982e679234e75e0",
+      "count": 1
+    },
+    "inkbox_claude/gate/tgphoto.py::decide -> <definition>": {
+      "body": "297a76d98a40449cc59c3be3f5b86399d98fac505ccc960ecd33d72e890d2ca1",
+      "count": 1
+    },
+    "inkbox_claude/gate/tickbox.py::matches -> <definition>": {
+      "body": "8dba4e0e52da7eadc04763e40c76ba1231d7c1ef33f8d933432ffbed71d669c6",
+      "count": 1
+    },
+    "inkbox_claude/gate/todos.py::parse_chat -> <definition>": {
+      "body": "1630f9da89291750b48a293808f988ed2c507aa9e3f43b417d9e7232b47d7e33",
+      "count": 1
+    },
+    "inkbox_claude/gate/todos.py::plan -> <definition>": {
+      "body": "0597aec8ed02d339ebd760125785e254360b1068b71ef8a15592ac2d1dd04cf9",
+      "count": 1
+    },
+    "inkbox_claude/gate/understand.py::decide -> <definition>": {
+      "body": "eb44ffdd6253d9baed402ea8baeca340321fe4ca7ee63614e6d37b649254c7bc",
+      "count": 1
+    },
+    "inkbox_claude/gate/understand.py::protocol -> <definition>": {
+      "body": "0ac88be7132f3a6da1022bcab52d7f8787f7d9a85d1e7169b984c202345e3c4b",
+      "count": 1
+    },
+    "inkbox_claude/gate/workscope.py::decide -> <definition>": {
+      "body": "3372932cd57b1a493bcf990f6684f489c864c003712714cac34725245ccc6105",
+      "count": 1
+    },
+    "inkbox_claude/webhook_providers/base.py::WebhookProvider.matches -> <definition>": {
+      "body": "b9413b2b4727f2c020822b7e59a5921e5f824a82c83916c98c7d56ff4d5119ea",
+      "count": 1
+    },
+    "inkbox_claude/webhook_providers/base.py::match_provider -> <definition>": {
+      "body": "12b0aa3b469b52637d49e4daf82e9889b190982b272af4dca4390f7c3a3ceb48",
+      "count": 1
+    }
+  },
+  "inbound": {
+    "inkbox_claude/gate/askcard.py::tap -> _tap": {
+      "body": "e3ae6157ce6fb759f6d969caa577f46fd4a5c97b3fd1f2d949a6b8df9bfa7b61",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.handle_inbound -> self._handle_inbound": {
+      "body": "45dd2333398e4f56cf8419b53bd1c2bcf70ff4064dd6ac8eb9702fde7a0055e1",
+      "count": 1
+    },
+    "inkbox_claude/gate/ownerdelivery.py::tap -> session.handle_inbound": {
+      "body": "d29a8b3671ec46f3a1efd2e65de1b40c26a7d88ee4447303bf0415cdb3d1e787",
+      "count": 1
+    },
+    "inkbox_claude/gate/replay/worker.py::play -> session.handle_inbound": {
+      "body": "ad67e6d0304ca8a205d36ded09089c88bdbd4be4462c1d9c3194c8e2cf43547c",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._handle_call_ws -> session.handle_inbound": {
+      "body": "b88a9c31c36167fc49a7fba14c12f07f4c259d43f51372e4d8ec6cd68319e7e5",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._inbox_external_event -> self._run_a2a_turn": {
+      "body": "0322e7c35c15786eab382e70c2002ff665d9a97f72c895bfacff6db4051d9bc4",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._inbox_external_event -> self._run_external_turn": {
+      "body": "0322e7c35c15786eab382e70c2002ff665d9a97f72c895bfacff6db4051d9bc4",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._inbox_or_direct -> self.sessions.get().handle_inbound": {
+      "body": "6a8f04fdb4d4d26ca675f218c289bf7d585dffc91962f3a2a4243d8847967b82",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._on_external_event -> self._run_external_turn": {
+      "body": "ec40d1e5951666bda6c52495bff8affadce69700473a46d89a2af3a8252bfbd4",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._on_imessage_reaction_received -> self.sessions.get().handle_inbound": {
+      "body": "259fd62814c9bb312998a437016d3d42dbb39bd386f60ccd42254e1ae39d598d",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._on_imessage_received -> self._on_imessage_received_once": {
+      "body": "5b86b2e874c37504cbe60b0c85792fe2594784bd548c405f3fc7205b353f45d7",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._on_text_received -> self._on_text_received_once": {
+      "body": "c98e661210885315596f903eec0d36e096f9b301f1faecd80ebc30e2e6fd21ad",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._run_sent_a2a_update -> session.handle_inbound": {
+      "body": "dc68aaa6948b0529a826ea118e4d7688ff69e8f592c3b54880ccc4022fcdee46",
+      "count": 2
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_dispatch -> session.handle_inbound": {
+      "body": "5097b9d9f71a886c1ab95c2578ad59c0f970cf45808a354314bc80321fd0c295",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_group_maybe -> self._telegram_dispatch": {
+      "body": "4940befe694ea8a9b9de554babaece6f3c14a2bef1b50c6aebc21998a86d6016",
+      "count": 2
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_read_then_route -> self._telegram_route": {
+      "body": "a173bc88cd6388962c76a1f2a1640a481a5be717f938eda0221f4843850a7088",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_route -> self._telegram_dispatch": {
+      "body": "733a4302cc3e10fa24e1acc43b7357e0736cf8ba881ef9f35b28ec5e7ac7913a",
+      "count": 2
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.alwaysrules.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.askcard.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.followbuttons.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.imsgbrief.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.limithold.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.ownerdelivery.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.proofreview.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.replystyle.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.settingcard.tap": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> self._telegram_route": {
+      "body": "45388d8e8fad787a55a7635c27a1abb1dea7b3977cc3c0fd05ca82f9d726eff6",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._track_a2a_job -> self._run_a2a_turn": {
+      "body": "e07cbbb4a04f1bc094ab34a70765ab178b2d41e315cf5ddff6772fb0bd6f9aef",
+      "count": 1
+    },
+    "inkbox_claude/whatsapp.py::receive -> _receive_once": {
+      "body": "0e1f00d25b8b4e869cdc4a0191ca58ae49f6a790263685ecde061ad7c551ebd2",
+      "count": 1
+    }
+  },
+  "old": {
+    "inkbox_claude/gate/carry.py::confirm -> picker.judge_carried_step": {
+      "body": "efd72e4d42dee4d576f2cde5ad4b3f73d35e57c708084fd2b6a66302f40f76ad",
+      "count": 1
+    },
+    "inkbox_claude/gate/claudeledger.py::ingest -> judge_fn": {
+      "body": "27dda3f2db65097659f2aa8ddf9b525287add9a466c2f1950ffc72a4f921e7a0",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::_act_instead -> judge_request": {
+      "body": "6057153e8b0a9bb5c2843fe88536088ea34a337670f0c7d5d0484076edb1db5f",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::finalize -> s.m.router.route": {
+      "body": "ab08d76f59bdf9b109d36b1b41f128d0ca5f9e237849b4b834590444f39dd85c",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::judge_action -> s.m.task_picker.judge_action": {
+      "body": "f492d5354389952f454a93167faa9b18e411a386a50ed4b521d81ba5823ab561",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::write_reply -> picker.judge_reply": {
+      "body": "d0dfd8f3c86e0d9d790582909dc328ae0819f4d8c6494f000a9f99a646c63807",
+      "count": 1
+    },
+    "inkbox_claude/gate/decidegraph.py::write_reply -> s.m.router.route": {
+      "body": "d0dfd8f3c86e0d9d790582909dc328ae0819f4d8c6494f000a9f99a646c63807",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._grounding_rewrite -> self.m.router.route": {
+      "body": "b3303c22f0ad825845c0e334a01575e293238993b416d82a50ab57c826b39da8",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._group_plain_talk -> self.m.router.plain_talk": {
+      "body": "d0556301e49b150dbf69477b66dd002a4df4bf0754f2bbcd380fcedae7882663",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._owner_scopes -> picker.judge_scopes_tree": {
+      "body": "42ce4dda22b25b4a3cf70bd868877e8484b3c0fcef22e7ec174be71f7eaf213a",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._plan_query_safely -> self.m.router.plan_query": {
+      "body": "71af55b49dc114829702636b08abf4ae9f686bae9148d7cfa5d936db03692419",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
+      "body": "0a2190032bd00e008522dbc445e0c9cbb4fffa85cc2e11a492c5e846fcb576fb",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {
+      "body": "1e4b07de92418740f852e78cbb6f46f69241590d50800141b2f919014d5859b5",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.decide -> picker.judge_action": {
+      "body": "1e4b07de92418740f852e78cbb6f46f69241590d50800141b2f919014d5859b5",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.decide -> self.m.router.route": {
+      "body": "1e4b07de92418740f852e78cbb6f46f69241590d50800141b2f919014d5859b5",
+      "count": 3
+    },
+    "inkbox_claude/gate/manager.py::GateSession.ground_reply -> picker.judge_grounded": {
+      "body": "bb920c0ad866ec0428149f6e532eb3ae0bb7ddc8be688ee50f74d9aef98083d3",
+      "count": 2
+    },
+    "inkbox_claude/gate/manager.py::GateSession.indexed_task_memory -> picker.judge_ledger_tree": {
+      "body": "fdeda7b2bdf1050e708bb344f626b6c573cbb67a6bfa6e28fb4af8c0b7292f58",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.jev_action -> picker.judge_action": {
+      "body": "461f62a70cb8ff007777a2339b5b221e7ccb4004b0014fedddf4b728a0134a52",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.jev_event -> picker.judge_event": {
+      "body": "a876fa96d8d6d92117cac296c69c3c915a206a8ba349690c07b1a3ae2851d01f",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.jev_knowledge -> picker.judge_vault_tree": {
+      "body": "8e0235964dd2050dde12b46375487c4e171815243339f9c2cfd937e91a34b0b2",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.jev_scopes -> picker.judge_scopes": {
+      "body": "40dccf452b3e60ce6ca3d683f43a097f652b6da8853e114f34e0d758258f4c92",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.jev_scopes -> picker.judge_scopes_tree": {
+      "body": "40dccf452b3e60ce6ca3d683f43a097f652b6da8853e114f34e0d758258f4c92",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.phrase_result_for_call -> self.m.router.route": {
+      "body": "8d224bcf56d39465efb58cc6a3b46e910de0901597ab5193546fd0c3bc6e3492",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_action": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_actionable": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_complexity": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_event": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_ledger_tree": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_scopes_tree": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_steer_or_parallel": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.run_preflight -> picker.judge_vault_tree": {
+      "body": "719f69eed4b0c49215c37e6adb6f9d728309ad011a322eb854a5a56554c69741",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSession.voice_consult -> self.m.router.route": {
+      "body": "4599313404890220d52f6bf5a2131be3b02b964d0397602239e97f0ae4d55951",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._findings_answer_the_goal -> picker.judge_grounded": {
+      "body": "9517d7fded603345c7bd85b64acabf7c55677b3e484aa819ab3ebaad676e0085",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._judge_answers -> picker.judge_answers": {
+      "body": "74fd5c07b572e7280ffa3f0c53c1951da0f0b575dc411981b0d9acda72af0388",
+      "count": 1
+    },
+    "inkbox_claude/gate/manager.py::GateSessionManager._pick_model -> picker.judge_complexity": {
+      "body": "724b2100cafb60894f03f41235d3aa45f66ebeec9f750ee8c949fdb6d7e8eceb",
+      "count": 1
+    },
+    "inkbox_claude/gate/proofreview.py::_answers -> picker.judge_answers": {
+      "body": "1f535e2c2c22826fd9c23b11989008f0660354e39ab0dfe8c85e7bbaf4ce14c1",
+      "count": 1
+    },
+    "inkbox_claude/gateway.py::InkboxGateway._telegram_group_maybe -> picker.judge_group_reply": {
+      "body": "4940befe694ea8a9b9de554babaece6f3c14a2bef1b50c6aebc21998a86d6016",
+      "count": 1
+    }
+  }
+}
