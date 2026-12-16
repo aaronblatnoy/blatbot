@@ -892,7 +892,7 @@ async def on_items(manager: Any, entries: List[Dict[str, Any]], *,
         if not fresh:
             return {"outcome": "quiet", "sent": [], "note": "every item's family is not wanted"}
         blocks = event_blocks(manager, fresh, now)
-        items, quiet, errors = await answer(model or ask_model, SYSTEM + EVENT_NOTE, render(blocks, now),
+        items, quiet, errors = await ask_structured(model or ask_model, SYSTEM + EVENT_NOTE, render(blocks, now),
                                             where="arriving items")
         direct = {e["ref"] for e in fresh if e["facts"]["asks_owner_directly"]}
         for item in items:
@@ -1235,7 +1235,7 @@ def parse(raw: str) -> Tuple[List[Dict[str, Any]], str]:
     return items, (quiet if not errors else "the answer broke the schema: " + "; ".join(errors[:4]))
 
 
-async def answer(model: Callable[[str, str], Awaitable[str]], system: str, prompt: str,
+async def ask_structured(model: Callable[[str, str], Awaitable[str]], system: str, prompt: str,
                  where: str = "suggest") -> Tuple[List[Dict[str, Any]], str, List[str]]:
     """Ask the model and hold its answer to the structure: one repair attempt with what broke it; after that
     nothing is offered and the failure is logged. ([offers], quiet_reason, errors left)."""
@@ -1368,7 +1368,7 @@ async def think(manager: Any, now: float, model: Optional[Callable[[str, str], A
     async def keep_raw(system: str, prompt: str) -> str:
         seen.append(await (model or ask_model)(system, prompt))
         return seen[-1]
-    items, out["quiet_reason"], _ = await answer(keep_raw, SYSTEM, out["context"], where="sweep")
+    items, out["quiet_reason"], _ = await ask_structured(keep_raw, SYSTEM, out["context"], where="sweep")
     out["raw"] = seen[-1] if seen else ""
     out["kept"], out["dropped"] = screen(store, items, blocks, now)
     if not out["kept"] and not out["quiet_reason"]:
