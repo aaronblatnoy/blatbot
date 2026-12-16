@@ -45,6 +45,7 @@ from . import hosttools, imagetool, mcphttp
 from . import savedtexts as _savedtexts
 from . import tgphoto as _tgphoto
 from . import proofreview as _proofreview
+from . import waitfor as _waitfor
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -109,6 +110,7 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.", "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
+    _waitfor.TOOL: {"description": _waitfor.DESCRIPTION, "schema": _waitfor.SCHEMA},
     _proofreview.COMMENT_TOOL: {"description": _proofreview.COMMENT_DESCRIPTION, "schema": _proofreview.COMMENT_SCHEMA},
     "mcp__host__host_status": {"description": hosttools.DESCRIPTION, "schema": hosttools.SCHEMA},
     "mcp__host__render_image": {"description": imagetool.DESCRIPTION, "schema": imagetool.SCHEMA},
@@ -456,6 +458,8 @@ class ToolBox:
             return hosttools.set_followup(args, self._manager, self._request)
         if name == "mcp__host__cancel_followup":
             return hosttools.cancel_followup(args, self._manager, self._request)
+        if name == _waitfor.TOOL:
+            return _waitfor.run_tool(args, self._manager, self._request)
         if name == _proofreview.COMMENT_TOOL:
             return await _proofreview.run_comment(args, self._manager, self._request)
         if name == "mcp__playwright__browser_search":
@@ -1123,7 +1127,8 @@ class JevAgent:
         # (gate/outcomes.py) is not offered to it, so its result is delivered as before.
         allowed = [t for t in tools_for(req.scopes) if t not in OUTCOME_TOOLS]
         if req.schedule_id:
-            allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__request_access")]
+            allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup",
+                                                       _waitfor.TOOL, "mcp__host__request_access")]
         if (req.status or {}).get("followup_id"):
             allowed = [t for t in allowed if t != "mcp__host__request_access"]
         from . import artifactguard

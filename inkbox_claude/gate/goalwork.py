@@ -632,6 +632,7 @@ def read_replies(manager: Any, g: Dict[str, Any], acts: List[Dict[str, Any]], no
 # -- what a goal's event may do ---------------------------------------------------------------------
 
 _BLOCKED_HOST = ("mcp__host__request_access", "mcp__host__set_followup", "mcp__host__cancel_followup",
+                 "mcp__host__wait_for",
                  "mcp__host__claude_session_send", "mcp__host__claude_session_read", "mcp__host__change_mac_work",
                  "mcp__host__get_mac_work", "mcp__host__mac_files", "mcp__host__mac_messages",
                  "mcp__host__texts_brief")
