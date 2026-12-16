@@ -400,8 +400,11 @@ def speaker_from_meta(chat_id: str, meta_json: Any) -> str:
 
 
 def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optional[float] = None,
-            message_id: Optional[int] = None, assistant_name: str = "", speaker: str = "") -> Dict[str, Any]:
-    """One stored message as the request body Graphiti's POST /messages takes."""
+            message_id: Optional[int] = None, assistant_name: str = "", speaker: str = "",
+            note: str = "") -> Dict[str, Any]:
+    """One stored message as the request body Graphiti's POST /messages takes. `note` is what the message was for
+    (an approval card waiting on his answer, a proof, to whom a thing went): it goes in the source description, never
+    into the words."""
     role_type = {"inbound": "user", "outbound": "assistant"}.get(kind, "system")
     name = assistant_name or os.getenv("ASSISTANT_NAME") or _ASSISTANT
     owner = os.getenv("OWNER_NAME") or "the owner"
@@ -425,6 +428,7 @@ def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Opti
         "content": body, "role_type": role_type, "role": role, "timestamp": ts,
         "name": f"msg-{message_id}" if message_id else f"msg-{int(time.time() * 1000)}",
         "source_description": f"{name} conversation, {where}" + (f", over {mode}" if mode else "")
+                              + ("; " + " ".join(str(note).split())[:400] if note else "")
                               + "; " + brainaccess.label_text(f"chat:{chat_id}"),
     }]}
 
@@ -456,6 +460,9 @@ def _ensure_worker() -> None:
 # graph's extractor read them as facts, some about the person being talked to. They are kept
 # in the history (the window and the ledger still show them) but never become memory.
 CHATTER_ROLES = ("ack",)
+# What the assistant sent on purpose and keeps as an episode whatever its wording (gate/sentbrain.py): an ask or an approval
+# card he was sent, a proof's review. Its words look like chatter ("#12 yes / no") but it is a thing that was sent to him.
+KEPT_ROLES = ("card",)
 _CHATTER_RE = re.compile(
     r"#\d+\s*(?:yes|no)\b"                        # an approval handle: "#12 yes / no"
     r"|^\s*needs your yes\b"                       # "Needs your yes (#3)"
@@ -469,32 +476,38 @@ def is_chatter(text: Any, role: Any = "") -> bool:
     """True for the assistant's own asks, hints and acks (see CHATTER_ROLES / _CHATTER_RE)."""
     if str(role or "").strip().lower() in CHATTER_ROLES:
         return True
+    if str(role or "").strip().lower() in KEPT_ROLES:
+        return False
     return bool(_CHATTER_RE.search(str(text or "")))
 
 
 def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optional[float] = None,
-           message_id: Optional[int] = None, speaker: str = "", role: str = "") -> None:
+           message_id: Optional[int] = None, speaker: str = "", role: str = "", note: str = "") -> bool:
     """Hand one stored message to the graph. Returns at once; never raises. The assistant's
-    own asks, hints and acks are not remembered (is_chatter)."""
+    own asks, hints and acks are not remembered (is_chatter), except a card kept on purpose (KEPT_ROLES).
+    True when it was handed over (queued)."""
     if _team_brain() or not enabled() or not str(text or "").strip():
-        return
+        return False
     if kind == "outbound" and is_chatter(text, role):
-        return
+        return False
     if _local():
         try:
             from . import localmem
-            ep = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker)["messages"][0]
+            ep = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note)["messages"][0]
             localmem.add(chat_id, kind, ep["role"], ep["content"], created_at, message_id)
+            return True
         except Exception as exc:  # noqa: BLE001 - memory must never take the gate down
             _log_error("write", exc)
-        return
+        return False
     try:
-        _queue.put_nowait(episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker))
+        _queue.put_nowait(episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note))
         _ensure_worker()
+        return True
     except queue.Full:
         _log_error("write", RuntimeError("queue full"))
     except Exception as exc:  # noqa: BLE001
         _log_error("write", exc)
+    return False
 
 
 def write_now(payload: Dict[str, Any]) -> bool:
