@@ -365,8 +365,12 @@ def test_a_proof_send_must_say_what_approve_will_do(mac, monkeypatch, capsys):
     code, out = hook(monkeypatch, "pre", dict(base, tool_input={"command": send_cmd}), capsys)
     got = json.loads(out.out)["hookSpecificOutput"]
     assert got["permissionDecision"] == "deny" and "--on-approve" in got["permissionDecisionReason"]
-    for ok in (send_cmd.replace("send.sh ", "send.sh --on-approve 'merge the pull request and deploy' "),
-               send_cmd.replace("send.sh ", "send.sh --live "), "cat ~/proof-shots/send.sh",
+    origin = f"--session-id {SID} --session-host laptop "        # every proof also names its session (test_proof_origin.py)
+    assert "--on-approve" in json.loads(hook(monkeypatch, "pre", dict(base, tool_input={
+        "command": send_cmd.replace("send.sh ", "send.sh " + origin)}), capsys)[1].out)["hookSpecificOutput"][
+        "permissionDecisionReason"]
+    for ok in (send_cmd.replace("send.sh ", "send.sh " + origin + "--on-approve 'merge the pull request and deploy' "),
+               send_cmd.replace("send.sh ", "send.sh " + origin + "--live "), "cat ~/proof-shots/send.sh",
                "scp send.sh server:proof-shots/", "python localproof.py --reviews"):
         assert hook(monkeypatch, "pre", dict(base, tool_input={"command": ok}), capsys)[1].out == "", ok
 
