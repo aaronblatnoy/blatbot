@@ -396,9 +396,11 @@ def decision_matches(o: Dict[str, Any], arg: Any) -> Result:
 
 
 def _parts(text: Any) -> List[str]:
-    """A card's parts as he sees them: its visible words, split at blank lines (formatting marks left out)."""
-    plain = re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", str(text or ""))
-    return [p.strip() for p in re.split(r"\n\s*\n", plain) if p.strip()]
+    """A card's parts as he sees them: its visible lines (the card contract lays one part per line, with no blank
+    lines between them; formatting marks left out). The packed card data a held card carries is not a part."""
+    plain = re.sub(r"\ue0f1[^\ue0f2]*\ue0f2", "", str(text or ""))
+    plain = re.sub(r"[\ue000-\uf8ff]|</?[biuq]>|</?blockquote[^>]*>", "", plain)
+    return [p.strip() for p in plain.split("\n") if p.strip()]
 
 
 def card_layout(o: Dict[str, Any], arg: Any) -> Result:
