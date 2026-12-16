@@ -513,7 +513,17 @@ async def _closed(manager: Any, token: str, n: int, *, how: str, event_id: Any, 
             item["owed"] = False
             store.set_outbox_meta(int(rid), meta)
     words = " ".join(note.split())
-    await tell(manager, token, f"live:{n}", f"Live: {words}" if words else "Live.")
+    head = _done_word(store, token)
+    await tell(manager, token, f"live:{n}", f"{head}: {words}" if words else f"{head}.")
+
+
+def _done_word(store: Any, token: str) -> str:
+    """The one word he is told when an Approve is done: Live for code, Sent or Saved as a draft for an email."""
+    from . import proofreview
+    action = (proofreview.record_of(store, token) or {}).get("action") or {}
+    if action.get("kind") == "email":
+        return "Saved as a draft" if action.get("does") == "draft" else "Sent"
+    return "Live"
 
 
 async def _decide_failed(manager: Any, ev: Dict[str, Any], event: Dict[str, Any]) -> str:
@@ -601,7 +611,8 @@ async def run_owed(manager: Any, row: Dict[str, Any], token: str, n: int) -> str
         arm_owed(store, token, n)
         store.finish_followup(int(row["id"]), "Reminded the session once more.")
         return "done"
-    await tell(manager, token, f"stuck:{n}", "Approved, not live yet: the session has not reported it done.")
+    word = {"Sent": "sent", "Saved as a draft": "saved"}.get(_done_word(store, token), "live")
+    await tell(manager, token, f"stuck:{n}", f"Approved, not {word} yet: the session has not reported it done.")
     store.finish_followup(int(row["id"]), "Told him it is stuck.")
     return "done"
 

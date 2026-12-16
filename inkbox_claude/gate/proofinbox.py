@@ -106,7 +106,45 @@ EVENTS = {"post": "PostToolUse", "prompt": "UserPromptSubmit", "stop": "Stop"}
 STATE_IT = ("Say what his Approve will do with this proof, so the card under it names it: add "
             "--on-approve \"<exactly what Approve ships: e.g. merge PR #12 and deploy>\" when the work is not live yet, "
             "or --live when what it shows is already live (send.sh / send-video.sh take both before the file).")
-AT_REST = ("idle", "waiting")   # no turn running ("waiting": its turn ended with background work still going)
+AT_REST = ("idle", "waiting")
+# What Approve does, as fields (2026-12-15, the owner: "similar logic should apply for emails btw"). When the switch
+# is on (a file `require-fields` in the inbox folder, or PROOF_INBOX_REQUIRE_FIELDS=1; turned on once the gateway and
+# the server's scripts take the fields), a proof of an unsent email must carry the email as fields, and a proof of code
+# that is not shipped must carry the code change as fields.
+_EMAIL_WORDS = re.compile(r"^\s*draft\b|\bdraft (?:to|of|reply|email)\b|\b(?:e-?mail|reply) to\b|"
+                          r"\bsend (?:the|this|my|his) (?:e-?mail|reply|draft)\b", re.I)
+_CODE_WORDS = re.compile(r"\b(?:merge|deploy|pull request|PR\s*#?\d+)\b", re.I)
+EMAIL_IT = ("This proof shows an email that has not gone out: carry it as fields, so his Approve is his yes for that "
+            "exact email: --email-to <address> (once each; --email-cc and --email-bcc too), --email-subject "
+            "\"<subject>\", --email-body-file <a file holding the exact body>, --email-does send|draft, and where known "
+            "--email-from <mailbox> --email-thread <thread> --email-reply-to <message id> --email-draft <draft id> "
+            "--email-attach <name>. A changed draft is a new proof with --fixes <the earlier review id>.")
+CODE_IT = ("This proof shows code that is not shipped: name it as fields: --repo <owner/name> --pr <number> (or "
+           "--commit <sha>) --ships merge,deploy (or merge, or deploy), and --branch <branch> --commit <head commit> "
+           "where known.")
+
+
+def fields_required() -> bool:
+    if (os.environ.get("PROOF_INBOX_REQUIRE_FIELDS") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    return (inbox_dir() / "require-fields").exists()
+
+
+def _missing_fields(args: List[str]) -> List[str]:
+    """What a proof send must add when the switch is on: the email's fields for an unsent email, the code change's
+    for unshipped code."""
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("--")}
+    media = next((i for i, a in enumerate(args) if _MEDIA.search(a)), -1)
+    caption = next((a for a in args[media + 1:] if not a.startswith("--")), "") if media >= 0 else ""
+    words = " ".join([caption] + _flag(args, "--on-approve"))
+    live = "--live" in flags
+    if any(f.startswith("--email-") for f in flags) or _EMAIL_WORDS.search(words):
+        need = {"--email-to", "--email-subject", "--email-body-file", "--email-does"}
+        return [EMAIL_IT] if need - flags else []
+    if not live and ({"--repo", "--pr", "--ships"} & flags or _CODE_WORDS.search(" ".join(_flag(args, "--on-approve")))):
+        if "--repo" not in flags or not ({"--pr", "--commit"} & flags) or "--ships" not in flags:
+            return [CODE_IT]
+    return []   # no turn running ("waiting": its turn ended with background work still going)
 
 
 def inbox_dir() -> Path:
@@ -225,6 +263,19 @@ def _at(when: Any) -> str:
         return "time not recorded"
 
 
+def _email_lines(email: Dict[str, Any]) -> str:
+    """The email the proof shows, as it will go out; its body is in the payload below, character for character."""
+    parts = [f"from {email['mailbox']}" if email.get("mailbox") else "",
+             *(f"{k} {', '.join(email[k])}" for k in ("to", "cc", "bcc") if email.get(k)),
+             f"subject \"{email.get('subject')}\"",
+             f"attachments {', '.join(email['attachments'])}" if email.get("attachments") else "",
+             f"in thread {email['thread']}" if email.get("thread") else "",
+             f"answering {email['in_reply_to']}" if email.get("in_reply_to") else "",
+             f"draft {email['draft_id']}" if email.get("draft_id") else ""]
+    return ("The email: " + "; ".join(p for p in parts if p)
+            + ". Its exact body is proof.action.body in the review below.")
+
+
 def render(payload: Dict[str, Any]) -> str:
     """The words a session is given, rendered from the review's payload at the last step, with the payload itself,
     every field exactly as stored, under them."""
@@ -261,19 +312,37 @@ def render(payload: Dict[str, Any]) -> str:
     if proof.get("fixes"):
         lines.append(f"It answers the earlier proof {proof['fixes']}.")
     act = proof.get("on_approve") if isinstance(proof.get("on_approve"), dict) else {}
+    declared = proof.get("action") if isinstance(proof.get("action"), dict) else {}
     decided = next((s for s in reversed(steps) if s.get("step") == "decided"), {})
-    if verdict == "approve" and act.get("kind") == "tick":
+    code_facts = (" --merge-commit <sha> --deploy <its id or address> --deploy-ok yes|no "
+                  "--checked \"<what you checked live>\"")
+    if declared.get("kind") == "email":
+        lines.append(_email_lines(declared))
+    elif declared.get("kind") == "code":
+        lines.append("The code change: " + ", ".join(f"{k} {declared[k] if k != 'ships' else '+'.join(declared[k])}"
+                                                    for k in ("repo", "pr", "branch", "commit", "ships")
+                                                    if declared.get(k)) + ".")
+    if verdict == "approve" and declared.get("kind") == "email":
+        what = "save it as a draft" if declared.get("does") == "draft" else "send it"
+        lines.append(f"Approved. His Approve is his yes for exactly this email, these recipients and this body, and "
+                     f"nothing else: {what}, unchanged, now, with no second ask. Then report it with acted.sh {token} "
+                     f"\"<what went>\" --sent-message-id <id> --sent-thread <thread> --sent-at <time> --sent-to "
+                     f"<address> (one --sent-to each; a draft: --draft-id <id>). If anything in it must change, do not "
+                     f"send: send a new proof of the changed email with --fixes {token}.")
+    elif verdict == "approve" and act.get("kind") == "tick":
         lines.append(f"His Approve was for ticking \"{act.get('box') or proof.get('box')}\": "
                      f"{decided.get('note') or 'decided'}")
     elif verdict == "approve" and act.get("kind") == "run":
         lines.append(f"Approved. His Approve is the yes for exactly this, and nothing else: {act.get('action')}. Do it "
                      f"now, under this session's own repo rules, with no second ask, then confirm to him that it is "
                      f"live: send the proof of the live result with --fixes {token}, or report it done with "
-                     f"acted.sh {token} \"<what is live>\".")
+                     f"acted.sh {token} \"<what is live>\"" + (code_facts if declared.get("kind") == "code" else "")
+                     + ".")
     elif verdict == "approve" and proof.get("approve_ships"):
         lines.append(f"Approved. Ship what this proof shows now (merge, push, deploy: under this session's own repo "
                      f"rules), with no second ask, then confirm to him that it is live: send the proof of the live "
-                     f"result with --fixes {token}, or report it done with acted.sh {token} \"<what is live>\".")
+                     f"result with --fixes {token}, or report it done with acted.sh {token} \"<what is live>\""
+                     + (code_facts if declared.get("kind") == "code" else "") + ".")
     elif verdict == "approve":
         lines.append("Approved. The proof was sent as already live, so there is nothing more to ship.")
     sid = str(origin.get("session_id") or "")
@@ -281,7 +350,8 @@ def render(payload: Dict[str, Any]) -> str:
     if sid:
         lines.append(f"The record of it, to check it yourself: `localproof.py --reviews --session {sid}` on {where} "
                      f"(from another machine: ssh {where} ~/proof-shots/reviews.sh {sid}).")
-    if verdict == "approve" and (act.get("kind") == "run" or proof.get("approve_ships")):
+    if verdict == "approve" and (act.get("kind") == "run" or proof.get("approve_ships")
+                                 or declared.get("kind") == "email"):
         lines.append("This session cannot end its turn until that is reported done.")
     elif verdict in ("comment", "disapprove"):
         lines.append(f"It stays open until a later proof is sent with --fixes {token} "
@@ -429,8 +499,11 @@ def _pre(data: Dict[str, Any], sid: str = "") -> Optional[str]:
             need.append(f"This proof must carry the session it comes from, so his review comes back to this session: "
                         f"add {origin_args(sid)} before the file (send.sh, send-video.sh and localproof.py all take "
                         f"them), then send it again.")
-        if not any(a in ("--on-approve", "--live") or a.startswith("--on-approve=") for a in args):
-            need.append(STATE_IT)
+        if not any(a in ("--on-approve", "--live", "--email-does", "--ships") or a.startswith("--on-approve=")
+                   for a in args):
+            need.append(STATE_IT)            # a declared email or code action names what Approve does by itself
+        if fields_required():
+            need += _missing_fields(args)
     if not need:
         return None
     return " ".join(dict.fromkeys(need))

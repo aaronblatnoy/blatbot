@@ -272,28 +272,79 @@ def _session_ids(raw: Dict[str, Any]) -> Dict[str, str]:
 
 CHANGE_KEYS = ("repo", "pr", "branch", "commit", "ships")
 SHIPS = ("merge", "deploy")
+EMAIL_KEYS = ("mailbox", "thread", "in_reply_to", "draft_id", "to", "cc", "bcc", "subject", "attachments", "body",
+              "does")
+EMAIL_DOES = ("send", "draft")
+EMAIL_LISTS = ("to", "cc", "bcc", "attachments")
+BODY_MAX = 20000
+ACTION_KINDS = {"code": CHANGE_KEYS, "email": EMAIL_KEYS}
 ASK_KEYS = ("words", "where", "at", "request_id", "message_id")
 
 
-def fields_of(payload: Any) -> Dict[str, Any]:
-    """The structured fields a proof may carry, checked: the code change it shows ({"repo", "pr", "branch", "commit",
-    "ships": ["merge", "deploy"]}) and the ask the work answers ({"words", "where", "at", ...}). Kept exactly."""
+def _code_action(raw: Dict[str, Any]) -> Dict[str, Any]:
+    change = {k: (str(v) if k != "ships" else v) for k, v in raw.items() if v not in (None, "", [])}
+    ships = change.get("ships")
+    if ships is not None:
+        ships = [ships] if isinstance(ships, str) else ships
+        if not isinstance(ships, list) or not all(s in SHIPS for s in ships):
+            raise Refused("a code action's ships is merge, deploy, or both")
+        change["ships"] = list(ships)
+    if any(len(str(v)) > TEXT_MAX for k, v in change.items() if k != "ships"):
+        raise Refused(f"each code field is at most {TEXT_MAX} characters")
+    if not change.get("repo") or not (change.get("pr") or change.get("commit")):
+        raise Refused("a code action names its repository and its pull request or commit")
+    return {"kind": "code", **change}
+
+
+def _email_action(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """An email exactly as it will go out: the body is kept character for character (never trimmed)."""
     out: Dict[str, Any] = {}
-    raw = payload.get("change") if isinstance(payload, dict) else None
+    for key, val in raw.items():
+        if val in (None, "", []):
+            continue
+        if key in EMAIL_LISTS:
+            vals = [val] if isinstance(val, str) else val
+            if not isinstance(vals, list) or not all(isinstance(v, str) and v.strip() for v in vals):
+                raise Refused(f"email.{key} is a list of addresses or names")
+            out[key] = [v.strip() for v in vals]
+        elif key == "body":
+            if not isinstance(val, str) or len(val) > BODY_MAX:
+                raise Refused(f"email.body is the exact text, at most {BODY_MAX} characters")
+            out[key] = val
+        else:
+            if len(str(val)) > TEXT_MAX * 2:
+                raise Refused(f"email.{key} is at most {TEXT_MAX * 2} characters")
+            out[key] = str(val)
+    if out.get("does") not in EMAIL_DOES:
+        raise Refused("an email action says what Approve does: send, or draft (save it as a draft)")
+    missing = [k for k in ("to", "subject", "body") if not out.get(k)]
+    if missing:
+        raise Refused("an email action carries its " + ", ".join(missing) + " exactly as it will go out")
+    return {"kind": "email", **out}
+
+
+def fields_of(payload: Any) -> Dict[str, Any]:
+    """The structured fields a proof may carry, checked and kept exactly: what Approve will do as a declared action
+    of one kind (`action`: {"kind": "code", "repo", "pr", "branch", "commit", "ships": ["merge", "deploy"]} or
+    {"kind": "email", "mailbox", "thread", "in_reply_to", "draft_id", "to", "cc", "bcc", "subject", "attachments",
+    "body", "does": "send" | "draft"}; `change` is the code kind's older name), and the ask the work answers
+    ({"words", "where", "at", ...})."""
+    out: Dict[str, Any] = {}
+    payload = payload if isinstance(payload, dict) else {}
+    raw = payload.get("action")
+    if raw in (None, "", {}) and payload.get("change") not in (None, "", {}):
+        raw = payload.get("change")
+        raw = dict(raw, kind="code") if isinstance(raw, dict) else raw
     if raw not in (None, "", {}):
-        if not isinstance(raw, dict) or set(raw) - set(CHANGE_KEYS):
-            raise Refused(f"change is an object with {', '.join(CHANGE_KEYS)}")
-        change = {k: (str(v) if k != "ships" else v) for k, v in raw.items() if v not in (None, "", [])}
-        ships = change.get("ships")
-        if ships is not None:
-            ships = [ships] if isinstance(ships, str) else ships
-            if not isinstance(ships, list) or not all(s in SHIPS for s in ships):
-                raise Refused("change.ships is merge, deploy, or both")
-            change["ships"] = list(ships)
-        if any(len(str(v)) > TEXT_MAX for k, v in change.items() if k != "ships"):
-            raise Refused(f"each change field is at most {TEXT_MAX} characters")
-        out["change"] = change
-    raw = payload.get("ask") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict) or raw.get("kind") not in ACTION_KINDS:
+            raise Refused("action is an object with a kind: code or email")
+        keys = ACTION_KINDS[raw["kind"]]
+        extra = set(raw) - set(keys) - {"kind"}
+        if extra:
+            raise Refused(f"a {raw['kind']} action has only {', '.join(keys)}")
+        body = {k: v for k, v in raw.items() if k != "kind"}
+        out["action"] = _code_action(body) if raw["kind"] == "code" else _email_action(body)
+    raw = payload.get("ask")
     if raw not in (None, "", {}):
         if not isinstance(raw, dict) or set(raw) - set(ASK_KEYS):
             raise Refused(f"ask is an object with {', '.join(ASK_KEYS)}")
@@ -304,10 +355,34 @@ def fields_of(payload: Any) -> Dict[str, Any]:
     return out
 
 
+def action_words(action: Dict[str, Any]) -> str:
+    """What Approve does, in words, from a declared action (for a proof that states no on-approve words itself)."""
+    if action.get("kind") == "code":
+        ships = action.get("ships") or []
+        what = f"PR #{action['pr']}" if action.get("pr") else f"commit {str(action.get('commit'))[:12]}"
+        verbs = " and ".join(["merge " + what] * ("merge" in ships) + ["deploy"] * ("deploy" in ships))
+        return f"{verbs} ({action.get('repo')})" if verbs else ""
+    if action.get("kind") == "email":
+        to = ", ".join(action.get("to") or [])
+        if action.get("does") == "draft":
+            return f"save the email to {to} as a draft"
+        return f"send the email to {to}" + (f" (cc {', '.join(action['cc'])})" if action.get("cc") else "")
+    return ""
+
+
+def email_text(action: Dict[str, Any]) -> str:
+    """The email as it will go out, shown to him whole: who it goes to, the subject, then the exact body."""
+    head = [f"{k.title()}: {', '.join(action[k])}" for k in ("to", "cc", "bcc") if action.get(k)]
+    head.append(f"Subject: {action.get('subject')}")
+    if action.get("attachments"):
+        head.append(f"Attachments: {', '.join(action['attachments'])}")
+    return "\n".join(head) + "\n\n" + str(action.get("body") or "")
+
+
 def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
              source: Optional[Dict[str, Any]] = None, on_approve: str = "",
              on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False,
-             change: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> str:
+             action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> str:
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
@@ -315,7 +390,7 @@ def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, ki
                          "message_id": "", "outbox_id": None, "status": "sending", "at": time.time(),
                          "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
                          "on_approve": on_approve or "", "on_approve_call": on_approve_call or None,
-                         **({"live": True} if live else {}), **({"change": dict(change)} if change else {}),
+                         **({"live": True} if live else {}), **({"action": dict(action)} if action else {}),
                          **({"ask": dict(ask)} if ask else {})})
     return token
 
@@ -350,7 +425,7 @@ def set_pictures(store: Any, token: str, pictures: List[Dict[str, Any]]) -> None
 def message_ids(item: Dict[str, Any]) -> List[str]:
     """Every message the item owns: the one with the buttons and, for a deliverable of several, each picture's.
     A reply to any of them is his comment on the item."""
-    out = [str(item.get("message_id") or "")]
+    out = [str(item.get("message_id") or ""), str(item.get("email_message_id") or "")]
     out += [str(p.get("message_id") or "") for p in item.get("pictures") or [] if isinstance(p, dict)]
     return [m for m in out if m]
 
@@ -878,6 +953,13 @@ def close_review(store: Any, token: str, n: int, by: str) -> bool:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[proofreview] an open inbox event was not closed: %s", type(exc).__name__)
     return True
+
+
+def note_email_shown(store: Any, token: str, message_id: str) -> None:
+    """The email went under its proof as the exact text he approves (its message is part of the item)."""
+    item = _load(store, token)
+    if item is not None:
+        _save(store, token, dict(item, email_message_id=str(message_id or ""), email_shown_at=time.time()))
 
 
 def note_fixes(store: Any, new: str, old: str) -> None:
@@ -1468,7 +1550,8 @@ def owed_reviews(store: Any, token: str) -> List[int]:
     return [int(r.get("n") or 0) for r in (item or {}).get("reviews") or [] if owed(item or {}, r)]
 
 
-ACTED_FACTS = ("merge_commit", "deploy", "deploy_ok", "checked_live")
+ACTED_FACTS = ("merge_commit", "deploy", "deploy_ok", "checked_live",          # code
+               "sent_message_id", "sent_thread_id", "sent_at", "sent_to", "draft_id")  # email
 
 
 def acted_facts(raw: Any) -> Dict[str, Any]:
@@ -1478,10 +1561,15 @@ def acted_facts(raw: Any) -> Dict[str, Any]:
         return {}
     if not isinstance(raw, dict) or set(raw) - set(ACTED_FACTS):
         raise Refused(f"facts is an object with {', '.join(ACTED_FACTS)}")
-    out = {k: v for k, v in raw.items() if v not in (None, "")}
+    out = {k: v for k, v in raw.items() if v not in (None, "", [])}
     if "deploy_ok" in out and not isinstance(out["deploy_ok"], bool):
         raise Refused("facts.deploy_ok is true or false")
-    return {k: (v if k == "deploy_ok" else str(v)[:300]) for k, v in out.items()}
+    if "sent_to" in out:
+        to = [out["sent_to"]] if isinstance(out["sent_to"], str) else out["sent_to"]
+        if not isinstance(to, list) or not all(isinstance(t, str) for t in to):
+            raise Refused("facts.sent_to is the list of who it went to")
+        out["sent_to"] = [t.strip() for t in to if t.strip()]
+    return {k: (v if k in ("deploy_ok", "sent_to") else str(v)[:300]) for k, v in out.items()}
 
 
 def mark_acted(store: Any, token: str, *, how: str = "mark", note: str = "", only: Optional[int] = None,
@@ -1620,7 +1708,7 @@ def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict
              "approve_ships": bool(_session_sent(item) and not item.get("live") and act.get("kind") != "tick"),
              "live": bool(item.get("live")), "fixes": item.get("fixes") or "",
              "message_id": str(item.get("message_id") or ""), "outbox_id": item.get("outbox_id"),
-             "sent_at": item.get("at"), "change": dict(item.get("change") or {})}
+             "sent_at": item.get("at"), "action": dict(item.get("action") or {})}
     if item.get("pictures"):
         proof["pictures"] = [{k: p.get(k) for k in ("n", "caption", "message_id", "outbox_id", "kind", "file", "failed")}
                              for p in item.get("pictures") or [] if isinstance(p, dict)]
