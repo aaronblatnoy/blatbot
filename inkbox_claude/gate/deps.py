@@ -751,7 +751,12 @@ async def _go(manager: Any, waiter: str, lk: Dict[str, Any]) -> str:
     kind, parts = parse(waiter)
     why = str(lk.get("why") or "what it waited on is done")
     if kind in ("goal", "step"):
-        from . import goalbeat
+        from . import goalbeat, goalmemory
+        if kind == "goal" and goalmemory.is_memory(lk.get("origin_info")):
+            # Something new in memory bears on the goal (goalmemory.compare): its reason and facts go in the
+            # goal's log and the goal looks at it as news.
+            goalmemory.arrived(store, int(parts[0]), why, lk["origin_info"])
+            return "woke its goal"
         what = f"{name_of(store, waiter)}: {why}" if kind == "step" else why
         goalbeat.wake(store, int(parts[0]), what, kind="dependency")
         return "woke its goal"
