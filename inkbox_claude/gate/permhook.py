@@ -385,7 +385,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             if name != outcomes.QUIET_TOOL and not prepare.is_read(name, args):
                 return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__change_code", "mcp__host__set_followup",
-                   "mcp__host__cancel_followup", "mcp__host__claude_session_send", "mcp__host__mac_files",
+                   "mcp__host__cancel_followup", "mcp__host__wait_for", "mcp__host__claude_session_send", "mcp__host__mac_files",
                    "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages", "mcp__host__texts_brief", hosttools.MAC_FILES_WRITE_TOOL,
                    hosttools.MAC_SHELL_TOOL}
