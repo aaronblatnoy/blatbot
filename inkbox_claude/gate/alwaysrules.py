@@ -300,7 +300,8 @@ def _tool_rule_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[s
 def offer(tool: str, args: Optional[Dict[str, Any]], verdict: Optional[callclass.Verdict] = None, *,
           req: Any = None, manager: Any = None) -> bool:
     """Whether a card for this held call may carry the Always allow button."""
-    if not tool:
+    from . import hosttools
+    if not tool or tool in hosttools.OWN_CHANGES_ALWAYS_HELD:
         return False
     v = verdict or callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
     if v.held:
@@ -312,6 +313,9 @@ def add(store: Any, tool: str, args: Optional[Dict[str, Any]] = None, *, by: str
         manager: Any = None) -> Optional[Dict[str, Any]]:
     """Remember a held call's rule: its tool and kind (a step or a read), or for a message its kind
     and exact target. Refused (None) for everything else that is always held."""
+    from . import hosttools
+    if tool in hosttools.OWN_CHANGES_ALWAYS_HELD:
+        return None             # always asked, never remembered
     args = dict(args or {})
     v = callclass.classify(tool, args, read_scope_tools=callclass.registry_read_tools())
     rows = _load(store)

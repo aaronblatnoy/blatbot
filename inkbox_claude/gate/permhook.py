@@ -370,6 +370,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
     refusal = role_refusal(req, name, manager, from_owner)
     if refusal:
         return "deny", refusal, "role"
+    if name in hosttools.OWN_CHANGES_ALWAYS_HELD and not owner_own(req, manager, from_owner):
+        # Letting a role use one of his saved texts: his own request only, never a schedule, a goal, a timer,
+        # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
+        from . import savedtexts
+        return "deny", savedtexts.SHARE_REFUSAL, "commander_only"
     from . import ownernamed
     if ownernamed.is_mail_tool(name):
         # He named one mailbox: no other is searched in its place (gate/ownernamed.py).
@@ -489,6 +494,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
+        # Always held for his yes on a card, in every chat and for every kind of run (askcard lays it out).
+        return "defer", f"Ask {_OWNER_FIRST} first: this lets a role use one of his saved texts.", "destructive"
     from . import tgphoto
     if name == tgphoto.TOOL:
         # A group's photo is a change every member sees: his yes first, unless his own request just now named

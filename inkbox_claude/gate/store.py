@@ -1008,6 +1008,8 @@ CREATE INDEX IF NOT EXISTS followups_due ON followups(status, due_at);
 
 # Texts the owner asked to keep word for word (gate/savedtexts.py). Created after the core schema on
 # both backends, like the timer table above, so the gate still starts if only this table fails.
+# saved_text_shares: the roles the owner let use one saved text (a live text only: a retired one is shared
+# with nobody); saved_text_share_audit: every share and take-back, who asked and when, undoable.
 SAVED_TEXTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS saved_texts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1018,6 +1020,23 @@ CREATE TABLE IF NOT EXISTS saved_texts (
   retired_at REAL
 );
 CREATE INDEX IF NOT EXISTS saved_texts_title ON saved_texts(retired_at, title);
+CREATE TABLE IF NOT EXISTS saved_text_shares (
+  text_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  shared_at REAL NOT NULL,
+  asked_by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (text_id, role)
+);
+CREATE TABLE IF NOT EXISTS saved_text_share_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  changed_at REAL NOT NULL,
+  asked_by TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  text_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  undoes INTEGER,
+  undone_by INTEGER
+);
 """
 
 SAVED_TEXTS_SCHEMA_PG = """
@@ -1030,6 +1049,23 @@ CREATE TABLE IF NOT EXISTS saved_texts (
   retired_at DOUBLE PRECISION
 );
 CREATE INDEX IF NOT EXISTS saved_texts_title ON saved_texts(retired_at, title);
+CREATE TABLE IF NOT EXISTS saved_text_shares (
+  text_id BIGINT NOT NULL,
+  role TEXT NOT NULL,
+  shared_at DOUBLE PRECISION NOT NULL,
+  asked_by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (text_id, role)
+);
+CREATE TABLE IF NOT EXISTS saved_text_share_audit (
+  id BIGSERIAL PRIMARY KEY,
+  changed_at DOUBLE PRECISION NOT NULL,
+  asked_by TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  text_id BIGINT NOT NULL,
+  role TEXT NOT NULL,
+  undoes BIGINT,
+  undone_by BIGINT
+);
 """
 
 # Words that say nothing about which saved text a message means.
@@ -6409,6 +6445,114 @@ class Store:
                                    (time.time() if now is None else float(now), int(text_id)))
             self._db.commit()
             return (cur.rowcount or 0) > 0
+
+    # ---- a saved text shared with a role (gate/savedtexts.py): the owner's yes on a card, every change audited ----
+
+    def _share_audit(self, action: str, text_id: int, role: str, by: str, now: float,
+                     undoes: Optional[int] = None) -> int:
+        cur = self._db.execute(
+            "INSERT INTO saved_text_share_audit(changed_at,asked_by,action,text_id,role,undoes) VALUES(?,?,?,?,?,?)",
+            (now, str(by or ""), action, int(text_id), role, undoes))
+        return int(cur.lastrowid)
+
+    def _set_share_locked(self, text_id: int, role: str, on: bool, by: str, now: float) -> bool:
+        have = self._db.execute("SELECT 1 FROM saved_text_shares WHERE text_id=? AND role=?",
+                                (int(text_id), role)).fetchone() is not None
+        if on and not have:
+            self._db.execute("INSERT INTO saved_text_shares(text_id,role,shared_at,asked_by) VALUES(?,?,?,?)",
+                             (int(text_id), role, now, str(by or "")))
+        elif not on and have:
+            self._db.execute("DELETE FROM saved_text_shares WHERE text_id=? AND role=?", (int(text_id), role))
+        return on != have
+
+    def share_text(self, text_id: int, role: str, *, share: bool = True, by: str = "",
+                   now: Optional[float] = None) -> Dict[str, Any]:
+        """Let `role` use one live saved text (share=False takes it back). The role must exist; a retired text is
+        refused (it is shared with nobody). Returns {"changed", "audit"}: no change writes no audit row."""
+        role = " ".join(str(role or "").split()).lower()
+        now = time.time() if now is None else float(now)
+        if not role:
+            raise ValueError("a role is required")
+        if role not in {r["name"] for r in self.roles()}:
+            raise ValueError(f"no role named {role!r}")
+        with self._lock:
+            try:
+                row = self._db.execute("SELECT retired_at FROM saved_texts WHERE id=?", (int(text_id),)).fetchone()
+                if row is None:
+                    raise ValueError(f"no saved text {int(text_id)}")
+                if share and row["retired_at"] is not None:
+                    raise ValueError("that saved text was replaced; a retired text is shared with nobody")
+                changed = self._set_share_locked(int(text_id), role, bool(share), by, now)
+                aid = self._share_audit("share" if share else "take back", int(text_id), role, by, now) \
+                    if changed else None
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return {"changed": changed, "audit": aid}
+
+    def text_shares(self) -> Dict[int, List[str]]:
+        """Live saved text id -> the roles it is shared with. A retired text is in no entry."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT s.text_id, s.role FROM saved_text_shares s JOIN saved_texts t ON t.id = s.text_id "
+                "WHERE t.retired_at IS NULL ORDER BY s.text_id, s.role").fetchall()
+        out: Dict[int, List[str]] = {}
+        for r in rows:
+            out.setdefault(int(r["text_id"]), []).append(r["role"])
+        return out
+
+    def texts_shared_with(self, roles: List[str]) -> List[Dict[str, Any]]:
+        """The live saved texts shared with any of these roles, newest first."""
+        wanted = {" ".join(str(r or "").split()).lower() for r in roles or []} - {""}
+        if not wanted:
+            return []
+        shares = self.text_shares()
+        return [row for row in self.list_texts() if wanted & set(shares.get(row["id"]) or [])]
+
+    def text_share_history(self, text_id: Optional[int] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        """Every share and take-back, newest first (one text's when text_id is given)."""
+        sql = "SELECT * FROM saved_text_share_audit"
+        args: tuple = ()
+        if text_id is not None:
+            sql += " WHERE text_id=?"
+            args = (int(text_id),)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY id DESC LIMIT ?", args + (max(1, int(limit)),)).fetchall()
+        return [{"id": int(r["id"]), "at": float(r["changed_at"]), "by": r["asked_by"], "action": r["action"],
+                 "text_id": int(r["text_id"]), "role": r["role"], "undoes": r["undoes"], "undone_by": r["undone_by"]}
+                for r in rows]
+
+    def undo_text_share(self, audit_id: int, by: str = "", now: Optional[float] = None) -> Dict[str, Any]:
+        """Put back what one share or take-back changed. Refused when already undone, when it is itself an undo,
+        or when the share changed again since (undo the later change first)."""
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            try:
+                r = self._db.execute("SELECT * FROM saved_text_share_audit WHERE id=?", (int(audit_id),)).fetchone()
+                if r is None or r["action"] not in ("share", "take back"):
+                    raise ValueError("no such change")
+                if r["undone_by"] is not None:
+                    raise ValueError("already undone")
+                text_id, role = int(r["text_id"]), r["role"]
+                later = self._db.execute(
+                    "SELECT 1 FROM saved_text_share_audit WHERE text_id=? AND role=? AND id>? AND undone_by IS NULL "
+                    "AND action IN ('share','take back')", (text_id, role, int(audit_id))).fetchone()
+                if later is not None:
+                    raise ValueError("changed again since; undo the later change first")
+                back_on = r["action"] == "take back"
+                if back_on:
+                    live = self._db.execute("SELECT retired_at FROM saved_texts WHERE id=?", (text_id,)).fetchone()
+                    if live is None or live["retired_at"] is not None:
+                        raise ValueError("that saved text was replaced; a retired text is shared with nobody")
+                self._set_share_locked(text_id, role, back_on, by, now)
+                aid = self._share_audit("undo", text_id, role, by, now, undoes=int(audit_id))
+                self._db.execute("UPDATE saved_text_share_audit SET undone_by=? WHERE id=?", (aid, int(audit_id)))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return {"audit": aid, "shared": back_on}
 
     def add_followup(self, *, task_id: int, request_id: int, chat_id: str,
                      requester: str, scopes: List[str], due_at: float, note: str) -> Tuple[Optional[int], List[Dict[str, Any]]]:

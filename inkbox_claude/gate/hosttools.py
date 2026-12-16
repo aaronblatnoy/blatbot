@@ -1111,12 +1111,22 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         text = await asyncio.to_thread(savedtexts.tool_save, args, getattr(manager, "store", None), _saved_owner)
         return {"content": [{"type": "text", "text": text}]}
 
+    @tool("saved_text_share", savedtexts.SHARE_DESCRIPTION, savedtexts.SHARE_SCHEMA)
+    async def _saved_text_share(args: Dict[str, Any]) -> Dict[str, Any]:
+        # Reached only after his yes on the card (permhook holds every call); his own request only, never
+        # proactive or background work, checked again here beneath the hook.
+        from . import permhook as _permhook
+        own = _saved_owner and not (request is not None and _permhook.proactive(request))
+        text = await asyncio.to_thread(savedtexts.tool_share, args, getattr(manager, "store", None), own,
+                                       f"request {getattr(request, 'id', '')}".strip())
+        return {"content": [{"type": "text", "text": text}]}
+
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
              _cancel_followup, _wait_for, _request_access,
              _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
-             _saved_text_find, _saved_text_save,
+             _saved_text_find, _saved_text_save, _saved_text_share,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _telegram_set_group_photo,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
@@ -1774,6 +1784,11 @@ OWN_CHANGES_ASKED_WITH_SENDS = frozenset({
     "mcp__host__admin_set_person_role", "mcp__host__admin_schedule", "mcp__host__admin_set_chat_mode",
     "mcp__host__admin_set_person_access",
 })
+
+
+# The owner's own changes that are always held for his yes, in every chat and for every kind of run, and refused
+# outright to anything but his own request (permhook._ordinary_checks): letting a role use one of his saved texts.
+OWN_CHANGES_ALWAYS_HELD = frozenset({"mcp__host__saved_text_share"})
 
 
 def own_tool(name: str) -> bool:

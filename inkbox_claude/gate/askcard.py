@@ -387,6 +387,14 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
                 return v
         return ""
 
+    # --- one of the owner's saved texts shared with a role (gate/savedtexts.py) ----------------
+    from . import savedtexts
+    if tool == savedtexts.SHARE_TOOL:
+        # The role, the text's title and who holds the role now; never the text itself.
+        c = savedtexts.share_card(getattr(manager, "store", None) if manager is not None else None, args)
+        return {"kind": "saved text", "who": c["title"] or "a saved text", "fields": [], "content": c["sentence"],
+                "role": c["role"], "title": c["title"], "take_back": c["take_back"]}
+
     # --- a coding run's finding carried on as data (handoff.py) -----------------------------
     if source == prepare.HANDOFF_SOURCE:
         from . import handoff
@@ -1248,6 +1256,12 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     who = "You" if own else (asker or ownertext.person(getattr(req, "sender_name", ""), getattr(req, "sender", "")))
     res = out(_source_line(who, group, short_when(getattr(req, "created_at", 0) or 0)), words)
     res["chat"] = group
+    if _saved_text_kind(req):
+        # Letting a role use a saved text: his own words only, as one line; never the conversation around them,
+        # which holds the message the text was saved from (the text itself stays off every card).
+        from . import secretsend
+        masked = secretsend.mask(res["words"])
+        return {**res, "words": masked, "rest_words": masked}
     if req is not None and not (status.get("admin_hold") or status.get("suggestion_id")):
         store = getattr(manager, "store", None) if manager is not None else None
         msgs = split_messages(said, who=who, when=getattr(req, "created_at", 0) or None, store=store,
@@ -2190,6 +2204,9 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
             return kind, {"work": who, "detail": details, "edited": mark}
         if kind == "data change":
             return kind, {"what": who, "connection": cardtemplates.connection_title(tool), "edited": mark}
+        if kind in cardtemplates.SAVED_TEXT_KINDS:
+            return kind, {"role": cleantext.clean_text(d.get("role") or ""),
+                          "title": cleantext.clean_text(d.get("title") or "")}
     if kind == "access":
         from . import schedprop
         access = status.get("access_request") or {}
@@ -2396,7 +2413,7 @@ def opened(head: str, card: str, *, dedupe: bool = True) -> str:
 
 
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False,
-            draft: bool = False) -> list:
+            draft: bool = False, no: str = "") -> list:
     """The card's buttons, one row: the action's verb, Skip, Edit (Always allow when offered), then
     More when part of the card is folded ("Hide" folds it again). An ask that needs his words
     (decide=False) has no verb or Skip. An email card that can be put in his drafts as held
@@ -2409,7 +2426,7 @@ def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = Tr
         if draft:
             # The owner's rule (2026-12-12): Draft is an option for emails.
             row.append({"text": DRAFT, "callback_data": f"ask:{int(rid)}:draft"})
-        row.append({"text": SKIP, "callback_data": f"ask:{int(rid)}:no"})
+        row.append({"text": no or SKIP, "callback_data": f"ask:{int(rid)}:no"})
         if edit:
             row.append({"text": EDIT, "callback_data": f"ask:{int(rid)}:edit"})
         if always:
@@ -2644,10 +2661,21 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     opens = bool(more) and _norm(more) != _norm(shown)
     shown, more, follow = split_follow(shown, more, on_more=more_follow)
     opens = opens or bool(more_follow)
+    no = ""
+    if req is not None and _saved_text_kind(req):
+        # Letting a role use a saved text: Approve / No, nothing to edit and never "always".
+        from . import cardtemplates
+        always, edit, no = False, False, cardtemplates.NO
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
                                                  decide=True, verb=action_verb(req, shown, held=held), edit=edit,
-                                                 draft=offers_draft(req))
+                                                 draft=offers_draft(req), no=no)
     return shown, (markup or None), more, follow
+
+
+def _saved_text_kind(req: Any) -> bool:
+    """Whether this ask holds a call that lets a role use a saved text (or takes that back)."""
+    from . import savedtexts
+    return str(((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool") or "") == savedtexts.SHARE_TOOL
 
 
 def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,

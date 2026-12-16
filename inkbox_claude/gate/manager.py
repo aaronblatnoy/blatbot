@@ -519,9 +519,12 @@ class GateSession:
     def saved_texts_block(self, query: str) -> str:
         """The saved texts (gate/savedtexts.py) matching this turn's message, verbatim, for the
         owner's private turns only: the same gate as his ledger (reads_all_tasks), so a group turn,
-        even with him speaking, and anyone else's chat never carries them. "" when none match."""
-        if not self.reads_all_tasks() or not str(query or "").strip():
+        even with him speaking, and anyone else's chat never carries them. "" when none match. Any other turn
+        gets only the texts he shared with a role its reader holds (shared_texts_block)."""
+        if not str(query or "").strip():
             return ""
+        if not self.reads_all_tasks():
+            return self.shared_texts_block(query)
         try:
             from . import savedtexts
             # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
@@ -533,6 +536,37 @@ class GateSession:
             return savedtexts.recall_block(self.m.store, words)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[gate %s] saved texts unavailable: %s", self.chat_id, exc)
+            return ""
+
+    def shared_roles(self) -> List[str]:
+        """The roles whose shared saved texts this turn may be given (gate/savedtexts.py): in a direct chat, every
+        role the sender holds now (by hand or through a bound group chat, store.resolve_handles); in a group chat,
+        only the roles that chat itself is bound to, since everyone in it holds them and everyone in it reads the
+        reply. Any other group, an unknown sender or any error: none."""
+        from . import chatroles
+        from .store import role_names
+        if self.in_group():
+            chat = chatroles.norm_chat(self.chat_id) or chatroles.norm_chat(self.record_id)
+            if not chat:
+                return []
+            return sorted(role for role, rows in self.m.store.role_chat_bindings().items()
+                          if any(chatroles.norm_chat(b.get("chat")) == chat for b in rows))
+        handles = self.handles()
+        if not handles:
+            return []
+        return role_names(self.m.store.trust_for(handles).get("role"))
+
+    def shared_texts_block(self, query: str) -> str:
+        """The saved texts the owner shared with a role this turn's reader holds, matching the message, verbatim;
+        "" for everyone else and on any error (fails closed)."""
+        try:
+            roles = self.shared_roles()
+            if not roles:
+                return ""
+            from . import savedtexts
+            return savedtexts.shared_block(self.m.store, roles, query)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[gate %s] shared saved texts unavailable: %s", self.chat_id, exc)
             return ""
 
     def thread_key(self) -> str:

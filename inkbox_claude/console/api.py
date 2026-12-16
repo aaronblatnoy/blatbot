@@ -729,7 +729,33 @@ def _role_model(store: Store, row: Dict[str, Any], people_rows: Optional[List[Di
         "locked": locked,
         "description": _LOCKED_ROLE_DESCRIPTION.get(row["name"], "") if locked else "",
         "chats": _role_chats(store, row["name"]),
+        "saved_texts": _role_saved_texts(store, row["name"]),
     }
+
+
+def _role_saved_texts(store: Store, name: str) -> List[Dict[str, Any]]:
+    """The owner's saved texts this role may use (gate/savedtexts.py): id and title, never the words."""
+    if not getattr(store, "saved_texts_available", False):
+        return []
+    try:
+        return [{"id": r["id"], "title": r["title"]} for r in store.texts_shared_with([name])]
+    except Exception:  # noqa: BLE001 - the role is still listed
+        return []
+
+
+def saved_texts(store: Store) -> Dict[str, Any]:
+    """GET /console/api/memory/saved-texts: every live saved text by id, title and when, with the roles it is shared
+    with and each share's changes (who asked, when, undone). Read-only; never a text's words."""
+    if not getattr(store, "saved_texts_available", False):
+        return {"texts": [], "available": False}
+    shares = store.text_shares()
+    changes: Dict[int, List[Dict[str, Any]]] = {}
+    for c in store.text_share_history(limit=500):
+        changes.setdefault(c["text_id"], []).append(c)
+    return {"available": True, "texts": [
+        {"id": r["id"], "title": r["title"], "created_at": r["created_at"], "updated_at": r["updated_at"],
+         "shared_with": list(shares.get(r["id"]) or []), "changes": changes.get(r["id"], [])}
+        for r in store.list_texts()]}
 
 
 def roles(store: Store) -> List[Dict[str, Any]]:
@@ -2659,6 +2685,7 @@ def roles_summary(store: Store) -> Dict[str, Any]:
             "memory": memory,
             "actions": _role_actions(name),
             "chats": [] if name in LOCKED_ROLES else _role_chats(store, name),
+            "saved_texts": [] if name in LOCKED_ROLES else _role_saved_texts(store, name),
         })
 
     systems_payload = []

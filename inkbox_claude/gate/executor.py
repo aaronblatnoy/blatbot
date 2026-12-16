@@ -953,6 +953,8 @@ class Executor:
             # writes and sends, while delete-like calls are parked for the owner's yes.
             from .jevagent import is_write_tool as _is_write
             allowed = [tool for tool in allowed if not _is_write(tool)]
+        # Always held for his yes (hosttools.OWN_CHANGES_ALWAYS_HELD): never pre-approved, so every call reaches the hook.
+        allowed = [t for t in allowed if t not in hosttools.OWN_CHANGES_ALWAYS_HELD]
         tool_calls: List[str] = []
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
@@ -1136,7 +1138,11 @@ class Executor:
                         f"asked for it. This would have reached: {who}. Do not try another tool or another "
                         "route to send it. Put the whole thing in your final status, exactly as you would send "
                         "it: every recipient, every cc, the subject, and the full text, then stop."))
-            if is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS:
+            if tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD and not permhook.owner_own(req, self.manager, bool(from_owner)):
+                from . import savedtexts as _saved
+                return PermissionResultDeny(message=_saved.SHARE_REFUSAL)
+            if (is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS
+                    or tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD):
                 nonlocal held_destructive
                 held_destructive, message = destructive_policy(req, tool_name, input_data or {})
                 return PermissionResultDeny(message=message)

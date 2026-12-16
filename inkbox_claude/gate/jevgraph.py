@@ -640,7 +640,8 @@ async def run(agent: "ja.JevAgent", req: Any, context: str = "") -> Dict[str, An
         return {"ok": False, "error": "prompt hash mismatch; refused to run", "tool_calls": []}
     judge, prose = ja.Judge(), ja.Prose(agent.router)
     started = time.time()
-    allowed = [t for t in ja.tools_for(req.scopes) if t not in ja.OUTCOME_TOOLS]
+    allowed = [t for t in ja.tools_for(req.scopes) if t not in ja.OUTCOME_TOOLS
+               and t not in ja.hosttools.OWN_CHANGES_ALWAYS_HELD]
     from . import artifactguard, ledgerfiles
     if artifactguard.owner(req, agent.manager) and ledgerfiles.registered():
         allowed = list(dict.fromkeys([*allowed, ledgerfiles.POST_TOOL]))

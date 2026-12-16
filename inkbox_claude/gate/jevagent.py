@@ -431,6 +431,9 @@ class ToolBox:
         if rid is not None and runguard.is_cancelled(rid):
             # The owner stopped this request: no further call of any kind is made for it.
             raise RuntimeError(runguard.refusal(rid))
+        if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
+            # Held for the owner's yes on a card, which only a Claude run makes (permhook): never called from here.
+            raise RuntimeError(f"That waits for {_OWNER_FIRST}'s yes on a card; it is not run here.")
         if self._request is not None and not self._owner_asked():
             from . import scopes as _sc
             if name in _sc.owner_gated_tools():
@@ -1125,7 +1128,8 @@ class JevAgent:
         judge, prose = Judge(), Prose(self.router)
         # The Jev agent ends by returning its findings; how a Claude run ends
         # (gate/outcomes.py) is not offered to it, so its result is delivered as before.
-        allowed = [t for t in tools_for(req.scopes) if t not in OUTCOME_TOOLS]
+        allowed = [t for t in tools_for(req.scopes) if t not in OUTCOME_TOOLS
+                   and t not in hosttools.OWN_CHANGES_ALWAYS_HELD]
         if req.schedule_id:
             allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup",
                                                        _waitfor.TOOL, "mcp__host__request_access")]
