@@ -3894,9 +3894,7 @@ class GateSessionManager:
                     text = shown
                     meta["reply_action"] = action
                     meta["reply_options"] = [action]
-                    meta["telegram_buttons"] = [[
-                        {"text": replystyle.short_label(action), "callback_data": "offer:o0"},
-                        {"text": "Not now", "callback_data": "offer:no"}]]
+                    meta["telegram_buttons"] = replystyle.offer_rows(action, "offer:o0")
         context = str(meta.pop("_ask_context", "") or "")
         if owner_reply:
             # Missing something only he can give: the message is the question (askwords.py). Wording that
