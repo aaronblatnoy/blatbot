@@ -428,7 +428,7 @@ def instrument(manager: Any, turn: Turn) -> None:
 
         def seen(event: Dict[str, Any]) -> None:
             turn.understanding.append({k: event.get(k) for k in (
-                "mode", "decision", "error", "seconds", "usd", "model", "facts", "record", "guard", "action")})
+                "mode", "decision", "error", "seconds", "usd", "model", "facts", "record", "guard", "action", "rendered")})
         understand.observers.append(seen)
     except Exception:  # noqa: BLE001 - a version without the one-step reading
         pass
