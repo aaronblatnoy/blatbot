@@ -57,7 +57,7 @@ async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkey
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
     assert telegram.visible(text).split("\n")[0] == e["title"]
-    assert _buttons(meta) == ["Yes", "No"]
+    assert _buttons(meta) == ["Yes", "No", "Edit", "More"]      # the suggestion card's fixed row
     # The same item again, and the next sync of the log: still one entry and one card.
     again = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
     todos.sync(m.store)

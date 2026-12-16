@@ -878,7 +878,8 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         return f"{wants}: nothing to say" if wants == "nothing" else ""
     if wants == "answer_open_ask":
         req = m.store.get_request(int(verdict.target))
-        if req is None or req.state != "pending":
+        from . import cardedit as _cardedit
+        if req is None or (req.state != "pending" and not (req.state == "suggested" and _cardedit.asked_at(req))):
             return ""
         if verdict.reads:
             added = ownernamed.add_to_run(m.store, req, verdict.reads)

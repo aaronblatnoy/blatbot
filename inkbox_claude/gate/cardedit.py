@@ -40,6 +40,8 @@ def waiting(store: Any) -> List[Any]:
     """The cards still waiting on his change, the newest tap first, whatever the age of the tap."""
     try:
         rows = [r for r in store.pending() if asked_at(r) > 0]
+        # A suggestion's card (state "suggested") asks the same "Changes?" after Edit (suggestions.edit).
+        rows += [r for r in store.requests_in_state("suggested") if asked_at(r) > 0]
     except Exception:  # noqa: BLE001
         logger.debug("[cardedit] pending cards unreadable", exc_info=True)
         return []

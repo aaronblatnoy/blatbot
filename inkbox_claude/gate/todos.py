@@ -1042,7 +1042,9 @@ def consider(manager: Any, source: str, items: List[Dict[str, Any]], verdicts: O
         for it in items:
             v = by_key_.get(str((it or {}).get("key")))
             if isinstance(it, dict) and v and v.get("demoted"):
-                loop_.create_task(on_item(manager, str(source), dict(it), kind=str(v.get("kind") or "")))
+                from . import suggestions
+                loop_.create_task(on_item(manager, str(source), dict(it), kind=str(v.get("kind") or ""),
+                                          direct=suggestions.direct_from_verdict(str(source), v)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[todos] could not take items from %s: %s", source, exc)
 
@@ -1072,7 +1074,7 @@ def _who(item: Dict[str, Any]) -> str:
 
 
 async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str = "", now: Optional[float] = None,
-                  forward_after: Optional[float] = None) -> Optional[Dict[str, Any]]:
+                  forward_after: Optional[float] = None, direct: bool = False) -> Optional[Dict[str, Any]]:
     """One arriving item the triage judged as his work: logged at once, once, in the workstream its source or
     words place it in; his path. Its card waits until the suggestion pass on the same items has settled
     (`forward_after`, CONSIDER_DELAY_S), so an item that pass offered is that one card, never two."""
@@ -1103,7 +1105,8 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str 
            "title": title, "workstream": ws, "placed_by": how, "path": "owner", "state": "waiting",
            "origin_json": json.dumps({"kind": "source", "source": source, "surface": "", "who": _who(item)}),
            "depends_json": "[]",
-           "item_json": json.dumps({"source": source, "item": keep, "kind": kind, "needs": _NEEDS.get(kind, "it needs you")}),
+           "item_json": json.dumps({"source": source, "item": keep, "kind": kind, "needs": _NEEDS.get(kind, "it needs you"),
+                                    "direct": bool(direct)}),
            "due_at": _when(item), "card_request_id": own, "forwarded": "own card" if own else "",
            "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
     try:
@@ -1124,9 +1127,19 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str 
     return get(store, tid)
 
 
+LOOKING_WAIT_S = 10.0
+LOOKING_ROUNDS = 18                # up to three more minutes while the suggestion pass still looks at the same item
+
+
 async def _forward_later(manager: Any, todo_id: int, source: str, item: Dict[str, Any], ref: str, delay: float) -> None:
     await asyncio.sleep(delay)
     try:
+        from . import suggestions
+        for _ in range(LOOKING_ROUNDS):
+            # The suggestion pass on this same item is still running: its card is this entry's one card.
+            if not suggestions.looking_at(ref) or _own_card(manager.store, source, item, ref) is not None:
+                break
+            await asyncio.sleep(LOOKING_WAIT_S)
         own = _own_card(manager.store, source, item, ref)
         if own is not None:                 # the suggestion pass offered it meanwhile: that is its one card
             _set(manager.store, int(todo_id), card_request_id=int(own), request_id=int(own), forwarded="own card")
@@ -1170,14 +1183,17 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
     data = e.get("item") or {}
     src, item = str(data.get("source") or ""), data.get("item")
     from . import suggestions
-    if src and isinstance(item, dict) and _not_wanted(store, src, item):
+    direct = bool(data.get("direct"))
+    if src and isinstance(item, dict) and not direct and _not_wanted(store, src, item):
         _claim(store, int(e["id"]), "not wanted")
         return "not wanted"
     if not _claim(store, int(e["id"]), "sending"):
         return "already"
     needs = str(data.get("needs") or "it needs you")
     who = (e.get("origin") or {}).get("who") or ""
-    offer = {"kind": "reply" if str(data.get("kind") or "") in ("reply", "email", "rsvp") else "deadline", "title": e["title"][:90],
+    offer = {"kind": "reply" if str(data.get("kind") or "") in ("reply", "email", "rsvp") else
+             "work" if str(data.get("kind") or "") == "agent" else "deadline", "title": e["title"][:90],
+             "thing": "request" if direct else "", "from": who, "asked": e["title"][:200],
              "text": f"{needs[:1].upper()}{needs[1:]}. I can prepare what it needs; nothing goes out without your yes.",
              "task": (f"Prepare what this needs from {_OWNER_FIRST} and show it to him; send nothing and change "
                       f"nothing: {e['title']}" + (f" (from {who} on {src})" if who else f" (from {src})" if src else "")),
@@ -1185,7 +1201,8 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
              "from_items": [{"source": src, "item": item}] if src and isinstance(item, dict) else []}
     _CARDING[id(store)] = int(e["id"])
     try:
-        sent = await suggestions.offer(manager, offer, origin="todo", now=now)
+        # A direct ask passes no muted-kind or repeat screen: it reaches him (suggestions.screen).
+        sent = await suggestions.offer(manager, offer, origin="todo", now=now, direct=direct)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[todos] #%s could not be forwarded: %s", e["id"], exc)
         sent = []

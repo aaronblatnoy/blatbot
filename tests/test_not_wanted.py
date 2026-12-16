@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
+from tests.suggest_shape import shaped
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -123,7 +125,7 @@ OFFER = {"kind": "reply", "title": "Thank Sam for accepting", "text": "Sam accep
 def _model(items, calls):
     async def call(system, prompt):
         calls.append(prompt)
-        return json.dumps({"suggestions": items})
+        return json.dumps({"suggestions": [shaped(i) for i in items], "quiet_reason": ""})
     return call
 
 
