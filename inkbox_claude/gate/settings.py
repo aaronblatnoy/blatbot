@@ -180,6 +180,11 @@ KNOBS: List[Dict[str, Any]] = [
              "(as many steps as it takes, every change on its own card); reads stay in the goal's planning "
              "run; waiting on a person or a set time is a timer. Off: each such step is one prepared run "
              "with one held write."},
+    {"name": "GOAL_MEMORY", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Goals read what is new in memory",
+     "help": "Each goal heartbeat compares my open goals with what is new in long-term memory; a goal something "
+             "new bears on is looked at again with what changed. At most one quick model turn per heartbeat, "
+             "none when nothing is new."},
     {"name": "GOAL_PROPOSALS", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Propose standing goals",
      "help": "With the daily suggestion sweep: three the first time, then at most one a week."},
@@ -382,6 +387,8 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_GOALS": {"short": "Goals", "aliases": ["goal work"]},
     "GOAL_PROPOSALS": {"short": "Goal proposals", "aliases": ["proposed goals"]},
     "GOAL_EVENTS": {"short": "Goal steps as tasks", "aliases": ["goal events", "goal steps"]},
+    "GOAL_MEMORY": {"short": "Goals read memory", "aliases": ["goal memory", "goals reading memory",
+                                                               "memory for goals"]},
     "NOTIFY_GOALS": {"short": "Goal texts", "aliases": ["goal notices"]},
     "NOTIFY_PEOPLE": {"short": "People texts", "aliases": ["people notices"]},
     "NOTIFY_FEEDS": {"short": "Feed heads-up texts", "aliases": ["feed heads-ups", "heads-ups", "heads up texts"]},

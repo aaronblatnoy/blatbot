@@ -1511,7 +1511,7 @@ async def proposal_slot(manager: Any, slot: str, *, model: Any = None) -> Dict[s
 
 # -- console --------------------------------------------------------------------------------
 
-SETTING_NAMES = ("GATE_GOALS", "GOAL_HEARTBEAT_MIN", "GOAL_RUNS_PER_HOUR", "GOAL_PROPOSALS")
+SETTING_NAMES = ("GATE_GOALS", "GOAL_HEARTBEAT_MIN", "GOAL_RUNS_PER_HOUR", "GOAL_PROPOSALS", "GOAL_MEMORY")
 
 
 def next_step(g: Dict[str, Any], store: Any = None) -> str:
