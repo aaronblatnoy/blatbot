@@ -1869,7 +1869,13 @@ def _sent_by(store: Any, item: Dict[str, Any], full: bool = True) -> str:
     if source.get("session") or source.get("session_id"):
         # Said by its work, never by the session's name, id or machine: whatever is written here can be quoted to
         # him. The handle claude_session_read needs is its own line, marked internal (context_lines).
-        return f"a Claude Code session working on {work_label(item) and '“' + work_label(item) + '”' or 'this'}"
+        out = f"a Claude Code session working on {work_label(item) and '“' + work_label(item) + '”' or 'this'}"
+        sid = str(source.get("session_id") or "")
+        if full and sid:
+            # The lookup handle is the session's opaque id, never its name: for the tool's session argument only.
+            out += (f"; to say what it was doing, read it with claude_session_read (session: {sid}); that id is for "
+                    "the tool only and is never written to him, nor is the session's name or machine")
+        return out
     if not full:
         return "nobody on record (no Blatbot request, task or session named)"
     return ("nobody on record: the proof names no Blatbot request, task or session, so where it came from is not "
