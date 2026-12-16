@@ -91,11 +91,13 @@ How to read:
    there first: when his message is a reply, the message it replies to is what his words are about; otherwise the last
    thing sent to him there minutes ago is the first candidate, then the lines just before. The BACKGROUND section is
    only an idea of what is going on elsewhere: never resolve a reference there unless he names it.
-   His own words about where the thing is come before that order. When he says where it is ("in those emails",
-   "attached to the drafts", "inside the document", "on the page", "in the folder"), the thing is what is inside
-   that place, and it must be read from that place. Something just sent to him that only shows or mentions the
-   place (a picture of an email, a summary of a file, a link) is not the thing inside it: never hand that back as
-   if it were. refers_to then names the place he said, and reads include the system that holds it.
+   His own words about where the thing is come before that order. When he says the thing is inside something
+   ("in those emails", "attached to the drafts", "inside the document", "in the folder"), the thing is what is
+   inside it, and it must be read from there: the mailbox for an email or a draft, the drive for a document or a
+   folder. Something just sent to him that only shows or mentions that container (a picture of an email, a
+   summary of a file, a link) is not the thing inside it: never hand that back as if it were. refers_to then
+   names the container he said. This is only about a file or item inside an email, a draft, a document or a
+   folder; it changes nothing about which system a site, an app or a service is read through (5).
 2. For every person, company or thing his words refer to, use the conversation and the LONG-TERM MEMORY facts to know
    who they are, which of his workstreams they belong to and how they are reached (which mailbox, which chat, which
    system). Name the one place the thing lives. Never take every mailbox; never ask him which when the conversation
