@@ -131,3 +131,15 @@ def test_his_words_about_where_a_thing_is_come_before_what_was_just_sent():
     assert "never the only read for something that lives elsewhere" in system
     assert any("not something just sent that only shows the place" in " ".join(p.split())
                for p in understand.DEFAULT_PREFERENCES)
+
+
+def test_a_proofs_record_says_what_its_pictures_show():
+    """Several pictures of one piece of work carry only their captions; what they show comes from the proof."""
+    from inkbox_claude.gate import proofreview
+    item = {"caption": "Checkout drafts", "about": "Three pictures of the mail page, one per draft,\n each with its file attached.",
+            "from": {"session": "drafts"}, "pictures": [{"caption": "First"}, {"caption": "Second"}]}
+    for full in (False, True):
+        lines = proofreview.context_lines(None, "tok", full=full, item=item)
+        assert "shows: Three pictures of the mail page, one per draft, each with its file attached." in lines
+    assert not any(l.startswith("shows:") for l in proofreview.context_lines(None, "tok", full=False,
+                                                                           item={**item, "about": ""}))

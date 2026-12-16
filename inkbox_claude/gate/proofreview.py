@@ -2000,6 +2000,12 @@ def context_lines(store: Any, token: str, *, full: bool = True, item: Optional[D
     if not isinstance(item, dict):
         return []
     lines = [f"sent by: {_sent_by(store, item, full)}"]
+    # What the pictures show, in the sender's own words. Captions alone ("a name", "a page") do not say whether a
+    # picture is the thing itself or a picture of where the thing is, and a proof of several pictures carries
+    # this nowhere else in the record.
+    about = " ".join(str(item.get("about") or "").split())
+    if about:
+        lines.append(f"shows: {about[:600]}")
     answers = _answers_line(store, item, token)
     if answers:
         lines.append(answers)

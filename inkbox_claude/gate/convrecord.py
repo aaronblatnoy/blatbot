@@ -478,7 +478,7 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
         lines = []
         if e.get("media"):
             lines.append(f"caption: {e['words']}" if e.get("words") else "caption: (none)")
-            if e.get("shows"):
+            if e.get("shows") and f"shows: {e['shows']}" not in (e.get("proof") or []):
                 lines.append(f"shows: {e['shows']}")
             lines += sentcontext.review_lines(e.get("_meta") or {}, now)
         lines += list(e.get("proof") or [])
