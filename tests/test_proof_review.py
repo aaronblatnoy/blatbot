@@ -414,6 +414,13 @@ def test_disapprove_ticks_nothing_asks_once_and_keeps_his_answer(env):
     assert press(env, "Approve") == "already" and env.runner.calls == []
 
 
+def _age_the_question(env):
+    item = the_item(env)
+    token = item.pop("id")
+    item["asking"]["at"] -= proofreview.TAKES_NEXT_S + 5
+    proofreview._save(env.m.store, token, item)
+
+
 def test_an_unrelated_message_is_not_swallowed_by_the_question(env):
     disapprove(env)
 
@@ -421,6 +428,7 @@ def test_an_unrelated_message_is_not_swallowed_by_the_question(env):
         async def judge_answers(self, *, message, questions):
             return {"Q1": 0.05}
     env.m.answer_judge = Judge()
+    _age_the_question(env)          # inside ten minutes his next message is the comment; after, it is judged
     out = say(env, "what's on my calendar tomorrow?")
     assert [t for _c, t, _m, _meta in out] == ["On it."]
     assert the_item(env)["comments"] == []
@@ -440,6 +448,7 @@ def test_a_reply_on_some_other_message_is_about_that_message(env):
 
 def test_the_question_is_not_answered_once_something_else_was_said(env):
     disapprove(env)
+    _age_the_question(env)
     asyncio.run(localproof.send(env.m, {"path": str(env.shot), "caption": "Another page"}))
     out = say(env, "looks fine to me")
     assert [t for _c, t, _m, _meta in out] == ["On it."]

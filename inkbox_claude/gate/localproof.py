@@ -597,7 +597,7 @@ def _deliverable_name(payload: Dict[str, Any], tick: Optional[Dict[str, str]], f
                 *(f.get("caption") for f in files)):
         name = " ".join(str(raw or "").split())
         if name:
-            return name[:proofreview.TEXT_MAX]
+            return name
     return "Proof"
 
 

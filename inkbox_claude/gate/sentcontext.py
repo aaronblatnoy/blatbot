@@ -406,8 +406,11 @@ def review_lines(meta: Dict[str, Any], now: float) -> List[str]:
     source = review.get("from") if isinstance(review.get("from"), dict) else {}
     if not source.get("session_id"):
         return []
-    name = str(source.get("session") or f"session {str(source['session_id'])[:8]}")
-    where = f" on {source['host']}" if source.get("host") else ""
+    # The session is named by its work: its internal name, id and machine are never in a line that can be quoted
+    # to him (they stay in the record and the logs).
+    from . import proofreview
+    name = proofreview._sender_of(review)
+    where = ""
     out = []
     for r in review.get("reviews") or []:
         if not isinstance(r, dict):
