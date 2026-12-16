@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from . import cadence as cadence_module
 from . import settings
 from .scopes import READ_SCOPES, SCOPES, scope_for_tool, tools_for
-from .store import Request, Schedule, sha256
+from .store import SYSTEM_TIMER_KINDS, Request, Schedule, sha256
 
 logger = logging.getLogger(__name__)
 
@@ -412,6 +412,17 @@ class ScheduleService:
     def __init__(self, manager: Any):
         self.manager = manager
         self.store = manager.store
+        # Timers whose action is code (store.SYSTEM_TIMER_KINDS), by kind: the handler keeps its
+        # rows in step with their switches (sync), runs one that is due without blocking the tick
+        # (fire), and answers pause/resume on one (action). Registered only by a running gate, so a
+        # gate built without its loops (the replay worker, most tests) never fires one.
+        self.code_timers: Dict[str, Any] = {}
+        self._code_started: set = set()
+
+    def add_code_timer(self, kind: str, handler: Any) -> None:
+        if kind not in SYSTEM_TIMER_KINDS:
+            raise ValueError(f"not a system timer kind: {kind}")
+        self.code_timers[kind] = handler
 
     # -- the seams other packages fill in (schedprop.py does not exist in this
     # tree; tests replace these by setting an attribute on the gate package so
@@ -771,6 +782,8 @@ class ScheduleService:
         old = self.store.get_schedule(schedule_id)
         if old is None:
             raise ValueError(f"no such schedule: {schedule_id}")
+        if old.kind in SYSTEM_TIMER_KINDS:
+            raise ValueError(f"{old.title} cannot be edited")
         immediate: Dict[str, Any] = {}
         if "title" in changes:
             immediate["title"] = changes["title"]
@@ -828,6 +841,10 @@ class ScheduleService:
                 "message": message}
 
     def valid_actions(self, schedule: Schedule) -> List[str]:
+        if schedule.kind in SYSTEM_TIMER_KINDS:
+            # A code timer is switched on and off, nothing else: no edit, no run now, no stop.
+            handler = self.code_timers.get(schedule.kind)
+            return sorted(handler.actions(schedule)) if handler is not None else []
         actions = set(_ACTIONS_BY_STATE.get(schedule.state, set()))
         actions.add("edit")
         return sorted(actions)
@@ -839,6 +856,12 @@ class ScheduleService:
         if schedule is None:
             raise ValueError(f"no such schedule: {schedule_id}")
         action = action.strip().lower().replace(" ", "_")
+        if schedule.kind in SYSTEM_TIMER_KINDS:
+            handler = self.code_timers.get(schedule.kind)
+            if handler is None or action not in self.valid_actions(schedule):
+                raise ValueError(f"{action} is not valid for a schedule that is {schedule.state} "
+                                 f"(valid actions: {', '.join(self.valid_actions(schedule))})")
+            return handler.action(schedule, action)
         valid = self.valid_actions(schedule)
         if action not in _ACTION_NAMES or action not in valid:
             raise ValueError(f"{action} is not valid for a schedule that is {schedule.state} "
@@ -899,6 +922,9 @@ class ScheduleService:
         schedule = self.store.get_schedule(schedule_id)
         if schedule is None:
             raise ValueError(f"no such schedule: {schedule_id}")
+        if schedule.kind in SYSTEM_TIMER_KINDS:
+            return {"needed": False, "sentence": "", "timing": None, "add_capabilities": [],
+                    "prompt_changes": [], "new_prompt": schedule.prompt}
         sentence_parts: List[str] = []
         timing: Optional[Dict[str, Any]] = None
         if not schedule.cadence_kind:
@@ -971,9 +997,28 @@ class ScheduleService:
     # -- firing --------------------------------------------------------------
     async def tick(self, now: Optional[float] = None) -> None:
         now = time.time() if now is None else now
-        if str(self.store.settings().get("GATE_SCHEDULES_PAUSED", "0")).lower() in {"1", "true", "yes", "on"}:
+        for kind, handler in list(self.code_timers.items()):
+            try:
+                handler.sync(now, startup=kind not in self._code_started)
+                self._code_started.add(kind)
+            except Exception:
+                logger.exception("[schedules] %s timers could not be brought in step", kind)
+        # Pausing schedules pauses the owner's model runs; a code timer keeps its own switch.
+        paused = str(self.store.settings().get("GATE_SCHEDULES_PAUSED", "0")).lower() in {"1", "true", "yes", "on"}
+        if paused and not self.code_timers:
             return
         for schedule in self.store.due_schedules(now):
+            if schedule.kind in SYSTEM_TIMER_KINDS:
+                handler = self.code_timers.get(schedule.kind)
+                if handler is None:
+                    continue        # nothing in this gate runs it; never a model run
+                try:
+                    handler.fire(schedule, now)
+                except Exception:
+                    logger.exception("[schedules] timer %s failed during its tick", schedule.id)
+                continue
+            if paused:
+                continue
             try:
                 await self._fire(schedule, now)
             except Exception:

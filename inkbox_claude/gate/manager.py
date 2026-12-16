@@ -3730,7 +3730,6 @@ class GateSessionManager:
         self.feeds = Feeds(self)
         from .meetlinks import MeetLinks
         self.meetlinks = MeetLinks(self)
-        self._feeds_task: Optional[asyncio.Task] = None
         self._suggest_task: Optional[asyncio.Task] = None
         self._todos_task: Optional[asyncio.Task] = None
         self._outbox_task: Optional[asyncio.Task] = None
@@ -3763,7 +3762,9 @@ class GateSessionManager:
             self._expiry_task = asyncio.get_running_loop().create_task(self._expiry_loop())
             self._schedule_task = asyncio.get_running_loop().create_task(self._schedule_loop())
             self._followup_task = asyncio.get_running_loop().create_task(self._followup_loop())
-            self._feeds_task = asyncio.get_running_loop().create_task(self.feeds.loop())
+            # The watcher has no loop of its own: each watched source is a timer the scheduler owns.
+            from .store import WATCH_TIMER
+            self.schedules.add_code_timer(WATCH_TIMER, self.feeds)
             from . import suggestions as _suggestions
             self._suggest_task = asyncio.get_running_loop().create_task(_suggestions.loop(self))
             from . import goalbeat as _goalbeat
@@ -3826,9 +3827,8 @@ class GateSessionManager:
             self._schedule_task.cancel()
         if self._followup_task:
             self._followup_task.cancel()
-        if self._feeds_task:
-            self._feeds_task.cancel()
-            await asyncio.gather(self._feeds_task, return_exceptions=True)
+        if getattr(self, "feeds", None) is not None:
+            await self.feeds.stop()
         if self._suggest_task:
             self._suggest_task.cancel()
         if self._todos_task:
