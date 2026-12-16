@@ -29,6 +29,13 @@ Telegram chat with the bot). A request that names any other destination is refus
                            several pictures or clips of ONE deliverable: one review item, an album, then one
                            message with the name and the one row of buttons (send_many); one file goes as above
     answer   {"ok": true, "message_id": "6690", "outbox_id": 1193} or {"ok": false, "error": "..."}
+    request  POST /proof  with "dry_run": true   (2026-12-15) every check the real send makes (origin, the action,
+                           the files, the owner's chat), then the exact texts it WOULD send and the request as it
+                           arrived ("received"); nothing is sent, kept or stored
+                           {"ok": true, "dry_run": true, "sent": false, "would_send": {...}, "received": {...}}
+    request  POST /capabilities {}   {"ok": true, "json_entry": true, "dry_run": true}: what this running gateway
+                           knows. A validate-only request is never posted to a gateway that does not answer it
+                           (one that does not know "dry_run" would send the proof for real).
     request  POST /reviews {"session": "<name or session id>"}   every proof that carries the buttons (only
                            that sender's with a session), newest first, with their state, his comments, where
                            each of his reviews went and, for a session's proof, whether it reached the session
@@ -56,6 +63,10 @@ From a shell (the replacement proof scripts call this):
                          [--deliverable "<title start>" --box "<box start>"] [--on-approve "<action>"]
                          [--request N | --task N | --session "<name>"] [--fixes <review id>]
                          [--more <file2> "<caption2>" ...] [--name "<deliverable>"]
+    python localproof.py --json - [--dry-run] [--socket PATH] < {the whole proof as one JSON object}
+                         the proof as DATA (2026-12-15): the same object POST /proof takes, read from standard input
+                         (or a file), so no word of it is ever part of a command line. Prints the answer as one JSON
+                         line. --dry-run (or "dry_run": true in the object) validates and sends nothing.
     python localproof.py --reviews [--session "<name or session id>"]
     python localproof.py --sync [--host "<machine>"] < {"claims": [...], "deliveries": [...]}
     python localproof.py --acted <review id> [--note "<what is live now>"]   (his Approve on it is acted on)
@@ -89,7 +100,9 @@ ROUTE = "/proof"
 REVIEWS_ROUTE = "/reviews"
 SYNC_ROUTE = "/sync"
 ACTED_ROUTE = "/acted"
+CAPABILITIES_ROUTE = "/capabilities"
 SYNC_MAX = 256 * 1024
+JSON_MAX = 2 * 1024 * 1024           # the whole proof as one JSON object (an email body is at most 20000 characters)
 OWNER = "owner"
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 VIDEO_SUFFIXES = (".mp4",)
@@ -143,8 +156,10 @@ def sender_from_env() -> Dict[str, Any]:
 def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick: Optional[Dict[str, str]] = None,
                on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                sock: Optional[str] = None, timeout: float = 120.0, live: bool = False,
-               action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Ask the running gateway to send one proof file to the owner. Never raises: the answer says."""
+               action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
+               dry_run: bool = False) -> Dict[str, Any]:
+    """Ask the running gateway to send one proof file to the owner. Never raises: the answer says.
+    With dry_run it only validates and says what it would send."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
                                "about": about or "", "kind": kind or ""}
     if tick:
@@ -158,8 +173,10 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
+    if dry_run:
+        payload["dry_run"] = True
     _fields(payload, action, ask)
-    return _post(ROUTE, payload, sock, timeout)
+    return post_proof(payload, sock, timeout)
 
 
 def _fields(payload: Dict[str, Any], action: Optional[Dict[str, Any]], ask: Optional[Dict[str, Any]]) -> None:
@@ -172,7 +189,8 @@ def _fields(payload: Dict[str, Any], action: Optional[Dict[str, Any]], ask: Opti
 def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str = "", tick: Optional[Dict[str, str]] = None,
                     on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                     sock: Optional[str] = None, timeout: float = 300.0, live: bool = False,
-                    action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                    action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
+                    dry_run: bool = False) -> Dict[str, Any]:
     """Ask the gateway to send several pictures or clips of one deliverable as one review item: the pictures in
     order, each with its caption, then one message with the deliverable's name and the one Approve / Disapprove /
     Comment row. One file is sent exactly as send_local sends it. Never raises: the answer says."""
@@ -181,7 +199,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         one = files[0]
         return send_local(one.get("path", ""), one.get("caption", ""), about=about, kind=one.get("kind", ""),
                           tick=tick, on_approve=on_approve, sender=sender, fixes=fixes, sock=sock, timeout=timeout,
-                          live=live, action=action, ask=ask)
+                          live=live, action=action, ask=ask, dry_run=dry_run)
     payload: Dict[str, Any] = {
         "files": [{"path": str(Path(f.get("path") or "").expanduser().resolve()) if f.get("path") else "",
                    "caption": f.get("caption") or "", "kind": f.get("kind") or ""} for f in files],
@@ -197,8 +215,28 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         payload["fixes"] = fixes
     if live:
         payload["live"] = True
+    if dry_run:
+        payload["dry_run"] = True
     _fields(payload, action, ask)
+    return post_proof(payload, sock, timeout)
+
+
+def post_proof(payload: Dict[str, Any], sock: Optional[str] = None, timeout: float = 300.0) -> Dict[str, Any]:
+    """POST one proof request exactly as given. A validate-only request ("dry_run": true) is first checked against
+    what the running gateway says it knows: a gateway that does not know the flag would send the proof for real, so
+    it is refused here and nothing is posted. Never raises: the answer says."""
+    if payload.get("dry_run") is True:
+        caps = capabilities_local(sock)
+        if not (caps.get("ok") and caps.get("dry_run")):
+            return {"ok": False, "dry_run": True, "sent": False,
+                    "error": "the running gateway does not know the validate-only mode yet (it needs its next "
+                             "deploy and restart); nothing was sent"}
     return _post(ROUTE, payload, sock, timeout)
+
+
+def capabilities_local(sock: Optional[str] = None, timeout: float = 30.0) -> Dict[str, Any]:
+    """What the running gateway knows (a gateway from before this route answers 404, so not ok). Never raises."""
+    return _post(CAPABILITIES_ROUTE, {}, sock, timeout)
 
 
 def reviews_local(sock: Optional[str] = None, timeout: float = 30.0, session: str = "") -> Dict[str, Any]:
@@ -242,6 +280,23 @@ def _post(route: str, payload: Dict[str, Any], sock: Optional[str], timeout: flo
     if not out["ok"]:
         out.setdefault("error", f"the gateway answered {resp.status}")
     return out
+
+
+def read_json_object(source: str) -> Optional[Dict[str, Any]]:
+    """The one JSON object a proof is given as: from standard input ('-') or a file. None when it is not one
+    (or is larger than JSON_MAX). Read as bytes and decoded as UTF-8, so no locale touches a word of it."""
+    try:
+        if source == "-":
+            raw = sys.stdin.buffer.read(JSON_MAX + 1)
+        else:
+            with open(os.path.expanduser(source), "rb") as fh:
+                raw = fh.read(JSON_MAX + 1)
+        if len(raw) > JSON_MAX:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -301,8 +356,26 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--sync", action="store_true",
                         help="a machine's review job: claims and delivery reports as JSON on stdin; prints the reviews waiting")
     parser.add_argument("--host", default="", help="with --sync: the machine whose sessions' reviews to return")
+    parser.add_argument("--json", default="", metavar="FILE",
+                        help="send the whole proof as ONE JSON object read from FILE ('-' is standard input), the "
+                             "same object POST /proof takes; no word of the proof is then on the command line")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="check everything the real send checks and print what it would send; send nothing")
     parser.add_argument("--socket", default="")
     args = parser.parse_args(argv)
+    if args.json:
+        if args.path is not None or args.caption is not None:
+            parser.error("--json takes the whole proof as JSON: give no file or caption on the command line")
+        payload = read_json_object(args.json)
+        if payload is None:
+            print(json.dumps({"ok": False, "error": "give the whole proof as one JSON object"}))
+            return 1
+        if args.dry_run:
+            payload["dry_run"] = True
+        out = post_proof(payload, sock=args.socket or None)
+        # ASCII-escaped, so the line survives any locale on the way back; json.loads gives the exact text back.
+        print(json.dumps(out, ensure_ascii=True))
+        return 0 if out.get("ok") else 1
     if args.sync:
         raw = sys.stdin.read(SYNC_MAX + 1)
         try:
@@ -361,11 +434,15 @@ def main(argv: Optional[list] = None) -> int:
         files += [{"path": f, "caption": c, "kind": ""} for f, c in args.more]
         out = send_local_many(files, name=args.name, about=args.about, tick=tick, on_approve=args.on_approve,
                               sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live,
-                              action=action or None, ask=ask or None)
+                              action=action or None, ask=ask or None, dry_run=args.dry_run)
     else:
         out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
                          on_approve=args.on_approve, sender=sender or None, fixes=args.fixes,
-                         sock=args.socket or None, live=args.live, action=action or None, ask=ask or None)
+                         sock=args.socket or None, live=args.live, action=action or None, ask=ask or None,
+                         dry_run=args.dry_run)
+    if args.dry_run:
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+        return 0 if out.get("ok") else 1
     # The same line the old scripts printed: ok, the message id, and the reason when it failed. Several pictures
     # print the id of the message with the buttons, and name any picture that did not go.
     lost = [p.get("file") for p in out.get("pictures") or [] if p.get("failed")]
@@ -411,11 +488,41 @@ def _owner_chat(manager: Any):
     raise Refused("there is no private chat with the owner to send to")
 
 
+def dry_run_of(payload: Dict[str, Any]) -> bool:
+    """Whether a request asks to be validated and not sent. Only true or false: any other value is refused, so a
+    request that means to be a dry run is never sent for real because its flag was a word."""
+    raw = payload.get("dry_run")
+    if raw is None or raw is False:
+        return False
+    if raw is True:
+        return True
+    raise Refused("dry_run is true or false")
+
+
+def _check_file(source: Path) -> None:
+    """Every check _keep_file makes on a plain file, without copying it."""
+    if source.is_symlink() or not source.is_file() or source.stat().st_size > FILE_MAX:
+        raise Refused("the file is missing, a link, or larger than 10 MB")
+
+
+def _dry_answer(manager: Any, received: Dict[str, Any], would: Dict[str, Any]) -> Dict[str, Any]:
+    """What a validate-only request answers: the exact texts the real send would send and the request as it arrived.
+    Nothing was sent, kept or stored. A `fixes` is looked up (a read), as the real send does after sending."""
+    from . import proofreview
+    fixes = str(received.get("fixes") or "").strip().lower()
+    would["fixes"] = ({"id": fixes, "known": proofreview.record_of(manager.store, fixes) is not None}
+                      if fixes else None)
+    return {"ok": True, "dry_run": True, "sent": False, "would_send": would, "received": received}
+
+
 async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Send one proof to the owner's private chat through manager.send, so the Outbox keeps it with its
-    caption and `about`. Raises Refused for anything it will not do."""
+    caption and `about`. Raises Refused for anything it will not do. With "dry_run": true it makes every check and
+    sends, keeps and stores nothing (it answers with what it would send)."""
     if not isinstance(payload, dict):
         raise Refused("the request must be a JSON object")
+    received = payload
+    dry = dry_run_of(payload)
     if payload.get("files") not in (None, []):
         files = payload.get("files")
         if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
@@ -461,7 +568,13 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
                       else "an on-approve action goes with a photo or a clip")
     root = imagetool.GENERATED_DIR / "proof"
     try:
-        if kind == "photo":
+        if dry and kind == "file":
+            _check_file(source.resolve(strict=True))
+            kept = ""
+        elif dry:
+            proof.check(str(source), video=kind == "clip")
+            kept = ""
+        elif kind == "photo":
             kept = proof.keep(str(source), root)
         elif kind == "clip":
             kept = proof.keep(str(source), root, video=True)
@@ -479,6 +592,11 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     line = proofreview.caption_line(action, call)
     shown = (f"{caption}\n\n{line}" if line and (call or action.lower() not in caption.lower())
              else caption)
+    if dry:
+        return _dry_answer(manager, received, {
+            "channel": mode, "kind": kind, "text": shown if review else caption, "about": about,
+            "buttons": ["Approve", "Disapprove", "Comment"] if review else [], "on_approve": action or None,
+            "live": live, "from": sender})
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
@@ -615,6 +733,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
         if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
             raise Refused("this route sends only to the owner's own private chat")
+    dry = dry_run_of(payload)
     files = [dict(f) for f in payload.get("files") or []]
     if len(files) > DELIVERABLE_MAX:
         raise Refused(f"one deliverable has at most {DELIVERABLE_MAX} pictures or clips")
@@ -644,7 +763,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     pictures: List[Dict[str, Any]] = []
     for n, f in enumerate(files, 1):
         raw = str(f.get("path") or "").strip()
-        caption = " ".join(str(f.get("caption") or "").split())
+        caption = str(f.get("caption") or "").strip()      # as written: a line break in it stays one (2026-12-15)
         if secretsend.found(caption):
             caption = secretsend.mask(caption)
         caption = ownertext.strip_ids(caption)
@@ -660,9 +779,25 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
             if len(caption) > 1000:
                 raise Refused("a caption in a deliverable of several is at most 1000 characters")
             pic["kind"] = kind
-            pic["kept"] = proof.keep(raw, root, video=kind == "clip")
+            if dry:
+                proof.check(raw, video=kind == "clip")
+            else:
+                pic["kept"] = proof.keep(raw, root, video=kind == "clip")
         except Exception as exc:  # noqa: BLE001 -- recorded on the picture; the rest still go
             pic["failed"] = str(exc) if isinstance(exc, Refused) else f"the file could not be used ({type(exc).__name__})"
+    if dry:
+        went = [p for p in pictures if not p["failed"]]
+        listed = [{"n": p["n"], "file": p["file"], "kind": p["kind"], "caption": p["caption"],
+                   **({"failed": p["failed"]} if p["failed"] else {})} for p in pictures]
+        if not went:
+            return {"ok": False, "dry_run": True, "sent": False, "error": "no picture of the deliverable could be sent",
+                    "pictures": listed}
+        line = proofreview.caption_line(action, call)
+        out = _dry_answer(manager, payload, {
+            "channel": mode, "kind": "deliverable", "name": name, "about": about, "pictures": listed,
+            "text": f"{name}\n\n{line}" if line else name, "buttons": ["Approve", "Disapprove", "Comment"],
+            "on_approve": action or None, "live": live, "from": sender})
+        return out
     chat = str(meta.get("telegram_chat_id") or target.removeprefix("tg:"))
     token = proofreview.new_item(manager.store, tick or {}, caption=name, about=about, kind="deliverable", chat=chat,
                                  source=sender, on_approve=action, on_approve_call=call, live=live, **extra)
@@ -797,6 +932,11 @@ def app(manager: Any, path: str):
             payload = {}
         return web.json_response(await reviews(manager, payload))
 
+    async def handle_capabilities(request: "web.Request") -> "web.Response":
+        if not arrived_on(request, path):
+            raise web.HTTPNotFound()
+        return web.json_response({"ok": True, "json_entry": True, "dry_run": True})
+
     async def handle_sync(request: "web.Request") -> "web.Response":
         if not arrived_on(request, path):
             raise web.HTTPNotFound()
@@ -815,6 +955,7 @@ def app(manager: Any, path: str):
     application.router.add_post(ROUTE, handle)
     application.router.add_post(REVIEWS_ROUTE, handle_reviews)
     application.router.add_post(SYNC_ROUTE, handle_sync)
+    application.router.add_post(CAPABILITIES_ROUTE, handle_capabilities)
 
     async def handle_acted(request: "web.Request") -> "web.Response":
         if not arrived_on(request, path):

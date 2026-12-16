@@ -103,6 +103,9 @@ _ACTED = re.compile(r"(?:acted\.sh|--acted)[=\s]+['\"]?([0-9a-f]{8})")
 OWED_BLOCKS = 3                 # a Stop is held at most this many times for one approved proof not acted on
 _SENT_LINE = re.compile(r"(?m)^True (\d{1,20})\b")
 EVENTS = {"post": "PostToolUse", "prompt": "UserPromptSubmit", "stop": "Stop"}
+PROOF_SEND = ("Send a proof with the proof_send tool (fields: pictures, shows, on_approve or live, fixes): the words go "
+              "in the fields as they are, and this session is attached by the tool. This hook only guards the old "
+              "send.sh way, which still works when the tool is not in the session yet. ")
 STATE_IT = ("Say what his Approve will do with this proof, so the card under it names it: add "
             "--on-approve \"<exactly what Approve ships: e.g. merge PR #12 and deploy>\" when the work is not live yet, "
             "or --live when what it shows is already live (send.sh / send-video.sh take both before the file).")
@@ -355,7 +358,8 @@ def render(payload: Dict[str, Any]) -> str:
         lines.append("This session cannot end its turn until that is reported done.")
     elif verdict in ("comment", "disapprove"):
         lines.append(f"It stays open until a later proof is sent with --fixes {token} "
-                     f"(send.sh --fixes {token} <file> \"<caption>\", or localproof.py ... --fixes {token}).")
+                     f"(the proof_send tool's fixes field: {token}; or the old way: send.sh --fixes {token} <file> "
+                     f"\"<caption>\", or localproof.py ... --fixes {token}).")
     else:
         lines.append("Nothing is left open on it.")
     lines.append("The review as stored (every field, exactly):\n```json\n"
@@ -496,9 +500,9 @@ def _pre(data: Dict[str, Any], sid: str = "") -> Optional[str]:
         ids = _flag(args, "--session-id")
         hosts = _flag(args, "--session-host")
         if not ids or any(i != sid for i in ids) or not hosts or any(h != host() for h in hosts):
-            need.append(f"This proof must carry the session it comes from, so his review comes back to this session: "
-                        f"add {origin_args(sid)} before the file (send.sh, send-video.sh and localproof.py all take "
-                        f"them), then send it again.")
+            need.append(f"This proof must carry the session it comes from, so his review comes back to "
+                        f"this session: add {origin_args(sid)} before the file (send.sh, send-video.sh and "
+                        f"localproof.py all take them), then send it again.")
         if not any(a in ("--on-approve", "--live", "--email-does", "--ships") or a.startswith("--on-approve=")
                    for a in args):
             need.append(STATE_IT)            # a declared email or code action names what Approve does by itself
@@ -506,7 +510,7 @@ def _pre(data: Dict[str, Any], sid: str = "") -> Optional[str]:
             need += _missing_fields(args)
     if not need:
         return None
-    return " ".join(dict.fromkeys(need))
+    return PROOF_SEND + " ".join(dict.fromkeys(need))
 
 
 def _claim(data: Dict[str, Any], sid: str) -> None:
