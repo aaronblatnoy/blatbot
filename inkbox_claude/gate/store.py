@@ -854,6 +854,13 @@ class Request:
         )
 
 
+# Schedule kinds whose firing runs code instead of a model request: the scheduler owns their
+# clock, but they are never proposed, never approved, never send a notice of their own, and
+# store.schedules() leaves them out. "watch": one watched source's poll (feeds.py).
+WATCH_TIMER = "watch"
+SYSTEM_TIMER_KINDS = (WATCH_TIMER,)
+
+
 @dataclass
 class Schedule:
     id: int
@@ -5433,14 +5440,43 @@ class Store:
         return Schedule.from_row(row) if row else None
 
     def schedules(self, states: Optional[List[str]] = None) -> List[Schedule]:
+        """The owner's schedules (model runs). Timers whose action is code (SYSTEM_TIMER_KINDS)
+        live in the same table but are listed by system_timers(), never here."""
+        kinds = ",".join("?" for _ in SYSTEM_TIMER_KINDS)
         with self._lock:
             if states:
                 marks = ",".join("?" for _ in states)
                 rows = self._db.execute(
-                    f"SELECT * FROM schedules WHERE state IN ({marks}) ORDER BY id DESC", states).fetchall()
+                    f"SELECT * FROM schedules WHERE state IN ({marks}) AND kind NOT IN ({kinds}) "
+                    "ORDER BY id DESC", (*states, *SYSTEM_TIMER_KINDS)).fetchall()
             else:
-                rows = self._db.execute("SELECT * FROM schedules ORDER BY id DESC").fetchall()
+                rows = self._db.execute(f"SELECT * FROM schedules WHERE kind NOT IN ({kinds}) ORDER BY id DESC",
+                                        SYSTEM_TIMER_KINDS).fetchall()
         return [Schedule.from_row(r) for r in rows]
+
+    def system_timers(self, kind: str) -> List[Schedule]:
+        """Every timer of one code kind, in any state, oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM schedules WHERE kind=? ORDER BY id", (kind,)).fetchall()
+        return [Schedule.from_row(r) for r in rows]
+
+    def create_system_timer(self, *, kind: str, title: str, cadence: Dict[str, Any], state: str,
+                            next_run: Optional[float], timezone: str = "America/New_York") -> Schedule:
+        """A timer the scheduler owns whose action is code, not a model run: no prompt, no scopes,
+        no task, never proposed. `state` is active or paused from the start."""
+        if kind not in SYSTEM_TIMER_KINDS:
+            raise ValueError(f"not a system timer kind: {kind}")
+        now = time.time()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO schedules(chat_id,task_id,title,prompt,prompt_sha256,kind,timezone,scopes_json,"
+                "report_mode,state,next_run,max_runs,cadence_kind,cadence_json,origin_mode,origin_chat_id,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("", 0, title, "", sha256(""), kind, timezone, "[]", "never", state, next_run, 0,
+                 "every", json.dumps(cadence or {}), "system", "", now, now),
+            )
+            self._db.commit()
+        return self.get_schedule(int(cur.lastrowid))  # type: ignore[return-value]
 
     def due_schedules(self, now: float) -> List[Schedule]:
         with self._lock:

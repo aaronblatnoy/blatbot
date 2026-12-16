@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..gate.scopes import SCOPES, SCOPE_SYSTEM
-from ..gate.store import THREAD_AWAITING_OWNER, Request, Store, TaskRequired, held_role_names, role_names
+from ..gate.store import (SYSTEM_TIMER_KINDS, THREAD_AWAITING_OWNER, WATCH_TIMER, Request, Store, TaskRequired,
+                          held_role_names, role_names)
 from ..gate import cadence as cadence_mod, cleantext, graphmem, schedprop, wording
 from ..gate import schedules as sched_mod
 from ..gate.schedules import DEFAULT_TIMEZONE
@@ -1253,7 +1254,64 @@ def _ran_before_history(store: Store, schedule: Any) -> bool:
     return bool((schedule.last_outcome or "").strip())
 
 
+def _every_text(seconds: Any) -> str:
+    minutes = max(1, int(round(float(seconds or 60) / 60)))
+    if minutes % 60 == 0:
+        hours = minutes // 60
+        return "every hour" if hours == 1 else f"every {hours} hours"
+    return "every minute" if minutes == 1 else f"every {minutes} minutes"
+
+
+_WATCH_STATE_LABELS = {"active": "Active", "paused": "Off", "ended": "Not set up"}
+_WATCH_OUTCOMES = {"complete": "complete", "failed": "failed", "not set up": "blocked"}
+
+
+def _watch_last_run(schedule: Any) -> Optional[Dict[str, Any]]:
+    """A watch timer keeps no run history (it polls thousands of times a day): its last poll is
+    read from the timer itself."""
+    if schedule.last_run is None:
+        return None
+    outcome = _WATCH_OUTCOMES.get(schedule.last_outcome, "complete" if not schedule.last_outcome else "failed")
+    return {"id": 0, "started_at": schedule.last_run,
+            "started_text": _schedule_time_text(schedule.last_run, schedule.timezone),
+            "failure_class": "", "failure_reason": "", "reset_at": None, "duration_seconds": None,
+            "outcome": outcome, "outcome_label": OUTCOME_LABELS.get(outcome, outcome),
+            "result_line": "", "final_status": "", "denied": [], "note": "", "cost_usd": None,
+            "request_id": None}
+
+
+def _watch_view(service: Any, schedule: Any) -> Dict[str, Any]:
+    """A watched source's timer in the shape of a schedule row: name, how often, last run, next
+    run and state. Its only actions are pause and resume (its source off and on)."""
+    cadence = dict(schedule.cadence or {})
+    next_run = schedule.next_run if schedule.state == "active" else None
+    running = str(cadence.get("source") or "") in getattr(getattr(service.manager, "feeds", None), "inflight", ())
+    failing = schedule.state == "active" and schedule.consecutive_failures > 0
+    return {
+        "id": schedule.id, "title": schedule.title, "prompt": "", "kind": schedule.kind,
+        "source": cadence.get("source") or "", "system": True,
+        "state": schedule.state,
+        "state_label": ("Running" if running else "Failing" if failing
+                        else _WATCH_STATE_LABELS.get(schedule.state, schedule.state)),
+        "cadence_kind": "every", "cadence": {"minutes": cadence.get("minutes")},
+        "cadence_text": _every_text(cadence.get("seconds")), "timezone": schedule.timezone,
+        "timezone_label": _timezone_label(schedule.timezone),
+        "retry_at": None, "retry_text": None,
+        "next_run": next_run, "next_run_text": _schedule_time_text(next_run, schedule.timezone),
+        "next_run_in_seconds": (next_run - time.time()) if next_run is not None else None,
+        "report_every_time": False, "report_text": "", "until": None,
+        "capabilities": [], "missing_capabilities": [],
+        "last_run": _watch_last_run(schedule), "run_count": schedule.run_count,
+        "consecutive_failures": schedule.consecutive_failures,
+        "ran_before_history": False, "attention": None, "needs_approval": False,
+        "approval_request_id": None, "actions": list(service.valid_actions(schedule)),
+        "repair_plan": None,
+    }
+
+
 def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
+    if schedule.kind in SYSTEM_TIMER_KINDS:
+        return _watch_view(service, schedule)
     running = store.request_running_for_schedule(schedule.id) is not None
     missing = schedprop.missing_capabilities(schedule.prompt, schedule.scopes)
     last = _last_non_skipped_run(store, schedule.id)
@@ -1298,6 +1356,8 @@ def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
 
 def schedule_list(store: Store, service: Any) -> Dict[str, Any]:
     rows = [_schedule_view(store, service, schedule) for schedule in store.schedules()]
+    # Every watched source is a timer too, listed after the owner's own schedules.
+    rows += [_watch_view(service, timer) for timer in store.system_timers(WATCH_TIMER)]
     capability_options = [
         {"scope": name, "label": schedprop.label(name), "tools": list(info.get("tools") or [])}
         for name, info in SCOPES.items()
@@ -1321,6 +1381,9 @@ def schedule_runs_view(store: Store, schedule_id: int) -> Optional[Dict[str, Any
     schedule = store.get_schedule(schedule_id)
     if schedule is None:
         return None
+    if schedule.kind in SYSTEM_TIMER_KINDS:
+        last = _watch_last_run(schedule)
+        return {"runs": [last] if last else []}
     rows = store.schedule_runs(schedule.id)
     return {"runs": [_run_view(r, schedule.timezone) for r in rows]}
 

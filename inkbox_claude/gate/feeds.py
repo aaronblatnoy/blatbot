@@ -1,4 +1,8 @@
-"""Fixed, read-only polling. Only unseen identifiers enter the owner's durable inbox."""
+"""Fixed, read-only polling. Only unseen identifiers enter the owner's durable inbox.
+
+Each watched source is a timer the scheduler owns (a "watch" row in the schedules table): the
+scheduler's tick is the only clock, and a due timer runs its source's poll in code. It never
+creates a model request, is never proposed, and sends no notice of its own."""
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +30,8 @@ DUE_SOON = 4 * 86400
 # data in feedspecs.py. A source this bot cannot reach is reported "not set up" and never polled.
 LEGACY_SOURCES = ('mail', 'calendar', 'coursework', 'code', WORK_MAIL, WORK_CHAT)
 SOURCES = LEGACY_SOURCES + tuple(n for n, *_ in feedspecs.catalog() if n not in LEGACY_SOURCES)
-# At most this many sources fetch at once, and after a start the n-th source waits n * STAGGER
-# seconds before its first poll, so a restart never wakes every connection at the same moment.
+# At most this many sources fetch at once, and after a start the n-th source's timer waits
+# n * STAGGER seconds before its first poll, so a restart never wakes every connection at once.
 CONCURRENCY = 3
 STAGGER = 12.0
 
@@ -491,7 +495,7 @@ def disabled() -> set[str]:
 
 
 async def submit(manager: Any, source: str, items: list[dict], *,
-                 now: float | None = None, seed: bool = False) -> int:
+                 now: float | None = None, seed: bool = False, origin: dict | None = None) -> int:
     """Submit once before recording keys; a failed inbox submission consumes nothing.
 
     This contains no await between dedupe and recording, so callers in the gateway's
@@ -521,6 +525,10 @@ async def submit(manager: Any, source: str, items: list[dict], *,
                     shown.append(it)
         meta = {'event_type': 'feed', 'source': source, 'items': shown,
                 'more_count': len(fresh) - len(shown)}
+        if origin:
+            # The timer that read these: its id and the source it watches.
+            meta['origin'] = {'kind': 'timer', 'timer_id': origin.get('timer_id'), 'source': source}
+            meta['timer_id'] = origin.get('timer_id')
         gateway = getattr(manager.send_fn, '__self__', None)
         if gateway is None:
             raise RuntimeError('feed inbox unavailable')
@@ -657,11 +665,28 @@ def wait_for(interval: float, failures: int, last_error: str = '') -> float:
     return max(interval, RETRY_FLOOR_S)
 
 
+def poll_interval(source: Source) -> float:
+    """Seconds between a healthy source's polls: FEED_POLL_SECONDS or the source's own, never
+    under a minute nor under the source's floor."""
+    return max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval), source.min_interval)
+
+
+def titles() -> dict[str, str]:
+    return {name: title for name, title, *_ in feedspecs.catalog()}
+
+
 class Feeds:
     def __init__(self, manager: Any):
         self.manager = manager
         self.store = manager.store
         self.locks: dict[str, asyncio.Lock] = {}
+        # The watcher on the scheduler: the sources registry() found at the last sync, the sources
+        # whose poll is running now, the running poll tasks, and the cap on concurrent fetches.
+        self.sources: dict[str, Source] = {}
+        self.inflight: set[str] = set()
+        self.tasks: set[asyncio.Task] = set()
+        self._gate: asyncio.Semaphore | None = None
+        self.started = False
         global _STORE
         _STORE = self.store
 
@@ -677,14 +702,14 @@ class Feeds:
                 self.store._db.execute(f'UPDATE feed_state SET {key}=? WHERE source=?', (value, name))
             self.store._db.commit()
 
-    async def poll(self, source: Source, now: float | None = None) -> None:
+    async def poll(self, source: Source, now: float | None = None, origin: dict | None = None) -> None:
         now = time.time() if now is None else now
         if not settings.get('GATE_FEEDS') or source.name in disabled():
             return
         async with self.locks.setdefault(source.name, asyncio.Lock()):
             previous = self.state(source.name)
-            interval = max(60, float(settings.get('FEED_POLL_SECONDS') or source.interval), source.min_interval)
-            interval = wait_for(interval, int(previous.get('failures') or 0), str(previous.get('last_error') or ''))
+            interval = wait_for(poll_interval(source), int(previous.get('failures') or 0),
+                                str(previous.get('last_error') or ''))
             if previous.get('last_poll') is not None and now - previous['last_poll'] < interval:
                 return
             self.save(source.name, last_poll=now)
@@ -692,7 +717,7 @@ class Feeds:
                 items = await asyncio.wait_for(source.fetch(now), source.timeout or TIMEOUT)
                 await _notes(self.manager, source.name, items, now)
                 fresh_count = await submit(self.manager, source.name, items, now=now,
-                                           seed=previous.get('last_ok') is None)
+                                           seed=previous.get('last_ok') is None, origin=origin)
                 save_snapshot(self.store, source.name, items, now)
                 # Quizzes go to the school routine first (a card replaces the 36-hour notice).
                 await _school(self.manager, source.name, items, now)
@@ -705,25 +730,143 @@ class Feeds:
                 self.save(source.name, last_error=type(exc).__name__, failures=previous.get('failures', 0) + 1)
                 logger.warning('[feeds] %s failed (%s)', source.name, type(exc).__name__)
 
-    async def loop(self) -> None:
-        from . import schoolwork
-        if settings.get('GATE_FEEDS') and not os.getenv('PYTEST_CURRENT_TEST'):
-            schoolwork.LIVE = True      # the live feed loop: the school routine may use the real quiz pages
-        started = time.time()
-        gate = asyncio.Semaphore(CONCURRENCY)
+    # -- each source is a timer the scheduler owns -------------------------------------------
+    # schedules.ScheduleService.tick calls sync() then fire() on every due "watch" timer. Nothing
+    # here keeps a clock of its own. Cadence and backoff are the rules poll() has always used:
+    # a timer's next run is its source's last poll plus wait_for(...), from feed_state.
 
-        async def one(order: int, source: Source) -> None:
-            if time.time() < started + order * STAGGER:
-                return
-            async with gate:
-                await self.poll(source)
+    def is_on(self, name: str) -> bool:
+        return bool(settings.get('GATE_FEEDS')) and name not in disabled()
 
-        while True:
-            try:
-                await asyncio.gather(*(one(i, s) for i, s in enumerate(registry())))
-            except Exception as exc:
-                logger.warning('[feeds] poll loop failed (%s)', type(exc).__name__)
-            await asyncio.sleep(15)
+    def due_at(self, source: Source, now: float, order: int = 0, startup: bool = False) -> float:
+        """When this source is next due, from its feed_state. After a start the n-th source waits
+        n * STAGGER seconds at least, and never polls before its own interval is up."""
+        state = self.state(source.name)
+        last = state.get('last_poll')
+        due = now if last is None else float(last) + wait_for(
+            poll_interval(source), int(state.get('failures') or 0), str(state.get('last_error') or ''))
+        return max(due, now + order * STAGGER) if startup else due
+
+    @staticmethod
+    def cadence(source: Source) -> dict:
+        seconds = poll_interval(source)
+        return {'source': source.name, 'seconds': seconds, 'minutes': max(1, int(round(seconds / 60)))}
+
+    def sync(self, now: float, *, startup: bool = False) -> None:
+        """Keep one watch timer per source in step: created for a source registry() finds, active
+        while that source is on (GATE_FEEDS and not in FEEDS_OFF) and paused while it is off, ended
+        when the source no longer exists. At start-up every active timer is re-seeded from
+        feed_state with the stagger, so a restart neither bursts nor polls anything early. Running
+        it twice at the same moment changes nothing."""
+        from .store import WATCH_TIMER
+        if startup:
+            from . import schoolwork
+            if settings.get('GATE_FEEDS') and not os.getenv('PYTEST_CURRENT_TEST'):
+                schoolwork.LIVE = True      # the live watcher: the school routine may use the real quiz pages
+        sources = registry()
+        self.sources = {s.name: s for s in sources}
+        names = titles()
+        rows: dict[str, Any] = {}
+        for row in self.store.system_timers(WATCH_TIMER):
+            name = str((row.cadence or {}).get('source') or '')
+            if name in rows:
+                if row.state != 'ended':      # never two timers for one source
+                    self.store.update_schedule(row.id, state='ended', next_run=None, last_outcome='duplicate')
+                continue
+            rows[name] = row
+        for order, source in enumerate(sources):
+            row = rows.get(source.name)
+            on = self.is_on(source.name)
+            cadence, title = self.cadence(source), names.get(source.name) or source.name.replace('_', ' ').capitalize()
+            if row is None:
+                self.store.create_system_timer(
+                    kind=WATCH_TIMER, title=title, cadence=cadence, state='active' if on else 'paused',
+                    next_run=self.due_at(source, now, order, startup=True) if on else None)
+                continue
+            changes: dict[str, Any] = {}
+            if row.cadence != cadence:
+                changes['cadence'] = cadence
+            if row.title != title:
+                changes['title'] = title
+            if on and (row.state != 'active' or startup):
+                next_run = self.due_at(source, now, order, startup=startup)
+                if row.state != 'active' or row.next_run != next_run:
+                    changes.update(state='active', next_run=next_run)
+            elif not on and row.state != 'paused':
+                changes.update(state='paused', next_run=None)
+            if changes:
+                self.store.update_schedule(row.id, **changes)
+        for name, row in rows.items():
+            if name not in self.sources and row.state != 'ended':
+                self.store.update_schedule(row.id, state='ended', next_run=None, last_outcome='not set up')
+        if startup:
+            self.started = True
+
+    def fire(self, timer: Any, now: float) -> None:
+        """Run a due watch timer's poll without blocking the tick. A firing while that source's
+        previous poll is still running is skipped; nothing is written for it."""
+        name = str((timer.cadence or {}).get('source') or '')
+        source = self.sources.get(name)
+        if source is None or not self.is_on(name) or name in self.inflight:
+            return
+        self.inflight.add(name)
+        # Not due again while this poll runs; the poll's outcome sets the real next run.
+        self.store.update_schedule(timer.id, last_run=now, run_count=timer.run_count + 1,
+                                   next_run=now + poll_interval(source))
+        task = asyncio.get_running_loop().create_task(self._run(timer.id, source))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _run(self, timer_id: int, source: Source) -> None:
+        if self._gate is None:
+            self._gate = asyncio.Semaphore(CONCURRENCY)
+        try:
+            async with self._gate:
+                await self.poll(source, origin={'timer_id': timer_id, 'source': source.name})
+        except Exception as exc:  # noqa: BLE001 - poll records its own failures; this is a last guard
+            logger.warning('[feeds] %s timer failed (%s)', source.name, type(exc).__name__)
+        finally:
+            self.inflight.discard(source.name)
+        self.after(timer_id, source)
+
+    def after(self, timer_id: int, source: Source) -> None:
+        """The timer after a poll: its failures and outcome from feed_state, and its next run by the
+        backoff rules (wait_for) while it is still active."""
+        timer = self.store.get_schedule(timer_id)
+        if timer is None:
+            return
+        state = self.state(source.name)
+        failures = int(state.get('failures') or 0)
+        outcome = ('complete' if not failures else
+                   'not set up' if state.get('last_error') == 'NotSetUp' else 'failed')
+        changes: dict[str, Any] = {'consecutive_failures': failures, 'last_outcome': outcome}
+        if timer.state == 'active':
+            changes['next_run'] = self.due_at(source, time.time())
+        self.store.update_schedule(timer_id, **changes)
+
+    def actions(self, timer: Any) -> list[str]:
+        if timer.state == 'ended' or not settings.get('GATE_FEEDS'):
+            return []
+        return ['pause'] if timer.state == 'active' else ['resume']
+
+    def action(self, timer: Any, action: str) -> Any:
+        """Pausing or resuming a watch timer is turning its source off or on (FEEDS_OFF)."""
+        self.switch(str((timer.cadence or {}).get('source') or ''), action == 'resume')
+        return self.store.get_schedule(timer.id)
+
+    def switch(self, name: str, on: bool) -> None:
+        off = disabled()
+        off.discard(name) if on else off.add(name)
+        self.store.set_setting('FEEDS_OFF', ','.join(sorted(off)))
+        settings.invalidate()
+        if self.started:
+            self.sync(time.time())
+
+    async def stop(self) -> None:
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
 
     def report(self) -> list[dict]:
         """Every known source with its real state: live, off, failing or not set up."""
@@ -762,10 +905,7 @@ class Feeds:
             if name not in SOURCES:
                 await self.manager.send_to_approver('Unknown feed. Use ' + ', '.join(SOURCES) + '.')
                 return True
-            off = disabled()
-            off.add(name) if action == 'off' else off.discard(name)
-            self.store.set_setting('FEEDS_OFF', ','.join(sorted(off)))
-            settings.invalidate()
+            self.switch(name, action == 'on')
             await self.manager.send_to_approver(f'Feed {name} is {action}.')
             return True
         if text != 'feeds':
