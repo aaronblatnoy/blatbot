@@ -139,8 +139,13 @@ def test_nothing_he_reads_names_the_session_its_id_or_its_machine(env):
     out = say(env, "the tab order is wrong", reply_to_message_id=f"tg:{OWNER}:{env.message_id}")
     asyncio.run(proofreview.keep_comment(env.m, the_item(env)["id"], "second thought, the colours too"))
     text = " ".join([s[1] for s in out] + quotable(env))
+    # The one place the id appears is the context line's tool handle (never in what he is told).
+    told = " ".join(s[1] for s in out)
     for secret in (SESSION["session"], SESSION["session_id"], SESSION["session_id"][:8], SESSION["host"]):
+        assert secret not in told
+    for secret in (SESSION["session"], SESSION["session_id"][:8] + "x", SESSION["host"]):
         assert secret not in text
+    assert text.count(SESSION["session_id"]) == 1
     assert "Checkout page" in text                     # it says what the work is instead
 
 

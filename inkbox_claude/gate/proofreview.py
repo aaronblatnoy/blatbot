@@ -762,6 +762,16 @@ def work_label(item: Dict[str, Any]) -> str:
     return name
 
 
+def _session_name(item: Dict[str, Any]) -> str:
+    """The session's own name, for the record the session itself reads (its review list), never for him."""
+    source = item.get("from") or {}
+    if source.get("session"):
+        return str(source["session"])
+    if source.get("session_id"):
+        return f"session {str(source['session_id'])[:8]}"
+    return "a local session"
+
+
 def _sender_of(item: Dict[str, Any]) -> str:
     """The session that sent a proof, as said to him: by its work, never by its internal name."""
     label = work_label(item)
@@ -849,12 +859,12 @@ async def decide(manager: Any, token: str, n: int) -> str:
         review.update(request_id=req.id, task_id=task_id)
         state, note = "started", f"Started on its task (#{req.id})."
     else:
-        state, note = "open", f"Open for {_sender_of(item)}."
+        state, note = "open", f"Open for {_session_name(item)}."
     item = _load(store, token) or item
     got = _review_of(item, n) or review
     got.update(state=state, note=note, decided_at=time.time())
     if state == "open":
-        got["for"] = _sender_of(item)
+        got["for"] = _session_name(item)
     if review.get("request_id"):
         got.update(request_id=review["request_id"], task_id=review.get("task_id"))
     _save(store, token, item)
@@ -1597,7 +1607,7 @@ def claim(store: Any, message_id: Any, sender: Any) -> Dict[str, Any]:
             item["from"] = source
             for review in item.get("reviews") or []:
                 if review.get("state") == "open":
-                    review["for"] = _sender_of(item)
+                    review["for"] = _session_name(item)
             _record(item, "claimed", by=who["session_id"])
             _save(store, token, item)
             _to_outbox(store, item)
@@ -1869,7 +1879,13 @@ def _sent_by(store: Any, item: Dict[str, Any], full: bool = True) -> str:
     if source.get("session") or source.get("session_id"):
         # Said by its work, never by the session's name, id or machine: whatever is written here can be quoted to
         # him. The handle claude_session_read needs is its own line, marked internal (context_lines).
-        return f"a Claude Code session working on {work_label(item) and '“' + work_label(item) + '”' or 'this'}"
+        out = f"a Claude Code session working on {work_label(item) and '“' + work_label(item) + '”' or 'this'}"
+        sid = str(source.get("session_id") or "")
+        if full and sid:
+            # The lookup handle is the session's opaque id, never its name: for the tool's session argument only.
+            out += (f"; to say what it was doing, read it with claude_session_read (session: {sid}); that id is for "
+                    "the tool only and is never written to him, nor is the session's name or machine")
+        return out
     if not full:
         return "nobody on record (no Blatbot request, task or session named)"
     return ("nobody on record: the proof names no Blatbot request, task or session, so where it came from is not "
