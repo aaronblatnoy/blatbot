@@ -343,6 +343,17 @@ def line(f: Dict[str, Any]) -> str:
            f"{human_size(int(f.get('size') or 0))}, stored at {f.get('path')}{src}"
 
 
+_GENERATED_NAME = re.compile(r"^[0-9a-f]{24,}\.\w+$")
+
+
+def short(f: Dict[str, Any]) -> str:
+    """One reference as the conversation record shows it: kind, name and size; where it is stored stays with the
+    reference (Record.files_of), out of the words the step reads."""
+    name = str(f.get("name") or "")
+    named = f' "{name}"' if name and not _GENERATED_NAME.match(name) else ""
+    return f"{f.get('kind') or 'file'}{named}, {human_size(int(f.get('size') or 0))}, kept here"
+
+
 def lines(files: Iterable[Dict[str, Any]], album: Iterable[Dict[str, Any]] = ()) -> List[str]:
     out = [f"its file: {line(f)}" for f in files or []]
     rest = list(album or [])

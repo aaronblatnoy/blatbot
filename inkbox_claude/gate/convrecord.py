@@ -384,7 +384,7 @@ def _filestore_hits(index: Dict[str, Any], message_id: str) -> List[Dict[str, An
 
 def _file_line(files: List[Dict[str, Any]]) -> List[str]:
     from . import replyfiles
-    return ["files: " + "; ".join(replyfiles.line(f) for f in files)] if files else []
+    return ["files: " + "; ".join(replyfiles.short(f) for f in files)] if files else []
 
 
 def _inbox_item(rec: Record, e: Dict[str, Any], mode: str, index: Optional[Dict[str, Any]] = None) -> None:

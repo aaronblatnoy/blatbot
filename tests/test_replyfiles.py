@@ -247,7 +247,7 @@ def test_a_reference_with_no_reply_resolves_from_the_conversation(tmp_path, _gen
     s = owner_session(m)
     rec = convrecord.build(s, "send the video you just sent to the team too")
     assert [f["path"] for f in rec.files_of(f"S{row}")] == [str(c)]
-    assert f"stored at {c}" in rec.render()
+    assert "files: clip" in rec.render() and str(c) not in rec.render()        # a reference, not a path
 
 
 # --- never silent ------------------------------------------------------------------------------------------
