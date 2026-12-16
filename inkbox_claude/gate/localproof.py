@@ -13,8 +13,13 @@ never used: the public tunnel arrives on 127.0.0.1, so a "loopback only" HTTP ro
 from outside. No secret is added. The socket serves two routes (POST /proof, POST /reviews) on an app of its
 own; the public app has no such route. A request that did not arrive on the socket is refused (404).
 
-Where it goes. Only ever the owner's own private chat (Telegram, or his iMessage chat when he has no
-Telegram chat with the bot). A request that names any other destination is refused, and none is read.
+Where it goes. The owner's own private chat (Telegram, or his iMessage chat when he has no Telegram chat
+with the bot), always first. A code review may also go to the group chats `to` names (2026-12-15), only when
+each is turned on for proofs in the private allow-list, the proof carries his own words asking for it
+(`owner_said`) and its work is not in a stealth workstream (gate/proofdest.py). Any other destination field
+is refused.
+
+    "to": ["me", "<chat name>"], "owner_said": "<his words>", "approvers": ["<name>"], "workstream": "<name>"
 
     socket   GATE_LOCAL_SOCKET, default $INKBOX_CLAUDE_HOME/local.sock ("off" turns it off)
     request  POST /proof  {"path": "/abs/file", "caption": "...", "about": "...", "kind": "photo|clip|file",
@@ -488,6 +493,103 @@ def _owner_chat(manager: Any):
     raise Refused("there is no private chat with the owner to send to")
 
 
+def _no_other_target(payload: Dict[str, Any]) -> None:
+    """Only `to` names where a proof goes (gate/proofdest.py); any other destination field is refused."""
+    for key in ("target", "chat", "chat_id", "destination", "recipient"):
+        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
+            raise Refused("this route sends only to the owner's own private chat and the chats `to` names")
+
+
+def _only_code_leaves(payload: Dict[str, Any]) -> None:
+    """Before anything else: a proof that names a place other than his own chat and is not a code review is refused
+    with the same answer as always (the full checks of a group posting come with the send, gate/proofdest.py)."""
+    from . import proofdest
+    try:
+        names = proofdest.to_of(payload)
+    except proofdest.Refused as exc:
+        raise Refused(str(exc)) from exc
+    action = payload.get("action") if isinstance(payload.get("action"), dict) else payload.get("change")
+    is_code = isinstance(action, dict) and (action.get("kind") == "code" or "change" in payload)
+    if len(names) > 1 and not is_code:
+        raise Refused("this route sends only to the owner's own private chat")
+
+
+def _destinations(manager: Any, payload: Dict[str, Any], sender: Dict[str, Any],
+                  action: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Where the proof goes ({"postings", "approvers", "owner_said", "workstream"}), checked (gate/proofdest.py)."""
+    from . import proofdest
+    try:
+        approvers = proofdest.approvers_of(manager.store, payload)
+        dests = proofdest.resolve(manager.store, payload, source=sender, action=action, approvers=approvers)
+        owner_said = proofdest.owner_said_of(payload) if len(dests) > 1 else ""
+    except proofdest.Refused as exc:
+        raise Refused(str(exc)) from exc
+    return {"postings": dests, "approvers": approvers, "owner_said": owner_said,
+            "workstream": " ".join(str(payload.get("workstream") or "").split())}
+
+
+def _dry_destinations(manager: Any, where: Dict[str, Any]) -> Dict[str, Any]:
+    from . import proofdest
+    out: Dict[str, Any] = {"to": proofdest.describe(manager.store, where["postings"], where["approvers"])}
+    if len(where["postings"]) > 1:
+        out["owner_said"] = where["owner_said"]
+    return out
+
+
+def _item_where(where: Dict[str, Any]) -> Dict[str, Any]:
+    """new_item's keywords for an item posted in several chats ({} for his own chat only)."""
+    if len(where["postings"]) < 2:
+        return {}
+    return {"postings": where["postings"], "owner_said": where["owner_said"], "approvers": where["approvers"],
+            "workstream": where["workstream"]}
+
+
+async def _post_to_groups(manager: Any, token: str, where: Dict[str, Any], *, text: str, about: str, kind: str,
+                          kept: str = "", pictures: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """The same proof, posted in each group `to` named, after it went to his own chat: one photo or clip with its
+    buttons, or the pictures as an album then the card with the buttons. Each through the Outbox. His words asking
+    for it (owner_said) are never shown there. Returns each posting's outcome."""
+    from . import proofreview
+    out = []
+    for p in where["postings"][1:]:
+        n = where["postings"].index(p)
+        chat = str(p["chat"])
+        target, thread = f"tg:{chat}", f"tg:{chat}"
+        base = {"telegram_chat_id": chat, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
+                "proof_about": about, "proof_source": "local", "proof_tick": token, "proof_posting": n}
+        keyboard = proofreview.buttons(token, {"status": "open"})
+        shot: List[str] = []
+        try:
+            if pictures is None:
+                meta = dict(base, **{"generated_images" if kind == "photo" else "generated_videos": [kept],
+                                     "photo_caption": True, "proof_kind": kind, "telegram_buttons": keyboard,
+                                     "photo_buttons": True})
+                media = True
+            else:
+                batch = [dict(pic) for pic in pictures]
+                for start in range(0, len(batch), 10):
+                    await _send_pictures(manager, target, "telegram", {"telegram_chat_id": chat}, token, about,
+                                         batch[start:start + 10], thread=thread, posting=n)
+                shot = [str(pic.get("message_id") or "") for pic in batch]
+                meta = dict(base, telegram_buttons=keyboard, proof_kind="deliverable", proof_part="buttons")
+                media = False
+            result = await manager.send(target, text, "telegram", meta, chat_id=thread, kind="reply",
+                                        hold_exempt=True)
+            mid = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
+            if not mid or (isinstance(result, dict) and result.get("suppressed")):
+                raise RuntimeError("the gateway did not confirm the send")
+            row = _outbox_row(manager, mid)
+            short = mid.rsplit(":", 1)[-1]
+            proofreview.posted(manager.store, token, n, message_id=short, outbox_id=(row or {}).get("id"),
+                               text=text, media=media, pictures=shot)
+            out.append({"to": p["to"], "message_id": short})
+        except Exception as exc:  # noqa: BLE001 -- his own chat has it; one group that failed is said
+            proofreview.posted(manager.store, token, n, message_id="", outbox_id=None, text=text,
+                               media=pictures is None, failed=type(exc).__name__)
+            out.append({"to": p["to"], "failed": f"not posted ({type(exc).__name__})"})
+    return out
+
+
 def dry_run_of(payload: Dict[str, Any]) -> bool:
     """Whether a request asks to be validated and not sent. Only true or false: any other value is refused, so a
     request that means to be a dry run is never sent for real because its flag was a word."""
@@ -531,9 +633,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
             return await send_many(manager, payload)
         payload = {**{k: v for k, v in payload.items() if k != "files"}, **{k: files[0].get(k) for k in
                                                                             ("path", "caption", "kind")}}
-    for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
-        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
-            raise Refused("this route sends only to the owner's own private chat")
+    _no_other_target(payload)
     raw = str(payload.get("path") or "").strip()
     if not raw or not os.path.isabs(raw):
         raise Refused("give the file's absolute path")
@@ -566,6 +666,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if (tick is not None or action) and kind not in ("photo", "clip"):
         raise Refused("a tick target goes with a photo or a clip" if tick is not None
                       else "an on-approve action goes with a photo or a clip")
+    where = _destinations(manager, payload, sender, extra.get("action"))
     root = imagetool.GENERATED_DIR / "proof"
     try:
         if dry and kind == "file":
@@ -596,7 +697,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         return _dry_answer(manager, received, {
             "channel": mode, "kind": kind, "text": shown if review else caption, "about": about,
             "buttons": ["Approve", "Disapprove", "Comment"] if review else [], "on_approve": action or None,
-            "live": live, "from": sender})
+            "live": live, "from": sender, **_dry_destinations(manager, where)})
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
         "photo_caption": True, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
@@ -606,7 +707,8 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if review:
         token = proofreview.new_item(manager.store, tick or {}, caption=caption, about=about, kind=kind,
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
-                                     source=sender, on_approve=action, on_approve_call=call, live=live, **extra)
+                                     source=sender, on_approve=action, on_approve_call=call, live=live, **extra,
+                                     **_item_where(where))
         meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
                      "proof_tick": token})
     try:
@@ -631,6 +733,10 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
         await _show_email(manager, token, extra.get("action"), short_id or "")
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id")}
+    if token and len(where["postings"]) > 1:
+        proofreview.posted(manager.store, token, 0, message_id=short_id or "", outbox_id=(row or {}).get("id"),
+                           text=shown, media=True)
+        out["postings"] = await _post_to_groups(manager, token, where, text=shown, about=about, kind=kind, kept=kept)
     if token:
         out["buttons"] = ["Approve", "Disapprove", "Comment"]
         out["review_id"] = token
@@ -689,9 +795,8 @@ async def accept(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     from . import proofreview, sessionloop
     if not isinstance(payload, dict):
         raise Refused("the request must be a JSON object")
-    for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
-        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
-            raise Refused("this route sends only to the owner's own private chat")
+    _no_other_target(payload)
+    _only_code_leaves(payload)
     try:
         sessionloop.check_origin(proofreview.source_of(manager.store, payload))
     except (proofreview.Refused, sessionloop.Refused) as exc:
@@ -730,9 +835,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
 
     A picture that cannot be used or does not go is recorded as failed and the rest still go; the row is sent
     only when at least one picture went. Raises Refused for anything it will not do."""
-    for key in ("to", "target", "chat", "chat_id", "destination", "recipient"):
-        if key in payload and str(payload.get(key) or "").strip().lower() not in ("", OWNER):
-            raise Refused("this route sends only to the owner's own private chat")
+    _no_other_target(payload)
     dry = dry_run_of(payload)
     files = [dict(f) for f in payload.get("files") or []]
     if len(files) > DELIVERABLE_MAX:
@@ -757,6 +860,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     target, mode, meta = _owner_chat(manager)
     if mode != "telegram":
         raise Refused("several pictures as one deliverable need the owner's Telegram chat with the bot")
+    where = _destinations(manager, payload, sender, extra.get("action"))
     about = " ".join(str(payload.get("about") or "").split())
     name = _deliverable_name(payload, tick, files)
     root = imagetool.GENERATED_DIR / "proof"
@@ -796,11 +900,12 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         out = _dry_answer(manager, payload, {
             "channel": mode, "kind": "deliverable", "name": name, "about": about, "pictures": listed,
             "text": f"{name}\n\n{line}" if line else name, "buttons": ["Approve", "Disapprove", "Comment"],
-            "on_approve": action or None, "live": live, "from": sender})
+            "on_approve": action or None, "live": live, "from": sender, **_dry_destinations(manager, where)})
         return out
     chat = str(meta.get("telegram_chat_id") or target.removeprefix("tg:"))
     token = proofreview.new_item(manager.store, tick or {}, caption=name, about=about, kind="deliverable", chat=chat,
-                                 source=sender, on_approve=action, on_approve_call=call, live=live, **extra)
+                                 source=sender, on_approve=action, on_approve_call=call, live=live, **extra,
+                                 **_item_where(where))
     ready = [p for p in pictures if not p["failed"]]
     for start in range(0, len(ready), 10):
         await _send_pictures(manager, target, mode, meta, token, about, ready[start:start + 10])
@@ -834,6 +939,12 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     await _show_email(manager, token, extra.get("action"), short_id or "")
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id"), "review_id": token,
            "buttons": ["Approve", "Disapprove", "Comment"], "pictures": listed}
+    if len(where["postings"]) > 1:
+        proofreview.posted(manager.store, token, 0, message_id=short_id or "", outbox_id=(row or {}).get("id"),
+                           text=text, media=False, pictures=[p["message_id"] for p in went])
+        out["postings"] = await _post_to_groups(
+            manager, token, where, text=text, about=about, kind="deliverable",
+            pictures=[{k: p.get(k) for k in ("n", "file", "kind", "caption", "kept")} for p in went])
     fixed = await _entered_from_session(manager, token, str(payload.get("fixes") or ""))
     if fixed is not None:
         out["fixes"] = fixed
@@ -848,13 +959,14 @@ def _outbox_row(manager: Any, message_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _send_pictures(manager: Any, target: str, mode: str, meta: Dict[str, Any], token: str, about: str,
-                         batch: List[Dict[str, Any]]) -> None:
+                         batch: List[Dict[str, Any]], *, thread: str = "", posting: int = 0) -> None:
     """Up to ten pictures of one deliverable, in order: an album, or one picture alone when it is the only one
     left. Each picture's message id (or why it failed) is written on it."""
     from .manager import OWNER_THREAD
     base = dict(meta)
     base.update({"_build_proof": True, "_reply_shaped": True, "_prepared_exact": True, "proof_about": about,
-                 "proof_source": "local", "proof_tick": token, "proof_part": "pictures"})
+                 "proof_source": "local", "proof_tick": token, "proof_part": "pictures",
+                 **({"proof_posting": posting} if posting else {})})
     text = "\n".join(p["caption"] or p["file"] for p in batch)
     if len(batch) == 1:
         p = batch[0]
@@ -865,7 +977,8 @@ async def _send_pictures(manager: Any, target: str, mode: str, meta: Dict[str, A
         base.update({"proof_album": [{"path": p["kept"], "kind": p["kind"], "caption": p["caption"]} for p in batch],
                      "proof_kind": "album"})
     try:
-        result = await manager.send(target, text, mode, base, chat_id=OWNER_THREAD, kind="reply", hold_exempt=True)
+        result = await manager.send(target, text, mode, base, chat_id=thread or OWNER_THREAD, kind="reply",
+                                    hold_exempt=True)
     except Exception as exc:  # noqa: BLE001 -- these pictures did not go; the rest of the deliverable still does
         for p in batch:
             p["failed"] = f"not sent ({type(exc).__name__})"

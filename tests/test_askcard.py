@@ -407,7 +407,7 @@ def test_parse_tap_reads_the_tapping_account():
         'id': 'cb1', 'from': {'id': 700100, 'is_bot': False}, 'data': 'ask:5:no',
         'message': {'message_id': 9, 'text': 'card', 'chat': {'id': 700100, 'type': 'private'}}}})
     assert t == {'id': 'cb1', 'from_id': '700100', 'is_bot': False, 'chat_id': '700100', 'chat_type': 'private',
-                 'message_id': '9', 'text': 'card', 'data': 'ask:5:no'}
+                 'message_id': '9', 'text': 'card', 'data': 'ask:5:no', 'name': '', 'username': '', 'chat_title': ''}
     assert telegram.parse_tap({'update_id': 2, 'message': {'text': 'hi'}}) is None
 
 

@@ -2,7 +2,9 @@
 
 Every photo or clip proof sent through the local route (gate/localproof.py) carries three buttons under it:
 Approve, Disapprove and Comment (2026-12-14). Only the owner's own taps and words count; anyone else's tap
-is refused and changes nothing (Telegram's own record of who tapped).
+is refused and changes nothing (Telegram's own record of who tapped). A code review he asked to have posted in a
+group too is one item with several postings: there the chat's settings say who else may act, and every posting
+shows who did (see "one item, several chats" below, and gate/proofdest.py).
 
 A proof may carry one on-approve action, declared by whoever sends it, so that his Approve is consent to
 exactly that action and nothing else:
@@ -384,7 +386,12 @@ def email_text(action: Dict[str, Any]) -> str:
 def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, kind: str, chat: str,
              source: Optional[Dict[str, Any]] = None, on_approve: str = "",
              on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False,
-             action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None) -> str:
+             action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
+             postings: Optional[List[Dict[str, Any]]] = None, owner_said: str = "",
+             approvers: Optional[List[Dict[str, str]]] = None, workstream: str = "") -> str:
+    """A new review item. `postings` (gate/proofdest.py resolve) is given only when the proof goes to more than his
+    own chat: the first is his own chat, each other one a group; an item with one posting is stored exactly as
+    before."""
     token = secrets.token_hex(4)
     while _load(store, token) is not None:
         token = secrets.token_hex(4)
@@ -393,8 +400,26 @@ def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, ki
                          "comments": [], "history": [], "reviews": [], "from": dict(source or {}),
                          "on_approve": on_approve or "", "on_approve_call": on_approve_call or None,
                          **({"live": True} if live else {}), **({"action": dict(action)} if action else {}),
-                         **({"ask": dict(ask)} if ask else {})})
+                         **({"ask": dict(ask)} if ask else {}),
+                         **(_multi_fields(postings, str(chat), owner_said, approvers, workstream)
+                            if postings and len(postings) > 1 else {})})
     return token
+
+
+def _multi_fields(postings: List[Dict[str, Any]], chat: str, owner_said: str,
+                  approvers: Optional[List[Dict[str, str]]], workstream: str) -> Dict[str, Any]:
+    """What an item posted in several chats keeps besides today's fields: its postings (his own chat first), his
+    words asking for the group posting, the people it names as approvers, and the questions waiting per person per
+    chat. `asking` is False so no question of the one-chat kind is ever read from it."""
+    rows = []
+    for n, p in enumerate(postings):
+        own = p.get("to") == "me"
+        rows.append({"n": n, "to": p.get("to"), "name": "" if own else p.get("name"), "owner_chat": own,
+                     "chat": chat if own else str(p.get("chat") or ""), "message_id": "", "pictures": [],
+                     "outbox_id": None, "text": "", "media": False, "lines": [],
+                     **({} if own else {"approve": p.get("approve"), "comment": p.get("comment")})})
+    return {"postings": rows, "owner_said": owner_said, "approvers": list(approvers or []),
+            **({"workstream": workstream} if workstream else {}), "asking": False, "askings": {}}
 
 
 def sent(store: Any, token: str, message_id: str, outbox_id: Any) -> None:
@@ -595,12 +620,13 @@ def _body(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     if _pictures_line(item):
         caption = f"{caption} ({_pictures_line(item)})"
     verdict = review.get("verdict")
+    by = _by_words(review)
     if verdict == "approve":
         act = on_approve(item)
         then = (f" Tick: {item.get('box')}." if act.get("kind") == "tick"
                 else f" On Approve: {act['action']}." if act.get("kind") == "run" else "")
-        return f"Approved: {caption}.{then}"
-    head = "Disapproved" if verdict == "disapprove" else "Comment"
+        return f"Approved{by}: {caption}.{then}"
+    head = ("Disapproved" if verdict == "disapprove" else "Comment") + by
     words = review.get("words") or ("No detail." if verdict == "disapprove" else "")
     return f"{head}: {caption}. {words}".strip()
 
@@ -674,7 +700,8 @@ def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], D
 
 
 async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
-                 reply_to: Optional[str] = None, tap: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+                 reply_to: Optional[str] = None, tap: Optional[Dict[str, Any]] = None,
+                 who: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """One review (one tap, or his words after one) onto the follow-up queue, due at once, and released from
     there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review.
 
@@ -690,6 +717,9 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
               "reply_to": str(item.get("message_id") or "") if reply_to is None else str(reply_to or "")}
     if tap:
         review["tap"] = dict(tap)          # which proof, which button, when: it travels with his words
+    if who:
+        # Who reviewed, for an item posted in several chats (the owner, or a person a chat's settings let act).
+        review["reviewer"] = reviewer_record(who)
     review["payload"] = payload_of(token, item, review)
     reviews.append(review)
     if verdict == "approve" and has_target(item):
@@ -780,6 +810,10 @@ def _sender_of(item: Dict[str, Any]) -> str:
 
 def _prompt(item: Dict[str, Any], review: Dict[str, Any]) -> str:
     who = instance.OWNER_FIRST
+    if not _by_owner(review):
+        rv = review.get("reviewer") or {}
+        who = (f"{rv.get('name') or 'Someone'} ({rv.get('role') or 'no role'}), whom the chat's settings allow to "
+               f"approve,")
     caption = " ".join(str(item.get("caption") or "").split())
     proof = f"The proof: {caption}" + (f" ({item.get('about')})" if item.get("about") else "") + "."
     if _pictures_line(item):
@@ -852,6 +886,9 @@ async def decide(manager: Any, token: str, n: int) -> str:
         state, note = "done", "Approved; nothing more to do."
     elif verdict == "disapprove" and not review.get("words"):
         state, note = "open", "Disapproved, no detail."
+    elif task_id and not _by_owner(review) and verdict != "approve":
+        # Someone else's words are never run as his request: kept on the task for him, open.
+        state, note = "open", f"Kept for {instance.OWNER_FIRST}: {_by_words(review).strip()}."
     elif task_id:
         req = _start(manager, token, item, review, task_id, base)
         item = _load(store, token) or item
@@ -1177,6 +1214,11 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         while after:
             after.pop(0)()
 
+    m0 = _DATA_RE.match(str(t.get("data") or ""))
+    multi = _load(manager.store, m0.group(1)) if m0 else None
+    if multi is not None and is_multi(multi):
+        # A proof posted in several chats: who may act is decided per chat (the owner in every one).
+        return await _tap_multi(manager, t, m0.group(1), m0.group(2), say, after)
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     if (not owner or str(t.get("from_id") or "") != owner or t.get("is_bot")
             or t.get("chat_type") != "private" or str(t.get("chat_id") or "") != owner):
@@ -1460,6 +1502,10 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     if meta.get("reaction"):
         return False
     replied = str(meta.get("reply_to_message_id") or "").strip()
+    owner_id = str(getattr(manager, "approver_telegram_id", "") or "").strip()
+    if owner_id and await posting_comment(manager, str(session.chat_id).removeprefix("tg:"), owner_id, words,
+                                          replied.rsplit(":", 1)[-1] if replied else "", reply=session):
+        return True
     chosen: Optional[Dict[str, Any]] = None
     if replied:
         mid = replied.rsplit(":", 1)[-1]
@@ -1520,6 +1566,9 @@ async def lapse(manager: Any) -> int:
     now = time.time()
     try:
         for item in items(store):
+            if is_multi(item):
+                entered += await _lapse_multi(manager, item)
+                continue
             # Only a question asked since reviews entered the inbox: a proof disapproved before then is left as it was.
             asking = item.get("asking") if isinstance(item.get("asking"), dict) else None
             if not asking or now - float(asking.get("at") or 0) <= ANSWER_WINDOW_S:
@@ -1824,7 +1873,7 @@ def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict
                "stored": record,
                "review": {"n": int(review.get("n") or 0), "verdict": review.get("verdict") or "",
                           "words": review.get("words") or "", "reply_to": review.get("reply_to") or "",
-                          "at": review.get("at"), "by": instance.OWNER_FIRST,
+                          "at": review.get("at"), **_reviewer_fields(review),
                           **({"tap": dict(review["tap"])} if review.get("tap") else {})},
                "ids": ids, "record": {"server": instance.SERVER_NAME},
                "steps": [{"step": "reviewed", "at": float(review.get("at") or time.time())}]}
@@ -2062,3 +2111,349 @@ def _pictures_of(item: Dict[str, Any]) -> List[Dict[str, Any]]:
              "kind": p.get("kind") or "", "sent": not p.get("failed"),
              **({"failed": p["failed"]} if p.get("failed") else {})}
             for p in item.get("pictures") or [] if isinstance(p, dict)]
+
+
+# --- one item, several chats (gate/proofdest.py) ------------------------------------------------------------------
+#
+# A code review may also be posted in a group he named (2026-12-15, the owner: "if it is approved in one place, it
+# notices that, and in the other chat it says approved/ignored/commented on by x"). The item keeps its postings: his
+# own chat first (its message is the item's own message_id, as before), then each group's. A tap counts when the
+# chat's settings let that person press that button there; his own tap counts in every posting. The first Approve or
+# Disapprove closes the item for everyone. Every posting's card then shows who did it (and where, when it happened
+# in another chat), edited through the Outbox. A Comment asks that person in that chat; their next message there (or
+# a reply on the question or the card) is their comment, kept with who wrote it. Someone else's review is never his
+# words: it is delivered as that person's review, labelled with their name and role.
+
+def is_multi(item: Dict[str, Any]) -> bool:
+    return isinstance(item.get("postings"), list) and len(item["postings"]) > 1
+
+
+def postings(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every posting of an item; an item in one chat has one, its own chat and message."""
+    if is_multi(item):
+        return [p for p in item["postings"] if isinstance(p, dict)]
+    return [{"n": 0, "to": "me", "owner_chat": True, "chat": str(item.get("chat") or ""),
+             "message_id": str(item.get("message_id") or ""), "outbox_id": item.get("outbox_id")}]
+
+
+def posted(store: Any, token: str, n: int, *, message_id: str, outbox_id: Any, text: str, media: bool,
+           pictures: Optional[List[str]] = None, failed: str = "") -> None:
+    """One posting went out (or failed): its card's message, its album's messages and the text it shows."""
+    item = _load(store, token)
+    if item is None or not is_multi(item):
+        return
+    for p in item["postings"]:
+        if int(p.get("n") or 0) == int(n):
+            p.update(message_id=str(message_id or ""), outbox_id=outbox_id, text=text, media=bool(media),
+                     pictures=[str(m) for m in pictures or [] if m], **({"failed": failed} if failed else {}))
+    _save(store, token, item)
+
+
+def reviewer_record(who: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: who.get(k) for k in ("owner", "name", "role", "person_id", "tg_id", "chat", "chat_name",
+                                    "allowed_to_approve") if who.get(k) not in (None, "")} | {"owner": bool(who.get("owner"))}
+
+
+def _by_owner(review: Dict[str, Any]) -> bool:
+    rv = review.get("reviewer")
+    return not isinstance(rv, dict) or bool(rv.get("owner"))
+
+
+def _by_words(review: Dict[str, Any]) -> str:
+    """" by <name> (<role>) in <chat>" for someone else's review; "" for his."""
+    if _by_owner(review):
+        return ""
+    rv = review.get("reviewer") or {}
+    role = f" ({rv['role']})" if rv.get("role") else ""
+    where = f" in {rv['chat_name']}" if rv.get("chat_name") else ""
+    return f" by {rv.get('name') or 'someone'}{role}{where}"
+
+
+def _reviewer_fields(review: Dict[str, Any]) -> Dict[str, Any]:
+    """Who the review is from, as the session reads it: only the owner's reviews are his words."""
+    if not isinstance(review.get("reviewer"), dict):
+        return {"by": instance.OWNER_FIRST}            # an item in his own chat only: exactly as before
+    if _by_owner(review):
+        rv = review.get("reviewer") or {}
+        return {"by": instance.OWNER_FIRST, "by_owner": True,
+                **({"in_chat": rv["chat_name"]} if rv.get("chat_name") else {})}
+    rv = review.get("reviewer") or {}
+    return {"by": rv.get("name") or "someone", "by_owner": False, "role": rv.get("role") or "",
+            "allowed_to_approve": bool(rv.get("allowed_to_approve")), "in_chat": rv.get("chat_name") or ""}
+
+
+def _posting_of(item: Dict[str, Any], chat: str, message_id: str) -> Optional[Dict[str, Any]]:
+    for p in postings(item):
+        if str(p.get("chat") or "") == str(chat) and str(p.get("message_id") or "") == str(message_id) \
+                and p.get("message_id"):
+            return p
+    return None
+
+
+def _posting_by_n(item: Dict[str, Any], n: Any) -> Optional[Dict[str, Any]]:
+    return next((p for p in postings(item) if int(p.get("n") or 0) == int(n or 0)), None)
+
+
+def _chat_name(p: Dict[str, Any]) -> str:
+    return "a private chat" if p.get("owner_chat") else str(p.get("name") or "a group chat")
+
+
+def _who(manager: Any, t: Dict[str, Any], posting: Dict[str, Any]) -> Dict[str, Any]:
+    """Who tapped or wrote, from Telegram's own record of the account: the owner, or a person by their record (a
+    person with no record gets one, the way a new person in a group is recorded, named as Telegram names them)."""
+    owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
+    tg = str(t.get("from_id") or "").strip()
+    base = {"tg_id": tg, "is_bot": bool(t.get("is_bot")), "chat": str(posting.get("chat") or ""),
+            "chat_name": _chat_name(posting), "posting": int(posting.get("n") or 0)}
+    if owner and tg == owner and not t.get("is_bot"):
+        return {**base, "owner": True, "name": instance.OWNER_FIRST, "role": "owner"}
+    store = manager.store
+    found: Dict[str, Any] = {}
+    try:
+        found = store.resolve_handles([f"telegram:{tg}"]) if tg else {}
+    except Exception:  # noqa: BLE001
+        found = {}
+    if tg and not found.get("person_id") and not t.get("is_bot"):
+        index = getattr(manager, "index_person_seen", None)
+        if callable(index):
+            handles = [("telegram", tg)] + ([("telegram_username", "@" + str(t["username"]))]
+                                            if t.get("username") else [])
+            index(display=str(t.get("name") or ""), handles=handles, met_in=_chat_name(posting))
+            try:
+                found = store.resolve_handles([f"telegram:{tg}"])
+            except Exception:  # noqa: BLE001
+                found = {}
+    roles = [r.strip() for r in str(found.get("role") or "").split(",") if r.strip()]
+    name = " ".join(str(found.get("person") or t.get("name") or "").split()) or "someone in the chat"
+    return {**base, "owner": False, "name": name, "person_id": str(found.get("person_id") or ""),
+            "roles": roles, "role": ", ".join(roles)}
+
+
+def _verdict_line(kind: str, who: Dict[str, Any], happened: Dict[str, Any], viewer: Dict[str, Any]) -> str:
+    """The line a posting's card shows: "Approved by <name>", plus where when it happened in another chat. In his own
+    chat the place is always said."""
+    head = {"approve": "Approved by", "disapprove": "Disapproved by", "comment": "Comment from"}[kind]
+    line = f"{head} {who.get('name') or 'someone'}"
+    if str(happened.get("chat")) == str(viewer.get("chat")):
+        return line + (" in this chat" if viewer.get("owner_chat") else "")
+    return line + f" in {_chat_name(happened)}"
+
+
+async def _edit_posting(manager: Any, token: str, item: Dict[str, Any], p: Dict[str, Any], *, closed: bool) -> None:
+    """A posting's card as the item now stands: its text with every line added, and its buttons gone once the item is
+    closed. An edit is an Outbox entry like any send."""
+    if not p.get("message_id"):
+        return
+    from .manager import OWNER_THREAD
+    from .. import telegram
+    text = str(p.get("text") or "")
+    lines = [str(x) for x in p.get("lines") or []]
+    shown = (text + "\n\n" + "\n".join(lines)).strip() if lines else text
+    keyboard = [] if closed else buttons(token, {"status": "open"})
+    edit: Dict[str, Any] = {"message_id": str(p["message_id"]), "media": bool(p.get("media")), "buttons": keyboard}
+    if p.get("media") and len(shown) > telegram.CAPTION_MAX:
+        # A caption Telegram cannot hold with the line: the line goes on the card as its one button instead.
+        edit["buttons_only"] = [[_b(_short(lines[-1] if lines else "Closed", 60), token, "s")]] if closed else keyboard
+    try:
+        if p.get("owner_chat"):
+            from . import localproof
+            target, mode, meta = localproof._owner_chat(manager)
+            chat_thread = OWNER_THREAD
+        else:
+            target, mode, meta, chat_thread = f"tg:{p['chat']}", "telegram", {"telegram_chat_id": p["chat"]}, \
+                f"tg:{p['chat']}"
+        meta.update({"proof_card_edit": edit, "_prepared_exact": True, "_reply_shaped": True, "proof_tick": token,
+                     "proof_part": "edit", "proof_posting": int(p.get("n") or 0)})
+        await manager.send(target, shown, mode, meta, chat_id=chat_thread, kind="reply", hold_exempt=True)
+    except Exception as exc:  # noqa: BLE001 -- the item itself is settled; one card not updated is logged
+        logger.warning("[proofreview] a posting's card was not updated: %s", type(exc).__name__)
+
+
+async def _notice(manager: Any, token: str, kind: str, who: Dict[str, Any], *, closed: bool) -> None:
+    """Every posting's card shows what happened (the one where it happened too)."""
+    store = manager.store
+    item = _load(store, token)
+    if item is None:
+        return
+    happened = _posting_by_n(item, who.get("posting")) or {}
+    for p in item["postings"]:
+        p.setdefault("lines", []).append(_verdict_line(kind, who, happened, p))
+    _save(store, token, item)
+    for p in list(item["postings"]):
+        await _edit_posting(manager, token, item, p, closed=closed)
+
+
+def _closed_line(item: Dict[str, Any]) -> str:
+    by = (item.get("closed_by") or {}).get("name") or "someone"
+    return f"Already {'approved' if item.get('status') == 'approved' else 'disapproved'} by {by}."
+
+
+async def _ask_in(manager: Any, token: str, who: Dict[str, Any], p: Dict[str, Any], kind: str,
+                  tap_record: Dict[str, Any]) -> None:
+    """The one short question after Comment or Disapprove, in the chat it was tapped in, as a reply to its card. That
+    person's next message in that chat is the answer (per person, per chat)."""
+    from .manager import OWNER_THREAD
+    store = manager.store
+    item = _load(store, token) or {}
+    key = f"{who.get('chat')}:{who.get('tg_id')}"
+    item.setdefault("askings", {})[key] = {"kind": kind, "at": time.time(), "chat": who.get("chat"),
+                                           "tg_id": who.get("tg_id"), "posting": int(p.get("n") or 0),
+                                           "who": reviewer_record(who), "tap": tap_record}
+    _save(store, token, item)
+    question = question_for(item, kind)
+    try:
+        if p.get("owner_chat"):
+            from . import localproof
+            target, mode, meta = localproof._owner_chat(manager)
+            thread = OWNER_THREAD
+        else:
+            target, mode, meta, thread = f"tg:{p['chat']}", "telegram", {"telegram_chat_id": p["chat"]}, \
+                f"tg:{p['chat']}"
+        meta.update({"_prepared_exact": True, "telegram_reply_to": p.get("message_id"),
+                     "proof_tick_question": token})
+        result = await manager.send(target, question, mode, meta, chat_id=thread, kind="reply", hold_exempt=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the question after %s did not go: %s", kind, type(exc).__name__)
+        return
+    mid = str((result or {}).get("id") or "") if isinstance(result, dict) else ""
+    item = _load(store, token) or item
+    got = (item.get("askings") or {}).get(key)
+    if isinstance(got, dict):
+        got["question_message_id"] = mid.rsplit(":", 1)[-1] if mid else ""
+        _save(store, token, item)
+
+
+async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, say: Callable[..., Any],
+                     after: List[Callable[[], Any]]) -> Dict[str, Any]:
+    from . import proofdest
+    store = manager.store
+    item = _load(store, token) or {}
+    p = _posting_of(item, str(t.get("chat_id") or ""), str(t.get("message_id") or ""))
+    if p is None:
+        await say("This is no longer available.")
+        return {"result": "unknown"}
+    who = _who(manager, t, p)
+    if who.get("is_bot"):
+        await say("This is no longer available.")
+        return {"result": "refused"}
+    status = item.get("status")
+    if action == "s" or status in ("approved", "disapproved"):
+        await say(_closed_line(item) if status in ("approved", "disapproved") else "Waiting for Approve or Disapprove.")
+        return {"result": "already" if status in ("approved", "disapproved") else "status"}
+    button = "comment" if action == "c" else "approve"
+    approvers = item.get("approvers") or []
+    if not proofdest.allows(store, button, who, p, approvers):
+        rule = "owner" if p.get("owner_chat") else proofdest.rule_for(p, button)
+        words = proofdest.who_words(rule, approvers=approvers)
+        logger.info("[proofreview] a tap on a proof by someone its chat does not let %s was refused", button)
+        await say(f"Only {words} can {'comment on' if button == 'comment' else 'approve'} this.")
+        return {"result": "refused"}
+    who["allowed_to_approve"] = proofdest.allows(store, "approve", who, p, approvers)
+    now = time.time()
+    tap_record = {"proof": token, "button": {"a": "approve", "d": "disapprove", "c": "comment"}[action], "at": now,
+                  "chat": who.get("chat"), "chat_name": who.get("chat_name"), "message_id": str(p.get("message_id")),
+                  "tg_id": who.get("tg_id"), "person_id": who.get("person_id") or "", "name": who.get("name")}
+    if action == "c":
+        await say("")
+        await _ask_in(manager, token, who, p, "comment", tap_record)
+        return {"result": "comment"}
+    async with _lock(token):
+        item = _load(store, token) or {}
+        if item.get("status") in ("approved", "disapproved"):
+            await say(_closed_line(item))
+            return {"result": "already"}
+        verdict = "approve" if action == "a" else "disapprove"
+        item.update(status="approved" if verdict == "approve" else "disapproved",
+                    closed_by=reviewer_record(who), closed_at=now,
+                    **({"approved_at": now} if verdict == "approve" else {"disapproved_at": now}))
+        _record(item, verdict, by=who.get("name"), chat=who.get("chat_name"))
+        _save(store, token, item)
+    logger.info("[proofreview] %s on a proof in several chats", verdict)
+    await say("Approved." if verdict == "approve" else "Disapproved.")
+    await _notice(manager, token, verdict, who, closed=True)
+    _to_outbox(store, _load(store, token) or item)
+    if verdict == "approve":
+        await _enter(manager, token, "approve", tap=tap_record, who=who,
+                     reply_to=str(p.get("message_id") or ""))
+        return {"result": "approved"}
+    await _ask_in(manager, token, who, p, "disapprove", tap_record)
+    return {"result": "disapproved"}
+
+
+async def posting_comment(manager: Any, chat: str, from_id: str, words: str, reply_to: str = "", *,
+                          name: str = "", reply: Any = None) -> bool:
+    """A message from someone who tapped Comment or Disapprove on a posting in this chat: their comment, kept with who
+    wrote it and sent on as their review. Taken when it replies to the question or the card, or, with no reply, when
+    it is their next message within TAKES_NEXT_S. True when taken."""
+    words = own_words(words)
+    if not words or not chat or not from_id:
+        return False
+    store = manager.store
+    now = time.time()
+    best: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
+    key = f"{chat}:{from_id}"
+    for item in items(store):
+        if not is_multi(item):
+            continue
+        asking = (item.get("askings") or {}).get(key)
+        if not isinstance(asking, dict) or now - float(asking.get("at") or 0) > ANSWER_WINDOW_S:
+            continue
+        p = _posting_by_n(item, asking.get("posting")) or {}
+        if reply_to:
+            if reply_to not in (str(asking.get("question_message_id") or ""), str(p.get("message_id") or "")):
+                continue
+        elif now - float(asking.get("at") or 0) > TAKES_NEXT_S:
+            continue
+        if best is None or float(asking.get("at") or 0) > float(best[2].get("at") or 0):
+            best = (item["id"], item, asking)
+    if best is None:
+        return False
+    token, _item, asking = best
+    item = _load(store, token) or {}
+    item.get("askings", {}).pop(key, None)
+    who = dict(asking.get("who") or {})
+    kind = asking.get("kind") or "comment"
+    item.setdefault("comments", []).append({"at": now, "text": words, "kind": kind,
+                                            "by": {k: who.get(k) for k in ("name", "role", "owner", "chat_name")},
+                                            "tap": dict(asking.get("tap") or {})})
+    _record(item, "comment", by=who.get("name"), chat=who.get("chat_name"))
+    _save(store, token, item)
+    _to_outbox(store, item)
+    logger.info("[proofreview] words on a proof in several chats were kept (%s)", kind)
+    who["posting"] = asking.get("posting")
+    if kind == "comment":
+        await _notice(manager, token, "comment", who, closed=(item.get("status") in ("approved", "disapproved")))
+    await _enter(manager, token, kind, words, reply_to=reply_to, tap=dict(asking.get("tap") or {}), who=who)
+    line = kept_line(store, token, kind) if who.get("owner") else "Kept with the proof."
+    try:
+        if reply is not None and who.get("owner"):
+            await reply.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
+        elif not who.get("owner"):
+            await manager.send(f"tg:{chat}", line, "telegram", {"telegram_chat_id": chat, "_prepared_exact": True},
+                               chat_id=f"tg:{chat}", kind="reply", hold_exempt=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the line after a kept comment did not go: %s", type(exc).__name__)
+    return True
+
+
+async def _lapse_multi(manager: Any, item: Dict[str, Any]) -> int:
+    """A Disapprove question that waited ANSWER_WINDOW_S enters as "disapproved, no detail" by that person (his word
+    "ignored"); a Comment question that waited as long closes."""
+    store = manager.store
+    token = item["id"]
+    now = time.time()
+    late = {k: a for k, a in (item.get("askings") or {}).items()
+            if isinstance(a, dict) and now - float(a.get("at") or 0) > ANSWER_WINDOW_S}
+    if not late:
+        return 0
+    fresh = _load(store, token) or {}
+    for k in late:
+        fresh.get("askings", {}).pop(k, None)
+    _save(store, token, fresh)
+    n = 0
+    for a in late.values():
+        if a.get("kind") == "disapprove":
+            who = dict(a.get("who") or {}, posting=a.get("posting"))
+            await _enter(manager, token, "disapprove", "", tap=dict(a.get("tap") or {}), who=who)
+            n += 1
+    return n

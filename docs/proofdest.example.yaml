@@ -1,0 +1,15 @@
+# Where a proof may be posted besides the owner's own chat (gate/proofdest.py).
+# Copy to <instance folder>/private/proofdest.yaml. This example turns nothing on: no chat is listed.
+#
+# A group posting is taken only for a code review (the proof's action names a repository and a pull request or
+# commit), only when the proof carries owner_said (his own words asking for this work to be posted there), and never
+# for work in a stealth workstream. The owner's own tap counts in every chat.
+#
+# chats:
+#   - name: Example Builders Chat     # the chat's name as Blatbot knows it
+#     chat_id: "-1000000000000"       # its Telegram chat id (pins the chat)
+#     proofs: true                    # may receive proofs
+#     kinds: [code]                   # only code is ever taken
+#     approve: members                # Approve / Disapprove: owner | role:<role name> | named | members
+#     comment: members                # Comment: owner | role:<role name> | members
+chats: []
