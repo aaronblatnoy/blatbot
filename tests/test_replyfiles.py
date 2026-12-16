@@ -288,3 +288,29 @@ def test_his_run_says_one_working_line_and_one_progress_line_and_a_group_hears_n
         t.cancel()
     asyncio.run(go_group())
     assert sent == []
+
+
+def test_work_that_names_where_to_send_a_held_file_is_a_forward_and_an_album_item_keeps_its_own_words(
+        tmp_path, _generated, model, monkeypatch):
+    monkeypatch.setenv("ASKS_CHANNEL", "start")
+    from inkbox_claude import telegram
+    monkeypatch.setattr(telegram, "enabled", lambda: True)
+    m, sent = make_manager(tmp_path)
+    group(m)
+    c, p = clip(_generated), photo(_generated)
+    sent_row(m, "owner", TG, "the flow\nafter", pid=f"tg:{OWNER_TG}:700",
+             meta={"proof_album": [{"path": str(c), "kind": "clip", "caption": "the flow"},
+                                   {"path": str(p), "kind": "photo", "caption": "after"}]})
+    model["answer"] = decision(wants="work", forward={"to": "Harbor Team Chat on Telegram", "words": ""},
+                               reads=["stored_files"], name="Send the flow clip to the team chat")
+
+    async def go():
+        s = owner_session(m)
+        await s.handle_inbound("send this to the team chat", "telegram", reply_meta(s, f"tg:{OWNER_TG}:700"))
+        await asyncio.sleep(0.2)
+    asyncio.run(go())
+    assert m.executor.ran == []
+    req = m.store.get_request(int([meta for *_, meta in sent if meta.get("ask_request_id")][0]["ask_request_id"]))
+    args = req.status["confirm"]["args"]
+    assert args["to"] == "Harbor Team Chat" and args["text"] == "the flow"
+    assert [f["path"] for f in args["files"]] == [str(c)]

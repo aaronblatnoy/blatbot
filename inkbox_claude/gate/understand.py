@@ -114,7 +114,7 @@ How to read:
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": thanks, banter, an acknowledgement.
    - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
-     a chat or person he names; fill "forward".
+     a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
    run itself, so never ask before starting work for that reason.
 5. Choose reads and writes only from the SYSTEMS list, by their exact scope names: only what this work needs, inside
@@ -131,7 +131,7 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
  "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
  "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
- "forward": {"to": "<for forward: the chat or person as he named them>", "words": "<other words he gave to send; else empty>"},
+ "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<other words he gave to send; else empty>"},
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
  "reads": ["<scope>"], "writes": ["<scope>"],
@@ -479,6 +479,11 @@ def _answering_proof_question(record: Any) -> Optional[Dict[str, Any]]:
     return q
 
 
+def _ask_of(d: Dict[str, Any]) -> bool:
+    ask = d.get("ask")
+    return isinstance(ask, dict) and bool(str(ask.get("question") or "").strip())
+
+
 def clean_name(name: Any, body: str, record: Any) -> str:
     """The work's name: never a question and never an older message of his; a long one is cut to whole words."""
     from . import wording
@@ -569,8 +574,13 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
     except Exception:  # noqa: BLE001 - unreadable rules narrow nothing
         logger.debug("[understand] workstream rules unreadable", exc_info=True)
     v.reads, v.writes = list(dict.fromkeys(reads)), list(dict.fromkeys(writes))
+    fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
+    if (wants == "work" and " ".join(str(fwd.get("to") or "").split()) and not _ask_of(d)
+            and _forward_files(record, d)[0]):
+        # The decision filled in where to send a file it already holds: a forward, whatever it was called.
+        logger.info("[understand] work with a destination filled in is a forward")
+        d["wants"] = wants = "forward"
     if wants == "forward":
-        fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
         if not " ".join(str(fwd.get("to") or "").split()):
             d["wants"] = wants = "work"         # nowhere named: the run works out where
     if wants in ("work", "feedback", "forward"):
@@ -897,12 +907,16 @@ def _forward_files(record: Any, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]]
     replied to), else the item his decision names in the conversation."""
     replied = getattr(record, "replied", None) or {}
     if replied:
-        return list(replied.get("files") or []), str(replied.get("words") or "").strip()
+        files = list(replied.get("files") or [])
+        own = str(files[0].get("caption") or "").strip() if len(files) == 1 else ""
+        return files, own or str(replied.get("words") or "").strip()
     ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
     if not ref or not hasattr(record, "files_of"):
         return [], ""
     item = next((i for i in list(record.here) if i.ref.upper() == str(ref).strip().upper().replace("#", "")), None)
-    return record.files_of(ref), (getattr(item, "words", "") or "").strip()
+    files = record.files_of(ref)
+    own = str(files[0].get("caption") or "").strip() if len(files) == 1 else ""
+    return files, own or (getattr(item, "words", "") or "").strip()
 
 
 def _destination(m: Any, session: Any, name: str) -> Optional[Dict[str, Any]]:
@@ -912,10 +926,15 @@ def _destination(m: Any, session: Any, name: str) -> Optional[Dict[str, Any]]:
     from . import outcomes
     probe = SimpleNamespace(id=None, chat_id=session.chat_id, status={}, schedule_id=None, mode=session.mode,
                             sender=session._sender(), sender_name=session._sender_name(), original_message="")
-    try:
-        dest = outcomes.resolve(m, probe, name, None)
-    except Exception as exc:  # noqa: BLE001 - not known by that name: the run works it out
-        logger.info("[understand] the forward's destination did not resolve (%s)", type(exc).__name__)
+    dest = None
+    for cand in _name_forms(name):
+        try:
+            dest = outcomes.resolve(m, probe, cand, None)
+            name = cand
+            break
+        except Exception as exc:  # noqa: BLE001 - not known by that name: the run works it out
+            logger.info("[understand] the forward's destination did not resolve (%s)", type(exc).__name__)
+    if dest is None:
         return None
     if not isinstance(dest, dict) or dest.get("owner") or dest.get("requester"):
         return None
@@ -927,6 +946,21 @@ def _destination(m: Any, session: Any, name: str) -> Optional[Dict[str, Any]]:
     except Exception:  # noqa: BLE001
         pass
     return {"to": to, "surface": str(dest.get("mode") or ""), "who": str(dest.get("who") or to)}
+
+
+_SURFACE_TAIL = re.compile(r"\s+(?:on|in|over|via)\s+(?:his\s+|my\s+|the\s+)?(?:telegram|imessage|whatsapp|sms|text|"
+                           r"messages|email)\b.*$", re.I)
+
+
+def _name_forms(name: str) -> List[str]:
+    """The name as given, then without a trailing "on Telegram" and a leading "the": the forms a known chat or
+    person is looked up by."""
+    n = " ".join(str(name or "").split()).strip(" .")
+    out = [n]
+    bare = _SURFACE_TAIL.sub("", n).strip(" .")
+    out.append(bare)
+    out.append(re.sub(r"^the\s+", "", bare, flags=re.I))
+    return [x for x in dict.fromkeys(out) if x]
 
 
 async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record: Any) -> str:

@@ -120,8 +120,11 @@ def files_of_row(row: Dict[str, Any], store: Any = None) -> List[Dict[str, Any]]
             pid = str(pic.get("message_id") or "")
             if pid and mid.startswith("tg:") and ":" not in pid:
                 pid = f"{mid.rsplit(':', 1)[0]}:{pid}"
-            out.append(ref(str(a["path"]), kind=str(a.get("kind") or ""), name=str(pic.get("file") or ""),
-                           src=src, message_id=pid or (mid if n == 1 else ""), item=n, of=len(album)))
+            r = ref(str(a["path"]), kind=str(a.get("kind") or ""), name=str(pic.get("file") or ""),
+                    src=src, message_id=pid or (mid if n == 1 else ""), item=n, of=len(album))
+            if str(a.get("caption") or "").strip():
+                r["caption"] = str(a["caption"]).strip()      # the item's own words (the album's text joins them)
+            out.append(r)
         return out
     paths = ([("photo", p) for p in meta.get("generated_images") or []]
              + [("clip", p) for p in meta.get("generated_videos") or []]

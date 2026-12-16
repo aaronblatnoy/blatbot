@@ -4638,8 +4638,17 @@ class GateSessionManager:
                     await askcard.settle(self, int(ask), "Replaced by the newer card below.")
                 if held and held_call.get("compact"):
                     # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
-                    extra["card_more_buttons"] = askcard.toggled(markup, opened=True, label=askcard.more_label(text))
-                    markup = askcard.compact_buttons(markup)
+                    compact = askcard.compact_buttons(markup)
+                    if compact != markup:
+                        if not full:
+                            # Nothing more to read: More opens the same card with the rest of its buttons.
+                            full = text
+                            markup = [list(row) for row in markup]
+                            markup[-1] = markup[-1] + [{"text": askcard.more_label(text),
+                                                        "callback_data": f"ask:{int(ask)}:more"}]
+                        extra["card_more_buttons"] = askcard.toggled(markup, opened=True,
+                                                                     label=askcard.more_label(text))
+                        markup = askcard.compact_buttons(markup)
                 extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
                 if full:
