@@ -198,7 +198,8 @@ def test_a_replied_to_clip_reaches_the_forward_handler_as_the_file_with_no_run(t
     assert "📎 a1b2c3.mp4" in text and "send this video to harbor team chat" in text
     assert sent[-1][0].startswith("tg:"), [(a, list(mm)) for a, _, _, mm in sent]
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert "Edit" not in labels and "Always allow" not in labels and len(labels) <= 3
+    assert "Edit" not in labels and "Always allow" not in labels and len(labels) <= 3, labels
+    assert labels[-1] == "More" and "Edit" in [b["text"] for row in meta["card_more_buttons"] for b in row], (labels, meta.get("card_more_buttons"))
     assert meta.get("telegram_reply_to") == "9001"                   # under his own message
 
 

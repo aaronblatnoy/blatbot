@@ -4640,9 +4640,10 @@ class GateSessionManager:
                     # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
                     compact = askcard.compact_buttons(markup)
                     if compact != markup:
-                        if not full:
+                        if not any(str(b.get("callback_data") or "").endswith((":more", ":less"))
+                                   for row in markup for b in row):
                             # Nothing more to read: More opens the same card with the rest of its buttons.
-                            full = text
+                            full = full or text
                             markup = [list(row) for row in markup]
                             markup[-1] = markup[-1] + [{"text": askcard.more_label(text),
                                                         "callback_data": f"ask:{int(ask)}:more"}]
