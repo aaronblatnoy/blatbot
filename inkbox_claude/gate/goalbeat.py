@@ -35,6 +35,10 @@ the assistant can take itself becomes a suggested task instead (suggestions.offe
 card). The question replaces the blocker's own wording on the goal. It is asked once per distinct
 blocker: not again until he answers or the blocker changes, and never two goal questions within one
 heartbeat interval. His answer goes back to the goal through the event inbox (goalwork.answered).
+
+The beat keeps no clock of its own: it is a timer the scheduler owns ("Goal check", GoalCheck below). The
+scheduler's tick runs a beat when the timer is due (every GOAL_HEARTBEAT_MIN) and, between beats, the look
+at planned goals (beat_due); a wake is taken on the next tick.
 """
 from __future__ import annotations
 
@@ -44,6 +48,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -70,29 +75,6 @@ def _save_state(store: Any, **values: Any) -> None:
 
 def interval_s() -> float:
     return max(300.0, float(_settings.get("GOAL_HEARTBEAT_MIN") or 30) * 60)
-
-
-async def loop(manager: Any) -> None:
-    """Every minute, or at once when something wakes a goal: a full beat every interval_s(), and in
-    between a look at each planned goal that is due, was woken, or whose work moved (beat_due)."""
-    event = asyncio.Event()
-    _WAKE.update(event=event, loop=asyncio.get_running_loop())
-    while True:
-        try:
-            await asyncio.wait_for(event.wait(), timeout=60)
-        except asyncio.TimeoutError:
-            pass
-        event.clear()
-        try:
-            if not goals.enabled():
-                continue
-            last = float(_state(manager.store).get("last_at") or 0)
-            if time.time() - last >= interval_s():
-                await beat(manager)
-            else:
-                await beat_due(manager)
-        except Exception as exc:
-            logger.warning("[goals] heartbeat failed: %s", exc)
 
 
 def _digest(value: Any) -> str:
@@ -506,9 +488,10 @@ def _events_on() -> bool:
     return goalwork.enabled()
 
 
-# -- waking a goal at once ----------------------------------------------------------------------
+# -- waking a goal -------------------------------------------------------------------------------
 
-_WAKE: Dict[str, Any] = {"event": None, "loop": None}
+# Set by a wake; the goal check (GoalCheck.sync, on the scheduler's next tick) takes it and looks.
+_WOKEN = threading.Event()
 
 
 def wake(store: Any, gid: Any, why: str, *, kind: str = "wake") -> None:
@@ -529,13 +512,15 @@ def wake(store: Any, gid: Any, why: str, *, kind: str = "wake") -> None:
 
 
 def _poke() -> None:
-    event, loop_ = _WAKE.get("event"), _WAKE.get("loop")
-    if event is None or loop_ is None:
-        return
-    try:
-        loop_.call_soon_threadsafe(event.set)
-    except RuntimeError:
-        pass
+    """Ask the goal check for a look on the scheduler's next tick (within about 30 seconds). Any thread."""
+    _WOKEN.set()
+
+
+def _take_wake() -> bool:
+    if not _WOKEN.is_set():
+        return False
+    _WOKEN.clear()
+    return True
 
 
 def wake_for_request(store: Any, rid: Any, why: str) -> None:
@@ -1100,6 +1085,168 @@ async def beat(manager: Any, *, only: Optional[int] = None, force: bool = False,
             except Exception as exc:  # noqa: BLE001 - the beat itself is done
                 logger.warning("[goals] the blocked goals could not be looked at: %s", exc)
     return {"at": now, "goals": report, "counts": counts, "blocked": asked}
+
+
+# -- the goal check: a timer the scheduler owns -----------------------------------------------
+# schedules.ScheduleService.tick calls sync() on every tick (every 30 seconds) and fire() when the "goals"
+# timer is due. Nothing here keeps a clock of its own. The timer's next run is the last beat
+# (GOAL_HEARTBEAT_STATE.last_at) plus interval_s(), the rule the beat has always kept; between beats,
+# sync() starts a look (beat_due) at least once a minute, and on the next tick after a wake.
+
+TIMER_TITLE = "Goal check"
+LOOK_EVERY_S = 60.0        # between beats, a look at the planned goals at least this often
+RETRY_S = 60.0             # a beat that raised is tried again after this long
+
+
+class GoalCheck:
+    """The handler of the scheduler's one "goals" timer. A firing runs one full beat in code, without
+    blocking the tick, and is skipped while the previous beat or look is still running; between beats
+    it looks at the planned goals (beat_due). It never creates a model request by itself (a beat's own
+    runs and goal events go through the paths they always have), is never proposed or approved, and
+    sends no notice of its own. Its switch is GATE_GOALS."""
+
+    def __init__(self, manager: Any):
+        self.manager = manager
+        self.store = manager.store
+        self.running: Optional[str] = None      # "beat" or "look" while one is in flight
+        self.tasks: set = set()
+        self.looked_at = 0.0
+        self._seed: Optional[tuple] = None      # (last_at, interval) the timer's next run was set from
+
+    @staticmethod
+    def cadence() -> Dict[str, Any]:
+        seconds = interval_s()
+        return {"seconds": seconds, "minutes": max(1, int(round(seconds / 60)))}
+
+    def due_at(self, now: float) -> float:
+        """The last beat plus the interval; never before now. A goal check that never beat is due now."""
+        last = float(_state(self.store).get("last_at") or 0)
+        return max(last + interval_s(), now) if last else now
+
+    def _key(self) -> tuple:
+        return (float(_state(self.store).get("last_at") or 0), interval_s())
+
+    def sync(self, now: float, *, startup: bool = False) -> None:
+        """The timer kept in step (keep), then, while goals are on and no beat is due or running, the look
+        between beats: on the first tick after a wake, and at least once a minute."""
+        row, on = self.keep(now, startup=startup)
+        if not on or self.running is not None:
+            return
+        if row.state == "active" and row.next_run is not None and row.next_run <= now:
+            return                      # the beat itself is due: fire() looks at every goal
+        if _take_wake() or now - self.looked_at >= LOOK_EVERY_S:
+            self.looked_at = now
+            self._start("look", self._look(int(row.id)))
+
+    def keep(self, now: float, *, startup: bool = False) -> tuple:
+        """Keep the one goal check timer in step: created once, active while goals are on and paused
+        while they are off; at start-up (and on a resume, or a new interval, or a beat run from the
+        console) its next run is set again from the saved heartbeat state. Running it twice at the same
+        moment changes nothing. Returns (the timer, whether goals are on)."""
+        from .store import GOAL_TIMER
+        on = goals.enabled()
+        rows = [t for t in self.store.system_timers(GOAL_TIMER) if t.state != "ended"]
+        for extra in rows[1:]:          # never two goal checks
+            self.store.update_schedule(extra.id, state="ended", next_run=None, last_outcome="duplicate")
+        row = rows[0] if rows else None
+        cadence = self.cadence()
+        if row is None:
+            row = self.store.create_system_timer(kind=GOAL_TIMER, title=TIMER_TITLE, cadence=cadence,
+                                                 state="active" if on else "paused",
+                                                 next_run=self.due_at(now) if on else None)
+            self._seed = self._key()
+        else:
+            changes: Dict[str, Any] = {}
+            if row.cadence != cadence:
+                changes["cadence"] = cadence
+            if row.title != TIMER_TITLE:
+                changes["title"] = TIMER_TITLE
+            if on and (row.state != "active" or startup or (self._key() != self._seed and self.running != "beat")):
+                next_run = self.due_at(now)
+                if row.state != "active" or row.next_run != next_run:
+                    changes.update(state="active", next_run=next_run)
+                self._seed = self._key()
+            elif not on and row.state != "paused":
+                changes.update(state="paused", next_run=None)
+            if changes:
+                row = self.store.update_schedule(row.id, **changes)
+        return row, on
+
+    def fire(self, timer: Any, now: float) -> None:
+        """Run one full beat without blocking the tick. Skipped (nothing written) while goals are off
+        or the previous beat or look is still running: the timer stays due for the next tick."""
+        if not goals.enabled() or self.running is not None:
+            return
+        _take_wake()                    # the beat looks at every goal, the woken ones too
+        # Not due again while this beat runs; the beat's own time sets the real next run.
+        self.store.update_schedule(timer.id, last_run=now, run_count=timer.run_count + 1,
+                                   next_run=now + interval_s())
+        self.looked_at = now
+        self._start("beat", self._beat(int(timer.id)))
+
+    def _start(self, what: str, coro: Any) -> None:
+        self.running = what
+        task = asyncio.get_running_loop().create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _beat(self, timer_id: int) -> None:
+        from . import goalwork
+        goalwork.TIMER.set(timer_id)    # this task's own context: what the beat enters names its timer
+        ok = True
+        try:
+            await beat(self.manager)
+        except Exception as exc:  # noqa: BLE001 - recorded on the timer; tried again shortly
+            ok = False
+            logger.warning("[goals] heartbeat failed: %s", exc)
+        finally:
+            self.running = None
+        self.after(timer_id, ok)
+
+    async def _look(self, timer_id: int) -> None:
+        from . import goalwork
+        goalwork.TIMER.set(timer_id)
+        try:
+            await beat_due(self.manager)
+        except Exception as exc:  # noqa: BLE001 - the next look tries again
+            logger.warning("[goals] look failed: %s", exc)
+        finally:
+            self.running = None
+
+    def after(self, timer_id: int, ok: bool) -> None:
+        """The timer after a beat: its outcome and failures, and its next run from the beat's saved time
+        while it is still active (a beat that raised is tried again after RETRY_S)."""
+        timer = self.store.get_schedule(timer_id)
+        if timer is None:
+            return
+        changes: Dict[str, Any] = {"consecutive_failures": 0 if ok else timer.consecutive_failures + 1,
+                                   "last_outcome": "complete" if ok else "failed"}
+        if timer.state == "active":
+            now = time.time()
+            changes["next_run"] = self.due_at(now) if ok else max(self.due_at(now), now + RETRY_S)
+        self._seed = self._key()
+        self.store.update_schedule(timer_id, **changes)
+
+    def is_running(self, timer: Any) -> bool:
+        return self.running == "beat"
+
+    def actions(self, timer: Any) -> List[str]:
+        if timer.state == "ended" or not _settings.get("GATE_PREPARE"):
+            return []
+        return ["pause"] if timer.state == "active" else ["resume"]
+
+    def action(self, timer: Any, action: str) -> Any:
+        """Pausing or resuming the goal check is turning goals off or on (GATE_GOALS)."""
+        self.store.set_setting("GATE_GOALS", "1" if action == "resume" else "0")
+        _settings.invalidate()
+        self.keep(time.time())
+        return self.store.get_schedule(timer.id)
+
+    async def stop(self) -> None:
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
 # -- goals steer the rest (after a yes, and the feeds' triage) ------------------------------

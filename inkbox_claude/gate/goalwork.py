@@ -56,6 +56,7 @@ from __future__ import annotations
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST, SERVER_NAME as _SERVER_NAME  # noqa: F401
 import asyncio
+import contextvars
 import json
 import logging
 import time
@@ -96,6 +97,9 @@ def open_events(acts: List[Dict[str, Any]]) -> int:
 
 ORIGIN = "goal"          # status["origin"], and the inbox event's kind and source
 SENDER_PREFIX = "goal:"
+# The scheduler's goal check timer whose firing is running now (goalbeat.GoalCheck sets it in its own task):
+# a goal event entered while it runs names that timer in its meta. None outside a timer's run.
+TIMER: contextvars.ContextVar = contextvars.ContextVar("goal_check_timer", default=None)
 
 
 def sender_of(g: Dict[str, Any]) -> tuple:
@@ -136,6 +140,12 @@ def submit(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> bool:
     if not callable(queue):
         return False
     meta = {"origin": ORIGIN, "goal_id": int(g["id"]), "request_id": int(request_id), "what": what}
+    timer_id = TIMER.get()
+    if timer_id:
+        # Started by the scheduler's goal check: the timer's id and kind, beside everything above.
+        from .store import GOAL_TIMER
+        meta["timer_id"] = int(timer_id)
+        meta["timer"] = {"kind": GOAL_TIMER, "timer_id": int(timer_id)}
     body = f"{ownertext.one_line(g.get('title') or '', 80)}: {ownertext.one_line(what, 160)}"
     try:
         return bool(queue(OWNER_THREAD, f"goal:{int(g['id'])}:{int(request_id)}", meta, body))
@@ -168,7 +178,7 @@ def _take_answer(manager: Any, meta: Dict[str, Any]) -> None:
     from . import goalbeat
     gid = int(meta.get("goal_id") or 0)
     goalbeat.wake(manager.store, gid, f"your answer: {meta.get('answer') or ''}", kind="answered")
-    goalbeat._poke()        # a goal with no plan is looked at by the next beat_due / beat as well
+    goalbeat._poke()        # a goal with no plan is looked at by the goal check's next look or beat as well
 
 
 async def enter(manager: Any, g: Dict[str, Any], request_id: int, what: str) -> None:

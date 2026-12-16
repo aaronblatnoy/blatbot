@@ -3740,6 +3740,8 @@ class GateSessionManager:
         self._followup_task: Optional[asyncio.Task] = None
         from .feeds import Feeds
         self.feeds = Feeds(self)
+        from .goalbeat import GoalCheck
+        self.goal_check = GoalCheck(self)
         from .meetlinks import MeetLinks
         self.meetlinks = MeetLinks(self)
         self._suggest_task: Optional[asyncio.Task] = None
@@ -3779,8 +3781,9 @@ class GateSessionManager:
             self.schedules.add_code_timer(WATCH_TIMER, self.feeds)
             from . import suggestions as _suggestions
             self._suggest_task = asyncio.get_running_loop().create_task(_suggestions.loop(self))
-            from . import goalbeat as _goalbeat
-            self._goal_task = asyncio.get_running_loop().create_task(_goalbeat.loop(self))
+            # The goal check has no loop of its own either: it is one timer the scheduler owns.
+            from .store import GOAL_TIMER
+            self.schedules.add_code_timer(GOAL_TIMER, self.goal_check)
             from . import todos as _todos
             self._todos_task = _todos.begin(self)
             self._meetlinks_task = asyncio.get_running_loop().create_task(self.meetlinks.loop())
@@ -3841,6 +3844,8 @@ class GateSessionManager:
             self._followup_task.cancel()
         if getattr(self, "feeds", None) is not None:
             await self.feeds.stop()
+        if getattr(self, "goal_check", None) is not None:
+            await self.goal_check.stop()
         if self._suggest_task:
             self._suggest_task.cancel()
         if self._todos_task:
