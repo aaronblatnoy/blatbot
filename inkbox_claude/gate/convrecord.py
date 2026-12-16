@@ -84,6 +84,7 @@ class Record:
     here: List[Item] = field(default_factory=list)
     background: List[Item] = field(default_factory=list)
     open_asks: List[Dict[str, Any]] = field(default_factory=list)
+    proof_questions: List[Dict[str, Any]] = field(default_factory=list)   # a proof's "what is your comment" waiting
     running: List[Dict[str, Any]] = field(default_factory=list)
     tasks: List[Dict[str, Any]] = field(default_factory=list)
     inbox: List[Dict[str, Any]] = field(default_factory=list)
@@ -132,8 +133,14 @@ class Record:
 
     def _render_state(self) -> str:
         out: List[str] = []
-        if self.open_asks:
+        if self.open_asks or self.proof_questions:
             out.append("=== OPEN: waiting on him now (newest first) ===")
+        for q in self.proof_questions:
+            out.append(f"{q['ref']} · his words on the proof {q['proof'] or '(not in this window)'} (he tapped "
+                       f"{q['tap']}) · asked {_ago(self.now, q['asked_at'])}\n  question: {q['question']}\n  his next "
+                       f"message is his words on that proof, whatever they ask for: wants feedback, refers_to "
+                       f"{q['proof'] or q['ref']}")
+        if self.open_asks:
             for a in self.open_asks:
                 line = f"{a['ref']} · {a['kind']}"
                 if a.get("about"):
@@ -386,6 +393,13 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
         entries = []
     here_to = {f"to this chat on {surface}", "to this chat"} if surface else {"to this chat"}
     open_rids = set()
+    proofs_by_token: Dict[str, str] = {}      # a proof's review token -> its newest send in the window (its S ref)
+    proof_sends: Dict[str, List[str]] = {}    # and every send of it (its pictures, its caption with the buttons)
+    for e in entries:
+        tick = str((e.get("_meta") or {}).get("proof_tick") or "")
+        if tick:
+            proofs_by_token[tick] = f"S{e.get('id')}"
+            proof_sends.setdefault(tick, []).append(f"S{e.get('id')}")
     for e in entries:
         here = str(e.get("to") or "") in here_to
         lines = []
@@ -413,6 +427,13 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
             lines.append(f"this card: {state} (Q{req.id})")
         elif req is not None:
             lines.append(f"belongs to: R{req.id} \"{ownertext.one_line(req.summary or '', 120)}\" ({req.state})")
+        asked = str(m.get("proof_tick_question") or "")
+        if asked:
+            # Shown under OPEN only while it is the last thing said here (below); an older one adds nothing to its
+            # item, so it never pulls a later message onto its proof.
+            q = _proof_question(store, asked, proofs_by_token.get(asked, ""), e, now, proof_sends.get(asked))
+            if q["open"] and here:
+                rec.proof_questions.append(q)
         text = "" if e.get("media") else str(e.get("words") or "")
         item = Item(at=float(e.get("at") or 0), ref=f"S{e.get('id')}", who="you", kind=str(e.get("kind") or "reply"),
                     text=text, here=here, where="" if here else str(e.get("to") or ""), lines=lines,
@@ -468,6 +489,11 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
     rec.sources["decisions"] = len(events)
     rec.here.sort(key=lambda i: (i.at, i.ref))
     rec.background.sort(key=lambda i: (i.at, i.ref))
+    # A proof's question is waiting on him only while it is the last thing said here: once anything was sent or said
+    # after it, his message is read on its own.
+    said = [i for i in rec.here if i.who in ("you", "he")]
+    last = said[-1].ref if said and said[-1].who == "you" else ""
+    rec.proof_questions = [q for q in rec.proof_questions if q["ref"] == last]
 
     chats = _owner_chats(session)
     _open_asks(rec, store, chats, here_targets, open_rids)
@@ -475,6 +501,26 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
     _tasks(rec, store, str(session.record_id))
     _inbox(rec, store, str(session.record_id), (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids") or [])
     return rec
+
+
+def _proof_question(store: Any, token: str, proof_ref: str, e: Dict[str, Any], now: float,
+                    refs: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The question asked after a Comment or Disapprove tap on a proof (gate/proofreview.py), with whether it still
+    waits for his words: the proof's own record says so (its question is cleared once his words are kept)."""
+    from . import proofreview
+    asking = None
+    try:
+        item = proofreview._load(store, token) or {}
+        asking = proofreview._asking(item)
+    except Exception:  # noqa: BLE001
+        logger.debug("[record] a proof's question could not be read", exc_info=True)
+    refs = list(refs or [])
+    at = float((asking or {}).get("at") or e.get("at") or 0)
+    still = bool(asking) and now - at <= proofreview.ANSWER_WINDOW_S
+    kind = str((asking or {}).get("kind") or "comment")
+    return {"ref": f"S{e.get('id')}", "proof": proof_ref, "refs": refs, "token": token, "open": still,
+            "tap": "Disapprove" if kind == "disapprove" else "Comment", "asked_at": at,
+            "question": " ".join(str(e.get("words") or "").split())[:200]}
 
 
 def _task_label(store: Any, rid: int) -> str:
@@ -569,6 +615,6 @@ def _inbox(rec: Record, store: Any, lane: str, exclude: List[Any]) -> None:
 
 def summary(rec: Record) -> Dict[str, Any]:
     """What the record holds, by count, for a log line (never its words)."""
-    return {"here": len(rec.here), "background": len(rec.background), "open": len(rec.open_asks),
+    return {"here": len(rec.here), "background": len(rec.background), "open": len(rec.open_asks) + len(rec.proof_questions),
             "running": len(rec.running), "tasks": len(rec.tasks), "inbox": len(rec.inbox),
             "reply": rec.replied is not None, **rec.sources}

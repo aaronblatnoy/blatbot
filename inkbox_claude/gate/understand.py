@@ -440,6 +440,34 @@ def _scope_list(raw: Any) -> List[str]:
     return [str(x).strip() for x in (raw or []) if str(x or "").strip()]
 
 
+def _proof_question_for(record: Any, ref: Any) -> Optional[Dict[str, Any]]:
+    """The open question for his words on a proof (convrecord: proof_questions) that `ref` names: the question itself
+    or a send of the proof it asks about. None when ref names neither."""
+    r = str(ref or "").strip().upper().replace("#", "")
+    if not r:
+        return None
+    for q in getattr(record, "proof_questions", None) or []:
+        if r == q["ref"] or r == q.get("proof") or r in (q.get("refs") or []):
+            return q
+    return None
+
+
+def _answering_proof_question(record: Any) -> Optional[Dict[str, Any]]:
+    """The open question for his words on a proof when it is the last thing said in the chat his message arrived in
+    (nothing sent and nothing said by him since) and his message is not a reply to some other message; else None."""
+    said = [i for i in getattr(record, "here", None) or [] if i.who in ("you", "he")]
+    if not said or said[-1].who != "you":
+        return None
+    q = _proof_question_for(record, said[-1].ref)
+    if q is None or q["ref"] != said[-1].ref:
+        return None
+    replied = getattr(record, "replied", None) or {}
+    rid = f"S{replied.get('id')}" if replied.get("id") is not None else ""
+    if rid and rid != q["ref"] and rid not in (q.get("refs") or []) and rid != q.get("proof"):
+        return None
+    return q
+
+
 def clean_name(name: Any, body: str, record: Any) -> str:
     """The work's name: never a question and never an older message of his; a long one is cut to whole words."""
     from . import wording
@@ -466,6 +494,24 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
         return Verdict(False, "a setting: the setting handlers take it")
     v = Verdict(True)
     ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    # A proof's question for his words (after a Comment or Disapprove tap) is open: whatever the decision calls a
+    # message about that proof or that question, it is his words on the proof, kept with it and sent to its maker.
+    # His message right after that question (nothing said since, not a reply to some other message) is his words on
+    # the proof whatever its form, as after an Edit tap: the tap and the question are the protocol, his message the
+    # answer. Otherwise a decision naming the question or the proof as what it answers or changes is the same.
+    asked = _answering_proof_question(record)
+    if asked is None:
+        named = _proof_question_for(record, ref)
+        if named is not None and wants in ("answer_open_ask", "change_running", "feedback"):
+            asked = named
+    if asked is not None and wants not in ("stop_running",):
+        if wants != "feedback":
+            logger.info("[understand] his message follows the question on a proof: his words on it, not %s", wants)
+        wants = d["wants"] = "feedback"
+        ref = asked["proof"] or asked["ref"]
+        d["refers_to"] = {**(d.get("refers_to") if isinstance(d.get("refers_to"), dict) else {}), "ref": ref}
+        if not str(d.get("name") or "").strip():
+            d["name"] = "Comment on the proof"
     # The same intent named by the other kind of ref: an "answer" to running work is a change to it, and a change
     # aimed at an open question is its answer.
     if wants == "answer_open_ask" and _ref(ref, "R") in {r["request_id"] for r in record.running}:
@@ -555,6 +601,11 @@ def _log(session: Any, body: str, call: Call, verdict: Optional[Verdict], action
                  "ok": verdict.ok, "why": verdict.why, "reads": verdict.reads, "writes": verdict.writes,
                  "dropped": verdict.dropped, "name": verdict.name},
              "action": action}
+    if observers and record is not None:
+        try:
+            event["rendered"] = record.render()       # what the step read, for the replay's outcome; never logged
+        except Exception:  # noqa: BLE001
+            pass
     ids = [int(x) for x in (origin.get("inbox_ids") if record is not None else
                             (getattr(session, "reply_meta", None) or {}).get("_inbox_event_ids")) or []]
     if ids and hasattr(getattr(session.m, "store", None), "note_inbox_decision"):
@@ -724,6 +775,10 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         if not verdict.name:
             return ""
         d.pop("assumed", None)          # its words were written for a reply, not as what a run assumed
+    if wants == "nothing" and reply and not is_reaction_reply(reply):
+        # A reaction or thanks gets a few words at most: a longer line, an offer or a question is not said.
+        logger.info("[understand] a reply to a reaction was too much and is not sent")
+        reply = ""
     if wants in ("answer", "information", "nothing"):
         if reply:
             session._understand_acted = True
@@ -805,13 +860,14 @@ async def _proof_feedback(session: Any, body: str, ref: Any, record: Any) -> str
         meta = json.loads((row or {}).get("meta_json") or "{}")
     except (TypeError, ValueError):
         meta = {}
-    token = str(meta.get("proof_tick") or "")
+    token = str(meta.get("proof_tick") or meta.get("proof_tick_question") or "")
     if not token or entry is None and row is None:
         return ""
     words = proofreview.own_words(body)
     item = proofreview._load(session.m.store, token) or {}
     who = proofreview._sender_words(session.m.store, item)
-    line = await proofreview.keep_comment(session.m, token, words, "comment")
+    kind = str((proofreview._asking(item) or {}).get("kind") or "comment")
+    line = await proofreview.keep_comment(session.m, token, words, kind)
     session._understand_acted = True
     if who:
         if line:
@@ -825,6 +881,15 @@ async def _proof_feedback(session: Any, body: str, ref: Any, record: Any) -> str
 _PROMISE = re.compile(r"\b(?:i'?ll|i will|i am going to|i'?m going to|let me)\s+(?:go\s+)?(?:check|look|pull|dig|find|"
                       r"search|read|get back|report|confirm|verify|find out)\b|\bwill (?:report|get) back\b|"
                       r"\b(?:checking|looking|digging)\s+(?:into|now)\b", re.I)
+
+
+REACTION_REPLY_WORDS = 8
+
+
+def is_reaction_reply(text: str) -> bool:
+    """A reply fit for a reaction or thanks: a few words, asking nothing."""
+    t = " ".join(str(text or "").split())
+    return bool(t) and len(t.split()) <= REACTION_REPLY_WORDS and "?" not in t
 
 
 def promises_to_look(text: str) -> bool:
