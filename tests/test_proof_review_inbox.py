@@ -188,7 +188,7 @@ def test_comment_asks_on_the_photo_and_his_words_reach_the_runner_on_its_task(en
     assert question == "What is your comment on this?" and meta["telegram_reply_to"] == env.message_id
     assert the_item(env)["status"] == "open" and queued == []        # a comment neither ticks nor disapproves
     out = say(env, "make the pay button full width on the phone")
-    assert [t for _c, t, _m, _meta in out] == ["Kept with the proof; it goes to its task."]
+    assert [t for _c, t, _m, _meta in out] == ["Saved. It goes to the work on this next."]
     assert len(queued) == 1
     proof = queued[0]["meta"]["proof"]
     assert proof["verdict"] == "comment" and proof["comment"] == "make the pay button full width on the phone"

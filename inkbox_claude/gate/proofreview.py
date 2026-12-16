@@ -1424,21 +1424,22 @@ def _sender_words(store: Any, item: Dict[str, Any]) -> str:
 
 
 def kept_line(store: Any, token: str, kind: str = "comment") -> str:
-    """The one line after his comment is kept: what happened to his words, never a bare "Noted."."""
+    """The one line after his comment is kept: what happened to his words, in words he would use himself
+    (saved, and where it is going), never a bare "Noted." and never the gateway's own terms."""
     item = _load(store, token) or {}
     review = next((r for r in reversed(item.get("reviews") or []) if r.get("verdict") == kind), {}) or {}
     who = _sender_words(store, item)
     state = review.get("state")
     if state == "started":
-        line = "Kept with the proof and passed to its task."
+        line = "Saved, and the work on this has it now."
     elif who == "its task":
-        line = "Kept with the proof; it goes to its task."
+        line = "Saved. It goes to the work on this next."
     elif _session_sent(item):
-        line = f"Kept with the proof and on its way to {who}; not delivered yet."
+        line = f"Saved, and being passed to {who} now."
     elif who:
-        line = f"Kept with the proof for {who}; not delivered to it yet."
+        line = f"Saved for {who}. It has not reached it yet."
     else:
-        line = "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."
+        line = "Saved, but no record says who sent this, so it has nowhere to go yet."
     if kind == "disapprove" and has_target(item):
         line += f" {item.get('box')} stays unticked."
     return line
@@ -2424,7 +2425,7 @@ async def posting_comment(manager: Any, chat: str, from_id: str, words: str, rep
     if kind == "comment":
         await _notice(manager, token, "comment", who, closed=(item.get("status") in ("approved", "disapproved")))
     await _enter(manager, token, kind, words, reply_to=reply_to, tap=dict(asking.get("tap") or {}), who=who)
-    line = kept_line(store, token, kind) if who.get("owner") else "Kept with the proof."
+    line = kept_line(store, token, kind) if who.get("owner") else "Saved with the proof."
     try:
         if reply is not None and who.get("owner"):
             await reply.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})

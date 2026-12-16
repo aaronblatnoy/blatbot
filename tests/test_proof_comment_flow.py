@@ -47,7 +47,7 @@ def test_his_next_message_after_a_comment_tap_is_the_comment_with_no_judgment(en
     assert env.m.answer_judge.calls == 0
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == [SENTENCE]
-    assert len(out) == 1 and out[0][1].startswith("Kept with the proof")
+    assert len(out) == 1 and out[0][1].startswith("Saved")
 
 
 def test_the_tap_that_opened_the_question_is_stored_with_the_comment(env):
@@ -152,7 +152,7 @@ def test_nothing_he_reads_names_the_session_its_id_or_its_machine(env):
 def test_the_kept_line_names_the_work_not_the_session(env):
     send_plain(env, **{"from": SESSION})
     line = proofreview.kept_line(env.m.store, the_item(env)["id"])
-    assert line.startswith("Kept with the proof and on its way to the session that sent “Checkout page")
+    assert line.startswith("Saved, and being passed to the session that sent “Checkout page")
     assert SESSION["session"] not in line
 
 

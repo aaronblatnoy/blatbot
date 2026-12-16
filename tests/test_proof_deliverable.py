@@ -134,7 +134,7 @@ def test_a_reply_to_the_second_picture_is_his_comment_on_the_item(env):
     env.m.answer_judge = Feedback()
     out = say(env, "the card form is cut off on the right", reply_to_message_id=f"tg:{OWNER}:{second}")
     assert [t for _c, t, _m, _meta in out] == [
-        "Kept with the proof; no sender is on record, so it is not delivered anywhere yet."]
+        "Saved, but no record says who sent this, so it has nowhere to go yet."]
     item = the_item(env)
     assert [c["text"] for c in item["comments"]] == ["the card form is cut off on the right"]
     assert [r["verdict"] for r in item["reviews"]] == ["comment"]
