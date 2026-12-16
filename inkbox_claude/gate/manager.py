@@ -7307,9 +7307,10 @@ class GateSessionManager:
         owner's approval the first time still needs it on a retry."""
         if req.mode == "console":
             return True
-        if "prepare" in (req.status or {}) and (req.status or {}).get("feed_source"):
-            # A prepared run is Blatbot's own, on the owner's lane: running it asks nothing of him. What it
-            # prepares is held, and that held call is the one thing he is asked to approve.
+        if (req.status or {}).get("feed_source"):
+            # A feed run (prepared or the plain notification run) is Blatbot's own, started by the system on
+            # the owner's lane without a card: its rerun runs the same way, under the same scopes. What a
+            # prepared run prepares is held, and that held call is the one thing he is asked to approve.
             return True
         if self._sent_by_owner(req):
             # His own request keeps its standing. Its sender is the id Telegram (or WhatsApp) stamped on his
@@ -7896,13 +7897,15 @@ class GateSessionManager:
             # failure, the result would be dropped as a second answer.
             task_id=task_id, inbound_id=inbound_id or req.inbound_id, bypass_dedupe=True)
         status = req.status or {}
-        if status.get("feed_source") and "prepare" in status:
-            # A prepared run keeps what makes it one (its source and the item that triggered it), so its
-            # tool limits, its card and its quoted trigger are the original's, not an ordinary request's.
-            p = status["prepare"]
-            self.store.set_state(new_req.id, new_req.state, status={
-                "feed_source": status["feed_source"],
-                "prepare": {k: p[k] for k in ("item", "task", "kind") if k in p}})
+        if status.get("feed_source"):
+            # A feed run keeps what makes it one (its source, and for a prepared run the item that triggered
+            # it), so its tool limits, its card and its quoted trigger are the original's, not an ordinary
+            # request's, and its rerun is the system's again, never a request that asks him for anything.
+            kept: Dict[str, Any] = {"feed_source": status["feed_source"]}
+            if "prepare" in status:
+                p = status["prepare"]
+                kept["prepare"] = {k: p[k] for k in ("item", "task", "kind") if k in p}
+            self.store.set_state(new_req.id, new_req.state, status=kept)
             new_req = self.store.get_request(new_req.id)
         return new_req
 
