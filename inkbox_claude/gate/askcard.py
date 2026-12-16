@@ -3077,6 +3077,7 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             await say(ownertext.one_line(answer, 180))
             if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
                 await _edit_tapped(t, answer)
+                _mark_settled(manager, rid)
             return {"result": "answered", "answer": answer}
         fresh = manager.store.get_request(rid) or req
         said = str(out.get("error") or out.get("reply") or manager.already_text(fresh))
@@ -3111,6 +3112,7 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             from . import draftcopy
             kept = draftcopy.skip_line(req) if choice != "yes" else ""
             await _edit_tapped(t, kept or (line + ("." if choice == "yes" else ". Nothing was done.")))
+            _mark_settled(manager, rid)
         return {"result": "approved" if choice == "yes" else "rejected"}
     fresh = manager.store.get_request(rid) or req
     said = str(out.get("error") or out.get("reply") or manager.already_text(fresh))
@@ -3209,6 +3211,19 @@ async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: A
     except Exception as exc:
         logger.warning("[cards] could not update the card of offers: %s", type(exc).__name__)
     return {"result": "approved"}
+
+
+def _mark_settled(manager: Any, rid: int) -> None:
+    """A card his tap answered now shows that answer: a later card for the same request (the run paused again on
+    another call) never rewrites it as "Replaced by the newer card below" (manager.send_to_approver). That rewrite
+    hid that his own tap had run the first one (2026-12-16)."""
+    try:
+        settled = getattr(manager, "_cards_settled", None)
+        if settled is None:
+            settled = manager._cards_settled = {}
+        settled[int(rid)] = time.time()
+    except Exception:  # noqa: BLE001 - a frozen manager in a test: nothing to keep
+        pass
 
 
 async def _edit_tapped(t: Dict[str, Any], line: str) -> None:

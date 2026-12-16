@@ -720,6 +720,9 @@ def owner_task(req: Any, manager: Any, from_owner: bool) -> bool:
 def _legacy_step(req: Any, name: str, args: Dict[str, Any], *, protected: list, confirm_sends: bool,
                  owner_handle: Any) -> tuple[str, str, str]:
     """The rule before the three classes: sends held under the send settings, deletes held."""
+    if name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS and (req.schedule_id or confirm_sends):
+        # His own settings, roles or access changed: asked under the send settings as before, as a change.
+        return "defer", f"Ask {_OWNER_FIRST} before changing this.", "destructive"
     if is_outbound_message(name, args):
         recips = recipients_of(args)
         owner_only = bool(recips) and all(owner_handle(r, protected) for r in recips)
@@ -740,7 +743,10 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
     - in a task the owner started himself, every other step runs;
     - for anyone else, the rule before the classes stands (no new freedom)."""
     if name.startswith(("mcp__host__", "mcp__inkbox__")):
-        # The assistant's own tools carry their own checks above; their old rule stands.
+        # The assistant's own tools carry their own checks above; their old rule stands. One that only reads, by
+        # its own declaration (hosttools.OWN_READ_ONLY_TOOLS), is never held, for anyone, in any chat.
+        if name in hosttools.OWN_READ_ONLY_TOOLS:
+            return "allow", "", ""
         return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
                             owner_handle=owner_handle)
     mine = owner_task(req, manager, from_owner)

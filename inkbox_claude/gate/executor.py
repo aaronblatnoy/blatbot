@@ -1001,7 +1001,7 @@ class Executor:
             # consulted for it. Sends are therefore taken off that list, which is what routes
             # them through the hook so they can be held and shown to him first.
             from .jevagent import is_outbound_message as _out
-            allowed = [t for t in allowed if not _out(t, {})]
+            allowed = [t for t in allowed if not _out(t, {}) and t not in hosttools.OWN_CHANGES_ASKED_WITH_SENDS]
 
         def _allowed(tool_name: str, input_data: Any) -> PermissionResultAllow:
             # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
@@ -1136,7 +1136,7 @@ class Executor:
                         f"asked for it. This would have reached: {who}. Do not try another tool or another "
                         "route to send it. Put the whole thing in your final status, exactly as you would send "
                         "it: every recipient, every cc, the subject, and the full text, then stop."))
-            if is_destructive(tool_name, input_data or {}):
+            if is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS:
                 nonlocal held_destructive
                 held_destructive, message = destructive_policy(req, tool_name, input_data or {})
                 return PermissionResultDeny(message=message)
