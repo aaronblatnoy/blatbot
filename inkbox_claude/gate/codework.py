@@ -539,7 +539,8 @@ def retry_buttons(req_id: int, code: Dict[str, Any]) -> list:
     (wording.failure_buttons); a coding agent asks nobody, so there is no refusal to respect."""
     if (code or {}).get("timed_out"):
         return []
-    return [[{"text": "Try again", "callback_data": RETRY_DATA.format(int(req_id))}]]
+    from .cardcontract import Button
+    return [Button("Try again", RETRY_DATA.format(int(req_id)))]
 
 
 def can_retry(req: Any, windowed: bool = True) -> bool:

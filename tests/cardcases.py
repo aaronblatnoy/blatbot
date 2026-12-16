@@ -59,14 +59,20 @@ def read_back(m, sent, req):
     """The card as it arrived: Telegram's text and buttons, the opened card, the iMessage text and the
     console's card (askcard.card_view, built as the console builds it)."""
     _, text, _, meta = [s for s in sent if (s[3] or {}).get("ask_request_id") == req.id][-1]
-    buttons = [b["text"] for row in meta.get("telegram_buttons") or [] for b in row]
+    from inkbox_claude.gate import cardcontract
+    buttons = [b["text"] for row in cardcontract.keyboard_of(meta) for b in row]
+    card = cardcontract.card_of(meta)
+    opened = cardcontract.render(card, opened=True) if card is not None and cardcontract.render(card).more else None
     fresh = m.store.get_request(req.id)
     view = asyncio.run(askcard.card_view(m, fresh))
     src = asyncio.run(askcard._card_source(m, fresh))
     imessage = askcard.render_card(src["text"], fresh.id, "imessage", edit=src["held"], always=src["always"],
                                    answer=src["answer"], options=src["options"] or None, req=fresh, manager=m)[0]
     return {"telegram": telegram.visible(text), "buttons": buttons, "imessage": imessage,
-            "opened": telegram.visible(meta.get("card_more") or ""), "console": view, "req": fresh}
+            "opened": telegram.visible(opened.text) if opened is not None else "", "console": view, "req": fresh,
+            "html": telegram.to_html(text), "opened_html": telegram.to_html(opened.text) if opened is not None else "",
+            "keyboard": cardcontract.keyboard_of(meta),
+            "opened_keyboard": opened.keyboard if opened is not None else [], "meta": meta}
 
 
 # ---------------------------------------------------------------------------------------------

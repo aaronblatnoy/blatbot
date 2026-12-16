@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
+from inkbox_claude.gate import cardcontract
 from inkbox_claude.gate import (agentmux, codework, followbuttons, limithold, ownerdelivery, replystyle,
                                 stalebuttons, wording)
 from inkbox_claude.gate.manager import GateSession
@@ -33,7 +34,7 @@ class Telegram:
     def __init__(self, monkeypatch):
         self.edits, self.said = [], []
 
-        async def edit(chat_id, message_id, text, buttons=None, html=False):
+        async def edit(chat_id, message_id, text, buttons=None, html=False, **kw):
             self.edits.append(SimpleNamespace(chat=str(chat_id), mid=str(message_id), text=text,
                                               buttons=buttons or [], html=html))
 
@@ -442,7 +443,7 @@ def test_a_stop_tapped_after_the_request_finished_is_answered_and_removed(tmp_pa
 # -- the usage-limit notice -----------------------------------------------------------------------------
 
 def notice(m, mid="9"):
-    return put(m, limithold.notice_line("3:10pm (America/New_York)"), {"telegram_buttons": limithold.buttons()}, mid=mid)
+    return put(m, limithold.notice_line("3:10pm (America/New_York)"), cardcontract.attach({}, limithold.buttons()), mid=mid)
 
 
 def test_run_now_takes_the_notice_buttons_off_in_the_stored_copy_too(tmp_path, monkeypatch):
@@ -500,8 +501,8 @@ def test_settle_keeps_more_and_links_and_only_takes_action_buttons(tmp_path, mon
     row_id = put(m, "short", meta)
     row = m.store.get_outbox(row_id)
     assert asyncio.run(stalebuttons.settle(m, row, chat_id="42", message_id="17")) is True
-    assert tg.edits[-1].buttons == [[{"text": "Docs", "url": "https://example.com"}],
-                                    [{"text": "More", "callback_data": replystyle.MORE_DATA}]]
+    assert [b for r in tg.edits[-1].buttons for b in r] == [{"text": "Docs", "url": "https://example.com"},
+                                                            {"text": "More", "callback_data": replystyle.MORE_DATA}]
     # Nothing left to take off and no force: Telegram is not touched again.
     before = len(tg.edits)
     assert asyncio.run(stalebuttons.settle(m, m.store.get_outbox(row_id), chat_id="42", message_id="17")) is False

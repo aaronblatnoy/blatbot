@@ -77,7 +77,7 @@ def tap(env, label, *, chat, user, name="", chat_type="supergroup"):
     item = item_of(env)
     p = posting(env, chat)
     data = proofreview._b(label, item["id"], {"Approve": "a", "Disapprove": "d", "Comment": "c"}[label])
-    t = {"id": "q", "data": data["callback_data"], "chat_id": chat, "from_id": user, "chat_type": chat_type,
+    t = {"id": "q", "data": data.data, "chat_id": chat, "from_id": user, "chat_type": chat_type,
          "is_bot": False, "message_id": p["message_id"], "name": name}
     return asyncio.run(proofreview.tap(env.m, t))["result"]
 

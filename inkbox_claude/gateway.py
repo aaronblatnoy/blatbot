@@ -95,6 +95,7 @@ try:
     from . import filestore
     from .gate import rooms
     from .gate import roommode
+    from .gate import cardcontract
 except ImportError:  # pragma: no cover - direct local import/test fallback
     from a2a_delegations import find_by_task as find_a2a_delegation
     from config import (
@@ -130,6 +131,7 @@ except ImportError:  # pragma: no cover - direct local import/test fallback
     import filestore
     from gate import rooms
     from gate import roommode
+    from gate import cardcontract
 
 from .signoff import strip_signoff
 
@@ -1910,6 +1912,7 @@ class InkboxGateway:
             from .gate import prepare
             report["prepared"] = prepare.health(store)
         report["owner_quiet_s"] = self._owner_quiet_s()
+        report["cards"] = cardcontract.health()
         return web.json_response(report)
 
     def _owner_quiet_s(self) -> Optional[int]:
@@ -2658,6 +2661,10 @@ class InkboxGateway:
             # owner's own account, in his own chat, on a card that is still open, exactly once.
             if self.sessions is None:
                 return web.json_response({"ok": True, "no_sessions": True})
+            if str(tap.get("data") or "") in (cardcontract.GENERIC_MORE, cardcontract.GENERIC_LESS):
+                # More / Hide on a card with no handler of its own (gate/cardcontract.py).
+                out = await cardcontract.tap(self.sessions, tap)
+                return web.json_response({"ok": True, "tap": out.get("result", "")})
             if str(tap.get("data") or "").startswith("offer:"):
                 from .gate import ownerdelivery
                 out = await ownerdelivery.tap(self.sessions, tap)
@@ -5484,38 +5491,46 @@ class InkboxGateway:
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
             edit = meta.get("proof_card_edit")
+            # A message with buttons carries its card as data (gate/cardcontract.py); telegram.py lets it out only as
+            # the card contract renders it.
+            card, opened = meta.get("card"), bool(meta.get("card_opened"))
             if isinstance(edit, dict) and edit.get("message_id"):
                 # A proof's card in one of its chats, edited to show what happened in another (gate/proofreview.py).
                 # Kept in the Outbox like any send; its provider id is marked as an edit so no reply is traced to it.
                 mid = str(edit["message_id"])
                 if edit.get("buttons_only") is not None:
-                    await telegram.edit_buttons(tg_chat, mid, edit.get("buttons_only"))
+                    await telegram.edit_buttons(tg_chat, mid, edit.get("buttons_only"), card=edit.get("card"))
                 elif edit.get("media"):
-                    await telegram.edit_caption(tg_chat, mid, content, edit.get("buttons") or None)
+                    await telegram.edit_caption(tg_chat, mid, content, edit.get("buttons") or None,
+                                                card=edit.get("card"))
                 else:
-                    await telegram.edit_message(tg_chat, mid, content, edit.get("buttons") or None)
+                    await telegram.edit_message(tg_chat, mid, content, edit.get("buttons") or None,
+                                                card=edit.get("card"))
                 return {"id": f"tg-edit:{tg_chat}:{mid}"}
             if meta.get("proof_album"):
                 # Several pictures of one deliverable, as one album (gate/localproof.py send_many).
                 return await self._send_album(tg_chat, list(meta["proof_album"]))
             photos = list(meta.get("generated_images") or [])
+            keys = cardcontract.keyboard_of(meta)
             # Buttons that belong on the photo or clip itself (Approve / Disapprove on a proof,
             # gate/proofreview.py); any other buttons go on a text message as before.
-            on_media = meta.get("telegram_buttons") if meta.get("photo_buttons") else None
-            if meta.get("photo_caption") and len(photos) == 1 and (on_media or not meta.get("telegram_buttons")):
+            on_media = keys if meta.get("photo_buttons") else None
+            if meta.get("photo_caption") and len(photos) == 1 and (on_media or not keys):
                 # One screenshot with its one line, as a single message (the school routine's proof).
-                message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content, buttons=on_media)
+                message_id = await telegram.send_photo(tg_chat, str(photos[0]), caption=content, buttons=on_media,
+                                                       card=card if on_media else None)
                 for video in meta.get("generated_videos") or []:
                     await telegram.send_video(tg_chat, str(video))
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
             videos, docs = list(meta.get("generated_videos") or []), list(meta.get("generated_files") or [])
             if (meta.get("photo_caption") and not photos and len(videos) + len(docs) == 1
-                    and (on_media and videos or not meta.get("telegram_buttons"))
+                    and (on_media and videos or not keys)
                     and len(content) <= telegram.CAPTION_MAX):
                 # One clip or file with its caption, as a single message (a local tool's proof,
                 # gate/localproof.py). A caption too long for one goes the usual way below, whole.
                 if videos:
-                    message_id = await telegram.send_video(tg_chat, str(videos[0]), caption=content, buttons=on_media)
+                    message_id = await telegram.send_video(tg_chat, str(videos[0]), caption=content, buttons=on_media,
+                                                           card=card if on_media else None)
                 else:
                     message_id = await telegram.send_document(tg_chat, str(docs[0]), caption=content)
                 return {"id": f"tg:{tg_chat}:{message_id}"} if message_id else None
@@ -5523,9 +5538,9 @@ class InkboxGateway:
             # left as symbols; words the owner approved exactly go as written.
             message_id = await telegram.send_message(
                 tg_chat, content,
-                buttons=meta.get("telegram_buttons") or None, silent=bool(meta.get("telegram_silent")),
+                buttons=keys or None, silent=bool(meta.get("telegram_silent")),
                 html=bool(meta.get("_reply_shaped")), markdown=not meta.get("_prepared_exact"),
-                reply_to=str(meta.get("telegram_reply_to") or "") or None)
+                reply_to=str(meta.get("telegram_reply_to") or "") or None, card=card, opened=opened)
             for img in meta.get("generated_images") or []:
                 await telegram.send_photo(tg_chat, str(img))
             for video in meta.get("generated_videos") or []:

@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
+from tests import cardrows
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from inkbox_claude.gate import codework, devwork, permhook, workactions
@@ -156,7 +158,7 @@ def test_replayed_exchange_opens_a_pr_and_holds_only_the_merge(manager, monkeypa
     text = manager.send_to_approver.call_args.args[0]
     from inkbox_claude import telegram
     shown = telegram.visible(text)
-    assert shown.startswith('Merge club-org/tail-api — adding Dana Lee to the member list')
+    assert shown.startswith('🔀 club-org/tail-api\nadding Dana Lee to the member list')   # layout A
     assert '\n↩ You in Club Quant: @blatbot me in that message' in shown and 'Why' not in shown
     assert 'https://github.com/club-org/tail-api/pull/9' in text
     assert not re.search(r'(?m)^#\d+ yes', text)
@@ -193,7 +195,7 @@ def test_a_members_ask_is_shown_with_their_words_and_no_means_no_merge(manager, 
         text = manager.send_to_approver.call_args.args[0]
         from inkbox_claude import telegram
         shown = telegram.visible(text)
-        assert shown.startswith('Merge club-org/tail-web — adding Dana Lee to the member list')
+        assert shown.startswith('🔀 club-org/tail-web\nadding Dana Lee to the member list')
         assert '\n↩ Dana Lee in Club Quant: can you add me to the member list' in shown and ASK.strip().split('\n')[0] in shown
         assert (await manager.decide_request(req.id, 'no'))['ok']
     asyncio.run(scenario())
@@ -268,7 +270,9 @@ def test_deploy_command_comes_from_the_repo_docs_and_runs_only_after_the_yes(man
         await codework.start({'repo': 'tail-api', 'change': 'Add Dana Lee to the member list.'}, manager, req)
         manager.store.set_state(req.id, 'done')
         await codework._tasks[req.id]
-        assert '\nthen deploy\n' in manager.send_to_approver.call_args.args[0]
+        from inkbox_claude import telegram as _tg
+        assert 'adding Dana Lee to the member list, then deploy' in _tg.visible(
+            manager.send_to_approver.call_args.args[0])
         deployed.assert_not_called()
         assert manager.store.get_request(req.id).status['code']['branch'] == 'blatbot/dev-9'
         assert (await manager.decide_request(req.id, 'yes'))['ok']
@@ -413,7 +417,7 @@ class _Telegram:
         from inkbox_claude import telegram
         self.edits, self.said = [], []
 
-        async def edit(chat_id, message_id, text, buttons=None, html=False):
+        async def edit(chat_id, message_id, text, buttons=None, html=False, **kw):
             self.edits.append((str(message_id), buttons or []))
 
         async def answer(callback_id, text=''):
@@ -425,7 +429,7 @@ class _Telegram:
 def _delivered(m, call, mid):
     """The failure line as it reached his private Telegram chat: its outbox row, holding its buttons."""
     row = m.store.add_outbox('owner', f'tg:{OWNER_TG}', 'telegram', call.args[0],
-                             {'telegram_buttons': call.kwargs['buttons']}, 'notice')
+                             cardrows.meta(call.kwargs['buttons']), 'notice')
     m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:{mid}')
 
 
@@ -452,8 +456,8 @@ def test_two_failed_changes_are_two_lines_each_naming_its_request_with_try_again
     one, two = manager.send_to_approver.call_args_list
     assert one.args[0] == "Add Dana Lee to the member list didn't reach a PR — a working copy could not be made."
     assert two.args[0] == "Fix the members endpoint didn't reach a PR — a working copy could not be made."
-    assert one.kwargs['buttons'] == [[{'text': 'Try again', 'callback_data': f'code:{first.id}:retry'}]]
-    assert two.kwargs['buttons'] == [[{'text': 'Try again', 'callback_data': f'code:{second.id}:retry'}]]
+    assert cardrows.rows(one.kwargs['buttons']) == [[{'text': 'Try again', 'callback_data': f'code:{first.id}:retry'}]]
+    assert cardrows.rows(two.kwargs['buttons']) == [[{'text': 'Try again', 'callback_data': f'code:{second.id}:retry'}]]
     code = manager.store.get_request(first.id).status['code']
     assert (code['repo'], code['change'], code['state'], code['error']) == (
         'club-org/tail-api', 'Add Dana Lee to the member list.', 'failed', NO_COPY)

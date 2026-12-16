@@ -74,8 +74,8 @@ def test_the_card_is_a_headline_and_two_buttons():
     req = SimpleNamespace(id=9, summary="Find the quarterly deck", original_message="")
     assert steplimit.headline(req, steplimit.TURNS) == f"Keep going on Find the quarterly deck — {steplimit.MAX_TURNS} steps used"
     assert steplimit.headline(req, steplimit.LOOP) == "Keep going on Find the quarterly deck — same step repeated"
-    assert [[b["text"] for b in r] for r in steplimit.buttons(9)] == [["Keep going", "Stop here"]]
-    assert [b["callback_data"] for b in steplimit.buttons(9)[0]] == ["follow:9:keep", "follow:9:stop"]
+    assert [b.label for b in steplimit.buttons(9)] == ["Keep going", "Stop here"]
+    assert [b.data for b in steplimit.buttons(9)] == ["follow:9:keep", "follow:9:stop"]
 
 
 def test_only_ordinary_requests_are_asked():

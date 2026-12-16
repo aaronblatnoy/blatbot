@@ -127,8 +127,8 @@ def test_ask_wording_is_checked_and_the_limit_no_longer_blocks_an_ask():
 
 def test_answer_buttons_for_knowable_options():
     rows = askcard.option_rows(7, ["Toby", "Bruno", "Luke", "Bram", "Extra"])
-    assert [b["text"] for r in rows for b in r] == ["Toby", "Bruno", "Luke", "Bram"]
-    assert rows[0][0]["callback_data"] == "ask:7:o0"
+    assert [b.label for b in rows] == ["Toby", "Bruno", "Luke", "Bram"]
+    assert rows[0].data == "ask:7:o0"
     assert askcard.parse_data("ask:7:o3") == (7, "o3")
     text, markup = askcard.deliverable(ASK, 7, "telegram", answer=True, options=["Toby", "Bruno"])
     assert [b["text"] for b in markup[0]] == ["Toby", "Bruno"]
@@ -145,7 +145,7 @@ def test_tapping_an_answer_button_answers_the_ask(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit(chat, mid, text, buttons=None, html=False):
+    async def edit(chat, mid, text, buttons=None, html=False, **kw):
         edits.append(text)
 
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)

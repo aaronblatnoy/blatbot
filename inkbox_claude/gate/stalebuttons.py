@@ -8,7 +8,7 @@ Less, a link, an ask card's own buttons, which gate/askcard.py settles itself). 
 by tapping its button or any other way, the message must stop offering it, in two places at once:
 
 * on Telegram, where the message is edited to keep its words and its non-action buttons;
-* in the outbox row's ``meta_json["telegram_buttons"]``, the stored copy that More / Less
+* in the outbox row's stored card (its data and keyboard, gate/cardcontract.py), the stored copy that More / Less
   (gate/replystyle.py) and every later tap read. A copy left behind brought dead buttons back the next
   time someone toggled More (the owner's rule, 2026-12-12: a button that no longer applies is not
   shown).
@@ -27,7 +27,7 @@ import re
 import weakref
 from typing import Any, Callable, Dict, List, Optional
 
-from . import replystyle
+from . import cardcontract
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ _tasks: set = set()
 
 
 def is_action(button: Any) -> bool:
-    return isinstance(button, dict) and bool(ACTION.match(str(button.get("callback_data") or "")))
+    return bool(ACTION.match(cardcontract.data_of(button)))
 
 
 def lock(chat_id: Any, message_id: Any) -> asyncio.Lock:
@@ -98,35 +98,49 @@ def _persist(manager: Any, row: Dict[str, Any], meta: Dict[str, Any], text: Opti
 
 
 def _apply(manager: Any, row: Dict[str, Any], drop: Callable[[Dict[str, Any]], bool],
-           text: Optional[str]) -> tuple:
-    """Take the buttons out of the stored copy now (no await inside, so no other handler sees it half done).
-    Returns (meta, stored text, whether a button was removed)."""
+           text: Optional[str], card: Any = None) -> tuple:
+    """Take the buttons out of the stored copy now (no await inside, so no other handler sees it half done):
+    out of the card the message carries (its data, gate/cardcontract.py) and its keyboard alike. `card`
+    replaces the stored card (a card whose words changed). Returns (meta, stored text, whether a button was
+    removed)."""
     meta, stored_text = _fresh(manager, row)
-    old = meta.get("telegram_buttons") or []
+    old = cardcontract.keyboard_of(meta)
     changed = any(drop(b) for r in old for b in r)
-    if changed or text is not None:
-        meta["telegram_buttons"] = strip(old, drop)
+    if card is not None:
+        meta["card"] = cardcontract.Card.from_dict(card).to_dict()
+    if changed or text is not None or card is not None:
+        if cardcontract.card_of(meta) is None:
+            meta["card"] = cardcontract.from_keyboard(old, path="stalebuttons").to_dict()
+        cardcontract.drop_buttons(meta, drop)
         if text is not None:
             # The words were replaced: nothing is folded behind More any more.
             for key in ("reply_full", "reply_rest", "reply_open"):
                 meta.pop(key, None)
+            folded = cardcontract.card_of(meta)
+            if folded is not None and folded.kind == cardcontract.NOTICE:
+                folded.text, folded.body_full = text, ""
+                cardcontract.put(meta, cardcontract.render(folded))
         _persist(manager, row, meta, text)
     return meta, (text if text is not None else stored_text), changed
 
 
 async def _push(manager: Any, chat_id: Any, message_id: Any, meta: Dict[str, Any], stored_text: str,
                 fallback: str, html: Optional[bool], shown: Optional[str]) -> None:
-    """Edit the Telegram message to what is stored: its words (opened or folded as it stands), its
-    non-action buttons, and More / Less when something is folded."""
+    """Edit the Telegram message to what is stored: its words (opened or folded as it stands) and the buttons
+    its card still has, laid out by the renderer (gate/cardcontract.py)."""
     from .. import telegram
-    opened = bool(meta.get("reply_open")) and bool(meta.get("reply_full"))
-    if shown is None:
+    card = cardcontract.card_of(meta) or cardcontract.from_keyboard(cardcontract.keyboard_of(meta),
+                                                                    path="stalebuttons")
+    opened = bool(meta.get("card_opened")) or (bool(meta.get("reply_open")) and bool(meta.get("reply_full")))
+    r = cardcontract.render(card, opened=opened)
+    if cardcontract.SPECS[card.kind].marks:
+        shown = r.text
+    elif shown is None:
         shown = str((meta.get("reply_full") if opened else meta.get("reply_rest")) or stored_text or fallback)
     if not str(shown or "").strip():
         return          # nothing of the message is known: an empty edit would only be refused
-    buttons = replystyle.reply_keyboard(meta, opened)
     try:
-        await telegram.edit_message(chat_id, message_id, shown, buttons=buttons,
+        await telegram.edit_message(chat_id, message_id, shown, buttons=r.keyboard, card=card, opened=opened,
                                     html=bool(meta.get("_reply_shaped")) if html is None else html)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[buttons] could not take the dead buttons off a message: %s", type(exc).__name__)
@@ -134,7 +148,7 @@ async def _push(manager: Any, chat_id: Any, message_id: Any, meta: Dict[str, Any
 
 async def settle(manager: Any, row: Optional[Dict[str, Any]], *, chat_id: Any = None, message_id: Any = None,
                  drop: Optional[Callable[[Dict[str, Any]], bool]] = None, text: Optional[str] = None,
-                 fallback: str = "", html: Optional[bool] = None, force: bool = False) -> bool:
+                 fallback: str = "", html: Optional[bool] = None, force: bool = False, card: Any = None) -> bool:
     """Take a message's action buttons (or the ones `drop` names) off, on Telegram and in its stored copy.
     The message keeps its words and every other button. `text` replaces the words (the usage-limit notice
     says what happened). Without `force` nothing is edited when the stored copy had nothing to remove; a tap on
@@ -145,8 +159,8 @@ async def settle(manager: Any, row: Optional[Dict[str, Any]], *, chat_id: Any = 
             chat_id, message_id = ids_of(row)
         drop = drop or is_action
         async with lock(chat_id, message_id):
-            meta, stored_text, changed = _apply(manager, row, drop, text)
-            if not (changed or force or text is not None) or not message_id:
+            meta, stored_text, changed = _apply(manager, row, drop, text, card)
+            if not (changed or force or text is not None or card is not None) or not message_id:
                 return changed
             await _push(manager, chat_id, message_id, meta, stored_text, fallback, html, text)
         return changed
@@ -166,7 +180,7 @@ def rows_matching(manager: Any, needle: str, match: Callable[[Dict[str, Any], Di
     except Exception as exc:  # noqa: BLE001
         logger.warning("[buttons] could not look up messages with buttons: %s", type(exc).__name__)
         return []
-    return [r for r in rows if any(match(meta_of(r), b) for row in meta_of(r).get("telegram_buttons") or []
+    return [r for r in rows if any(match(meta_of(r), b) for row in cardcontract.keyboard_of(meta_of(r))
                                    for b in row)]
 
 
@@ -183,23 +197,23 @@ async def settle_matching(manager: Any, needle: str, match: Callable[[Dict[str, 
 
 
 def _data(prefix: str) -> Callable[[Dict[str, Any], Dict[str, Any]], bool]:
-    return lambda meta, b: str(b.get("callback_data") or "").startswith(prefix)
+    return lambda meta, b: cardcontract.data_of(b).startswith(prefix)
 
 
 async def settle_follow(manager: Any, rid: int, **kw: Any) -> int:
     """The failure message(s) of one request: its Try again / Send what you have / Let it ... buttons."""
-    return await settle_matching(manager, f'"callback_data": "follow:{int(rid)}:', _data(f"follow:{int(rid)}:"), **kw)
+    return await settle_matching(manager, cardcontract.needle(f"follow:{int(rid)}:"), _data(f"follow:{int(rid)}:"), **kw)
 
 
 async def settle_controls(manager: Any, rid: int, **kw: Any) -> int:
     """The Stop / Keep running controls of one request, on whatever card carries them."""
-    return await settle_matching(manager, f'"callback_data": "control:{int(rid)}:', _data(f"control:{int(rid)}:"), **kw)
+    return await settle_matching(manager, cardcontract.needle(f"control:{int(rid)}:"), _data(f"control:{int(rid)}:"), **kw)
 
 
 async def settle_offers(manager: Any, rid: int, **kw: Any) -> int:
     """The offer buttons of replies made for one request (its follow-on actions)."""
     def match(meta: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        return (str(b.get("callback_data") or "").startswith("offer:")
+        return (cardcontract.data_of(b).startswith("offer:")
                 and str(meta.get("action_request_id") or meta.get("_request_id") or "") == str(int(rid)))
     return await settle_matching(manager, f'"action_request_id": {int(rid)}', match, whole_message=True, **kw)
 
@@ -211,7 +225,7 @@ async def settle_which(manager: Any, ids: List[int], schedules: Optional[List[in
     for kind, numbers in (("which", ids or []), ("whichs", schedules or [])):
         for number in numbers:
             prefix = f"{kind}:{int(number)}:"
-            for row in rows_matching(manager, f'"callback_data": "{prefix}', _data(prefix)):
+            for row in rows_matching(manager, cardcontract.needle(prefix), _data(prefix)):
                 if row["id"] in done:
                     continue
                 done.add(row["id"])
@@ -223,9 +237,9 @@ async def settle_limit_notices(manager: Any, text: Optional[str] = None) -> int:
     """The usage-limit notices: Run now / Drop mean nothing once the held requests have run or been dropped,
     and only the newest notice should offer them."""
     # Only the notice's own buttons: the held-requests card (limit:one:...) is settled per request.
-    notice = lambda meta, b: str(b.get("callback_data") or "") in ("limit:run", "limit:drop")  # noqa: E731
+    notice = lambda meta, b: cardcontract.data_of(b) in ("limit:run", "limit:drop")  # noqa: E731
     n = 0
-    for row in rows_matching(manager, '"callback_data": "limit:', notice):
+    for row in rows_matching(manager, cardcontract.needle("limit:"), notice):
         n += bool(await settle(manager, row, drop=lambda b: True, text=text))
     return n
 
@@ -241,7 +255,7 @@ async def typed_offer(manager: Any, text: str) -> int:
     if not typed or len(typed) > 200:
         return 0
     n = 0
-    for row in rows_matching(manager, '"callback_data": "offer:', _data("offer:"), limit=6):
+    for row in rows_matching(manager, cardcontract.needle("offer:"), _data("offer:"), limit=6):
         meta = meta_of(row)
         said = [meta.get("reply_action")] + list(meta.get("reply_options") or [])
         if any(s and _norm(s) == typed for s in said):

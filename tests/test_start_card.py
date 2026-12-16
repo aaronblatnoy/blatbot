@@ -65,7 +65,7 @@ def test_a_vague_message_still_gets_the_start_card_and_its_text_names_the_work(t
     req = cardcases.request(owner, "the donors tab.", summary="Donors tab build", status={"confirm_start": True})
     asyncio.run(owner.send_approval_text(req))
     got = cardcases.read_back(owner, out, owner.store.get_request(req.id))
-    head, _, words = got["telegram"].partition("\n\n")
+    head, _, words = got["telegram"].partition("\n")
     assert head == "Donors tab build"
     assert words.strip() and "donors tab" in words.lower()
     assert got["buttons"] == ["Go"]

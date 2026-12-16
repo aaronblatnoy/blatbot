@@ -113,7 +113,7 @@ def test_failure_message_offers_partial_findings_when_present():
               "final_status": "Checked 4 of 10 vendors before it ran out of time."}
     msg = wording.failure_message("audit the vendor list", status)
     assert "\n" not in msg and "say" not in msg.lower()
-    assert wording.failure_buttons(4, status)[0][1]["text"] == "Send what you have"
+    assert wording.failure_buttons(4, status)[1].label == "Send what you have"
     assert "Checked 4 of 10 vendors" not in msg  # the raw narration itself is never echoed
 
 
@@ -422,7 +422,7 @@ def test_a_run_that_stopped_and_explained_is_reported_in_its_own_words():
     assert "something broke" not in msg and "try again" not in msg and "STATUS" not in msg
     assert "didn't go through" not in msg and "hit an error" not in msg
     # Its own words are the whole of it: no button offers to send them a second time.
-    assert [b["text"] for row in wording.failure_buttons(7, status) for b in row] == ["Try again"]
+    assert [b.label for b in wording.failure_buttons(7, status)] == ["Try again"]
 
 
 def test_an_exception_still_gets_the_plain_failure_wording():

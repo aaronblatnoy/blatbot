@@ -264,8 +264,9 @@ async def post(manager: Any, req: Any, dest: Dict[str, Any], question: str, opti
     question template, cardtemplates.GROUP_QUESTION_BUTTONS). Returns the delivery."""
     from . import askcard, cardtemplates, ownertext
     q = ownertext.clean(" ".join(str(question or "").split()))
-    opts = [str(o) for o in (options or []) if str(o).strip()][:4]
-    # The group template's buttons are the question's own answers and nothing else (no Edit, no More).
+    # The group template's buttons are the question's own answers and nothing else (no Edit, no More): at most
+    # three, the most a card shows at rest (gate/cardcontract.py).
+    opts = [str(o) for o in (options or []) if str(o).strip()][:3]
     markup = (askcard.option_rows(int(req.id), opts)
               if opts and "{answers}" in cardtemplates.GROUP_QUESTION_BUTTONS else [])
     meta = dict(dest.get("meta") or {})
@@ -274,7 +275,8 @@ async def post(manager: Any, req: Any, dest: Dict[str, Any], question: str, opti
     if opts:
         meta["ask_options"] = opts
     if markup:
-        meta["telegram_buttons"] = markup
+        from . import cardcontract
+        cardcontract.attach(meta, markup, path="groupask:post")
     reply_to = _source_message(manager, req)
     if reply_to:
         meta["telegram_reply_to"] = reply_to

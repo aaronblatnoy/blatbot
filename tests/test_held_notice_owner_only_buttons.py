@@ -22,7 +22,8 @@ def _meta(owner, group):
 
 
 def test_buttons_only_in_the_owners_own_direct_chat():
-    assert _meta(True, False) == {"telegram_buttons": limithold.buttons()}
+    from inkbox_claude.gate import cardcontract
+    assert cardcontract.card_of(_meta(True, False)).buttons == limithold.buttons()
     assert _meta(True, True) == {}            # the owner, but in a group: others see that chat
     assert _meta(False, False) == {}          # someone else's direct chat
     assert _meta(False, True) == {}           # someone else in a group

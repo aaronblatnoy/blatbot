@@ -1,3 +1,4 @@
+from inkbox_claude.gate import cardcontract  # noqa: E402
 """After the usage limit lifts, only the owner's own fresh request from his own chat runs on its own; anything
 else waits on ONE card to him with Run and Drop per request (gate/limithold.py).
 
@@ -32,18 +33,27 @@ def hold_at(m, req, when, monkeypatch):
     asyncio.run(limithold.hold(m, m.store.get_request(req.id), LIMIT, FakeSession()))
 
 
+def keys(kw):
+    """The keyboard a send carries: its card's, laid out by the renderer (gate/cardcontract.py)."""
+    if kw.get("card_data") is not None:
+        return cardcontract.render(kw["card_data"], opened=True).keyboard
+    return cardcontract.render(cardcontract.notice(kw.get("buttons") or [])).keyboard
+
+
 def cards(m):
     return [(text, kw) for text, kw in m.sent if any(
-        str(b.get("callback_data") or "").startswith("limit:one:") for row in kw.get("buttons") or [] for b in row)]
+        cardcontract.data_of(b).startswith("limit:one:") for row in keys(kw) for b in row)]
 
 
 def callbacks(buttons):
-    return [b["callback_data"] for row in buttons for b in row]
+    if buttons and isinstance(buttons, dict):
+        buttons = keys(buttons)
+    return [b["callback_data"] for row in buttons for b in row if b["callback_data"] not in ("card:more", "card:less")]
 
 
 def deliver(m, text, kw, mid="77"):
     """The card as it stands after delivery on Telegram: its outbox row with its buttons, known by its id."""
-    meta = {"telegram_buttons": kw["buttons"], **(kw.get("extra_meta") or {})}
+    meta = cardcontract.put(dict(kw.get("extra_meta") or {}), cardcontract.render(kw["card_data"]))
     row = m.store.add_outbox("42", "tg:42", "telegram", text, meta, "approval")
     m.store.set_outbox_state(row, "sent", provider_message_id=f"tg:42:{mid}")
 
@@ -78,9 +88,9 @@ def test_tonights_incident_a_group_request_held_for_hours_goes_to_one_card_not_t
     assert shown.startswith("Held during the usage limit — Dana Lee\n")
     assert "Dana Lee · Ops Crew" in shown and shown.count(cardtemplates.TRIGGER_MARK) == 2
     assert "venue list" in shown and "budget sheet" in shown
-    assert callbacks(kw["buttons"]) == [f"limit:one:run:{first.id}", f"limit:one:drop:{first.id}",
+    assert callbacks(keys(kw)) == [f"limit:one:run:{first.id}", f"limit:one:drop:{first.id}",
                                         f"limit:one:run:{second.id}", f"limit:one:drop:{second.id}"]
-    assert [b["text"] for row in kw["buttons"] for b in row] == ["Run 1", "Drop 1", "Run 2", "Drop 2"]
+    assert [b["text"] for row in keys(kw) for b in row if b["text"] != "Hide"] == ["Run 1", "Drop 1", "Run 2", "Drop 2"]
     assert kw["extra_meta"] == {limithold.CARD_IDS: [first.id, second.id]}
     for r in (first, second):
         fresh = m.store.get_request(r.id)
@@ -117,7 +127,7 @@ def test_only_his_own_fresh_request_from_his_own_chat_runs_alone(tmp_path, monke
     asyncio.run(limithold.tick(m))
     assert m.ran == [fresh_own.id]
     (text, kw), = cards(m)
-    assert callbacks(kw["buttons"])[::2] == [f"limit:one:run:{r.id}" for r in (stale_own, other_dm, in_group)]
+    assert callbacks(keys(kw))[::2] == [f"limit:one:run:{r.id}" for r in (stale_own, other_dm, in_group)]
     assert "You · " in telegram.visible(text) and "Sam Roe" in telegram.visible(text)
 
 
@@ -301,7 +311,8 @@ def test_the_notice_settling_leaves_the_card_buttons_alone(tmp_path):
     async def settle(manager, row, **kw):
         calls.append(row["id"])
         return True
-    rows = [{"id": 1, "meta_json": json.dumps({"telegram_buttons": limithold.buttons()})},
+    from tests import cardrows
+    rows = [{"id": 1, "meta_json": json.dumps(cardrows.meta(limithold.buttons()))},
             {"id": 2, "meta_json": json.dumps({"telegram_buttons": [[{"text": "Run 1", "callback_data": "limit:one:run:5"},
                                                                        {"text": "Drop 1", "callback_data": "limit:one:drop:5"}]]})}]
     m.store.telegram_rows_like = lambda needle, limit: rows

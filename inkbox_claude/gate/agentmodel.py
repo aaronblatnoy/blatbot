@@ -202,7 +202,8 @@ def buttons(req_id: int, limit: Dict[str, Any]) -> list:
     other = offer(limit)
     if not other:
         return []
-    return [[{"text": f"Run on {label(other)}", "callback_data": f"code:{int(req_id)}:{BUTTON_ACTION}"}]]
+    from .cardcontract import Button
+    return [Button(f"Run on {label(other)}", f"code:{int(req_id)}:{BUTTON_ACTION}")]
 
 
 async def tell_limit(manager: Any, req: Any, limit: Dict[str, Any]) -> None:

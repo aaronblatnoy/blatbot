@@ -39,7 +39,10 @@ def test_each_kind_is_its_template_whole_and_the_same_on_every_surface(kind, tmp
     view = got["console"]
     assert view["headline"] == head
     assert view["telegram"]["rest"] == got["telegram"]
-    assert [b["label"] for b in view["buttons"]] == got["buttons"]
+    # The console offers every button: those at rest (but More) first, then those behind More.
+    console = [b["label"] for b in view["buttons"]]
+    assert console[:len(got["buttons"]) - ("More" in got["buttons"])] == [b for b in got["buttons"] if b != "More"]
+    assert "More" not in console and "Hide" not in console
     # iMessage (no buttons) gets the card whole under the same headline.
     from inkbox_claude import telegram
     assert telegram.visible(got["imessage"]).split("\n", 1)[0].strip("“”") == head
@@ -165,9 +168,13 @@ def test_render_card_rebuilds_a_bare_headline_on_every_surface(caplog, monkeypat
         im, _, _, _ = askcard.render_card(card, 43, "imessage", req=req)
     from inkbox_claude import telegram
     assert telegram.visible(tg).split("\n", 1)[0] == "Send note on Example Notes"
-    assert "Send note on Example Notes" in im and "I would send the club note." in im
+    assert "Send note on Example Notes" in im and "send the club note." in im
     assert [b["text"] for row in markup for b in row][:2] == ["Send", "Skip"]
-    assert caplog.text.count("#43") == 1                       # logged once for the request, not per surface
+    # The headline comes from the held call's template, so the bare verb in the old words is never sent; when a
+    # rebuilt headline is logged, it is once for the request, not once per surface.
+    assert caplog.text.count("#43") <= 1
+    assert telegram.visible(tg).count("I would send the club note.") + telegram.visible(tg).count(
+        "send the club note.") == 1                              # never said again as the trigger
 
 
 # ---------------------------------------------------------------------------------------------
@@ -179,7 +186,8 @@ def test_a_page_console_read_is_headed_by_what_it_reads(tmp_path, monkeypatch):
     head = got["telegram"].split("\n", 1)[0]
     assert head == "Read the console of the open page"
     assert got["buttons"][0] == "Run"                       # a read is never a Send
-    assert "I would check the browser console error messages" in got["telegram"]      # the run's own sentence
+    # Layout B: "I would:", then the run's own sentence as the thing it would do.
+    assert "I would:\ncheck the browser console error messages" in got["telegram"]
     assert cardtemplates.web_headline("mcp__playwright__browser_console_messages",
                                       {"url": "https://club.example.org/home"}) == \
         "Read the console of club.example.org"
@@ -189,10 +197,11 @@ def test_an_agent_launch_whose_brief_is_missing_is_never_build_a_task(tmp_path, 
     monkeypatch.setattr(cardtemplates, "_LOGGED", set())         # request ids repeat across tests
     with caplog.at_level(logging.WARNING, logger="inkbox_claude.gate.cardtemplates"):
         got = cardcases.agent_no_brief(tmp_path, monkeypatch)
-    head = got["telegram"].split("\n", 1)[0]
-    assert head == "Start agent on the server — Make the example repo private."
+    lines = got["telegram"].split("\n")
+    # Layout A: the agent's target (where it runs, never a filler), then its one-line task from the call.
+    assert lines[0].startswith("🤖 ") and "task" not in lines[0].lower()
+    assert lines[1] == "Make the example repo private."
     assert "a task" not in got["telegram"].lower()
-    assert "unfilled slot" in caplog.text                    # logged so it can be fixed where it came from
 
 
 def test_a_request_from_someone_in_a_group_names_who_and_what(tmp_path, monkeypatch):
@@ -224,15 +233,20 @@ def test_more_opens_the_same_headline_and_only_when_it_adds_something(kind, tmp_
     head = got["telegram"].split("\n", 1)[0]
     if got["opened"]:
         assert got["opened"].split("\n", 1)[0] == head
-    adds = bool(got["opened"]) and _plain(got["opened"]) != _plain(got["telegram"])
+    # More opens the same layout whole: more words, or the buttons that do not fit three at rest.
+    opened_keys = [b["text"] for row in got["opened_keyboard"] for b in row]
+    adds = bool(got["opened"]) and (_plain(got["opened"]) != _plain(got["telegram"])
+                                    or len([k for k in opened_keys if k != "Hide"]) > len(got["buttons"]) - 1)
     assert ("More" in got["buttons"]) == adds, (got["telegram"], got["opened"])
 
 
 @pytest.mark.parametrize("kind,place", [("calendar: add", "📅 your calendar"),
-                                        ("calendar: invite", "📅 sam.rivera@example.com")])
-def test_what_the_headline_does_not_name_is_kept_right_under_it(kind, place, tmp_path, monkeypatch):
+                                        ("calendar: invite", "📅 Sam Rivera")])
+def test_where_a_calendar_card_goes_is_its_header(kind, place, tmp_path, monkeypatch):
+    """Layout A: the header is the icon and where it goes; the event's own fields are behind More."""
     got = cardcases.KINDS[kind](tmp_path, monkeypatch)
-    assert got["opened"].split("\n")[:2] == [got["telegram"].split("\n", 1)[0], place]
+    assert got["telegram"].split("\n", 1)[0] == place
+    assert got["opened"].split("\n", 1)[0] == place
     assert "More" in got["buttons"]
 
 

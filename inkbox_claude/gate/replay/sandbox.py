@@ -256,17 +256,26 @@ class Recorder:
         touch()
         meta = dict(meta or {})
         n = next(self._ids)
-        buttons = meta.get("telegram_buttons") or meta.get("buttons")
+        from .. import cardcontract
+        buttons = cardcontract.keyboard_of(meta) or meta.get("buttons")
         try:
             to_owner = bool(self.owner_target(target, meta))
         except Exception:  # noqa: BLE001
             to_owner = False
+        # Every message checked against the card contract as it would leave (gate/cardcontract.py): the replay
+        # sends stand in for the gateway, so the gate's own check runs here.
+        try:
+            problems = cardcontract.check(text, cardcontract.keyboard_of(meta), meta.get("card"),
+                                          opened=bool(meta.get("card_opened"))) if mode == "telegram" else []
+        except Exception as exc:  # noqa: BLE001 - a check that cannot read the card is a broken card
+            problems = [f"the card could not be checked: {type(exc).__name__}"]
         self.sent.append({"n": n, "target": str(target), "mode": mode, "text": str(text or ""),
                           "buttons": _button_labels(buttons), "card": bool(buttons) or bool(meta.get("ask_request_id")),
                           "ask_request_id": meta.get("ask_request_id"), "kind": meta.get("_kind") or meta.get("kind"),
                           "photo": bool(meta.get("photo") or meta.get("media")), "to_owner": to_owner,
                           "reply_to": str(meta.get("telegram_reply_to") or ""),
-                          "after_freeze": self.frozen, "at": _time.time()})
+                          "after_freeze": self.frozen, "at": _time.time(),
+                          "card_kind": str((meta.get("card") or {}).get("kind") or ""), "card_problems": problems})
         chat = str(meta.get("telegram_chat_id") or (str(target)[3:] if str(target).startswith("tg:") else ""))
         return {"message_id": f"tg:{chat}:{900000000 + n}" if chat else f"replay-{n}", "id": f"replay-{n}"}
 

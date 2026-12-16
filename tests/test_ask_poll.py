@@ -197,8 +197,8 @@ def test_the_next_text_after_a_question_is_its_answer(tmp_path):
               "deferred": {"kind": "ask", "id": "call-1", "session_id": "s"}}
     asyncio.run(m.handle_ask(req, status))
     ask = [t for _, t, _, meta in sent if (meta or {}).get("ask_request_id") == req.id][-1]
-    assert ask == ("Sam Lee, iMessage group\n\nWhich folder?\n\n"
-                   "“Check ur shared with me folder”")
+    # A question card (gate/cardcontract.py): the question, their words, who asked and where.
+    assert ask == ("Which folder?\n“Check ur shared with me folder”\n↩ Sam Lee, iMessage group")
     assert not re.search(r"(?m)^#\d+ and your answer", ask)
     resumed = []
 
@@ -327,7 +327,7 @@ def test_more_on_a_strangers_ask_opens_their_whole_words(tmp_path, monkeypatch):
            "chat_type": "private", "is_bot": False, "message_id": "91"}
     assert asyncio.run(askcard.tap(m, tap))["result"] == "opened"
     opened = telegram.visible(edit.call_args.args[2])
-    assert opened.startswith("Answer Sam Lee — ") and "I would read" in opened
+    assert opened.startswith("Answer Sam Lee — ") and "I would:\nread" in opened
     assert opened.count("THE LAST WORDS") == 1 and opened.count("Check ur shared folder.") == 1
 
 
@@ -344,4 +344,4 @@ def test_an_edited_ask_says_revised_and_shows_the_change_at_rest(tmp_path):
     assert after != before and sent[-1][2] == "telegram"
     assert after.startswith("Answer Sam Lee, revised — ")
     assert "With your change: only the shared folder" in after
-    assert "I would read" in after and "↩ Sam Lee in iMessage group: Check ur shared with me folder" in after
+    assert "I would:\nread" in after and "↩ Sam Lee in iMessage group: Check ur shared with me folder" in after

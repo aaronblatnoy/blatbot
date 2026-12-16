@@ -10,6 +10,7 @@ import time
 from difflib import SequenceMatcher
 
 from . import replystyle, stalebuttons
+from . import cardcontract
 
 _O = re.escape(_OWNER_FIRST)                                         # the owner's name as a pattern
 _O_REST = re.escape(_OWNER_NAME[len(_OWNER_FIRST):]) if _OWNER_NAME.startswith(_OWNER_FIRST) else ""
@@ -109,8 +110,7 @@ async def tap(manager, tap):
 
     if manager.store.settings().get(key):
         return await dead("Already handled.", "already")
-    if not action or not (data in ("offer:go", "offer:no") or chosen) or not any(
-            b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
+    if not action or not (data in ("offer:go", "offer:no") or chosen) or not cardcontract.offered(meta, data):
         return await dead("This action is no longer available.", "unknown")
     parent_id = meta.get("action_request_id") or meta.get("_request_id")
     parent = manager.store.get_request(parent_id) if parent_id else None
@@ -126,8 +126,7 @@ async def tap(manager, tap):
     # The message keeps its own words and only loses its action buttons (More / Less stays while something is
     # folded). It used to fall back to the literal "Not now." whenever the row carried no text, so tapping the
     # action itself read as a refusal (2026-12-12).
-    label = next((str(b.get("text") or "") for r in meta.get("telegram_buttons", []) for b in r
-                  if b.get("callback_data") == data), "")
+    label = cardcontract.offered_label(meta, data)
     kept = str((row or {}).get("text") or meta.get("reply_rest") or "").strip()
     await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], html=True, force=True,
                               fallback=kept or label or "Not now")

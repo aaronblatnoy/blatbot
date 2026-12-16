@@ -29,8 +29,8 @@ def test_a_goals_choices_are_its_answer_buttons():
     assert askcard.options_of(req) == ["Probe it now", "Not now"]
     assert askcard.wants_words(req)
     rows = askcard.option_rows(9, askcard.options_of(req))
-    assert [b["text"] for r in rows for b in r] == ["Probe it now", "Not now"]
-    assert rows[0][1]["callback_data"] == "ask:9:o1"
+    assert [b.label for b in rows] == ["Probe it now", "Not now"]
+    assert rows[1].data == "ask:9:o1"
 
 
 def test_a_reply_that_lists_answers_gets_buttons():
@@ -73,7 +73,7 @@ def test_a_tap_on_a_listed_choice_is_that_choice_from_him(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit(chat, mid, text, buttons=None, html=False):
+    async def edit(chat, mid, text, buttons=None, html=False, **kw):
         edits.append(text)
 
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)
@@ -108,7 +108,7 @@ def test_tapping_a_goal_answer_button_answers_the_goal(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit(chat, mid, text, buttons=None, html=False):
+    async def edit(chat, mid, text, buttons=None, html=False, **kw):
         edits.append(text)
 
     async def decide(manager, req, answer):

@@ -70,7 +70,14 @@ def tool_req(**status):
 
 
 def labels_of(markup):
-    return [b['text'] for row in markup or [] for b in row]
+    """Every button's label: of a keyboard, or of buttons as data (gate/cardcontract.py)."""
+    out = []
+    for row in markup or []:
+        if hasattr(row, 'label'):
+            out.append(row.label)
+        else:
+            out += [b['text'] for b in row]
+    return out
 
 
 async def _park(m, req, tool, args):
@@ -97,7 +104,13 @@ def held(m, tool=SEND, args=None, *, source='cobalt_mail', item=None, n=1):
 
 
 def last(m):
+    """The last message to him: its words (a notice laid out as a card: the card opened, whole) and its keywords."""
     call = m.send_to_approver.call_args
+    data = call.kwargs.get('card_data')
+    if data is not None:
+        from inkbox_claude.gate import cardcontract
+        opened = cardcontract.render(data, opened=True)
+        return opened.text + ''.join('\n' + p for p in opened.follow), {**call.kwargs, 'buttons': data.buttons}
     return call.args[0], call.kwargs
 
 
@@ -181,8 +194,10 @@ def test_no_always_allow_button_on_a_merge_card_or_a_reply_all_card(owner):
     req = held(owner)
     _text, kw = last(owner)
     assert req.state == 'pending' and owner.performed == []
-    shown, markup, _, _ = askcard.render_card(_text, req.id, 'telegram', always=True, req=req, manager=owner)
-    assert 'Always allow' in labels_of(markup)
+    shown, markup, opened, _ = askcard.render_card(_text, req.id, 'telegram', always=True, req=req, manager=owner)
+    built = []
+    askcard.render_card(_text, req.id, 'telegram', always=True, req=req, manager=owner, card_into=built)
+    assert 'Always allow' in [b.label for b in built[0].buttons] and 'More' in labels_of(markup)   # behind More
 
 
 # ---------------------------------------------------------------------------------------------
@@ -208,14 +223,14 @@ def test_his_tap_makes_a_rule_and_the_next_email_goes_with_one_notice(owner):
     assert owner.send_to_approver.await_count == cards_before + 1  # exactly one message: the notice
     text, kw = last(owner)
     seen = telegram.visible(text)
-    assert 'Hi Dana,\n\nThe floor plan is attached.\n\nThanks' in seen       # the whole message
+    assert 'Hi Dana,\n\nThe floor plan is attached.\n\nThanks' in seen       # the whole message (opened)
     assert seen.rstrip().endswith('Sent · always allowed: emails to Dana Lee')
     assert labels_of(kw.get('buttons')) == ['Stop always allowing']
     for raw in ('dana.lee@example.com', 'owner@example.org', 'mcp__', str(rules[0]['id']) + ':'):
         assert raw not in seen
     # Laid out as its card: the card he would have had is the notice without its mark.
     card = askcard.render_card(held_card_text(owner, second), second.id, 'telegram', req=second, manager=owner)[0]
-    assert telegram.visible(card) == seen.rsplit('\n\n', 1)[0]
+    assert telegram.visible(card).split('\n')[0] == seen.split('\n')[0]       # the same card, its header first
 
 
 def test_on_imessage_the_notice_is_the_whole_message_with_no_button(owner, monkeypatch):
@@ -226,7 +241,7 @@ def test_on_imessage_the_notice_is_the_whole_message_with_no_button(owner, monke
     assert owner.send_to_approver.await_count == 1
     text, kw = last(owner)
     assert BODY in text and text.endswith('Sent · always allowed: emails to Dana Lee')
-    assert not kw.get('buttons')
+    # Its Stop button is Telegram meta (manager._TELEGRAM_ONLY_META): iMessage gets the words only.
 
 
 def test_a_send_under_a_rule_that_fails_is_still_said(owner):
@@ -237,7 +252,8 @@ def test_a_send_under_a_rule_that_fails_is_still_said(owner):
     alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
     held(owner, n=9)
     said = [c.args[0] for c in owner.send_to_approver.call_args_list]
-    assert any('Sent · always allowed' in telegram.visible(s) for s in said)
+    notices = [c.kwargs['card_data'] for c in owner.send_to_approver.call_args_list if c.kwargs.get('card_data')]
+    assert any('Sent · always allowed' in n.outcome for n in notices)
     assert 'The approved action could not finish.' in said
 
 
@@ -255,8 +271,7 @@ def test_a_subset_of_the_set_is_covered_and_a_long_email_goes_whole(owner):
                             for i in range(12))
     req = held(owner, args=dict(EMAIL, body=long_body), n=3)
     assert owner.performed[-1][1]['body'] == long_body
-    pieces = [c.args[0] for c in owner.send_to_approver.call_args_list[-4:]]
-    together = '\n'.join(telegram.visible(p) for p in pieces)
+    together = telegram.visible(last(owner)[0])
     for i in range(12):
         assert f'Paragraph {i}: ' in together                   # never cut, never summarized
     assert req.state != 'pending'

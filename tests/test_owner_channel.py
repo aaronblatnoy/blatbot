@@ -421,7 +421,7 @@ async def test_a_later_result_replaces_its_progress_note_in_place(tmp_path, monk
     m, channel = build(tmp_path, monkeypatch)
     edits = []
 
-    async def edit_message(chat_id, message_id, text):
+    async def edit_message(chat_id, message_id, text, **kw):
         edits.append((str(chat_id), str(message_id), text))
 
     monkeypatch.setattr(telegram, "edit_message", edit_message)

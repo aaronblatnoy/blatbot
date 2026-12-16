@@ -104,8 +104,8 @@ def test_an_email_asking_for_doable_repo_work_holds_the_reply_and_the_action(man
     assert not reply.status['prepare'].get('needs') and not action.status['prepare'].get('needs')
     texts = asks(manager)
     assert len(texts) == 2
-    assert askcard.telegram_visible(texts[0]).startswith('Reply to Dana Lee\n\nRe: ')
-    assert askcard.telegram_visible(texts[1]).startswith('Build acme/tracker')
+    assert askcard.telegram_visible(texts[0]).startswith('📧 Dana Lee\nRe: ')
+    assert askcard.telegram_visible(texts[1]).startswith('🤖 acme/tracker')
     assert 'waits on' not in ' '.join(texts) and 'needs the' not in ' '.join(texts)
     # A third write is refused: the job holds the reply and the action, nothing else.
     manager.store.set_state(reply.id, 'running')
@@ -241,7 +241,7 @@ def test_the_finished_action_prepares_one_follow_up_on_the_same_thread(manager, 
     after = manager.store.get_request(follow.id)
     assert after.state == 'pending' and after.status['confirm']['args'] == FOLLOW_ARGS
     card = asks(manager)[-1]
-    assert askcard.telegram_visible(card).startswith('Reply to Dana Lee\n\nRe: ')
+    assert askcard.telegram_visible(card).startswith('📧 Dana Lee\nRe: ')
     assert 'pull/7' in card
     # A second finish signal makes no second follow-up.
     again = asyncio.run(prepare.action_finished(manager, manager.store.get_request(action.id),

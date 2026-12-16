@@ -10,17 +10,18 @@ from .store import EDIT_MARK, THREAD_AWAITING_OWNER
 
 
 def clean(text):
-    return re.sub('[\ue000-\uf8ff]', '', str(text))
+    """The text without private-use characters (a card's marks never reach a message from here)."""
+    return ''.join(c for c in str(text) if not 0xE000 <= ord(c) <= 0xF8FF)
 
 
 def bold(text):
-    from ..telegram import BOLD
-    return BOLD[0] + clean(text) + BOLD[1]
+    """Bold words in a message that is not a card: Markdown, which the Telegram send renders (tgformat.py);
+    a card's own marks are the card renderer's alone (gate/cardcontract.py)."""
+    return '**' + clean(text).replace('*', '') + '**'
 
 
 def surface_text(text, mode):
-    from ..telegram import visible
-    return text if mode == 'telegram' else visible(text)
+    return text if mode == 'telegram' else str(text).replace('**', '')
 
 
 _O = re.escape(_OWNER_FIRST)   # the owner's name as a pattern
@@ -180,10 +181,12 @@ async def resolve_owner_words(manager, session, text):
             await stalebuttons.settle_which(manager, older.get('ids') or [], older.get('schedules') or [])
         manager._which_choice = {'decision': 'yes', 'ids': [r.id for r in pending],
                                  'at': time.time(), 'chat': session.record_id, 'instruction': text}
-        buttons = [[{'text': label(r)[:60], 'callback_data': f'which:{r.id}:yes'}] for r in pending]
+        from . import cardcontract
+        buttons = [cardcontract.Button(label(r)[:40], f'which:{r.id}:yes') for r in pending]
         await session.send_to_sender('Which?' if session.mode == 'telegram' else
                                      'Which? ' + ' · '.join(label(r) for r in pending), role='answer',
-                                     extra_meta={'telegram_buttons': buttons, 'owner_instruction': text})
+                                     extra_meta=cardcontract.attach({'owner_instruction': text}, buttons,
+                                                                    path='ownerdeferral:which'))
         return True
     req = pending[0]
     result = await manager.decide_request(req.id, 'yes', actor=f'{_OWNER_FIRST}', source=session.mode, note=text)

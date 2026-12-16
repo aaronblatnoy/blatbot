@@ -17,11 +17,11 @@ def test_failure_headline_and_actions():
     status = {"ok": False, "error": "TimeoutError: trace kept in logs", "final_status": "Two screenshots captured",
               "tool_calls": ["mcp__host__mac_screenshot"]}
     assert wording.failure_message("send me screenshots.", status) == "Screenshots didn't go through — Mac link timed out."
-    row = wording.failure_buttons(12, status)[0]
-    assert [b['text'] for b in row] == ['Try again', 'Send what you have']
-    assert [b['callback_data'] for b in row] == ['follow:12:retry', 'follow:12:partial']
+    row = wording.failure_buttons(12, status)
+    assert [b.label for b in row] == ['Try again', 'Send what you have']
+    assert [b.data for b in row] == ['follow:12:retry', 'follow:12:partial']
     refused = {"denied": [{"tool": "unknown"}]}
-    assert wording.failure_buttons(12, refused)[0][-1]['text'].startswith('Let it ')
+    assert wording.failure_buttons(12, refused)[-1].label.startswith('Let it ')
     assert wording.failure_buttons(12, {"timed_out": True}) == []
 
 
@@ -64,7 +64,7 @@ def test_writer_fallback_creates_confirmation(tmp_path):
     assert len(reqs) == 1 and reqs[0].status.get('confirm_start')
     assert not m.executor.ran
     # The card is headed by the request's name; what would start follows it (test_start_card.py).
-    assert any(t[1].split('\n\n')[0] == 'Donors tab build' for t in sent)
+    assert any(t[1].split('\n')[0] == 'Donors tab build' for t in sent)
 
 
 def test_which_buttons_have_clean_names(tmp_path):
@@ -84,7 +84,7 @@ def test_which_buttons_have_clean_names(tmp_path):
     call = session.send_to_sender.call_args
     assert call.args[0] == 'Yes to which?'
     buttons = call.kwargs['extra_meta']['telegram_buttons']
-    labels = [r[0]['text'] for r in buttons]
+    labels = [b['text'] for r in buttons for b in r]
     assert labels == ['Donors tab build', 'Doug note']
     assert all('---' not in label and '"' not in label for label in labels)
 
@@ -128,7 +128,8 @@ def test_failed_probe_is_throttled_and_survives_restart(tmp_path, monkeypatch):
 def test_card_verbs(tool, verb):
     req = SimpleNamespace(status={'confirm': {'tool': tool, 'args': {}}}, summary='Work')
     _, rows = askcard.deliverable('Work', 4, 'telegram', req=req, edit=True, always=True)
-    assert [b['text'] for b in rows[0]] == [verb, 'Skip', 'Edit', 'Always allow']
+    # At most three at rest (gate/cardcontract.py): the verb, Skip, and More for Edit and Always allow.
+    assert [b['text'] for b in rows[0]] == [verb, 'Skip', 'More']
     assert rows[0][0]['callback_data'] == 'ask:4:yes'
 
 
@@ -241,7 +242,8 @@ def test_telegram_failure_delivery_keeps_headline_and_keyboard(tmp_path):
     text = wording.failure_message(req.summary, status)
     asyncio.run(session.notify_failure(text, f'Task #{req.id} failed: screenshots\nResult:\ntimeout'))
     assert sent[-1][1] == "Screenshots didn't go through — Mac link timed out."
-    assert sent[-1][3]['telegram_buttons'] == wording.failure_buttons(req.id, status)
+    from inkbox_claude.gate import cardcontract
+    assert cardcontract.card_of(sent[-1][3]).buttons == wording.failure_buttons(req.id, status)
 
 
 def test_probe_keeps_account_held_until_first_success(tmp_path, monkeypatch):
@@ -315,7 +317,8 @@ def test_old_more_card_never_redisplays_prompt_trigger(tmp_path, monkeypatch):
     tap = {'id': 'tap', 'data': f'ask:{req.id}:more', 'chat_id': '42', 'from_id': '42',
            'chat_type': 'private', 'is_bot': False, 'message_id': '20'}
     assert asyncio.run(askcard.tap(m, tap))['result'] == 'opened'
-    assert edit.call_args.args[2] == 'Email Doug\nActual draft'
+    shown = telegram.visible(edit.call_args.args[2])
+    assert shown.startswith('Email Doug\nActual draft') and 'REPLIES TO' not in shown and 'raw prompt' not in shown
 
 
 def test_explicit_retry_keeps_its_request_after_newer_chat_messages(tmp_path):

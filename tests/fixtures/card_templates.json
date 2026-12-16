@@ -1,236 +1,223 @@
 {
- "email reply": {
-  "telegram": "Reply to Dana Whitfield\n\nRe: Review the outline\nto Dana Whitfield, cc team@example.org\n\nThe outline looks good.\n\nBest,\nRobin\n\n↩ Dana Whitfield: Could you review it today?",
-  "buttons": [
-   "Send",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "email": {
-  "telegram": "Email Sam Rivera\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ email Sam about Friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Send",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "email draft": {
-  "telegram": "Draft to sam.rivera@example.com\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ draft a note to Sam about Friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Save draft",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "Telegram message": {
-  "telegram": "Telegram Weekend Hikers — See you at the trailhead at 7.\n\n↩ tell the hikers when we meet · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Send",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "text": {
-  "telegram": "Text Sam Rivera — Running ten minutes late.\n\n↩ text Sam that I'm late · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Send",
-   "Skip",
-   "Edit"
-  ]
- },
- "held message": {
-  "telegram": "Message Sam Rivera — The north trail is closed this weekend.\n\nTo: Sam Rivera\nOn: Telegram\n\nI would send this to Sam Rivera. Nothing has been sent yet:\n\n↩ tell Sam the trail is closed · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Send",
-   "Skip",
-   "More"
-  ]
- },
- "calendar: add": {
-  "telegram": "Add Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ put team lunch on friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Book",
-   "Skip",
-   "Edit",
-   "Always allow",
-   "More"
-  ]
- },
- "calendar: invite": {
-  "telegram": "Invite Sam Rivera to Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ invite Sam to team lunch on friday · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Book",
-   "Skip",
-   "Edit",
-   "More"
-  ]
- },
- "calendar: change": {
-  "telegram": "Change Team lunch on Fri 12/18 1:00 PM\n\nTeam lunch\nFri 12/18 1:00 PM → 2:00 PM ET\n\n↩ move team lunch to 1 · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Update",
-   "Skip",
-   "Edit",
-   "Always allow",
-   "More"
-  ]
- },
- "calendar: cancel": {
-  "telegram": "Cancel Team lunch\n\n↩ cancel team lunch · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Delete",
-   "Skip",
-   "Edit"
-  ]
- },
- "merge": {
-  "telegram": "Merge acme/shop — fixing the cart total on the checkout page\n\nhttps://github.com/acme/shop/pull/12\n\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Merge",
-   "Skip",
-   "Edit"
-  ]
- },
- "agent": {
-  "telegram": "Build acme/shop — Fix the cart total on the checkout page.\n\nIt double counts the shipping line when a coupon is applied.\n\n↩ the cart total is wrong on the shop, fix it · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Build",
-   "Skip",
-   "Edit"
-  ]
- },
- "agent without its brief": {
-  "telegram": "Start agent on the server — Make the example repo private.\n\n↩ lock down the repo · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Build",
-   "Skip",
-   "Edit"
-  ]
- },
- "submission": {
-  "telegram": "Submit Biology 101, Lab report 3 — files: lab3.pdf\n\n↩ turn in my lab report · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Submit",
-   "Skip",
-   "Edit"
-  ]
- },
- "reaction": {
-  "telegram": "React 👍 to Sam Rivera\n\n↩ thumbs up Sam's message · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Send",
-   "Skip",
-   "Edit"
-  ]
- },
- "web step": {
-  "telegram": "Click Send Reset Link\n\nI would click Send Reset Link on the tracker sign-in page.\n\n↩ reset my tracker password · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Run",
-   "Skip",
-   "Edit"
-  ]
- },
- "page console read": {
-  "telegram": "Read the console of the open page\n\nI would check the browser console error messages to see why the logos do not move.\n\n↩ why do the logos not move on the club site? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Run",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "other tool": {
-  "telegram": "Update deal on Example Crm — Harbor renewal\n\nI would mark the Harbor renewal deal as won.\n\n↩ mark the harbor deal won · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Update",
-   "Skip",
-   "Edit",
-   "Always allow"
-  ]
- },
- "other tool, one-word name": {
-  "telegram": "Restart on Example Deploy\n\nI would restart the tracker.\n\n↩ You · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Run",
-   "Skip",
-   "Edit",
-   "More"
-  ]
- },
- "access": {
-  "telegram": "Access for Sam Rivera — look up and manage the Lakeside calendar\n\nBlatbot also needs to look up and manage the Lakeside calendar. To see the meeting times.\n\nLet Blatbot look up and manage the Lakeside calendar for this?\n\n↩ Sam Rivera: when is our next club meeting? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Allow",
-   "Skip"
-  ]
- },
- "question": {
-  "telegram": "Which sign-in should I use on the tracker login page?",
-  "buttons": [
-   "team account",
-   "My own account"
-  ]
- },
- "yes-or-no question": {
-  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
-  "buttons": [
-   "Yes, the shop",
-   "Not now"
-  ]
- },
- "yes-or-no question without answers": {
-  "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
-  "buttons": [
-   "Yes",
-   "No"
-  ]
- },
- "yes-or-no question on someone else's request": {
-  "telegram": "Sam Rivera\n\nShall I add the finer filters to the shop's Orders page as a backend and frontend change?",
-  "buttons": [
-   "Yes, the shop",
-   "Not now",
-   "More"
-  ]
- },
- "someone else's request": {
-  "telegram": "Answer Sam Rivera — Add the hike photos\n\nI would drive.\n\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Run",
-   "Skip"
-  ]
- },
- "start": {
-  "telegram": "Build the trail map page\n\nI would build the trail map page.",
-  "buttons": [
-   "Go"
-  ]
- },
- "request from someone in a group": {
-  "telegram": "Answer Sam Rivera — Share the trail map\n\nI would read public web pages.\n\n↩ Sam Rivera in Weekend Hikers: can you share the trail map with the group? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Answer",
-   "Skip"
-  ]
- },
- "request from someone in a group, a fragment": {
-  "telegram": "Answer Sam Rivera in Weekend Hikers\n\nI would read public web pages.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Answer",
-   "Skip"
-  ]
- },
- "roles question from someone in a group": {
-  "telegram": "Share roles with Sam Rivera in Weekend Hikers\n\nI would tell them their roles, what they can ask me to do, and what needs your OK.\n\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
-  "buttons": [
-   "Share",
-   "Skip"
-  ]
- }
+  "email reply": {
+    "telegram": "📧 Dana Whitfield\nRe: Review the outline\nThe outline looks good.\nBest,\nRobin\n↩ Could you review it today?",
+    "buttons": [
+      "Send",
+      "Skip",
+      "More"
+    ]
+  },
+  "email": {
+    "telegram": "📧 Sam Rivera\nFriday's plan\nHi Sam,\nShall we meet at the trailhead at 7?\nRobin\n↩ email Sam about Friday · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Send",
+      "Skip",
+      "More"
+    ]
+  },
+  "email draft": {
+    "telegram": "📧 sam.rivera@example.com\nFriday's plan\nHi Sam,\nShall we meet at the trailhead at 7?\nRobin\n↩ draft a note to Sam about Friday · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Save draft",
+      "Skip",
+      "More"
+    ]
+  },
+  "Telegram message": {
+    "telegram": "💬 Weekend Hikers\nSee you at the trailhead at 7.\n↩ tell the hikers when we meet · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Send",
+      "Skip",
+      "More"
+    ]
+  },
+  "text": {
+    "telegram": "💬 Sam Rivera\nRunning ten minutes late.\n↩ text Sam that I'm late · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Send",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "held message": {
+    "telegram": "💬 Sam Rivera\nThe north trail is closed this weekend.\n↩ tell Sam the trail is closed · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Send",
+      "Skip"
+    ]
+  },
+  "calendar: add": {
+    "telegram": "📅 your calendar\nAdd Team lunch on Fri 12/18 12:00 PM\n↩ put team lunch on friday · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Book",
+      "Skip",
+      "More"
+    ]
+  },
+  "calendar: invite": {
+    "telegram": "📅 Sam Rivera\nInvite Sam Rivera to Team lunch on Fri 12/18 12:00 PM\n↩ invite Sam to team lunch on friday · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Book",
+      "Skip",
+      "More"
+    ]
+  },
+  "calendar: change": {
+    "telegram": "📅 your calendar\nChange Team lunch on Fri 12/18 1:00 PM\n↩ move team lunch to 1 · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Update",
+      "Skip",
+      "More"
+    ]
+  },
+  "calendar: cancel": {
+    "telegram": "📅 your calendar\nCancel Team lunch\n↩ You · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Delete",
+      "Skip",
+      "More"
+    ]
+  },
+  "merge": {
+    "telegram": "🔀 acme/shop\nfixing the cart total on the checkout page\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Merge",
+      "Skip",
+      "More"
+    ]
+  },
+  "agent": {
+    "telegram": "🤖 acme/shop\nFix the cart total on the checkout page. It double counts the shipping line when a coupon is applied.\n↩ the cart total is wrong on the shop, fix it · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Build",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "agent without its brief": {
+    "telegram": "🤖 night-owl\nMake the example repo private.\n↩ lock down the repo · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Build",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "submission": {
+    "telegram": "🎓 Biology 101, Lab report 3\nSubmit lab3.pdf\n↩ turn in my lab report · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Submit",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "reaction": {
+    "telegram": "👍 Sam Rivera\n👍\n↩ thumbs up Sam's message · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Send",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "web step": {
+    "telegram": "Click Send Reset Link\nI would:\nclick Send Reset Link on the tracker sign-in page.\n↩ reset my tracker password · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Run",
+      "Skip",
+      "Edit"
+    ]
+  },
+  "page console read": {
+    "telegram": "Read the console of the open page\nI would:\ncheck the browser console error messages to see why the logos do not move.\n↩ why do the logos not move on the club site? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Run",
+      "Skip",
+      "More"
+    ]
+  },
+  "other tool": {
+    "telegram": "Update deal on Example Crm — Harbor renewal\nI would:\nmark the Harbor renewal deal as won.\n↩ mark the harbor deal won · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Update",
+      "Skip",
+      "More"
+    ]
+  },
+  "other tool, one-word name": {
+    "telegram": "Restart on Example Deploy\nI would:\nrestart the tracker.\n↩ You · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Run",
+      "Skip",
+      "More"
+    ]
+  },
+  "access": {
+    "telegram": "Access for Sam Rivera\nI would:\nlook up and manage the Lakeside calendar\nTo see the meeting times.\n↩ Sam Rivera: when is our next club meeting? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Allow",
+      "Skip"
+    ]
+  },
+  "question": {
+    "telegram": "Which sign-in should I use on the tracker login page?",
+    "buttons": [
+      "team account",
+      "My own account"
+    ]
+  },
+  "yes-or-no question": {
+    "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+    "buttons": [
+      "Yes, the shop",
+      "Not now"
+    ]
+  },
+  "yes-or-no question without answers": {
+    "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?",
+    "buttons": [
+      "Yes",
+      "No"
+    ]
+  },
+  "yes-or-no question on someone else's request": {
+    "telegram": "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?\n↩ Sam Rivera",
+    "buttons": [
+      "Yes, the shop",
+      "Not now",
+      "More"
+    ]
+  },
+  "someone else's request": {
+    "telegram": "Answer Sam Rivera — Add the hike photos\nI would:\ndrive.\n↩ Sam Rivera: can you add the hike photos to the shared folder? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Run",
+      "Skip"
+    ]
+  },
+  "start": {
+    "telegram": "Build the trail map page\nI would build the trail map page.",
+    "buttons": [
+      "Go"
+    ]
+  },
+  "request from someone in a group": {
+    "telegram": "Answer Sam Rivera — Share the trail map\nI would:\nread public web pages.\n↩ Sam Rivera in Weekend Hikers: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Answer",
+      "Skip"
+    ]
+  },
+  "request from someone in a group, a fragment": {
+    "telegram": "Answer Sam Rivera in Weekend Hikers\nI would:\nread public web pages.\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Answer",
+      "Skip"
+    ]
+  },
+  "roles question from someone in a group": {
+    "telegram": "Share roles with Sam Rivera in Weekend Hikers\nI would:\ntell them their roles, what they can ask me to do, and what needs your OK.\n↩ Sam Rivera: can you share the trail map with the group? · Fri 12/12 5:40 PM",
+    "buttons": [
+      "Share",
+      "Skip"
+    ]
+  }
 }

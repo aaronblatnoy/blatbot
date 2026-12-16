@@ -53,6 +53,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
+from . import cardcontract
 from . import settings as gate_settings
 
 logger = logging.getLogger(__name__)
@@ -635,10 +636,8 @@ def checked(data: Any) -> Optional[Ask]:
 # ---------------------------------------------------------------------------------------------------
 
 def _b(name: str, telegram_mode: bool) -> str:
-    if not telegram_mode:
-        return name
-    from .. import telegram
-    return f"{telegram.BOLD[0]}{name}{telegram.BOLD[1]}"
+    """A setting's name in the card's words (the renderer makes the card's first line its bold header)."""
+    return name
 
 
 def _join(*parts: str) -> str:
@@ -713,13 +712,14 @@ def render(ask: Ask, tg: bool) -> Card:
     return card
 
 
-def _keyboard(token: str, buttons: List[Tuple[str, str]], stacked: bool = False) -> list:
-    """Telegram rows: setting names one to a row; a change's verb and Not now, or a few short values,
-    side by side."""
-    keys = [{"text": label, "callback_data": f"{PREFIX}{token}:{action}"} for label, action in buttons]
-    if stacked or sum(len(label) for label, _ in buttons) > 44:
-        return [[k] for k in keys]
-    return [keys] if keys else []
+def contract(token: str, card: Card) -> Any:
+    """The setting card as card data (gate/cardcontract.py): its first part the header, the rest its words, its
+    buttons with their data. The renderer lays out the rows."""
+    from . import cardcontract
+    head, _, rest = str(card.text or "").partition("\n\n")
+    return cardcontract.Card(cardcontract.SETTING, header=head, body=rest.replace("\n\n", "\n"),
+                             buttons=[cardcontract.Button(label, f"{PREFIX}{token}:{action}")
+                                      for label, action in card.buttons], path="settingcard")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -776,8 +776,12 @@ def _open_for_chat(store: Any, chat: str) -> Tuple[Optional[str], Optional[Dict[
 # ---------------------------------------------------------------------------------------------------
 
 def _shown(card: Card, tg: bool) -> str:
-    """On Telegram the buttons carry the labels; elsewhere they follow as one line, to be typed back."""
-    if tg or not card.buttons:
+    """On Telegram the card as the renderer lays it out (the buttons carry the labels); elsewhere the words, the
+    labels following as one line, to be typed back."""
+    if tg:
+        from . import cardcontract
+        return cardcontract.render(contract("", card)).text
+    if not card.buttons:
         return card.text
     return _join(card.text, " · ".join(label for label, _ in card.buttons))
 
@@ -797,8 +801,9 @@ def _prepare(session: Any, ask: Ask) -> Tuple[Card, str, Dict[str, Any]]:
                      text=_shown(card, tg))
         _save(store, token, state)
         meta["setting_card"] = token
-        if tg:
-            meta["telegram_buttons"] = _keyboard(token, card.buttons, card.stacked)
+    if tg:
+        from . import cardcontract
+        cardcontract.put(meta, cardcontract.render(contract(str(meta.get("setting_card") or ""), card)))
     logger.info("[settingcard] %s card (%s) for %s", ask.intent, ask.source,
                 ", ".join(sw.key for sw, _ in ask.options) or "a secret")
     return card, _shown(card, tg), meta
@@ -973,19 +978,22 @@ async def _replace(manager: Any, row: Optional[Dict[str, Any]], chat_id: Any, me
     Telegram and in its stored copy."""
     from .. import telegram
     from . import stalebuttons
-    buttons = _keyboard(token, card.buttons, card.stacked) if card.buttons else []
+    from . import cardcontract
+    data = contract(token, card)
+    rendered = cardcontract.render(data)
     async with stalebuttons.lock(chat_id, message_id):
         if row and row.get("id"):
             try:
                 stored = manager.store.get_outbox(int(row["id"])) or row
                 meta = stalebuttons.meta_of(stored)
-                meta["telegram_buttons"] = buttons
+                cardcontract.put(meta, rendered)
                 manager.store.set_outbox_meta(int(row["id"]), meta)
-                manager.store.set_outbox_text(int(row["id"]), card.text)
+                manager.store.set_outbox_text(int(row["id"]), rendered.text)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[settingcard] stored copy not updated: %s", type(exc).__name__)
         try:
-            await telegram.edit_message(chat_id, message_id, card.text, buttons=buttons or None)
+            await telegram.edit_message(chat_id, message_id, rendered.text, buttons=rendered.keyboard or None,
+                                        card=data)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[settingcard] could not edit the card: %s", type(exc).__name__)
 
@@ -1018,11 +1026,12 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say(answer)
         if row is not None:
             await stalebuttons.settle(manager, row, chat_id=owner, message_id=t.get("message_id"),
-                                      drop=lambda b: str(b.get("callback_data") or "").startswith(PREFIX),
+                                      drop=lambda b: cardcontract.data_of(b).startswith(PREFIX),
                                       force=True, html=False)
         return {"result": result}
 
-    offered = any(b.get("callback_data") == data for r in meta.get("telegram_buttons") or [] for b in r)
+    from . import cardcontract
+    offered = cardcontract.offered(meta, data)
     if state is None or (row is not None and meta.get("setting_card") != token) or state.get("mode") != "telegram":
         return await dead("This action is no longer available.", "unknown")
     if state.get("status") != "open":
@@ -1080,12 +1089,12 @@ async def typed(manager: Any, session: Any, text: str) -> bool:
         from . import stalebuttons
         await stalebuttons.settle_matching(
             manager, f'"setting_card": "{token}"',
-            lambda meta, b: str(b.get("callback_data") or "").startswith(f"{PREFIX}{token}:"))
+            lambda meta, b: cardcontract.data_of(b).startswith(f"{PREFIX}{token}:"))
     meta: Dict[str, Any] = {"_prepared_exact": True}
     if out.card.buttons:
         meta["setting_card"] = token
         if tg:
-            meta["telegram_buttons"] = _keyboard(token, out.card.buttons, out.card.stacked)
+            cardcontract.put(meta, cardcontract.render(contract(token, out.card)))
     shown = _shown(out.card, tg)
     if out.card.buttons:
         fresh = _load(store, token) or {}

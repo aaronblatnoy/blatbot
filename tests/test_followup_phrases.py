@@ -461,7 +461,7 @@ async def test_every_wording_offered_phrase_is_accepted(manager, tmp_path):
     msg = wording.failure_message("the thing", status)
     assert "Say" not in msg
     # The refusal phrasing names a "let it <label>" phrase; extract and send it.
-    assert wording.failure_buttons(1, status)[0][-1]['text'].lower() == f'let it {schedprop.short_label(scope_name)}'
+    assert wording.failure_buttons(1, status)[-1].label.lower() == f'let it {schedprop.short_label(scope_name)}'
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Robin", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)
@@ -476,7 +476,7 @@ async def test_try_again_phrase_from_failure_message_is_accepted(manager, tmp_pa
     m.executor = RecordingExecutor()
     status = {"ok": False, "error": "it took too long", "final_status": "timed out"}
     msg = wording.failure_message("the thing", status)
-    assert wording.failure_buttons(1, status)[0][0]["text"] == "Try again"
+    assert wording.failure_buttons(1, status)[0].label == "Try again"
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Robin", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)
@@ -490,7 +490,7 @@ async def test_send_what_you_have_phrase_from_failure_message_is_accepted(manage
     m, sent = manager
     status = {"ok": False, "error": "it took too long", "final_status": "found two of three items"}
     msg = wording.failure_message("the thing", status)
-    assert wording.failure_buttons(1, status)[0][1]['text'] == 'Send what you have'
+    assert wording.failure_buttons(1, status)[1].label == 'Send what you have'
     _fail_request(m, chat_id=APPROVER_CONV, sender="+15550100001", sender_name="Robin", mode="imessage",
                   status=status)
     session = m.get(APPROVER_CONV)

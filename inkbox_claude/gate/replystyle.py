@@ -28,6 +28,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from .outcomes import ASK_TOOL_NAME as _ASK_TOOL_NAME
+from . import cardcontract
 
 logger = logging.getLogger(__name__)
 
@@ -134,10 +135,9 @@ def offer_label(action: str, *, single: bool = True) -> str:
 
 
 def offer_rows(action: str, go: str = "offer:go") -> list:
-    """The buttons for an offer: its whole label, and Not now. A long label gets a row of its own."""
-    label = offer_label(action)
-    go_button, no_button = {"text": label, "callback_data": go}, {"text": "Not now", "callback_data": "offer:no"}
-    return [[go_button, no_button]] if len(label) <= ROW_LABEL_CHARS else [[go_button], [no_button]]
+    """The buttons for an offer, as card data (gate/cardcontract.py): its whole label, and Not now."""
+    from .cardcontract import Button
+    return [Button(offer_label(action), go), Button("Not now", "offer:no")]
 
 
 def _object_words(action: str) -> List[str]:
@@ -386,23 +386,21 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
     """A reply to the owner made ready for its surface, always whole: on Telegram with its formatting,
     elsewhere plain. Collapsing an egregiously long one under a summary is prepare_summarized's."""
     meta = dict(meta or {})
-    own = not meta.get("telegram_buttons")      # buttons already on the reply are another card's; mine are made here
+    own = not cardcontract.keyboard_of(meta)      # buttons already on the reply are another card's; mine are made here
     text, action = offer(clean_notes(text), buttons=own)
     if action and own:
         meta["reply_action"] = action
         if meta.get("_request_id"):
             meta["action_request_id"] = meta["_request_id"]
-        meta["telegram_buttons"] = offer_rows(action)
-    if not meta.get("telegram_buttons") and meta.get("conversation_kind", "direct") == "direct":
+        cardcontract.attach(meta, offer_rows(action), path="replystyle:offer")
+    if not cardcontract.keyboard_of(meta) and meta.get("conversation_kind", "direct") == "direct":
         shown, choices, _ = options_in(text)
         labels = [offer_label(c, single=False) for c in choices]
         if choices and mode == "telegram" and all(labels):
             text = shown            # the buttons carry the list; iMessage and SMS keep it as written
             meta["reply_options"] = choices
-            per = 2 if all(len(x) <= ROW_LABEL_CHARS for x in labels) else 1
-            meta["telegram_buttons"] = [
-                [{"text": labels[i], "callback_data": f"offer:o{i}"} for i in range(row * per, min(len(labels), (row + 1) * per))]
-                for row in range((len(labels) + per - 1) // per)]
+            cardcontract.attach(meta, [cardcontract.Button(label, f"offer:o{i}") for i, label in enumerate(labels)],
+                                path="replystyle:options")
     full, _ = shape(text or "Choose the next step.", buttons=not own)
     meta["_reply_shaped"] = True
     if mode == "telegram":
@@ -414,13 +412,11 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
 
 
 def reply_keyboard(meta: Dict[str, Any], opened: bool) -> list:
-    """The buttons a reply shows now: the action buttons its stored copy still holds (an offer that was
-    taken is gone from it, gate/stalebuttons.py) and, while something is folded, More (Less once opened)."""
-    rows = [r for r in ([b for b in row if b.get("callback_data") not in (MORE_DATA, LESS_DATA)]
-                        for row in meta.get("telegram_buttons") or []) if r]
-    if meta.get("reply_full") and meta.get("reply_rest"):
-        rows.append([{"text": "Less" if opened else "More", "callback_data": LESS_DATA if opened else MORE_DATA}])
-    return rows
+    """The buttons a reply shows now, as the renderer lays them out: the action buttons its stored card still
+    holds (an offer that was taken is gone from it, gate/stalebuttons.py) and, while something is folded, More
+    (Hide once opened)."""
+    card = cardcontract.card_of(meta) or cardcontract.from_keyboard(cardcontract.keyboard_of(meta))
+    return cardcontract.render(card, opened=opened).keyboard
 
 
 SUMMARY_SYSTEM = (
@@ -536,7 +532,9 @@ async def prepare_summarized(text: str, mode: str, meta: Dict[str, Any], *, mode
                     _visible_len(rest), _visible_len(out))
         return out, meta
     meta["reply_rest"], meta["reply_full"] = rest, out
-    meta["telegram_buttons"] = (meta.get("telegram_buttons") or []) + [[{"text": "More", "callback_data": MORE_DATA}]]
+    card = cardcontract.card_or_keyboard(meta) or cardcontract.notice([], path="replystyle:fold")
+    card.text, card.body_full, card.toggle = rest, out, (MORE_DATA, LESS_DATA)
+    cardcontract.put(meta, cardcontract.render(card))
     return rest, meta
 
 
@@ -568,10 +566,17 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             await say()
             return {"result": "unknown"}
         meta["reply_open"] = opening
+        meta["card_opened"] = opening
+        card = cardcontract.card_of(meta) or cardcontract.from_keyboard(cardcontract.keyboard_of(meta))
+        if not card.text:
+            card.text, card.body_full, card.toggle = rest, full, (MORE_DATA, LESS_DATA)
+        rendered = cardcontract.render(card, opened=opening)
+        cardcontract.put(meta, rendered)
+        meta["card_opened"] = opening
         stalebuttons._persist(manager, row or {}, meta)
         try:
             await telegram.edit_message(t["chat_id"], t["message_id"], full if opening else rest,
-                                        buttons=reply_keyboard(meta, opening), html=True)
+                                        buttons=rendered.keyboard, html=True, card=card, opened=opening)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[reply] could not %s a reply: %s", "open" if opening else "fold", type(exc).__name__)
     await say()

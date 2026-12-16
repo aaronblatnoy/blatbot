@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests import cardrows
+
 from inkbox_claude import agents, telegram
 from inkbox_claude.gate import (agentmodel, agentmux, askcard, cardtemplates, codework, devwork, followbuttons,
                                 reporesolve, workactions, workers)
@@ -142,7 +144,7 @@ def test_the_held_call_carries_the_model_and_the_card_shows_it_as_one_value(mana
         args = fresh.status['confirm']['args']
         assert args['model'] == shown.lower() and args['repo'] == 'fictional-owner/project'
         card = asyncio.run(askcard.held_card(manager, fresh, fresh.status['confirm']))
-        assert telegram.visible(card).startswith(f'Build fictional-owner/project · {shown} — Fix the cart total.')
+        assert telegram.visible(card).startswith(f'🤖 fictional-owner/project · {shown}\nFix the cart total.')
 
 
 def test_the_run_naming_a_model_he_did_not_is_ignored_and_one_he_named_is_kept(manager):
@@ -274,10 +276,10 @@ def test_the_accounts_own_weekly_limit_says_so_and_offers_no_other_model():
 
 
 def test_a_limit_on_the_main_model_has_nothing_to_switch_to(monkeypatch):
-    assert agentmodel.buttons(7, {'model': 'fable'}) == [[{'text': 'Run on Opus', 'callback_data': 'code:7:model'}]]
+    assert [(b.label, b.data) for b in agentmodel.buttons(7, {'model': 'fable'})] == [('Run on Opus', 'code:7:model')]
     assert agentmodel.buttons(7, {'model': 'opus'}) == []
     monkeypatch.setenv('CLAUDE_MODEL', 'sonnet')
-    assert agentmodel.buttons(7, {'model': 'fable'})[0][0]['text'] == 'Run on Sonnet'
+    assert agentmodel.buttons(7, {'model': 'fable'})[0].label == 'Run on Sonnet'
 
 
 def test_the_screen_that_shows_the_limit_ends_the_wait_once_it_is_quiet(monkeypatch):
@@ -353,7 +355,7 @@ def test_an_approved_agent_runs_on_its_model_and_a_limit_is_told_with_one_button
     assert seen == ['fable']
     said = manager.send_to_approver.call_args
     assert 'Fable limit reached, resets Dec 18, 1pm' in said.args[0]
-    assert said.kwargs['buttons'] == [[{'text': 'Run on Opus', 'callback_data': f'code:{req.id}:model'}]]
+    assert cardrows.rows(said.kwargs['buttons']) == [[{'text': 'Run on Opus', 'callback_data': f'code:{req.id}:model'}]]
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'failed' and fresh.status[agentmodel.LIMIT_KEY]['reset'] == 'Dec 18, 1pm'
     assert not fresh.status.get('files')
@@ -422,7 +424,7 @@ def test_a_worker_that_hit_the_limit_is_told_the_same_way(manager, monkeypatch):
     asyncio.run(manager.perform_confirmed(manager.store.get_request(req.id)))
     said = manager.send_to_approver.call_args
     assert 'Fable limit reached, resets Dec 18, 1pm' in said.args[0]
-    assert said.kwargs['buttons'][0][0]['text'] == 'Run on Opus'
+    assert said.kwargs['buttons'][0].label == 'Run on Opus'
 
 
 def test_a_code_change_that_hit_the_limit_offers_the_button_and_reruns_on_the_main_model(manager, monkeypatch):
@@ -448,7 +450,7 @@ def test_a_code_change_that_hit_the_limit_offers_the_button_and_reruns_on_the_ma
         await codework._tasks[req.id]
         said = manager.send_to_approver.call_args
         assert 'Fable limit reached, resets Dec 18, 1pm' in said.args[0]
-        assert said.kwargs['buttons'] == [[{'text': 'Run on Opus', 'callback_data': f'code:{req.id}:model'}]]
+        assert cardrows.rows(said.kwargs['buttons']) == [[{'text': 'Run on Opus', 'callback_data': f'code:{req.id}:model'}]]
         _delivered(manager, said, '41')
         assert (await followbuttons.tap(manager, _tap(f'code:{req.id}:model', '41')))['result'] == 'handled'
         await codework._tasks[req.id]

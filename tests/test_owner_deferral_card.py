@@ -59,7 +59,8 @@ def _visible(text):
 
 def test_card_never_shows_the_wrapper_or_reply_markers(tmp_path):
     m, s, req, (_, text, _, meta), _ = _open(tmp_path)
-    shown = _visible(text) + '\n' + _visible(meta.get('card_more') or '')
+    from inkbox_claude.gate import cardcontract
+    shown = _visible(text) + '\n' + _visible(cardcontract.render(cardcontract.card_of(meta), opened=True).text)
     for leak in ('telegram group:', 'your reply goes to', 'THE MESSAGE THIS REPLIES TO', 'END OF THE REPLIED-TO',
                  '@example_helper_bot', 'a bot)'):
         assert leak not in shown, leak
@@ -68,7 +69,7 @@ def test_card_never_shows_the_wrapper_or_reply_markers(tmp_path):
 def test_card_says_what_would_be_done_to_him_never_third_person(tmp_path):
     m, s, req, (_, text, _, meta), _ = _open(tmp_path)
     shown = _visible(text)
-    assert 'I would ' in shown
+    assert 'I would:' in shown                    # layout B: "I would:", then what it would do
     assert 'If allowed' not in shown
     assert OWNER_FIRST not in shown
     assert 'permission' not in shown.lower()
@@ -95,12 +96,17 @@ def test_trigger_stays_the_asker_after_the_owner_speaks_in_the_group(tmp_path):
     assert view['conversation'][-1]['who'] == ASKER
 
 
-def test_replied_to_message_is_one_quote_line_behind_more(tmp_path):
+def test_the_replied_to_message_is_never_quoted_on_the_card(tmp_path):
+    """The trigger of a card is the asking words only (the card contract): the message they replied to is not
+    quoted at rest. Behind More it is one line of the conversation, once, never a quote block; the console's
+    view holds the same conversation."""
     m, s, req, (_, text, _, meta), _ = _open(tmp_path)
-    opened = _visible(meta.get('card_more') or '')
-    assert 'Diagnose the trail map root cause' in opened
-    line = next(ln for ln in opened.splitlines() if 'Diagnose the trail map' in ln)
-    assert line.startswith('Blatbot: ') and line.endswith('Sat 02:45')
+    from inkbox_claude.gate import cardcontract
+    opened = _visible(cardcontract.render(cardcontract.card_of(meta), opened=True).text)
+    assert 'Diagnose the trail map' not in _visible(text)
+    assert opened.count('Diagnose the trail map root cause') <= 1 and '<blockquote' not in cardcontract.render(
+        cardcontract.card_of(meta), opened=True).text
+    assert not any(ln.startswith('↩') and 'Diagnose' in ln for ln in opened.split('\n'))
     view = asyncio.run(askcard.card_view(m, m.store.get_request(req.id)))
     row = next(r for r in view['conversation'] if 'Diagnose' in r['words'])
     assert row['who'] == 'Blatbot' and row['when'] == 'Sat 02:45'
@@ -117,7 +123,7 @@ def test_buttons_keep_answer_and_skip_with_more(tmp_path):
     labels = [b['text'] for row in meta['telegram_buttons'] for b in row]
     assert labels[:2] == ['Answer', 'Skip']
     assert 'Edit' not in labels and 'Run' not in labels
-    assert labels[2:] == ['More']
+    assert labels[2:] == ['More']                 # the conversation it leans on is behind More
     view = asyncio.run(askcard.card_view(m, m.store.get_request(req.id)))
     assert [b['label'] for b in view['buttons']][:2] == ['Answer', 'Skip']
 
@@ -125,7 +131,7 @@ def test_buttons_keep_answer_and_skip_with_more(tmp_path):
 def test_permissions_card_shares_in_the_bots_voice(tmp_path):
     m, s, req, (_, text, _, meta), _ = _open(tmp_path, permissions=True)
     shown = _visible(text)
-    assert 'I would ' in shown and 'your OK' in shown
+    assert 'I would:' in shown and 'your OK' in shown
     assert OWNER_FIRST not in shown
     assert [b['text'] for row in meta['telegram_buttons'] for b in row][:2] == ['Share', 'Skip']
 

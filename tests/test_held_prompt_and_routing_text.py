@@ -48,10 +48,9 @@ def test_held_prompt_names_the_recipient_and_shows_no_ids(tmp_path):
     held = asyncio.run(m.hold_message(origin, GROUP, "Jacob is on the Fund track.", "whatsapp",
                                       dict(GROUP_META), chat_id=GROUP))
     prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
-    assert prompt.startswith(
-        "Message Presidents of Lakeside & Entourage — Jacob is on the Fund track.\n\n"
-        "To: Presidents of Lakeside & Entourage\nOn: WhatsApp\n\n"
-        "I would send this to Presidents of Lakeside & Entourage. Nothing has been sent yet:\n\nJacob is on the Fund track.")
+    # Layout A (gate/cardcontract.py): where it goes, its exact words, the trigger; no "To:" or "On:" labels.
+    assert prompt.startswith("💬 Presidents of Lakeside & Entourage\nJacob is on the Fund track.\n")
+    assert "To:" not in prompt and "Nothing has been sent yet" not in prompt
     assert "↩ A: m" in prompt
     assert not re.search(r"#\d+|Held message from", prompt)
     assert [meta for _, _, mode, meta in sent if mode == "imessage"][-1].get("ask_request_id") == held.id
@@ -70,7 +69,7 @@ def test_a_long_held_message_is_whole_on_imessage(tmp_path):
     asyncio.run(m.hold_message(origin, GROUP, text, "whatsapp", dict(GROUP_META), chat_id=GROUP))
     prompt = [t for _, t, mode, _ in sent if mode == "imessage"][-1]
     # The message does not fit the headline whole, so the headline goes without it (it is right under).
-    assert prompt.startswith("Message Presidents of Lakeside & Entourage\n\n") and "…" not in prompt
+    assert prompt.startswith("💬 Presidents of Lakeside & Entourage\n") and "…" not in prompt
     assert text in prompt and "Line 29 of the update for the group." in prompt
 
 

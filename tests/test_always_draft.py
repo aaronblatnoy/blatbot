@@ -102,6 +102,12 @@ def face(m, req, text):
     return telegram.visible(shown), [b['text'] for row in markup or [] for b in row], im
 
 
+def opened(m, req, text):
+    """The card opened (More): "In your drafts" sits there, never at rest (the card contract)."""
+    _, _, more, _ = askcard.render_card(text, req.id, 'telegram', req=req, manager=m)
+    return telegram.visible(more)
+
+
 async def settle_tasks(limit=5.0):
     """Wait for the tasks this test's steps started (a held call performed after a yes, a save that
     finishes in the background, a run that goes on); a long-lived loop of the manager is left alone."""
@@ -131,9 +137,10 @@ def test_a_held_reply_is_saved_to_drafts_as_held_before_the_card(saving):
     assert rec['hash'] == askcard.held_hash(SEND, HELD) and rec['at'] > 0 and rec['state'] == 'saved'
     assert req.state == 'pending'                               # sending still needs his yes
     rest, labels, im = face(saving, req, text)
-    assert draftcopy.MARK in rest and draftcopy.MARK in im
-    assert rest.index('Re: Venue for the offsite') < rest.index(draftcopy.MARK) < rest.index('Hi Rosa,')
-    assert labels[:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    more = opened(saving, req, text)
+    assert draftcopy.MARK not in rest and draftcopy.MARK in more and draftcopy.MARK in im
+    assert more.index('Re: Venue for the offsite') < more.index(draftcopy.MARK)
+    assert labels == ['Send', 'Skip', 'More']
     for raw in ('r-ex-1', 'msg-ex-1', 'thread-venue-1'):        # no id is ever shown to him
         assert raw not in rest and raw not in im
 
@@ -145,17 +152,15 @@ def test_the_subject_is_shown_once_at_rest_with_and_without_the_mark(owner):
     marked_req, marked_text = hold(owner, n=2, msg_id='56')
     plain, marked = face(owner, plain_req, plain_text)[0], face(owner, marked_req, marked_text)[0]
     for rest in (plain, marked):
-        assert rest.startswith('Reply to Rosa Vance\n\nRe: Venue for the offsite\n')
+        assert rest.startswith('📧 Rosa Vance\nRe: Venue for the offsite\n')
         assert rest.count('Venue for the offsite') == 1             # the subject's own line, once
         assert rest.count('Re: Venue for the offsite') == 1
-    assert draftcopy.MARK not in plain
-    assert marked == plain.replace('\n\nHi Rosa,', '\n\n' + draftcopy.MARK + '\n\nHi Rosa,', 1)
-    assert marked.split('\n\n')[2] == draftcopy.MARK              # its own short line under the subject
+    assert draftcopy.MARK not in plain and marked == plain       # at rest the same card; the mark is behind More
     # Opened: the mark once, nothing else repeated that was not before.
     opened = lambda req, text: telegram.visible(askcard.render_card(text, req.id, 'telegram', req=req,
                                                                     manager=owner)[2])
     assert opened(marked_req, marked_text).count(draftcopy.MARK) == 1
-    assert opened(marked_req, marked_text).replace('\n' + draftcopy.MARK, '', 1) == opened(plain_req, plain_text)
+    assert opened(plain_req, plain_text).count(draftcopy.MARK) == 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -171,13 +176,16 @@ def test_the_same_card_sent_again_makes_no_second_draft(saving, monkeypatch):
     # A re-layout of the card in place, a second delivery of the ask (ownerdelivery), and the same
     # after a restart (no lock held in memory): the record on the request decides.
     out = asyncio.run(askcard.rerender(saving, req.id))
-    assert draftcopy.MARK in out['text']
+    import json as _json
+    from inkbox_claude.gate import cardcontract
+    stored = _json.loads(askcard._card_row(saving, req.id)['meta_json'])
+    assert draftcopy.MARK in telegram.visible(cardcontract.render(cardcontract.card_of(stored), opened=True).text)
     asyncio.run(saving.ask_confirmation(req, saving.store.get_request(req.id).status))
     saving._draft_copy_locks = {}
     asyncio.run(saving.ask_confirmation(req, dict(saving.store.get_request(req.id).status)))
     assert saving.mail_drafts.made == [(DRAFT, HELD)]
     assert saving.store.get_request(req.id).status['draft_copy']['draft_id'] == 'r-ex-1'
-    assert draftcopy.MARK in face(saving, saving.store.get_request(req.id), saving.send_to_approver.call_args.args[0])[0]
+    assert draftcopy.MARK in opened(saving, saving.store.get_request(req.id), saving.send_to_approver.call_args.args[0])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -267,7 +275,7 @@ def test_skip_keeps_the_draft_and_the_card_says_so(saving):
     assert saving.mail_drafts.labels == []                      # still in his drafts
     assert saving.store.get_request(req.id).state == 'rejected'
     line = saving.calls['edits'][-1][2]
-    assert line.endswith('\n\nSkipped. Still in your drafts.') and 'Nothing was' not in line.rsplit('\n\n', 1)[1]
+    assert line.endswith('\nSkipped. Still in your drafts.') and 'Nothing was' not in line.rsplit('\n', 1)[1]
 
 
 def test_skip_by_words_without_a_card_says_the_same(saving):
@@ -303,7 +311,7 @@ def test_edit_saves_the_revised_email_and_trashes_the_earlier_draft(saving):
                                                   'user_google_email': 'sam@example.com'})]
     rec = fresh.status['draft_copy']
     assert rec['message_id'] == 'msg-ex-2' and rec['hash'] == askcard.held_hash(SEND, revised)
-    assert draftcopy.MARK in face(saving, fresh, saving.send_to_approver.call_args.args[0])[0]
+    assert draftcopy.MARK in opened(saving, fresh, saving.send_to_approver.call_args.args[0])
     saving.caller.perform.assert_not_awaited()
 
 
@@ -362,7 +370,8 @@ def test_a_held_draft_in_his_own_task_is_made_at_once_and_settled(saving):
     assert saving.send_to_approver.await_count == 1             # no extra line, only the card
     rest, labels, im = face(saving, req, text)
     assert labels == []                                         # no Save draft, nothing to tap
-    assert rest.startswith('Draft reply to Rosa Vance\n\nRe: Venue for the offsite') and BODY in rest and rest.endswith('In your drafts. Not sent.')
+    flat = lambda x: ' '.join(x.split())
+    assert rest.startswith('📧 Rosa Vance\nRe: Venue for the offsite') and rest.endswith('In your drafts. Not sent.')
     assert BODY in im and im.endswith('In your drafts. Not sent.')
     assert req.status['drafted']['verified'] and req.status['drafted']['message_id'] == 'msg-ex-1'
     assert 'draft_copy' not in req.status
@@ -448,8 +457,8 @@ def test_a_slow_save_sends_the_card_on_time_then_marks_it_in_place(saving, monke
     assert rec['state'] == 'saved' and rec['verified'] and rec['message_id'] == 'msg-ex-1'
     assert saving.mail_drafts.made == [(DRAFT, HELD)]
     # The card he already has is edited in place to carry the mark; no new message.
-    assert len(edits) == 1 and edits[0][1] == '55' and draftcopy.MARK in telegram.visible(edits[0][2])
-    assert [b['text'] for row in edits[0][3] for b in row][:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert len(edits) == 1 and edits[0][1] == '55'
+    assert [b['text'] for row in edits[0][3] for b in row][:3] == ['Send', 'Skip', 'More']
     assert saving.send_to_approver.await_count == 1
     assert 'card marked in place' in caplog.text and 'after the card went out' in caplog.text
     # "put this in my drafts" afterwards: the draft that exists, no second one.
@@ -522,7 +531,7 @@ def test_his_own_paused_draft_call_is_made_and_the_run_goes_on(tmp_path):
     one = cards_for(m, req.id)
     assert len(one) == 1                                         # one card, settled
     rest, labels, im = face(m, fresh, one[0])
-    assert labels == [] and BODY in rest and rest.endswith('In your drafts. Not sent.')
+    assert labels == [] and rest.endswith('In your drafts. Not sent.')
     assert not any('I need your yes' in str(c.args[0]) for c in m.send_to_approver.call_args_list)
 
 

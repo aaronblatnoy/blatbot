@@ -104,7 +104,7 @@ def test_telegram_send_with_html_sends_entities(monkeypatch):
 def test_more_tap_opens_and_folds_only_for_owner(monkeypatch):
     edits, said = [], []
 
-    async def fake_edit(chat, mid, text, buttons=None, html=False):
+    async def fake_edit(chat, mid, text, buttons=None, html=False, **kw):
         edits.append((text, buttons, html))
 
     async def fake_answer(cid, text=""):
@@ -118,7 +118,7 @@ def test_more_tap_opens_and_folds_only_for_owner(monkeypatch):
     tap = {"id": "t", "from_id": "42", "chat_id": "42", "chat_type": "private", "message_id": "7",
            "data": replystyle.MORE_DATA}
     assert asyncio.run(replystyle.tap(mgr, tap))["result"] == "opened"
-    assert edits[-1][0] == "the whole" and edits[-1][1][0][0]["text"] == "Less" and edits[-1][2]
+    assert edits[-1][0] == "the whole" and [b for r in edits[-1][1] for b in r][-1]["text"] == "Hide" and edits[-1][2]
     assert asyncio.run(replystyle.tap(mgr, {**tap, "data": replystyle.LESS_DATA}))["result"] == "folded"
     assert edits[-1][0] == "short"
     assert asyncio.run(replystyle.tap(mgr, {**tap, "from_id": "99"}))["result"] == "refused"

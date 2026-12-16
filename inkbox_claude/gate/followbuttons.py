@@ -7,6 +7,7 @@ import re
 import time
 
 from . import stalebuttons, wording
+from . import cardcontract
 
 
 async def tap(manager, tap):
@@ -41,8 +42,8 @@ async def tap(manager, tap):
         if manager.store.settings().get(_used):
             # Taken already (by this very button, or one of its siblings): nothing more to do, and nothing to offer.
             return await dead("Already handled.", "already", _gone(_kind, _rid, data))
-    if not match or not any(b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
-        return await dead("This action is no longer available.", "unknown", lambda b: b.get("callback_data") == data)
+    if not match or not cardcontract.offered(meta, data):
+        return await dead("This action is no longer available.", "unknown", lambda b: cardcontract.data_of(b) == data)
     kind, rid, action = match.groups()
     req = manager.store.get_schedule(int(rid)) if kind == "whichs" else manager.store.get_request(int(rid))
     used = f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}"
@@ -116,7 +117,7 @@ async def tap(manager, tap):
         if kind == "control":
             # Keep controls for the other requests on a multi-run status card.
             def drop(b, _data=data):
-                cb = str(b.get("callback_data") or "")
+                cb = cardcontract.data_of(b)
                 return cb == _data or (cb.startswith("control:") and bool(manager.store.settings().get(
                     f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}:" + cb.split(":")[1])))
         await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], drop=drop,
@@ -136,5 +137,5 @@ def _gone(kind: str, rid: str, data: str):
     """The buttons a dead tap takes off: a failure's, or a "which one" question's tapped option, or one Stop
     control, each only for its own request; everything else on the message may still be used."""
     if kind == "follow":
-        return lambda b: str(b.get("callback_data") or "").startswith(f"follow:{rid}:")
-    return lambda b: b.get("callback_data") == data
+        return lambda b: cardcontract.data_of(b).startswith(f"follow:{rid}:")
+    return lambda b: cardcontract.data_of(b) == data

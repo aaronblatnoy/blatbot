@@ -210,7 +210,7 @@ def test_existing_buttons_remove_redundant_directions():
 
 def test_option_labels_whole_words_and_full_choice_preserved():
     options = ['Start the MVP slice (buyer database and tabs)', 'Full specification and everything else', 'Not now']
-    labels = [b['text'] for row in askcard.option_rows(12, options) for b in row]
+    labels = [b.label for b in askcard.option_rows(12, options)]
     assert labels[0] == 'MVP slice'
     assert all(len(x) <= 22 and '…' not in x and '...' not in x for x in labels)
     assert askcard.options_of(SimpleNamespace(status={'ask': {'options': options}})) == options
@@ -462,7 +462,7 @@ def test_more_keeps_action_buttons(tmp_path, monkeypatch):
     text, meta = asyncio.run(replystyle.prepare_summarized(
         'Status.\n' + '\n'.join(f'• Entry {i} ' + 'word ' * 12 for i in range(20)) + "\nWant me to start the MVP slice?",
         'telegram', {}, model=AsyncMock(return_value='Every entry on the list is done.')))
-    assert meta['reply_full'] and meta['telegram_buttons'][-1][0]['callback_data'] == replystyle.MORE_DATA
+    assert meta['reply_full'] and meta['telegram_buttons'][-1][-1]['callback_data'] == replystyle.MORE_DATA
     manager = SimpleNamespace(approver_telegram_id='42', store=SimpleNamespace(
         outbox_by_provider_id=lambda _: {'meta_json': json.dumps(meta)}))
     monkeypatch.setattr(telegram, 'answer_tap', AsyncMock())
@@ -471,7 +471,7 @@ def test_more_keeps_action_buttons(tmp_path, monkeypatch):
     tap = {'id': 't', 'chat_id': '42', 'from_id': '42', 'chat_type': 'private', 'message_id': 1, 'data': 'reply:more'}
     asyncio.run(replystyle.tap(manager, tap))
     assert edit.call_args.kwargs['buttons'][0][0]['callback_data'] == 'offer:go'
-    assert edit.call_args.kwargs['buttons'][-1][0]['text'] == 'Less'
+    assert edit.call_args.kwargs['buttons'][0][-1]['text'] == 'Hide'           # the renderer's own toggle
 
 
 def test_dedupe_uses_transport_chat_not_internal_alias(tmp_path):

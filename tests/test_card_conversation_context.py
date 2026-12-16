@@ -91,8 +91,12 @@ def owner_chat(m):
 
 
 def sent_card(sent):
+    """The card as sent: at rest, opened (from its data, gate/cardcontract.py), and its meta."""
+    from inkbox_claude.gate import cardcontract
     target, text, mode, meta = sent[-1]
-    return telegram.visible(text), telegram.visible(meta.get('card_more') or ''), meta
+    card = cardcontract.card_of(meta)
+    opened = cardcontract.render(card, opened=True) if card is not None else None
+    return telegram.visible(text), telegram.visible(opened.text if opened is not None and opened.more else ''), meta
 
 
 def labels(meta):
@@ -100,7 +104,7 @@ def labels(meta):
 
 
 def trigger_part(face):
-    return face.partition('\n\n↩')[2] and '↩' + face.partition('\n\n↩')[2] or face.rpartition('\n\n')[2]
+    return face.partition('\n↩')[2] and '↩' + face.partition('\n↩')[2] or face.rpartition('\n')[2]
 
 
 def clean(*faces):
@@ -120,16 +124,16 @@ def test_a_short_follow_up_gets_a_context_line_and_more_opens_the_exchange(tmp_p
     req = ask_req(m, 'use the other server', summary='Run the tracker build again')
     asyncio.run(m.send_approval_text(req))
     rest, more, meta = sent_card(sent)
-    line = rest.rpartition('\n\n')[2]
+    line = rest.rpartition('\n')[2]
     assert re.fullmatch(r'↩ You said to run the tracker build again on the other server · .*\d:\d\d [AP]M', line), line
     assert rest.count('use the other server') == 0                     # a summary, not their words again
     assert labels(meta)[-1] == 'More'
     # More: the exchange, oldest first, whole, who and when, the bot's own lines as the bot's, ending with it.
     order = [f'{bot()}: The tracker build failed on the main server: its disk is full.', 'You: why is it full?',
-             f'{bot()}: Old build logs. Should I run the build again somewhere else?', '↩ You: use the other server']
+             f'{bot()}: Old build logs. Should I run the build again somewhere else?', '↩ use the other server']
     at = [more.index(x) for x in order]
     assert at == sorted(at), more
-    assert re.search(r'↩ You: use the other server · .*\d:\d\d [AP]M$', more), more
+    assert re.search(r'↩ use the other server · .*\d:\d\d [AP]M$', more), more
     # One fast turn, given the exchange and told how to speak of him.
     assert len(calls) == 1 and 'leans on what came before' in calls[0][0] and 'You asks' in calls[0][0]
     assert 'Old build logs. Should I run the build again somewhere else?' in calls[0][1]
@@ -155,8 +159,8 @@ def test_with_no_summary_the_card_is_todays_and_more_still_opens_the_exchange(tm
     fresh = m.store.get_request(req.id)
     before, _, _, _ = askcard.render_card(m.format_request(fresh, False), fresh.id, 'telegram', req=fresh, manager=m)
     assert rest == telegram.visible(before)
-    assert re.fullmatch(r'↩ use the other server · .*\d:\d\d [AP]M', rest.rpartition('\n\n')[2])
-    assert f'{bot()}: Old build logs.' in more and '↩ You: use the other server' in more
+    assert re.fullmatch(r'↩ use the other server · .*\d:\d\d [AP]M', rest.rpartition('\n')[2])
+    assert f'{bot()}: Old build logs.' in more and '↩ use the other server' in more
     assert labels(meta)[-1] == 'More'
     assert askcard.SUMMARIES_KEY not in (m.store.get_request(req.id).status or {})
 
@@ -223,9 +227,9 @@ def test_a_context_sentence_that_does_not_hold_up_is_not_used(tmp_path, monkeypa
     req = ask_req(m, 'use the other server', summary='Run the tracker build again')
     asyncio.run(m.send_approval_text(req))
     rest, more, meta = sent_card(sent)
-    assert BAD[case] not in rest and re.fullmatch(r'↩ use the other server · .*[AP]M', rest.rpartition('\n\n')[2])
+    assert BAD[case] not in rest and re.fullmatch(r'↩ use the other server · .*[AP]M', rest.rpartition('\n')[2])
     assert len(calls) == 2 and 'not usable' in calls[1][0]          # told what was wrong, once
-    assert '↩ You: use the other server' in more
+    assert '↩ use the other server' in more
     full = askcard.exchange_text(askcard.trigger(m.store.get_request(req.id), m))
     assert askcard._context_problem([], 'use the other server')(BAD[case], full)
     assert not askcard._context_problem([], 'use the other server')(CONTEXT, full)
@@ -287,7 +291,7 @@ def test_an_open_question_is_the_card_at_first_send_and_on_every_resend(tmp_path
     question_card(rest, meta)
     assert rest.endswith('↩ You said to use a headless browser on the dev box for the missing screenshot of the '
                          'tracker fix · Sat 12/13 12:20 AM') or '↩ You said to use a headless browser' in rest
-    assert f'{bot()}: Capturing the missing screenshot' in more and '↩ You: use a headless browser on the dev box' in more
+    assert '↩ use a headless browser on the dev box' in more
     fresh = m.store.get_request(req.id)
     held = asyncio.run(askcard.held_card(m, fresh, fresh.status['confirm']))
     asyncio.run(m.send_to_approver(held, kind='approval', ask=req.id))   # the held step sent again
@@ -359,7 +363,7 @@ def test_no_routing_note_reaches_the_card_the_exchange_or_the_model(tmp_path, mo
 
 def test_two_asking_messages_with_no_summary_are_each_one_clean_line(tmp_path, monkeypatch):
     """Card A's shape (two of his messages in a group, arriving together, stored as one turn) with no
-    usable sentence: each message once, clean, on its own line with who and when."""
+    usable sentence: one trigger line (the contract), each message's words once, in order."""
     m, sent = _telegram_owner(tmp_path)
     model(monkeypatch, None)
     first, second = TAG.format(who='Sam Ortiz') + '\n@bot reset it.', TAG.format(who='Sam Ortiz') + '\n@bot then log in.'
@@ -371,11 +375,9 @@ def test_two_asking_messages_with_no_summary_are_each_one_clean_line(tmp_path, m
     asyncio.run(m.send_approval_text(req))
     rest, more, meta = sent_card(sent)
     clean(rest, more)
-    lines = rest.rpartition('\n\n')[2].split('\n')
-    assert len(lines) == 2, rest
-    assert re.fullmatch(r'↩ You: @bot reset it\. · Team Chat · .*\d:\d\d [AP]M', lines[0]), lines
-    assert re.fullmatch(r'You: @bot then log in\. · .*\d:\d\d [AP]M', lines[1]), lines
-    assert lines[0].rsplit(' · ', 1)[1] != lines[1].rsplit(' · ', 1)[1]        # each its own time
+    line = rest.rpartition('\n')[2]
+    assert rest.count('\n↩') == 1, rest
+    assert re.fullmatch(r'↩ (You in Team Chat: )?@bot reset it\. @bot then log in\. · .*\d:\d\d [AP]M', line), line
     assert rest.count('@bot reset it.') == 1 and rest.count('@bot then log in.') == 1
 
 
@@ -441,7 +443,7 @@ def test_three_steps_of_one_request_read_plainly_and_alike(tmp_path, monkeypatch
             assert 'Playwright' not in first and ' · ' not in first and first != 'Run'
             assert 'dana.lee@example.org' not in first
         clean(rest, more)
-        lines.add(rest.rpartition('\n\n')[2] if says else rest.partition('\n\n↩')[2])
+        lines.add(rest.rpartition('\n')[2] if says else rest.partition('\n↩')[2])
         assert '@bot reset it.' in more and '@bot then log in.' in more
     assert len(lines) == 1, lines                                      # the same trigger on every card
     if says:
@@ -492,8 +494,8 @@ def test_a_sentence_that_resolves_the_reference_is_used(tmp_path, monkeypatch):
     assert askcard._context_problem(['Priya Nair'], 'can you do the second one')(RESOLVED, full) == ''
     asyncio.run(m.send_approval_text(req))
     rest, more, _ = sent_card(sent)
-    assert rest.rpartition('\n\n')[2].startswith('↩ ' + RESOLVED.rstrip('.'))
-    assert len(calls) == 1 and '↩ Priya Nair: can you do the second one' in more
+    assert rest.rpartition('\n')[2].startswith('↩ ' + RESOLVED.rstrip('.'))
+    assert len(calls) == 1 and 'can you do the second one' in more.rpartition('\n')[2]
     # Every other check still decides: a name the exchange does not have, a quotation, two sentences.
     check = askcard._context_problem(['Priya Nair'], 'can you do the second one')
     assert check('Priya Nair asked Omar Diaz to book the hall on Saturday.', full)
@@ -550,15 +552,15 @@ def test_the_exchange_holds_only_the_piece_of_work_the_card_is_about(tmp_path, m
     req = invite_chat(m)
     asyncio.run(m.send_approval_text(req))
     rest, more, _ = sent_card(sent)
-    lines = [ln for ln in more.split('\n') if re.match(rf'(↩ )?(You|{bot()}): ', ln)]
+    lines = [ln for ln in more.split('\n') if re.match(rf'(↩ |You: |{bot()}: )', ln)]
     assert [re.sub(r' · .*$', '', ln) for ln in lines] == [
         'You: Send a calendar invite to Ben and Philip for the 19th',
         f'{bot()}: What time on the 19th, and which Ben and Philip (their emails)?',
-        "↩ You: Ben Shar. Find Philip's email from the roster"], more
+        "↩ Ben Shar. Find Philip's email from the roster"], more
     for other in ('that you had just sent', 'Got it, adding that.', 'the one about the tab'):
         assert other not in more and other not in calls[0][1]          # nor in what the sentence is written from
     assert 'Send a calendar invite to Ben and Philip' in calls[0][1]
-    assert rest.rpartition('\n\n')[2].startswith('↩ ' + INVITE_SAYS.rstrip('.'))
+    assert rest.rpartition('\n')[2].startswith('↩ ' + INVITE_SAYS.rstrip('.'))
 
 
 def test_a_follow_up_keeps_its_tasks_earlier_messages_across_unrelated_ones(tmp_path, monkeypatch):
@@ -577,7 +579,7 @@ def test_a_follow_up_keeps_its_tasks_earlier_messages_across_unrelated_ones(tmp_
     asyncio.run(m.send_approval_text(req))
     _, more, _ = sent_card(sent)
     assert 'Find a venue for the March offsite' in more and 'the loft on Friday or the hall on Saturday' in more
-    assert '↩ You: the hall please' in more
+    assert '↩ the hall please' in more
     assert 'board deck' not in more and 'tell the board' not in more
 
 

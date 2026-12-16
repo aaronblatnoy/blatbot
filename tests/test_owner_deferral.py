@@ -43,7 +43,7 @@ def test_plain_talk_deferral_creates_full_owner_ask_first(tmp_path, reply):
     assert sent[0][3]['ask_request_id'] == req.id
     assert 'Who moved the needle most?' in sent[0][1]
     # What would be done if he allows it, in the bot's own words to him (the shared card).
-    assert 'I would ' in sent[0][1]
+    assert 'I would:' in sent[0][1]
     assert sent[-1][0] == 'tg:-100'
 
 

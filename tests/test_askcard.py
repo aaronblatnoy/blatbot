@@ -27,7 +27,7 @@ def cards(manager, monkeypatch):
     m.approver_telegram_id = OWNER_TG
     calls = {'edits': [], 'answers': []}
 
-    async def edit_message(chat_id, message_id, text):
+    async def edit_message(chat_id, message_id, text, **kw):
         calls['edits'].append((str(chat_id), str(message_id), text))
 
     async def answer_tap(cid, text=''):
@@ -42,9 +42,11 @@ def cards(manager, monkeypatch):
 def deliver_card(m, rid, text, msg_id='55'):
     """What the gateway does with a card: an outbox row with its buttons and the Telegram id."""
     req = m.store.get_request(rid)
-    body, markup = askcard.deliverable(text, rid, 'telegram', req=req)
-    meta = {'ask_request_id': rid, 'telegram_buttons': markup, 'card_for': f'#{rid}',
-            'card_hash': askcard.card_hash(req)}
+    built = []
+    body, markup, _, _ = askcard.render_card(text, rid, 'telegram', req=req, card_into=built)
+    from inkbox_claude.gate import cardcontract
+    meta = cardcontract.put({'ask_request_id': rid, 'card_for': f'#{rid}', 'card_hash': askcard.card_hash(req)},
+                            cardcontract.render(built[0]))
     row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', body, meta, 'approval')
     m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:{msg_id}')
     return body
@@ -64,12 +66,11 @@ def test_email_card_lays_out_who_fields_why_and_exact_body(manager):
     req = asyncio.run(park(manager, req))
     text = manager.send_to_approver.call_args.args[0]
     # Opened: who it goes to, the subject and who else, the exact email, then the email that triggered it.
-    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    assert lines[:9] == ['Reply to Dana Whitfield', '', 'Re: Review the outline', 'to Dana Whitfield, cc team@example.org', '',
-                         'The outline looks good.', '', 'Best,', 'Robin']
-    assert lines[9] == ''
-    assert lines[10].startswith('↩ Dana Whitfield: Could you review it today?')
-    assert 'Could you review it today?' in '\n'.join(lines[10:])
+    lines = askcard.plain_quote(text).split('\n')
+    # Layout A: who it goes to, the subject, the exact email, who else it goes to, the trigger.
+    assert lines[:6] == ['📧 Dana Whitfield', 'Re: Review the outline', 'The outline looks good.', '', 'Best,', 'Robin']
+    assert 'to Dana Whitfield, cc team@example.org' in lines
+    assert lines[-1].startswith('↩ Could you review it today?')
     assert 'same thread' not in text and 'Why' not in text
     assert not re.search(r'(?m)^#\d+ yes', text)
     for raw in ('thread-one', 'message-one', 'owner@example.org', WRITE, 'mcp__'):
@@ -93,11 +94,12 @@ def test_calendar_card_names_attendees_time_and_meeting(manager):
         'end_time': '2026-12-10T11:00:00-05:00', 'attendees': ['casey@example.org', 'jordan@example.org'],
         'add_google_meet': True, 'description': 'Second round with the team.',
         'calendar_id': 'cal-123', 'user_google_email': 'owner@example.org'})
-    lines = askcard.plain_card(ownertext.unfold(text)).split('\n')
-    # Opened, the card starts with its headline, which names the invitees (2026-12-14: "Headline first").
-    assert lines[0] == 'Invite casey@example.org, jordan@example.org to Round 2 interview on Thu 12/10 10:30 AM'
-    assert lines[2:7] == ['Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', '',
-                          'Second round with the team.']
+    lines = askcard.plain_quote(text).split('\n')
+    # Layout A: 📅 and who it reaches, the one-line task, then (opened) the event's own fields.
+    assert lines[0] == '📅 casey@example.org, jordan@example.org'
+    assert lines[1] == 'Invite casey@example.org, jordan@example.org to Round 2 interview on Thu 12/10 10:30 AM'
+    for field in ('Round 2 interview', 'Thu 12/10 10:30 AM → 11:00 AM ET', 'Meet: yes', 'Second round with the team.'):
+        assert field in lines
     assert 'cal-123' not in text and 'owner@example.org' not in text
 
 
@@ -116,7 +118,7 @@ def test_telegram_reply_card_names_the_chat_never_its_id(manager):
                     source='cobalt_chat', item=item)
     from inkbox_claude import telegram
     rest, _ = askcard.deliverable(text, 1, 'telegram')
-    assert telegram.visible(rest).startswith('Telegram Deck Club — Sending it now.')
+    assert telegram.visible(rest).startswith('💬 Deck Club\nSending it now.')
     assert '…' not in telegram.visible(rest)                 # every part whole, nothing cut
     assert '↩ Dana Whitfield: can you send the deck tonight?' in telegram.visible(rest)
     assert 'from your Telegram' not in text and 'Why' not in text
@@ -152,12 +154,12 @@ def test_cards_stay_short(manager):
         'tool': 'mcp__host__start_agent', 'args': {'brief': brief, 'repo': 'cobalt-crm'}, 'why': long_why}))
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
     head = telegram.visible(rest)
-    assert head.startswith('Build cobalt-crm — Verify the activities-tab fix worked for Bram.')
+    assert head.startswith('🤖 cobalt-crm\nVerify the activities-tab fix worked for Bram.')
     assert '↩ Dana Whitfield: Review the outline' in head
-    # A long brief with no usable summary (no model in tests) is not at rest: whole behind More.
-    assert 'Background detail.' not in head and '…' not in head
+    # A long brief with no usable summary (no model in tests): cut at a word at rest, whole behind More.
+    assert len(head.split('\n')[1]) <= 201 and head.split('\n')[1].endswith('…')
     assert head.count('Verify the activities-tab fix worked for Bram.') == 1
-    assert [b['text'] for row in markup for b in row] == ['Build', 'Skip', 'Edit', 'More']
+    assert [b['text'] for row in markup for b in row] == ['Build', 'Skip', 'More']
     full = askcard.full_text(card)
     assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
 
@@ -203,16 +205,17 @@ def test_why_falls_back_to_the_item_and_the_runs_reads(manager):
 def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
-    assert telegram.visible(tg) == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
-    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
+    assert telegram.visible(tg).startswith('email → dana@example.org') and 'yes / no' not in tg
+    assert 'Why:' not in telegram.visible(tg)                         # a label line never goes out
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'More']
     im, none = askcard.deliverable(text, 9, 'imessage')
     assert im == ownertext.unfold(text) and none is None
     q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
-    assert q == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['More']
+    assert telegram.visible(q) == 'Dana asked a question.' and [b['text'] for row in markup for b in row] == ['More']
     bare, _ = askcard.deliverable('A message waiting for your yes', 9, 'imessage')
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
-    assert telegram.visible(bare_tg) == 'A message waiting for your yes' and markup
+    assert telegram.visible(bare_tg).startswith('A message waiting for your yes\n↩ ') and markup   # one trigger line
     assert [b['text'] for row in markup for b in row] == ['Run', 'Skip', 'Edit']
 
 
@@ -399,7 +402,7 @@ def test_tap_data_carries_only_the_ask_and_the_choice():
     assert askcard.parse_data('ask:42:yes') == (42, 'yes')
     for bad in ('ask:42:maybe', 'ask:x:yes', 'ask:42:yes:extra', 'run:42:yes', ''):
         assert askcard.parse_data(bad) == (None, '')
-    assert all(len(b['callback_data']) <= 64 for row in askcard.buttons(10 ** 11) for b in row)
+    assert all(len(b.data) <= 64 for b in askcard.ask_buttons(10 ** 11, edit=True, always=True, draft=True))
 
 
 def test_parse_tap_reads_the_tapping_account():

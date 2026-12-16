@@ -47,7 +47,7 @@ def _taps(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit_message(chat_id, message_id, text, buttons=None):
+    async def edit_message(chat_id, message_id, text, buttons=None, **kw):
         edited.append((text, buttons))
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)
     monkeypatch.setattr(telegram, "edit_message", edit_message)
@@ -123,7 +123,7 @@ async def test_no_on_the_card_dismisses_it_for_good(tmp_path, monkeypatch):
     res = await askcard.tap(m, _tap(sid, "no", "101"))
     assert res["result"] == "rejected", res
     assert sg.get(m.store, sid)["status"] == "dismissed"
-    assert said == ["Dismissed"] and edited and edited[-1][0].endswith("Dismissed. Nothing was done.") and edited[-1][1] is None
+    assert said == ["Dismissed"] and edited and edited[-1][0].endswith("Dismissed. Nothing was done.") and not edited[-1][1]
     again = await sg.run_pass(m, "s2", model=_model([{**IDEA, "title": "Prep for Dana at 2"}]))
     assert again["outcome"] == "quiet" and len(channel.sent) == 1
 
@@ -138,7 +138,7 @@ async def test_imessage_only_when_telegram_cannot_reach_him(tmp_path, monkeypatc
     assert [(t, mode) for t, _, mode, _ in channel.sent] == [(IM, "imessage")]
     text = channel.sent[0][1]
     # The same parts, as one text: the task, what would be done, why. No buttons, no "#id" line.
-    assert text.split("\n\n") == ["Prep for your 2pm with Dana", IDEA["text"], "↩ the 2pm with Dana on your calendar"]
+    assert text.split("\n") == ["Prep for your 2pm with Dana", IDEA["text"], "↩ the 2pm with Dana on your calendar"]
     assert "telegram_buttons" not in channel.sent[0][3]
 
 
@@ -158,10 +158,10 @@ def test_the_headline_names_the_task_even_without_a_title(tmp_path, monkeypatch)
     m, _ = build(tmp_path, monkeypatch)
     item = {**IDEA, "title": ""}
     text = sg.card_for(7, item, "imessage")
-    head = text.split("\n\n")[0]
+    head = text.split("\n")[0]
     assert head and not cardtemplates.problem(head)
     assert head != "Something I can do for you"
-    assert sg.card_for(7, IDEA, "imessage").split("\n\n")[0] == "Prep for your 2pm with Dana"
+    assert sg.card_for(7, IDEA, "imessage").split("\n")[0] == "Prep for your 2pm with Dana"
 
 
 def test_the_model_is_asked_for_the_cards_title():

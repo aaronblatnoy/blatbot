@@ -170,8 +170,10 @@ def notice_line(reset: Optional[str]) -> str:
 
 
 def buttons() -> list:
-    return [[{"text": "Apply credits", "url": "https://claude.ai/settings/usage"},
-             {"text": RUN_NOW, "callback_data": RUN_DATA}, {"text": DROP, "callback_data": DROP_DATA}]]
+    """The usage-limit notice's buttons, as card data (gate/cardcontract.py)."""
+    from .cardcontract import Button
+    return [Button(RUN_NOW, RUN_DATA), Button(DROP, DROP_DATA),
+            Button("Apply credits", url="https://claude.ai/settings/usage", more=True)]
 
 
 async def hold(manager: Any, req: Any, status: Dict[str, Any], session: Any = None) -> Optional[str]:
@@ -444,37 +446,44 @@ def _mark(req: Any) -> str:
     return "✕" if req.state != "pending" else ""
 
 
-def card_text(manager: Any, reqs: List[Any]) -> str:
-    """The card: the "held" template's headline, then each request as what was asked and one ↩ line of who ·
-    where · when asked, numbered so each row of Run / Drop names its item."""
-    from . import askcard, cardtemplates, ownertext
+def card_data(manager: Any, reqs: List[Any], store: Any = None) -> Any:
+    """The held-requests card as data (the "held" template): its headline, then each request as what was asked
+    and one ↩ line of who · where · when asked, numbered so each Run / Drop names its item."""
+    from . import askcard, cardcontract, cardtemplates
     people = list(dict.fromkeys(_who(manager, r) for r in reqs if r is not None and getattr(r, "created_at", 0)))
     headline = cardtemplates.fill("held", {"people": [", ".join(people)] if people else None})
-    parts = [askcard._b(headline)]
-    for n, req in enumerate(reqs, 1):
+    items = []
+    for req in reqs:
         fresh = manager.store.get_request(req.id) if req is not None else None
         what = cardtemplates.request_headline(fresh or req)
         mark = _mark(fresh)
         line = " · ".join(x for x in (_who(manager, req), _where(manager, req),
                                       askcard.short_when(getattr(req, "created_at", 0) or 0)) if x)
-        head = f"{n}. {mark + ' ' if mark else ''}{what}"
-        parts.append(head + "\n" + ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {line}"))
-    return "\n\n".join(parts)
+        items.append(cardcontract.Item(f"{mark + ' ' if mark else ''}{what}", f"{cardtemplates.TRIGGER_MARK} {line}"))
+    return cardcontract.Card(cardcontract.HELD, header=headline, items=items,
+                             buttons=card_buttons(reqs, store if store is not None else manager.store),
+                             path="limithold:card")
+
+
+def card_text(manager: Any, reqs: List[Any]) -> str:
+    """The held-requests card at rest, as the renderer lays it out (card_data)."""
+    from . import cardcontract
+    return cardcontract.render(card_data(manager, reqs)).text
 
 
 def card_buttons(reqs: List[Any], store: Any = None) -> list:
-    """One row per request still waiting on the card: Run n, Drop n."""
+    """Run n, Drop n for each request still waiting on the card, as card data."""
     from . import cardtemplates
+    from .cardcontract import Button
     t = cardtemplates.TEMPLATES["held"]
     run_label, drop_label = cardtemplates.verb("held"), t.buttons[1]
-    rows = []
+    out = []
     for n, req in enumerate(reqs, 1):
         fresh = store.get_request(req.id) if store is not None else req
         if fresh is None or (store is not None and not on_card(fresh)):
             continue
-        rows.append([{"text": f"{run_label} {n}", "callback_data": f"{CARD_RUN}{int(req.id)}"},
-                     {"text": f"{drop_label} {n}", "callback_data": f"{CARD_DROP}{int(req.id)}"}])
-    return rows
+        out += [Button(f"{run_label} {n}", f"{CARD_RUN}{int(req.id)}"), Button(f"{drop_label} {n}", f"{CARD_DROP}{int(req.id)}")]
+    return out
 
 
 async def send_card(manager: Any, reqs: List[Any]) -> int:
@@ -492,8 +501,7 @@ async def send_card(manager: Any, reqs: List[Any]) -> int:
         listed.append(manager.store.get_request(fresh.id) or fresh)
     if not listed:
         return 0
-    text = card_text(manager, listed)
-    await manager.send_to_approver(text, kind="approval", exact=True, buttons=card_buttons(listed),
+    await manager.send_to_approver("", kind="approval", exact=True, card_data=card_data(manager, listed),
                                    extra_meta={CARD_IDS: [int(r.id) for r in listed]})
     logger.info("[gate] %d held request(s) put on the owner's card", len(listed))
     return len(listed)
@@ -530,33 +538,36 @@ def drop_one(manager: Any, rid: int) -> bool:
 async def refresh_cards(manager: Any) -> int:
     """Every held-requests card still offering Run / Drop: the buttons of requests already decided come off and
     their items get their mark."""
-    from . import stalebuttons
+    from . import cardcontract, stalebuttons
     n = 0
-    for row in stalebuttons.rows_matching(manager, f'"callback_data": "{CARD_RUN}', stalebuttons._data(CARD_RUN)):
+    for row in stalebuttons.rows_matching(manager, cardcontract.needle(CARD_RUN), stalebuttons._data(CARD_RUN)):
         n += bool(await _refresh_card(manager, row))
     return n
 
 
 async def _refresh_card(manager: Any, row: Optional[Dict[str, Any]], chat_id: Any = None, message_id: Any = None,
                         force: bool = False) -> bool:
-    from . import stalebuttons
+    from . import cardcontract, stalebuttons
     meta = stalebuttons.meta_of(row)
     ids = [int(i) for i in meta.get(CARD_IDS) or []]
     if not ids:
-        ids = sorted({int(str(b.get("callback_data") or "").rsplit(":", 1)[-1])
-                      for r in meta.get("telegram_buttons") or [] for b in r
-                      if str(b.get("callback_data") or "").startswith(("limit:one:"))})
+        ids = sorted({int(cardcontract.data_of(b).rsplit(":", 1)[-1])
+                      for r in cardcontract.keyboard_of(meta) for b in r
+                      if cardcontract.data_of(b).startswith(("limit:one:"))})
     reqs = [manager.store.get_request(i) for i in ids]
     live = {str(r.id) for r in reqs if r is not None and on_card(r)}
 
     def gone(b: Dict[str, Any]) -> bool:
-        data = str(b.get("callback_data") or "")
+        data = cardcontract.data_of(b)
         return data.startswith("limit:one:") and data.rsplit(":", 1)[-1] not in live
     stand_in = [r or type("Gone", (), {"id": i, "created_at": 0, "status": {}, "state": "gone"})()
                 for r, i in zip(reqs, ids)]
-    text = card_text(manager, stand_in) if ids else None
-    return await stalebuttons.settle(manager, row, chat_id=chat_id, message_id=message_id, drop=gone, text=text,
+    card = card_data(manager, stand_in) if ids else None
+    if card is not None:
+        card.buttons = card_buttons(stand_in)       # every item's; the ones decided come off by `gone`
+    return await stalebuttons.settle(manager, row, chat_id=chat_id, message_id=message_id, drop=gone, card=card,
                                      force=force)
+
 
 
 def drop(manager: Any) -> int:

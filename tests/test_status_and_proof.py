@@ -93,7 +93,7 @@ def test_status_multiple_and_late_is_read_only(tmp_path, monkeypatch):
     assert 'Late stats: Yes — running' in sent[-1][1]
     assert 'Queued export: Yes — queued' in sent[-1][1]
     assert manager.store.get_request(first.id).state == 'done'
-    assert len(sent[-1][3]['telegram_buttons']) == 2
+    assert sum(len(r) for r in sent[-1][3]['telegram_buttons']) == 2
 
 
 @pytest.mark.parametrize('text', ['you have my permission to share with them', 'Build a dashboard',

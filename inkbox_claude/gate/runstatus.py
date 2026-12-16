@@ -6,7 +6,7 @@ import html
 import re
 import time
 
-from . import wording
+from . import cardcontract, wording
 
 QUESTION = re.compile(
     r"(?:are you (?:still )?working(?: on (?:this|it|that))?|status|what(?:'s| is) (?:the )?status|"
@@ -86,7 +86,7 @@ async def answer(session, text):
                 buttons = wording.failure_buttons(finished.id, finished.status or {})
         extra = {'_reply_shaped': True}
         if buttons:
-            extra['telegram_buttons'] = buttons
+            cardcontract.attach(extra, buttons, path='runstatus:no_run')
         await session.send_to_sender('<b>Status</b>\n\n' + line, role='answer', extra_meta=extra)
         return True
     lines, buttons = [], []
@@ -109,13 +109,12 @@ async def answer(session, text):
                 line += ' ' + html.escape(now)
         title = html.escape(' '.join((req.summary or req.original_message).split())[:70])
         lines.append((title + ': ' if len(live) > 1 else '') + line)
-        controls = [{'text': 'Stop' if len(live) == 1 else 'Stop ' + title[:15],
-                     'callback_data': f'control:{req.id}:stop'}]
+        buttons.append(cardcontract.Button('Stop' if len(live) == 1 else 'Stop ' + html.unescape(title)[:15],
+                                           f'control:{req.id}:stop'))
         url = code.get('watch_url') or code.get('terminal_url') or status.get('console_url') or row.get('watch_url')
         if isinstance(url, str) and url.startswith(('https://', 'http://')):
-            controls.append({'text': 'Watch', 'url': url})
-        buttons.append(controls)
+            buttons.append(cardcontract.Button('Watch', url=url, more=True))
     header = title if len(live) == 1 else 'Running now'
     await session.send_to_sender('<b>' + header + '</b>\n\n' + '\n\n'.join(lines), role='answer',
-                                 extra_meta={'_reply_shaped': True, 'telegram_buttons': buttons})
+                                 extra_meta=cardcontract.attach({'_reply_shaped': True}, buttons, path='runstatus:running'))
     return True

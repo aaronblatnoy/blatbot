@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from inkbox_claude.gate import cardcontract
+
 from inkbox_claude.gate import hosttools, imsgbrief, macmessages, permhook, replystyle
 from tests.test_macmessages import mac, run  # noqa: F401  (fixture)
 
@@ -175,8 +177,7 @@ def test_acknowledgements_and_guesses_are_not_items():
     assert imsgbrief.is_ask("Who records tomorrow?") and imsgbrief.is_ask("Granola into Teams")
     text = imsgbrief.render(items)
     assert "Vera" not in text and "Tobias" not in text and "withheld" not in text and "probably" not in text
-    rows = imsgbrief.buttons(items)
-    assert not any("Vera" in b["text"] or "Tobias" in b["text"] for r in rows for b in r)
+    assert not any("Vera" in b.label or "Tobias" in b.label for b in imsgbrief.buttons(items))
 
 
 def test_card_reads_like_duet_one_ask_per_line_and_the_lead_matches():
@@ -212,7 +213,9 @@ def test_nothing_is_ever_cut_short():
     rest = replystyle.entities(imsgbrief.render(items, limit=imsgbrief.AT_REST))[0]
     assert "Person 3" in rest and "Person 4" not in rest                       # whole items behind More
     assert "Person 6" in replystyle.entities(imsgbrief.render(items))[0]
-    assert imsgbrief.buttons(items, limit=imsgbrief.AT_REST)[-1] == [{"text": "More", "callback_data": "im:m"}]
+    card = imsgbrief.card_of({"items": items, "text": imsgbrief.render(items, limit=imsgbrief.AT_REST),
+                              "full": imsgbrief.render(items)})
+    assert _flat(cardcontract.render(card).keyboard)[-1] == {"text": "More", "callback_data": "im:m"}
 
 
 def test_lead_when_nothing_needs_him():
@@ -225,14 +228,18 @@ def test_lead_when_nothing_needs_him():
 def test_buttons_full_names_and_numbered_opens():
     items = imsgbrief.clean_items(ITEMS)
     rows = imsgbrief.buttons(items)
-    assert rows[0] == [{"text": "Reply to Maple and Cedar Podcast", "callback_data": "im:d:0"}]
-    assert rows[1] == [{"text": "Reply to Bruno/Bram/Luke", "callback_data": "im:d:1"}]
-    assert rows[2] == [{"text": "Open 1", "callback_data": "im:o:0"}, {"text": "Open 2", "callback_data": "im:o:1"}]
+    assert [(b.label, b.data) for b in rows] == [("Reply to Maple and Cedar Podcast", "im:d:0"),
+                                                 ("Reply to Bruno/Bram/Luke", "im:d:1"),
+                                                 ("Open 1", "im:o:0"), ("Open 2", "im:o:1")]
     pressed = imsgbrief.buttons(items, state={"d:0": "Drafting…"})
-    assert pressed[0] == [{"text": "Drafting…", "callback_data": "im:x"}]          # a second tap does nothing
+    assert (pressed[0].label, pressed[0].data) == ("Drafting…", "im:x")          # a second tap does nothing
     retry = imsgbrief.buttons(items, state={"d:0": "Draft failed" + imsgbrief.RETRY_MARK})
-    assert retry[0][0]["callback_data"] == "im:d:0"
-    assert all(len(b["callback_data"]) <= 64 for r in rows for b in r)
+    assert retry[0].data == "im:d:0"
+    assert all(len(b.data) <= 64 for b in rows)
+    # At rest the card shows at most three buttons (gate/cardcontract.py): the replies first, the opens behind More.
+    card = imsgbrief.card_of({"items": items, "text": imsgbrief.render(items), "full": ""})
+    assert [b["text"] for b in _flat(cardcontract.render(card).keyboard)] == [
+        "Reply to Maple and Cedar Podcast", "Reply to Bruno/Bram/Luke", "More"]
 
 
 def test_thread_view_names_days_not_times_and_never_clips():
@@ -393,7 +400,7 @@ def test_reply_tap_answers_at_once_and_shows_it_is_drafting(switched_on, tg):
     assert out["result"] == "draft" and out["say"] == "Reply to Maple and Cedar Podcast on iMessage"
     assert tg["order"][:2] == ["ack", "edit"] and tg["ack"][0] == "Drafting reply to Maple and Cedar Podcast"
     (args, kw) = tg["edit"][-1]
-    assert kw["buttons"][0] == [{"text": "Drafting…", "callback_data": "im:x"}]
+    assert _flat(kw["buttons"])[0] == {"text": "Drafting…", "callback_data": "im:x"}
     assert asyncio.run(imsgbrief.tap(_manager(), _tap("im:x")))["result"] == "busy"   # no duplicate
 
 
@@ -402,11 +409,11 @@ def test_the_reply_button_follows_its_run_to_the_draft_card(switched_on, tg):
                           state="pending", status={"confirm": {"tool": "mcp__host__imessage_send"}})
     label = asyncio.run(imsgbrief.watch_draft(_manager([run]), _tap("im:d:0"), 0, run.original_message, 1e10,
                                               timeout_s=2, every_s=0.01))
-    assert label == "Drafted ✓" and tg["edit"][-1][1]["buttons"][0][0]["text"] == "Drafted ✓"
+    assert label == "Drafted ✓" and _flat(tg["edit"][-1][1]["buttons"])[0]["text"] == "Drafted ✓"
     failed = SimpleNamespace(**{**vars(run), "state": "failed", "status": {}})
     label = asyncio.run(imsgbrief.watch_draft(_manager([failed]), _tap("im:d:0"), 0, run.original_message, 1e10,
                                               timeout_s=2, every_s=0.01))
-    assert label.startswith("Draft failed") and tg["edit"][-1][1]["buttons"][0][0]["callback_data"] == "im:d:0"
+    assert label.startswith("Draft failed") and _flat(tg["edit"][-1][1]["buttons"])[0]["callback_data"] == "im:d:0"
 
 
 def test_open_replies_to_the_card_with_the_thread(switched_on, tg, monkeypatch):
@@ -416,7 +423,8 @@ def test_open_replies_to_the_card_with_the_thread(switched_on, tg, monkeypatch):
     assert tg["ack"][0] == "Opening Bruno/Bram/Luke" and tg["order"][:2] == ["ack", "edit"]
     (args, kw) = tg["sent"][-1]
     assert "<b>Bram</b>  invite ollie" in args[1] and kw["reply_to"] == "900" and kw["html"]
-    assert tg["edit"][-1][1]["buttons"][2][1] == {"text": "Opened ✓", "callback_data": "im:x"}
+    # The Open buttons are behind More at rest; the card's own data carries the pressed state.
+    assert any((b.label, b.data) == ("Opened ✓", "im:x") for b in tg["edit"][-1][1]["card"].buttons)
 
 
 def test_more_opens_whole_items_and_less_folds(switched_on, tg):
@@ -432,3 +440,7 @@ def test_a_reply_tap_enters_the_gate_as_his_own_message():
     assert u["from_id"] == "42" and u["chat_id"] == "42" and not u["is_group"]
     assert u["text"] == "Reply to Maple and Cedar Podcast on iMessage"
     assert telegram.parse_tap(upd) is None
+
+
+def _flat(rows):
+    return [b for r in rows or [] for b in r]

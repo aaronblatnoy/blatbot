@@ -119,8 +119,8 @@ def headline(req: Any, reason: str) -> str:
 
 
 def buttons(rid: int) -> list:
-    return [[{"text": KEEP_LABEL, "callback_data": f"follow:{int(rid)}:{KEEP}"},
-             {"text": STOP_LABEL, "callback_data": f"follow:{int(rid)}:{STOP}"}]]
+    from .cardcontract import Button
+    return [Button(KEEP_LABEL, f"follow:{int(rid)}:{KEEP}"), Button(STOP_LABEL, f"follow:{int(rid)}:{STOP}")]
 
 
 def waiting(req: Any) -> bool:

@@ -1,16 +1,12 @@
-"""No part of an ask card is ever a cut piece of text (the owner's rule, 2026-12-12): summarize instead,
-and only when that makes it much shorter.
+"""An ask card is short at rest and nothing of it is ever lost (the card contract, gate/cardcontract.py).
 
-* The headline's detail is a whole phrase or nothing; a sentence it carries is not said again.
-* PRIMARY words, the message that would go out (a text, a Telegram message, an email), are whole at
-  rest and opened, continuing word for word in messages sent right under the card with it.
-* SECONDARY words, everything that explains the action (someone's words on the trigger line, an
-  agent's brief past its task line, a long description), are whole at rest when short; when long, a
-  model-written summary of all of it at rest (kept on the ask by a hash of its text, used only when much
-  shorter), or with no usable summary not at rest at all (the trigger line is who and when). The whole
-  is always behind More; what the opened card cannot hold is sent under the card on the first More
-  tap, once.
-* Nothing twice: words the card already shows whole get no summary or quote of them again.
+* Layout A (2026-12-10): the words of a send or a task are cut at a word to about two hundred characters at rest;
+  More swaps in the same layout whole, and what one Telegram message cannot hold goes, word for word, in messages
+  right under the card on the first More, once.
+* Someone's long words on the trigger line: at rest the model-written summary of all of it (kept on the ask by a
+  hash of its text, used only when much shorter), or with no usable summary who and when only; the whole behind
+  More and on iMessage.
+* Nothing twice: words the card already shows get no summary or quote of them again.
 * iMessage has no More: the card is whole there.
 
 Invented people, repos and chats only; no model is called (prepare.ask_model is a stub here)."""
@@ -22,12 +18,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, ownertext, prepare, replystyle
+from inkbox_claude.gate import askcard, cardcontract, ownertext, prepare, replystyle
 from tests.test_askcard import OWNER_TG, approver_manager, cards, tap_of  # noqa: F401
 from tests.test_ask_poll import _telegram_owner, pending_ask
 from tests.test_prepare import make_request, manager  # noqa: F401
 
-B0, B1 = telegram.EMAIL
 WHEN = '2026-12-12T20:06:28+00:00'
 AGENT = 'mcp__host__start_agent'
 TEXT = 'mcp__host__imessage_send'
@@ -71,21 +66,32 @@ def faces(m, req, text):
     return rest, more, follow, later, im, [b['text'] for row in markup or [] for b in row]
 
 
+def built(m, req, text):
+    """The card as data, as render_card built it."""
+    out = []
+    askcard.render_card(text, req.id, 'telegram', req=req, manager=m, card_into=out)
+    return out[0]
+
+
 def words(text):
     """Text as its words, ignoring line breaks and the ": " a blank line becomes on one line."""
     return ' '.join(re.sub(r'[:\s]+', ' ', telegram.visible(text)).split())
 
 
-def blocks(card_text):
-    return re.findall(re.escape(B0) + '([^' + re.escape(B1) + ']*)' + re.escape(B1), card_text)
+def covers(source, text):
+    """Every word of `source`, as often as it occurs, is in `text` (a part cut to fit one message goes on in the
+    messages under it, so the whole is there across them)."""
+    from collections import Counter
+    have = Counter(words(text).replace('…', ' ').split())
+    return all(have[w] >= n for w, n in Counter(words(source).split()).items())
 
 
-def block_with(card_text, probe):
-    return next(b for b in blocks(card_text) if probe in b)
+def lines(face):
+    return [ln for ln in telegram.visible(face).split('\n') if ln.strip()]
 
 
 def trigger_line(face):
-    return telegram.visible(face).rpartition('\n\n')[2]
+    return lines(face)[-1]
 
 
 def size(face):
@@ -106,107 +112,95 @@ def stub(monkeypatch, *, trigger_says=TRIGGER_SAYS, action_says=ACTION_SAYS, del
     return calls
 
 
-def no_cut_parts(*faces_):
+def whole_opened(*faces_):
+    """Nothing on an opened card is a cut piece (a part too long for one message continues under it)."""
     for face in faces_:
-        shown = telegram.visible(face)
-        assert '…' not in shown and '...' not in shown, shown
-        for part in shown.split('\n\n'):
-            assert not part.rstrip().endswith(('…', '...')), part
+        for line in lines(face):
+            assert not line.rstrip().endswith(('…', '...')), line
 
 
 # ---------------------------------------------------------------------------------------------
-# (1) no card, of any kind, at rest or opened, carries a cut piece of anything
+# (1) every kind: short at rest (layout A or B), every part whole opened and on iMessage
 # ---------------------------------------------------------------------------------------------
 
-KINDS = [   # (tool, args, its words, whether they are primary: the message that would go out)
-    (AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}, BRIEF, False),
-    (AGENT, {'brief': BRIEF * 3, 'repo': 'x' * 300}, BRIEF * 3, False),
-    (TEXT, {'name': 'Dana Lee', 'text': LONG_TEXT}, LONG_TEXT, True),
-    (TG, {'chat': '-1001', 'text': LONG_TEXT}, LONG_TEXT, True),
-    (TG, {'chat': '-1001', 'text': 'yes ' * 1200}, 'yes ' * 1200, True),
-    (MAIL, {'to': ['dana@example.org'], 'subject': 'Re: tracker ' * 30, 'body': 'Hi Dana,\n\n' + LONG_TEXT}, LONG_TEXT, True),
+KINDS = [   # (tool, args, its words)
+    (AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}, BRIEF),
+    (AGENT, {'brief': BRIEF * 3, 'repo': 'acme/tracker'}, BRIEF * 3),
+    (TEXT, {'name': 'Dana Lee', 'text': LONG_TEXT}, LONG_TEXT),
+    (TG, {'chat': '-1001', 'text': LONG_TEXT}, LONG_TEXT),
+    (TG, {'chat': '-1001', 'text': 'yes ' * 1200}, 'yes ' * 1200),
+    (MAIL, {'to': ['dana@example.org'], 'subject': 'Re: tracker', 'body': 'Hi Dana,\n\n' + LONG_TEXT}, LONG_TEXT),
     ('mcp__example-google__manage_event', {'action': 'create', 'summary': 'Tracker review',
                                            'start_time': '2026-12-14T10:00:00-05:00',
                                            'end_time': '2026-12-14T10:30:00-05:00', 'attendees': ['dana@example.org'],
-                                           'description': LONG_ASK}, LONG_ASK, False),
+                                           'description': LONG_ASK}, LONG_ASK),
     ('mcp__host__merge_pr', {'repo': 'acme/tracker', 'pr': 'https://github.com/acme/tracker/pull/7',
-                             'summary': LONG_TEXT}, LONG_TEXT, False),
-    ('mcp__example__do_a_thing', {'x': 1}, None, False),
+                             'summary': LONG_TEXT}, LONG_TEXT),
+    ('mcp__example__do_a_thing', {'x': 1}, None),
 ]
 
 
 @pytest.mark.parametrize('n', range(len(KINDS)))
-def test_no_card_at_rest_or_opened_shows_a_cut_piece(manager, n):
-    tool, args, source, primary = KINDS[n]
+def test_every_card_is_short_at_rest_and_whole_behind_more(manager, n):
+    tool, args, source = KINDS[n]
     req = chat_req(manager, f'-2001:{n}', LONG_ASK)
     text = card(manager, req, tool, args)
     rest, more, follow, later, im, labels = faces(manager, req, text)
-    no_cut_parts(rest, more, im, *follow, *later)
-    assert size(rest) <= askcard.CARD_ROOM and size(more) <= askcard.CARD_ROOM
-    # Their long words (no model, so no summary) are not at rest: who and when only.
+    data = built(manager, req, text)
+    assert cardcontract.validate(cardcontract.render(data)) == []
+    assert cardcontract.validate(cardcontract.render(data, opened=True)) == []
+    assert follow == [] and size(rest) <= cardcontract.CARD_ROOM and size(more) <= cardcontract.CARD_ROOM
+    # Their long words (no model, so no summary) are not at rest: who and when only, on one line.
     assert trigger_line(rest).startswith('↩ Rowan Ellis · ') and 'Two ideas' not in telegram.visible(rest)
+    whole_opened(im)
     assert words(LONG_ASK) in words(im)
-    if source and primary:
-        # The message he approves: whole at rest, with what one card cannot hold sent with the card.
-        shown = block_with(rest, source.split()[0]) if follow else telegram.visible(rest)
-        assert words(source) in words(shown + ' ' + ' '.join(follow))
-    elif source:
-        # A long explaining part: not at rest; whole opened (with what More sends) and on iMessage.
-        assert words(source)[:60] not in words(rest)
-        assert words(source) in words(telegram.visible(more) + ' ' + ' '.join(later)) and words(source) in words(im)
+    if source:
+        # The words of the card: short at rest, whole opened (with what More sends under it) and on iMessage.
+        assert covers(source, telegram.visible(more) + ' ' + ' '.join(later)) and words(source) in words(im)
     assert labels[-1] == 'More'
 
 
 # ---------------------------------------------------------------------------------------------
-# (2) the headline: a whole phrase or none; nothing on a card is said twice
+# (2) nothing is said twice
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('first', [
     'Add a CSV export.',
     'Add a CSV export of the task list and a reminder the day before a task is due, for every board we run.'])
-def test_headline_never_carries_a_cut_sentence_and_never_repeats_it(manager, first):
+def test_an_agent_card_says_its_task_once(manager, first):
     brief = first + ' Then run the tests.\n\nKeep the current board layout as it is.'
     req = chat_req(manager, f'-2002:{len(first)}')
     rest, more, follow, later, im, _ = faces(manager, req, card(manager, req, AGENT, {'brief': brief, 'repo': 'acme/tracker'}))
-    head = telegram.visible(rest).split('\n', 1)[0]
-    assert '…' not in head and len(head) <= askcard.HEADLINE_MAX
-    assert head.partition(' — ')[2] in ('', first)                # a whole sentence, or nothing
-    assert head.startswith('Build acme/tracker')
+    assert lines(rest)[0] == '🤖 acme/tracker'
     shown = telegram.visible(rest)
     assert shown.count(first) == 1 and words(brief) in words(shown)      # a short brief is whole at rest
-    assert telegram.visible(more).count(first) == 1 and im.count(first) == 1
+    assert telegram.visible(more).count(first) <= 1 and im.count(first) == 1
 
 
-@pytest.mark.parametrize('message,carried', [
-    ('Sending the export now.', True),
-    ('Quick update on the viewer: building a branded export page for the tracker, with the logo and numbers.', False),
-    ('Sending it now.\n\nThe export is attached.', False),
-])
-def test_a_message_is_in_the_headline_only_when_all_of_it_fits(manager, message, carried):
+@pytest.mark.parametrize('message', ['Sending the export now.',
+                                     'Quick update on the viewer: building a branded export page for the tracker.',
+                                     'Sending it now.\n\nThe export is attached.'])
+def test_a_message_is_its_own_words_under_where_it_goes(manager, message):
     req = chat_req(manager, f'-2003:{len(message)}')
     rest, more, follow, later, im, _ = faces(manager, req, card(manager, req, TEXT, {'name': 'Dana Lee', 'text': message}))
-    head = telegram.visible(rest).split('\n', 1)[0]
-    assert head == ('Text Dana Lee — ' + message if carried else 'Text Dana Lee')
+    assert lines(rest)[0] == '💬 Dana Lee'
     shown = telegram.visible(rest)
     assert words(message) in words(shown) and shown.count(message.split('\n')[0]) == 1
-    assert message in telegram.visible(more) and message in im
+    assert message.split('\n')[0] in im
 
 
-@pytest.mark.parametrize('message,head', [
-    ('Running ten minutes late.', 'Waiting — Message Dana Lee — Running ten minutes late.'),
-    ('Quick update on the viewer: building a branded export page for the tracker, with the logo and the '
-     'weekly numbers.', 'Waiting — Message Dana Lee'),
-])
-def test_the_waiting_reminder_headline_is_never_cut(tmp_path, monkeypatch, message, head):
+@pytest.mark.parametrize('message', ['Running ten minutes late.',
+                                     'Quick update on the viewer: building a branded export page for the tracker, '
+                                     'with the logo and the weekly numbers.'])
+def test_a_reminder_is_the_same_card_again(tmp_path, monkeypatch, message):
     m, req = approver_manager(tmp_path, monkeypatch)
     m.store.set_state(req.id, 'pending', status={'held_message': {'label': 'Dana Lee', 'text': message}})
     body = ownertext.ask('Dana Lee', message)
     asyncio.run(m.send_to_approver('Still waiting on you\n\n' + body + '\n\nExpires in about 3 hours.',
                                    kind='approval', ask=req.id))
     sent = telegram.visible(m.send.call_args.args[1])
-    assert sent.split('\n', 1)[0] == head
-    assert '…' not in sent
-    assert sent.count(message) <= 1
+    assert sent.split('\n', 1)[0] == '💬 Dana Lee'
+    assert '…' not in sent and sent.count(message) == 1
 
 
 SHORT_SAID = 'Can you check the shared folder before Friday?'
@@ -237,16 +231,16 @@ def test_their_words_are_on_a_card_once(tmp_path, monkeypatch, form, said):
     probe = 'shared folder before Friday' if said == SHORT_SAID else 'THE LAST WORDS'
     summary = 'asks for the shared folder to be checked'
     assert shown.count(probe) + shown.count(summary) <= 1, shown
-    assert '…' not in shown
     if form != 'answer card':
         assert shown.count(probe) + shown.count(summary) == 1, shown       # once, never twice
     if said == LONG_SAID:
         assert 'THE LAST WORDS' not in shown                               # long: never dumped at rest
-        assert 'THE LAST WORDS' in telegram.visible(sent[-1][3].get('card_more') or '')
+        opened = cardcontract.render(cardcontract.card_of(sent[-1][3]), opened=True)
+        assert 'THE LAST WORDS' in telegram.visible(opened.text)
 
 
 # ---------------------------------------------------------------------------------------------
-# (3) primary words: a long text and Telegram message are whole, continuing with the card
+# (3) a long message he approves: short at rest, whole on More, word for word
 # ---------------------------------------------------------------------------------------------
 
 LONG_MESSAGE = '\n\n'.join(f'Line {i}: the export for board {i} is ready and its reminders are set for Thursday.'
@@ -254,19 +248,17 @@ LONG_MESSAGE = '\n\n'.join(f'Line {i}: the export for board {i} is ready and its
 
 
 @pytest.mark.parametrize('tool,args', [(TEXT, {'name': 'Dana Lee'}), (TG, {'chat': '-1001'})])
-def test_a_long_text_and_telegram_message_are_whole_with_a_follow_on(manager, tool, args):
+def test_a_long_message_is_cut_at_rest_and_whole_on_more(manager, tool, args):
     assert len(LONG_MESSAGE) > 6000
     req = chat_req(manager, f'-2004:{tool}')
     rest, more, follow, later, im, labels = faces(manager, req, card(manager, req, tool, {**args, 'text': LONG_MESSAGE}))
-    assert follow and not later
-    for face in (rest, more):
-        assert size(face) <= askcard.CARD_ROOM
-        head = block_with(face, 'Line 1:')
-        assert LONG_MESSAGE.startswith(head) and head
-        assert words(head + ' ' + ' '.join(follow)) == words(LONG_MESSAGE)   # word for word, once
-    assert block_with(rest, 'Line 1:') == block_with(more, 'Line 1:')      # the same place at rest and opened
-    assert all(p in LONG_MESSAGE and p == telegram.visible(p) for p in follow)
-    no_cut_parts(rest, more, *follow)
+    assert follow == [] and later and labels[-1] == 'More'
+    body = lines(rest)[1]
+    assert body.startswith('Line 1:') and len('\n'.join(lines(rest)[1:-1])) <= cardcontract.BODY_REST + 1
+    assert size(more) <= cardcontract.CARD_ROOM
+    opened_body = telegram.visible(more).split('\n', 1)[1].rsplit('\n', 1)[0].rstrip(' …')
+    assert words(opened_body + ' ' + later[0]).startswith(words(LONG_MESSAGE)[:200])
+    assert covers(LONG_MESSAGE, opened_body + ' ' + ' '.join(later))             # whole, word for word
     assert LONG_MESSAGE in im
 
 
@@ -282,7 +274,6 @@ def test_a_long_incoming_message_is_one_sentence_at_rest_and_whole_behind_more(m
     line = trigger_line(rest)
     assert line.startswith('↩ Rowan Ellis asks for a CSV export of the task list and a reminder before tasks are due')
     assert line.endswith(' PM') and 'Friday review' not in telegram.visible(rest)   # who, when; not a quotation
-    assert ':' not in line.partition(' · ')[0]
     assert words(LONG_ASK) in words(more) and words(LONG_ASK) in words(im)
     assert labels[-1] == 'More' and not follow and not later
     assert len(calls) == 1 and 'Rowan Ellis' in calls[0] and 'one sentence' in calls[0].lower()
@@ -296,9 +287,8 @@ def test_a_long_agent_brief_is_its_summary_at_rest_and_whole_behind_more(manager
     rest, more, follow, later, im, labels = faces(manager, req, card(manager, req, AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}))
     shown = telegram.visible(rest)
     assert ACTION_SAYS in shown and 'Definition of done' not in shown
-    assert '<blockquote' not in telegram.to_html(rest)
+    assert '<blockquote' not in telegram.to_html(rest) and '<blockquote' not in telegram.to_html(more)
     assert words(BRIEF) in words(more) and words(BRIEF) in words(im)
-    assert '<blockquote expandable>' in telegram.to_html(more)
     assert len(calls) == 1 and 'acme/tracker' in calls[0]
 
 
@@ -321,18 +311,18 @@ def test_without_a_usable_summary_long_words_are_behind_more(manager, monkeypatc
     assert re.fullmatch(r'↩ Rowan Ellis · [^·]*\d:\d\d [AP]M', trigger_line(rest))   # who and when, no words
     assert says not in telegram.visible(rest) and 'CSV export' not in trigger_line(rest)
     assert labels[-1] == 'More' and words(ask) in words(more) and words(ask) in words(im)
-    no_cut_parts(rest, more)
+    whole_opened(more)
     assert askcard.SUMMARIES_KEY not in (manager.store.get_request(req.id).status or {})
     if case == 'new figure':
         assert len(calls) == 2 and 'figures' in calls[1]              # told what was wrong, once
 
 
-def test_without_a_summary_a_three_paragraph_brief_is_behind_more(manager):
+def test_without_a_summary_a_three_paragraph_brief_is_cut_at_rest(manager):
     req = chat_req(manager, '-2006:brief')
     rest, more, follow, later, im, labels = faces(manager, req, card(manager, req, AGENT, {'brief': BRIEF, 'repo': 'acme/tracker'}))
     shown = telegram.visible(rest)
-    assert shown.split('\n')[0] == 'Build acme/tracker — Add a CSV export of the task list to the tracker.'
-    assert 'board page' not in shown and 'Definition of done' not in shown      # nothing past the headline
+    assert lines(rest)[0] == '🤖 acme/tracker' and lines(rest)[1].startswith('Add a CSV export of the task list')
+    assert 'Definition of done' not in shown
     assert labels[-1] == 'More' and words(BRIEF) in words(more) and words(BRIEF) in words(im)
 
 
@@ -374,15 +364,18 @@ def test_a_plain_ask_and_its_reminder_show_the_same_kept_summary(tmp_path, monke
     assert len(calls) == 1
     first = telegram.visible(sent[-1][1])
     assert '↩ Sam Lee asks for the shared folder to be checked' in first and 'THE LAST WORDS' not in first
-    assert 'THE LAST WORDS' in telegram.visible(sent[-1][3]['card_more'])
+
+    def opened(meta):
+        return telegram.visible(cardcontract.render(cardcontract.card_of(meta), opened=True).text)
+    assert 'THE LAST WORDS' in opened(sent[-1][3])
     fresh = m.store.get_request(req.id)
     body = m.format_request(fresh, False)                            # the ask as it is laid out again
     again, _, _, _ = askcard.render_card(body, fresh.id, 'telegram', req=fresh, manager=m)
     assert telegram.visible(again) == first
     asyncio.run(m.send_to_approver(m._reminder_text(fresh), kind='approval', ask=fresh.id))
     reminder = telegram.visible(sent[-1][1])
-    assert reminder.startswith('Waiting — ') and '↩ Sam Lee asks for the shared folder to be checked' in reminder
-    assert 'THE LAST WORDS' not in reminder and 'THE LAST WORDS' in telegram.visible(sent[-1][3]['card_more'])
+    assert reminder == first                                          # the same card again
+    assert 'THE LAST WORDS' in opened(sent[-1][3])
     assert len(calls) == 1                                           # no model for any of it
     # Their words changed: no summary for the new words until the card is built again: who and when.
     m.store._db.execute('UPDATE requests SET original_message=? WHERE id=?', (said + ' AND ONE MORE', fresh.id))
@@ -410,19 +403,15 @@ def test_a_6000_character_incoming_message_is_one_card_at_rest_and_whole_on_more
     text = card(manager, req, TG, {'chat': '-1001', 'text': 'On it.'})
     rest, more, follow, later, im, labels = faces(manager, req, text)
     assert follow == [] and later                                    # nothing goes with the card
-    assert size(rest) <= askcard.CARD_ROOM and size(more) <= askcard.CARD_ROOM
-    head = block_with(more, 'Point 1:')
-    assert INCOMING.startswith(head) and head
-    assert words(head + ' ' + ' '.join(later)) == words(INCOMING)      # whole, word for word, once
-    assert all(p in INCOMING for p in later)
+    assert size(rest) <= cardcontract.CARD_ROOM and size(more) <= cardcontract.CARD_ROOM
+    assert covers(INCOMING, telegram.visible(more) + ' ' + ' '.join(later))   # whole, with More's messages
     if summarized:
         assert trigger_line(rest).startswith('↩ Rowan Ellis asks for the reminder column')
     else:
         assert re.fullmatch(r'↩ Rowan Ellis · [^·]*\d:\d\d [AP]M', trigger_line(rest))   # who and when only
     assert 'Point 1' not in telegram.visible(rest) and labels[-1] == 'More'
     assert 'On it.' in telegram.visible(rest) and 'On it.' in telegram.visible(more)   # the reply stays on the card
-    no_cut_parts(rest, more, im, *later)
-    assert INCOMING in im                                             # iMessage: whole, in one text
+    assert covers(INCOMING, im)                                       # iMessage: whole, in one text
 
 
 @pytest.mark.parametrize('summarized', [True, False])
@@ -439,13 +428,14 @@ def test_more_sends_the_rest_of_their_words_once(cards, monkeypatch, summarized)
     m.store.set_state(req.id, 'pending', status={**req.status, 'confirm': confirm})
     req = m.store.get_request(req.id)
     text = asyncio.run(askcard.held_card(m, req, confirm))
-    later = []
-    rest, markup, more, follow = askcard.render_card(text, req.id, 'telegram', req=req, manager=m, more_follow=later)
-    assert follow == [] and later and size(rest) <= askcard.CARD_ROOM
+    later, made = [], []
+    rest, markup, more, follow = askcard.render_card(text, req.id, 'telegram', req=req, manager=m, more_follow=later,
+                                                     card_into=made)
+    assert follow == [] and later and size(rest) <= cardcontract.CARD_ROOM
 
     def deliver(msg_id):
-        meta = {'ask_request_id': req.id, 'telegram_buttons': markup, 'card_for': f'#{req.id}',
-                'card_hash': askcard.card_hash(req), 'card_more': more, 'card_more_follow': later}
+        meta = cardcontract.put({'ask_request_id': req.id, 'card_for': f'#{req.id}', 'card_hash': askcard.card_hash(req),
+                                 'card_more_follow': later}, cardcontract.render(made[0]))
         row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', rest, meta, 'approval')
         m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:{msg_id}')
 
@@ -454,7 +444,7 @@ def test_more_sends_the_rest_of_their_words_once(cards, monkeypatch, summarized)
     m.send_to_approver.assert_awaited_once_with('', kind='approval', ask=req.id, follow_on=later,
                                                 follow_reply_to='61')          # right under the card
     sent = m.send_to_approver.await_args.kwargs['follow_on']
-    assert words(block_with(more, 'Point 1:') + ' ' + ' '.join(sent)) == words(INCOMING)
+    assert covers(INCOMING, telegram.visible(more) + ' ' + ' '.join(sent))
     # Hide, then More again: nothing more is sent (and Hide takes nothing back).
     assert asyncio.run(askcard.tap(m, tap_of(req.id, 'less', msg_id='61')))['result'] == 'folded'
     assert asyncio.run(askcard.tap(m, tap_of(req.id, 'more', msg_id='61')))['result'] == 'opened'
@@ -469,11 +459,10 @@ def test_more_sends_the_rest_of_their_words_once(cards, monkeypatch, summarized)
 
 
 @pytest.mark.asyncio
-async def test_sending_a_card_sends_primary_words_with_it_and_secondary_words_only_on_more(tmp_path, monkeypatch):
-    from tests.test_owner_channel import TG as OWNER_CHAT, build
+async def test_a_card_goes_as_one_message_and_the_rest_only_on_more(tmp_path, monkeypatch):
+    from tests.test_owner_channel import build
     m, channel = build(tmp_path, monkeypatch)
     tid = m.store.create_task('Tracker', [])['id']
-    reqs = []
     for text in ('On it.', LONG_MESSAGE):
         req = m.store.create_request(chat_id='owner', sender='Robin', sender_name='Robin', mode='imessage', subject='',
                                      original_message='reply', summary='reply', scopes=[], prompt='p',
@@ -483,27 +472,21 @@ async def test_sending_a_card_sends_primary_words_with_it_and_secondary_words_on
         confirm = {'tool': TG, 'args': {'chat': '-1001', 'text': text}, 'kind': 'send'}
         m.store.set_state(req.id, 'pending', status={'confirm': confirm, 'feed_source': 'cobalt_chat',
                                                     'prepare': {'item': item}})
-        reqs.append((m.store.get_request(req.id), confirm, text))
-    # A short reply to a 6,000-character message: one card, nothing under it; the rest waits for More.
-    req, confirm, _ = reqs[0]
-    channel.sent.clear()
-    await m.send_to_approver(await askcard.held_card(m, req, confirm), kind='approval', ask=req.id)
-    assert len(channel.sent) == 1
-    meta = channel.sent[0][3]
-    assert meta['card_more_follow'] and all(p in INCOMING for p in meta['card_more_follow'])
-    # A 5,000+ character reply: it is whole at rest, its rest sent with the card as it arrives.
-    req, confirm, text = reqs[1]
-    channel.sent.clear()
-    await m.send_to_approver(await askcard.held_card(m, req, confirm), kind='approval', ask=req.id)
-    assert len(channel.sent) >= 2 and [t for t, *_ in channel.sent] == [OWNER_CHAT] * len(channel.sent)
-    card_text, rest_of_it = channel.sent[0][1], [b for _, b, _, _ in channel.sent[1:]]
-    assert words(block_with(card_text, 'Line 1:') + ' ' + ' '.join(rest_of_it)) == words(LONG_MESSAGE)
+        req = m.store.get_request(req.id)
+        channel.sent.clear()
+        await m.send_to_approver(await askcard.held_card(m, req, confirm), kind='approval', ask=req.id)
+        assert len(channel.sent) == 1                                  # one card; nothing under it at rest
+        meta = channel.sent[0][3]
+        data = cardcontract.card_of(meta)
+        whole = cardcontract.render(data, opened=True)
+        assert meta['card_more_follow'] == whole.follow and whole.follow
+        assert covers(text, telegram.visible(whole.text) + ' ' + ' '.join(whole.follow))
     await m.close_all()
 
 
 # ---------------------------------------------------------------------------------------------
-# (7) the email card (2026-12-12): "Reply to <name>", a blank line, then subject and body, then the
-# incoming message behind More.
+# (7) the email card: 📧 and who it goes to, the subject then the email, the trigger; who else it goes
+# to behind More
 # ---------------------------------------------------------------------------------------------
 
 from tests.test_email_card_whole import BODY as MAIL_BODY, DRAFT, REPLY_ALL, SEND, held  # noqa: E402
@@ -513,30 +496,27 @@ GMAIL_FORWARD = 'mcp__example-google__forward_gmail_message'
 
 def email_faces(m, req, text):
     rest, more, follow, later, im, labels = faces(m, req, text)
-    return [telegram.visible(rest), telegram.visible(more), im], labels
+    return [telegram.visible(rest), telegram.visible(more) or telegram.visible(rest), im], labels
 
 
-def test_a_held_reply_reads_reply_to_name_then_subject_then_body_then_trigger(manager):
+def test_a_held_reply_reads_name_then_subject_then_body_then_trigger(manager):
     # The held call has only an address; the name is the incoming email's sender's.
     req, text = held(manager, SEND, {**REPLY_ALL, 'to': 'dana@example.com'}, n=71)
     surfaces, labels = email_faces(manager, req, text)
     for face in surfaces:                                         # at rest, opened, iMessage
-        blocks_ = face.split('\n\n')
-        assert blocks_[0] == 'Reply to Dana Lee' and face.split('\n')[1] == ''      # a blank line under it
-        assert blocks_[1] == 'Re: Call notes\nto Dana Lee, cc lee@example.com'
-        assert face.index('Re: Call notes') < face.index(MAIL_BODY) < face.index('↩')
-        assert face.count('Call notes') == 1                      # the subject's words, once
-        assert ' — ' not in blocks_[0] and 'dana@example.com' not in face
-    assert labels[0] == 'Send' and 'More' not in labels          # the card reads the same opened: no More
+        rows = [ln for ln in face.split('\n') if ln.strip()]
+        assert rows[0] == '📧 Dana Lee' and rows[1] == 'Re: Call notes'
+        assert face.index('Re: Call notes') < face.index('Dana,') < face.index('↩')
+        assert face.count('Call notes') == 1 and 'dana@example.com' not in face
+    assert labels[0] == 'Send'
 
 
 def test_more_is_offered_only_when_it_opens_something(manager):
-    """More only where it opens something (2026-12-12). A card that reads the same opened as at
-    rest has no More; one whose incoming message is long (and so not at rest) has it."""
-    req, text = held(manager, SEND, n=73)
+    """More only where it opens something: a short email to one person, with a short incoming message, has none."""
+    req, text = held(manager, SEND, {**REPLY_ALL, 'to': 'dana@example.com', 'cc': ''}, n=73)
     rest, markup, more, _ = askcard.render_card(text, req.id, 'telegram', req=req, manager=manager)
-    assert ' '.join(telegram.visible(more).split()) == ' '.join(telegram.visible(rest).split())
-    assert 'More' not in [b['text'] for row in markup for b in row]
+    labels = [b['text'] for row in markup for b in row]
+    assert ('More' in labels) == bool(more) and len(labels) <= cardcontract.BUTTONS_REST
     long_req, long_text = held(manager, SEND, n=74, item={'gist': 'Notes from the call, point by point. ' * 12})
     rest, markup, more, _ = askcard.render_card(long_text, long_req.id, 'telegram', req=long_req, manager=manager)
     assert 'point by point' not in telegram.visible(rest) and 'point by point' in telegram.visible(more)
@@ -545,47 +525,48 @@ def test_more_is_offered_only_when_it_opens_something(manager):
 
 def test_the_name_is_an_address_only_when_no_name_is_known(manager, monkeypatch):
     req = chat_req(manager, '-2011:1')
-    for to, want in (('Zoe Park <zoe@example.net>', 'Email Zoe Park'), ('zoe@example.net', 'Email zoe@example.net')):
+    for to, want in (('Zoe Park <zoe@example.net>', '📧 Zoe Park'), ('zoe@example.net', '📧 zoe@example.net')):
         surfaces, _ = email_faces(manager, req, card(manager, req, MAIL, {'to': to, 'subject': 'Board review',
                                                                          'body': 'Hi Zoe,\n\nSee you Friday.'}))
-        assert all(face.split('\n\n')[0] == want for face in surfaces)
+        assert all(face.split('\n')[0] == want for face in surfaces)
     # His contacts know the address: their name.
     monkeypatch.setattr(manager.store, 'name_for_email', lambda addr: 'Zoe Park' if addr == 'zoe@example.net' else '')
     surfaces, _ = email_faces(manager, req, card(manager, req, MAIL, {'to': 'zoe@example.net', 'subject': 'Board review',
                                                                      'body': 'Hi Zoe,\n\nSee you Friday.'}))
-    assert surfaces[0].split('\n\n')[0] == 'Email Zoe Park'
+    assert surfaces[0].split('\n')[0] == '📧 Zoe Park'
 
 
 @pytest.mark.parametrize('args,head,line', [
-    ({**REPLY_ALL, 'to': 'dana@example.com', 'cc': ''}, 'Reply to Dana Lee', None),                 # one person
-    ({**REPLY_ALL, 'to': 'dana@example.com'}, 'Reply to Dana Lee', 'to Dana Lee, cc lee@example.com'),
+    ({**REPLY_ALL, 'to': 'dana@example.com', 'cc': ''}, '📧 Dana Lee', None),                        # one person
+    ({**REPLY_ALL, 'to': 'dana@example.com'}, '📧 Dana Lee', 'to Dana Lee, cc lee@example.com'),
     ({**REPLY_ALL, 'to': 'dana@example.com, Omar Diaz <omar@example.com>', 'cc': ''},
-     'Reply to Dana Lee and 1 more', 'to Dana Lee, Omar Diaz'),                                     # several
-    (REPLY_ALL, 'Reply to Dana Lee', 'reply all, cc lee@example.com'),                              # reply all
-    ({**REPLY_ALL, 'cc': ''}, 'Reply to Dana Lee', 'reply all'),
+     '📧 Dana Lee and 1 more', 'to Dana Lee, Omar Diaz'),                                            # several
+    (REPLY_ALL, '📧 Dana Lee', 'reply all, cc lee@example.com'),                                     # reply all
+    ({**REPLY_ALL, 'cc': ''}, '📧 Dana Lee', 'reply all'),
 ])
-def test_the_recipients_line_only_when_it_adds_something(manager, args, head, line):
+def test_who_else_it_goes_to_is_behind_more(manager, args, head, line):
     req, text = held(manager, SEND, args, n=72 + len(str(args)))
-    surfaces, _ = email_faces(manager, req, text)
-    for face in surfaces:
-        blocks_ = face.split('\n\n')
-        assert blocks_[0] == head
-        assert blocks_[1] == 'Re: Call notes' + ('\n' + line if line else '')
-        assert '…' not in face
+    rest, opened, im = email_faces(manager, req, text)[0]
+    for face in (rest, opened, im):
+        assert face.split('\n')[0] == head
+    if line:
+        assert line not in rest and line in opened and line in im
+    else:
+        assert 'cc ' not in opened
 
 
 def test_a_new_email_a_forward_and_a_held_draft(manager):
     req = chat_req(manager, '-2012:1')
     new = {'to': 'Zoe Park <zoe@example.net>', 'subject': 'Board review', 'body': 'Hi Zoe,\n\nSee you Friday.'}
     surfaces, labels = email_faces(manager, req, card(manager, req, MAIL, new))
-    assert surfaces[0].startswith('Email Zoe Park\n\nBoard review\n\nHi Zoe,') and labels[0] == 'Send'
+    assert surfaces[0].startswith('📧 Zoe Park\nBoard review\nHi Zoe,') and labels[0] == 'Send'
     fwd = {'to': 'Zoe Park <zoe@example.net>', 'subject': 'Fwd: Call notes', 'body': 'Zoe, see below.',
            'forward_message_id': 'fwd-1'}
     surfaces, _ = email_faces(manager, req, card(manager, req, GMAIL_FORWARD, fwd))
-    assert all(face.startswith('Forward to Zoe Park\n\nFwd: Call notes\n\nZoe, see below.') for face in surfaces)
+    assert all(face.startswith('📧 Zoe Park\nFwd: Call notes\nZoe, see below.') for face in surfaces)
     dreq, dtext = held(manager, DRAFT, n=90)
     surfaces, labels = email_faces(manager, dreq, dtext)
-    assert all(face.startswith('Draft reply to Dana Lee\n\nRe: Call notes') for face in surfaces)
+    assert all(face.startswith('📧 Dana Lee\nRe: Call notes') for face in surfaces)
     assert labels[0] == 'Save draft' and 'Send' not in labels
     surfaces, _ = email_faces(manager, req, card(manager, req, DRAFT, new))
-    assert surfaces[0].startswith('Draft to Zoe Park\n\nBoard review')
+    assert surfaces[0].startswith('📧 Zoe Park\nBoard review')

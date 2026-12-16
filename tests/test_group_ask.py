@@ -90,7 +90,7 @@ def taps(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit(chat, mid, text, buttons=None, html=False):
+    async def edit(chat, mid, text, buttons=None, html=False, **kw):
         edits.append((str(chat), str(mid), text))
 
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)

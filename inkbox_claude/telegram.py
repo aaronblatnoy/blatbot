@@ -187,14 +187,19 @@ _HIDDEN = ""
 # marked only so the card keeps them whole (never cut, never split into parts, never folded away).
 EMAIL = ("\ue00b", "\ue00c")
 _HIDDEN = _HIDDEN + EMAIL[0] + EMAIL[1]
+# Where a card handed on as data begins and ends (gate/cardcontract.py pack): never shown.
+_HIDDEN = _HIDDEN + "\ue0f1\ue0f2"
 _TAGS = {BOLD[0]: "<b>", BOLD[1]: "</b>", ITALIC[0]: "<i>", ITALIC[1]: "</i>",
          BLOCK[0]: "<blockquote>", BLOCK[1]: "</blockquote>",
          QUOTE_START: "<blockquote expandable>", QUOTE_END: "</blockquote>"}
 
 
+_PACKED_RE = re.compile("\ue0f1[^\ue0f2]*\ue0f2")   # a card handed on as data (gate/cardcontract.py)
+
+
 def is_card(text: Any) -> bool:
     """Whether a text carries an ask card's markup (it then goes out as HTML)."""
-    return any(c in str(text or "") for c in CARD_MARKS)
+    return any(c in str(text or "") for c in CARD_MARKS + "\ue0f1")
 
 
 def to_html(text: str) -> str:
@@ -202,7 +207,7 @@ def to_html(text: str) -> str:
     escaped, so no word in it (a draft, someone's message) can change how the card looks."""
     import html as _html
     out = []
-    for piece in re.split("([-])", str(text or "")):
+    for piece in re.split("([-])", _PACKED_RE.sub("", str(text or ""))):
         if piece in _TAGS:
             out.append(_TAGS[piece])
         elif piece:
@@ -215,8 +220,9 @@ def _u16(text: str) -> int:
 
 
 def visible(text: str) -> str:
-    """The text as it reads, without the quote markers or a card's markup."""
-    text = str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+    """The text as it reads, without the quote markers or a card's markup (a card handed on as data,
+    gate/cardcontract.py pack, reads as its own words)."""
+    text = _PACKED_RE.sub("", str(text or "")).replace(QUOTE_START, "").replace(QUOTE_END, "")
     if any(c in text for c in CARD_MARKS + _HIDDEN[1:]):
         text = text.translate({ord(c): None for c in CARD_MARKS + _HIDDEN[1:]})
     return text
@@ -294,14 +300,24 @@ def chunks(text: str, markdown: bool = False) -> list:
     return out
 
 
+def _gate(method: str, text: Any, buttons: Any, card: Any, opened: Optional[bool], *,
+          text_given: bool = True) -> Tuple[str, Optional[list]]:
+    """Every send and every edit passes here: a message with buttons or card marks goes only as the card
+    contract renders it (gate/cardcontract.py), whoever built it."""
+    from .gate import cardcontract
+    return cardcontract.gate(text, buttons, card=card, opened=opened, method=method, text_given=text_given)
+
+
 async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, *,
                        silent: bool = False, html: bool = False, reply_to: Optional[str] = None,
-                       markdown: bool = True) -> Optional[str]:
+                       markdown: bool = True, card: Any = None, opened: Optional[bool] = None) -> Optional[str]:
     """One message to a chat, split at Telegram's length cap on line breaks. Returns the
     message id of its first part (kept on the outbox row, so a reply to it can be traced).
     With `buttons` (rows of {"text", "callback_data"}), they go under the last part, and
     that part's id is returned instead: it is the card a tap and an edit refer to. A silent
-    message arrives without a sound (a low-importance notice)."""
+    message arrives without a sound (a low-importance notice). A card (`card`: its data) goes only as the
+    card contract renders it (gate/cardcontract.py)."""
+    text, buttons = _gate("sendMessage", text, buttons, card, opened)
     parts = chunks(text, markdown=markdown)
     if not parts:
         return None
@@ -360,11 +376,12 @@ def _html_entities(text: str) -> Tuple[str, list]:
 
 
 async def edit_message(chat_id: str, message_id: str, text: str, buttons: Optional[list] = None, *,
-                       html: bool = False) -> None:
+                       html: bool = False, card: Any = None, opened: Optional[bool] = None) -> None:
     """Replace one message's text. Without `buttons` its buttons are dropped (a card that has been
     answered); with them they are replaced (a card opened or folded by its Details button). A
     quoted block in it stays an expandable quote, cut further if the outcome line needs the room.
     An ask card is edited as HTML (its outcome line appended to it is escaped like the rest)."""
+    text, buttons = _gate("editMessageText", text, buttons, card, opened)
     if is_card(text):
         payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": to_html(text),
                    "parse_mode": "HTML", "disable_web_page_preview": True,
@@ -389,8 +406,9 @@ async def edit_message(chat_id: str, message_id: str, text: str, buttons: Option
             raise
 
 
-async def edit_buttons(chat_id: str, message_id: str, buttons: Optional[list]) -> None:
+async def edit_buttons(chat_id: str, message_id: str, buttons: Optional[list], *, card: Any = None) -> None:
     """Replace only the buttons under one message (a photo's caption is left exactly as it is)."""
+    _, buttons = _gate("editMessageReplyMarkup", "", buttons, card, None, text_given=False)
     try:
         await _call("editMessageReplyMarkup", {"chat_id": str(chat_id), "message_id": int(message_id),
                                                "reply_markup": {"inline_keyboard": buttons or []}})
@@ -399,8 +417,10 @@ async def edit_buttons(chat_id: str, message_id: str, buttons: Optional[list]) -
             raise
 
 
-async def edit_caption(chat_id: str, message_id: str, caption: str, buttons: Optional[list] = None) -> None:
+async def edit_caption(chat_id: str, message_id: str, caption: str, buttons: Optional[list] = None, *,
+                       card: Any = None) -> None:
     """Replace a photo's or clip's caption (and its buttons: none when `buttons` is empty)."""
+    caption, buttons = _gate("editMessageCaption", caption, buttons, card, None)
     payload = {"chat_id": str(chat_id), "message_id": int(message_id), "caption": cut_words(caption, CAPTION_MAX),
                "reply_markup": {"inline_keyboard": buttons or []}}
     try:
@@ -510,7 +530,8 @@ def _document_name(p: Any, caption: str = "") -> str:
     return p.name
 
 
-async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
+async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None, *,
+                     card: Any = None) -> Optional[int]:
     """One local image as a Telegram photo (one outside Telegram's photo limits is fitted onto a canvas first,
     fitted_photo; a picture never goes as a file to download).
     With `buttons` (rows of {"text", "callback_data"}) they go under the photo itself.
@@ -518,6 +539,8 @@ async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Option
     from pathlib import Path as _P
     p = _P(path)
     after = ""
+    if buttons or card is not None:
+        caption, buttons = _gate("sendPhoto", caption, buttons, card, None)
     if caption:
         from .gate import replystyle
         if len(replystyle.plain(caption)) > CAPTION_MAX:
@@ -962,9 +985,12 @@ def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "chat_title": str(chat.get("title") or "")}
 
 
-async def send_video(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
+async def send_video(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None, *,
+                     card: Any = None) -> Optional[int]:
     """Send a local MP4 as playable video, never as a generic document. With `buttons` they go under it."""
     from pathlib import Path
+    if buttons or card is not None:
+        caption, buttons = _gate("sendVideo", caption, buttons, card, None)
     shadowed = {"chat_id": str(chat_id), "path": str(path), "caption": caption}
     if buttons:
         shadowed["reply_markup"] = {"inline_keyboard": buttons}

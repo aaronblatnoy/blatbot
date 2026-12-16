@@ -260,7 +260,7 @@ def kind_of(row: Dict[str, Any], meta: Dict[str, Any], own_chat: bool) -> str:
     if str(row.get("mode") or "") == "email":
         return "email"
     if row.get("kind") == "approval":
-        return "approval card" if meta.get("card_for") or meta.get("telegram_buttons") else "question"
+        return "approval card" if meta.get("card_for") or _keys(meta) else "question"
     if not own_chat:
         return "message to someone"
     if row.get("kind") in ("notice", "proactive"):
@@ -840,3 +840,9 @@ def views(entries: List[Dict[str, Any]], replied: Optional[Dict[str, Any]], *, w
 def for_session(session: Any, *, now: Optional[float] = None) -> str:
     """The whole block for a session (the reply writer's and the run's view)."""
     return views_for_session(session, now=now)[0]
+
+
+def _keys(meta):
+    """The keyboard a stored message carries (gate/cardcontract.py)."""
+    from .cardcontract import keyboard_of
+    return keyboard_of(meta)

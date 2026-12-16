@@ -195,11 +195,19 @@ def test_a_replied_to_clip_reaches_the_forward_handler_as_the_file_with_no_run(t
     assert c_["tool"] == outcomes.SEND_TOOL and c_["args"]["to"] == "Harbor Team Chat"
     assert c_["args"]["text"] == "The checkout flow end to end."    # its own words, unchanged
     assert [f["path"] for f in c_["args"]["files"]] == [str(c)]
-    assert "📎 a1b2c3.mp4" in text and "send this video to harbor team chat" in text
     assert sent[-1][0].startswith("tg:"), [(a, list(mm)) for a, _, _, mm in sent]
+    # Layout A (gate/cardcontract.py): 💬 and the chat, the forwarded words, one 📎 line, one trigger line.
+    from inkbox_claude.gate import cardcontract
+    assert telegram.visible(text).split("\n") == [
+        "💬 Harbor Team Chat", "The checkout flow end to end.", "📎 a1b2c3.mp4",
+        telegram.visible(text).split("\n")[-1]]
+    assert telegram.visible(text).split("\n")[-1].startswith("↩ send this video to harbor team chat · ")
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    assert "Edit" not in labels and "Always allow" not in labels and len(labels) <= 3, labels
-    assert labels[-1] == "More" and "Edit" in [b["text"] for row in meta["card_more_buttons"] for b in row], (labels, meta.get("card_more_buttons"))
+    assert labels == ["Send", "Skip", "More"], labels
+    opened = cardcontract.render(cardcontract.card_of(meta), opened=True)
+    assert "Edit" in [b["text"] for row in opened.keyboard for b in row]
+    assert cardcontract.validate(opened) == [] and cardcontract.check(text, meta["telegram_buttons"],
+                                                                     meta["card"]) == []
     assert meta.get("telegram_reply_to") == "9001"                   # under his own message
 
 

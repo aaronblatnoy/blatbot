@@ -71,7 +71,7 @@ def _taps(monkeypatch):
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit_message(chat_id, message_id, text, buttons=None):
+    async def edit_message(chat_id, message_id, text, buttons=None, **kw):
         edited.append((text, buttons))
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)
     monkeypatch.setattr(telegram, "edit_message", edit_message)
@@ -125,7 +125,7 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     target, text, mode, meta = channel.sent[0]
     lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
     assert lines[0] == f"{REPLY['title']} · {PREP['title']}"
-    assert lines[1] == f"• {REPLY['text']}" and lines[2] == f"• {PREP['text']}"
+    assert lines[1] == REPLY['text'] and lines[2] == PREP['text']          # one line each, no bullets
     labels = [label for label, _ in _buttons(meta)]
     assert labels[-1] == "No" and len(labels) == 3 and all(lbl.startswith("Yes: ") for lbl in labels[:2])
     assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no"]

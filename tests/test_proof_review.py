@@ -198,6 +198,12 @@ def keyboard(env):
 
 def press(env, label, *, keys=None, **who):
     keys = keys or keyboard(env)
+    if keys and isinstance(keys[0], list) and keys[0] and not isinstance(keys[0][0], dict):
+        keys = [b for row in keys for b in row]
+    if keys and not isinstance(keys[0], list):
+        # Buttons as data (proofreview.buttons): as the renderer lays them out (gate/cardcontract.py).
+        from inkbox_claude.gate import cardcontract
+        keys = cardcontract.render(cardcontract.Card(cardcontract.PROOF, buttons=keys)).keyboard
     data = next(b["callback_data"] for r in keys for b in r if b["text"] == label)
     t = {"id": "q1", "data": data, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private", "is_bot": False,
          "message_id": env.message_id, **who}
@@ -463,7 +469,7 @@ def test_the_gateway_sends_the_buttons_on_the_photo_only_when_asked(monkeypatch,
     g._tg_turn, g._tg_answered = {}, {}
     photos, texts = [], []
 
-    async def send_photo(chat, path, caption="", buttons=None):
+    async def send_photo(chat, path, caption="", buttons=None, **kw):
         photos.append((chat, caption, buttons))
         return 41
 

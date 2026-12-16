@@ -557,12 +557,13 @@ async def _post_to_groups(manager: Any, token: str, where: Dict[str, Any], *, te
         target, thread = f"tg:{chat}", f"tg:{chat}"
         base = {"telegram_chat_id": chat, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
                 "proof_about": about, "proof_source": "local", "proof_tick": token, "proof_posting": n}
-        keyboard = proofreview.buttons(token, {"status": "open"})
+        from . import cardcontract
+        keyboard = cardcontract.put({}, cardcontract.render(proofreview.card(token, {"status": "open"})))
         shot: List[str] = []
         try:
             if pictures is None:
                 meta = dict(base, **{"generated_images" if kind == "photo" else "generated_videos": [kept],
-                                     "photo_caption": True, "proof_kind": kind, "telegram_buttons": keyboard,
+                                     "photo_caption": True, "proof_kind": kind, **keyboard,
                                      "photo_buttons": True})
                 media = True
             else:
@@ -571,7 +572,7 @@ async def _post_to_groups(manager: Any, token: str, where: Dict[str, Any], *, te
                     await _send_pictures(manager, target, "telegram", {"telegram_chat_id": chat}, token, about,
                                          batch[start:start + 10], thread=thread, posting=n)
                 shot = [str(pic.get("message_id") or "") for pic in batch]
-                meta = dict(base, telegram_buttons=keyboard, proof_kind="deliverable", proof_part="buttons")
+                meta = dict(base, **keyboard, proof_kind="deliverable", proof_part="buttons")
                 media = False
             result = await manager.send(target, text, "telegram", meta, chat_id=thread, kind="reply",
                                         hold_exempt=True)
@@ -709,7 +710,9 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
                                      source=sender, on_approve=action, on_approve_call=call, live=live, **extra,
                                      **_item_where(where))
-        meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
+        from . import cardcontract
+        cardcontract.put(meta, cardcontract.render(proofreview.card(token, {"status": "open"})))
+        meta.update({"photo_buttons": True,
                      "proof_tick": token})
     try:
         result = await manager.send(target, shown if review else caption, mode, meta, chat_id=OWNER_THREAD,
@@ -919,7 +922,9 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     line = proofreview.caption_line(action, call)
     text = f"{name}\n\n{line}" if line else name
     row_meta = dict(meta)
-    row_meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "_build_proof": True,
+    from . import cardcontract
+    cardcontract.put(row_meta, cardcontract.render(proofreview.card(token, {"status": "open"})))
+    row_meta.update({"_build_proof": True,
                      "_prepared_exact": True, "_reply_shaped": True, "proof_about": about, "proof_source": "local",
                      "proof_kind": "deliverable", "proof_tick": token, "proof_part": "buttons"})
     try:

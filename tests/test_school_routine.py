@@ -127,7 +127,7 @@ def school(tmp_path, monkeypatch):
     store.set_thread(f"tg:{OWNER_TG}", "idle", mode="telegram", meta={"telegram_chat_id": OWNER_TG})
     edits = []
 
-    async def edit_message(chat_id, message_id, text):
+    async def edit_message(chat_id, message_id, text, **kw):
         edits.append(text)
     monkeypatch.setattr(telegram, "edit_message", edit_message)
 
@@ -233,18 +233,15 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     target, text, mode, meta = cards[0]
     from inkbox_claude import telegram
     lines = telegram.visible(text).splitlines()
-    assert mode == "telegram" and lines[0].startswith(f"Submit {QUIZ} for {COURSE}")
-    from inkbox_claude.gate import askcard
-    assert "…" not in telegram.visible(text)
-    assert "1. Which part turns first" in telegram.visible(text)
-    full = telegram.visible(meta["card_more"])
+    # Layout A (gate/cardcontract.py): 🎓 and the course, the work short at rest, every answer whole behind More.
+    assert mode == "telegram" and lines[0].startswith("🎓 ") and COURSE in lines[0]
+    from inkbox_claude.gate import cardcontract
+    full = telegram.visible(cardcontract.render(cardcontract.card_of(meta), opened=True).text)
     assert "1. Which part turns first\n→ The gear\nThe gear meshes with the crank." in full
     assert "→ V = (.5*40+.5*80)/.1 = $600" in full
     labels = [b["text"] for row in meta["telegram_buttons"] for b in row]
-    # Every answer is on the card at rest: opened, it shows nothing more, so it has no More
-    # (the owner's decision, 2026-12-14: More only when expanding adds something).
     assert full.split("\n", 1)[0] == lines[0]
-    assert labels == ["Submit", "Skip", "Edit"]
+    assert labels[:2] == ["Submit", "Skip"] and len(labels) <= 3
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 
@@ -506,9 +503,10 @@ def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap
     text = out[0][1]
     from inkbox_claude import telegram
     text = telegram.visible(text)
-    assert text.startswith(f"Submit {QUIZ} for {COURSE}") and "30 minutes" in text
-    assert "attempt 1 of 2" in out[0][3]["card_more"]
-    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Skip", "Edit", "More"]
+    from inkbox_claude.gate import cardcontract
+    full = telegram.visible(cardcontract.render(cardcontract.card_of(out[0][3]), opened=True).text)
+    assert text.startswith("🎓 ") and "30 minutes" in full and "attempt 1 of 2" in full
+    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Skip", "More"]
 
 
 

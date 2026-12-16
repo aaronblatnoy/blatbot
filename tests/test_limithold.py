@@ -30,6 +30,10 @@ class FakeManager:
             self.store.task_event(tid, kind, text, chat_id=req.chat_id, request_id=req.id, state=state)
 
     async def send_to_approver(self, text, **kw):
+        if kw.get("card_data") is not None:
+            # A card goes as the renderer lays it out (gate/cardcontract.py), as manager.send_to_approver sends it.
+            from inkbox_claude.gate import cardcontract
+            text = cardcontract.render(kw["card_data"]).text
         self.sent.append((text, kw))
 
     async def card_outcome(self, rid, line, **kw):
@@ -72,7 +76,7 @@ def test_a_request_that_meets_the_limit_is_held_not_failed_and_robin_is_told_onc
     text, kw = m.sent[0]
     assert text.startswith("Held till ") and text.endswith("3:10pm — usage limit.")
     assert kw["buttons"] == limithold.buttons()
-    assert kw["buttons"][0][0]["url"] == "https://claude.ai/settings/usage"
+    assert [b.url for b in kw["buttons"] if b.url] == ["https://claude.ai/settings/usage"]
     assert "ask" not in kw, "not an ask: his next message is never read as its answer"
     # nothing at all went to the group's person: the only send is the owner's notice
     assert all("dana" not in t.lower() for t, _ in m.sent)
@@ -132,7 +136,7 @@ class FakeTelegram:
     async def answer_tap(self, tap_id, text=""):
         self.answers.append(text)
 
-    async def edit_message(self, chat_id, message_id, text, buttons=None, html=False):
+    async def edit_message(self, chat_id, message_id, text, buttons=None, html=False, **kw):
         self.edits.append((text, buttons))
 
 

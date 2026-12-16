@@ -7,6 +7,8 @@ import shutil
 import uuid
 from pathlib import Path
 
+from .cardcontract import Button, attach
+
 TOOL = "mcp__host__send_proof"
 RULE = (
     "BUILD PROOF. For a code change or visible build, automatically capture and send the actual result before saying done. "
@@ -110,8 +112,7 @@ def pending(req, store=None) -> tuple[str, dict]:
     return (f"<b>Build proof</b>\n\nThe {what} is still missing.",
             {"_request_id": req.id, "action_request_id": req.id, "proof_capture": True,
              "reply_action": f"Capture and send the missing {what} of {build_name(req, store)}",
-             "telegram_buttons": [[{"text": "Capture proof", "callback_data": "offer:go"},
-                                   {"text": "Not now", "callback_data": "offer:no"}]]})
+             **attach({}, [Button("Capture proof", "offer:go"), Button("Not now", "offer:no")], path="proof:pending")})
 
 
 def check(path: str, *, video: bool = False) -> Path:

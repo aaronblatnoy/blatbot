@@ -222,7 +222,7 @@ async def test_on_telegram_the_answers_and_drop_are_buttons(tmp_path, monkeypatc
     async def answer_tap(cid, text=""):
         said.append(text)
 
-    async def edit_message(chat_id, message_id, text, buttons=None):
+    async def edit_message(chat_id, message_id, text, buttons=None, **kw):
         return None
     monkeypatch.setattr(telegram, "answer_tap", answer_tap)
     monkeypatch.setattr(telegram, "edit_message", edit_message)

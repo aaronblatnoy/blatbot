@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .executor import Executor
 from . import settings as _settings
+from . import cardcontract
 from .jevagent import JevAgent, enabled as jev_agent_enabled
 from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
@@ -94,7 +95,7 @@ VOICE_FAST_PATH_MAX_CHARS = 600
 # someone made, so it always goes at once.
 OUTBOX_PROACTIVE_KINDS = {"schedule", "proactive"}
 # Outbox meta that only means something on Telegram (dropped when a send goes to iMessage instead).
-_TELEGRAM_ONLY_META = frozenset({"telegram_buttons", "card_for", "card_hash", "telegram_silent", "update_key",
+_TELEGRAM_ONLY_META = frozenset(set(cardcontract.META_KEYS) | {"card_for", "card_hash", "telegram_silent", "update_key",
                                  "photo_caption", "photo_buttons", "card_more", "card_more_follow", "telegram_reply_to",
                                  "ask_options", "card_more_buttons"})
 OUTBOX_BACKOFF = (30, 120, 600)
@@ -2767,8 +2768,9 @@ class GateSession:
                 if kind == "declined_or_cancelled" and conf >= 0.5 and running.id not in self.m._stop_asked:
                     self.m._stop_asked.add(running.id)
                     return await self.send_to_sender(wording.ask_stop_line(running.id), role="answer",
-                        extra_meta={"telegram_buttons": [[{"text": "Stop", "callback_data": f"control:{running.id}:stop"},
-                                                          {"text": "Keep running", "callback_data": f"control:{running.id}:keep"}]]})
+                        extra_meta=cardcontract.attach({}, [cardcontract.Button("Stop", f"control:{running.id}:stop"),
+                                                            cardcontract.Button("Keep running", f"control:{running.id}:keep")],
+                                                        path="manager:ask_stop"))
             if not no_steer and await self._steer_into_run(running, body, message):
                 return True
             steer = False
@@ -3145,7 +3147,7 @@ class GateSession:
         a group asking about held work was shown buttons only the owner may tap)."""
         from . import limithold
         if self.is_approver() and not self.in_group():
-            return {"telegram_buttons": limithold.buttons()}
+            return cardcontract.attach({}, limithold.buttons(), path="manager:held_notice")
         return {}
 
     def _progress_reply(self, running: Request) -> str:
@@ -3183,8 +3185,9 @@ class GateSession:
             # Not in a group: a tap is accepted in his private chat only, so there the buttons are dead.
             failed = self.m.store.last_failed_for_thread_or_person(self.chat_id, self._sender())
             if failed and text == wording.failure_message(wording.plain_title(self.m.store, failed), failed.status or {}):
-                extra_meta = {"telegram_buttons": wording.failure_buttons(failed.id, failed.status or {}),
-                              "failure_request_id": failed.id}
+                extra_meta = cardcontract.attach({"failure_request_id": failed.id},
+                                                 wording.failure_buttons(failed.id, failed.status or {}),
+                                                 path="manager:failure")
         given = self.m.store.responses_to(self.inbound_id or 0)
         if self.inbound_id and role in given:
             logger.warning("[gate %s] refused a second %s for inbound #%s: %r", self.chat_id, role, self.inbound_id, text)
@@ -3362,8 +3365,8 @@ class GateSession:
                 return True
             rid = _request_id_from_note(note)
             failed = self.m.store.get_request(rid) if rid else None
-            meta = {"telegram_buttons": wording.failure_buttons(rid, failed.status or {}),
-                    "failure_request_id": rid} if (failed and self.is_approver() and not self.in_group()
+            meta = cardcontract.attach({"failure_request_id": rid}, wording.failure_buttons(rid, failed.status or {}),
+                                       path="manager:failure") if (failed and self.is_approver() and not self.in_group()
                                                    and role == "answer") else None
             return await self.send_to_sender(message, role=role, extra_meta=meta)
 
@@ -3932,7 +3935,7 @@ class GateSessionManager:
             # No blob of text in anything he reads (2026-12-10): restructured here, never cut.
             from . import blob
             text = await blob.ensure(text)
-            if mode == "telegram" and not meta.get("telegram_buttons"):
+            if mode == "telegram" and not cardcontract.keyboard_of(meta):
                 # A quick reply (no run behind it) that ends in an offer gets the same button a run's
                 # reply gets (replystyle.prepare); it had none, so an offer
                 # of an action reached him as a plain line of text (2026-12-12). With no request to
@@ -3943,7 +3946,7 @@ class GateSessionManager:
                     text = shown
                     meta["reply_action"] = action
                     meta["reply_options"] = [action]
-                    meta["telegram_buttons"] = replystyle.offer_rows(action, "offer:o0")
+                    cardcontract.attach(meta, replystyle.offer_rows(action, "offer:o0"), path="manager:quick_offer")
         context = str(meta.pop("_ask_context", "") or "")
         if owner_reply:
             # Missing something only he can give: the message is the question (askwords.py). Wording that
@@ -4523,7 +4526,7 @@ class GateSessionManager:
                                topic: str = "", images: Optional[List[str]] = None,
                                extra_meta: Optional[Dict[str, Any]] = None, failure: Optional[Request] = None,
                                follow_on: Optional[List[str]] = None, follow_reply_to: str = "",
-                               about: Optional[Request] = None) -> None:
+                               about: Optional[Request] = None, card_data: Any = None) -> None:
         """A text to the owner, on one of his own chats (ownerroute.pick): anything about a request he
         started in one of his chats on that chat (or the one he last wrote about it on), an
         approval card on the asks channel, a reply to what he just said on the channel he said it
@@ -4542,7 +4545,10 @@ class GateSessionManager:
         one of his turns. `topic` names what kind of unprompted message this is (gate/notify.py):
         when that topic's switch is off it is kept on the Outbox page and not sent. `follow_on`
         sends only those pieces: the rest of card `ask`'s words, right under it on Telegram
-        (`follow_reply_to`: the card's message id), as askcard._send_more_follow does on More."""
+        (`follow_reply_to`: the card's message id), as askcard._send_more_follow does on More.
+        `card_data` (gate/cardcontract.py) is a card built as data that is not an ask (a notice laid out as a card):
+        on Telegram it goes as the renderer lays it out, elsewhere as plain text. `buttons` (cardcontract.Button)
+        go under a text that is not a card."""
         text = ownertext.strip_ids(text)
         if failure is not None:
             failure = self.store.get_request(failure.id) or failure
@@ -4612,8 +4618,17 @@ class GateSessionManager:
                                 req=concerns, card=card)
         plain_text = text           # the iMessage form, for a fallback
         follow: List[str] = []      # the rest of an email too long for one Telegram card, sent right under it
-        if buttons and not ask and where == "telegram":
-            extra["telegram_buttons"] = buttons
+        if card_data is not None and not ask:
+            data = cardcontract.Card.from_dict(card_data)
+            plain_text = cardcontract.plain(data)
+            if where == "telegram":
+                rendered = cardcontract.render(data)
+                text = rendered.text
+                cardcontract.put(extra, rendered)
+            else:
+                text = plain_text
+        elif buttons and not ask and where == "telegram":
+            cardcontract.attach(extra, buttons, path="manager:send_to_approver")
         if ask:
             # An ask goes to one place, never both (askcard.channel): on Telegram as a short card
             # with its verb, Skip and Edit (and More for the rest), on iMessage as one whole text.
@@ -4632,13 +4647,22 @@ class GateSessionManager:
                 # never a Run card for it (askcard.wants_words), at first send or on any re-send.
                 held = always = False
                 from .. import telegram as _tg
-                if ownertext.CARD_FULL in text or _tg.is_card(text):
+                if cardcontract.is_packed(text) or _tg.is_card(text):
                     text = askcard.question_text(self, req)
-            reminder = text.startswith("Still waiting on you")
+            reminder = not cardcontract.is_packed(text) and text.startswith("Still waiting on you")
             if reminder and "\n\n" in text:
-                # "Waiting — " says it; the card under it is the ask as it was.
+                # "Waiting — " says it (on a channel without cards); the card under it is the ask as it was.
                 text = text.partition("\n\n")[2]
-            if req is not None and ownertext.TRIGGER not in text:
+            if reminder and req is not None and where == "telegram" and not answer:
+                # On Telegram a reminder is the same card sent again, built the way the first one was.
+                if held_call.get("prepared"):
+                    from . import prepare as _prepare
+                    text = await _prepare.ask_text(self, req, held_call)
+                elif held:
+                    text = await askcard.held_card(self, req, held_call)
+                elif not (req.status or {}).get("held_message"):
+                    text = self.format_request(req)
+            if req is not None and not cardcontract.is_packed(text):
                 # A card that lays its trigger out when rendered (a plain ask, a reminder): someone's
                 # long words get their one-sentence summary written and kept now (once; a reminder
                 # reuses it), since the render never calls a model.
@@ -4660,17 +4684,18 @@ class GateSessionManager:
             # The opened card (More) comes from the same render as the card at rest, so a More
             # button always has something to open.
             later: List[str] = []         # what only the opened card cannot hold: sent on More, never now
+            built: List[Any] = []         # the card as data, kept on the Outbox row (gate/cardcontract.py)
             text, markup, full, follow = askcard.render_card(text, int(ask), where, edit=held, always=always,
                                                              answer=answer, options=options, req=req, manager=self,
-                                                             more_follow=later)
+                                                             more_follow=later, card_into=built)
             if reminder:
-                text = "Waiting — " + text
+                # A reminder is the same card sent again (the older one is settled as replaced below);
+                # on a channel without cards it says it is waiting.
                 plain_text = "Waiting — " + plain_text
             if req is not None and (req.status or {}).get("confirm_start"):
-                # The start card: the work's name, then what would start in words. Never a bare name.
-                text = plain_text = askcard.start_card_text(req)
-                full, follow = "", []
-                markup = [[{"text": "Go", "callback_data": f"ask:{req.id}:yes"}]]
+                plain_text = askcard.start_card_text(req)
+            if built and where == "telegram":
+                cardcontract.put(extra, cardcontract.render(built[0]))
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -4678,24 +4703,7 @@ class GateSessionManager:
                     # The same ask asked again (revised, or new messages folded in): the older card
                     # loses its buttons, so only the newest one can be tapped.
                     await askcard.settle(self, int(ask), "Replaced by the newer card below.")
-                if held and held_call.get("compact"):
-                    # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
-                    compact = askcard.compact_buttons(markup)
-                    if compact != markup:
-                        if not any(str(b.get("callback_data") or "").endswith((":more", ":less"))
-                                   for row in markup for b in row):
-                            # Nothing more to read: More opens the same card with the rest of its buttons.
-                            full = full or text
-                            markup = [list(row) for row in markup]
-                            markup[-1] = markup[-1] + [{"text": askcard.more_label(text),
-                                                        "callback_data": f"ask:{int(ask)}:more"}]
-                        extra["card_more_buttons"] = askcard.toggled(markup, opened=True,
-                                                                     label=askcard.more_label(text))
-                        markup = askcard.compact_buttons(markup)
-                extra["telegram_buttons"] = markup
                 extra["card_for"] = f"#{int(ask)}"
-                if full:
-                    extra["card_more"] = full
                 if later and full:
                     extra["card_more_follow"] = later
                 if req is not None:
@@ -4983,6 +4991,10 @@ class GateSessionManager:
         row) or that send fails. The stored row always lands on the owner's own
         thread, tagged with schedule_id, so a bare reply there is understood as
         answering this schedule regardless of which channel it went out on."""
+        if cardcontract.is_packed(text):
+            # A held card for a scheduled run is asked on the schedule's own channel as plain words (no buttons
+            # there: a tapback or an inline reply answers it).
+            text = cardcontract.plain(cardcontract.unpack(text))
         raw = str(getattr(schedule, "origin_chat_id", "") or "")
         mode = str(getattr(schedule, "origin_mode", "") or "")
         target = raw
@@ -5695,11 +5707,9 @@ class GateSessionManager:
         from . import alwaysrules, askcard, ownerroute
         where = ownerroute.pick(self, unprompted=True)
         fresh = self.store.get_request(req.id) or req
-        text, follow = askcard.rule_notice(card, int(req.id), where, rule["label"], req=fresh, manager=self)
-        await self.send_to_approver(text, exact=True, unprompted=True,
-                                    buttons=alwaysrules.remove_button(int(rule["id"])) if where == "telegram" else None)
-        for piece in follow:
-            await self.send_to_approver(piece, exact=True, unprompted=True)
+        notice = askcard.rule_notice(card, int(req.id), where, rule["label"], req=fresh, manager=self,
+                                     rule_id=int(rule["id"]))
+        await self.send_to_approver("", exact=True, unprompted=True, card_data=notice)
         return True
 
     def _keep_draft_copy(self, req: Request, status: Dict[str, Any]) -> None:
@@ -5901,10 +5911,9 @@ class GateSessionManager:
             # headed "You" that quoted a button's instruction): one clean line, the chat it is about in bold
             # when a button on his texts card started it.
             from . import askwords, imsgbrief
-            from .. import telegram
             said = getattr(req, "original_message", "") or ""
             subject = imsgbrief.subject_of(said) or askwords.subject_of(said)
-            return (f"{telegram.BOLD[0]}{subject}.{telegram.BOLD[1]} " if subject else "") + ownertext.clean(q)
+            return (f"{subject}. " if subject else "") + ownertext.clean(q)
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req),
                              note=q, limit=200, handle=ownertext.reply_handle(req.id, answer=True))
 
@@ -6156,6 +6165,14 @@ class GateSessionManager:
             would = f"{would}. {why}"
         return ownertext.ask(self._ask_who(req), self._ask_words(req), group=self._ask_group(req), would=would,
                              note=wording.access_question(labels), handle=ownertext.reply_handle(req.id))
+
+    def access_lines(self, req: Request) -> List[str]:
+        """An access ask's card lines (layout B, under "I would:"): what else it would reach, then why."""
+        ask = (req.status or {}).get("access_request") or {}
+        uncovered = ask.get("uncovered") or ask.get("scopes") or []
+        labels = ", ".join(ASK.get(s) or LABELS.get(s, s) for s in uncovered).replace("\u2014", ":")
+        why = ownertext.one_line(str(ask.get("why") or "").replace("\u2014", ":"))
+        return [x for x in (labels, why if why and why != "No reason given" else "") if x]
 
     async def _phrase_confirmation(self, req: Request, short: str, shown: Dict[str, Any], about: List[str]) -> str:
         """One or two plain sentences saying what the change would do, for the owner."""
@@ -6775,11 +6792,12 @@ class GateSessionManager:
                               "schedules": [p.id for p in proposals or []]}
         head = ("Yes" if decision == "yes" else "No") + " to which?"
         if session.mode == "telegram":
-            buttons = [[{"text": wording.work_name(p.summary, 4),
-                         "callback_data": f"which:{p.id}:{decision}"}] for p in pending]
-            buttons += [[{"text": wording.work_name(p.title, 4), "callback_data": f"whichs:{p.id}:{decision}"}]
+            buttons = [cardcontract.Button(wording.work_name(p.summary, 4), f"which:{p.id}:{decision}")
+                       for p in pending]
+            buttons += [cardcontract.Button(wording.work_name(p.title, 4), f"whichs:{p.id}:{decision}")
                         for p in proposals or []]
-            await session.send_to_sender(head, role="answer", extra_meta={"telegram_buttons": buttons})
+            await session.send_to_sender(head, role="answer",
+                                         extra_meta=cardcontract.attach({}, buttons, path="manager:ask_which"))
         else:
             await session.send_to_sender(head + " " + " · ".join([self._which_lines(pending)] + [wording.work_name(p.title, 4) for p in proposals or []]), role="answer")
 

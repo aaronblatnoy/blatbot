@@ -37,7 +37,7 @@ import time
 from email.utils import parseaddr
 from typing import Any, Dict, List, Optional
 
-from . import callclass
+from . import callclass, cardcontract
 
 KEY = "GATE_ALWAYS_RULES"
 SEND = "send"
@@ -394,7 +394,8 @@ def remove_text(store: Any, words: str) -> str:
 # ---------------------------------------------------------------------------------------------
 
 def remove_button(rule_id: int) -> list:
-    return [[{"text": "Stop always allowing", "callback_data": f"{TAP_PREFIX}{int(rule_id)}"}]]
+    from .cardcontract import Button
+    return [Button("Stop always allowing", f"{TAP_PREFIX}{int(rule_id)}")]
 
 
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
@@ -425,6 +426,6 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     row = manager.store.outbox_by_provider_id(f"tg:{t['chat_id']}:{t['message_id']}") \
         if hasattr(manager.store, "outbox_by_provider_id") else None
     await stalebuttons.settle(manager, row, chat_id=t["chat_id"], message_id=t["message_id"],
-                              drop=lambda b: str(b.get("callback_data") or "").startswith(TAP_PREFIX), force=True)
+                              drop=lambda b: cardcontract.data_of(b).startswith(TAP_PREFIX), force=True)
     await say(line)
     return {"result": "removed" if gone else "already", "label": gone["label"] if gone else ""}

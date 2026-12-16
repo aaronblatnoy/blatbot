@@ -320,18 +320,20 @@ def next_step(status: Dict[str, Any]) -> str:
 
 
 def failure_buttons(rid: int, status: Dict[str, Any]) -> list:
+    """The buttons under a failure notice, as card data (gate/cardcontract.py)."""
     if _classify(status) == "usage_limit":
         from .limithold import buttons
         return buttons()
     if status.get("timed_out") or owner_refused(status):
         return []
-    row = [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]
+    from .cardcontract import Button
+    row = [Button("Try again", f"follow:{rid}:retry")]
     # When the message already is the run's own words there is nothing more to send.
     if has_partial_findings(status) and not run_own_explanation(status):
-        row.append({"text": "Send what you have", "callback_data": f"follow:{rid}:partial"})
+        row.append(Button("Send what you have", f"follow:{rid}:partial"))
     if _classify(status) == "refusal":
-        row.append({"text": f"Let it {_denied_label(status)}"[:60], "callback_data": f"follow:{rid}:allow"})
-    return [row]
+        row.append(Button(f"Let it {_denied_label(status)}"[:40], f"follow:{rid}:allow"))
+    return row
 
 
 def has_partial_findings(status: Dict[str, Any]) -> bool:

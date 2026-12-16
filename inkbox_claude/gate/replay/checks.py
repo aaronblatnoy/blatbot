@@ -491,4 +491,22 @@ def evaluate(case: Dict[str, Any], outcome: Dict[str, Any]) -> List[Dict[str, An
         except Exception as exc:  # noqa: BLE001 - a check that cannot read the outcome is a failed check
             ok, why = False, f"check failed to run: {type(exc).__name__}: {exc}"
         out.append({**exp, "passed": bool(ok), "why": why})
+    if not broken:
+        ok, why = cards_meet_contract(outcome)
+        out.append({"check": CARD_CHECK, "arg": True, "says": "every card meets the card contract",
+                    "passed": bool(ok), "why": why})
     return out
+
+
+# One check every case gets, whatever it expects (not written per case): every card the case sent meets the card
+# contract (gate/cardcontract.py), so a deploy gate catches a card that breaks it.
+CARD_CHECK = "cards_meet_contract"
+
+
+def cards_meet_contract(o: Dict[str, Any], arg: Any = True) -> Result:
+    bad = [c for c in o.get("cards") or [] if c.get("problems")]
+    if not bad:
+        n = sum(1 for s in o.get("sent") or [] if s.get("card_kind"))
+        return True, f"{n} card(s), each meets the card contract"
+    first = bad[0]
+    return False, f"a {first.get('kind') or 'card'} broke the contract: {'; '.join(first['problems'][:3])}"

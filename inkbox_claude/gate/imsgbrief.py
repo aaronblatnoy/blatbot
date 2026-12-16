@@ -184,30 +184,38 @@ def _short(who: str) -> str:
 
 
 def buttons(items: List[Dict[str, Any]], *, limit: Optional[int] = None, opened: bool = False,
-            state: Optional[Dict[str, str]] = None) -> List[List[Dict[str, str]]]:
-    """One full-width "Reply to <chat>" per chat that wants an answer, then one row of "Open 1", "Open 2" ...
-    (the list's own numbers), and More / Less when items are folded. `state` relabels a pressed button
-    ("Drafting…", "Drafted ✓", "Opened ✓"); a button in progress or done does nothing when tapped again."""
+            state: Optional[Dict[str, str]] = None) -> List[Any]:
+    """One "Reply to <chat>" per chat that wants an answer, then "Open 1", "Open 2" ... (the list's own numbers),
+    as card data (gate/cardcontract.py; the renderer puts what does not fit at rest behind More). `state`
+    relabels a pressed button ("Drafting…", "Drafted ✓", "Opened ✓"); a button in progress or done does nothing
+    when tapped again. `limit` and `opened` are kept for callers: every item's buttons are on the card."""
+    from .cardcontract import Button
     state = state or {}
-    rows: List[List[Dict[str, str]]] = []
-    count = len(items) if limit is None else min(limit, len(items))
+    out: List[Any] = []
 
-    def button(key: str, label: str) -> Dict[str, str]:
+    def button(key: str, label: str) -> Any:
         now = state.get(key)
         if not now:
-            return {"text": label, "callback_data": f"{DATA_PREFIX}{key}"}
+            return Button(label, f"{DATA_PREFIX}{key}")
         retry = now.endswith(RETRY_MARK)
-        return {"text": now, "callback_data": f"{DATA_PREFIX}{key}" if retry else f"{DATA_PREFIX}x"}
+        return Button(now, f"{DATA_PREFIX}{key}" if retry else f"{DATA_PREFIX}x")
 
-    for n, i in enumerate(items[:count]):
+    for n, i in enumerate(items):
         if i["reply"]:
-            rows.append([button(f"d:{n}", f"Reply to {i['who']}")])
-    opens = [button(f"o:{n}", f"Open {n + 1}") for n in range(count)]
-    for k in range(0, len(opens), 4):
-        rows.append(opens[k:k + 4])
-    if len(items) > AT_REST:
-        rows.append([{"text": "Less" if opened else "More", "callback_data": f"{DATA_PREFIX}{'l' if opened else 'm'}"}])
-    return rows
+            out.append(button(f"d:{n}", f"Reply to {i['who']}"))
+    out += [button(f"o:{n}", f"Open {n + 1}") for n in range(len(items))]
+    return out
+
+
+def card_of(brief: Dict[str, Any], state: Optional[Dict[str, str]] = None) -> Any:
+    """The texts card as card data: its own words (the list at rest, every item opened) and its buttons; its
+    More / Hide are this card's own (im:m / im:l)."""
+    from . import cardcontract
+    items = brief.get("items") or []
+    return cardcontract.Card(cardcontract.NOTICE, text=str(brief.get("text") or ""),
+                             body_full=str(brief.get("full") or "") if len(items) > AT_REST else "",
+                             buttons=buttons(items, state=state), toggle=(f"{DATA_PREFIX}m", f"{DATA_PREFIX}l"),
+                             path="imsgbrief")
 
 
 RETRY_MARK = ", tap to retry"
@@ -252,9 +260,9 @@ def render_thread(title: str, messages: List[Dict[str, Any]], now: Optional[date
     return "\n\n".join(parts)
 
 
-def thread_buttons(n: int) -> List[List[Dict[str, str]]]:
-    return [[{"text": "Draft reply", "callback_data": f"{DATA_PREFIX}d:{n}"},
-             {"text": "Back", "callback_data": f"{DATA_PREFIX}b"}]]
+def thread_buttons(n: int) -> List[Any]:
+    from .cardcontract import Button
+    return [Button("Draft reply", f"{DATA_PREFIX}d:{n}"), Button("Back", f"{DATA_PREFIX}b")]
 
 
 def draft_request(item: Dict[str, Any]) -> str:
@@ -290,8 +298,9 @@ async def show(args: Dict[str, Any], manager: Any, request: Any, is_commander: b
         return str(exc)
     rest = render(items, limit=AT_REST)
     full = render(items)
-    meta = {"telegram_buttons": buttons(items, limit=AT_REST) or None,
-            "imsg_brief": {"items": items, "text": rest, "full": full}}
+    from . import cardcontract
+    brief = {"items": items, "text": rest, "full": full}
+    meta = cardcontract.put({"imsg_brief": brief}, cardcontract.render(card_of(brief)))
     out = await outcomes.send_message({"to": "requester", "text": rest},
                                       manager, request, log, card_meta=meta)
     if out.startswith("Sent") or out.startswith("Queued"):
@@ -326,11 +335,13 @@ async def _relabel(t: Dict[str, Any], brief: Dict[str, Any], key: str, label: st
     _PRESSED.setdefault(card, {})[key] = label
     opened = _OPENED.get(card, False)
     items = brief.get("items") or []
+    from . import cardcontract
+    data = card_of({**brief, "items": items}, _PRESSED[card])
     try:
         await telegram.edit_message(t["chat_id"], t["message_id"],
                                     (brief.get("full") if opened else brief.get("text")) or brief.get("text") or "",
-                                    buttons=buttons(items, limit=None if opened else AT_REST, opened=opened,
-                                                    state=_PRESSED[card]), html=True)
+                                    buttons=cardcontract.render(data, opened=opened).keyboard, html=True,
+                                    card=data, opened=opened)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[imsgbrief] could not relabel a button: %s", type(exc).__name__)
 
@@ -366,10 +377,12 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     if action in ("m", "l"):
         await ack()
         _OPENED[card] = action == "m"
+        from . import cardcontract
+        data = card_of(brief, _PRESSED.get(card))
         await telegram.edit_message(t["chat_id"], t["message_id"],
                                     (brief.get("full") if action == "m" else brief.get("text")) or brief.get("text") or "",
-                                    buttons=buttons(items, limit=None if action == "m" else AT_REST,
-                                                    opened=action == "m", state=_PRESSED.get(card)), html=True)
+                                    buttons=cardcontract.render(data, opened=action == "m").keyboard, html=True,
+                                    card=data, opened=action == "m")
         return {"result": "opened_all" if action == "m" else "folded"}
     if not 0 <= n < len(items):
         await ack()

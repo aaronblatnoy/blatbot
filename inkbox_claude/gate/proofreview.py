@@ -479,8 +479,9 @@ def caption_line(action: str, call: Optional[Dict[str, Any]] = None) -> str:
 
 # --- the buttons ----------------------------------------------------------------------------------
 
-def _b(label: str, token: str, action: str) -> Dict[str, str]:
-    return {"text": label, "callback_data": f"{PREFIX}{token}:{action}"}
+def _b(label: str, token: str, action: str) -> Any:
+    from .cardcontract import Button
+    return Button(label, f"{PREFIX}{token}:{action}", status=action == "s")
 
 
 def _short(text: str, limit: int = 40) -> str:
@@ -497,20 +498,28 @@ def _short(text: str, limit: int = 40) -> str:
 
 
 def buttons(token: str, item: Dict[str, Any]) -> list:
+    """The proof card's buttons as card data (layout C, gate/cardcontract.py): Approve, Disapprove, Comment; once
+    decided, one label that shows the state (not a button he acts on)."""
     status = item.get("status")
     if status == "ticked":
-        return [[_b(f"Ticked: {_short(item.get('box'))}", token, "s")]]
+        return [_b(f"Ticked: {_short(item.get('box'))}", token, "s")]
     if status == "approved":
-        return [[_b("Approved", token, "s")]]
+        return [_b("Approved", token, "s")]
     if status == "ticking":
-        return [[_b("Ticking", token, "s")]]
+        return [_b("Ticking", token, "s")]
     if status == "disapproved":
-        return [[_b("Disapproved", token, "s")]]
+        return [_b("Disapproved", token, "s")]
     if status == "failed":
         short = REASONS.get(str(item.get("result") or ""), REASONS["error"])[0]
-        return [[_b(f"Not ticked: {short}", token, "s")],
-                [_b("Try again", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
-    return [[_b("Approve", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
+        return [_b(f"Not ticked: {short}", token, "s"),
+                _b("Try again", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]
+    return [_b("Approve", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]
+
+
+def card(token: str, item: Dict[str, Any], text: str = "") -> Any:
+    """The proof card as data (kind PROOF): the sender's words as they are, and its buttons."""
+    from . import cardcontract
+    return cardcontract.Card(cardcontract.PROOF, text=text, buttons=buttons(token, item), path="proofreview")
 
 
 def reason(item: Dict[str, Any]) -> str:
@@ -562,7 +571,7 @@ def status_line(item: Dict[str, Any]) -> str:
     return "Waiting for Approve or Disapprove."
 
 
-def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None) -> None:
+def _to_outbox(store: Any, item: Dict[str, Any], data: Any = None) -> None:
     """The photo's stored copy: its buttons as shown, and the review beside the proof."""
     rid = item.get("outbox_id")
     if not rid or not hasattr(store, "get_outbox"):
@@ -572,8 +581,9 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
         if not row:
             return
         meta = json.loads(row.get("meta_json") or "{}")
-        if keyboard is not None:
-            meta["telegram_buttons"] = keyboard
+        if data is not None:
+            from . import cardcontract
+            cardcontract.put(meta, cardcontract.render(data))
         meta["proof_review"] = {"deliverable": item.get("deliverable"), "box": item.get("box"),
                                 "caption": item.get("caption") or "", "kind": item.get("kind") or "",
                                 "status": item.get("status"), "result": item.get("result") or "",
@@ -596,10 +606,12 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
 async def _show(manager: Any, token: str, item: Dict[str, Any]) -> None:
     """The photo's buttons become the item's state (on Telegram and in the stored copy)."""
     from .. import telegram
-    keyboard = buttons(token, item)
-    _to_outbox(manager.store, item, keyboard)
+    from . import cardcontract
+    data = card(token, item)
+    _to_outbox(manager.store, item, data)
     try:
-        await telegram.edit_buttons(item.get("chat"), item.get("message_id"), keyboard)
+        await telegram.edit_buttons(item.get("chat"), item.get("message_id"), cardcontract.render(data).keyboard,
+                                    card=data)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[proofreview] could not change the buttons on a proof: %s", type(exc).__name__)
 
@@ -2249,11 +2261,18 @@ async def _edit_posting(manager: Any, token: str, item: Dict[str, Any], p: Dict[
     text = str(p.get("text") or "")
     lines = [str(x) for x in p.get("lines") or []]
     shown = (text + "\n\n" + "\n".join(lines)).strip() if lines else text
-    keyboard = [] if closed else buttons(token, {"status": "open"})
-    edit: Dict[str, Any] = {"message_id": str(p["message_id"]), "media": bool(p.get("media")), "buttons": keyboard}
+    from . import cardcontract
+    data = card(token, {"status": "open"}, shown)
+    if closed:
+        data.buttons = []
+    edit: Dict[str, Any] = {"message_id": str(p["message_id"]), "media": bool(p.get("media")),
+                            "buttons": cardcontract.render(data).keyboard, "card": data.to_dict()}
     if p.get("media") and len(shown) > telegram.CAPTION_MAX:
         # A caption Telegram cannot hold with the line: the line goes on the card as its one button instead.
-        edit["buttons_only"] = [[_b(_short(lines[-1] if lines else "Closed", 60), token, "s")]] if closed else keyboard
+        if closed:
+            data.buttons = [_b(_short(lines[-1] if lines else "Closed", 40), token, "s")]
+        edit["buttons_only"] = cardcontract.render(data).keyboard
+        edit["card"] = data.to_dict()
     try:
         if p.get("owner_chat"):
             from . import localproof

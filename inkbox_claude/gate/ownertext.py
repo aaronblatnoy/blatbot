@@ -313,6 +313,10 @@ def strip_ids(text: object) -> str:
     raw = str(text or "")
     if not raw:
         return raw
+    if raw.startswith("\ue0f1"):
+        # A card handed on as data (gate/cardcontract.py pack): its words are scrubbed where it is built, and
+        # its data must stay whole.
+        return raw
     lines = raw.split("\n")
     if any(_ON_APPROVE_LINE_RE.match(ln) for ln in lines):
         out_lines: List[str] = []

@@ -951,8 +951,7 @@ async def ask_once(manager: Any, g: Dict[str, Any], question: str, choices: List
     # them as a numbered list only for a channel with no buttons (send_to_approver lifts it).
     listed = opts + [goals.DROP_GOAL]
     body = question + "\n\n" + "\n".join(f"{i}. {c}" for i, c in enumerate(listed, 1))
-    from .. import telegram
-    await manager.send_to_approver(f"{telegram.BOLD[0]}{ownertext.one_line(g['title'])}.{telegram.BOLD[1]} {body}",
+    await manager.send_to_approver(f"{ownertext.one_line(g['title'])}. {body}",
                                    kind="approval", ask=req.id, channel="telegram")
     return req.id
 

@@ -78,7 +78,7 @@ def test_an_interrupted_request_reported_in_his_private_chat_has_try_again_and_t
     m.store.set_outbox_state(row["id"], "sent", provider_message_id=f"tg:{OWNER}:17")
     edits, said = [], []
 
-    async def edit(chat_id, message_id, text, buttons=None, html=False):
+    async def edit(chat_id, message_id, text, buttons=None, html=False, **kw):
         edits.append(buttons or [])
 
     async def answer(callback_id, text=""):

@@ -2065,7 +2065,18 @@ def health(gateway: Any, store: Store) -> Dict[str, Any]:
         "recent_errors": _tail_errors(state_dir / "gateway.log"),
         "inbox": _safe_counts(store, "inbox_counts"),
         "outbox": _safe_counts(store, "outbox_counts"),
+        "cards": _card_health(),
     }
+
+
+def _card_health() -> Dict[str, Any]:
+    """The card contract's gate since the gateway started (gate/cardcontract.py): cards checked, and the ones it
+    rebuilt, repaired, sent minimal, or that bypassed the renderer, with the code path of the last few."""
+    try:
+        from ..gate import cardcontract
+        return cardcontract.health()
+    except Exception:  # noqa: BLE001 - health never fails for one part
+        return {}
 
 
 def _safe_counts(store: Store, name: str) -> Dict[str, int]:

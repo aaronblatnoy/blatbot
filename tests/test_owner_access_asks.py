@@ -149,8 +149,9 @@ def test_an_access_ask_ends_with_a_plain_yes_or_no_question_and_no_ids(tmp_path)
         question = ask.rstrip()
         assert not re.search(r"(?m)^#\d+ yes", ask)
         last = question.splitlines()[0]
-        # The why does not fit the headline whole, so it is not there: it is whole right under it.
-        assert last == "Access for Dana Whitfield — look up and manage the Lakeside calendar"
+        # The title names whose access it is; what it would reach is the line under "I would:" (said once).
+        assert last == "Access for Dana Whitfield"
+        assert "look up and manage the Lakeside calendar" in question
         assert "To see the meeting times." in question
         assert not IDS.search(question)
         assert "↩ Dana Whitfield: any follow ups?" in ask

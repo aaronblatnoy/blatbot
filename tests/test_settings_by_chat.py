@@ -12,6 +12,7 @@ import pytest
 
 from inkbox_claude import telegram
 from inkbox_claude.console import api as console_api
+from inkbox_claude.gate import cardcontract
 from inkbox_claude.gate import chatreply, notify, settingcard
 from inkbox_claude.gate import settings as gate_settings
 from test_gate import approver_meta, make_manager, stranger_meta  # noqa: E402
@@ -64,11 +65,13 @@ def say(m, text, meta=None, chat=f"tg:{OWNER}", mode="telegram"):
 
 
 def buttons(meta):
-    return [b["text"] for r in meta.get("telegram_buttons") or [] for b in r]
+    """Every button the card offers (those past three at rest are behind More, gate/cardcontract.py)."""
+    card = cardcontract.card_of(meta)
+    return [b.label for b in card.buttons] if card is not None else []
 
 
 def tap(m, meta, label, **who):
-    data = next(b["callback_data"] for r in meta["telegram_buttons"] for b in r if b["text"] == label)
+    data = next(b.data for b in cardcontract.card_of(meta).buttons if b.label == label)
     t = {"id": "tap", "data": data, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private", "is_bot": False,
          "message_id": meta["_message_id"], **who}
     return asyncio.run(settingcard.tap(m, t))["result"]
@@ -77,7 +80,9 @@ def tap(m, meta, label, **who):
 def edited(m):
     """The card as it reads after the last edit: (its words, its buttons)."""
     call = telegram.edit_message.call_args
-    return call.args[2], [b["text"] for r in call.kwargs.get("buttons") or [] for b in r]
+    card = call.kwargs.get("card")
+    return call.args[2], ([b.label for b in card.buttons] if card is not None else
+                          [b["text"] for r in call.kwargs.get("buttons") or [] for b in r])
 
 
 def plain(text):
@@ -98,14 +103,14 @@ def rules_ok(text):
 
 def test_turning_suggestions_on_waits_for_the_tap_and_applies_through_the_console(m):
     text, meta = say(m, "turn suggestions on")
-    assert text == f"{B0}Suggestions{B1}\n\nOff → On"
+    assert text == f"{B0}Suggestions{B1}\nOff → On"
     assert buttons(meta) == ["Turn on", "Not now"]
     rules_ok(plain(text))
     assert gate_settings.get("GATE_SUGGESTIONS") is False and m.applied == [], "nothing changes before the tap"
     assert tap(m, meta, "Turn on") == "applied"
     assert m.applied == [{"name": "GATE_SUGGESTIONS", "value": True}], "the console's own function"
     assert gate_settings.get("GATE_SUGGESTIONS") is True
-    assert edited(m) == (f"{B0}Suggestions{B1} on.", [])
+    assert edited(m) == (f"{B0}Suggestions on.{B1}", [])
     stored = json.loads(m.store.get_outbox(meta["_row"])["meta_json"])
     assert stored["telegram_buttons"] == [], "the stored copy loses its buttons too"
     # a second tap does nothing and is answered
@@ -116,7 +121,7 @@ def test_turning_suggestions_on_waits_for_the_tap_and_applies_through_the_consol
 
 def test_switching_the_quick_reply_model(m):
     text, meta = say(m, "use the stronger model for quick replies")
-    assert plain(text) == "Model for ordinary requests\n\nSonnet → Opus"
+    assert plain(text) == "Model for ordinary requests\nSonnet → Opus"
     assert buttons(meta) == ["Switch to Opus", "Not now"]
     assert tap(m, meta, "Switch to Opus") == "applied"
     assert gate_settings.get("GATE_FAST_MODEL") == "opus"
@@ -125,7 +130,7 @@ def test_switching_the_quick_reply_model(m):
 
 def test_a_number_setting(m):
     text, meta = say(m, "set the group bar to 0.6")
-    assert plain(text) == "Bar for speaking in a group unprompted\n\n0.45 → 0.6"
+    assert plain(text) == "Bar for speaking in a group unprompted\n0.45 → 0.6"
     assert buttons(meta) == ["Set to 0.6", "Not now"]
     assert tap(m, meta, "Set to 0.6") == "applied"
     assert gate_settings.get("GATE_GROUP_REPLY_MIN") == 0.6
@@ -157,7 +162,9 @@ def test_a_tap_from_anyone_else_or_in_a_group_does_nothing(m, who):
 
 def test_a_tampered_button_does_nothing(m):
     _text, meta = say(m, "turn suggestions on")
-    meta = dict(meta, telegram_buttons=[[{"text": "Turn on", "callback_data": "set:deadbeef:go"}]])
+    card = cardcontract.card_of(meta)
+    card.buttons = [cardcontract.Button("Turn on", "set:deadbeef:go")]
+    meta = cardcontract.put(dict(meta), cardcontract.render(card))
     assert tap(m, meta, "Turn on") == "unknown"
     assert gate_settings.get("GATE_SUGGESTIONS") is False
 
@@ -170,12 +177,12 @@ def test_words_that_could_mean_several_settings_list_them_by_name(m):
     text, meta = say(m, "turn on notices")
     assert plain(text) == "Turn on which?"
     assert buttons(meta) == ["Goal texts", "People texts", "Suggestion texts", "All notice texts", "Not now"]
-    assert all(len(r) == 1 for r in meta["telegram_buttons"]), "names one to a row"
     assert tap(m, meta, "Goal texts") == "picked"
     words_now, offered = edited(m)
-    assert plain(words_now) == "Goal texts\n\nOff → On" and offered == ["Turn on", "Not now"]
+    assert plain(words_now) == "Goal texts\nOff → On" and offered == ["Turn on", "Not now"]
     assert m.applied == [], "choosing which one changes nothing yet"
-    meta = dict(meta, telegram_buttons=telegram.edit_message.call_args.kwargs["buttons"])
+    meta = dict(meta, telegram_buttons=telegram.edit_message.call_args.kwargs["buttons"],
+                card=telegram.edit_message.call_args.kwargs["card"].to_dict())
     assert tap(m, meta, "Turn on") == "applied"
     assert gate_settings.get("NOTIFY_GOALS") is True and gate_settings.get("NOTIFY_PEOPLE") is False
 
@@ -197,7 +204,7 @@ def test_an_ambiguous_ask_read_by_the_model_is_checked_by_code(m):
     assert plain(text) == "Which one?"
     assert buttons(meta) == ["Group chatter", "Bar for speaking in a group unprompted", "Not now"]
     assert tap(m, meta, "Bar for speaking in a group unprompted") == "picked"
-    assert plain(edited(m)[0]) == "Bar for speaking in a group unprompted\n\n0.45 → 1"
+    assert plain(edited(m)[0]) == "Bar for speaking in a group unprompted\n0.45 → 1"
 
 
 def test_code_keeps_only_what_the_registry_has():
@@ -211,31 +218,31 @@ def test_code_keeps_only_what_the_registry_has():
 
 def test_a_value_already_set_says_so_and_offers_nothing(m):
     text, meta = say(m, "turn suggestions off")
-    assert plain(text) == "Suggestions\n\nAlready off."
+    assert plain(text) == "Suggestions\nAlready off."
     assert buttons(meta) == [] and "setting_card" not in meta
 
 
 def test_a_value_the_setting_does_not_take_offers_the_ones_it_does(m):
     text, meta = say(m, "set the model for hard requests to gpt")
-    assert plain(text) == "Model for hard requests\n\nOpus"
+    assert plain(text) == "Model for hard requests\nOpus"
     assert buttons(meta) == ["Switch to Sonnet", "Switch to Haiku", "Not now"]
     assert tap(m, meta, "Switch to Haiku") == "applied"
     assert gate_settings.get("GATE_STRONG_MODEL") == "haiku"
     text, meta = say(m, "set the group bar to 7")
-    assert plain(text) == "Bar for speaking in a group unprompted\n\n0.45\n\n0 to 1"
+    assert plain(text) == "Bar for speaking in a group unprompted\n0.45\n0 to 1"
     assert buttons(meta) == ["Set to 0", "Set to 1", "Not now"]
     assert gate_settings.get("GATE_GROUP_REPLY_MIN") == 0.45
 
 
 def test_a_question_answers_in_the_same_layout(m):
     text, meta = say(m, "is suggestions on?")
-    assert plain(text) == "Suggestions\n\nOff" and buttons(meta) == ["Turn on"]
+    assert plain(text) == "Suggestions\nOff" and buttons(meta) == ["Turn on"]
     assert m.applied == []
     text, meta2 = say(m, "what model do quick replies use?")
-    assert plain(text) == "Model for ordinary requests\n\nSonnet"
+    assert plain(text) == "Model for ordinary requests\nSonnet"
     assert buttons(meta2) == ["Switch to Opus", "Switch to Haiku"]
     text, meta3 = say(m, "what is the group bar set to")
-    assert plain(text) == "Bar for speaking in a group unprompted\n\n0.45" and buttons(meta3) == []
+    assert plain(text) == "Bar for speaking in a group unprompted\n0.45" and buttons(meta3) == []
     assert tap(m, meta, "Turn on") == "applied" and gate_settings.get("GATE_SUGGESTIONS") is True
 
 
@@ -258,7 +265,7 @@ def test_a_secret_is_never_changed_or_repeated_by_chat(m, words, name):
     m.router._chat = model
     before = dict(m.store.settings())
     text, meta = say(m, words)
-    assert plain(text) == f"{name}\n\nChanged in the console."
+    assert plain(text) == f"{name}\nChanged in the console."
     assert buttons(meta) == []
     value = words.rsplit(" ", 1)[1]
     assert value not in text and all(value not in str(s[1]) for s in m.sent)
@@ -279,7 +286,7 @@ def test_a_knob_added_to_the_registry_is_changeable_with_no_other_code(m, monkey
             "label": "Polish the widgets", "help": "Make every widget shine."}
     monkeypatch.setattr(gate_settings, "KNOBS", gate_settings.KNOBS + [knob])
     text, meta = say(m, "turn on polish the widgets")
-    assert plain(text) == "Polish the widgets\n\nOff → On"
+    assert plain(text) == "Polish the widgets\nOff → On"
     assert tap(m, meta, "Turn on") == "applied"
     assert gate_settings.get("WIDGET_POLISH") is True
     assert m.applied == [{"name": "WIDGET_POLISH", "value": True}]
@@ -287,7 +294,7 @@ def test_a_knob_added_to_the_registry_is_changeable_with_no_other_code(m, monkey
               "group": "Speaking", "label": "Widget color"}
     monkeypatch.setattr(gate_settings, "KNOBS", gate_settings.KNOBS + [choice])
     text, meta = say(m, "set the widget color to blue")
-    assert plain(text) == "Widget color\n\nRed → Blue" and buttons(meta) == ["Switch to Blue", "Not now"]
+    assert plain(text) == "Widget color\nRed → Blue" and buttons(meta) == ["Switch to Blue", "Not now"]
 
 
 def test_a_notify_switch_works_the_same(m, monkeypatch):
@@ -295,13 +302,13 @@ def test_a_notify_switch_works_the_same(m, monkeypatch):
     gate_settings.invalidate()
     assert not notify.allowed("goals")
     text, meta = say(m, "turn on goal texts")
-    assert plain(text) == "Goal texts\n\nOff → On"
+    assert plain(text) == "Goal texts\nOff → On"
     assert not notify.allowed("goals")
     assert tap(m, meta, "Turn on") == "applied"
     assert notify.allowed("goals")
     assert plain(edited(m)[0]) == "Goal texts on."
     text, meta = say(m, "stop texting me goal notices")
-    assert plain(text) == "Goal texts\n\nOn → Off"
+    assert plain(text) == "Goal texts\nOn → Off"
 
 
 def test_every_notify_switch_is_a_setting_chat_can_change():
@@ -342,7 +349,7 @@ def test_on_imessage_the_typed_label_is_the_tap(m):
 
 def test_the_old_feed_command_opens_the_same_card(m):
     text, meta = say(m, "feed mail off")
-    assert plain(text) == "Mail feed\n\nOn → Off"
+    assert plain(text) == "Mail feed\nOn → Off"
     from inkbox_claude.gate import feeds
     assert "mail" not in feeds.disabled()
     assert tap(m, meta, "Turn off") == "applied"
@@ -354,7 +361,7 @@ def test_pause_every_schedule_goes_through_the_card_and_the_schedules_page_funct
     real = console_api.schedules_global
     monkeypatch.setattr(console_api, "schedules_global", lambda mgr, p: calls.append(p) or real(mgr, p))
     text, meta = say(m, "pause every schedule")
-    assert plain(text) == "Schedules\n\nRunning → Paused" and buttons(meta) == ["Pause", "Not now"]
+    assert plain(text) == "Schedules\nRunning → Paused" and buttons(meta) == ["Pause", "Not now"]
     assert tap(m, meta, "Pause") == "applied"
     assert calls == [{"paused": True}] and gate_settings.get("GATE_SCHEDULES_PAUSED") is True
     assert plain(edited(m)[0]) == "Schedules paused."
@@ -450,7 +457,7 @@ def test_a_run_answering_his_message_sends_the_card_and_changes_nothing(m):
     asyncio.run(m.execute(m.store.get_request(req.id)))
     cards = [s for s in m.sent[before:] if (s[3] or {}).get("setting_card")]
     assert len(cards) == 1, "one card"
-    assert plain(cards[0][1]) == "Suggestions\n\nOff → On"
+    assert plain(cards[0][1]) == "Suggestions\nOff → On"
     assert gate_settings.get("GATE_SUGGESTIONS") is False and m.applied == [], "the run changed nothing"
     tool = seen["tool"]
     assert tool.startswith("Not changed yet.") and "only when he taps" in tool and "(was" not in tool
@@ -472,7 +479,7 @@ def test_the_runs_tool_says_already_and_refuses_a_secret(m):
     try:
         before = len(m.sent)
         out = asyncio.run(hosttools.admin_set_setting({"key": "GATE_SUGGESTIONS", "value": "off"}, m, True))
-        assert out.startswith("No change needed") and plain(m.sent[-1][1]) == "Suggestions\n\nAlready off."
+        assert out.startswith("No change needed") and plain(m.sent[-1][1]) == "Suggestions\nAlready off."
         secret = "sk-ant-FAKEfakeFAKEfake00000000"
         out = asyncio.run(hosttools.admin_set_setting({"key": "GATE_ASSISTANT_ROLE", "value": secret}, m, True))
         assert out.startswith("Not changed: keys, tokens and passwords") and secret not in out

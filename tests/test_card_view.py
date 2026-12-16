@@ -66,7 +66,10 @@ def agrees(v, sent_entry):
     """The data and the Telegram card he got say the same: the same faces, headline, words, trigger line and
     buttons; every part of the card at rest is one of the data's parts, and nothing is left over."""
     _, text, _, meta = sent_entry
-    rest, more = telegram.visible(text), telegram.visible(meta.get('card_more') or '')
+    from inkbox_claude.gate import cardcontract
+    card = cardcontract.card_of(meta)
+    opened = cardcontract.render(card, opened=True) if card is not None else None
+    rest, more = telegram.visible(text), telegram.visible(opened.text if opened is not None and opened.more else '')
     assert v['telegram'] == {'rest': rest, 'opened': more}
     assert v['headline'] == rest.split('\n', 1)[0]
     left = rest[len(v['headline']):]
@@ -77,7 +80,12 @@ def agrees(v, sent_entry):
     if more:
         for part in v['words_opened'] + [v['trigger_opened']]:
             assert part in more
-    assert [b['label'] for b in v['buttons']] == labels(meta)
+    # The console offers every button of the card: those at rest and those behind More, never More or Hide.
+    toggles = set(card.toggle or ()) | {cardcontract.GENERIC_MORE, cardcontract.GENERIC_LESS}
+    every = [b['text'] for row in cardcontract.render(card, opened=True).keyboard for b in row
+             if cardcontract.data_of(b) not in toggles]
+    assert [b['label'] for b in v['buttons']] == every
+    assert set(labels(meta)) - {'More'} <= set(every)
     for s in strings(v):
         assert '…' not in s and '...' not in s, s
 
@@ -103,11 +111,11 @@ def test_an_email_card_as_data_is_the_telegram_card_and_the_email_in_parts(tmp_p
     delivered(m, req.id)
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'email' and v['state'] == 'waiting' and v['headline'] == 'Reply to Dana Whitfield'
+    assert v['kind'] == 'email' and v['state'] == 'waiting' and v['headline'] == '📧 Dana Whitfield'
     email = v['email']
     assert email['subject'] == 'Re: Review the outline' and email['to_name'] == 'Dana Whitfield'
     assert email['body'] == 'The outline looks good.\n\nBest,\nRobin'
-    assert email['body'] in v['telegram']['rest']               # whole, as it goes out, on the card at rest
+    assert ' '.join(email['body'].split()) in ' '.join(v['telegram']['rest'].split())   # short: whole at rest
     assert [c['address'] for c in email['cc']] == ['team@example.org']
     assert email['recipients'] == 'to Dana Whitfield, cc team@example.org' and email['email_kind'] == 'reply'
     assert v['trigger']['who'] == 'Dana Whitfield' and 'Could you review it today?' in v['trigger']['words']
@@ -128,7 +136,8 @@ def test_a_message_to_a_chat_shows_its_words_whole(tmp_path):
     delivered(m, req.id)
     v = view(m, req.id)
     agrees(v, sent[-1])
-    assert v['kind'] == 'message' and v['message']['words'] == words and words in v['telegram']['rest']
+    assert v['kind'] == 'message' and v['message']['words'] == words
+    assert ' '.join(words.split()) in ' '.join(v['telegram']['rest'].split())
     assert v['trigger']['who'] == 'Rowan Ellis' and v['trigger']['words'] == 'can you look at the tracker?'
     same_unsent(m, req.id, v)
 
@@ -191,11 +200,11 @@ def test_the_conversation_behind_more_is_a_list_that_matches_the_opened_card(tmp
     assert [c['started'] for c in talk] == [False, False, False, True]
     assert all(c['when'] and c['at'] for c in talk)
     opened = v['telegram']['opened']
-    at = [opened.index(f"{c['who']}: {c['words']}") for c in talk]
+    at = [opened.index(f"↩ {c['words']}" if c['started'] else f"{c['who']}: {c['words']}") for c in talk]
     assert at == sorted(at)
     assert v['trigger']['context'].rstrip('.') == CONTEXT.rstrip('.')
     assert CONTEXT.rstrip('.') in v['trigger_line']
-    assert any(b['does'] == 'more' for b in v['buttons'])
+    assert v['more']                                            # the card opens (More) to the conversation
     model(monkeypatch, None)
     same_unsent(m, req.id, v)
     assert len(calls) == made                                   # read twice: no model
@@ -232,9 +241,9 @@ def test_nothing_in_the_data_is_cut_for_a_long_email(tmp_path):
     delivered(m, req.id)
     v = view(m, req.id)
     assert v['email']['body'] == body
-    flat = ' '.join(' '.join(v['telegram']['rest'].split()).split())
-    assert ' '.join(body.split()) in flat                       # whole, with what goes right under the card
-    for s in strings(v):
+    flat = ' '.join((v['telegram']['opened'] + ' ' + ' '.join(v['more_follow'])).split())
+    assert ' '.join(body.split()) in flat                       # whole on More, with what goes right under it
+    for s in strings(v['email']):
         assert '…' not in s
 
 
@@ -245,7 +254,7 @@ def test_nothing_in_the_data_is_cut_for_a_long_email(tmp_path):
 def edits(monkeypatch):
     done = []
 
-    async def edit_message(chat_id, message_id, text, buttons=None):
+    async def edit_message(chat_id, message_id, text, buttons=None, **kw):
         done.append((str(chat_id), str(message_id), telegram.visible(text), buttons))
     monkeypatch.setattr(telegram, 'edit_message', edit_message)
     return done
@@ -321,7 +330,7 @@ def test_a_yes_on_the_console_settles_the_telegram_card(tmp_path, monkeypatch):
     done = edits(monkeypatch)
     m.decide_request = AsyncMock(return_value={'ok': True, 'state': 'approved', 'error': ''})
     assert asyncio.run(api.decide_request(m, {'id': req.id, 'decision': 'yes'}))['ok']
-    assert done and done[-1][2].endswith('Started.') and done[-1][3] is None
+    assert done and done[-1][2].endswith('Started.') and not done[-1][3]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -337,7 +346,7 @@ def test_the_requests_endpoint_keeps_its_fields_and_adds_the_card(tmp_path):
     before = api.requests(m.store, 'pending')
     assert [{k: v for k, v in r.items() if k != 'card'} for r in rows] == before
     card = next(r['card'] for r in rows if r['id'] == req.id)
-    assert card['headline'] == 'Reply to Dana Whitfield' and card['kind'] == 'email'
+    assert card['headline'] == '📧 Dana Whitfield' and card['kind'] == 'email'
     json.dumps(card)                                            # served as JSON as it is
     assert 'card' not in asyncio.run(api.requests_view(m, 'done'))[0] if api.requests(m.store, 'done') else True
     with pytest.raises(api.ValidationError):
