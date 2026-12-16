@@ -310,6 +310,10 @@ def test_two_open_questions_a_message_answers_the_one_it_fits_and_a_reply_always
 def test_an_approval_card_waiting_for_its_edit_is_not_edited_by_an_unrelated_request(owner, monkeypatch):
     req = _owner_card(owner)
     _tap_edit(owner, req, monkeypatch)
+    # Something else was said in his chat after the tap: the question is no longer the last thing said, so his
+    # next message is judged (while it is the last thing said it is the edit, with no judgment: gate/cardedit.py).
+    row = owner.store.add_outbox(f"tg:{OWNER_TG}", f"tg:{OWNER_TG}", "telegram", "Pulled the numbers.", {}, "reply")
+    owner.store.set_outbox_state(row, "sent", provider_message_id=f"tg:{OWNER_TG}:77")
     owner.answer_judge = Judge(lambda message, q: 0.03 if "screenshot" in message else 0.92)
     owner.decide_request = AsyncMock(return_value={"ok": True})
     run(owner, owner_session(owner), NEW_ASK)

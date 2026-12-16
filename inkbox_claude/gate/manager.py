@@ -1564,6 +1564,7 @@ class GateSession:
                 # The replied-to message's files, when the event came without them (gate/replyfiles.py).
                 from . import replyfiles
                 replyfiles.attach(self.m.store, self.reply_meta, record_id=str(self.record_id))
+            sent_before = self.m.store.outbox_enqueued_count()
             self.m.store.set_thread(self.chat_id, "routing", mode, self.reply_meta_for_store())
             if self.is_approver():
                 # Remembered on disk: notices have to land here even when no session is loaded. Only
@@ -1626,12 +1627,19 @@ class GateSession:
                     return
                 if self.mode != "voice" and await self.m.handle_followup_phrase(self, body):
                     return
+                if self.is_approver() and self.mode != "voice":
+                    # A fixed handler that kept his message and then declined it hands it to the understanding
+                    # step (when it is on), never straight to the older chain.
+                    from . import understand
+                    if await understand.after_fixed_handler(self, body):
+                        return
                 is_group = body.lstrip().startswith(("[inkbox:group_sms ", "[inkbox:group_imessage "))
                 if not self.is_approver() and self.mode != "voice" and not is_group:
                     # Deterministic FYI to the owner for every direct inbound; group chatter is
                     # context only and never forwarded (the owner, 2026-12-01: no copy of every message).
                     await self.m.notify_inbound(self, body)
-                await self._route_and_act(body)
+                if not await self._route_and_act(body):
+                    await self._never_silent(body, sent_before)
             except Exception as exc:
                 logger.exception("[gate %s] turn failed", self.chat_id)
                 await self.m.report_outage(exc, self.chat_id)
@@ -1641,6 +1649,40 @@ class GateSession:
                 self.typing_stop()
                 if self.m.store.thread_state(self.chat_id) == "routing":
                     self.m.store.set_thread(self.chat_id, "idle")
+
+    NO_OUTCOME_LINE = "I read that and could not act on it."
+
+    async def _never_silent(self, body: str, sent_before: int) -> None:
+        """A message of his, in his own chat, never ends with nothing: when the turn is over and no message was
+        queued, no card or request was made for it and no run began, that is an error in the log, with the path it
+        took, and he gets one short line through the Outbox (2026-12-16: "draft, don't send." after an Edit tap was
+        handed on by the fixed handler, found no task, and the chain ended with nothing at all). A message that needs
+        no reply is decided by a step that says so (the understanding step: "nothing"); it never reaches here."""
+        try:
+            if not (self.is_approver() and not self.in_group() and self.mode in ("telegram", "imessage", "console")):
+                return
+            if (self.reply_meta or {}).get("reaction") or not str(body or "").strip():
+                return
+            store = self.m.store
+            if store.outbox_enqueued_count() != sent_before:
+                return
+            if self.inbound_id and store.responses_to(self.inbound_id):
+                return
+            if self.inbound_id and store.message_task_marks(self.record_id, [int(self.inbound_id)],
+                                                            time.time() - 3600).get("requests"):
+                return
+            now = time.time()
+            same = " ".join(str(body).split())
+            if any(r.chat_id in (self.chat_id, self.record_id) and " ".join(str(r.original_message or "").split()) == same
+                   and now - float(r.created_at or 0) < 900 for r in store.recent_requests(limit=30)):
+                return                      # an earlier copy of this very message already made its request
+            from . import understand
+            logger.error("[gate %s] a message of his ended with no reply, no card and no run (understand=%s, fixed "
+                         "handler=%r, understood=%s); saying so", self.chat_id, understand.mode(),
+                         getattr(self, "_understand_held", ""), bool(getattr(self, "_understand_acted", False)))
+            await self.send_to_sender(self.NO_OUTCOME_LINE, role="answer")
+        except Exception:  # noqa: BLE001 - the net never breaks a turn
+            logger.exception("[gate %s] could not say that a message ended with nothing", self.chat_id)
 
     async def _read_chat_context(self, meta: Dict[str, Any]) -> None:
         """This chat's recent messages from everyone (files as read), for every model this
@@ -6938,6 +6980,22 @@ class GateSessionManager:
                     ", ".join(f"#{r.id} p={scores[r.id]:.2f}" for r in waiting))
         return None
 
+    async def take_card_edit(self, session: GateSession, req: Request, text: str) -> None:
+        """His words are what to change in this card, after he tapped Edit on it: the card is revised with them
+        (decide_request "edit"), and the new card follows. The tap's mark is cleared first. A request to save the
+        draft of an email card is that card's draft, made now by referent, never an edit note that re-runs it
+        (2026-12-12)."""
+        status = dict(req.status or {})
+        status.pop("card_edit_at", None)
+        self.store.set_state(req.id, "pending", status=status)
+        from . import referent
+        words = schedprop.strip_group_tag(text)
+        if referent.intent(words) == "draft" and referent.is_email(req):
+            req = self.store.get_request(req.id) or req
+            await referent._act(self, session, req, "draft", words)
+            return
+        await self.decide_request(req.id, "edit", actor=_OWNER_FIRST, source="telegram card", note=text)
+
     async def _edit_note_for_card(self, session: GateSession, req: Request, text: str,
                                   pointed: Dict[str, int]) -> bool:
         """After Edit on a card, whether this message is what to change in it. A reply on that card is; a
@@ -7050,23 +7108,17 @@ class GateSessionManager:
             if not pointed or not decision:
                 return False      # an ordinary tapback: it goes on as before
             return await self._answer_pointed(pointed, decision)
-        edits = [r for r in self.store.pending() if time.time() - float((r.status or {}).get("card_edit_at") or 0) < 900]
-        editing = (max(edits, key=lambda r: (r.status or {}).get("card_edit_at", 0))
-                   if edits and session.mode == "telegram" and not session.in_group() and session.is_approver() else None)
-        if editing is not None and await self._edit_note_for_card(session, editing, text, pointed):
-            req = editing
-            status = dict(req.status)
-            status.pop("card_edit_at", None)
-            self.store.set_state(req.id, "pending", status=status)
-            from . import referent
-            words = schedprop.strip_group_tag(text)
-            if referent.intent(words) == "draft" and referent.is_email(req):
-                # A request to save the draft after Edit on an email card is that card's draft, made now
-                # by referent, never an edit note that re-runs it (2026-12-12).
-                req = self.store.get_request(req.id) or req
-                await referent._act(self, session, req, "draft", words)
-                return True
-            await self.decide_request(req.id, "edit", actor=_OWNER_FIRST, source="telegram card", note=text)
+        # After Edit on a card, his next message there is the change, with no judgment, while the question is still
+        # the last thing said (gate/cardedit.py). Otherwise the older judgment decides, within its window.
+        from . import cardedit
+        editing = cardedit.takes_next(self, session)
+        if editing is None:
+            newest = cardedit.newest(self.store, session)
+            if (newest is not None and cardedit.recent(newest)
+                    and await self._edit_note_for_card(session, newest, text, pointed)):
+                editing = newest
+        if editing is not None:
+            await self.take_card_edit(session, editing, text)
             return True
         from . import ownerdeferral
         if not pointed and await ownerdeferral.resolve_owner_words(self, session, schedprop.strip_group_tag(text)):

@@ -320,6 +320,9 @@ def _ask_kind(req: Any) -> str:
     status = getattr(req, "status", None) or {}
     if req.state == suggestions.SUGGESTED:
         return "an offer (yes or no)"
+    if _edit_tapped(req):
+        return ("a card he tapped Edit on: its question \"Changes?\" waits for what to change in it; a message that "
+                "says what to change in it answers it (answer_open_ask), whatever its words")
     if askcard.open_question(req):
         return "a question from a run (any words answer it)"
     if (status.get("ask") or {}).get("kind") == "permission":
@@ -335,8 +338,16 @@ def _ask_kind(req: Any) -> str:
     return "an approval (yes / no / edit)"
 
 
+def _edit_tapped(req: Any) -> bool:
+    """A pending card he tapped Edit on, whose "Changes?" is still unanswered (gate/cardedit.py)."""
+    from . import cardedit
+    return req.state == "pending" and cardedit.asked_at(req) > 0
+
+
 def _ask_question(req: Any) -> str:
     from . import askcard
+    if _edit_tapped(req):
+        return "Changes?"
     q = askcard.open_question(req)
     if q:
         return q
@@ -554,6 +565,18 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
                              kind="tap", text=" ".join(str(ev.get("text") or "").split()),
                              request_id=int(ev["request_id"]) if ev.get("request_id") else None))
     rec.sources["decisions"] = len(events)
+    # A card he tapped Edit on asks "Changes?" in its own message, edited in place: it is said at the moment of the
+    # tap, so what was said after it (and whether his message follows it at once) reads in order.
+    try:
+        from . import cardedit
+        mine = set(_owner_chats(session))
+        for req in cardedit.waiting(store):
+            at = cardedit.asked_at(req)
+            if at >= since and req.chat_id in mine:
+                rec.here.append(Item(at=at, ref=f"Q{req.id}", who="you", kind="question after his Edit tap",
+                                     text="Changes?", request_id=req.id))
+    except Exception:  # noqa: BLE001
+        logger.debug("[record] a card's Edit question could not be read", exc_info=True)
     rec.here.sort(key=lambda i: (i.at, i.ref))
     rec.background.sort(key=lambda i: (i.at, i.ref))
     # A proof's question is waiting on him only while it is the last thing said here: once anything was sent or said
@@ -603,7 +626,7 @@ def _task_label(store: Any, rid: int) -> str:
 
 
 def _open_asks(rec: Record, store: Any, chats: List[str], here_targets: set, open_rids: set) -> None:
-    from . import ownertext
+    from . import cardedit, ownertext
     try:
         pending = [r for r in store.pending() if r.chat_id in chats or r.id in open_rids]
     except Exception:  # noqa: BLE001
@@ -622,7 +645,8 @@ def _open_asks(rec: Record, store: Any, chats: List[str], here_targets: set, ope
         rec.open_asks.append({
             "ref": f"Q{req.id}", "request_id": req.id, "kind": _ask_kind(req),
             "about": ownertext.one_line(req.summary or req.original_message or "", 140),
-            "question": _ask_question(req), "options": options, "asked_at": float(req.updated_at or 0),
+            "question": _ask_question(req), "options": options,
+            "asked_at": (cardedit.asked_at(req) if _edit_tapped(req) else float(req.updated_at or 0)),
             "task": _task_label(store, req.id), "card_here": req.id in open_rids})
 
 
