@@ -336,10 +336,9 @@ def entry(row: Dict[str, Any], *, record_id: str, owner_view: bool, store: Any =
             words = _visible(meta[key])
             break
     words = words or _visible(row.get("text"))
-    media = bool(meta.get("generated_images") or meta.get("generated_videos") or meta.get("generated_files")
-                 or meta.get("proof_album"))
+    media = bool(meta.get("generated_images") or meta.get("generated_videos") or meta.get("generated_files"))
     files: List[Dict[str, Any]] = []
-    if media:
+    if media or meta.get("proof_album"):
         # Each file the send carried, by where it is stored: a handle the reader can act on (gate/replyfiles.py).
         from . import replyfiles
         try:
