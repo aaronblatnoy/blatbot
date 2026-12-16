@@ -12,6 +12,11 @@ typed fields; nothing a session writes in a field is ever part of a command line
     name        the deliverable's name (optional)
     fixes       the review id of the earlier proof this one answers (optional)
     dry_run     check everything the real send checks and say what would go; nothing is sent (optional)
+    to          where it goes: "me" (his own chat, the default) and, for a code review only, a group chat turned on
+                for proofs, when he explicitly asked for this work to be posted there (optional)
+    owner_said  his own words asking for the group posting, quoted exactly (needed with a group in `to`)
+    approvers   people who may approve in a chat whose rule is "named" (optional)
+    workstream  the workstream the work belongs to (optional; a stealth one never leaves his chat)
 
 What the server does with them, on the machine the session runs on:
   1. one ssh with fixed words: make a fresh folder under the server's proof inbox (and see that the server's gateway
@@ -91,6 +96,21 @@ INPUT_SCHEMA: Dict[str, Any] = {
         "name": {"type": "string", "description": "The deliverable's name (optional)."},
         "fixes": {"type": "string", "description": "The review id of the earlier proof this one answers (optional)."},
         "dry_run": {"type": "boolean", "description": "Check everything and return what would be sent; send nothing."},
+        "to": {"type": "array", "items": {"type": "string"},
+               "description": "Where it goes: \"me\" (his own chat; the default). Add a group chat by its name only "
+                              "when he explicitly asked for this piece of work to be posted there, and put his words "
+                              "in owner_said; never add one on your own judgment. Only a code review (on_approve "
+                              "names merging a pull request) may go to a group."},
+        "owner_said": {"type": "string", "description": "His own words asking for this work to be posted in the "
+                                                        "group, quoted exactly. Needed with a group in `to`; never "
+                                                        "shown in the group."},
+        "approvers": {"type": "array", "items": {"type": "string"},
+                      "description": "People who may approve, for a chat where only named people may (optional)."},
+        "workstream": {"type": "string", "description": "The workstream this work belongs to (optional)."},
+        "code": {"type": "object", "description": "The code change Approve ships (needed for a group posting): "
+                                                  "repo, and pr or commit; branch optional.",
+                 "properties": {"repo": {"type": "string"}, "pr": {"type": "string"}, "branch": {"type": "string"},
+                                "commit": {"type": "string"}}, "additionalProperties": False},
     },
     "required": ["pictures", "shows"],
     "additionalProperties": False,
@@ -228,9 +248,21 @@ def read_fields(args: Any) -> Dict[str, Any]:
         out["on_approve"] = on_approve
     else:
         out["live"] = True
-    for key in ("name", "fixes"):
+    for key in ("name", "fixes", "owner_said", "workstream"):
         if args.get(key) not in (None, ""):
             out[key] = _text(args[key], key)
+    for key in ("to", "approvers"):
+        val = args.get(key)
+        if val in (None, []):
+            continue
+        if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+            raise ToolError(f"{key} is a list of names")
+        out[key] = [_text(x, key) for x in val]
+    code = args.get("code")
+    if code not in (None, {}):
+        if not isinstance(code, dict) or set(code) - {"repo", "pr", "branch", "commit"}:
+            raise ToolError("code is {repo, pr, branch, commit}")
+        out["code"] = {k: _text(str(v), f"code.{k}") for k, v in code.items() if v not in (None, "")}
     return out
 
 
@@ -245,9 +277,11 @@ def build_proof(fields: Dict[str, Any], remote_paths: List[str], sender: Dict[st
         proof["on_approve"] = fields["on_approve"]
     if fields.get("live"):
         proof["live"] = True
-    for key in ("name", "fixes"):
+    for key in ("name", "fixes", "to", "owner_said", "approvers", "workstream"):
         if key in fields:
             proof[key] = fields[key]
+    if fields.get("code"):
+        proof["action"] = {"kind": "code", **fields["code"]}
     if fields.get("dry_run"):
         proof["dry_run"] = True
     return proof
@@ -418,6 +452,10 @@ def render(answer: Dict[str, Any], fields: Dict[str, Any], sender: Dict[str, str
             lines.append("live: true")
         if would.get("fixes"):
             lines.append("fixes: " + json.dumps(would.get("fixes"), ensure_ascii=False))
+        for dest in would.get("to") or []:
+            lines.append("posting: " + json.dumps(dest, ensure_ascii=False))
+        if would.get("owner_said"):
+            lines.append("his ask for the group posting: " + json.dumps(would["owner_said"], ensure_ascii=False))
         return "\n".join(lines), False
     rid = answer.get("review_id")
     lines.append(f"Sent. Review id: {rid}." if rid else "Sent (no review buttons on this one).")
@@ -426,6 +464,10 @@ def render(answer: Dict[str, Any], fields: Dict[str, Any], sender: Dict[str, str
     lost = [p for p in answer.get("pictures") or [] if isinstance(p, dict) and p.get("failed")]
     for pic in lost:
         lines.append(f"Not sent: picture {pic.get('n')} ({pic.get('file')}): {pic.get('failed')}")
+    for post in answer.get("postings") or []:
+        if isinstance(post, dict):
+            lines.append(f"Also posted in {post.get('to')}." if not post.get("failed")
+                         else f"Not posted in {post.get('to')}: {post.get('failed')}")
     if "fixes" in answer:
         lines.append("It answers the earlier proof." if answer["fixes"] else
                      "The review id it answers is not one the gateway knows.")

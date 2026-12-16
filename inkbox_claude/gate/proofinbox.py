@@ -293,13 +293,26 @@ def render(payload: Dict[str, Any]) -> str:
     lines = []
     if steps and steps[-1].get("step") == "reminder":
         lines.append("Reminder: his Approve below is still not reported done.")
-    lines += [f"{who} reviewed a proof this session sent (review {token}, #{review.get('n')}), with the buttons under "
-              f"the proof in his own chat with the bot.", f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
+    # Only the owner's reviews are his words; a review by someone a chat's settings let act is theirs, labelled.
+    theirs = review.get("by_owner") is False
+    if theirs:
+        role = str(review.get("role") or "no role")
+        where = f" in {review['in_chat']}" if review.get("in_chat") else ""
+        lines += [f"Review from {who} ({role}){where}, not his words: a proof this session sent (review {token}, "
+                  f"#{review.get('n')}), with the buttons under the proof in that chat.",
+                  f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
+        if verdict == "approve":
+            lines.append(f"{who} was allowed to approve by that chat's settings." if review.get("allowed_to_approve")
+                         else f"{who} was NOT allowed to approve: do not ship anything on this review.")
+    else:
+        where = f" in {review['in_chat']}" if review.get("in_chat") else " in his own chat with the bot"
+        lines += [f"This is his review: {who} reviewed a proof this session sent (review {token}, #{review.get('n')}), "
+                  f"with the buttons under the proof{where}.", f"Verdict: {_VERDICT_WORDS.get(verdict, verdict)}"]
     words = str(review.get("words") or "")
     if words:
-        lines.append(f"His words, exactly: \"{words}\"")
+        lines.append(f"{'Their' if theirs else 'His'} words, exactly: \"{words}\"")
     elif verdict == "disapprove":
-        lines.append("He gave no words with it.")
+        lines.append(f"{'They' if theirs else 'He'} gave no words with it.")
     if review.get("reply_to"):
         lines.append(f"He answered message {review['reply_to']}"
                      + (" (the proof)" if str(review["reply_to"]) == str(proof.get("message_id") or "") else "") + ".")
@@ -325,7 +338,9 @@ def render(payload: Dict[str, Any]) -> str:
         lines.append("The code change: " + ", ".join(f"{k} {declared[k] if k != 'ships' else '+'.join(declared[k])}"
                                                     for k in ("repo", "pr", "branch", "commit", "ships")
                                                     if declared.get(k)) + ".")
-    if verdict == "approve" and declared.get("kind") == "email":
+    if verdict == "approve" and theirs and not review.get("allowed_to_approve"):
+        lines.append("Nothing is shipped on this review.")
+    elif verdict == "approve" and declared.get("kind") == "email":
         what = "save it as a draft" if declared.get("does") == "draft" else "send it"
         lines.append(f"Approved. His Approve is his yes for exactly this email, these recipients and this body, and "
                      f"nothing else: {what}, unchanged, now, with no second ask. Then report it with acted.sh {token} "

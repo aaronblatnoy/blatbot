@@ -2794,6 +2794,20 @@ class InkboxGateway:
         if age is not None:
             await self._telegram_file_stale(u, age)
             return web.json_response({"ok": True, "stale": True})
+        if u["is_group"] and text and not u.get("is_bot"):
+            # Someone who tapped Comment or Disapprove on a proof posted in this group: their next message here is
+            # their comment (gate/proofreview.py). It is kept in the chat's history like any overheard message.
+            from .gate import proofreview
+            reply_mid = str((u.get("reply_to") or {}).get("message_id") or "")
+            try:
+                taken = await proofreview.posting_comment(self.sessions, chat_id, str(from_id), text, reply_mid,
+                                                          name=name)
+            except Exception:
+                logger.exception("[bridge] a comment on a proof in a group could not be kept")
+                taken = False
+            if taken:
+                self._telegram_overhear(u)
+                return web.json_response({"ok": True, "proof_comment": True})
         if self._inbox_enabled() and is_commander:
             # Mode changes must keep their place in this chat's event order,
             # including when the room is currently silent.
@@ -5461,6 +5475,18 @@ class InkboxGateway:
 
         if mode == "telegram":
             tg_chat = str(meta.get("telegram_chat_id") or str(chat_id).removeprefix("tg:"))
+            edit = meta.get("proof_card_edit")
+            if isinstance(edit, dict) and edit.get("message_id"):
+                # A proof's card in one of its chats, edited to show what happened in another (gate/proofreview.py).
+                # Kept in the Outbox like any send; its provider id is marked as an edit so no reply is traced to it.
+                mid = str(edit["message_id"])
+                if edit.get("buttons_only") is not None:
+                    await telegram.edit_buttons(tg_chat, mid, edit.get("buttons_only"))
+                elif edit.get("media"):
+                    await telegram.edit_caption(tg_chat, mid, content, edit.get("buttons") or None)
+                else:
+                    await telegram.edit_message(tg_chat, mid, content, edit.get("buttons") or None)
+                return {"id": f"tg-edit:{tg_chat}:{mid}"}
             if meta.get("proof_album"):
                 # Several pictures of one deliverable, as one album (gate/localproof.py send_many).
                 return await self._send_album(tg_chat, list(meta["proof_album"]))

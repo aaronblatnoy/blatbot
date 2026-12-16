@@ -399,6 +399,17 @@ async def edit_buttons(chat_id: str, message_id: str, buttons: Optional[list]) -
             raise
 
 
+async def edit_caption(chat_id: str, message_id: str, caption: str, buttons: Optional[list] = None) -> None:
+    """Replace a photo's or clip's caption (and its buttons: none when `buttons` is empty)."""
+    payload = {"chat_id": str(chat_id), "message_id": int(message_id), "caption": cut_words(caption, CAPTION_MAX),
+               "reply_markup": {"inline_keyboard": buttons or []}}
+    try:
+        await _call("editMessageCaption", payload)
+    except RuntimeError as exc:
+        if "message is not modified" not in str(exc):
+            raise
+
+
 async def answer_tap(callback_id: str, text: str = "") -> None:
     """Acknowledge a button tap (Telegram shows `text` as a short notice on the owner's screen)."""
     await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
@@ -945,7 +956,10 @@ def parse_tap(update: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"id": str(cq["id"]), "from_id": str(frm.get("id") or ""), "is_bot": bool(frm.get("is_bot")),
             "chat_id": str(chat.get("id") or ""), "chat_type": str(chat.get("type") or ""),
             "message_id": str(msg.get("message_id") or ""), "text": str(msg.get("text") or ""),
-            "data": str(cq.get("data") or "")}
+            "data": str(cq.get("data") or ""),
+            # The name Telegram gives the account that tapped (for a person with no record), and the chat's title.
+            "name": _display(frm), "username": str(frm.get("username") or ""),
+            "chat_title": str(chat.get("title") or "")}
 
 
 async def send_video(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
