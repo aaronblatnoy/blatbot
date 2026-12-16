@@ -366,8 +366,8 @@ def test_post_goes_only_to_the_asking_chat_under_the_original_name(store, monkey
     assert out.startswith("Posted gala-budget.pdf in this chat")
     (target, text, mode, meta, kw), = m.sent
     assert target == "imessage:groupA" and kw["chat_id"] == "imessage:groupA" and text == "gala-budget.pdf"
-    assert [os.path.basename(p) for p in meta["generated_images"]] == ["gala-budget.pdf"]
-    assert open(meta["generated_images"][0], "rb").read() == b"budget plan for the gala"
+    assert [os.path.basename(p) for p in meta["generated_files"]] == ["gala-budget.pdf"]
+    assert open(meta["generated_files"][0], "rb").read() == b"budget plan for the gala"
     # Someone else's file, a schedule, or no request: nothing is posted.
     assert "No stored file" in asyncio.run(ledgerfiles.post({"stored_name": b}, m, other))
     assert "nowhere to post" in asyncio.run(ledgerfiles.post({"stored_name": a}, m, _req("imessage:groupA", schedule_id=4)))

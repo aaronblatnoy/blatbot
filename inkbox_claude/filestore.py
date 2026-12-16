@@ -196,6 +196,11 @@ def add(*, path: str, original_name: str, channel: str, chat_id: str, chat: str 
         idx = load_index()
         for k, v in idx.items():
             if v.get("sha256") == sha and str(v.get("chat_id") or "") == str(chat_id or ""):
+                if copy_into_store:
+                    # A run hands off durable bytes even if the previous indexed copy was temporary.
+                    _write_bytes(os.path.join(store_dir(), k), data)
+                    v.pop("path", None)
+                    _write_index(idx)
                 # The same file again: one entry, and the other copy's path is remembered so the
                 # sweep knows it is indexed.
                 if v.get("path") and real != v.get("path") and real not in (v.get("also_at") or []):

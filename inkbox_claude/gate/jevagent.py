@@ -410,6 +410,20 @@ class ToolBox:
         return self._schemas.get(name, {"description": "", "schema": {}})
 
     async def call(self, name: str, args: Dict[str, Any], google_retry: bool = True) -> Any:
+        from . import artifactguard
+        req = self._request
+        cwd = getattr(getattr(self._manager, "executor", None), "cwd", "")
+        artifactguard.bind(req, cwd)
+        why = artifactguard.refusal(req, self._manager, name, args)
+        if why:
+            raise RuntimeError(why)
+        before = artifactguard.snapshot(req, name)
+        result = await self._call_impl(name, args, google_retry)
+        if not _looks_like_error(result):
+            artifactguard.note(req, self._manager, name, args, result, before=before)
+        return result
+
+    async def _call_impl(self, name: str, args: Dict[str, Any], google_retry: bool = True) -> Any:
         from . import runguard
         rid = getattr(self._request, "id", None) or runguard.current()
         if rid is not None and runguard.is_cancelled(rid):
@@ -1112,6 +1126,10 @@ class JevAgent:
             allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__request_access")]
         if (req.status or {}).get("followup_id"):
             allowed = [t for t in allowed if t != "mcp__host__request_access"]
+        from . import artifactguard
+        if artifactguard.owner(req, self.manager) and _ledgerfiles.registered():
+            allowed = list(dict.fromkeys([*allowed, _ledgerfiles.POST_TOOL]))
+        context += "\n" + artifactguard.RULE
         started = time.time()
         steps: List[Dict[str, Any]] = []
         facts: Dict[str, Any] = {"request": req.original_message, "task_context": context,

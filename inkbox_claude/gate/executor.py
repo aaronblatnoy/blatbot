@@ -854,6 +854,10 @@ class Executor:
         # Every unsolicited call is checked, including SDK-preapproved tools.
         vault_prefixes = vault_prefixes_for_scopes(req.scopes)
         scoped_allowed = tools_for(req.scopes)
+        from . import artifactguard, ledgerfiles
+        artifactguard.bind(req, self.cwd)
+        if (from_owner or artifactguard.owner(req, self.manager)) and not feed_run and not req.schedule_id and ledgerfiles.registered():
+            scoped_allowed = list(dict.fromkeys([*scoped_allowed, ledgerfiles.POST_TOOL]))
         if not (from_owner or (self.manager is not None
                                and getattr(self.manager, "_asked_by_owner", lambda _: False)(req))):
             # The owner's skills and the servers mirrored from his Mac: his own requests only, whatever the scopes say.
@@ -1132,6 +1136,9 @@ class Executor:
             nonlocal native_defer
             name = str(input_data.get("tool_name") or "")
             args = input_data.get("tool_input") or {}
+            why = artifactguard.refusal(req, self.manager, name, args, from_owner=bool(from_owner))
+            if why:
+                return permhook.hook_result("deny", why)
             from . import runguard
             if runguard.is_cancelled(req.id):
                 denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": "stopped"})
@@ -1445,6 +1452,26 @@ class Executor:
             hooks = dict(hooks or {})
             hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [
                 HookMatcher(matcher=google_tools, hooks=[google_auth_hook])]
+        # Guard actual attachment calls, including SDK-preallowed calls, before any provider runs.
+        artifact_snapshots: Dict[str, Any] = {}
+
+        async def artifact_pre(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+            why = artifactguard.refusal(req, self.manager, str(input_data.get("tool_name") or ""),
+                                        input_data.get("tool_input") or {}, from_owner=bool(from_owner))
+            if not why:
+                artifact_snapshots[str(tool_use_id)] = artifactguard.snapshot(req, str(input_data.get("tool_name") or ""))
+            return permhook.hook_result("deny", why) if why else {}
+
+        async def artifact_post(input_data: Dict[str, Any], tool_use_id: Any, context: Any):
+            artifactguard.note(req, self.manager, str(input_data.get("tool_name") or ""),
+                               input_data.get("tool_input") or {}, input_data.get("tool_response"),
+                               before=artifact_snapshots.pop(str(tool_use_id), None))
+            return {}
+
+        hooks = dict(hooks or {})
+        hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_pre])]
+        hooks["PostToolUse"] = list(hooks.get("PostToolUse") or []) + [HookMatcher(matcher=None, hooks=[artifact_post])]
+        system_append += "\n" + artifactguard.RULE
         permission_mode = "auto" if _setting("GATE_AUTO_MODE") and not _auto_default else "default"
         option_kwargs = dict(
             cwd=self.cwd,

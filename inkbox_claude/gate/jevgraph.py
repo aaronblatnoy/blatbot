@@ -641,6 +641,10 @@ async def run(agent: "ja.JevAgent", req: Any, context: str = "") -> Dict[str, An
     judge, prose = ja.Judge(), ja.Prose(agent.router)
     started = time.time()
     allowed = [t for t in ja.tools_for(req.scopes) if t not in ja.OUTCOME_TOOLS]
+    from . import artifactguard, ledgerfiles
+    if artifactguard.owner(req, agent.manager) and ledgerfiles.registered():
+        allowed = list(dict.fromkeys([*allowed, ledgerfiles.POST_TOOL]))
+    context += "\n" + artifactguard.RULE
     if req.schedule_id:
         allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__request_access")]
     if (req.status or {}).get("followup_id"):
