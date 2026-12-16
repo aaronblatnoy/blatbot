@@ -2092,7 +2092,12 @@ class Store:
                 (chat_id, target, mode, text, json.dumps(meta), kind, time.time(), status,
                  1 if status == "sending" else 0))
             self._db.commit()
+            self._outbox_enqueued = int(getattr(self, "_outbox_enqueued", 0)) + 1
             return int(cur.lastrowid)
+
+    def outbox_enqueued_count(self) -> int:
+        """How many sends this process has queued (gate/manager.py: a turn that queued none and made nothing)."""
+        return int(getattr(self, "_outbox_enqueued", 0))
 
     def set_outbox_text(self, row_id: int, text: str) -> None:
         """A sent message whose words were replaced in place on its channel (an edit)."""

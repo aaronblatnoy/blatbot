@@ -107,7 +107,8 @@ How to read:
      photo, a result, a draft). Name that item in refers_to. "fix it", "not quite there yet", "there should be X" on
      it is a clear ask to change that work: never ask which item or what is off.
    - "answer_open_ask": his message answers a question or card listed under OPEN (by its words or its choices).
-     A message that asks for something new is not an answer just because a question is open.
+     A message that asks for something new is not an answer just because a question is open. A card he tapped Edit
+     on ("Changes?" under OPEN) is answered by a message that says what to change in it.
    - "change_running": an addition or correction to work listed as running.
    - "stop_running": he wants running work stopped.
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
@@ -182,10 +183,9 @@ def protocol(session: Any, body: str) -> str:
         return "no words"
     m = session.m
     try:
-        edits = [r for r in m.store.pending()
-                 if time.time() - float((r.status or {}).get("card_edit_at") or 0) < 900]
-        if edits:
-            return "the edit after an Edit tap"
+        from . import cardedit
+        if cardedit.takes_next(m, session) is not None:
+            return "the edit after an Edit tap"     # while its question is the last thing said (gate/cardedit.py)
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -660,14 +660,28 @@ def _log(session: Any, body: str, call: Call, verdict: Optional[Verdict], action
             logger.debug("[understand] shadow log not written", exc_info=True)
 
 
-async def handle(session: Any, body: str) -> bool:
-    """The step for one message. True when it took the message (acted); False hands it to the chain, unchanged."""
+# The fixed handlers that may decline a message after protocol() kept it for them, and where a declined message goes:
+#   a tapback               the chain's own tapback policy (an iMessage reaction is a signal, framed by the gateway)
+#   a typed handle          the handler (#12 yes / no / edit: ...) declines other words: the step reads it   <- below
+#   the edit after an Edit tap  the handler declines a message that is not the change: the step reads it     <- below
+#   dev work, an admin or access command, a setting phrase, a fixed schedule phrase
+#                           answered by code at the head of the chain, never declined
+#   a to-do command         the handler declines "done with <x>" when x is no to-do of his: the step reads it <- below
+#   no words                nothing to read
+HANDED_BACK = ("a typed handle", "the edit after an Edit tap", "a to-do command")
+
+
+async def handle(session: Any, body: str, *, after_fixed: bool = False) -> bool:
+    """The step for one message. True when it took the message (acted); False hands it to the chain, unchanged.
+    `after_fixed`: the fixed handler that kept this message declined it (after_fixed_handler)."""
     how = mode()
     if how == "off" or not eligible(session):
         return False
-    why = protocol(session, body)
+    session._understand_held = ""
+    why = "" if after_fixed else protocol(session, body)
     if why:
         logger.info("[understand] %s keeps its fixed handler (%s)", getattr(session, "chat_id", ""), why)
+        session._understand_held = why
         return False
     from . import convrecord
     try:
@@ -696,6 +710,19 @@ async def handle(session: Any, body: str) -> bool:
         return False
     _log(session, body, call, verdict, action, how, record)
     return True
+
+
+async def after_fixed_handler(session: Any, body: str) -> bool:
+    """A fixed handler kept this message (handle() said so) and then declined it: the step reads it, never the older
+    chain first. True when the step took it; False sends it on to the chain as a refusal of the step always does."""
+    if mode() != "on" or not eligible(session):
+        return False
+    why = str(getattr(session, "_understand_held", "") or "")
+    if why not in HANDED_BACK:
+        return False
+    logger.info("[understand] %s: the fixed handler (%s) declined this message; the step reads it",
+                getattr(session, "chat_id", ""), why)
+    return await handle(session, body, after_fixed=True)
 
 
 async def _shadow(session: Any, body: str, record: Any) -> None:
@@ -850,9 +877,14 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             if added:
                 logger.info("[understand] #%s gains reads with his answer: %s", req.id, added)
             req = m.store.get_request(req.id) or req
-        from . import askcard, wording
+        from . import askcard, cardedit, wording
         answer = " ".join(str(d.get("answer") or "").split()) or " ".join(str(body or "").split())
         session._understand_acted = True
+        if cardedit.asked_at(req) and not askcard.open_question(req):
+            # He tapped Edit on this card and its "Changes?" waits: his own words are the change, as when it is the
+            # last thing said (gate/cardedit.py), never the decision's rewording of them.
+            await m.take_card_edit(session, req, " ".join(str(body or "").split()))
+            return f"edited Q{req.id}"
         if askcard.open_question(req):
             m._answer_belongs_to_run(session, req)
             out = await m.decide_request(req.id, "answer", actor=_owner(), source=session.mode, note=answer)
