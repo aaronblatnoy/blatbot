@@ -1248,6 +1248,7 @@ These are in the console's Settings (the database wins over the environment, and
 | `GOAL_HEARTBEAT_MIN` | 30 (5 to 1440) | minutes between goal heartbeats |
 | `GOAL_EVENTS` | on | a planned goal's steps that need my yes run as ordinary tasks, waits and set times are timers (off: one prepared run each) |
 | `GOAL_RUNS_PER_HOUR` | 4 (0 to 30) | goal check runs per rolling hour |
+| `GOAL_MEMORY` | on | each heartbeat compares the open goals with what is new in long-term memory; a goal something new bears on gets one follow-up and looks again with the reason in its log (at most one quick model turn per heartbeat, none when nothing is new; `gate/goalmemory.py`) |
 | `GOAL_PROPOSALS` | on | propose standing goals with the daily suggestion sweep (also needs `GATE_SUGGESTIONS`) |
 | `GOAL_NOTICE_BATCH_S` | 120 (environment) | goal changes this close together are one message |
 | `GOAL_IMPLIED` | off (environment) | an unfinished request of mine opens an outcome goal (off: it stays a task) |

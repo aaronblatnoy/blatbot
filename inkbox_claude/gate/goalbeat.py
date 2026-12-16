@@ -36,6 +36,10 @@ card). The question replaces the blocker's own wording on the goal. It is asked 
 blocker: not again until he answers or the blocker changes, and never two goal questions within one
 heartbeat interval. His answer goes back to the goal through the event inbox (goalwork.answered).
 
+Each full beat also compares the open goals with what is new in long-term memory (goalmemory.py): a goal
+something new bears on gets one follow-up through the follow-up queue and the event inbox, which wakes it with
+the reason in its log; at most one model turn per beat, none when nothing is new (GOAL_MEMORY).
+
 The beat keeps no clock of its own: it is a timer the scheduler owns ("Goal check", GoalCheck below). The
 scheduler's tick runs a beat when the timer is due (every GOAL_HEARTBEAT_MIN) and, between beats, the look
 at planned goals (beat_due); a wake is taken on the next tick.
@@ -1086,6 +1090,7 @@ async def beat(manager: Any, *, only: Optional[int] = None, force: bool = False,
     for r in report:
         counts[r.get("result", "")] = counts.get(r.get("result", ""), 0) + 1
     asked: Dict[str, Any] = {}
+    remembered: Dict[str, Any] = {}
     if only is None:
         _save_state(store, last_at=now, counts=counts)
         if allow_run:
@@ -1093,7 +1098,13 @@ async def beat(manager: Any, *, only: Optional[int] = None, force: bool = False,
                 asked = await ask_blocked(manager, now)
             except Exception as exc:  # noqa: BLE001 - the beat itself is done
                 logger.warning("[goals] the blocked goals could not be looked at: %s", exc)
-    return {"at": now, "goals": report, "counts": counts, "blocked": asked}
+            try:
+                # The open goals against what is new in memory: a follow-up for each goal something bears on.
+                from . import goalmemory
+                remembered = await goalmemory.compare(manager, now)
+            except Exception as exc:  # noqa: BLE001 - the beat itself is done
+                logger.warning("[goals] the goals could not be compared with memory: %s", exc)
+    return {"at": now, "goals": report, "counts": counts, "blocked": asked, "memory": remembered}
 
 
 # -- the goal check: a timer the scheduler owns -----------------------------------------------
