@@ -91,7 +91,8 @@ Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids 
 # The mail episodes in name order after a name (gate/mailpeople.py fills who was on each from its stored words).
 Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail-' AND e.name > $after "
               "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
-ALL_QUERIES = (Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
+Q_EP_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH $prefix RETURN e.name AS name"
+ALL_QUERIES = (Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
                Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS)
 
 # ---- who a node is: the relations that say so, then the shape of its name --------------------------------
@@ -384,6 +385,11 @@ def ledger_episodes(*, words: List[str], since: str = "", until: str = "", befor
     return _run(Q_EP_LEDGER, {"g": group(), "words": [str(w).lower()[:80] for w in words][:9], "since": since,
                               "until": until, "before": before, "prefix": str(prefix or "")[:80],
                               "limit": max(1, min(200, int(limit)))})
+
+
+def episode_names(prefix: str) -> List[str]:
+    """The names of every episode whose name starts with this (for the back-fill: which stored messages the graph holds)."""
+    return [str(r["name"]) for r in _run(Q_EP_NAMES, {"g": group(), "prefix": str(prefix)[:40]})]
 
 
 def ledger_after(*, prefix: str, after: str, limit: int = 3) -> List[Dict[str, Any]]:
