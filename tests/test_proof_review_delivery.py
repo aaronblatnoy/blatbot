@@ -240,7 +240,8 @@ def test_blatbots_own_record_of_the_proof_says_whether_the_session_has_it(env, q
     rep(env, item["outbox_id"], "delivered", to={"session_id": SID}, how="wake")
     meta = json.loads(store.get_outbox(int(the_item(env)["outbox_id"]))["meta_json"])
     [line] = sentcontext.review_lines(meta, time.time())
-    assert line.startswith("review: comment “the heading is cut off”") and "delivered to laptop build on laptop" in line
+    assert line.startswith("review: comment “the heading is cut off”") and "delivered to the session that sent “" in line
+    assert "laptop" not in line                       # neither its name nor its machine
 
 
 def test_one_sync_round_takes_claims_and_reports_and_returns_what_waits(env, queued):
