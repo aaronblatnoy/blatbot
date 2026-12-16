@@ -337,7 +337,15 @@ def entry(row: Dict[str, Any], *, record_id: str, owner_view: bool, store: Any =
             break
     words = words or _visible(row.get("text"))
     media = bool(meta.get("generated_images") or meta.get("generated_videos") or meta.get("generated_files"))
-    return {"id": row.get("id"), "at": float(row.get("sent_at") or row.get("created_at") or 0),
+    files: List[Dict[str, Any]] = []
+    if media or meta.get("proof_album"):
+        # Each file the send carried, by where it is stored: a handle the reader can act on (gate/replyfiles.py).
+        from . import replyfiles
+        try:
+            files = replyfiles.files_of_row(row, store if full else None)
+        except Exception:  # noqa: BLE001
+            files = []
+    return {"id": row.get("id"), "files": files, "at": float(row.get("sent_at") or row.get("created_at") or 0),
             "kind": kind_of(row, meta, own or not owner_view), "to": to, "media": media,
             "words": words, "shows": _shows(meta, store), "summary": _summary(meta, store, words),
             "provider_message_id": row.get("provider_message_id"), "_meta": meta, "_owner_view": owner_view,
@@ -381,6 +389,7 @@ def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shorte
             lines.append(f"shows: {e['shows']}")
         lines.extend(review_lines(e.get("_meta") or {}, now))
         lines.extend(_record_lines(e))
+        lines.extend(_file_lines(e, replied=replied))
         return "\n".join(lines)
     if e["media"]:
         lines.append(f"caption: {e['words']}" if e["words"] else "caption: (none)")
@@ -392,7 +401,22 @@ def render_entry(e: Dict[str, Any], now: float, *, replied: bool = False, shorte
     elif replied:
         lines.append("(no words came with it)")
     lines.extend(_record_lines(e))
+    lines.extend(_file_lines(e, replied=replied))
     return "\n".join(lines)
+
+
+def _file_lines(e: Dict[str, Any], *, replied: bool) -> List[str]:
+    """The files an entry carried, by where they are stored (gate/replyfiles.py). For the message being replied
+    to, the files themselves too: a photo as the image the run is given, a document's text, a clip by its path."""
+    from . import replyfiles
+    files = list(e.get("files") or [])
+    if not files:
+        return []
+    if not replied:
+        return ["files: " + "; ".join(replyfiles.short(f) for f in files)]
+    inbody = bool(e.get("files_in_body"))
+    return (replyfiles.lines(files, e.get("album") or [])
+            + replyfiles.content_lines(files, read_docs=not inbody, images_in_body=inbody))
 
 
 _VERDICTS = {"approve": "approved", "disapprove": "disapproved", "comment": "comment"}
@@ -544,6 +568,7 @@ def collect(store: Any, *, record_id: str, owner_view: bool, since: float, reply
     if replied is not None:
         _merge_event(replied, event)
         join(replied, store, record_id=record_id, thread_key=thread_key)
+        _replied_files(replied, store, event, reply_to, record_id)
     entries = [entry(r, record_id=record_id, owner_view=owner_view, store=store, label=label,
                      own_targets=own_targets, proofs=proofs) for r in rows]
     entries.sort(key=lambda e: (e["at"], e["id"] or 0))
@@ -620,6 +645,25 @@ def stored_entry(row: Dict[str, Any], event: Dict[str, Any], *,
             "words": words, "shows": "", "summary": words.split("\n", 1)[0] if words else "",
             "provider_message_id": event.get("id"), "who": who, "name": name, "message_row": row.get("id"),
             "by": _by(who, name, bool(sender.get("is_owner")))}
+
+
+def _replied_files(e: Dict[str, Any], store: Any, event: Dict[str, Any], reply_to: str, record_id: str) -> None:
+    """The replied-to message's files (gate/replyfiles.py): the references the event carries, else looked up now.
+    A reply on one picture of an album is that picture, with the rest of the album listed beside it."""
+    from . import replyfiles
+    if "files" in event:
+        e["files"], e["album"] = list(event.get("files") or []), list(event.get("album") or [])
+    elif reply_to:
+        got = replyfiles.lookup(store, reply_to, record_id=record_id)
+        if got["files"]:
+            e["files"], e["album"] = got["files"], got["album"]
+        elif e.get("files") and len(e["files"]) > 1 and e["files"][0].get("of"):
+            e["album"], e["files"] = e["files"][1:], e["files"][:1]
+    if e.get("files") and e["files"] and e["files"][0].get("of") and not e.get("album"):
+        e["album"], e["files"] = [f for f in e["files"][1:]], e["files"][:1]
+    e["files_in_body"] = bool(event.get("read_in_body"))
+    if e.get("files") and not e.get("media"):
+        e["media"] = True
 
 
 def _merge_event(e: Dict[str, Any], event: Dict[str, Any]) -> None:

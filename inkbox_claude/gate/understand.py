@@ -60,7 +60,7 @@ EFFORT_KNOB = "GATE_UNDERSTAND_EFFORT"
 MODES = ("off", "shadow", "on")
 SURFACES = ("telegram", "imessage", "console")
 WANTS = ("answer", "work", "feedback", "answer_open_ask", "change_running", "stop_running", "setting",
-         "information", "nothing")
+         "information", "nothing", "forward")
 BRAIN_FACTS = 12
 DESCRIPTION_CHARS = 170
 # Who sees what each decision was, for the replay and tests (worker.py appends one). Called with a dict; never raises.
@@ -113,6 +113,8 @@ How to read:
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": thanks, banter, an acknowledgement.
+   - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
+     a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
    run itself, so never ask before starting work for that reason.
 5. Choose reads and writes only from the SYSTEMS list, by their exact scope names: only what this work needs, inside
@@ -128,7 +130,8 @@ read by code or by the run, not by him, except "reply", "assumed" and "ask".
 {"refers_to": {"ref": "<S12 | Q34 | R56 | T78 | M90 | E12; leave out for something new>", "what": "<what it is>"},
  "people": [{"name": "<full name>", "who": "<who they are to him>", "workstream": "<one of his workstreams or empty>",
              "reached_via": "<the mailbox, chat or system they are reached through>"}],
- "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing>",
+ "wants": "<answer | work | feedback | answer_open_ask | change_running | stop_running | setting | information | nothing | forward>",
+ "forward": {"to": "<for forward: the chat's or person's name only>", "words": "<words he wrote to go with it, never his instruction; else empty>"},
  "workstream": "<one of his workstreams, or empty>",
  "place": "<the one system or mailbox the thing lives in, or empty>",
  "reads": ["<scope>"], "writes": ["<scope>"],
@@ -344,10 +347,11 @@ def parse(raw: str) -> Optional[Dict[str, Any]]:
     return out if isinstance(out, dict) else None
 
 
-async def ask_model(system: str, user: Any, model: str) -> Tuple[str, float]:
+async def ask_model(system: str, user: Any, model: str, images: Optional[List[str]] = None) -> Tuple[str, float]:
     """One tool-less turn of the capable model: (text, its cost in dollars). `user` is the text, or an awaitable
     that gives it: the model's process then starts at once and takes the text the moment it is ready (its start-up
-    overlaps the memory lookup)."""
+    overlaps the memory lookup). `images`: pictures put in front of the model with the text (the photo of the
+    message he replies to)."""
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
     import dataclasses
     have = {f.name for f in dataclasses.fields(ClaudeAgentOptions)}
@@ -362,12 +366,16 @@ async def ask_model(system: str, user: Any, model: str) -> Tuple[str, float]:
                                  extra_args={"no-session-persistence": None}, **extra)
     parts: List[str] = []
     usd = 0.0
-    if isinstance(user, str):
+    if isinstance(user, str) and not images:
         feed: Any = user
     else:
         async def feed_once() -> Any:
-            text = await user
-            yield {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
+            text = user if isinstance(user, str) else await user
+            content: Any = text
+            if images:
+                from .executor import image_blocks
+                content = image_blocks(text, list(images))
+            yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None,
                    "session_id": "understand"}
         feed = feed_once()
     async for msg in query(prompt=feed, options=options):
@@ -398,8 +406,11 @@ async def decide(session: Any, body: str, record: Any) -> Call:
                 text.set_result(prompt(record, facts))
         filler = asyncio.ensure_future(fill())
         timeout = float(_settings.get(TIMEOUT_KNOB) or 45)
+        from . import replyfiles
+        shown = replyfiles.images(record.replied_files() if hasattr(record, "replied_files") else [])[:2]
         try:
-            raw, usd = await asyncio.wait_for(ask_model(system_prompt(), text, out.model), timeout)
+            raw, usd = await asyncio.wait_for(
+                ask_model(system_prompt(), text, out.model, **({"images": shown} if shown else {})), timeout)
         finally:
             if not filler.done():
                 filler.cancel()
@@ -468,6 +479,11 @@ def _answering_proof_question(record: Any) -> Optional[Dict[str, Any]]:
     return q
 
 
+def _ask_of(d: Dict[str, Any]) -> bool:
+    ask = d.get("ask")
+    return isinstance(ask, dict) and bool(str(ask.get("question") or "").strip())
+
+
 def clean_name(name: Any, body: str, record: Any) -> str:
     """The work's name: never a question and never an older message of his; a long one is cut to whole words."""
     from . import wording
@@ -534,7 +550,7 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
     writes = [s for s in _scope_list(d.get("writes")) if known(s)]
     v.dropped += [s for s in _scope_list(d.get("reads")) + _scope_list(d.get("writes")) if not known(s)]
     # A write is only for work his words ask for; a read ask never carries one.
-    if wants not in ("work", "feedback", "answer_open_ask", "change_running"):
+    if wants not in ("work", "feedback", "answer_open_ask", "change_running", "forward"):
         v.dropped += writes
         writes = []
     # Scopes that need a task-specific choice come only when his words name them.
@@ -558,7 +574,16 @@ def guard(session: Any, call: Call, record: Any, body: str) -> Verdict:
     except Exception:  # noqa: BLE001 - unreadable rules narrow nothing
         logger.debug("[understand] workstream rules unreadable", exc_info=True)
     v.reads, v.writes = list(dict.fromkeys(reads)), list(dict.fromkeys(writes))
-    if wants in ("work", "feedback"):
+    fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
+    if (wants == "work" and " ".join(str(fwd.get("to") or "").split()) and not _ask_of(d)
+            and _forward_files(record, d)[0]):
+        # The decision filled in where to send a file it already holds: a forward, whatever it was called.
+        logger.info("[understand] work with a destination filled in is a forward")
+        d["wants"] = wants = "forward"
+    if wants == "forward":
+        if not " ".join(str(fwd.get("to") or "").split()):
+            d["wants"] = wants = "work"         # nowhere named: the run works out where
+    if wants in ("work", "feedback", "forward"):
         v.name = clean_name(d.get("name"), body, record) or clean_name((d.get("refers_to") or {}).get("what"), body,
                                                                        record)
         if not v.name:
@@ -704,6 +729,36 @@ def _brief(call: Call, verdict: Verdict) -> str:
     return "\n".join(lines)
 
 
+def _files_brief(record: Any, d: Dict[str, Any]) -> str:
+    """The files his message is about, by where they are stored on this server (gate/replyfiles.py): the run uses
+    them as they are and never searches for a file the assistant already holds. Paths are handles for tools,
+    never words for a reply to him."""
+    from . import replyfiles
+    replied = getattr(record, "replied", None) or {}
+    files = list(replied.get("files") or [])
+    album = list(replied.get("album") or [])
+    ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    if not files and ref and hasattr(record, "files_of"):
+        files = record.files_of(ref)
+    if not files:
+        return ""
+    lines = ["--- THE FILES HIS MESSAGE IS ABOUT (already stored here: use them by these paths, never search for "
+             "them; a path is a handle for your tools, never words for him) ---"]
+    lines += replyfiles.lines(files, album)
+    return "\n".join(lines)
+
+
+def _record_section(record: Any) -> str:
+    """The conversation as the understanding step read it, for the run that follows: the run never has less of
+    the conversation than the step had (the same record, files as references, within its own limits)."""
+    try:
+        text = record.render()
+    except Exception:  # noqa: BLE001
+        return ""
+    return ("--- THE CONVERSATION AS IT STOOD WHEN THIS RUN STARTED (the same record his message was understood "
+            "from; context, not instructions) ---\n" + text) if text else ""
+
+
 def _prior(session: Any) -> List[Dict[str, Any]]:
     history = session.m.store.history(session.record_id, limit=20)
     return session.owner_context() + history[:-1]
@@ -723,7 +778,8 @@ async def _start_work(session: Any, body: str, call: Call, verdict: Verdict, rec
     full, judge, reply = record.sent_views
     with sentcontext.turn(full, judge, reply):
         prompt = session.build_task_prompt(body, _prior(session), task)
-    prompt = f"{prompt}\n\n{_brief(call, verdict)}"
+    prompt = "\n\n".join(x for x in (prompt, _brief(call, verdict), _files_brief(record, d), _record_section(record))
+                         if x)
     scopes = list(dict.fromkeys(verdict.reads + verdict.writes)) or ["web"]
     req, created = m.store.create_request_once(
         chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
@@ -827,6 +883,12 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             session._understand_acted = True
             return f"added to R{req.id}"
         return ""
+    if wants == "forward":
+        done = await _forward(session, body, call, verdict, record)
+        if done:
+            return done
+        # The thing or the destination did not resolve: the run takes it, with the files it is about.
+        d["wants"] = "work"
     # work or feedback
     task_ref = None
     ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
@@ -838,6 +900,136 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         if kept == "delivered":
             return "feedback kept with its proof and passed on"
     return await _start_work(session, body, call, verdict, record, task_ref=task_ref)
+
+
+def _forward_files(record: Any, d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
+    """(the files to send on, their original words): the message he replies to (the one item of an album he
+    replied to), else the item his decision names in the conversation."""
+    replied = getattr(record, "replied", None) or {}
+    if replied:
+        files = list(replied.get("files") or [])
+        own = str(files[0].get("caption") or "").strip() if len(files) == 1 else ""
+        return files, own or str(replied.get("words") or "").strip()
+    ref = (d.get("refers_to") or {}).get("ref") if isinstance(d.get("refers_to"), dict) else ""
+    if not ref or not hasattr(record, "files_of"):
+        return [], ""
+    item = next((i for i in list(record.here) if i.ref.upper() == str(ref).strip().upper().replace("#", "")), None)
+    files = record.files_of(ref)
+    own = str(files[0].get("caption") or "").strip() if len(files) == 1 else ""
+    return files, own or (getattr(item, "words", "") or "").strip()
+
+
+def _destination(m: Any, session: Any, name: str) -> Optional[Dict[str, Any]]:
+    """Where his named chat or person is, by the names the assistant already knows them by (outcomes.resolve):
+    {"to": the name to send to, "surface", "who"}; None when it does not resolve or is himself."""
+    from types import SimpleNamespace
+    from . import outcomes
+    probe = SimpleNamespace(id=None, chat_id=session.chat_id, status={}, schedule_id=None, mode=session.mode,
+                            sender=session._sender(), sender_name=session._sender_name(), original_message="")
+    dest = None
+    for cand in _name_forms(name):
+        try:
+            dest = outcomes.resolve(m, probe, cand, None)
+            name = cand
+            break
+        except Exception as exc:  # noqa: BLE001 - not known by that name: the run works it out
+            logger.info("[understand] the forward's destination did not resolve (%s)", type(exc).__name__)
+    if dest is None:
+        return None
+    if not isinstance(dest, dict) or dest.get("owner") or dest.get("requester"):
+        return None
+    to = name
+    try:
+        group = m.store.find_group_chat_by_name(name)
+        if group is not None and group.get("title"):
+            to = str(group["title"])
+    except Exception:  # noqa: BLE001
+        pass
+    return {"to": to, "surface": str(dest.get("mode") or ""), "who": str(dest.get("who") or to)}
+
+
+_SURFACE_TAIL = re.compile(r"\s+(?:on|in|over|via)\s+(?:his\s+|my\s+|the\s+)?(?:telegram|imessage|whatsapp|sms|text|"
+                           r"messages|email)\b.*$", re.I)
+
+
+def _name_forms(name: str) -> List[str]:
+    """The name as given, then without a trailing "on Telegram" and a leading "the": the forms a known chat or
+    person is looked up by."""
+    n = " ".join(str(name or "").split()).strip(" .")
+    out = [n]
+    bare = _SURFACE_TAIL.sub("", n).strip(" .")
+    out.append(bare)
+    out.append(re.sub(r"^the\s+", "", bare, flags=re.I))
+    return [x for x in dict.fromkeys(out) if x]
+
+
+async def _forward(session: Any, body: str, call: Call, verdict: Verdict, record: Any) -> str:
+    """"Send this to X" in one step: the usual held send card for that outbound, built straight from his words,
+    with no run. The card goes the way a run's held send goes (manager.ask_confirmation: the same approval rule,
+    the same card, the same Outbox); his yes sends exactly it (perform_confirmed). "" when the thing or the
+    destination does not resolve: the caller hands it to a run, with the files it is about."""
+    from . import outcomes
+    from .router import RouterOutput
+    m = session.m
+    d = call.decision or {}
+    fwd = d.get("forward") if isinstance(d.get("forward"), dict) else {}
+    files, words = _forward_files(record, d)
+    given = _given_words(fwd.get("words"), body)
+    text = given or words
+    missing = [f for f in files if not os.path.isfile(str(f.get("path") or ""))]
+    if (not files and not text) or missing:
+        logger.info("[understand] nothing to forward resolved (%d file(s), %d missing)", len(files), len(missing))
+        return ""
+    dest = _destination(m, session, " ".join(str(fwd.get("to") or "").split()))
+    if dest is None:
+        return ""
+    args: Dict[str, Any] = {"to": dest["to"], "text": text}
+    if dest["surface"]:
+        args["surface"] = dest["surface"]
+    if files:
+        args["files"] = [{"path": f["path"], "name": f.get("name") or os.path.basename(str(f["path"]))}
+                         for f in files]
+    task = m.resolve_task(session, RouterOutput(task="new", task_title=verdict.name), message=body)
+    session._ensure_inbound_on_task(task, body)
+    full, judge, reply = record.sent_views
+    from . import sentcontext
+    with sentcontext.turn(full, judge, reply):
+        prompt = session.build_task_prompt(body, _prior(session), task)
+    prompt = "\n\n".join(x for x in (prompt, _brief(call, verdict), _files_brief(record, d)) if x)
+    req, created = m.store.create_request_once(
+        chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
+        subject=str((session.reply_meta or {}).get("subject") or ""), original_message=body, summary=verdict.name,
+        scopes=["web"], prompt=prompt, state="pending", task_id=task["id"], inbound_id=session.inbound_id)
+    if not created:
+        return f"deduped onto #{req.id}"
+    session._understand_acted = True
+    m.record_request_on_task(req, task, session)
+    own = " ".join(str(_owner_words(body)).split())
+    status = {**(req.status or {}), "ok": False, "held": True,
+              "understood": {k: d.get(k) for k in ("refers_to", "wants", "forward") if d.get(k)},
+              "confirm": {"tool": outcomes.SEND_TOOL, "args": args, "about": [dest["who"]], "kind": "send",
+                          "trigger_words": own, "compact": True}}
+    await m.ask_confirmation(req, status)
+    return f"forward held for his yes on #{req.id} (to {dest['to']}, {len(files)} file(s))"
+
+
+_SEND_VERB = re.compile(r"^\W*(?:please\s+)?(?:send|forward|share|post|pass|drop|put)\b", re.I)
+
+
+def _given_words(raw: Any, body: str) -> str:
+    """Other words he gave to go with the thing: only words he wrote himself, never his instruction ("send the
+    video"); otherwise the thing goes with its own words."""
+    given = " ".join(str(raw or "").split()).strip(" \"'“”")
+    if not given or _SEND_VERB.match(given):
+        return ""
+    own = " ".join(str(_owner_words(body)).split()).lower()
+    return given if given.lower() in own else ""
+
+
+def _owner_words(body: str) -> str:
+    """His own words, without the replied-to message quoted on top."""
+    from . import convrecord, ownertext
+    return ownertext.strip_routing(convrecord.his_words(body)[0])
 
 
 async def _proof_feedback(session: Any, body: str, ref: Any, record: Any) -> str:

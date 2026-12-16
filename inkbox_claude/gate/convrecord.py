@@ -69,6 +69,8 @@ class Item:
     where: str = ""           # for the background: where it happened
     lines: List[str] = field(default_factory=list)
     request_id: Optional[int] = None
+    files: List[Dict[str, Any]] = field(default_factory=list)   # the files it carried (gate/replyfiles.py)
+    words: str = ""           # a send's own words (a caption), as sent
 
 
 @dataclass
@@ -90,6 +92,24 @@ class Record:
     inbox: List[Dict[str, Any]] = field(default_factory=list)
     sent_views: Tuple[str, str, str] = ("", "", "")   # sentcontext's views of the same read, for the run's prompt
     sources: Dict[str, int] = field(default_factory=dict)
+
+    def files_of(self, ref: Any) -> List[Dict[str, Any]]:
+        """The files of the item a reference names (S12, M34, E5), from the conversation: a reference with no
+        reply-to ("the video you just sent") resolves here the same way a reply does. The message he replies
+        to resolves to its own files (the one item of an album he replied to)."""
+        r = str(ref or "").strip().upper().replace("#", "")
+        if not r:
+            return []
+        replied = self.replied or {}
+        if replied.get("id") is not None and r == f"S{replied.get('id')}" and replied.get("files"):
+            return list(replied.get("files") or [])
+        for item in self.here + self.background:
+            if item.ref.upper() == r:
+                return list(item.files)
+        return []
+
+    def replied_files(self) -> List[Dict[str, Any]]:
+        return list((self.replied or {}).get("files") or [])
 
     # -- what the model reads --------------------------------------------------------------------------
 
@@ -220,7 +240,9 @@ def _stamp(item: Item, now: float) -> str:
 
 def _whole(item: Item, now: float) -> str:
     body = item.text.strip() or "(no words)"
-    return "\n".join([_stamp(item, now), body] + list(item.lines))
+    # Its files by kind, name and size, only when the item is shown whole (an older item's one line stays as it
+    # was, so the record's budget reaches as far back as before); where each is stored stays with the reference.
+    return "\n".join([_stamp(item, now), body] + list(item.lines) + _file_line(item.files))
 
 
 def _one_line(item: Item, now: float) -> str:
@@ -329,7 +351,45 @@ _EVENT_KINDS = {"timer": "a follow-up or a review of a proof", "external": "an i
                 "goal": "a goal's work", "proof": "a review of a proof"}
 
 
-def _inbox_item(rec: Record, e: Dict[str, Any], mode: str) -> None:
+def _message_files(text: str, meta: Any, index: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The files one of his messages carried: the images and attachments its text names (as a file sent directly
+    is kept), and what the file store kept with its message id. References only, never the content."""
+    from . import replyfiles
+    meta = _meta(meta)
+    mid = str(meta.get("message_id") or "")
+    out = replyfiles._from_message_text(str(text or ""), mid, "")
+    if mid and index is not None:
+        seen = {f["path"] for f in out}
+        out += [f for f in _filestore_hits(index, mid) if f["path"] not in seen]
+    return out
+
+
+def _filestore_hits(index: Dict[str, Any], message_id: str) -> List[Dict[str, Any]]:
+    from . import replyfiles
+    num = message_id.rsplit(":", 1)[-1]
+    chat = replyfiles._chat_of(message_id)
+    out = []
+    try:
+        from .. import filestore
+        for stored, ent in index.items():
+            if not isinstance(ent, dict) or str(ent.get("message_id") or "") not in (num, message_id):
+                continue
+            if chat and str(ent.get("chat_id") or "") not in ("", chat):
+                continue
+            path = filestore.file_path(stored, ent)
+            if path:
+                out.append(replyfiles.ref(path, name=str(ent.get("original_name") or ""), message_id=message_id))
+    except Exception:  # noqa: BLE001
+        return out
+    return out
+
+
+def _file_line(files: List[Dict[str, Any]]) -> List[str]:
+    from . import replyfiles
+    return ["files: " + "; ".join(replyfiles.short(f) for f in files)] if files else []
+
+
+def _inbox_item(rec: Record, e: Dict[str, Any], mode: str, index: Optional[Dict[str, Any]] = None) -> None:
     """One inbox event as an item: his message (here when on the arriving surface), or another event of his inbox."""
     from . import ownertext
     kind = str(e.get("kind") or "message")
@@ -344,8 +404,9 @@ def _inbox_item(rec: Record, e: Dict[str, Any], mode: str) -> None:
     here = str(e.get("mode") or "") == mode
     other = ownertext.SURFACE.get(str(e.get("mode") or ""), str(e.get("mode") or ""))
     lines = [f"(a reply to {pointer})"] if pointer else []
+    files = _message_files(str(e.get("body") or ""), e.get("meta_json"), index) if here else []
     item = Item(at=at, ref=ref, who="he", kind="message", text=words, here=here,
-                where="" if here else f"on his {other} chat with you", lines=lines)
+                where="" if here else f"on his {other} chat with you", lines=lines, files=files)
     (rec.here if here else rec.background).append(item)
 
 
@@ -437,7 +498,8 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
         text = "" if e.get("media") else str(e.get("words") or "")
         item = Item(at=float(e.get("at") or 0), ref=f"S{e.get('id')}", who="you", kind=str(e.get("kind") or "reply"),
                     text=text, here=here, where="" if here else str(e.get("to") or ""), lines=lines,
-                    request_id=int(rid) if rid else None)
+                    request_id=int(rid) if rid else None, files=list(e.get("files") or []) if here else [],
+                    words=str(e.get("words") or ""))
         if not here and e.get("media"):
             item.text = " ".join(lines[:2])
             item.lines = []
@@ -455,11 +517,16 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
     except Exception:  # noqa: BLE001
         logger.exception("[record] the inbox could not be read")
         events = []
+    try:
+        from .. import filestore
+        index = filestore.load_index() if filestore.enabled() else {}
+    except Exception:  # noqa: BLE001
+        index = {}
     if any(e.get("kind") == "message" for e in events):
         for e in events:
             if int(e.get("id") or 0) in current:
                 continue                                # the event being read is shown on its own
-            _inbox_item(rec, e, mode)
+            _inbox_item(rec, e, mode, index)
         rec.sources["inbox_events"] = len(events)
     else:
         try:

@@ -579,7 +579,7 @@ def outcome(case: Dict[str, Any], events: List[Dict[str, Any]], turn: Turn, reco
     price(turn)
     return {
         "timing": timing(turn, recorder.sent), "understanding": turn.understanding,
-        "case": case["id"], "message": {"chat_id": chat, "mode": newest["mode"],
+        "case": case["id"], "message": {"chat_id": chat, "mode": newest["mode"], "message_id": str(json.loads(newest["meta_json"]).get("message_id") or "") if isinstance(newest.get("meta_json"), str) else "",
                                         "body": "\n\n".join(str(e["body"]) for e in events),
                                         "events": [int(e["id"]) for e in events], "at": float(fidelity["at"])},
         "path": {"answered": answered, "comment": comments, "steered": sorted(set(turn.steered)),

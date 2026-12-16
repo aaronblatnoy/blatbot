@@ -1219,6 +1219,11 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
             return out(_source_line(title, short_when(getattr(req, "created_at", 0) or 0), icon="⏰"), "")
     if req is None or "prepare" in status:
         return {}
+    own_words = " ".join(str((status.get("confirm") or {}).get("trigger_words") or "").split())
+    if own_words:
+        # A held send made straight from his words (gate/understand.py, a forward): those words are the one
+        # trigger line, as he wrote them; the message they reply to is the thing being sent, never quoted again.
+        return out(_source_line("You", "", short_when(getattr(req, "created_at", 0) or 0)), own_words)
     said = str(getattr(req, "original_message", "") or "")
     words, asker, group, own = "", "", "", True
     if manager is not None:
@@ -2437,6 +2442,17 @@ def offers_draft(req: Any) -> bool:
         return False
 
 
+def compact_buttons(markup: Any) -> list:
+    """The same buttons at rest with only the verb, Skip and More: Edit and Always allow go behind More."""
+    out = []
+    for row in markup or []:
+        kept = [b for b in row if (_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2]
+                not in ("edit", "always")]
+        if kept:
+            out.append(kept)
+    return out
+
+
 def toggled(markup: Any, *, opened: bool, label: str) -> list:
     """The same buttons with the More button swapped for Hide (opened) or back."""
     from . import cardtemplates
@@ -3012,6 +3028,8 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         rest = str(t.get("text") or "")
         label = more_label(rest)
         markup = toggled(meta.get("telegram_buttons"), opened=choice == "more", label=label)
+        if choice == "more" and meta.get("card_more_buttons"):
+            markup = list(meta["card_more_buttons"])      # a compact card's other buttons sit behind More
         from . import goals as _goals
         if req.state not in ("pending", _goals.ASKED_STATE):
             markup = [r for r in markup if not any(_DATA_RE.match(str(b.get("callback_data") or ""))
