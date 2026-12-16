@@ -404,8 +404,104 @@ async def answer_tap(callback_id: str, text: str = "") -> None:
     await _call("answerCallbackQuery", {"callback_query_id": str(callback_id), "text": text[:190]})
 
 
+# ---- pictures that Telegram would refuse as photos -------------------------------------------------
+# Telegram takes a photo only when width / height and height / width are at most 20, width + height is at
+# most 10000 and the file is at most 10 MB. A picture outside them (a thin toolbar strip, a very tall page)
+# is not refused, not cropped or stretched and not sent as a file: it is set on a plain canvas with margins
+# (scaled down only when the size limits need it) and that new temporary file goes out as the photo.
+PHOTO_RATIO_MAX = 20
+PHOTO_SUM_MAX = 10000
+PHOTO_BYTES_MAX = 10 * 1024 * 1024
+
+
+def photo_fits(width: int, height: int, size: int) -> bool:
+    """Whether a picture of this size is a valid Telegram photo as it is."""
+    if width < 1 or height < 1:
+        return False
+    return (width / height <= PHOTO_RATIO_MAX and height / width <= PHOTO_RATIO_MAX
+            and width + height <= PHOTO_SUM_MAX and size <= PHOTO_BYTES_MAX)
+
+
+def fitted_photo(path: Any) -> Optional[Any]:
+    """None when the picture is already a valid photo (or cannot be read: it then goes as it is); otherwise
+    the path of a new temporary PNG (or JPEG, when the PNG is too big) holding the whole picture, never
+    cropped or stretched, centred on a white canvas with margins. The caller deletes it after the send."""
+    import os
+    import tempfile
+    from pathlib import Path as _P
+    try:
+        from PIL import Image
+        src = _P(str(path))
+        size = src.stat().st_size
+        with Image.open(src) as opened:
+            opened.load()
+            img = opened.copy()
+    except Exception:  # noqa: BLE001 -- not a picture PIL reads; Telegram gets to decide
+        return None
+    w, h = img.size
+    if photo_fits(w, h, size):
+        return None
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        img = img.convert("RGBA")
+        flat = Image.new("RGB", img.size, "white")
+        flat.paste(img, mask=img.split()[-1])
+        img = flat
+    else:
+        img = img.convert("RGB")
+
+    def canvas_for(pw: int, ph: int) -> Tuple[int, int, int]:
+        margin = max(12, round(max(pw, ph) * 0.04))
+        cw, ch = pw + 2 * margin, ph + 2 * margin
+        # a canvas well inside the shape limits, so the photo is never a sliver itself
+        ch = max(ch, -(-cw // 4))
+        cw = max(cw, -(-ch // 4))
+        return cw, ch, margin
+
+    scale = 1.0
+    for _ in range(60):
+        pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
+        cw, ch, margin = canvas_for(pw, ph)
+        if cw + ch <= PHOTO_SUM_MAX - 100:
+            break
+        scale *= 0.9
+    shown = img if (pw, ph) == (w, h) else img.resize((pw, ph), Image.LANCZOS)
+    for _ in range(12):
+        cw, ch, margin = canvas_for(shown.width, shown.height)
+        canvas = Image.new("RGB", (cw, ch), "white")
+        canvas.paste(shown, ((cw - shown.width) // 2, (ch - shown.height) // 2))
+        fd, name = tempfile.mkstemp(prefix="blatbot-photo-", suffix=".png")
+        os.close(fd)
+        canvas.save(name, "PNG", optimize=True)
+        if os.path.getsize(name) <= PHOTO_BYTES_MAX - 4096:
+            return _P(name)
+        canvas.save(name, "JPEG", quality=88)
+        if os.path.getsize(name) <= PHOTO_BYTES_MAX - 4096:
+            return _P(name)
+        os.unlink(name)
+        shown = shown.resize((max(1, round(shown.width * 0.8)), max(1, round(shown.height * 0.8))), Image.LANCZOS)
+    return None
+
+
+def _why(exc: BaseException) -> str:
+    """What to log or record about a failed send: our own RuntimeError texts name the method, the status and
+    Telegram's description (never the URL, which carries the token); anything else, only its type."""
+    return str(exc)[:300] if type(exc) is RuntimeError else type(exc).__name__
+
+
+def _document_name(p: Any, caption: str = "") -> str:
+    """The file name a document goes under: its own, unless that is a hash (the kept copy of a proof), then one
+    made from its caption."""
+    if caption and re.fullmatch(r"[0-9a-fA-F]{16,}", p.stem):
+        words = re.sub(r"[^\w ()-]+", " ", caption, flags=re.U).split()
+        base = "-".join(words)[:60].strip("-")
+        if base:
+            return base + p.suffix
+    return p.name
+
+
 async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Optional[list] = None) -> Optional[int]:
-    """One local image as a Telegram photo (a document when it is too big or too tall for a photo).
+    """One local image as a Telegram photo (one outside Telegram's photo limits is fitted onto a canvas first,
+    fitted_photo; a picture never goes as a file to download).
     With `buttons` (rows of {"text", "callback_data"}) they go under the photo itself.
     Returns the message id when Telegram gives one."""
     from pathlib import Path as _P
@@ -424,26 +520,37 @@ async def send_photo(chat_id: str, path: str, caption: str = "", buttons: Option
         if after:
             await send_message(str(chat_id), after, html=True)
         return None
-    data = p.read_bytes()
-    form = {"chat_id": str(chat_id)}
-    if caption:
-        form["caption"], entities = replystyle.entities(caption)
-        if entities:
-            form["caption_entities"] = json.dumps(entities)
-    if buttons:
-        form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
-        if r.status_code == 400 or len(data) > 10 * 1024 * 1024:
-            r = await client.post(f"{API}/bot{token()}/sendDocument", data=form, files={"document": (p.name, data)})
-        if r.status_code >= 400:
-            raise RuntimeError(f"telegram sendPhoto failed ({r.status_code})")
-        if not r.json().get("ok"):
-            raise RuntimeError(f"telegram sendPhoto failed: {str(r.json())[:200]}")
+    tmp = fitted_photo(p)
+    try:
+        data = (tmp or p).read_bytes()
+        form = {"chat_id": str(chat_id)}
+        if caption:
+            form["caption"], entities = replystyle.entities(caption)
+            if entities:
+                form["caption_entities"] = json.dumps(entities)
+        if buttons:
+            form["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(f"{API}/bot{token()}/sendPhoto", data=form, files={"photo": (p.name, data)})
         try:
-            sent = int(r.json()["result"]["message_id"])
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code >= 400 or not body.get("ok"):
+            # A picture is never sent as a file to download: the reason is logged and the send fails.
+            reason = f"telegram sendPhoto failed ({r.status_code}): {str(body.get('description') or '')[:200]}"
+            logger.warning("[telegram] %s", reason)
+            raise RuntimeError(reason)
+        try:
+            sent = int(body["result"]["message_id"])
         except (KeyError, TypeError, ValueError):
             sent = None
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
     if after:
         await send_message(str(chat_id), after, html=True)
     return sent
@@ -469,7 +576,7 @@ async def send_document(chat_id: str, path: str, caption: str = "") -> Optional[
             form["caption_entities"] = json.dumps(entities)
     async with httpx.AsyncClient(timeout=60.0) as client:
         r = await client.post(f"{API}/bot{token()}/sendDocument", data=form,
-                              files={"document": (p.name, p.read_bytes())})
+                              files={"document": (_document_name(p, caption), p.read_bytes())})
         if r.status_code >= 400 or not r.json().get("ok"):
             raise RuntimeError(f"Telegram could not send the document ({r.status_code})")
         try:
@@ -508,12 +615,23 @@ async def send_album(chat_id: str, items: list) -> Tuple[List[Optional[int]], Di
             paths.append(_P(str(item["path"])))
         if _intercept("sendMediaGroup", {"chat_id": str(chat_id), "media": shadowed}) is not None:
             return ids, failed
+        fitted: list = []
         try:
-            upload = {f"f{n}": (p.name, p.read_bytes()) for n, p in enumerate(paths)}
+            # A picture Telegram would refuse as a photo is fitted onto a canvas here, so it never breaks the album.
+            sources = []
+            for item, p in zip(items, paths):
+                tmp = fitted_photo(p) if item.get("kind") != "clip" else None
+                if tmp is not None:
+                    fitted.append(tmp)
+                sources.append(tmp or p)
+            upload = {f"f{n}": (p.name, src.read_bytes()) for n, (p, src) in enumerate(zip(paths, sources))}
             async with httpx.AsyncClient(timeout=120.0) as client:
                 r = await client.post(f"{API}/bot{token()}/sendMediaGroup",
                                       data={"chat_id": str(chat_id), "media": json.dumps(media)}, files=upload)
-            body = r.json() if r.content else {}
+            try:
+                body = r.json() if r.content else {}
+            except ValueError:
+                body = {}
             if r.status_code < 400 and body.get("ok"):
                 sent = body.get("result") or []
                 for n in range(len(items)):
@@ -522,10 +640,17 @@ async def send_album(chat_id: str, items: list) -> Tuple[List[Optional[int]], Di
                     except (IndexError, KeyError, TypeError, ValueError):
                         ids[n] = None
                 return ids, failed
-            logger.warning("[telegram] the album was refused (%s); its items go one by one", r.status_code)
+            logger.warning("[telegram] sendMediaGroup answered %s: %s; its items go one by one", r.status_code,
+                           str(body.get("description") or "")[:200])
         except (OSError, ValueError, httpx.HTTPError) as exc:
             logger.warning("[telegram] the album could not be sent (%s); its items go one by one",
                            type(exc).__name__)
+        finally:
+            for tmp in fitted:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
     for n, item in enumerate(items):
         try:
             if item.get("kind") == "clip":
@@ -533,8 +658,8 @@ async def send_album(chat_id: str, items: list) -> Tuple[List[Optional[int]], Di
             else:
                 ids[n] = await send_photo(str(chat_id), str(item["path"]), caption=str(item.get("caption") or ""))
         except Exception as exc:  # noqa: BLE001 -- one bad picture never sinks the rest
-            failed[n] = type(exc).__name__
-            logger.warning("[telegram] an album item could not be sent: %s", type(exc).__name__)
+            failed[n] = _why(exc)
+            logger.warning("[telegram] an album item could not be sent: %s", _why(exc))
     return ids, failed
 
 
