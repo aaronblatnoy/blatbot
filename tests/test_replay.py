@@ -466,3 +466,39 @@ def test_the_worker_takes_the_step_switch_and_the_memory_switch():
     assert "--runs" in src and "--understand" in src and "--no-brain" in src
     src = inspect.getsource(worker.main)
     assert '"--understand"' in src and '"--no-brain"' in src and "bound_brain(at)" in src
+
+
+# ---- the machine's Claude login is never refreshed inside the sandbox ----------------------------------------
+
+def _login(tmp_path, expires_in_s):
+    d = tmp_path / ".claude"
+    d.mkdir(exist_ok=True)
+    (d / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"expiresAt": int((time.time() + expires_in_s) * 1000)}}))
+
+
+def test_a_login_good_for_the_run_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _login(tmp_path, 4 * 3600)
+    calls = []
+    ok, why = runner.ensure_login(home=str(tmp_path), refresh=lambda: calls.append(1))
+    assert ok and calls == [] and "more minutes" in why
+
+
+def test_a_login_about_to_expire_is_refreshed_outside_the_sandbox_first(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _login(tmp_path, 10 * 60)
+    ok, why = runner.ensure_login(home=str(tmp_path), refresh=lambda: _login(tmp_path, 8 * 3600))
+    assert ok and "refreshed" in why
+
+
+def test_a_login_that_cannot_be_refreshed_stops_the_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _login(tmp_path, 60)
+    ok, why = runner.ensure_login(home=str(tmp_path), refresh=lambda: None)
+    assert not ok and "sign in again" in why
+    assert runner.login_expires_at(str(tmp_path / "nowhere")) is None
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    assert runner.ensure_login(home=str(tmp_path), refresh=lambda: None)[0]

@@ -122,6 +122,68 @@ def _tool_copy(job: str) -> str:
     return os.path.dirname(dest)
 
 
+# ---- the Claude login ------------------------------------------------------------------------------------
+#
+# The bot's Claude runs use the machine's Claude login (~/.claude/.credentials.json). Its access token lasts a few
+# hours; the first Claude process to find it expired refreshes it, and the refresh replaces the login's one-time
+# refresh token. Inside the sandbox the home folder is a throw-away layer, so a refresh made there is lost while the
+# old refresh token is already spent: the machine's login, the bot's own, stops working (2026-12-15: a long replay
+# crossed an expiry and signed the bot out). So no case starts unless the login outlives it: before a run the
+# login is refreshed here, outside the sandbox, where the refresh is kept as it always is, when it would expire
+# within LOGIN_MARGIN_S; a case is not started when the login would expire before the case could end.
+
+LOGIN_FILE = os.path.join(".claude", ".credentials.json")
+LOGIN_MARGIN_S = 90 * 60
+
+
+def login_expires_at(home: str = "") -> Optional[float]:
+    """When the machine's Claude login expires (epoch seconds), read from its expiry field alone; None when there is
+    no such file or field (a login from the environment, or none)."""
+    path = os.path.join(home or os.path.expanduser("~"), LOGIN_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        ms = (data.get("claudeAiOauth") or {}).get("expiresAt")
+        return float(ms) / 1000.0 if ms else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _claude_cli() -> str:
+    import claude_agent_sdk
+    bundled = os.path.join(os.path.dirname(claude_agent_sdk.__file__), "_bundled", "claude")
+    return bundled if os.path.exists(bundled) else (shutil.which("claude") or "claude")
+
+
+def refresh_login(run: Any = None) -> None:
+    """One tool-less Claude turn outside the sandbox: the CLI refreshes the login and keeps it, as it always does."""
+    run = run or subprocess.run
+    env = {**os.environ, "JEV_NO_DISPATCH": "1"}
+    run([_claude_cli(), "-p", "Reply with the single word ok.", "--model", "haiku"], env=env, capture_output=True,
+        text=True, timeout=120, cwd=tempfile.gettempdir())
+
+
+def ensure_login(margin_s: float = LOGIN_MARGIN_S, *, home: str = "", refresh: Any = None,
+                 now: Optional[float] = None) -> Tuple[bool, str]:
+    """(fine to run, why). A login that expires within margin_s is refreshed first, outside the sandbox."""
+    if os.getenv("CLAUDE_CODE_OAUTH_TOKEN") or os.getenv("ANTHROPIC_API_KEY"):
+        return True, "the login comes from the environment"
+    at = login_expires_at(home)
+    if at is None:
+        return True, "no login file to keep"
+    now = time.time() if now is None else now
+    if at - now > margin_s:
+        return True, f"the login is good for {int((at - now) // 60)} more minutes"
+    try:
+        (refresh or refresh_login)()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"the Claude login could not be refreshed ({type(exc).__name__}); sign in again on this machine"
+    at = login_expires_at(home)
+    if at is None or at - (time.time() if now is None else now) <= margin_s:
+        return False, "the Claude login could not be refreshed; sign in again on this machine before replaying"
+    return True, "the login was refreshed before the run"
+
+
 def _bwrap(job: str, code: str, argv: List[str]) -> List[str]:
     home = os.path.expanduser("~")
     cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
@@ -255,6 +317,11 @@ def run(args: argparse.Namespace) -> int:
     code = os.path.realpath(args.code or os.getcwd())
     if not os.path.isdir(os.path.join(code, "inkbox_claude", "gate")):
         raise SystemExit(f"{code} is not a checkout of the bot")
+    if not args.no_sandbox:
+        ok, why = ensure_login()
+        print(f"claude login: {why}", file=sys.stderr, flush=True)
+        if not ok:
+            raise SystemExit(why)
     label = args.label or os.path.basename(code)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     results_dir = os.path.join(base_dir, "results", f"{stamp}-{label}")
@@ -291,6 +358,11 @@ def run(args: argparse.Namespace) -> int:
             if spent[0] >= args.max_usd:
                 return {"id": c["id"], "rep": rep, "status": "SKIPPED",
                         "why": f"spend cap ${args.max_usd:.2f} reached", "checks": [], "usd": 0.0}
+            at = login_expires_at() if not args.no_sandbox and not os.getenv("CLAUDE_CODE_OAUTH_TOKEN") else None
+            if at is not None and at - time.time() <= CASE_TIMEOUT_S:
+                # A refresh inside the sandbox would sign the machine out: this case waits for a later run.
+                return {"id": c["id"], "rep": rep, "status": "SKIPPED", "checks": [], "usd": 0.0,
+                        "why": "the Claude login expires before this case could end; run again to refresh it first"}
             try:
                 got = run_case(c, code=code, python=python, job=job, base_db=base_db, url=url, n=i, lock=lock,
                                sandbox=not args.no_sandbox, observe=args.observe, rep=rep if runs > 1 else 0,
