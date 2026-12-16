@@ -3582,6 +3582,9 @@ class GateSessionManager:
         # Knobs read the database from here on, so a change in the console takes effect on
         # the next turn rather than the next restart.
         _settings.bind(self.store)
+        # Everything this sends is kept in the brain, with its files, after it is sent (gate/sentbrain.py).
+        from . import sentbrain
+        sentbrain.install(self.store)
         self.router = Router(api_key=cfg.deepseek_api_key, model=cfg.deepseek_model, standing_path=standing_path)
         from .. import telegram as _tg
         # Every handle the gate already treats as the owner's own: the protected list a

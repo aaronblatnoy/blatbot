@@ -114,6 +114,21 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status, not_before, id);
 CREATE INDEX IF NOT EXISTS outbox_recipient ON outbox(target, sent_at);
+CREATE TABLE IF NOT EXISTS sent_episodes (
+  outbox_id INTEGER NOT NULL,
+  part TEXT NOT NULL DEFAULT '',
+  episode TEXT NOT NULL,
+  message_id INTEGER,
+  kind TEXT NOT NULL DEFAULT '',
+  thread TEXT NOT NULL DEFAULT '',
+  stealth INTEGER NOT NULL DEFAULT 0,
+  graph INTEGER NOT NULL DEFAULT 0,
+  info_json TEXT NOT NULL DEFAULT '{}',
+  at REAL NOT NULL,
+  PRIMARY KEY(outbox_id, part)
+);
+CREATE INDEX IF NOT EXISTS sent_episodes_message ON sent_episodes(message_id);
+CREATE INDEX IF NOT EXISTS sent_episodes_thread ON sent_episodes(thread);
 CREATE TABLE IF NOT EXISTS mail_ids (
   message_id TEXT PRIMARY KEY,   -- RFC Message-ID of a mail we have seen
   root TEXT NOT NULL             -- Message-ID of the first mail in its reply chain
@@ -386,6 +401,21 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox(status, not_before, id);
 CREATE INDEX IF NOT EXISTS outbox_recipient ON outbox(target, sent_at);
+CREATE TABLE IF NOT EXISTS sent_episodes (
+  outbox_id BIGINT NOT NULL,
+  part TEXT NOT NULL DEFAULT '',
+  episode TEXT NOT NULL,
+  message_id BIGINT,
+  kind TEXT NOT NULL DEFAULT '',
+  thread TEXT NOT NULL DEFAULT '',
+  stealth INTEGER NOT NULL DEFAULT 0,
+  graph INTEGER NOT NULL DEFAULT 0,
+  info_json TEXT NOT NULL DEFAULT '{}',
+  at DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY(outbox_id, part)
+);
+CREATE INDEX IF NOT EXISTS sent_episodes_message ON sent_episodes(message_id);
+CREATE INDEX IF NOT EXISTS sent_episodes_thread ON sent_episodes(thread);
 CREATE TABLE IF NOT EXISTS mail_ids (
   message_id TEXT PRIMARY KEY,
   root TEXT NOT NULL
@@ -1953,6 +1983,103 @@ class Store:
             self._db.commit()
         return replay
 
+    # -- what was sent, kept in the brain (gate/sentbrain.py) ---------------------------------------
+    def _outbox_changed(self, row_id: int, what: str) -> None:
+        """The Outbox row changed: told to the sent-things reader (gate/sentbrain.py), which only queues the id and
+        does its work later, on its own thread. Never raises and never waits, so no send is slowed by it."""
+        hook = getattr(self, "sent_hook", None)
+        if hook is None:
+            return
+        try:
+            hook(self, int(row_id), what)
+        except Exception:  # noqa: BLE001 - the brain must never take a send down
+            logger.debug("[store] sent-things hook failed", exc_info=True)
+
+    sent_hook: Optional[Callable[["Store", int, str], None]] = None
+
+    def sent_put(self, outbox_id: int, part: str, *, episode: str, message_id: Optional[int], kind: str,
+                 thread: str = "", stealth: bool = False, graph: bool = False,
+                 info: Optional[Dict[str, Any]] = None, at: Optional[float] = None) -> None:
+        """One thing sent (part "") or one step after it (a review, a comment, an outcome), and the episode that holds
+        it. Written once per (row, part): a second write replaces it, never adds another."""
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO sent_episodes(outbox_id,part,episode,message_id,kind,thread,stealth,graph,info_json,at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(outbox_id,part) DO UPDATE SET episode=excluded.episode, "
+                "message_id=excluded.message_id, kind=excluded.kind, thread=excluded.thread, stealth=excluded.stealth, "
+                "graph=excluded.graph, info_json=excluded.info_json, at=excluded.at",
+                (int(outbox_id), part or "", episode, message_id, kind, thread or "", 1 if stealth else 0,
+                 1 if graph else 0, json.dumps(info or {}, default=str), time.time() if at is None else float(at)))
+            self._db.commit()
+
+    @staticmethod
+    def _sent_row(row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        try:
+            d["info"] = json.loads(d.pop("info_json", "") or "{}")
+        except ValueError:
+            d["info"] = {}
+        d["stealth"] = bool(d.get("stealth"))
+        d["graph"] = bool(d.get("graph"))
+        return d
+
+    def sent_get(self, outbox_id: int, part: str = "") -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM sent_episodes WHERE outbox_id=? AND part=?",
+                                   (int(outbox_id), part or "")).fetchone()
+        return self._sent_row(row) if row else None
+
+    def sent_parts(self, outbox_id: int) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM sent_episodes WHERE outbox_id=? ORDER BY at, part",
+                                    (int(outbox_id),)).fetchall()
+        return [self._sent_row(r) for r in rows]
+
+    def sent_for_message(self, message_id: int) -> Optional[Dict[str, Any]]:
+        """What the sent-things record says about one stored message (the thing sent, or a step after it)."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM sent_episodes WHERE message_id=? ORDER BY at LIMIT 1",
+                                   (int(message_id),)).fetchone()
+        return self._sent_row(row) if row else None
+
+    def sent_thread(self, thread: str) -> List[Dict[str, Any]]:
+        """Everything kept under one thread (a proof's review id), in time order."""
+        if not thread:
+            return []
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM sent_episodes WHERE thread=? ORDER BY at, part",
+                                    (thread,)).fetchall()
+        return [self._sent_row(r) for r in rows]
+
+    def sent_open_outcomes(self, since: float, limit: int = 200) -> List[Dict[str, Any]]:
+        """Cards kept since then whose outcome is not yet kept."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT s.* FROM sent_episodes s WHERE s.part='' AND s.kind='card' AND s.at>=? AND NOT EXISTS "
+                "(SELECT 1 FROM sent_episodes o WHERE o.outbox_id=s.outbox_id AND o.part='outcome') "
+                "ORDER BY s.at LIMIT ?", (since, int(limit))).fetchall()
+        return [self._sent_row(r) for r in rows]
+
+    def sent_unkept(self, since: float, limit: int = 500) -> List[int]:
+        """Ids of rows delivered since then that the sent-things record does not hold yet."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT o.id FROM outbox o WHERE o.status IN ('sent','delivered') AND o.mode<>'session' "
+                "AND COALESCE(o.sent_at,o.created_at)>=? AND o.last_error<>'duplicate suppressed' AND NOT EXISTS "
+                "(SELECT 1 FROM sent_episodes s WHERE s.outbox_id=o.id AND s.part='') ORDER BY o.id LIMIT ?",
+                (since, int(limit))).fetchall()
+        return [int(r["id"]) for r in rows]
+
+    def outbound_lines_between(self, since: float, until: float, limit: int = 400) -> List[Dict[str, Any]]:
+        """The stored outbound lines written between those times, oldest first: what a sender
+        wrote for a send, to be matched to its Outbox row (gate/sentbrain.pick_line)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,chat_id,kind,mode,text,created_at,role FROM messages WHERE kind='outbound' "
+                "AND created_at>=? AND created_at<=? ORDER BY id LIMIT ?",
+                (since, until, int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
     # -- messages --------------------------------------------------------
     def add_outbox(self, chat_id: str, target: str, mode: str, text: str,
                    meta: Dict[str, Any], kind: str, *, status: str = "queued") -> int:
@@ -1972,12 +2099,14 @@ class Store:
         with self._lock:
             self._db.execute("UPDATE outbox SET text=? WHERE id=?", (text, int(row_id)))
             self._db.commit()
+        self._outbox_changed(row_id, "text")
 
     def set_outbox_meta(self, row_id: int, meta: Dict[str, Any]) -> None:
         """A sent card re-rendered in place (askcard.rerender): its buttons and folded part."""
         with self._lock:
             self._db.execute("UPDATE outbox SET meta_json=? WHERE id=?", (json.dumps(meta), int(row_id)))
             self._db.commit()
+        self._outbox_changed(row_id, "meta")
 
     def get_outbox(self, row_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -2023,6 +2152,8 @@ class Store:
                 (status, error, not_before, time.time() if status == "sent" else None,
                  provider_message_id, row_id))
             self._db.commit()
+        if status == "sent":
+            self._outbox_changed(row_id, "sent")
 
     def due_outbox(self, now: float, limit: int = 100) -> List[Dict[str, Any]]:
         with self._lock:
@@ -2239,6 +2370,8 @@ class Store:
                 "sent_at=COALESCE(sent_at, ?) WHERE id=? AND mode='session'",
                 (status, error, json.dumps(meta, default=str), 1 if attempt else 0, sent_at, int(row_id)))
             self._db.commit()
+        if status in ("sent", "delivered"):
+            self._outbox_changed(row_id, "sent")
 
     def inbox_event_by_source(self, source: str, source_event_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -2380,11 +2513,12 @@ class Store:
 
     def add_message(self, chat_id: str, kind: str, text: str, mode: str = "",
                     reply_to: Optional[int] = None, role: Optional[str] = None,
-                    schedule_id: Optional[int] = None) -> int:
+                    schedule_id: Optional[int] = None, note: str = "") -> int:
         """Store a message and return its id. Outbound messages carry `reply_to`
         (the inbound they respond to) and `role` ('ack' or 'answer'); an outbound
         schedule notice also carries `schedule_id`, so a bare reply on that thread
-        can be understood as answering that schedule (see schedule_for_message)."""
+        can be understood as answering that schedule (see schedule_for_message). `note` is what a
+        sent thing was for (gate/sentbrain.py): told to the memory graph with the words, never stored in them."""
         # A pasted key (a connection's API key, a token) is never kept in history or memory.
         from ..logredact import mask_credentials
         text = mask_credentials(text)
@@ -2410,7 +2544,7 @@ class Store:
         if graphmem.enabled():
             graphmem.record(chat_id, kind, text, mode, message_id=message_id,
                             speaker=self.memory_speaker(chat_id) if kind == "inbound" else "",
-                            role=role or "")
+                            role=role or "", note=note)
         return message_id
 
     def note_shares(self, note_id: str) -> List[Dict[str, Any]]:

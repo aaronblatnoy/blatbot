@@ -261,6 +261,21 @@ def keep_bytes(data: bytes, *, original_name: str, channel: str, chat_id: str, c
                file_id=file_id)
 
 
+def link(stored: str, episode: str) -> bool:
+    """Tie a kept file to the brain episode it belongs to (gate/sentbrain.py: a file the assistant sent, to the stored message
+    that sent it). A file can belong to several; the same one is never listed twice. False when the file is not in the index."""
+    with _lock:
+        idx = load_index()
+        ent = idx.get(stored)
+        if ent is None:
+            return False
+        eps = [str(e) for e in ent.get("episodes") or []]
+        if episode not in eps:
+            ent["episodes"] = eps + [episode]
+            _write_index(idx)
+        return True
+
+
 def record_missed(*, channel: str, chat_id: str, reason: str, chat: str = "", sender: str = "",
                   original_name: str = "", message_id: str = "", at: Any = None) -> None:
     """An attachment that was sent but could not be kept: logged loudly and kept on file."""

@@ -68,6 +68,7 @@ PAGE = 30
 MAX_PAGE = 60
 SCAN_ROWS = 400                 # rows read per pass while filling a page that skips chatter or unreadable chats
 MAX_SCAN_PASSES = 12
+SENT_BY = "assistant"           # a file index entry whose sender_id is this was sent by the assistant (gate/sentbrain.py)
 FILE_WINDOW_S = 180.0           # a file and the message it came with are stored within this many seconds
 OWNER_CHATS = ("owner", "console:owner")
 WITHHELD = "[withheld]"
@@ -380,7 +381,9 @@ def phi(text: Any) -> bool:
 
 
 # ---- message episodes ----------------------------------------------------------------------------------------------
-_COLS = "id, chat_id, kind, mode, text, created_at, role"
+# `sent_card`: a card the assistant sent him is kept as an episode whatever its words (gate/sentbrain.py), so it is not chatter.
+_COLS = ("id, chat_id, kind, mode, text, created_at, role, (SELECT 1 FROM sent_episodes s WHERE s.message_id = messages.id "
+         "AND s.kind = 'card' LIMIT 1) AS sent_card")
 
 
 def _rows(store: Any, sql: str, params: Iterable[Any]) -> List[Dict[str, Any]]:
@@ -483,7 +486,8 @@ def chat_neighbours(store: Any, chat_id: str, row: Dict[str, Any], n: int) -> Tu
 
 
 def _chatter(row: Dict[str, Any]) -> bool:
-    return str(row.get("kind") or "") == "outbound" and graphmem.is_chatter(row.get("text"), row.get("role"))
+    return (str(row.get("kind") or "") == "outbound" and not row.get("sent_card")
+            and graphmem.is_chatter(row.get("text"), row.get("role")))
 
 
 def from_message(row: Dict[str, Any], names: Names) -> Dict[str, Any]:
@@ -910,6 +914,11 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
             ep = from_graph(rows[0], store)
     if ep is None or (groups is not None and not allowed(ep, groups)):
         return None
+    if ep.get("kind") == "message" and store is not None:
+        from . import sentbrain
+        sent = sentbrain.public_info(store, int(ep["graph"].split("-", 1)[1]))
+        if sent:
+            ep["sent"] = sent
     return ep
 
 
@@ -1017,7 +1026,8 @@ def file_row(stored: str, ent: Dict[str, Any], names: Optional[Names] = None) ->
     chat = str(ent.get("chat_id") or "")
     sender = " ".join(str(ent.get("sender") or "").split())
     shown = _phone_name(names.store, sender) if names and sender else sender
-    own = bool(sender) and _is_owner_name(sender) or chat in OWNER_CHATS
+    sent = ent.get("sender_id") == SENT_BY
+    own = not sent and (bool(sender) and _is_owner_name(sender) or chat in OWNER_CHATS)
     where = ""
     if names and chat:
         where = names.label(chat) or ("" if not names.is_group(chat) else "Group")
@@ -1026,7 +1036,8 @@ def file_row(stored: str, ent: Dict[str, Any], names: Optional[Names] = None) ->
     kind = file_kind(name, mime)
     return {"ref": file_ref(stored), "stored_name": stored, "name": name, "kind": kind, "mime": mime,
             "size": int(ent.get("size") or 0), "at": _file_at(ent),
-            "who": {"name": _owner() if own else (shown or "Someone"), "role": "owner" if own else "person"},
+            "who": ({"name": _assistant(), "role": "bot"} if sent else
+                    {"name": _owner() if own else (shown or "Someone"), "role": "owner" if own else "person"}),
             "where": {"label": where or channel_word(ent.get("channel")), "channel": channel_of(ent.get("channel"), chat),
                       "chat": chat_ref(chat) if chat else ""},
             "inline": mime in INLINE_TYPES, "withheld": withheld,
@@ -1109,10 +1120,13 @@ def files_of(ep: Dict[str, Any], index: Optional[Dict[str, Dict[str, Any]]] = No
             for stored, ent in idx.items():
                 if paths & {os.path.realpath(p) for p in _paths(stored, ent)} or paths & set(_paths(stored, ent)):
                     hits.append(stored)
+        # A file the assistant sent is tied to the message that sent it (gate/sentbrain.py), not found by its time.
+        hits += [stored for stored, ent in idx.items() if ep.get("graph") in (ent.get("episodes") or [])]
         if not hits and ep["who"]["role"] != "bot":
             chat, at = ep["_chat"], float(ep["at"])
             for stored, ent in idx.items():
-                if str(ent.get("chat_id") or "") == chat and abs(_file_at(ent) - at) <= FILE_WINDOW_S:
+                if (str(ent.get("chat_id") or "") == chat and abs(_file_at(ent) - at) <= FILE_WINDOW_S
+                        and ent.get("sender_id") != SENT_BY):
                     hits.append(stored)
     elif ep.get("kind") == "telegram":
         m = re.fullmatch(r"tgacct-(-?\d+)-(\d+)-(\d+)", str(ep.get("graph") or ""))
@@ -1128,6 +1142,9 @@ def files_of(ep: Dict[str, Any], index: Optional[Dict[str, Dict[str, Any]]] = No
 def episode_of_file(store: Any, row: Dict[str, Any], names: Names) -> str:
     """The handle of the message episode a file came with, or ""."""
     chat, at = row["_chat"], row["at"]
+    linked = [str(e) for e in (row["_ent"].get("episodes") or []) if re.fullmatch(r"msg-\d{1,11}", str(e))]
+    if linked:
+        return msg_ref(linked[0].split("-", 1)[1])
     if not chat or not at or store is None:
         return ""
     try:
@@ -1259,9 +1276,38 @@ def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str
     elif offset:
         tail = "\n(end of this episode)"
     out = head + "\n" + (page if page.strip() else "(no words: only a file came with it)") + tail
+    if ep.get("sent"):
+        out += "\n" + sent_line(ep["sent"])
     if files:
         out += "\nfiles that came with it: " + "; ".join(
             f"{f['name']} (stored_name {f['stored_name']})" for f in files if not f.get("withheld"))
+    return out
+
+
+def sent_line(sent: Dict[str, Any]) -> str:
+    """What the record says about a thing the assistant sent: what it was, to whom, what for, and the steps that followed it."""
+    kind = {"card": "an approval or question card", "proof": "a proof", "file": "a file, picture or clip", "email": "an email",
+            "text": "a message", "other": "a message", "reply": "a reply", "proof_step": "a step after a proof",
+            "card_outcome": "what became of a card"}.get(str(sent.get("kind") or ""), "a message")
+    bits = [f"sent: {kind}" + (f" to {sent['to']}" if sent.get("to") else "")]
+    why = sent.get("for") or {}
+    if (why.get("request") or {}).get("about"):
+        bits.append(f"for the request: {why['request']['about']}")
+    if why.get("about"):
+        bits.append(f"about: {why['about']}")
+    if why.get("on_approve"):
+        bits.append(f"On Approve: {why['on_approve']}")
+    if why.get("session"):
+        s = why["session"]
+        bits.append("from the session " + " on ".join(x for x in (s.get("session") or s.get("session_id"), s.get("host")) if x))
+    if sent.get("review"):
+        bits.append(f"review {sent['review']}")
+    if sent.get("private"):
+        bits.append("kept private to the owner")
+    out = "; ".join(bits)
+    steps = sent.get("steps") or []
+    if steps:
+        out += "\nsteps after it: " + "; ".join(f"{st['part'].split(':')[0]} (episode {st['episode']})" for st in steps if st.get("episode"))
     return out
 
 
