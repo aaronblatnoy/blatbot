@@ -1814,9 +1814,39 @@ def is_destructive(name: str, args: Dict[str, Any]) -> bool:
 _SEND_RE = re.compile(r"(send|reply|forward|publish_post|publish|post_message|(?:^|(?<=[_\-.]))(?:dms?|sms)(?=$|[_\-.])"
                       r"|message)", re.I)
 # Reading about messages, counting them, staging one for a person to look at, or deleting
-# one already out there: none of those puts new words in front of anyone.
-_NOT_SEND = re.compile(r"(draft|stage|schedule_send|list|get|read|search|check|insight|limit|recent|"
-                       r"delete|remove|modify|settings|history|count|claude_session_send|mac_messages)", re.I)
+# one already out there: none of those puts new words in front of anyone. These are matched as whole
+# words of the tool's short name, never as letters inside another word ("thread" is not "read",
+# "spreadsheet" is not "read", "target" is not "get", "account" is not "count").
+_NOT_SEND_WORDS = ("draft", "stage", "list", "get", "read", "unread", "search", "check", "insight", "limit",
+                   "recent", "delete", "remove", "modify", "settings", "history", "count")
+# Word runs, for the markers that are several words long.
+_NOT_SEND_RUNS = (("schedule", "send"), ("claude", "session", "send"), ("mac", "messages"))
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _inflections(word: str) -> set:
+    out = {word, word + "s", word + "es", word + "ed", word + "d", word + "ing"}
+    if word.endswith("e"):
+        out.add(word[:-1] + "ing")
+    return out
+
+
+_NOT_SEND_FORMS = frozenset(f for w in _NOT_SEND_WORDS for f in _inflections(w))
+# A reading word run straight into "message(s)" with no separator ("getmessages", "listmessage"): as before.
+_GLUED_READ_RE = re.compile(r"^(?:" + "|".join(sorted(_NOT_SEND_FORMS, key=len, reverse=True)) + r")messages?$")
+
+
+def _name_words(short: str) -> List[str]:
+    """The words of a tool's short name, split on _ - . and camelCase boundaries, lower-cased."""
+    return [w.lower() for w in re.split(r"[_\-.\s]+", _CAMEL_RE.sub("_", short)) if w]
+
+
+def _says_not_send(short: str) -> bool:
+    """Whether a tool's short name says, in whole words, that it only reads, counts, drafts or removes."""
+    words = _name_words(short)
+    if any(w in _NOT_SEND_FORMS or _GLUED_READ_RE.match(w) for w in words):
+        return True
+    return any(tuple(words[i:i + len(run)]) == run for run in _NOT_SEND_RUNS for i in range(len(words)))
 # claude_session_send puts the owner's own words into his own Claude Code session: nobody else reads
 # it, so it is not held like a message to a person (it is still a write: never retried).
 # mac_messages only reads the owner's texts on his Mac; sending one is imessage_send, always held.
@@ -1856,7 +1886,7 @@ def is_outbound_message(name: str, args: Dict[str, Any]) -> bool:
         # The assistant's own tools say what they do (hosttools.OWN_SEND_TOOLS), never by their names.
         return name in hosttools.OWN_SEND_TOOLS
     short = name.split("__")[-1]
-    if _NOT_SEND.search(short):
+    if _says_not_send(short):
         return False
     if not _SEND_RE.search(short):
         return False
