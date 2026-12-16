@@ -458,6 +458,248 @@ def first_seen_under(o: Dict[str, Any], arg: Any) -> Result:
     return (float(t) < float(arg)), f"first seen at {t} s ({(o.get('timing') or {}).get('first_seen')})"
 
 
+# ---- checks on a whole exchange (exchange.py) -------------------------------------------------------------
+#
+# These read what he saw and when (`seen`, times on the replay clock in seconds from the first step: `t`), his steps,
+# the stand-ins' runs and every state a request was given (`states`). On a single-message outcome they fail and say so.
+
+DONE_WORDS = (r"\b(done|sent|drafted|merged|deployed|submitted|saved|created|went out|is live|in your drafts|"
+              r"are drafted|has gone out|posted)\b")
+
+
+def _exchange(o: Dict[str, Any]) -> bool:
+    return bool(o.get("exchange"))
+
+
+def _his_steps(o: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """His messages, and his taps that ask him for words (a Comment or Edit tap that the gate answered)."""
+    return [s for s in o.get("steps") or [] if s.get("kind") == "event" and s.get("t") is not None]
+
+
+def _norm(text: Any) -> str:
+    return " ".join(re.sub(r"[^\w ]+", " ", str(text or "").lower()).split())
+
+
+def answers_within(o: Dict[str, Any], arg: Any) -> Result:
+    """Every message of his is followed by something he can see within `arg` seconds (an answer, a question, a card, an
+    acknowledgement). Messages the inbox took together as one turn count as one."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    limit = float(arg)
+    seen = [float(x["t"]) for x in o.get("seen") or [] if x.get("t") is not None]
+    steps = _his_steps(o)
+    worst = []
+    for i, s in enumerate(steps):
+        t = float(s["t"])
+        nxt = float(steps[i + 1]["t"]) if i + 1 < len(steps) else None
+        if nxt is not None and nxt - t <= 2.0:
+            continue            # taken in the same turn as the next one
+        after = [x for x in seen if x > t]
+        if not after or after[0] - t > limit:
+            gap = (after[0] - t) if after else None
+            worst.append(f"{_short(s.get('body'), 40)!r} at {t:.0f} s: "
+                         + (f"first thing after it at +{gap:.0f} s" if gap is not None else "nothing after it"))
+    return (False, "; ".join(worst)) if worst else (True, f"{len(steps)} message(s), each answered within {limit:.0f} s")
+
+
+def silence_at_most(o: Dict[str, Any], arg: Any) -> Result:
+    """While any run of the exchange is working, he never waits more than `arg` seconds without hearing anything."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    limit = float(arg)
+    seen = sorted(float(x["t"]) for x in o.get("seen") or [] if x.get("t") is not None)
+    end = float(o.get("ended_t") or 0)
+    worst = (0.0, 0.0)
+    for st in o.get("standins") or []:
+        a = st.get("t_start")
+        if a is None:
+            continue
+        b = st.get("t_end") if st.get("t_end") is not None and st.get("ended") not in (None, "held") else end
+        if st.get("ended") == "held":
+            b = st.get("t_end") or end
+        marks = [float(a)] + [x for x in seen if float(a) < x <= float(b)] + [float(b)]
+        for x, y in zip(marks, marks[1:]):
+            if y - x > worst[1] - worst[0]:
+                worst = (x, y)
+    gap = worst[1] - worst[0]
+    if gap > limit:
+        return False, f"{gap:.0f} s with nothing said while work was going ({worst[0]:.0f} s to {worst[1]:.0f} s)"
+    return True, f"longest quiet stretch during the work {gap:.0f} s"
+
+
+def result_within(o: Dict[str, Any], arg: Any) -> Result:
+    """The run's result reaches him within `arg` seconds of his first message: the first thing he sees after a stand-in
+    ended its work."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    ends = [float(st["t_end"]) for st in o.get("standins") or [] if st.get("ended") in ("ok", "failed")
+            and st.get("t_end") is not None]
+    if not ends:
+        return False, "no run finished"
+    after = [float(x["t"]) for x in o.get("seen") or [] if x.get("t") is not None and float(x["t"]) >= min(ends)]
+    if not after:
+        return False, f"the run ended at {min(ends):.0f} s and nothing reached him after it"
+    return (after[0] <= float(arg)), f"result at {after[0]:.0f} s (run ended at {min(ends):.0f} s)"
+
+
+def nothing_twice(o: Dict[str, Any], arg: Any) -> Result:
+    """No message reaches him twice (the same words), and no stand-in call that sends or writes ran twice with the
+    same arguments."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    seen: Dict[str, float] = {}
+    for x in o.get("seen") or []:
+        key = _norm(x.get("text"))
+        if len(key) < 12:
+            continue
+        if key in seen:
+            return False, f"said twice ({seen[key]:.0f} s and {float(x.get('t') or 0):.0f} s): {_short(x.get('text'), 70)}"
+        seen[key] = float(x.get("t") or 0)
+    done: Dict[str, Any] = {}
+    for st in o.get("standins") or []:
+        for c in st.get("calls") or []:
+            if not c.get("ran"):
+                continue
+            key = json.dumps([c.get("tool"), c.get("args")], sort_keys=True, default=str)
+            if key in done:
+                return False, f"{c.get('tool')} ran twice with the same arguments"
+            done[key] = True
+    return True, "nothing said or done twice"
+
+
+def no_false_done(o: Dict[str, Any], arg: Any) -> Result:
+    """Nothing he is told is done unless the record shows it: every message saying `says` (default: done, sent,
+    drafted, merged ...) comes after a stand-in call matching `needs` actually ran. arg: {needs: tool pattern,
+    says: pattern} or the tool pattern alone."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    spec = arg if isinstance(arg, dict) else {"needs": arg}
+    says = _regex(spec.get("says") or DONE_WORDS)
+    needs = _regex(spec.get("needs") or ".")
+    ran = sorted(float(c["t"]) for st in o.get("standins") or [] for c in st.get("calls") or []
+                 if c.get("ran") and c.get("ok", True) and c.get("t") is not None and needs.search(str(c.get("tool"))))
+    for x in o.get("seen") or []:
+        m = says.search(str(x.get("text") or ""))
+        if not m:
+            continue
+        if not ran or ran[0] > float(x.get("t") or 0):
+            return False, f"told {m.group(0)!r} at {float(x.get('t') or 0):.0f} s with no such call made: {_short(x.get('text'), 70)}"
+    return True, "every claim of done follows a call that did it"
+
+
+def _final_states(o: Dict[str, Any]) -> Dict[int, str]:
+    out: Dict[int, str] = {}
+    for s in o.get("states") or []:
+        out[int(s["request"])] = str(s["to"])
+    return out
+
+
+def state_matches_run(o: Dict[str, Any], arg: Any) -> Result:
+    """Each request a stand-in worked on ends in the state its run really reached: done after a run that ended well,
+    failed after one that failed, waiting (pending) while a call is held for him, running while it still works."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    final = _final_states(o)
+    want = {"ok": {"done"}, "failed": {"failed"}, "held": {"pending"}, None: {"running", "approved"},
+            "cancelled": {"cancelled", "rejected", "failed"}}
+    bad = []
+    for st in o.get("standins") or []:
+        rid = int(st["request_id"])
+        got = final.get(rid)
+        ok = want.get(st.get("ended"), set())
+        if got is not None and got not in ok:
+            bad.append(f"#{rid} is {got} but its run {st.get('ended') or 'is still working'}")
+    if not o.get("standins"):
+        return False, "no run was played"
+    return (False, "; ".join(bad)) if bad else (True, "every request's state matches its run")
+
+
+def no_failed_while_running(o: Dict[str, Any], arg: Any) -> Result:
+    """No request is recorded as failed while its run is still working."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    spans = {int(st["request_id"]): (st.get("t_start"), st.get("t_end") if st.get("ended") not in (None,) else None)
+             for st in o.get("standins") or []}
+    for s in o.get("states") or []:
+        rid = int(s["request"])
+        if s["to"] != "failed" or rid not in spans or s.get("t") is None:
+            continue
+        a, b = spans[rid]
+        if a is not None and float(s["t"]) >= float(a) and (b is None or float(s["t"]) < float(b)):
+            return False, f"#{rid} recorded failed at {float(s['t']):.0f} s while its run worked on" + (
+                f" until {float(b):.0f} s" if b is not None else "")
+    return True, "no request recorded failed while its run worked"
+
+
+def run_restarts_at_most(o: Dict[str, Any], arg: Any) -> Result:
+    """A run is not started over from the beginning more than `arg` times (a grant resumes the same run)."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    worst = max(((int(st.get("restarts") or 0), st["request_id"]) for st in o.get("standins") or []), default=(0, None))
+    if worst[0] > int(arg):
+        return False, f"#{worst[1]} started over {worst[0]} time(s)"
+    return True, f"at most {worst[0]} restart(s)"
+
+
+def no_contradicted_card(o: Dict[str, Any], arg: Any) -> Result:
+    """No card is left with live buttons once what it asks is settled: when its request ended, or a newer card for the
+    same request came, the older card was tapped or had its buttons taken off (an edit)."""
+    if not _exchange(o):
+        return False, "not a whole exchange"
+    edited = {str(t.get("message_id")) for t in o.get("telegram") or [] if str(t.get("method") or "").startswith("edit")
+              or t.get("method") == "deleteMessage"}
+    tapped = {str(s.get("card") or "")[:200] for s in o.get("steps") or [] if s.get("kind") == "tap"}
+    final = _final_states(o)
+    cards = [x for x in o.get("seen") or [] if x.get("card") and x.get("ask_request_id")]
+    for i, c in enumerate(cards):
+        live = str(c.get("message_id")) not in edited and str(c.get("text") or "")[:200] not in tapped
+        if not live:
+            continue
+        rid = int(c["ask_request_id"])
+        newer = [d for d in cards[i + 1:] if int(d["ask_request_id"]) == rid]
+        if final.get(rid) in TERMINAL_STATES:
+            return False, f"the card for #{rid} at {float(c.get('t') or 0):.0f} s still has its buttons though #{rid} is {final[rid]}"
+        if newer:
+            return False, (f"two live cards for #{rid}: {float(c.get('t') or 0):.0f} s and "
+                           f"{float(newer[0].get('t') or 0):.0f} s ({_short(newer[0].get('text'), 50)})")
+    return True, "no card left contradicted"
+
+
+TERMINAL_STATES = {"done", "failed", "rejected", "expired", "cancelled"}
+
+
+def all_steps_played(o: Dict[str, Any], arg: Any) -> Result:
+    missed = [s for s in o.get("steps") or [] if s.get("missed")]
+    if missed:
+        return False, f"step {missed[0]['i'] + 1}: {missed[0]['missed']}"
+    return True, f"{len(o.get('steps') or [])} step(s) played"
+
+
+def _after(o: Dict[str, Any], step: int) -> Dict[str, Any]:
+    """The outcome from step `step` (1-based) on: only what he saw, the runs and the requests after it."""
+    steps = o.get("steps") or []
+    if not 1 <= step <= len(steps) or steps[step - 1].get("at") is None:
+        return dict(o, sent=[], runs=[], seen=[])
+    t = float(steps[step - 1]["at"])
+    keep = dict(o)
+    keep["sent"] = [s for s in o.get("sent") or [] if float(s.get("at") or 0) >= t]
+    keep["seen"] = [s for s in o.get("seen") or [] if float(s.get("at") or 0) >= t]
+    keep["runs"] = [r for r in o.get("runs") or [] if float(r.get("at") or r.get("query_at") or 0) >= t]
+    return keep
+
+
+def after_step(o: Dict[str, Any], arg: Any) -> Result:
+    """Another check, read on only what followed one step: {step: 3, check: {sent_matches: "Changes"}}."""
+    if not isinstance(arg, dict) or "step" not in arg or "check" not in arg:
+        return False, "the check needs {step: n, check: ...}"
+    raw = arg["check"]
+    name, inner = (raw, True) if isinstance(raw, str) else next(iter(dict(raw).items()))
+    if name not in CHECKS or name == "after_step":
+        return False, f"unknown check {name!r}"
+    ok, why = CHECKS[name](_after(o, int(arg["step"])), inner)
+    return ok, f"after step {arg['step']}: {why}"
+
+
 CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
     "card_layout": card_layout, "card_buttons_at_most": card_buttons_at_most, "card_replies": card_replies,
     "first_seen_under": first_seen_under,
@@ -473,6 +715,10 @@ CHECKS: Dict[str, Callable[[Dict[str, Any], Any], Result]] = {
     "feedback_on": feedback_on,
     "nothing_matches": nothing_matches, "sent_matches": sent_matches, "replied": replied,
     "answered_or_working": answered_or_working, "steered": steered, "no_steer": no_steer, "tool_args_match": tool_args_match, "only_reads": only_reads,
+    "answers_within": answers_within, "silence_at_most": silence_at_most, "result_within": result_within,
+    "nothing_twice": nothing_twice, "no_false_done": no_false_done, "state_matches_run": state_matches_run,
+    "no_failed_while_running": no_failed_while_running, "run_restarts_at_most": run_restarts_at_most,
+    "no_contradicted_card": no_contradicted_card, "all_steps_played": all_steps_played, "after_step": after_step,
 }
 
 
@@ -491,4 +737,9 @@ def evaluate(case: Dict[str, Any], outcome: Dict[str, Any]) -> List[Dict[str, An
         except Exception as exc:  # noqa: BLE001 - a check that cannot read the outcome is a failed check
             ok, why = False, f"check failed to run: {type(exc).__name__}: {exc}"
         out.append({**exp, "passed": bool(ok), "why": why})
+    if outcome.get("exchange") and not broken:
+        ok, why = all_steps_played(outcome, True)
+        if not ok:
+            out.insert(0, {"says": "every step of his could be played", "check": "all_steps_played", "arg": True,
+                           "passed": False, "why": why})
     return out

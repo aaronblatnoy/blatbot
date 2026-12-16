@@ -27,6 +27,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 VIOLATIONS: List[Dict[str, Any]] = []
 LAST_ACTIVITY = [_time.monotonic()]   # the last model call, send or Telegram call (the turn's settle test)
+# Seconds the replay clock has been moved past the real one while nothing was in flight (a whole exchange: his next
+# message an hour later, a stand-in run that takes four minutes). Both the wall clock and the event loop read it.
+SKEW = [0.0]
+IN_FLIGHT = [0]         # model calls, Claude turns and worker threads under way: while any is, time runs real
+SHIFT = [0.0]           # the replay clock minus the real one when the clock was set
+SKEW_LOG: List[Any] = []   # (real time, SKEW from then on), to read a real timestamp on the replay clock
 
 
 def touch() -> None:
@@ -41,11 +47,14 @@ def set_clock(at: float) -> Any:
     """From now on the process's wall clock reads `at` plus the time since this call. Returns a function that
     puts the real clock back (the worker never calls it; tests do)."""
     shift = float(at) - _real_time()
+    SKEW[0] = 0.0
+    SHIFT[0] = shift
+    del SKEW_LOG[:]
     saved = {name: getattr(_time, name) for name in ("time", "time_ns", "localtime", "gmtime", "ctime", "strftime")}
     saved_dt = (_dt.datetime, _dt.date)
 
     def fake_time() -> float:
-        return _real_time() + shift
+        return _real_time() + shift + SKEW[0]
 
     real_localtime, real_gmtime, real_ctime, real_strftime = (_time.localtime, _time.gmtime, _time.ctime,
                                                                _time.strftime)
@@ -80,10 +89,78 @@ def set_clock(at: float) -> Any:
     _dt.date = ReplayDate  # type: ignore[misc]
 
     def undo() -> None:
+        SKEW[0], SHIFT[0] = 0.0, 0.0
+        del SKEW_LOG[:]
         for name, fn in saved.items():
             setattr(_time, name, fn)
         _dt.datetime, _dt.date = saved_dt  # type: ignore[misc]
     return undo
+
+
+def advance(seconds: float) -> None:
+    """Move the replay clock (wall clock and event loop alike) forward without waiting."""
+    SKEW[0] += max(0.0, float(seconds))
+    SKEW_LOG.append((_real_time(), SKEW[0]))
+
+
+def replay_time_of(real: float) -> float:
+    """A real timestamp (one the database wrote) read on the replay clock."""
+    skew = 0.0
+    for when, value in SKEW_LOG:
+        if when > real:
+            break
+        skew = value
+    return float(real) + SHIFT[0] + skew
+
+
+class in_flight:
+    """Real work under way (a model call, a Claude turn, a worker thread): the clock is not moved past it."""
+
+    def __enter__(self) -> "in_flight":
+        IN_FLIGHT[0] += 1
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        IN_FLIGHT[0] = max(0, IN_FLIGHT[0] - 1)
+
+
+def warp_loop() -> Any:
+    """An event loop whose clock includes SKEW, so a timer set for "in 120 seconds" fires when the replay clock gets
+    there, however that happened; work handed to threads counts as in flight until it is back."""
+    import asyncio
+
+    class WarpLoop(asyncio.SelectorEventLoop):  # type: ignore[misc,valid-type]
+        def time(self) -> float:
+            return super().time() + SKEW[0]
+
+        def run_in_executor(self, executor: Any, func: Any, *args: Any) -> Any:
+            IN_FLIGHT[0] += 1
+            fut = super().run_in_executor(executor, func, *args)
+
+            def done(_f: Any) -> None:
+                IN_FLIGHT[0] = max(0, IN_FLIGHT[0] - 1)
+            fut.add_done_callback(done)
+            return fut
+
+    return WarpLoop()
+
+
+async def virtual_sleep(seconds: float, *, step: float = 1.0, real_pause: float = 0.003) -> None:
+    """Let `seconds` pass on the replay clock. While nothing real is in flight the clock is moved forward a step at a
+    time (each step lets every timer that falls due run, in order); while something is, the step is waited for real."""
+    import asyncio
+    loop = asyncio.get_running_loop()
+    end = loop.time() + max(0.0, float(seconds))
+    while True:
+        left = end - loop.time()
+        if left <= 0:
+            return
+        chunk = min(step, left)
+        if IN_FLIGHT[0] == 0:
+            advance(chunk)
+            await asyncio.sleep(real_pause)
+        else:
+            await asyncio.sleep(min(chunk, 0.05))
 
 
 # ---- the walls ----------------------------------------------------------------------------------------
@@ -242,6 +319,17 @@ def _button_labels(buttons: Any) -> List[List[str]]:
     return rows
 
 
+def _button_data(buttons: Any) -> List[List[Dict[str, str]]]:
+    """Each button's label and what a tap on it hands back (callback_data), for a replayed tap."""
+    rows = []
+    for row in buttons or []:
+        if isinstance(row, dict):
+            row = [row]
+        rows.append([{"text": str((b or {}).get("text") or ""), "data": str((b or {}).get("callback_data") or "")}
+                     if isinstance(b, dict) else {"text": str(b), "data": ""} for b in row or []])
+    return rows
+
+
 class Recorder:
     """What would have gone out. send_fn stands in for the gateway's send; telegram_call for Bot API calls."""
 
@@ -263,6 +351,7 @@ class Recorder:
             to_owner = False
         self.sent.append({"n": n, "target": str(target), "mode": mode, "text": str(text or ""),
                           "buttons": _button_labels(buttons), "card": bool(buttons) or bool(meta.get("ask_request_id")),
+                          "button_data": _button_data(buttons), "message_id": str(900000000 + n),
                           "ask_request_id": meta.get("ask_request_id"), "kind": meta.get("_kind") or meta.get("kind"),
                           "photo": bool(meta.get("photo") or meta.get("media")), "to_owner": to_owner,
                           "reply_to": str(meta.get("telegram_reply_to") or ""),
@@ -284,7 +373,9 @@ class Recorder:
         self.telegram.append({"n": n, "method": method, "chat_id": str(payload.get("chat_id") or ""),
                               "text": str(payload.get("text") or payload.get("caption") or ""),
                               "buttons": _button_labels((markup or {}).get("inline_keyboard")),
-                              "after_freeze": self.frozen})
+                              "button_data": _button_data((markup or {}).get("inline_keyboard")),
+                              "message_id": str(payload.get("message_id") or (900000000 + n)),
+                              "after_freeze": self.frozen, "at": _time.time()})
         if method.startswith("get"):
             return {}
         return {"message_id": 900000000 + n, "ok": True}

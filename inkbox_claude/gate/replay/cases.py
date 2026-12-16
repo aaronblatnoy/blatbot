@@ -6,6 +6,16 @@ A case is a YAML file in the private folder (private/replays/cases/<id>.yaml):
     title: what this exchange is   # shown in the table
     group: failure | works | earlier-miss
     events: [1234]                 # event-inbox ids taken together in one turn (usually one)
+    # or, for a whole exchange (exchange.py), instead of events:
+    steps:                         # his messages and taps in order, each at its own time
+      - event: 1234
+      - tap: Comment               # the newest card with that button (outbox: id for one sent before the replay)
+        after: 5                   # seconds after the card is there
+    runs:                          # stand-ins for the runs it starts: work, calls through the run's own checks, an end
+      - match: draft
+        steps: [{work: 40}, {call: mcp__mail__draft, args: {to: x}, result: drafted}, {text: Drafted.}]
+    shape: tap-then-type           # which kind of exchange this is, for the report
+    watch: 900                     # seconds (replay clock) to keep watching after his last step
     at: 1797370000.0               # optional: the moment to wind the store back to (default: the first
                                    # event's arrival)
     run_reads: 0                   # optional: let a started run make its first N read calls (0: park it)
@@ -51,6 +61,15 @@ def validate(case: Dict[str, Any], *, source: str = "") -> Dict[str, Any]:
     out["id"] = str(out.get("id") or (Path(source).stem if source else "")).strip()
     if not out["id"]:
         raise CaseError(f"a case needs an id{where}")
+    if out.get("steps") is not None:
+        out["steps"] = _steps(out["id"], out["steps"], where)
+        out["events"] = [s["event"] for s in out["steps"] if "event" in s]
+        if "event" not in out["steps"][0] and out.get("at") is None:
+            raise CaseError(f"case {out['id']}: an exchange that does not start with his message needs `at`{where}")
+        out["runs"] = _runs(out["id"], out.get("runs") or [], where)
+        out["shape"] = str(out.get("shape") or "")
+        if out.get("watch") is not None:
+            out["watch"] = float(out["watch"])
     events = out.get("events", out.get("event"))
     if isinstance(events, (int, str)):
         events = [events]
@@ -59,7 +78,8 @@ def validate(case: Dict[str, Any], *, source: str = "") -> Dict[str, Any]:
     except (TypeError, ValueError):
         raise CaseError(f"events must be event-inbox ids{where}") from None
     if not out["events"]:
-        raise CaseError(f"case {out['id']} names no event{where}")
+        raise CaseError(f"case {out['id']} names no event{where}" + (" (an exchange needs one message of his)"
+                                                                     if out.get("steps") else ""))
     out.pop("event", None)
     out["title"] = str(out.get("title") or out["id"])
     out["group"] = str(out.get("group") or "works")
@@ -81,6 +101,61 @@ def validate(case: Dict[str, Any], *, source: str = "") -> Dict[str, Any]:
                             f"(known: {', '.join(sorted(checks.CHECKS))})")
         parsed.append({"says": str(item.get("says") or name), "check": name, "arg": arg})
     out["expect"] = parsed
+    return out
+
+
+STEP_KINDS = ("event", "tap", "wait")
+RUN_STEP_KINDS = ("work", "say", "call", "text", "fail", "hang")
+
+
+def _steps(cid: str, raw: Any, where: str) -> List[Dict[str, Any]]:
+    """A whole exchange's steps (exchange.py): {event: id} his message from the inbox, {tap: button} a tap on the
+    newest card with that button (or on a stored card: outbox: id; on: a pattern over the card), {wait: seconds}.
+    `after` on any of them: seconds after the step before (a tap: after the card is there)."""
+    if not isinstance(raw, list) or not raw:
+        raise CaseError(f"case {cid}: steps is a non-empty list{where}")
+    out = []
+    for i, step in enumerate(raw, 1):
+        if not isinstance(step, dict):
+            raise CaseError(f"case {cid}, step {i}: a step is a mapping{where}")
+        kinds = [k for k in STEP_KINDS if k in step]
+        if len(kinds) != 1:
+            raise CaseError(f"case {cid}, step {i}: exactly one of {', '.join(STEP_KINDS)}{where}")
+        s = dict(step)
+        try:
+            if "event" in s:
+                s["event"] = int(s["event"])
+            elif "wait" in s:
+                s["wait"] = float(s["wait"])
+            else:
+                s["tap"] = str(s["tap"])
+                if s.get("outbox") is not None:
+                    s["outbox"] = int(s["outbox"])
+            if s.get("after") is not None:
+                s["after"] = float(s["after"])
+        except (TypeError, ValueError):
+            raise CaseError(f"case {cid}, step {i}: {kinds[0]} or after has the wrong type{where}") from None
+        out.append(s)
+    return out
+
+
+def _runs(cid: str, raw: Any, where: str) -> List[Dict[str, Any]]:
+    """Scripts for the runs the exchange starts (exchange.StandIn)."""
+    if not isinstance(raw, list):
+        raise CaseError(f"case {cid}: runs is a list{where}")
+    out = []
+    for i, run in enumerate(raw, 1):
+        if not isinstance(run, dict) or not isinstance(run.get("steps"), list):
+            raise CaseError(f"case {cid}, run {i}: a run is a mapping with a list of steps{where}")
+        for j, step in enumerate(run["steps"], 1):
+            kinds = [k for k in RUN_STEP_KINDS if isinstance(step, dict) and k in step]
+            if len(kinds) != 1:
+                raise CaseError(f"case {cid}, run {i}, step {j}: exactly one of {', '.join(RUN_STEP_KINDS)}{where}")
+            if "work" in step and not isinstance(step["work"], (int, float)):
+                raise CaseError(f"case {cid}, run {i}, step {j}: work is seconds{where}")
+            if "call" in step and not isinstance(step.get("args", {}), dict):
+                raise CaseError(f"case {cid}, run {i}, step {j}: args is a mapping{where}")
+        out.append(dict(run))
     return out
 
 

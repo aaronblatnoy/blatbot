@@ -7,6 +7,7 @@
 # replayed with the tool from TOOL_REF (default: CODE_REF when it has the tool, else origin/blatbot), in the
 # bot's own Python and environment. Prints the table; the exit code is the runner's (0: every case passed).
 # Runner options pass through, e.g. --case f4-read-latest-email --jobs 2 --max-usd 3.
+# REPLAY_DIR (a folder on the host) replays another private case set with its own frozen store.
 set -euo pipefail
 host="${REPLAY_HOST:?set REPLAY_HOST to the ssh host the bot runs on}"
 ref="${1:-HEAD}"
@@ -29,4 +30,6 @@ ship "$sha"
 ship "$tool_sha"
 args=""
 for a in "$@"; do args="$args $(printf '%q' "$a")"; done
-ssh "$host" "cd $base/$tool_sha && set -a && . $remote_home/.env && set +a && $py -m inkbox_claude.gate.replay run --code $base/$sha --label $sha$args"
+dir=""
+[ -n "${REPLAY_DIR:-}" ] && dir="--dir $(printf '%q' "$REPLAY_DIR")"
+ssh "$host" "cd $base/$tool_sha && set -a && . $remote_home/.env && set +a && $py -m inkbox_claude.gate.replay $dir run --code $base/$sha --label $sha$args"

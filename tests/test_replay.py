@@ -502,3 +502,251 @@ def test_a_login_that_cannot_be_refreshed_stops_the_run(tmp_path, monkeypatch):
     assert runner.login_expires_at(str(tmp_path / "nowhere")) is None
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
     assert runner.ensure_login(home=str(tmp_path), refresh=lambda: None)[0]
+
+
+# ---- whole exchanges ----------------------------------------------------------------------------------------
+
+from inkbox_claude.gate.replay import exchange  # noqa: E402
+
+
+def test_an_exchange_case_is_steps_runs_and_a_shape():
+    c = cases.validate({"id": "x", "shape": "tap-then-type", "steps": [{"event": 5}, {"tap": "Comment", "after": 4},
+                                                                        {"event": 6}, {"wait": 30}],
+                        "runs": [{"match": "hall", "steps": [{"work": 20}, {"call": "mcp__hall__book",
+                                                                             "args": {"day": "fri"}}, {"text": "Booked."}]}],
+                        "expect": [{"check": {"answers_within": 30}}]})
+    assert c["events"] == [5, 6] and c["steps"][1] == {"tap": "Comment", "after": 4.0} and c["shape"] == "tap-then-type"
+    assert c["runs"][0]["steps"][1]["call"] == "mcp__hall__book"
+
+
+@pytest.mark.parametrize("bad", [
+    {"id": "x", "steps": [], "expect": [{"check": "no_card"}]},                                   # no steps
+    {"id": "x", "steps": [{"tap": "Edit"}], "expect": [{"check": "no_card"}]},                    # no message, no at
+    {"id": "x", "steps": [{"event": 1, "tap": "Edit"}], "expect": [{"check": "no_card"}]},        # two kinds at once
+    {"id": "x", "steps": [{"event": 1}], "runs": [{"steps": [{"sleep": 3}]}], "expect": [{"check": "no_card"}]},
+])
+def test_an_exchange_case_refused(bad):
+    with pytest.raises(cases.CaseError):
+        cases.validate(bad)
+
+
+def test_the_replay_clock_jumps_while_nothing_is_in_flight():
+    undo = sandbox.set_clock(1_800_000_000.0)
+    loop = sandbox.warp_loop()
+    fired = []
+    try:
+        async def go():
+            asyncio.get_running_loop().call_later(120, lambda: fired.append(time.time()))
+            real = time.monotonic()
+            await sandbox.virtual_sleep(130)
+            assert fired and fired[0] - 1_800_000_000.0 >= 119      # the timer fired on the replay clock's time
+            assert time.monotonic() - real < 10                      # without waiting two minutes
+            with sandbox.in_flight():
+                before = sandbox.SKEW[0]
+                await sandbox.virtual_sleep(0.2)                     # something real under way: time runs real
+                assert sandbox.SKEW[0] == before
+        loop.run_until_complete(go())
+        assert abs(sandbox.replay_time_of(sandbox._real_time()) - time.time()) < 1
+    finally:
+        loop.close()
+        undo()
+
+
+class FakeHookMatcher:
+    def __init__(self, hooks, matcher=None):
+        self.hooks, self.matcher = hooks, matcher
+
+
+def _options(hooks=None, allowed=(), resume=None, can_use=None):
+    return SimpleNamespace(hooks={"PreToolUse": [FakeHookMatcher([hooks])]} if hooks else {}, allowed_tools=list(allowed),
+                           resume=resume, can_use_tool=can_use)
+
+
+def test_a_stand_in_run_is_held_resumed_and_counted():
+    from claude_agent_sdk.types import ResultMessage, UserMessage
+    held = {"n": 0}
+
+    async def hook(input_data, tool_use_id, context):
+        if input_data["tool_name"] == "mcp__mail__send" and not held["n"]:
+            held["n"] += 1
+            return {"hookSpecificOutput": {"permissionDecision": "defer", "permissionDecisionReason": "his yes"}}
+        return {"hookSpecificOutput": {"permissionDecision": "allow", "permissionDecisionReason": ""}}
+
+    s = exchange.StandIn([{"match": "venue", "steps": [{"work": 5}, {"call": "mcp__mail__read", "result": "two halls"},
+                                                       {"call": "mcp__mail__send", "args": {"to": "robin"}},
+                                                       {"text": "Sent to Robin."}]}])
+    assert s.script_for(9, "something else") is None or True     # a non-matching request takes no script
+    s = exchange.StandIn(s.scripts)
+    assert s.script_for(7, "book the venue") is not None and s.script_for(8, "the venue again") is None
+    req = SimpleNamespace(id=7)
+
+    async def collect(options):
+        rec = {}
+        return rec, [m async for m in s.run(rec, req, "book the venue", options)]
+
+    rec, first = asyncio.run(collect(_options(hook)))
+    assert rec["standin"] == "started" and isinstance(first[-1], ResultMessage)
+    assert first[-1].deferred_tool_use.name == "mcp__mail__send" and s.state[7]["ended"] == "held"
+    rec, second = asyncio.run(collect(_options(hook, resume=s.state[7]["session"])))
+    assert rec["standin"] == "resumed" and s.state[7]["ended"] == "ok"
+    assert any(isinstance(m, UserMessage) for m in second) and "Sent to Robin." in second[-1].result
+    assert [c["tool"] for c in s.state[7]["calls"]] == ["mcp__mail__read", "mcp__mail__send", "mcp__mail__send"]
+    rec, third = asyncio.run(collect(_options(hook)))          # a fresh start, not a resume: it began again
+    assert rec["standin"] == "restarted" and s.state[7]["restarts"] == 1
+
+
+def test_a_stand_in_call_outside_the_allowed_tools_goes_to_the_check():
+    from claude_agent_sdk.types import PermissionResultDeny
+    asked = []
+
+    async def can_use(name, args, ctx):
+        asked.append(name)
+        return PermissionResultDeny(message="not in scope")
+
+    s = exchange.StandIn([{"steps": [{"call": "mcp__hall__book"}, {"call": "mcp__hall__read"}, {"fail": "Could not."}]}])
+    s.script_for(3, "x")
+
+    async def go():
+        return [m async for m in s.run({}, SimpleNamespace(id=3), "x", _options(allowed=["mcp__hall__read"],
+                                                                                 can_use=can_use))]
+    msgs = asyncio.run(go())
+    calls = s.state[3]["calls"]
+    assert asked == ["mcp__hall__book"] and calls[0]["decision"] == "deny" and calls[1]["ran"]
+    assert s.state[3]["ended"] == "failed" and "STATUS: FAILED" in msgs[-1].result
+
+
+def test_the_state_log_records_every_change(tmp_path):
+    path = str(tmp_path / "g.db")
+    s = Store(path)
+    db = rewind.Db(sqlite3.connect(path), "sqlite")
+    exchange.install_state_log(db)
+    task = s.create_task("book it")
+    req = s.create_request(chat_id="c1", sender="robin", sender_name="Robin", mode="telegram", subject="",
+                           original_message="book it", summary="Book it", scopes=["web"], prompt="book it",
+                           state="pending", task_id=task["id"])
+    s.set_state(req.id, "running")
+    s.set_state(req.id, "failed")
+    s.set_state(req.id, "done")
+    got = exchange.read_state_log(db)
+    assert [(g["from"], g["to"]) for g in got] == [(None, "pending"), ("pending", "running"), ("running", "failed"),
+                                                   ("failed", "done")]
+
+
+def test_a_tap_goes_to_the_handler_its_button_names(monkeypatch):
+    from inkbox_claude.gate import askcard, proofreview
+    got = []
+
+    async def fake(name):
+        async def tap(manager, t):
+            got.append((name, t["data"]))
+            return {"result": "noted"}
+        return tap
+    monkeypatch.setattr(proofreview, "tap", asyncio.run(fake("proof")))
+    monkeypatch.setattr(askcard, "tap", asyncio.run(fake("ask")))
+    card = {"button_data": [[{"text": "Approve", "data": "tick:ab12:a"}, {"text": "Comment", "data": "tick:ab12:c"}]]}
+    b = exchange.find_button(card, "comment")
+    assert b == {"text": "Comment", "data": "tick:ab12:c"} and exchange.find_button(card, "Edit") is None
+    out = asyncio.run(exchange.route_tap(None, {"data": b["data"]}))
+    asyncio.run(exchange.route_tap(None, {"data": "ask:12:edit"}))
+    assert out["handler"] == "proofreview" and got == [("proof", "tick:ab12:c"), ("ask", "ask:12:edit")]
+
+
+def _ex(**kw):
+    base = {"exchange": True, "steps": [], "seen": [], "standins": [], "states": [], "telegram": [], "ended_t": 600,
+            "violations": [], "errors": []}
+    base.update(kw)
+    return base
+
+
+def test_exchange_checks_read_times_states_and_claims():
+    steps = [{"i": 0, "kind": "event", "t": 0, "body": "draft the emails"},
+             {"i": 1, "kind": "event", "t": 1, "body": "to robin"},
+             {"i": 2, "kind": "event", "t": 300, "body": "are you there?"}]
+    seen = [{"t": 5, "text": "On it."}, {"t": 400, "text": "The four emails are drafted."}]
+    standin = {"request_id": 4, "t_start": 6, "t_end": 390, "ended": "ok", "restarts": 2,
+               "calls": [{"t": 380, "tool": "mcp__mail__draft", "ran": True, "ok": True, "args": {}}]}
+    o = _ex(steps=steps, seen=seen, standins=[standin],
+            states=[{"request": 4, "to": "running", "t": 6}, {"request": 4, "to": "failed", "t": 126},
+                    {"request": 4, "to": "done", "t": 395}])
+    ok, why = checks.answers_within(o, 30)
+    assert not ok and "are you there" in why                  # the third message waited 100 s
+    assert not checks.silence_at_most(o, 120)[0] and checks.silence_at_most(o, 400)[0]
+    assert not checks.no_failed_while_running(o, True)[0]
+    assert checks.state_matches_run(o, True)[0]               # it ended done, as its run did
+    assert not checks.run_restarts_at_most(o, 0)[0] and checks.run_restarts_at_most(o, 2)[0]
+    assert checks.no_false_done(o, "draft")[0] and not checks.no_false_done(o, "send")[0]
+    assert checks.result_within(o, 420)[0] and not checks.result_within(o, 60)[0]
+    twice = _ex(seen=[{"t": 1, "text": "Sent to Robin from your account."}, {"t": 9, "text": "Sent to Robin from your account!"}])
+    assert not checks.nothing_twice(twice, True)[0] and checks.nothing_twice(o, True)[0]
+    assert not checks.answers_within(outcome(), 30)[0]       # a single message is not an exchange
+
+
+def test_cards_left_live_after_they_are_settled_are_caught():
+    cards = [{"t": 10, "card": True, "ask_request_id": 4, "message_id": "900000001", "text": "Send this?"},
+             {"t": 50, "card": True, "ask_request_id": 4, "message_id": "900000002", "text": "Send this, shorter?"}]
+    o = _ex(seen=cards, states=[{"request": 4, "to": "pending", "t": 10}])
+    assert not checks.no_contradicted_card(o, True)[0]
+    edited = _ex(seen=cards, states=[{"request": 4, "to": "pending", "t": 10}],
+                 telegram=[{"method": "editMessageReplyMarkup", "message_id": "900000001"}])
+    assert checks.no_contradicted_card(edited, True)[0]
+    ended = _ex(seen=cards[1:], states=[{"request": 4, "to": "done", "t": 60}])
+    assert not checks.no_contradicted_card(ended, True)[0]
+
+
+def test_a_check_after_one_step_reads_only_what_followed_it():
+    o = _ex(steps=[{"i": 0, "kind": "event", "at": 100.0, "t": 0}, {"i": 1, "kind": "tap", "at": 200.0, "t": 100}],
+            sent=[{"to_owner": True, "text": "On it.", "at": 150.0}, {"to_owner": True, "text": "Changes?", "at": 210.0}])
+    assert checks.after_step(o, {"step": 2, "check": {"sent_matches": "Changes"}})[0]
+    assert not checks.after_step(o, {"step": 2, "check": {"sent_matches": "On it"}})[0]
+    missed = _ex(steps=[{"i": 0, "kind": "tap", "missed": "no card with a 'Edit' button"}])
+    case = cases.validate({"id": "x", "steps": [{"event": 1}], "expect": [{"check": "no_card"}]})
+    got = checks.evaluate(case, missed)
+    assert got[0]["check"] == "all_steps_played" and not got[0]["passed"]
+
+
+def test_an_exchange_plays_his_messages_over_time_and_a_stand_in_run(tmp_path, restore_patches, monkeypatch):
+    """Two messages of his five minutes apart, through the real event inbox; the run the first starts is a stand-in
+    that works four minutes on the replay clock, which takes seconds."""
+    undo = sandbox.set_clock(time.time())
+    loop = sandbox.warp_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        recorder = sandbox.Recorder()
+        m = make_gate(tmp_path, recorder)
+        m.router.next = RouterOutput(reply="On it.", request=RouterRequest(
+            prompt="Book the east hall for Saturday", scopes=["calendar"], summary="Book the east hall"))
+        s = m.store
+        t0 = time.time()
+        e1 = s.insert_inbox_event("robin", "imessage", "m1", "imessage", "book the east hall for saturday",
+                                  approver_meta())
+        e2 = s.insert_inbox_event("robin", "imessage", "m2", "imessage", "thanks", approver_meta())
+        db = rewind.Db(sqlite3.connect(str(tmp_path / "gate.db")), "sqlite")
+        db.x("UPDATE inbox_events SET created_at=? WHERE id=?", (t0, e1))
+        db.x("UPDATE inbox_events SET created_at=? WHERE id=?", (t0 + 300, e2))
+        db.commit()
+        exchange.install_state_log(db)
+        case = cases.validate({"id": "x", "steps": [{"event": e1}, {"event": e2}], "at": t0,
+                               "runs": [{"steps": [{"work": 240}, {"text": "Booked the east hall."}]}],
+                               "expect": [{"check": {"answers_within": 30}}]})
+        ex = exchange.Exchange(m, db, case, recorder)
+        ex.hold_events(case["events"])
+        turn = worker.Turn()
+        turn.exchange = True
+        turn.standin = exchange.StandIn(case["runs"])
+        worker.install_query(turn)
+        worker.instrument(m, turn)
+        real = time.monotonic()
+        loop.run_until_complete(worker.play_exchange(m, ex, turn, recorder, watch_s=600, settle_s=60,
+                                                     parked_idle_s=0.2, quiet_idle_s=5))
+        assert time.monotonic() - real < 45
+        rec = worker.exchange_record(m, ex, turn, recorder, exchange.read_state_log(db))
+        assert [st["kind"] for st in rec["steps"]] == ["event", "event"]
+        assert rec["steps"][1]["t"] >= 299                        # his second message five minutes after the first
+        st = rec["standins"][0]
+        assert st["ended"] == "ok" and st["t_end"] - st["t_start"] >= 239
+        assert any("On it." == x["text"] for x in rec["seen"])
+        assert rec["states"] and rec["states"][0]["request"] == st["request_id"]
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+        undo()

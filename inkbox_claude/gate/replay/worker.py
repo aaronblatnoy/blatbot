@@ -133,6 +133,9 @@ class Turn:
         self.running_at_start: set = set()
         self.started_at = 0.0                      # the replay clock when the message was handed to the gate
         self.understanding: List[Dict[str, Any]] = []   # each decision of the one-step reading (gate/understand.py)
+        self.standin: Any = None                   # exchange.StandIn when the case scripts its runs
+        self.ended_at = 0.0
+        self.exchange = False                      # a case with steps: runs play out, the real steer is used
 
 
 def _wrap(obj: Any, name: str, after: Any) -> None:
@@ -198,7 +201,7 @@ def install_query(turn: Turn) -> None:
 
     async def counted(prompt: Any, options: Any, kw: Dict[str, Any]) -> Any:
         _count(turn, "claude")
-        with sandbox.allow_claude():
+        with sandbox.allow_claude(), sandbox.in_flight():
             async for msg in real(prompt=prompt, options=options, **kw):
                 sandbox.touch()
                 cost = getattr(msg, "total_cost_usd", None)
@@ -238,7 +241,13 @@ def install_query(turn: Turn) -> None:
         rec.update(system=_system_text(options), prompt=text, model=getattr(options, "model", None),
                    allowed_tools=list(getattr(options, "allowed_tools", None) or []),
                    servers=sorted((getattr(options, "mcp_servers", None) or {}).keys()),
-                   resume=getattr(options, "resume", None), tool_calls=[])
+                   resume=getattr(options, "resume", None), tool_calls=[], query_at=time.time())
+        standin = turn.standin
+        if standin is not None and req is not None and standin.script_for(
+                int(getattr(req, "id", 0) or 0), f"{getattr(req, 'summary', '')}\n{text}") is not None:
+            async for msg in standin.run(rec, req, prompt, options):
+                yield msg
+            return
         if turn.reads > 0:
             async for msg in reads_only(rec, prompt, options, kw):
                 yield msg
@@ -341,7 +350,26 @@ def install_meter(turn: Turn) -> None:
     async def send(self: Any, request: Any, *a: Any, **kw: Any) -> Any:
         host = str(request.url.host)
         _count(turn, host)
-        resp = await orig_async(self, request, *a, **kw)
+        sandbox.IN_FLIGHT[0] += 1
+        try:
+            resp = await orig_async(self, request, *a, **kw)
+        except BaseException:
+            sandbox.IN_FLIGHT[0] = max(0, sandbox.IN_FLIGHT[0] - 1)
+            raise
+        if kw.get("stream"):
+            # A streamed answer is in flight until it is read to the end and closed.
+            real_close = resp.aclose
+
+            async def aclose() -> None:
+                try:
+                    await real_close()
+                finally:
+                    if not getattr(resp, "_replay_closed", False):
+                        resp._replay_closed = True
+                        sandbox.IN_FLIGHT[0] = max(0, sandbox.IN_FLIGHT[0] - 1)
+            resp.aclose = aclose
+        else:
+            sandbox.IN_FLIGHT[0] = max(0, sandbox.IN_FLIGHT[0] - 1)
         sandbox.touch()
         note(host, resp, bool(kw.get("stream")))
         return resp
@@ -449,11 +477,18 @@ def instrument(manager: Any, turn: Turn) -> None:
 
     ex.run = run
 
+    real_steer = getattr(ex, "steer", None)
+
     def steer(request_id: int, text: str) -> bool:
-        # A run that was running when the message arrived had its input open; nothing else does here.
-        if int(request_id) in turn.running_at_start:
+        # A run that was running when the message arrived had its input open; in a whole exchange a run the replay
+        # itself started (a stand-in) takes his words through the real steer.
+        if int(request_id) in turn.running_at_start and not (turn.standin and int(request_id) in turn.standin.state):
             turn.calls.append({"handler": "steer", "took": True, "request": int(request_id)})
             return True
+        if turn.exchange and real_steer is not None:
+            took = bool(real_steer(request_id, text))
+            turn.calls.append({"handler": "steer", "took": took, "request": int(request_id)})
+            return took
         return False
 
     if hasattr(ex, "steer"):
@@ -532,6 +567,91 @@ async def play(manager: Any, events: List[Dict[str, Any]], turn: Turn, recorder:
         t.cancel()
     if left:
         await asyncio.wait(left, timeout=10)
+
+
+async def play_exchange(manager: Any, ex: Any, turn: Turn, recorder: sandbox.Recorder, *, watch_s: float = 900.0,
+                        settle_s: float = 600.0, parked_idle_s: float = PARKED_IDLE_S,
+                        quiet_idle_s: float = QUIET_IDLE_S) -> None:
+    """Play every step of a whole exchange (exchange.Exchange), then let the replay clock run on until the gate
+    comes to rest or `watch_s` seconds have passed on it, whichever is first."""
+    me = asyncio.current_task()
+    started = set(asyncio.all_tasks())
+    turn.started_at = time.time()
+    ex.build_inbox()
+    try:
+        await ex.play()
+    except Exception as exc:  # noqa: BLE001 - the error is the outcome
+        turn.errors.append(f"the exchange raised {type(exc).__name__}: {exc}")
+        logger.error("[replay] exchange raised:\n%s", traceback.format_exc())
+    loop = asyncio.get_running_loop()
+    last = loop.time()
+    real_start = time.monotonic()
+    rested = False
+    while True:
+        busy = [t for t in asyncio.all_tasks() if t is not me and t not in started and not t.done()
+                and t not in PARKED and t is not getattr(manager, "_outbox_task", None)]
+        idle = time.monotonic() - sandbox.LAST_ACTIVITY[0]
+        if not busy or (PARKED and idle >= parked_idle_s and not sandbox.IN_FLIGHT[0]):
+            rested = True
+            break
+        if loop.time() - last >= watch_s:
+            rested = True
+            turn.notes.append(f"{len(busy)} task(s) still open {watch_s:.0f} s (replay clock) after his last step")
+            break
+        if idle >= quiet_idle_s and not sandbox.IN_FLIGHT[0]:
+            rested = True
+            turn.notes.append(f"{len(busy)} task(s) still open after {quiet_idle_s:.0f} s with nothing happening")
+            break
+        if time.monotonic() - real_start >= settle_s:
+            break
+        await sandbox.virtual_sleep(1.0)
+    if not rested:
+        turn.errors.append(f"the exchange did not come to rest within {settle_s:.0f} s")
+    turn.ended_at = time.time()
+    recorder.frozen = True
+    left = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+    for t in left:
+        t.cancel()
+    if left:
+        await asyncio.wait(left, timeout=10)
+
+
+def seen_by_him(manager: Any, recorder: sandbox.Recorder) -> List[Dict[str, Any]]:
+    """Everything that showed up in his chat, in order: messages the gate sent him and Telegram messages it posted
+    there directly (a tap's question), each with its time on the replay clock. Edits are not new messages."""
+    owner = str(getattr(manager, "approver_telegram_id", "") or "")
+    out = [{"at": float(s["at"]), "text": s["text"], "card": bool(s.get("card")), "buttons": s.get("buttons") or [],
+            "message_id": s.get("message_id"), "ask_request_id": s.get("ask_request_id"), "via": "send"}
+           for s in recorder.sent if s.get("to_owner") and not s.get("after_freeze") and str(s.get("text") or "").strip()]
+    out += [{"at": float(t.get("at") or 0), "text": t["text"], "card": bool(t.get("buttons")), "buttons": t.get("buttons") or [],
+             "message_id": t.get("message_id"), "ask_request_id": None, "via": t["method"]}
+            for t in recorder.telegram if t["method"].startswith("send") and owner and t.get("chat_id") == owner
+            and not t.get("after_freeze") and str(t.get("text") or "").strip()]
+    return sorted(out, key=lambda x: x["at"])
+
+
+def exchange_record(manager: Any, ex: Any, turn: Turn, recorder: sandbox.Recorder,
+                    states: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """What a whole exchange adds to the outcome: its steps, what he saw and when, the stand-ins, the states."""
+    t0 = float(turn.started_at or 0)
+    rel = (lambda t: None if t is None else round(float(t) - t0, 1))
+    seen = seen_by_him(manager, recorder)
+    for x in seen:
+        x["t"] = rel(x["at"])
+    steps = [dict(s, t=rel(s.get("at"))) for s in ex.steps]
+    standins = turn.standin.summary() if turn.standin is not None else []
+    for st in standins:
+        st["t_start"], st["t_end"] = rel(st.get("started_at")), rel(st.get("ended_at"))
+        for c in st["calls"]:
+            c["t"] = rel(c.get("at"))
+    for s in states:
+        s["t"] = rel(s["at"])
+    # A message posted to his chat straight through Telegram (a tap's question) is something he saw: the checks on
+    # what was said read it too.
+    direct = [{"to_owner": True, "here": True, "card": x["card"], "text": x["text"], "buttons": x["buttons"],
+               "at": x["at"], "via": x["via"]} for x in seen if x["via"] != "send"]
+    return {"exchange": True, "steps": steps, "seen": seen, "standins": standins, "states": states,
+            "ended_t": rel(turn.ended_at or None), "sent": list(recorder.sent) + direct}
 
 
 def timing(turn: Turn, sent: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -760,6 +880,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     at = float(case.get("at") or min(float(e["created_at"]) for e in events))
     fidelity = rw.rewind(db, at, keep_events=case["events"])
     fidelity["at"] = at
+    steps = bool(case.get("steps"))
+    if steps:
+        from . import exchange as exm
+        exm.install_state_log(db)
+        exm.Exchange(None, db, case, None).hold_events(case["events"])
+        fidelity["notes"].append("a whole exchange: his messages arrive through the event inbox at their own times; "
+                                 "his taps go to the card handlers; scheduled timers and feeds do not run")
     if args.understand:
         # The copy's own setting would win over the environment (settings.raw): the switch is the run's choice.
         db.x("DELETE FROM settings WHERE name=?", ("GATE_UNDERSTAND",))
@@ -786,6 +913,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     turn.max_calls = args.max_calls
     turn.reads = int(case.get("run_reads") or 0)
     turn.running_at_start = set(fidelity["running"])
+    if steps:
+        turn.exchange = True
+        turn.standin = exm.StandIn(case.get("runs") or [])
     recorder = sandbox.Recorder()
     install_meter(turn)
     install_query(turn)
@@ -798,12 +928,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     instrument(manager, turn)
     # Our own loop, never closed: a gate task that swallows its cancellation must not hold the process,
     # which ends with os._exit once the outcome is written (main's caller).
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    loop.run_until_complete(play(manager, events, turn, recorder, settle_s=args.settle))
+    if steps:
+        loop = sandbox.warp_loop()
+        asyncio.set_event_loop(loop)
+        ex = exm.Exchange(manager, db, case, recorder, set_room=_set_room, post_arrival_keys=POST_ARRIVAL_KEYS)
+        loop.run_until_complete(play_exchange(manager, ex, turn, recorder, watch_s=float(case.get("watch") or 900),
+                                              settle_s=max(args.settle, 600.0)))
+    else:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(play(manager, events, turn, recorder, settle_s=args.settle))
     db.conn.rollback()
     changes = diff(db, before, "\n\n".join(str(e["body"]) for e in events))
     result = outcome(case, events, turn, recorder, changes, fidelity)
+    if steps:
+        result.update(exchange_record(manager, ex, turn, recorder, exm.read_state_log(db)))
     result["code"] = where
     result["observed"] = walls.seen
     with open(args.out, "w", encoding="utf-8") as f:
