@@ -1724,6 +1724,56 @@ def _commander_only(is_commander: bool) -> Optional[str]:
     return None if is_commander else _ADMIN_REFUSAL
 
 
+# What each of the assistant's own tools does, declared here with the tools themselves. The permission hook
+# (permhook.decide_step) and jevagent.is_outbound_message read these lists, never a tool's name: a role lookup
+# named "admin_show_access" was held as a message to someone because "dm" sits inside "admin" (2026-12-16).
+OWN_TOOL_PREFIXES = ("mcp__host__", "mcp__inkbox__")
+# Tools that only read: never held for anyone's yes, in a private chat or a group (reads never ask).
+OWN_READ_ONLY_TOOLS = frozenset({
+    "mcp__host__admin_list_settings", "mcp__host__admin_get_setting", "mcp__host__admin_list_roles",
+    "mcp__host__admin_show_access", "mcp__host__host_status", "mcp__host__claude_sessions",
+    "mcp__host__claude_session_read", "mcp__host__get_mac_work", "mcp__host__mac_files", "mcp__host__mac_messages",
+    "mcp__host__texts_brief", "mcp__host__vault_search", "mcp__host__vault_read", "mcp__host__vault_list",
+    "mcp__host__memory_search", "mcp__host__memory_episodes", "mcp__host__skill_list", "mcp__host__skill_read",
+    "mcp__host__telegram_find_chats", "mcp__host__telegram_list_chats", "mcp__host__telegram_read_chat",
+    "mcp__host__connections_list", "mcp__host__saved_text_find", "mcp__host__search_stored_files",
+    "mcp__host__read_stored_file", "mcp__host__read_course_file", "mcp__host__look_at_made_file",
+    "mcp__host__where_to_reach", "mcp__host__code_list", "mcp__host__code_search", "mcp__host__code_read",
+    "mcp__host__code_log",
+    "mcp__inkbox__inkbox_whoami", "mcp__inkbox__inkbox_get_contact", "mcp__inkbox__inkbox_list_contacts",
+    "mcp__inkbox__inkbox_lookup_contact", "mcp__inkbox__inkbox_get_email", "mcp__inkbox__inkbox_list_emails",
+    "mcp__inkbox__inkbox_list_calls", "mcp__inkbox__inkbox_get_call_transcript",
+    "mcp__inkbox__inkbox_get_text_conversation", "mcp__inkbox__inkbox_list_text_conversations",
+    "mcp__inkbox__inkbox_get_imessage_conversation", "mcp__inkbox__inkbox_list_imessage_conversations",
+    "mcp__inkbox__inkbox_get_whatsapp_conversation", "mcp__inkbox__inkbox_list_whatsapp_conversations",
+})
+# Tools that deliver a message to someone: the only own tools jevagent.is_outbound_message calls a send.
+OWN_SEND_TOOLS = frozenset({
+    "mcp__host__send_message", "mcp__host__telegram_send", "mcp__host__imessage_send", "mcp__host__react_message",
+    "mcp__inkbox__inkbox_send_email", "mcp__inkbox__inkbox_send_sms", "mcp__inkbox__inkbox_send_imessage",
+    "mcp__inkbox__inkbox_send_whatsapp",
+})
+# Own tools whose names speak of sending or messages but that deliver nothing to anyone else: build proof goes
+# only to the owner (gate/proof.py), a Claude session is his own, nothing_to_send says nothing goes out,
+# mac_messages reads his texts, post_stored_file was never held as a message.
+OWN_NOT_SENDS = frozenset({
+    "mcp__host__send_proof", "mcp__host__proof_comment", "mcp__host__claude_session_send",
+    "mcp__host__nothing_to_send", "mcp__host__mac_messages", "mcp__host__post_stored_file",
+})
+# The owner's own settings, roles and access, changed: asked under the send settings exactly as before (they
+# used to pass for messages by the "dm" in "admin"), now as a change instead of a message.
+OWN_CHANGES_ASKED_WITH_SENDS = frozenset({
+    "mcp__host__admin_set_setting", "mcp__host__admin_set_role_scopes", "mcp__host__admin_create_role",
+    "mcp__host__admin_set_person_role", "mcp__host__admin_schedule", "mcp__host__admin_set_chat_mode",
+    "mcp__host__admin_set_person_access",
+})
+
+
+def own_tool(name: str) -> bool:
+    """One of the assistant's own tools (host or inkbox), classified by the lists above."""
+    return str(name or "").startswith(OWN_TOOL_PREFIXES)
+
+
 ADMIN_LIST_SETTINGS_DESCRIPTION = (
     f"LIST EVERY {_ASSISTANT_UPPER} SETTING the console's Settings page exposes: name, current value, where it comes "
     "from (console, environment, or default), and its label. Commander-only. Read-only."

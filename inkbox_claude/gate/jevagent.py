@@ -1805,7 +1805,9 @@ def is_destructive(name: str, args: Dict[str, Any]) -> bool:
     return bool(act) and bool(_DESTRUCTIVE_RE.search(act))
 
 
-_SEND_RE = re.compile(r"(send|reply|forward|publish_post|publish|post_message|dm|sms|message)", re.I)
+# "dm" and "sms" only as whole words of the name: "admin" or "adm_..." is not a direct message.
+_SEND_RE = re.compile(r"(send|reply|forward|publish_post|publish|post_message|(?:^|(?<=[_\-.]))(?:dms?|sms)(?=$|[_\-.])"
+                      r"|message)", re.I)
 # Reading about messages, counting them, staging one for a person to look at, or deleting
 # one already out there: none of those puts new words in front of anyone.
 _NOT_SEND = re.compile(r"(draft|stage|schedule_send|list|get|read|search|check|insight|limit|recent|"
@@ -1845,6 +1847,9 @@ def is_outbound_message(name: str, args: Dict[str, Any]) -> bool:
         # refuses anything else), so it is never a message to someone else: holding it asked him a
         # second time, on a card that read like the step he had just approved (2026-12-14).
         return False
+    if hosttools.own_tool(name):
+        # The assistant's own tools say what they do (hosttools.OWN_SEND_TOOLS), never by their names.
+        return name in hosttools.OWN_SEND_TOOLS
     short = name.split("__")[-1]
     if _NOT_SEND.search(short):
         return False
