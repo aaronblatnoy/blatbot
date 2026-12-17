@@ -127,8 +127,8 @@
       "count": 1
     },
     "inkbox_claude/gate/arrive.py::decide -> <definition>": {
-      "count": 1,
-      "body": "6e581c1b64ad965700668f980c310994a84a4d5702c1e69ea87ce2fc0f939047"
+      "body": "6e581c1b64ad965700668f980c310994a84a4d5702c1e69ea87ce2fc0f939047",
+      "count": 1
     },
     "inkbox_claude/gate/brainoverrides.py::decide -> <definition>": {
       "body": "601cc5d0cf89e6854592b7865b44c44b4affb4ea77938dfefa156e8e63ac0174",
@@ -211,8 +211,8 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "count": 1,
-      "body": "239d24c1c49027e581777fd8c1cdc750e70cf0d8bde15aceaf9bf9244847dbce"
+      "body": "239d24c1c49027e581777fd8c1cdc750e70cf0d8bde15aceaf9bf9244847dbce",
+      "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
       "body": "1bae44a5808d7e3433eaa3e38d799fe6838b6b023207e35d2d5f7d65b4bce83d",
@@ -335,7 +335,7 @@
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_actionable -> <definition>": {
-      "body": "47442945a919d539446df502bf0292f554368fac2a5f97e409cfbb35b0facc49",
+      "body": "8003f014be24d44729a628765c1fbf6fb762ece9ca6fa202ba646b9b4e89eae0",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_answers -> <definition>": {
@@ -343,15 +343,15 @@
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_carried_step -> <definition>": {
-      "body": "08413982cb1090d00e8f04fdf5e38bce97da726fc23b652d011847cdd532fa5f",
+      "body": "d3c9a7ccef5229daa3a0f5dee1e58fa04e17d7d87a650b495c3697179a8a79fd",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_complexity -> <definition>": {
-      "body": "4380c6054c203fccef22a79d592b28cf7560dd56c53ec402f72f8c186b5f32e2",
+      "body": "dab7862a24b23bc1a46d73ccc8a71abd98ef762fd38cfbf2d0eb482563e2deb9",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_event -> <definition>": {
-      "body": "aa4276d6d686ecc153d3358a33b0be3c725a82a3d7167dacb0787526908894f5",
+      "body": "909fd8378f49598bf8a4cc38b00ddc0881a432d34da89b54bda4fbf68ea892b9",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_grounded -> <definition>": {
@@ -359,7 +359,7 @@
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_group_reply -> <definition>": {
-      "body": "7dbdb70eb1ce37dbd09d260d774a43af053c60f5635cd80f089fe0af5a6bc3b4",
+      "body": "c0744ff8782f2fc1d477ea070d9f5f0cba9775222d0b7303ff6601805b6bec79",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_ledger_tree -> <definition>": {
@@ -371,23 +371,23 @@
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_reply -> <definition>": {
-      "body": "f620c45f27abdc458aeb312352c4a107acd1c6ad03f04d797d83b0942bbd311a",
+      "body": "989ce2ef4970bc0e8a02744e33ef3ad240b2c33dc4ca8acd6f8455838f4bf731",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes -> <definition>": {
-      "body": "d41e2e2682f3d6f1c3f61239f8d52287528c54d2d825e2165bcbb45dc6ba2fb9",
+      "body": "de48281a54eec220ff81d973a7ad34f5fc8baef6c135f1e2468236682a1f8fe1",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_scopes_tree -> <definition>": {
-      "body": "dcb84c2fb8dae0ec128a637ec8e2c167f3a5f36591e76d68435db4d31a0f6e6d",
+      "body": "57577681d6650a4ef14312f1db69ba5b2bdd374c4216700b737efb85257fb1f0",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_steer_or_parallel -> <definition>": {
-      "body": "46d60e02bb8ae2eeaa6c9ac23ced9ea1a08d41f0c9e90c2ef13d6328af7f31b5",
+      "body": "88e6bbabcdd59eaf1ca07cfbd60adb4b657e98dd11192ba3f608d0fe6029f490",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_vault_tree -> <definition>": {
-      "body": "c45fdcfbf9e608bb51a29be256f56286e907bf51aaf9ba6d2982e679234e75e0",
+      "body": "f49ea82875017ddda56a412e8ccd5a55969f1dad25466f22d25af077b0896cfe",
       "count": 1
     },
     "inkbox_claude/gate/tgphoto.py::decide -> <definition>": {

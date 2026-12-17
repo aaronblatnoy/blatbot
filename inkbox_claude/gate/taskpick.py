@@ -32,6 +32,32 @@ from . import sentcontext
 logger = logging.getLogger(__name__)
 
 TYPESAFE_URL = "https://api.typesafe.ai/v1/systemone"
+
+# The judgment service refuses an input over its size limit (HTTP 400, "max_tokens_exceeded").
+# A prompt can carry a long thread or a whole context pool, so a judgment about one reads its
+# start and its end, where the ask is, and never the whole of it.
+JUDGE_PROMPT_CHARS = 24_000
+
+
+def fit_prompt(text: Any, limit: int = JUDGE_PROMPT_CHARS) -> str:
+    """`text` whole when it fits, otherwise its first and last halves of `limit`."""
+    text = str(text or "")
+    if limit <= 0 or len(text) <= limit:
+        return text
+    head = limit // 2
+    return f"{text[:head]}\n[... {len(text) - limit} characters left out ...]\n{text[-(limit - head):]}"
+
+
+def why_failed(exc: BaseException) -> str:
+    """The failure with the service's own reason when it gave one, for the log."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return str(exc) or type(exc).__name__
+    try:
+        said = " ".join(str(response.text or "").split())[:200]
+    except Exception:
+        said = ""
+    return f"HTTP {getattr(response, 'status_code', '?')}" + (f": {said}" if said else "")
 NEW = "new_task"
 NO_TASK = "no_task"
 STEER_PARALLEL = "parallel"
@@ -536,7 +562,7 @@ class TaskPicker:
             return {"scopes": None, "probabilities": {}, "reason": "disabled"}
         state = {
             "task_summary": summary,
-            "task_prompt": prompt,
+            "task_prompt": fit_prompt(prompt),
             "another_model_suggested": router_scopes or [],
             "delivery": "The gateway itself delivers the task's answer to whoever asked. Sending capabilities "
                         "(email, text, iMessage) are needed only when the task must message SOMEONE ELSE, never "
@@ -563,7 +589,7 @@ class TaskPicker:
                 r.raise_for_status()
                 answers = r.json()["answers"]
         except Exception as exc:
-            logger.warning("scope judgment via TypeSafe failed: %s", exc)
+            logger.warning("scope judgment via TypeSafe failed: %s", why_failed(exc))
             return {"scopes": None, "probabilities": {}, "reason": f"error: {exc}"}
         probs = {k: float((answers.get(k) or {}).get("noul") or 0.0) for k in scopes}
         chosen = [k for k, v in probs.items() if v >= SCOPE_MIN_YES]
@@ -589,7 +615,7 @@ class TaskPicker:
             return {"scopes": None, "probabilities": {}, "reason": "disabled"}
         state = {
             "task_summary": summary,
-            "task_prompt": prompt,
+            "task_prompt": fit_prompt(prompt),
             "delivery": "The gateway itself delivers the task's answer to whoever asked. Messaging is needed only "
                         "when the task must contact SOMEONE ELSE, never to report back to the requester.",
             "where_things_live": WHERE_THINGS_LIVE,
@@ -653,7 +679,7 @@ class TaskPicker:
         try:
             answers = await ask(questions)
         except Exception as exc:
-            logger.warning("scope tree via TypeSafe failed: %s", exc)
+            logger.warning("scope tree via TypeSafe failed: %s", why_failed(exc))
             return {"scopes": None, "probabilities": {}, "reason": f"error: {exc}"}
         scopes, probs, _chosen = assemble_tree(answers, list(offered), generous=generous)
         logger.info("scope judgment (tree): %s", scopes)
@@ -700,7 +726,7 @@ class TaskPicker:
             return {"scopes": None, "notes": [], "probabilities": {}, "reason": f"error: {exc}", "timings": {}}
         if not discovered:
             return {"scopes": None, "notes": [], "probabilities": {}, "reason": "empty vault", "timings": {}}
-        state = {"task_summary": summary, "task_prompt": prompt}
+        state = {"task_summary": summary, "task_prompt": fit_prompt(prompt)}
         timings: Dict[str, float] = {}
 
         def noul(name: str, description: str) -> Dict[str, Any]:
@@ -947,7 +973,7 @@ class TaskPicker:
                 r.raise_for_status()
                 answers = r.json()["answers"]
         except Exception as exc:
-            logger.warning("carried-step judgment via TypeSafe failed: %s", exc)
+            logger.warning("carried-step judgment via TypeSafe failed: %s", why_failed(exc))
             return {"yes": None, "p": 1.0, "reason": f"error: {type(exc).__name__}"}
         scores = {}
         for key in ("spend", "leave"):
@@ -1112,7 +1138,7 @@ class TaskPicker:
                 r.raise_for_status()
                 a = r.json()["answers"]
         except Exception as exc:
-            logger.warning("reply judgment via TypeSafe failed: %s", exc)
+            logger.warning("reply judgment via TypeSafe failed: %s", why_failed(exc))
             return {"promises_action": None, "is_acknowledgement": None, "reason": f"error: {exc}"}
         p1 = float((a.get("promises") or {}).get("noul") or 0.0)
         p2 = float((a.get("ack") or {}).get("noul") or 0.0)
@@ -1169,7 +1195,7 @@ class TaskPicker:
                 r.raise_for_status()
                 a = r.json()["answers"]
         except Exception as exc:
-            logger.warning("actionable judgment via TypeSafe failed: %s", exc)
+            logger.warning("actionable judgment via TypeSafe failed: %s", why_failed(exc))
             return {"actionable": None, "p": 0.0, "reason": f"error: {exc}"}
         p = float((a.get("clear") or {}).get("noul") or 0.0)
         floor = float(_settings.get("GATE_ACTIONABLE_MIN"))
@@ -1213,7 +1239,7 @@ class TaskPicker:
                 r.raise_for_status()
                 a = r.json()["answers"]
         except Exception as exc:
-            logger.warning("group reply judgment via TypeSafe failed: %s", exc)
+            logger.warning("group reply judgment via TypeSafe failed: %s", why_failed(exc))
             return {"should_reply": None, "p": 0.0, "reason": f"error: {exc}"}
         p = float((a.get("reply") or {}).get("noul") or 0.0)
         floor = float(_settings.get("GATE_GROUP_REPLY_MIN"))
@@ -1225,7 +1251,7 @@ class TaskPicker:
         request. Returns {"complex": bool|None, "p": float}."""
         if not self.api_key:
             return {"complex": None, "p": 0.0, "reason": "disabled"}
-        state = {"task_summary": summary, "task_prompt": prompt, "capabilities_granted": scopes}
+        state = {"task_summary": summary, "task_prompt": fit_prompt(prompt), "capabilities_granted": scopes}
         body = {"state": state, "model": self.model, "questions": {"complex": {
             "type": "noul",
             "instructions": {
@@ -1253,7 +1279,7 @@ class TaskPicker:
                 r.raise_for_status()
                 p = float(r.json()["answers"]["complex"].get("noul") or 0.0)
         except Exception as exc:
-            logger.warning("complexity judgment via TypeSafe failed: %s", exc)
+            logger.warning("complexity judgment via TypeSafe failed: %s", why_failed(exc))
             return {"complex": None, "p": 0.0, "reason": f"error: {exc}"}
         logger.info("complexity judgment: p(needs strongest model)=%.2f", p)
         return {"complex": p >= 0.5, "p": p, "reason": "ok"}
@@ -1305,7 +1331,7 @@ class TaskPicker:
                 r.raise_for_status()
                 a = r.json()["answers"]
         except Exception as exc:
-            logger.warning("event judgment via TypeSafe failed: %s", exc)
+            logger.warning("event judgment via TypeSafe failed: %s", why_failed(exc))
             return {"kind": None, "kind_conf": 0.0, "waiting_on": None, "resolves_task": 0.0, "reason": f"error: {exc}"}
         kind, kc = a["kind"].get("choice"), float(a["kind"].get("confidence") or 0)
         wo, wc = a["waiting_on"].get("choice"), float(a["waiting_on"].get("confidence") or 0)
@@ -1410,7 +1436,7 @@ class TaskPicker:
                 r.raise_for_status()
                 ans = r.json()["answers"]["route"]
         except Exception as exc:
-            logger.warning("steer judgment via TypeSafe failed: %s; running in parallel", exc)
+            logger.warning("steer judgment via TypeSafe failed: %s; running in parallel", why_failed(exc))
             return dict(parallel, reason=f"error: {exc}")
         choice = str(ans.get("choice") or "")
         conf = float(ans.get("confidence") or 0.0)
@@ -1495,7 +1521,7 @@ class TaskPicker:
                 r.raise_for_status()
                 answers = r.json()["answers"]
         except Exception as exc:
-            logger.warning("lookup planning via TypeSafe failed: %s", exc)
+            logger.warning("lookup planning via TypeSafe failed: %s", why_failed(exc))
             return {"lookup": None, "text": "", "confidence": 0.0, "reason": f"error: {exc}"}
         look = answers.get("lookup") or {}
         choice = str(look.get("choice") or "")
@@ -1570,7 +1596,7 @@ class TaskPicker:
                 r.raise_for_status()
                 ans = r.json()["answers"]["task"]
         except Exception as exc:
-            logger.warning("task pick via TypeSafe failed: %s", exc)
+            logger.warning("task pick via TypeSafe failed: %s", why_failed(exc))
             return {"choice": None, "confidence": 0.0, "probabilities": {}, "reason": f"error: {exc}"}
         choice = str(ans.get("choice") or "")
         conf = float(ans.get("confidence") or 0.0)
