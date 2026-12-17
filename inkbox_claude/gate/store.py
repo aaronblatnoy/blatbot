@@ -4867,6 +4867,8 @@ class Store:
                         entry["why"] = str(why["why"])
                     if why.get("needs_previous") and holds:
                         entry["needs_previous"] = True
+                    if isinstance(why.get("ready"), dict):
+                        entry["ready"] = why["ready"]       # the ready card's fields (gate/readycard.py)
                 elif why:
                     entry["why"] = str(why)
                 if holds:
@@ -4908,6 +4910,11 @@ class Store:
                               "prepare": {"item": pp.get("item") or {}, "task": pp.get("task") or "",
                                           "kind": pp.get("kind") or row["kind"], "held": hold,
                                           "parent": parent_id}}
+                    if isinstance(pp.get("arrive"), dict):
+                        # Work done first for an arriving item: each of its writes is a ready card too
+                        # (gate/readycard.py); only the first carries the offer it would otherwise have been.
+                        status["prepare"]["arrive"] = {k: v for k, v in pp["arrive"].items()
+                                                       if k in ("ref", "origin", "direct")}
                     cur = self._db.execute(
                         "INSERT INTO requests(chat_id,sender,sender_name,mode,subject,original_message,summary,"
                         "scopes_json,prompt,prompt_sha256,state,created_at,updated_at,task_id,status_json) "
@@ -4937,9 +4944,10 @@ class Store:
             self.notify_change("request", int(rid))
         return changed
 
-    def note_prepared_why(self, rid: int, why: str, needs_previous: bool = False) -> bool:
-        """Keep the run's own evidence for the write it is about to make (state_why); the next
-        held call takes it (hold_prepared_call)."""
+    def note_prepared_why(self, rid: int, why: str, needs_previous: bool = False,
+                          ready: Optional[Dict[str, Any]] = None) -> bool:
+        """Keep the run's own evidence for the write it is about to make (state_why), and the fields of its ready
+        card when it declared them (gate/readycard.py); the next held call takes them (hold_prepared_call)."""
         with self._lock:
             try:
                 if not self._is_pg:
@@ -4952,6 +4960,30 @@ class Store:
                     self._db.commit()
                     return False
                 prepared["why_next"] = {"why": str(why or "")[:1200], "needs_previous": bool(needs_previous)}
+                if ready:
+                    prepared["why_next"]["ready"] = dict(ready)
+                self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
+                self._db.commit()
+                return True
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def note_prepared_result(self, rid: int, result: Dict[str, Any]) -> bool:
+        """Keep the result a prepared run made for the owner alone, with no outgoing write (deliver_result,
+        gate/readycard.py); finish() sends it as its card. False when the run is no longer preparing."""
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
+                status = json.loads(row["status_json"] or "{}") if row else {}
+                prepared = status.get("prepare")
+                if not prepared or row["state"] not in ("approved", "running"):
+                    self._db.commit()
+                    return False
+                prepared["result"] = dict(result)
                 self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
                 self._db.commit()
                 return True

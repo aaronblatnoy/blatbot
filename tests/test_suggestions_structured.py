@@ -46,6 +46,8 @@ def _world(monkeypatch):
     for name in [spec[0] for spec in notify.TOPICS.values()] + [notify.ALL]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
+    # These tests are the decision and its offer cards: work first off (tests/test_ready_card.py has it on).
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     settings.invalidate()
     yield
     settings.bind(None)

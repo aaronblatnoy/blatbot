@@ -28,6 +28,8 @@ def _world(monkeypatch, tmp_path):
     for name in [spec[0] for spec in notify.TOPICS.values()] + [notify.ALL]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
+    # These tests are the decision and its offer cards: work first off (tests/test_ready_card.py has it on).
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     monkeypatch.setenv("TODO_LOG", "1")
     monkeypatch.setenv("TODO_FORWARD", "1")
     monkeypatch.setenv("WORKSTREAM_MODEL", "0")

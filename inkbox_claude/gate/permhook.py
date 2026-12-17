@@ -417,15 +417,22 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             if workactions.START_WORK not in workactions.offered_tools(req):
                 return "deny", "Work is unavailable for this prepared task. End with nothing_to_send.", "prepare"
             return "allow", "", ""
-        from . import coursefiles, madedocs
+        from . import coursefiles, madedocs, readycard
         if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where", "mcp__host__state_why",
-                    coursefiles.TOOL, madedocs.LOOK_TOOL):
+                    "mcp__host__deliver_result", coursefiles.TOOL, madedocs.LOOK_TOOL):
             return "allow", "", ""
+        # Work done first for an arriving item (gate/readycard.py): he hears of it once, from its one card, and
+        # nothing it holds leaves before his tap on that card.
+        done_first = readycard.marked(req) or bool(prepared.get(readycard.MARK))
         if name == outcomes.SEND_TOOL:
             try:
                 dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
             except ValueError:
                 dest = {}
+            if dest.get("owner") and done_first:
+                return "deny", (f"Work done first tells {_OWNER_FIRST} nothing while it runs: he gets one card when "
+                                "it ends. Make the held write (with state_why first), or deliver_result when nothing "
+                                "goes out, then end with nothing_to_send."), "prepare"
             if dest.get("owner") and dest.get("mode") != "email" and not args.get("images"):
                 if req.status["prepare"].get("preview"):
                     return "deny", "Preview sends nothing. End with nothing_to_send.", "prepare"
@@ -437,8 +444,10 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         elif prepare.is_read(name, args):
             return "allow", "", ""
         verdict = classify(name, args, owner_handle=owner_handle, protected=protected)
-        if not verdict.held and alwaysrules.covers(getattr(manager, "store", None), name, verdict, args):
-            # The owner said "Always" for this tool and kind of call: it runs, and never for the held class.
+        if not done_first and not verdict.held and alwaysrules.covers(getattr(manager, "store", None), name,
+                                                                      verdict, args):
+            # The owner said "Always" for this tool and kind of call: it runs, and never for the held class. Never in
+            # work done first for an arriving item: its write waits for his tap on its card (gate/readycard.py).
             return "allow", "", ""
         if manager is None:
             return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"

@@ -68,6 +68,66 @@ REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["header", "source", "pla
                                   "description": "File names attached (may be empty)"}}}}}
 
 
+DELIVER_RESULT_DESCRIPTION = (
+    f"DELIVER A RESULT to {_OWNER_FIRST} when the work done first for an item that arrived on its own is for him "
+    "alone and nothing goes out to anyone (a write-up, a lookup, a prep). He gets it as one card: header, source, "
+    "what you did, then the result. Make no write for it. Then end with nothing_to_send.")
+DELIVER_RESULT_SCHEMA = {"type": "object", "required": ["header", "source", "plan", "result"], "properties": {
+    "header": {"type": "string", "description": "What is ready, 4 to 10 words"},
+    "source": {"type": "string", "description": "What prompted it: who, which channel, when, in one line"},
+    "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
+             "description": "2 to 5 steps saying what you did, each starting with a verb, at most 110 characters"},
+    "result": {"type": "string", "description": "The result itself, complete, plain text"}}}
+
+
+def _card_field_problems(args: Dict[str, Any]) -> List[str]:
+    """What breaks the header and plan rules (gate/cardrules.py) in a ready card's fields."""
+    from . import cardrules
+    out: List[str] = []
+    header = args.get("header")
+    if not isinstance(header, str) or not header.strip():
+        out.append("header is missing: say what is ready, 4 to 10 words")
+    else:
+        why = cardrules.header_problem(header)
+        if why:
+            out.append(f"header is {why}: say what is ready, 4 to 10 words")
+    source = args.get("source")
+    if not isinstance(source, str) or len(source.split()) < 2 or "\n" in source.strip():
+        out.append("source must say who, which channel and when, in one line")
+    out.extend(cardrules.plan_problems(args.get("plan"), title=header if isinstance(header, str) else ""))
+    return out
+
+
+def ready_inputs(args: Dict[str, Any], request: Any) -> tuple:
+    """(the ready card's fields to keep, what broke them) from a state_why call. Only work done first for an
+    arriving item has a ready card (gate/readycard.py); anything else keeps only its why."""
+    from . import readycard, cardrules
+    if not readycard.marked(request) or not any(k in args for k in ("header", "source", "plan", "options")):
+        return None, []
+    problems = _card_field_problems(args)
+    options = args.get("options")
+    if not isinstance(options, list) or not options or any(o not in readycard.OPTIONS for o in options):
+        problems.append("options must list the ways this write may leave, from " + ", ".join(readycard.OPTIONS))
+    if problems:
+        return None, problems
+    return {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
+            "plan": cardrules.clean_plan(args["plan"]), "options": list(dict.fromkeys(options))}, []
+
+
+def result_inputs(args: Dict[str, Any], request: Any) -> tuple:
+    """(the result to keep, what broke it) from a deliver_result call; (None, []) outside work done first."""
+    from . import readycard, cardrules
+    if not readycard.marked(request):
+        return None, []
+    problems = _card_field_problems(args)
+    if not str(args.get("result") or "").strip():
+        problems.append("result is missing: give the result itself, complete")
+    if problems:
+        return None, problems
+    return {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
+            "plan": cardrules.clean_plan(args["plan"]), "result": str(args["result"]).strip()[:6000]}, []
+
+
 def owner_asked_request(manager: Any, request: Any) -> bool:
     """Whether the owner himself wrote the message this request came from (any chat)."""
     try:
@@ -981,8 +1041,24 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         why = " ".join(str((args or {}).get("why") or "").split())
         if not why or "prepare" not in (getattr(request, "status", None) or {}):
             return {"content": [{"type": "text", "text": "Nothing to note here."}]}
-        manager.store.note_prepared_why(request.id, why, bool((args or {}).get("needs_previous")))
+        ready, problems = ready_inputs(args or {}, request)
+        manager.store.note_prepared_why(request.id, why, bool((args or {}).get("needs_previous")), ready=ready)
+        if problems:
+            return {"content": [{"type": "text", "text": "Noted the why, but not the card's fields. Call state_why "
+                                                          "again before the write with these fixed: "
+                                                          + "; ".join(problems) + "."}]}
         return {"content": [{"type": "text", "text": f"Noted. Now make the call; {_OWNER_FIRST} sees this as its Why."}]}
+
+    @tool("deliver_result", DELIVER_RESULT_DESCRIPTION, DELIVER_RESULT_SCHEMA)
+    async def _deliver_result(args: Dict[str, Any]) -> Dict[str, Any]:
+        result, problems = result_inputs(args or {}, request)
+        if problems:
+            return {"content": [{"type": "text", "text": "Not kept; call deliver_result again with these fixed: "
+                                                          + "; ".join(problems) + "."}]}
+        if result is None or not manager.store.note_prepared_result(request.id, result):
+            return {"content": [{"type": "text", "text": "Nothing to deliver here. End with nothing_to_send."}]}
+        return {"content": [{"type": "text", "text": f"Kept; {_OWNER_FIRST} gets it as one card when you end. "
+                                                      "End now with nothing_to_send."}]}
 
     @tool("where_to_reach", outcomes.WHERE_TO_REACH_DESCRIPTION, outcomes.WHERE_TO_REACH_SCHEMA)
     async def _where_to_reach(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1256,7 +1332,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
              _cancel_followup, _wait_for, _request_access,
-             _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
+             _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why, _deliver_result,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_save, _saved_text_share,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,

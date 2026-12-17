@@ -30,6 +30,13 @@ only:
   A to-do, when the decision names one, is the record of that same decision pointing at that same card
   (todos.log_arrival), never a second card.
 
+Work first (ARRIVE_WORK_FIRST, on by default; the owner, 2026-12-17: "the reply should already be ready"): every
+card the decision gives is prepared first, whatever its prepare flag says, unless its offer needs his words, the
+code's own checks say the assistant cannot do the work (`read_work_first`), or the hourly limit is reached; those
+give the offer card as before. Nothing is sent when the work starts. The one card he gets is the finished write
+with the ways it can leave as its buttons, and an offer, saying the work could not be prepared, when it cannot be
+(gate/readycard.py).
+
 Safe default (the call failed twice, or its answer broke the structure twice): an item whose facts show a person
 asking him directly gets the plain direct-ask card (suggestions.plain_offer); every other item is recorded as
 nothing, and the failure is logged.
@@ -609,6 +616,56 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     return decisions
 
 
+def read_work_first(manager: Any, source: str, decisions: List[Dict[str, Any]]) -> None:
+    """Work first (ARRIVE_WORK_FIRST): a card the reading would only offer is read again as work prepared first, held
+    to the same checks in code as every reading (capabilities, provider facts, the kinds he waved off): its row goes
+    on the decision as "work_first", or None when those checks drop it (it stays an offer). Code only."""
+    want = [d for d in decisions if d["outcome"] == "card" and d["verdict"]["verdict"] != "act" and wants_work_first(d)]
+    if not want:
+        return
+    items = [d["item"] for d in want]
+    context = prepare.triage_context(manager, source, items)
+    again = prepare.rows_from(manager, source, items, [work_first_row(source, d) for d in want], context)
+    for d, row in zip(want, again):
+        d["work_first"] = row if row["verdict"] == "act" else None
+
+
+# What an offer's kind of action is as prepared work (prepare.KINDS), when the decision named no kind itself.
+_OFFER_TO_KIND = {"reply": "reply", "work": "agent", "fix": "fix", "retry": "fix", "followup": "email",
+                  "prep": "other", "deadline": "other", "info": "other", "other": "other"}
+
+
+def work_first_on() -> bool:
+    return bool(_settings.get("ARRIVE_WORK_FIRST")) and bool(_settings.get("GATE_PREPARE"))
+
+
+def wants_work_first(d: Dict[str, Any]) -> bool:
+    """A card is worked first unless work first is off or its offer says it cannot start without his words."""
+    offer = d.get("offer") if isinstance(d.get("offer"), dict) else {}
+    return work_first_on() and str(offer.get("needs") or "yes").lower() != "words"
+
+
+def work_first_row(source: str, d: Dict[str, Any]) -> Dict[str, Any]:
+    """The decision read as work prepared first: its own reading (kind, task and the rest) where it gave one, else
+    the offer's task and kind. Mail that asks for work is answered by a reply that carries the work."""
+    offer = d.get("offer") if isinstance(d.get("offer"), dict) else {}
+    kind = str(d.get("kind") or "").strip().lower()
+    if kind not in prepare.KINDS:
+        okind = str(offer.get("kind") or "other").lower()
+        kind = "reply" if source in prepare.MAIL_SOURCES and okind in ("work", "reply") else \
+            _OFFER_TO_KIND.get(okind, "other")
+    task = " ".join(str(d.get("task") or "").split()) or " ".join(str(offer.get("task") or "").split())
+    row = {"key": d["key"], "verdict": "act", "kind": kind, "task": task}
+    for k in ("work", "doable", "action", "action_repo", "open", "goal"):
+        if d.get(k) not in (None, ""):
+            row[k] = d[k]
+    if source in prepare.CHAT_SOURCES and kind in prepare.CHAT_TASK_KINDS:
+        # A chat card is work handed to him (a chat gets an act only for a task an agent can finish).
+        row.setdefault("work", bool(d.get("direct_ask")) or d.get("work") is True)
+        row["doable"] = d.get("doable") is True
+    return row
+
+
 # -- what the decision becomes -------------------------------------------------------------------------------
 
 def _direct(source: str, d: Dict[str, Any]) -> bool:
@@ -653,8 +710,9 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
         d = c["decision"]
         if not d.get("direct"):
             v = d["verdict"]
-            unwanted = notwanted.holds(store, source, d["item"], v.get("kind", "") if c["offer"] is None else "",
-                                       v.get("task", "") if c["offer"] is None else "")
+            own = c["offer"] is None or bool(c.get("prepared"))      # prepared work: its own family
+            unwanted = notwanted.holds(store, source, d["item"], v.get("kind", "") if own else "",
+                                       v.get("task", "") if own else "")
             if unwanted is not None:
                 dropped.append((c, f"its family is not wanted ({unwanted['family']})"))
                 continue
@@ -673,7 +731,7 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
             plain = suggestions.plain_offer({"source": source, "item": d["item"], "ref": d["ref"],
                                              "facts": d["facts"], "verdict": d["verdict"]})
             if not suggestions.posts_to_group(f"{plain['text']} {plain['task']}", suggestions._group_titles(store)):
-                kept.append({**c, "offer": plain})
+                kept.append({**c, "offer": plain, "prepared": False})      # the plain card, never work done first
                 continue
         dropped.append((c, why))
     return kept, dropped
@@ -791,25 +849,58 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 d["todo"] = "owner"
 
     # The filters, once, before anything is prepared or carded.
+    first = work_first_on()
+    if first:
+        try:
+            read_work_first(manager, source, decisions)
+        except Exception as exc:  # noqa: BLE001 - every card still goes out, as an offer
+            logger.warning("[arrive] %s: the work-first reading failed (%s); offers instead", source, exc)
     cards_in = []
     for d in decisions:
         if d["outcome"] != "card" or d["verdict"]["verdict"] == "skip" and not d["direct"]:
+            continue
+        if first:
+            # Work first (gate/readycard.py): the card he gets is the finished write. Work the reading chose to
+            # prepare faces the filters it always faced; work that would have been an offer faces the offer's.
+            chosen = d["verdict"]["verdict"] == "act"
+            row = d["verdict"] if chosen else d.get("work_first")
+            if row is not None:
+                d["first_offer"] = offer_of(source, d)
+                if not chosen:
+                    d["verdict"] = dict(row)
+                d["prepared_first"] = True
+                cards_in.append({"decision": d, "offer": None if chosen else d["first_offer"], "prepared": True})
+                continue
+            cards_in.append({"decision": d, "offer": offer_of(source, d)})
             continue
         prepared = d["verdict"]["verdict"] == "act" and bool(_settings.get("GATE_PREPARE"))
         cards_in.append({"decision": d, "offer": None if prepared else offer_of(source, d)})
     kept, dropped = screen(store, source, cards_in, now)
     screened = {id(c["decision"]): why for c, why in dropped}
+    if first:
+        made_first = {id(c["decision"]) for c in kept if c.get("prepared")}
+        for d in decisions:
+            if d.get("prepared_first") and id(d) not in made_first and id(d) not in screened:
+                d["prepared_first"] = False
+                d["verdict"] = {**d["verdict"], "verdict": "tell"}
 
     # Run: the work the decision says is prepared first (and the goal signals and open asks of the reading).
     verdicts = []
+    extras: Dict[str, Dict[str, Any]] = {}
     for d in decisions:
         v = dict(d["verdict"])
         if v["verdict"] == "act" and (id(d) in screened or not _settings.get("GATE_PREPARE")):
             v["verdict"] = "skip" if id(d) in screened else "tell"
+        elif first and v["verdict"] == "act" and not d.get("prepared_first"):
+            v["verdict"] = "tell"           # an offer (it needs his words): never prepared first
+        if first and d.get("prepared_first") and v["verdict"] == "act":
+            # The mark of work done first, and the offer that goes out if it cannot be done (gate/readycard.py).
+            extras[d["key"]] = {"arrive": {"ref": d["ref"], "offer": d.get("first_offer"), "direct": bool(d["direct"]),
+                                           "origin": dict(origin or {})}}
         verdicts.append(v)
     results: Dict[str, Tuple[str, Any]] = {}
     try:
-        await prepare.handle(manager, source, items, verdicts, results=results)
+        await prepare.handle(manager, source, items, verdicts, results=results, extras=extras)
     except Exception as exc:  # noqa: BLE001 - every item still gets its one outcome below
         logger.warning("[arrive] %s: preparing failed (%s)", source, exc)
 
@@ -828,7 +919,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             # The reading rules, held in code, drop it (a chat's banter, coursework already handed in).
             done(d, "nothing", d.get("why") or "nothing for him")
         elif d["outcome"] == "card":
-            offer = next((c["offer"] for c in kept if c["decision"] is d), None)
+            offer = next((c["offer"] for c in kept if c["decision"] is d), None) or d.get("first_offer")
             if offer is None and d["verdict"]["verdict"] in ("act", "tell"):
                 offer = offer_of(source, d)     # it was to be prepared, and could not be: its offer instead
             if offer is None:

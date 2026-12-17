@@ -272,6 +272,12 @@ async def failed(manager: Any, req: Any, reason: str) -> None:
     manager.store.set_state(req.id, "failed", status=status)
     manager.store.set_thread(req.chat_id, "idle")
     prepare.record(manager.store, req.id, "failed")
+    from . import readycard
+    if readycard.marked(req):
+        # Work done first for an arriving item: the offer it would have been goes out, saying it could not be
+        # prepared (no error text), so the item is never lost (gate/readycard.py).
+        await readycard.fallback_offer(manager, req, "its file work failed")
+        return
     from . import ownertext
     task = ownertext.one_line(status["prepare"]["task"], 150)
     await manager.send_to_approver(f"Could not finish {task}: {ownertext.fit_sentences(reason, 300)}")

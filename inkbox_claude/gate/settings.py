@@ -113,6 +113,11 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Jev sorts arriving items first",
      "help": "Each item a watched source brings is first judged by Jev: offer him work on it, or record it "
              "quietly. Off: every item goes to the one decision, as before."},
+    {"name": "ARRIVE_WORK_FIRST", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Work first on arriving items",
+     "help": "Every arriving item that earns a card is worked first, and its one card is the finished write with "
+             "the ways it can go out (Send, Draft, Edit, Skip). Nothing leaves before your tap. Off: the card "
+             "offers the work, as before."},
     {"name": "ARRIVE_SUGGEST_BAR", "kind": "number", "default": 0.3, "min": 0, "max": 1, "step": 0.05,
      "group": "Speaking", "label": "How sure Jev must be to pass an item on",
      "help": "An arriving item whose chance of being worth offering is at or over this goes on to the one "
@@ -388,6 +393,7 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_VOICE_TRUST_APPROVER": {"short": "Voice trust on calls", "aliases": ["trust my voice"]},
     "GATE_PREPARE": {"short": "Prepared actions", "aliases": ["prepare"]},
     "ARRIVE_JEV": {"short": "Jev sorting of arriving items", "aliases": ["arrive jev", "jev sorting"]},
+    "ARRIVE_WORK_FIRST": {"short": "Work first on arriving items", "aliases": ["work first"]},
     "ARRIVE_SUGGEST_BAR": {"short": "Jev bar for arriving items", "aliases": ["suggest bar"]},
     "ARRIVE_KNOWN_FACTS": {"short": "Facts that make a sender known", "aliases": ["known facts"]},
     "GATE_DRAFT_ON_HOLD": {"short": "Drafts of held emails", "aliases": ["draft on hold", "auto drafts"]},
