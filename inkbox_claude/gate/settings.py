@@ -41,6 +41,11 @@ KNOBS: List[Dict[str, Any]] = [
      "group": "Speaking", "label": "Seconds between feed polls", "help": "Minimum 60 seconds."},
     {"name": "FEEDS_OFF", "kind": "text", "default": "", "group": "Speaking",
      "label": "Disabled feeds", "help": "Comma separated: mail, calendar, coursework, code."},
+    {"name": "FEED_MAIL_SKIP", "kind": "text", "default": "promotions, social", "group": "Speaking",
+     "label": "Mail kinds it skips",
+     "help": "Which of the mail provider's own categories the watched mailboxes leave out, comma separated: "
+             "promotions, social, updates, forums. Updates and forums hold real mail (application statuses, "
+             "list mail from people), so they are read unless named here. none: nothing is left out."},
     # -- when it speaks -------------------------------------------------------
     {"name": "GATE_INBOX", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Use the message inbox",
@@ -401,6 +406,7 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_GROUP_REPLY_MIN": {"aliases": ["group bar", "speaking bar", "group reply bar"]},
     "GATE_GROUP_PLAIN_TALK": {"short": "Group chatter", "aliases": ["chatting in groups", "group chat replies"]},
     "GATE_PUBLIC_SCOPES": {"short": "Public lookups", "aliases": ["public lookups", "public records"]},
+    "FEED_MAIL_SKIP": {"short": "Skipped mail kinds", "aliases": ["mail categories", "skipped mail"]},
     "GATE_ACTIONABLE_MIN": {"aliases": ["acting bar"]},
     "GATE_SLOW_ACK_AFTER_S": {"aliases": ["working note", "slow acknowledgement"]},
     "GATE_TELEGRAM_STALE_MIN": {"aliases": ["late telegram messages"]},
