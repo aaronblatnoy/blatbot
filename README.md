@@ -959,6 +959,28 @@ One codebase runs several assistants. `INSTANCE_PROFILE` points at a YAML file t
 
 Some names are values the program stores or a model has learned, so an instance keeps them as they were when it was set up: the ask tool's name (`outcomes.ASK_TOOL_NAME`, default `ask_owner`), the setting that turns it on (`settings.ASK_SETTING`), the task and thread states that mean "waiting for the owner" (`store.TASK_WAITING_OWNER`, `store.THREAD_AWAITING_OWNER`), the line above the owner's own words in an edited ask (`store.EDIT_MARK`), the plain-talk word (`Router.PLAIN_TALK_SENTINEL`), a goal report's key (`goals.NEEDS_OWNER_KEY`) and the team brain backend's name (`graphmem.TEAM_BRAIN`). Each is a constant with a neutral default for a new instance; an existing instance's own value comes from its private folder, and code compares against the constant, never a literal, so nothing stored is renamed or migrated. Environment names work the same way: the neutral name is read first, then the earlier name the private folder lists for it (`graphmem.LEGACY_ENV`, used by `graphmem.env` and `deploy/ledger/ledger.py`).
 
+**The private values in one file** (`inkbox_claude/instance.py`, `tests/test_instance_json.py`). The per-module files under `private/` may be replaced by one `instance.json` beside `private/`: UTF-8, indented two spaces, keys sorted, nothing in it but what the YAML held. A made-up one:
+
+```json
+{
+  "format": "blatbot/1",
+  "private": {
+    "greeter": {"motto": "onward", "places": ["north", "south"], "team": "Acme"},
+    "porter": {"door": "north"}
+  }
+}
+```
+
+When the file exists the program reads every `private(module, key)` value from it and opens no YAML file; when it does not, the YAML files work as before. Keys the file does not know (a later group beside `private`) are ignored. A file that is not JSON, has another `format`, or whose `private` is not a map is logged as an error and the YAML files stay in use. A running program looks at the file at most once a second and takes a changed one without a restart; a changed file that cannot be used leaves the last good content in place and is logged once. The start-up audit line says which source it checked. To convert, from the instance's environment (or with `--dir <instance folder>`):
+
+```
+python -m inkbox_claude.instance to-json            # summary only; writes nothing
+python -m inkbox_claude.instance to-json --write    # writes instance.json (0600; an existing one is copied to instance.json.bak-<time>), then checks it
+python -m inkbox_claude.instance check              # exit 0 only when both sources give identical values and every value the code asks for is there
+```
+
+`to-json` never changes or deletes a YAML file and refuses a value JSON cannot hold unchanged (an unquoted date, a `.nan`, a key YAML read as a boolean such as `on:`). `check` and every command name modules and keys only, never a value. To go back, remove or rename `instance.json`.
+
 ### New bots
 
 The dashboard's Bots page (New) and `inkbox-claude instance create <name>` make another bot from a name: its own folder, database, home, scopes, generated secrets, systemd unit and port. Every bot keeps the same architecture (inbox, runs and sessions, permissions, memory, timers, outbox); these parts are its own, chosen behind New's Options and changeable later on the bot's row (or `inkbox-claude instance set <slug> --memory/--agent/--model/--machine`):
