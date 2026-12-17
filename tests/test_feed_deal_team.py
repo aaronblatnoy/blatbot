@@ -225,7 +225,54 @@ def test_a_caller_that_cannot_be_told_fails_the_poll_and_reads_nothing_else(monk
     monkeypatch.setattr(feeds, 'call', call)
     with pytest.raises(ValueError):
         asyncio.run(feedspecs.fetcher(SPECS['deal_reviews'])(NOW))
-    assert calls == [f'mcp__{SERVER}__get_identity']
+    assert calls == [f'mcp__{SERVER}__get_identity', f'mcp__{SERVER}__list_users']     # asked, and nobody has that name
+    feedspecs._SELF.clear()
+
+
+def _named_only(people):
+    """A connection whose identity read names the caller without an id; `people` is its list of people."""
+    calls = []
+
+    async def call(tool, args):
+        calls.append(tool)
+        if tool.endswith('get_identity'):
+            return json.dumps({'name': 'Robin  Vale', 'role': 'md', 'permissions': {}})
+        if tool.endswith('list_users'):
+            return json.dumps({'users': people, 'permissions': [{'key': 'can_ask', 'label': 'Ask'}], 'pending_count': 0})
+        return json.dumps(ASKS)
+    return calls, call
+
+
+def test_a_caller_named_without_an_id_is_found_by_name_among_the_people_of_the_connection(monkeypatch):
+    feedspecs._SELF.clear()
+    calls, call = _named_only([{'id': OTHER, 'name': 'Ines Calder', 'active': True},
+                               {'id': ME, 'name': 'robin vale', 'active': True}])
+    monkeypatch.setattr(feeds, 'call', call)
+    spec = SPECS['deal_asks']
+    got = asyncio.run(feedspecs.fetcher(spec)(NOW))
+    asyncio.run(feedspecs.fetcher(spec)(NOW + 300))
+    assert [i['key'].split(':')[1] for i in got] == ['a-1']                # his own question is still left out
+    assert calls == [f'mcp__{SERVER}__get_identity', f'mcp__{SERVER}__list_users',
+                     f'mcp__{SERVER}__my_work', f'mcp__{SERVER}__my_work']  # the people are read once an hour too
+    assert f'mcp__{SERVER}__list_users' in feeds.READ_TOOLS
+    assert all(not feedspecs.WRITE_WORD.search(s.people_tool) for s in SPECS.values())
+    feedspecs._SELF.clear()
+
+
+@pytest.mark.parametrize('people', [
+    [{'id': 'u-1', 'name': 'Robin Vale'}, {'id': 'u-2', 'name': 'Robin Vale'}],      # two people with his name
+    [{'id': 'u-1', 'name': 'Robin Valence'}],                                        # a longer name is not his
+    [{'id': '', 'name': 'Robin Vale'}],                                              # his name, no id
+    'not a list',
+])
+def test_a_name_that_does_not_settle_on_one_person_leaves_the_caller_unknown(monkeypatch, people):
+    feedspecs._SELF.clear()
+    calls, call = _named_only(people)
+    monkeypatch.setattr(feeds, 'call', call)
+    with pytest.raises(ValueError):
+        asyncio.run(feedspecs.fetcher(SPECS['deal_comments'])(NOW))
+    assert calls == [f'mcp__{SERVER}__get_identity', f'mcp__{SERVER}__list_users']   # and nothing else is read
+    feedspecs._SELF.clear()
 
 
 def test_a_connection_that_is_not_there_is_not_set_up_and_never_polled(monkeypatch):

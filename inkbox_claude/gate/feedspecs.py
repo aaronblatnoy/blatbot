@@ -113,6 +113,9 @@ class Spec:
     # same connection); a row is left out when any `own` path (who wrote, assigned or submitted it) is his own id,
     # and kept only when a `mine` path (who it is assigned to or waits on) is his own id.
     identity_tool: str = ""
+    # When the identity read names the caller but carries no id, `people_tool` (a read of the same connection that
+    # lists the people on it) gives the id of the one person with exactly that name.
+    people_tool: str = ""
     own: tuple = ()
     mine: tuple = ()
     # A source that is more than one read: `fetch_with` names its function in MULTI_FETCH (it takes the spec and the
@@ -190,20 +193,20 @@ SPECS: tuple = (
          version=("status", "updated_at", "owner_user_id"), title_f=("quote",), when_f=("updated_at", "created_at"),
          detail_f=("author_person.name", "author", "status_label", "deal.name"),
          from_f=("author_person.name", "author"), deal_f=("deal.name",), says_f=("quote",),
-         where=(("status", "in", ("open",)),), direct=True, identity_tool="get_identity",
+         where=(("status", "in", ("open",)),), direct=True, identity_tool="get_identity", people_tool="list_users",
          own=("author_user_id",), mine=("owner_user_id",), interval=300, systems=(_DEAL_SYSTEM,)),
     Spec("deal_asks", "Deal-team asks", "Work", "chat", _DEAL_SERVER, "my_work",
          args={"kind": "ask", "limit": 50}, lists=("items",), id=("id",), version=("status", "due"),
          title_f=("title",), when_f=("submission.submitted_at", "due"), detail_f=("author.name", "status", "deal.name"),
          from_f=("author.name",), deal_f=("deal.name",), says_f=("detail", "title"), due_f=("due",),
-         where=(("kind", "in", ("ask",)),), direct=True, identity_tool="get_identity", own=("author.id",),
+         where=(("kind", "in", ("ask",)),), direct=True, identity_tool="get_identity", people_tool="list_users", own=("author.id",),
          interval=300, systems=(_DEAL_SYSTEM,)),
     Spec("deal_reviews", "Deal-team reviews", "Work", "tasks", _DEAL_SERVER, "list_reviews",
          lists=("work", "preferences"), id=("id",), version=("status", "decided_at"),
          title_f=("item.text", "rule", "file.name"), when_f=("submitted_at", "created_at"),
          detail_f=("submitted_by.name", "creator.name", "file.name", "deal.name", "status"),
          from_f=("submitted_by.name", "creator.name"), deal_f=("deal.name",), says_f=("note", "item.text", "rule"),
-         where=(("status", "in", ("in_review", "proposed")),), direct=True, identity_tool="get_identity",
+         where=(("status", "in", ("in_review", "proposed")),), direct=True, identity_tool="get_identity", people_tool="list_users",
          own=("submitted_by.id", "creator.id"), mine=("reviewer.id",), interval=300, systems=(_DEAL_SYSTEM,)),
     # Meeting notes filed in the application (his own and any attending colleague's Granola notes are filed there
     # automatically): the calendar days of the last three, then the notes saved for each meeting that has any. A note
@@ -286,6 +289,7 @@ def by_name() -> dict:
 def read_tools() -> set:
     return ({f"mcp__{s.server}__{s.tool}" for s in SPECS}
             | {f"mcp__{s.server}__{s.identity_tool}" for s in SPECS if s.identity_tool}
+            | {f"mcp__{s.server}__{s.people_tool}" for s in SPECS if s.people_tool}
             | {f"mcp__{s.server}__{t}" for s in SPECS for t in s.extra_tools})
 
 
@@ -509,9 +513,16 @@ _SELF: dict = {}
 SELF_TTL = 3600
 
 
+def _same_name(a: Any, b: Any) -> bool:
+    a, b = " ".join(text(a).split()).lower(), " ".join(text(b).split()).lower()
+    return bool(a) and a == b
+
+
 async def owner_ids(spec: Spec, now: float) -> frozenset:
-    """His own id(s) in the spec's connection, from its identity read. Raises when it cannot be told, so a poll
-    that cannot recognize his own actions fails and is tried again instead of passing them through."""
+    """His own id(s) in the spec's connection, from its identity read. An identity read that names him without an
+    id is settled by the connection's list of people (`people_tool`): the id of the one person with exactly that
+    name; nobody or more than one leaves him unknown. Raises when it cannot be told, so a poll that cannot
+    recognize his own actions fails and is tried again instead of passing them through."""
     from . import feeds
     known = _SELF.get(spec.server)
     if known and now - known[0] < SELF_TTL:
@@ -521,6 +532,14 @@ async def owner_ids(spec: Spec, now: float) -> frozenset:
     data = data if isinstance(data, dict) else {}
     user = data.get("user") if isinstance(data.get("user"), dict) else {}
     ident = data.get("id") or user.get("id")
+    name = data.get("name") or user.get("name")
+    if ident in (None, "") and name and spec.people_tool:
+        listed = loads(await feeds.call(f"mcp__{spec.server}__{spec.people_tool}", {}))
+        people = listed.get("users") if isinstance(listed, dict) else listed
+        same = [p for p in (people if isinstance(people, list) else [])
+                if isinstance(p, dict) and p.get("id") not in (None, "") and _same_name(p.get("name"), name)]
+        if len(same) == 1:
+            ident = same[0]["id"]
     if ident in (None, ""):
         raise ValueError("the caller is not known")
     ids = frozenset({str(ident)})
@@ -739,7 +758,7 @@ def custom_systems(name: str) -> list:
 
 
 def spec_available(spec: Spec, systems: set, servers: Optional[dict]) -> bool:
-    if PATIENT.search(spec.server) or any(WRITE_WORD.search(t) for t in (spec.tool, spec.identity_tool, *spec.extra_tools)):
+    if PATIENT.search(spec.server) or any(WRITE_WORD.search(t) for t in (spec.tool, spec.identity_tool, spec.people_tool, *spec.extra_tools)):
         return False
     if servers is not None and spec.server not in servers:
         return False
