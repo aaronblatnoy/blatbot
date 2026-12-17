@@ -15,6 +15,12 @@ Firm limits, enforced here and in tests:
 - A connection a bot does not have is "not set up" and is never polled (the other instance has far fewer).
 - The first successful poll of any source seeds it silently (feeds.Feeds.poll), whatever it is.
 
+A source that needs more than one read (the deal-team application's meeting notes: the calendar days, then the notes
+of each meeting) names a function in MULTI_FETCH instead; it is still one row here and the same read-only limits hold
+(`extra_tools` are checked and listed like the main tool). A source may also say who the owner is in its connection
+(`identity_tool`) so that his own actions are left out (`own`, `mine`), and may carry facts on its items (`from_f`,
+`deal_f`, `says_f`, `due_f`, `direct`).
+
 The six original sources keep their own pollers and keys in feeds.py (changing a key would make
 every old item look new); they are described in LEGACY only so the console can show them with
 the rest. NOT_SOURCES records, for every other connection, why it is not a source, so the count
@@ -52,6 +58,8 @@ OWNER_GOOGLE_SYSTEM = str(_OWNER_MAIL.get("system") or "owner_google")
 OWNER_GOOGLE_SERVER = str(_OWNER_MAIL.get("server") or "owner-google")
 _CRM_SERVER = private("feedspecs", "crm_server", "crm")
 _CRM_SYSTEM = private("feedspecs", "crm_system", "crm")
+_DEAL_SERVER = private("feedspecs", "deal_app_server", "deal-app")      # the deal-team application's connection
+_DEAL_SYSTEM = private("feedspecs", "deal_app_system", "deal_app")      # its account (a scope system)
 _WORK_VERCEL = private("feedspecs", "work_vercel", ["vercel-work", "work_vercel"])          # server, system
 _COOLIFY = [tuple(x) for x in private("feedspecs", "coolify_instances", [["coolify", "Coolify", "coolify", "coolify"]])]
 _CLUB_FORMS = [tuple(x) for x in private("feedspecs", "club_contact_forms", [])]           # key, server, tool
@@ -61,7 +69,7 @@ WRITE_WORD = re.compile(
     r"cancel|manage|execute|exec|run|rerun|retry|set|add|save|upload|mark|modify|sync|install|deploy|"
     r"redeploy|stop|start|restart|approve|stage|import|ingest|log|take|revert|attach|detach|purge|invite|"
     r"grant|revoke|rotate|connect|disconnect|login|logout|navigate|click|fill|type|press|share|copy|move|"
-    r"trash|archive|mute|generate|dismiss|pin|control|hold|resume|pause|terminate)(?:[_-]|$)", re.I)
+    r"trash|archive|mute|generate|dismiss|pin|control|hold|resume|pause|terminate|assign|finish|pick|reopen|decide|apply)(?:[_-]|$)", re.I)
 
 # Groups the console uses to keep a long list readable, in display order.
 GROUPS = ("Mail", "Calendar", "Chats", "Work", "Meetings", "School", "Code", "Deploys", "Clubs", "Compute")
@@ -93,6 +101,25 @@ class Spec:
     empty_ok: bool = False       # a dict answer with none of `lists` means no rows (search APIs omit an empty list)
     xml_tag: str = ""            # the answer is XML-ish text: each <xml_tag ...> element's attributes are a row
     errors_key: str = ""         # a non-empty list under this key, with no rows, means the source could not look
+    nest: str = ""               # the rows are the lists under this key inside each element of `lists` (grouped answers)
+    # What an item carries for its facts (suggestions.item_facts): who it is from, its subject (title with the
+    # mandate or company it belongs to), what it says, its due date, and whether it is his by construction.
+    from_f: tuple = ()           # field paths of the person (or automation) it comes from
+    deal_f: tuple = ()           # field paths of the mandate or company the item belongs to
+    says_f: tuple = ()           # field paths of what it says (the opening of the description or comment)
+    due_f: tuple = ()            # field paths of its due date
+    direct: bool = False         # every row of this source is assigned to him, addressed to him or waiting on him
+    # The owner's own actions are not arriving items. The caller is told by `identity_tool` (a read tool of the
+    # same connection); a row is left out when any `own` path (who wrote, assigned or submitted it) is his own id,
+    # and kept only when a `mine` path (who it is assigned to or waits on) is his own id.
+    identity_tool: str = ""
+    own: tuple = ()
+    mine: tuple = ()
+    # A source that is more than one read: `fetch_with` names its function in MULTI_FETCH (it takes the spec and the
+    # time and returns the items); `extra_tools` are the other read tools of the connection it calls.
+    fetch_with: str = ""
+    extra_tools: tuple = ()
+    meeting_notes: bool = False  # the items are meeting notes (meetingnotes.is_note_source: routed on as suggested)
 
 
 @dataclass(frozen=True)
@@ -148,6 +175,42 @@ SPECS: tuple = (
          args={"query": "is:open is:pr review-requested:@me", "perPage": 50}, lists=("items",), empty_ok=True,
          id=("id",), version=("updated_at",), title_f=("title",), when_f=("updated_at", "created_at"),
          detail_f=("repository_url", "number", "user.login"), interval=1800, systems=("github_personal",)),
+    # The deal-team application (read only; its connection and account come from the instance's private values).
+    # Four reads, each covering what the others do not, so nothing arrives twice: what waits in the task manager
+    # (without the review rows, which are the reviews source), comments assigned to him, asks waiting on him, and
+    # reviews waiting on him. His own actions (what he wrote, assigned or submitted himself) are left out.
+    Spec("deal_tasks", "Deal-team tasks", "Work", "tasks", _DEAL_SERVER, "list_my_tasks",
+         lists=("rows",), id=("key",), version=("state", "worker", "verb", "preparing"),
+         title_f=("subject", "ask"), when_f=("when",), detail_f=("verb", "ask", "worker", "deal.name"),
+         from_f=("worker", "vendor", "company", "subject"), deal_f=("deal.name", "company"), says_f=("proposal", "ask"),
+         where=(("kind", "not_in", ("review",)), ("state", "in", ("open", "running"))),
+         direct=True, interval=300, systems=(_DEAL_SYSTEM,)),
+    Spec("deal_comments", "Deal-team comments", "Work", "chat", _DEAL_SERVER, "my_comments",
+         args={"view": "assigned"}, lists=("groups",), nest="comments", id=("id",),
+         version=("status", "updated_at", "owner_user_id"), title_f=("quote",), when_f=("updated_at", "created_at"),
+         detail_f=("author_person.name", "author", "status_label", "deal.name"),
+         from_f=("author_person.name", "author"), deal_f=("deal.name",), says_f=("quote",),
+         where=(("status", "in", ("open",)),), direct=True, identity_tool="get_identity",
+         own=("author_user_id",), mine=("owner_user_id",), interval=300, systems=(_DEAL_SYSTEM,)),
+    Spec("deal_asks", "Deal-team asks", "Work", "chat", _DEAL_SERVER, "my_work",
+         args={"kind": "ask", "limit": 50}, lists=("items",), id=("id",), version=("status", "due"),
+         title_f=("title",), when_f=("submission.submitted_at", "due"), detail_f=("author.name", "status", "deal.name"),
+         from_f=("author.name",), deal_f=("deal.name",), says_f=("detail", "title"), due_f=("due",),
+         where=(("kind", "in", ("ask",)),), direct=True, identity_tool="get_identity", own=("author.id",),
+         interval=300, systems=(_DEAL_SYSTEM,)),
+    Spec("deal_reviews", "Deal-team reviews", "Work", "tasks", _DEAL_SERVER, "list_reviews",
+         lists=("work", "preferences"), id=("id",), version=("status", "decided_at"),
+         title_f=("item.text", "rule", "file.name"), when_f=("submitted_at", "created_at"),
+         detail_f=("submitted_by.name", "creator.name", "file.name", "deal.name", "status"),
+         from_f=("submitted_by.name", "creator.name"), deal_f=("deal.name",), says_f=("note", "item.text", "rule"),
+         where=(("status", "in", ("in_review", "proposed")),), direct=True, identity_tool="get_identity",
+         own=("submitted_by.id", "creator.id"), mine=("reviewer.id",), interval=300, systems=(_DEAL_SYSTEM,)),
+    # Meeting notes filed in the application (his own and any attending colleague's Granola notes are filed there
+    # automatically): the calendar days of the last three, then the notes saved for each meeting that has any. A note
+    # is new when it is first filed and again when its text changes (a summary is often written after the meeting).
+    Spec("deal_meetings", "Deal-team meeting notes", "Meetings", "notes", _DEAL_SERVER, "calendar_day",
+         extra_tools=("meeting_notes",), fetch_with="deal_meetings", meeting_notes=True, direct=False,
+         interval=600, timeout=180, systems=(_DEAL_SYSTEM,)),
     # Work deployments that failed in the last three days.
     Spec("work_deploys", "Work deploys", "Deploys", "code", _WORK_VERCEL[0], "vercel_list_deployments",
          args={"state": "ERROR", "limit": 20}, lists=("deployments",), empty_ok=True,
@@ -221,7 +284,9 @@ def by_name() -> dict:
 
 
 def read_tools() -> set:
-    return {f"mcp__{s.server}__{s.tool}" for s in SPECS}
+    return ({f"mcp__{s.server}__{s.tool}" for s in SPECS}
+            | {f"mcp__{s.server}__{s.identity_tool}" for s in SPECS if s.identity_tool}
+            | {f"mcp__{s.server}__{t}" for s in SPECS for t in s.extra_tools})
 
 
 def catalog() -> list:
@@ -355,7 +420,16 @@ def rows_of(spec: Spec, raw: str) -> list:
         part = data.get(key)
         if isinstance(part, list):
             found = True
-            out += [{**r, "_list": key.replace("_", " ")} for r in part if isinstance(r, dict)]
+            for r in part:
+                if not isinstance(r, dict):
+                    continue
+                if spec.nest:
+                    # A grouped answer (comments by deal): the rows are inside each group; a row without its own
+                    # mandate takes its group's.
+                    out += [{**({"deal": r["deal"]} if r.get("deal") else {}), **c, "_list": key.replace("_", " ")}
+                            for c in (r.get(spec.nest) or []) if isinstance(c, dict)]
+                else:
+                    out.append({**r, "_list": key.replace("_", " ")})
     if not found and not spec.empty_ok:
         raise ValueError("unrecognized source response")
     if spec.errors_key and not out and data.get(spec.errors_key):
@@ -363,11 +437,29 @@ def rows_of(spec: Spec, raw: str) -> list:
     return out
 
 
-def items_from(spec: Spec, raw: str, now: float) -> list:
+_CLIP_SAYS = 400       # the same limit as suggestions.FACT_SAYS_MAX (not imported: suggestions imports this module's callers)
+
+
+def theirs(spec: Spec, row: dict, me: frozenset) -> bool:
+    """Whether a row reaches him: kept unless an `own` path is his own id (his own action), and, when the spec
+    names `mine` paths, only when one of them is his own id (assigned to him or waiting on him)."""
+    for path in spec.own:
+        v = _value(row, path)
+        if v not in (None, "") and str(v) in me:
+            return False
+    if spec.mine:
+        values = [_value(row, p) for p in spec.mine]
+        return any(v not in (None, "") and str(v) in me for v in values)
+    return True
+
+
+def items_from(spec: Spec, raw: str, now: float, me: frozenset = frozenset()) -> list:
     from . import feeds
+    if (spec.own or spec.mine) and not me:
+        raise ValueError("the caller is not known")      # never let his own actions through unrecognized
     out, seen = [], set()
     for row in rows_of(spec, raw):
-        if not keep(spec, row):
+        if not keep(spec, row) or not theirs(spec, row, me):
             continue
         ident = pick(row, spec.id)
         if ident is None:
@@ -382,15 +474,148 @@ def items_from(spec: Spec, raw: str, now: float) -> list:
             continue      # one row may sit in two of a spec's lists
         seen.add(key)
         detail = "; ".join(t for t in (text(pick(row, (p,))) for p in spec.detail_f) if t)
-        out.append(feeds.item(key, text(pick(row, spec.title_f)) or spec.title, text(when), detail))
+        it = feeds.item(key, text(pick(row, spec.title_f)) or spec.title, text(when), detail)
+        it.update(_facts_of(spec, row, it["title"]))
+        out.append(it)
     return out
+
+
+def _facts_of(spec: Spec, row: dict, title: str) -> dict:
+    """What the item carries for suggestions.item_facts: from, subject, gist (what it says), due, direct. Only what
+    the row has; a spec with none of these adds nothing."""
+    out: dict = {}
+    who = " ".join(text(pick(row, spec.from_f)).split()) if spec.from_f else ""
+    if who:
+        from email.utils import parseaddr
+        name, address = parseaddr(who)
+        who = name or (address.split("@", 1)[0].replace(".", " ").title() if "@" in address else who)
+        out["from"] = who[:80]
+    deal = " ".join(text(pick(row, spec.deal_f)).split()) if spec.deal_f else ""
+    if deal:
+        out["subject"] = f"{title[:150]} ({deal[:60]})"
+    says = " ".join(text(pick(row, spec.says_f)).split()) if spec.says_f else ""
+    if says:
+        out["gist"] = says[:_CLIP_SAYS]
+    due = text(pick(row, spec.due_f)) if spec.due_f else ""
+    if due:
+        out["due"] = due
+    if spec.direct:
+        out["direct"] = True
+    return out
+
+
+# The caller's own id in a connection, asked once an hour (a read tool of the same connection).
+_SELF: dict = {}
+SELF_TTL = 3600
+
+
+async def owner_ids(spec: Spec, now: float) -> frozenset:
+    """His own id(s) in the spec's connection, from its identity read. Raises when it cannot be told, so a poll
+    that cannot recognize his own actions fails and is tried again instead of passing them through."""
+    from . import feeds
+    known = _SELF.get(spec.server)
+    if known and now - known[0] < SELF_TTL:
+        return known[1]
+    raw = await feeds.call(f"mcp__{spec.server}__{spec.identity_tool}", {})
+    data = loads(raw)
+    data = data if isinstance(data, dict) else {}
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
+    ident = data.get("id") or user.get("id")
+    if ident in (None, ""):
+        raise ValueError("the caller is not known")
+    ids = frozenset({str(ident)})
+    _SELF[spec.server] = (now, ids)
+    return ids
+
+
+MEETING_LOOKBACK_DAYS = 3        # calendar days looked at for notes filed or changed
+MEETING_MAX_EVENTS = 30          # meetings whose notes are read in one look
+
+
+def _names(raw: Any) -> list:
+    """People as names, up to 20 (the same field a stored meeting note carries): a list of names or of people."""
+    out = []
+    for p in raw if isinstance(raw, list) else []:
+        name = text(p.get("name") if isinstance(p, dict) else p).strip()
+        if name:
+            out.append(" ".join(name.split()))
+    return list(dict.fromkeys(out))[:20]
+
+
+def meeting_items(day_answers: list, notes_of: dict, now: float) -> list:
+    """The feed items of the meetings read: `day_answers` are calendar_day answers (parsed), `notes_of` maps an event
+    id to its meeting_notes answer (parsed). One item per saved note, keyed by the note's own id; its version is a
+    digest of its text and its updated time. A note that matches the patient-data rule is left out."""
+    from . import feeds, meetingnotes
+    out, seen = [], set()
+    for day in day_answers:
+        cal = day.get("calendar") if isinstance(day, dict) else None
+        for ev in (cal.get("events") if isinstance(cal, dict) else None) or []:
+            if not isinstance(ev, dict) or ev.get("private") or ev.get("id") in seen:
+                continue
+            seen.add(ev.get("id"))
+            answer = notes_of.get(str(ev.get("id")))
+            for n, entry in enumerate((answer or {}).get("notes") or []):
+                if not isinstance(entry, dict):
+                    continue
+                note = entry.get("note") if isinstance(entry.get("note"), dict) else entry
+                body = "\n\n".join(t for t in (text(pick(note, ("summary", "content", "text", "body", "markdown"))),
+                                                text(pick(note, ("private_notes", "my_notes")))) if t.strip())
+                title = " ".join(text(pick(note, ("title", "name")) or ev.get("title")).split()) or "Meeting"
+                attendees = _names(note.get("attendees") or entry.get("people") or ev.get("attendees"))
+                held = epoch(ev.get("start"))
+                if meetingnotes.excluded({"title": title, "held_at": held, "attendees": attendees,
+                                          "summary": body, "private_notes": ""}):
+                    continue
+                nid = text(pick(note, ("id",)) or pick(entry, ("id", "note_id")) or f"{ev.get('id')}-{n}")
+                updated = text(pick(note, ("updated_at", "modified_at", "created_at")))
+                filed = " ".join(text(pick(entry, ("deal.name", "mandate.name", "company.name", "company"))
+                                      or pick(ev, ("deal.name",))).split())
+                steps = meetingnotes.next_steps(body)
+                it = feeds.item(f"deal_meetings:{nid}:{feeds.digest([body, updated])[:16]}", title,
+                                text(ev.get("start")), "; ".join(t for t in (filed, ", ".join(attendees[:5])) if t))
+                it.update({"subject": f"{title} ({filed})" if filed else title, "gist": " ".join(body.split())[:_CLIP_SAYS],
+                           "attendees": attendees, "next_steps": steps, "held_at": held})
+                out.append(it)
+    return out
+
+
+async def deal_meetings(spec: Spec, now: float) -> list:
+    from . import feeds
+    start = datetime.fromtimestamp(now, timezone.utc).date()
+    days = []
+    for back in range(MEETING_LOOKBACK_DAYS):
+        raw = await feeds.call(f"mcp__{spec.server}__{spec.tool}", {"date": (start - timedelta(days=back)).isoformat()})
+        data = loads(raw)
+        if not isinstance(data, dict) or not isinstance(data.get("calendar"), dict):
+            raise ValueError("unrecognized source response")
+        days.append(data)
+    notes_of: dict = {}
+    asked = 0
+    for day in days:
+        for ev in day["calendar"].get("events") or []:
+            if (isinstance(ev, dict) and not ev.get("private") and (ev.get("notes_count") or 0) > 0
+                    and epoch(ev.get("start")) <= now and asked < MEETING_MAX_EVENTS):
+                asked += 1
+                try:
+                    notes_of[str(ev["id"])] = loads(await feeds.call(f"mcp__{spec.server}__{spec.extra_tools[0]}",
+                                                                      {"event": ev["id"]}))
+                except (ValueError, KeyError):
+                    continue      # one meeting that cannot be read (private, refused) is not a failed look
+    return meeting_items(days, notes_of, now)
+
+
+MULTI_FETCH = {"deal_meetings": deal_meetings}
 
 
 def fetcher(spec: Spec) -> Callable[[float], Awaitable[list]]:
     async def fetch(now: float) -> list:
         from . import feeds
+        if spec.fetch_with:
+            return await MULTI_FETCH[spec.fetch_with](spec, now)
+        me = await owner_ids(spec, now) if spec.identity_tool else frozenset()
         raw = await feeds.call(f"mcp__{spec.server}__{spec.tool}", render(spec.args, spec, now))
-        return items_from(spec, raw, now)
+        return items_from(spec, raw, now, me)
     fetch.__name__ = f"fetch_{spec.name}"
     return fetch
 
@@ -514,7 +739,7 @@ def custom_systems(name: str) -> list:
 
 
 def spec_available(spec: Spec, systems: set, servers: Optional[dict]) -> bool:
-    if PATIENT.search(spec.server) or WRITE_WORD.search(spec.tool):
+    if PATIENT.search(spec.server) or any(WRITE_WORD.search(t) for t in (spec.tool, spec.identity_tool, *spec.extra_tools)):
         return False
     if servers is not None and spec.server not in servers:
         return False

@@ -433,7 +433,7 @@ def _bar() -> float:
         return 0.3
 
 
-MEETING_SOURCE = "meetings"      # = meetingnotes.SOURCE: his own Granola notes and notes shared to him as a link
+MEETING_SOURCE = "meetings"      # = meetingnotes.SOURCE: his own Granola notes and notes shared to him as a link (see meetingnotes.is_note_source for every source that is meeting notes)
 
 # The floors: an item they hold for is never ignored, whatever Jev says (Jev is still asked; its p is kept beside the
 # floor for later tuning). The owner, 2026-12-17, after a colleague's short email to him was dropped at 0.42: "if an
@@ -463,7 +463,12 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
                            "hint_lines": lines, "bar": bar}
     if "memory_facts" in facts:
         out["memory_facts"] = facts["memory_facts"]
-    if str(facts.get("source") or source) == MEETING_SOURCE:
+    from . import meetingnotes
+    if meetingnotes.is_note_source(str(facts.get("source") or source)):
+        if facts.get("same_as") and not (facts.get("next_steps") and not facts.get("same_as_had_next_steps")):
+            # The same meeting already came through his own notes connection (or a shared link) and is stored:
+            # a second card is never made for it, unless this copy has next steps and the stored one had none.
+            return {**out, "route": "ignore", "by": "rule", "why": "the same meeting note is already stored"}
         # The owner, 2026-12-17: "granolas should be signals for blatbot". A meeting note always goes on to the
         # decision, which reads it for his action items.
         return {**out, "by": "rule", "why": "a meeting note"}
