@@ -191,7 +191,7 @@ def scopes_exclude(o: Dict[str, Any], arg: Any) -> Result:
 
 # Scopes nearly every request of his carries whatever it asks (the public web, the bot's own admin tools, its
 # own notes and memory, his notes folders); scopes_only reads past them.
-ASIDE_SCOPES = {"web", "blatbot_admin", "skills_read", "memory_read", "saved_texts_read", "vault_read"}
+ASIDE_SCOPES = {"web", "blatbot_admin", "skills_read", "memory_read", "vault_read"}
 
 
 def scopes_only(o: Dict[str, Any], arg: Any) -> Result:

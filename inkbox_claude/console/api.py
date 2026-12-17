@@ -734,28 +734,14 @@ def _role_model(store: Store, row: Dict[str, Any], people_rows: Optional[List[Di
 
 
 def _role_saved_texts(store: Store, name: str) -> List[Dict[str, Any]]:
-    """The owner's saved texts this role may use (gate/savedtexts.py): id and title, never the words."""
+    """The texts the owner asked to keep word for word that this role may read (gate/savedtexts.py; each is the memory
+    episode t-<id>): id and title, never the words."""
     if not getattr(store, "saved_texts_available", False):
         return []
     try:
         return [{"id": r["id"], "title": r["title"]} for r in store.texts_shared_with([name])]
     except Exception:  # noqa: BLE001 - the role is still listed
         return []
-
-
-def saved_texts(store: Store) -> Dict[str, Any]:
-    """GET /console/api/memory/saved-texts: every live saved text by id, title and when, with the roles it is shared
-    with and each share's changes (who asked, when, undone). Read-only; never a text's words."""
-    if not getattr(store, "saved_texts_available", False):
-        return {"texts": [], "available": False}
-    shares = store.text_shares()
-    changes: Dict[int, List[Dict[str, Any]]] = {}
-    for c in store.text_share_history(limit=500):
-        changes.setdefault(c["text_id"], []).append(c)
-    return {"available": True, "texts": [
-        {"id": r["id"], "title": r["title"], "created_at": r["created_at"], "updated_at": r["updated_at"],
-         "shared_with": list(shares.get(r["id"]) or []), "changes": changes.get(r["id"], [])}
-        for r in store.list_texts()]}
 
 
 def roles(store: Store) -> List[Dict[str, Any]]:
@@ -2288,9 +2274,6 @@ def architecture(_gateway: Any, store: Any) -> Dict[str, Any]:
         add("memory", "task_ledger", "Task ledger", True)
         add("memory", "brain_graph", "Brain graph", graphmem.enabled())
         add("memory", "notes_vault", "Notes vault", hosttools.vault_dir().is_dir())
-        texts = getattr(store, "saved_texts_available", False)
-        add("memory", "saved_texts", "Saved texts", texts,
-            count=len(store.list_texts()) if texts else 0)
         add("memory", "learned_notes", "Learned notes", learned.enabled())
         add("memory", "owner_context", "Owner context", True)
 

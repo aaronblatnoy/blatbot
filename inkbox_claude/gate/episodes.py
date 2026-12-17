@@ -25,6 +25,12 @@ kinds are written today, and each is read back from where its words are kept who
                                the note changes. Read here as ref "n-<note id>", kind "meeting". The owner's
                                only, unless it was shared as a link in a Telegram chat (sharednotes.py): then
                                also whoever may read a message it was shared in (brainaccess.note_readable).
+  text-<text id>               one text the owner asked to keep word for word (savedtexts.py): its title, then the
+                               exact words. The gateway's `saved_texts` table holds it whole, byte for byte; a change
+                               is a new row (the old one is kept retired), so a new episode. Read here as ref
+                               "t-<text id>", kind "text", never clipped, reworded or masked. The owner's, and whoever
+                               holds a role it is shared with now (brainaccess.text_readable, the one rule for it and
+                               for every fact learned from it); a broad memory grant never opens one.
 
 The bot's own chatter (acks, approval asks, phrasing hints; graphmem.is_chatter) never became an episode
 and is never listed. `system` rows (the gateway's own bookkeeping: "Approved request ...") are episodes
@@ -76,6 +82,7 @@ WITHHELD = "[withheld]"
 _MSG_REF = re.compile(r"m-(\d{1,12})")
 _GRAPH_REF = re.compile(r"g-([0-9A-Za-z-]{8,64})")
 _NOTE_REF = re.compile(r"n-([A-Za-z0-9_-]{4,80})")
+_TEXT_REF = re.compile(r"t-(\d{1,12})")
 _FILE_REF = re.compile(r"f-[0-9a-f]{16}")
 _CHAT_REF = re.compile(r"c-[0-9a-f]{12}")
 _ATTACH_BLOCK = re.compile(r"\[Attachments? received[^\]\n]*\][ \t]*((?:\n[ \t]*-[ \t]*[^\n]*)*)", re.I)
@@ -107,12 +114,16 @@ def file_ref(stored: Any) -> str:
 
 
 def parse_ref(ref: Any) -> Tuple[str, str]:
-    """("msg", "<id>"), ("graph", "<uuid>"), ("note", "<Granola note id>"), or ("", "") for anything else. Graph episode names
-    (msg-12, tgacct-..., gmail-...) are taken too, so a run can pass what a fact named."""
+    """("msg", "<id>"), ("graph", "<uuid>"), ("note", "<Granola note id>"), ("text", "<kept text id>"), or ("", "") for
+    anything else. Graph episode names (msg-12, tgacct-..., gmail-..., text-3) are taken too, so a run can pass what a
+    fact named."""
     r = str(ref or "").strip()
     m = _MSG_REF.fullmatch(r) or re.fullmatch(r"msg-(\d{1,11})", r)
     if m:
         return "msg", m.group(1)
+    m = _TEXT_REF.fullmatch(r) or re.fullmatch(r"text-(\d{1,12})", r)
+    if m:
+        return "text", m.group(1)
     m = _GRAPH_REF.fullmatch(r)
     if m:
         return "graph", m.group(1)
@@ -724,6 +735,78 @@ def note_rows(store: Any, *, words_q: str = "", person: str = "", since: Optiona
                              before=before, limit=limit, shared=shared)
 
 
+# ---- texts the owner asked to keep word for word (the gateway's own table holds them whole) -------------------------
+def text_ref(text_id: Any) -> str:
+    return f"t-{int(text_id)}"
+
+
+def text_name(text_id: Any) -> str:
+    """The kept text's episode name in the graph (savedtexts.graph_payload)."""
+    return f"text-{int(text_id)}"
+
+
+def from_text(row: Dict[str, Any], shares: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """One kept text as an episode, at the time it was saved: its title, and its words exactly as kept (never clipped,
+    reworded or masked: a reader the rule admits reads it whole). `shares` (the owner's view only): the roles it is
+    shared with, in the field a meeting note's shares use."""
+    title = " ".join(str(row.get("title") or "").split())
+    return {"id": text_ref(row["id"]), "graph": text_name(row["id"]), "kind": "text",
+            "who": {"name": _owner(), "role": "owner"},
+            "where": {"label": _assistant(), "channel": "", "chat": "", "group": False},
+            "place": "", "at": float(row.get("created_at") or 0), "subject": title,
+            "text": str(row.get("text") if row.get("text") is not None else ""), "line": title, "withheld": False,
+            "updated": float(row.get("updated_at") or 0), "retired": row.get("retired_at") is not None, "_chat": "",
+            "shared": [{"role": str(sh.get("role") or ""), "chat": "", "by": str(sh.get("asked_by") or ""),
+                        "at": float(sh.get("shared_at") or 0), "via": "role"} for sh in shares or []]}
+
+
+def _text_shares(store: Any, text_id: Any) -> List[Dict[str, Any]]:
+    try:
+        return store.text_share_rows(int(text_id)) if store is not None else []
+    except Exception:  # noqa: BLE001 - who it is shared with is extra; the text still reads
+        return []
+
+
+def _texts_on(store: Any) -> bool:
+    return store is not None and bool(getattr(store, "saved_texts_available", False)) and hasattr(store, "list_texts")
+
+
+def text_rows(store: Any, *, words_q: str = "", since: Optional[float] = None, until: Optional[float] = None,
+              before: Optional[float] = None, limit: int = PAGE) -> List[Dict[str, Any]]:
+    """The live kept texts, newest first, whose title or words hold every word of words_q, saved in [since, until)
+    and before the cursor. Who may read each is decided by the caller through allowed()."""
+    if not _texts_on(store):
+        return []
+    want = _like_words(words_q)
+    out = []
+    for row in store.list_texts():
+        at = float(row.get("created_at") or 0)
+        if since is not None and at < since or until is not None and at >= until or before is not None and at >= before:
+            continue
+        hay = (str(row.get("title") or "") + "\n" + str(row.get("text") or "")).lower()
+        if want and not all(w in hay for w in want):
+            continue
+        out.append(row)
+    out.sort(key=lambda r: (float(r.get("created_at") or 0), int(r["id"])), reverse=True)
+    return out[:max(1, int(limit))]
+
+
+def texts_matching(store: Any, query: str, *, groups: Any = None, limit: int = 8) -> List[Dict[str, Any]]:
+    """The kept texts one whole message means (the store's own ranking: a title match first, else two words of the
+    body), as episodes this reader may read (allowed: brainaccess.text_readable), best first. The per-turn block
+    (savedtexts.recall_block) is built from these."""
+    if not _texts_on(store) or not " ".join(str(query or "").split()):
+        return []
+    out = []
+    for row in store.search_texts(query, limit=50, strict=True):
+        ep = from_text(row)
+        if groups is None or allowed(ep, groups):
+            out.append(ep)
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---- who may read an episode ----------------------------------------------------------------------------------------
 def allowed(ep: Dict[str, Any], groups: Any, overrides: bool = True) -> bool:
     """The memory rule for one whole episode. None: the owner, everything. Anyone else: the provenance
@@ -739,6 +822,9 @@ def allowed(ep: Dict[str, Any], groups: Any, overrides: bool = True) -> bool:
         if ep.get("kind") == "meeting":
             # The owner's own, unless shared in a chat this reader may read (gate/sharednotes.py).
             ok = brainaccess.note_readable(name, allowed_set, graphmem.group_for)
+        elif ep.get("kind") == "text":
+            # The owner's own, and whoever holds a role it is shared with now: the one rule for a kept text.
+            ok = brainaccess.text_readable(name, allowed_set)
         elif ep.get("kind") == "message":
             mid = int(name.split("-", 1)[1])
             chat = str(ep.get("_chat") or "")
@@ -854,6 +940,20 @@ def find(store: Any, *, q: str = "", person: str = "", chat: str = "", since: An
                         out.append(ep)
         except Exception as exc:  # noqa: BLE001 - the notes are extra; the messages still list
             logger.info("[episodes] meeting notes unavailable: %s", type(exc).__name__)
+    if (groups is None or groups) and not chat and (not p or _is_owner_name(p)):
+        # Texts the owner asked to keep word for word, by their title and words, placed by when they were saved: the
+        # owner's, and for anyone else those shared with a role they hold.
+        try:
+            for row in text_rows(store, words_q=q, since=lo, until=hi, before=b_ts,
+                                 limit=(limit + 1) if groups is None else 10 ** 6):
+                if groups is None:
+                    out.append(from_text(row, _text_shares(store, row["id"])))
+                else:
+                    ep = from_text(row)
+                    if allowed(ep, groups):
+                        out.append(ep)
+        except Exception as exc:  # noqa: BLE001 - the texts are extra; the messages still list
+            logger.info("[episodes] kept texts unavailable: %s", type(exc).__name__)
     out.sort(key=lambda e: (e["at"], int(e["id"][2:]) if e["id"].startswith("m-") else 0), reverse=True)
     page = out[:limit]
     more = len(out) > limit or (not exhausted and len(page) == limit)
@@ -907,6 +1007,10 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         row = meetingnotes.get(store, value) if store is not None else None
         if row:
             ep = from_note(row, _note_shares(store, value) if groups is None else None)
+    elif kind == "text":
+        row = store.get_text(int(value)) if _texts_on(store) else None
+        if row:
+            ep = from_text(row, _text_shares(store, value) if groups is None else None)
     elif kind in ("graph", "name") and graph_ready():
         mg = _graph()
         rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
@@ -1275,6 +1379,21 @@ RUN_PAGE_CHARS = 20000
 def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str, Any]]] = None) -> str:
     """One episode as a run reads it: who, where, when, then the words whole (a very long one in pages)."""
     where = ep["where"]["label"]
+    if ep.get("kind") == "text":
+        head = (f"episode {ep['id']} | a text {_owner()} (the owner) asked to keep word for word: \"{ep.get('subject') or ''}\""
+                f" | saved {when_text(ep['at'])}" + (" | replaced since by a newer wording" if ep.get("retired") else ""))
+        roles = [sh["role"] for sh in ep.get("shared") or [] if sh.get("role")]
+        if roles:
+            head += "\nShared with the role" + ("s " if len(roles) > 1 else " ") + ", ".join(roles)
+        body = ep.get("text") or ""
+        page = body[offset:offset + RUN_PAGE_CHARS]
+        tail = ""
+        if offset + len(page) < len(body):
+            tail = (f"\n(continues: call memory_episodes with episode={ep['id']} and offset={offset + len(page)}; "
+                    f"{len(body) - offset - len(page)} more characters)")
+        elif offset:
+            tail = "\n(end of this episode)"
+        return head + "\nThe words, exactly as kept (quote them unchanged):\n" + page + tail
     if ep.get("kind") == "meeting":
         shared = ep.get("shared") or []
         whose = "shared in a chat" if shared else "the owner's"
@@ -1353,5 +1472,7 @@ def sent_line(sent: Dict[str, Any]) -> str:
 
 
 def brief(ep: Dict[str, Any]) -> str:
+    if ep.get("kind") == "text":
+        return f"{ep['id']} | {ep['who']['name']} | {when_text(ep['at'])} | \"{ep.get('subject') or ''}\""
     return (f"{ep['id']} | {ep['who']['name']} | {when_text(ep['at'])} | "
             + (WITHHELD if ep.get("withheld") else first_line(ep.get("text") or "") or "(a file)"))

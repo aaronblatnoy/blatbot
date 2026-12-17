@@ -11,9 +11,10 @@ Readers:
   person:<id>        a person on record, as when they talk to the bot directly: their direct chats plus
                      their roles' `memory:` entries, and their own correspondence by their contacts
                      (gate/brainaccess.correspondent; the owner's own record reads as the owner);
-  role:<name>        someone holding only that role, with no chats of their own;
+  role:<name>        someone holding only that role, with no chats of their own (and the kept texts shared with it);
   team:<team>        someone holding only the team's role (`memory:team:<team>`);
-  chat:<chat id>     a group chat: that group's own conversation (readable_groups with is_group).
+  chat:<chat id>     a group chat: that group's own conversation (readable_groups with is_group), and the kept texts
+                     shared with a role it is bound to.
 
 Any error resolving a reader gives that reader nothing (fails closed). Read-only.
 """
@@ -54,17 +55,25 @@ def groups_of(store: Any, kind: str, ref: str = "") -> Optional[List[str]]:
             if role["name"] in LOCKED_ROLES:
                 return None
             grants = [s for s in role.get("scopes") or [] if graphmem.is_memory_scope(s)]
-            return graphmem.groups_for_grants(store, grants)
+            return graphmem.groups_for_grants(store, grants, roles=_with_texts(store, role["name"]))
         if kind == "team":
             if not brainaccess.known(ref):
                 return []
-            return graphmem.groups_for_grants(store, [brainaccess.grant(ref)])
+            return graphmem.groups_for_grants(store, [brainaccess.grant(ref)], roles=_with_texts(store, ref))
         if kind == "chat":
-            return [graphmem.group_for(ref)] if ref else []
+            return [graphmem.group_for(ref)] + graphmem.chat_role_keys(store, ref) if ref else []
     except Exception as exc:  # noqa: BLE001 - an unresolved reader reads nothing
         graphmem._log_error("reader view", exc)
         return []
     return []
+
+
+def _with_texts(store: Any, role: str) -> List[str]:
+    """[role] when a kept text is shared with it now (its holders read that text: brainaccess.text_readable), else []:
+    a role that opens nothing still reads nothing. Raises on a store error (groups_of fails closed)."""
+    if not hasattr(store, "texts_shared_with") or not getattr(store, "saved_texts_available", True):
+        return []
+    return [role] if store.texts_shared_with([role]) else []
 
 
 def readers(store: Any) -> Dict[str, List[Dict[str, str]]]:

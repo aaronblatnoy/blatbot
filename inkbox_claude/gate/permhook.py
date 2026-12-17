@@ -371,7 +371,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
     if refusal:
         return "deny", refusal, "role"
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD and not owner_own(req, manager, from_owner):
-        # Letting a role use one of his saved texts: his own request only, never a schedule, a goal, a timer,
+        # Letting a role read a text he asked to keep: his own request only, never a schedule, a goal, a timer,
         # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
         from . import savedtexts
         return "deny", savedtexts.SHARE_REFUSAL, "commander_only"
@@ -496,7 +496,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
         # Always held for his yes on a card, in every chat and for every kind of run (askcard lays it out).
-        return "defer", f"Ask {_OWNER_FIRST} first: this lets a role use one of his saved texts.", "destructive"
+        return "defer", f"Ask {_OWNER_FIRST} first: this lets a role read a text he asked to keep word for word.", "destructive"
     from . import tgphoto
     if name == tgphoto.TOOL:
         # A group's photo is a change every member sees: his yes first, unless his own request just now named
@@ -654,8 +654,8 @@ def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: An
 
 
 def secret_readable(manager: Any, args: Dict[str, Any], owner_handle: Any, protected: Any) -> bool:
-    """Every key in this call comes from an item every recipient may read (gate/secretreaders.py): a saved text
-    shared with a role they hold, or a message their memory rule lets them read. The owner among them reads all."""
+    """Every key in this call comes from an item every recipient may read (gate/secretreaders.py): a text the owner
+    kept and shared with a role they hold, or a message their memory rule lets them read. The owner among them reads all."""
     from . import secretreaders
     from .jevagent import recipients_of
     store = getattr(manager, "store", None) if manager is not None else None

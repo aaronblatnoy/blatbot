@@ -517,56 +517,29 @@ class GateSession:
             is_group=knowledge.meta_is_group(meta), handles=self.handles())
 
     def saved_texts_block(self, query: str) -> str:
-        """The saved texts (gate/savedtexts.py) matching this turn's message, verbatim, for the
-        owner's private turns only: the same gate as his ledger (reads_all_tasks), so a group turn,
-        even with him speaking, and anyone else's chat never carries them. "" when none match. Any other turn
-        gets only the texts he shared with a role its reader holds (shared_texts_block)."""
+        """The texts the owner asked to keep word for word (gate/savedtexts.py) that this turn's message means, whole,
+        for this turn's reader: built from the episodes (gate/episodes.py) under the one rule for a kept text
+        (brainaccess.text_readable) with this turn's memory groups. The owner's private turns read every one; anyone
+        else only those shared with a role they hold (in a group chat: a role the chat is bound to). "" when none
+        match, and on any error (fails closed)."""
         if not str(query or "").strip():
             return ""
-        if not self.reads_all_tasks():
-            return self.shared_texts_block(query)
         try:
             from . import savedtexts
-            # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
-            # memory."), so his last few messages in this chat are matched along with it: the text he was
-            # just talking about stays in view.
-            recent = [str(r.get("text") or "")[:300] for r in self.m.store.history(self.record_id, limit=8)
-                      if r.get("kind") == "inbound"][-3:]
-            words = " ".join([str(query)] + [t for t in recent if t.strip() and t.strip() != str(query).strip()])
-            return savedtexts.recall_block(self.m.store, words)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[gate %s] saved texts unavailable: %s", self.chat_id, exc)
-            return ""
-
-    def shared_roles(self) -> List[str]:
-        """The roles whose shared saved texts this turn may be given (gate/savedtexts.py): in a direct chat, every
-        role the sender holds now (by hand or through a bound group chat, store.resolve_handles); in a group chat,
-        only the roles that chat itself is bound to, since everyone in it holds them and everyone in it reads the
-        reply. Any other group, an unknown sender or any error: none."""
-        from . import chatroles
-        from .store import role_names
-        if self.in_group():
-            chat = chatroles.norm_chat(self.chat_id) or chatroles.norm_chat(self.record_id)
-            if not chat:
-                return []
-            return sorted(role for role, rows in self.m.store.role_chat_bindings().items()
-                          if any(chatroles.norm_chat(b.get("chat")) == chat for b in rows))
-        handles = self.handles()
-        if not handles:
-            return []
-        return role_names(self.m.store.trust_for(handles).get("role"))
-
-    def shared_texts_block(self, query: str) -> str:
-        """The saved texts the owner shared with a role this turn's reader holds, matching the message, verbatim;
-        "" for everyone else and on any error (fails closed)."""
-        try:
-            roles = self.shared_roles()
-            if not roles:
+            groups = self.memory_groups()
+            words = str(query)
+            if groups is None:
+                # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
+                # memory."), so his last few messages in this chat are matched along with it: the text he was
+                # just talking about stays in view.
+                recent = [str(r.get("text") or "")[:300] for r in self.m.store.history(self.record_id, limit=8)
+                          if r.get("kind") == "inbound"][-3:]
+                words = " ".join([str(query)] + [t for t in recent if t.strip() and t.strip() != str(query).strip()])
+            elif not groups:
                 return ""
-            from . import savedtexts
-            return savedtexts.shared_block(self.m.store, roles, query)
+            return savedtexts.recall_block(self.m.store, words, groups)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[gate %s] shared saved texts unavailable: %s", self.chat_id, exc)
+            logger.warning("[gate %s] kept texts unavailable: %s", self.chat_id, type(exc).__name__)
             return ""
 
     def thread_key(self) -> str:
@@ -5150,7 +5123,7 @@ class GateSessionManager:
         return address
 
     def _secret_readable(self, target: str, text: str, meta: Dict[str, Any]) -> bool:
-        """Every key in this message comes from an item the recipient may already read (a saved text shared with
+        """Every key in this message comes from an item the recipient may already read (a kept text shared with
         a role they hold, a message their memory rule lets them read): it goes out whole (gate/secretreaders.py).
         A group chat reads what that chat may read. Any doubt: no."""
         from . import secretreaders

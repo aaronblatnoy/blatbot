@@ -497,8 +497,8 @@ _OWNER_UPPER = _OWNER_FIRST.upper()
 _SERVER_UPPER = _SERVER_NAME.upper()
 TOOL_PURPOSE: Dict[str, str] = {
     "mcp__host__rows_where": "COUNT OR FILTER ROWS of a result ALREADY GATHERED (a sheet read, a calendar list, search hits) by a text they contain, optionally within one column. Exact counts; the matching rows come back. Use it after a read, never instead of one.",
-    "mcp__host__memory_search": f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a graph of dated facts from every past conversation, any channel): who someone is, what they asked for, what was agreed, decided or done, and when. Use it to look back past the recent conversation. Read-only; not {_OWNER_FIRST}'s written notes and not live state. An exact wording {_OWNER_FIRST} asked to keep is in saved texts, not in these facts: find it with saved_text_find and quote it unchanged; when he says to save or remember an exact message or template, call saved_text_save with his words for the title.",
-    "mcp__host__memory_episodes": f"READ WHAT WAS SAID, WORD FOR WORD, from {_ASSISTANT_UPPER}'S LONG-TERM MEMORY: whole episodes (each message, each day of a team Telegram chat, each ledger email) with who, where and when; find by words, meaning, person, chat or date, or open one with the conversation around it. Use for 'what exactly did X say', to quote someone, or to read a conversation back; memory_search gives facts, this gives the words. Read-only.",
+    "mcp__host__memory_search": f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a graph of dated facts from every past conversation, any channel): who someone is, what they asked for, what was agreed, decided or done, and when. Use it to look back past the recent conversation. Read-only; not {_OWNER_FIRST}'s written notes and not live state. A text {_OWNER_FIRST} asked to keep word for word is an episode of its own (t-<number>): these facts only summarize it, so read it whole with memory_episodes and quote it unchanged; when he says to save or remember an exact message or template, call saved_text_save with his words for the title.",
+    "mcp__host__memory_episodes": f"READ WHAT WAS SAID, WORD FOR WORD, from {_ASSISTANT_UPPER}'S LONG-TERM MEMORY: whole episodes (each message, each day of a team Telegram chat, each ledger email, each text {_OWNER_FIRST} asked to keep word for word) with who, where and when; find by words, meaning, person, chat or date, or open one with the conversation around it. Use for 'what exactly did X say', to quote someone, or to read a conversation back; memory_search gives facts, this gives the words. Read-only.",
     "mcp__host__vault_search": f"SEARCH {_OWNER_UPPER}'S SECOND BRAIN (his Obsidian vault of notes) for notes containing every word of a query: what he has written down about a project, a person, a decision, a preference. Read-only.",
     "mcp__host__vault_read": "READ ONE VAULT NOTE IN FULL by the path vault_search or vault_list printed, or by title. Read-only.",
     "mcp__host__vault_list": f"LIST THE NOTES in {_OWNER_FIRST}'s vault, all or under one folder (Projects, Areas, Daily, Reference, Inbox, Archive). Read-only.",
@@ -584,7 +584,8 @@ BLATBOT_ADMIN_TOOLS: List[str] = [
     "mcp__host__admin_show_access",
 ]
 # The owner's other access tools offered under the same admin scope, named with what they act on: letting a role
-# use one of his saved texts (gate/savedtexts.py; always held for his yes, hosttools.OWN_CHANGES_ALWAYS_HELD).
+# read one of the texts he asked to keep word for word (gate/savedtexts.py; always held for his yes,
+# hosttools.OWN_CHANGES_ALWAYS_HELD).
 ADMIN_SCOPE_TOOLS: List[str] = ["mcp__host__saved_text_share"]
 
 _generated_tools_for = tools_for
@@ -646,7 +647,7 @@ _connections.apply()
 
 
 # Owner-only scopes whose tools are held to his own requests even if some scope list names them.
-OWNER_GATED_SCOPES = ("skills_read", "saved_texts_read", "saved_texts_write")
+OWNER_GATED_SCOPES = ("skills_read", "saved_texts_write")
 
 
 def owner_gated_tools() -> List[str]:

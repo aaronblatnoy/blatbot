@@ -1106,6 +1106,7 @@ class Store:
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
         brainaccess.set_bound_lookup(self.bound_chat_members)
         brainaccess.set_note_shares_lookup(self.note_shares)
+        brainaccess.set_text_shares_lookup(self.text_share_roles)
         from . import brainoverrides
         brainoverrides.set_person_chats_lookup(self.memory_chats_for_person)
         self.followups_available = True
@@ -1323,6 +1324,14 @@ class Store:
             # Saved texts: a failure here must not stop the gate taking messages.
             try:
                 self._db.executescript(SAVED_TEXTS_SCHEMA_PG if self._is_pg else SAVED_TEXTS_SCHEMA)
+                # graph_at: when the memory graph accepted the text as its episode text-<id> (gate/savedtexts.py);
+                # NULL until then, so `savedtexts graph-sync` writes exactly the ones it does not have yet.
+                if self._is_pg:
+                    self._db.execute("ALTER TABLE saved_texts ADD COLUMN IF NOT EXISTS graph_at DOUBLE PRECISION")
+                else:
+                    cols = {r["name"] for r in self._db.execute("PRAGMA table_info(saved_texts)")}
+                    if "graph_at" not in cols:
+                        self._db.execute("ALTER TABLE saved_texts ADD COLUMN graph_at REAL")
                 self._db.commit()
                 self.saved_texts_available = True
             except Exception as exc:
@@ -6372,9 +6381,11 @@ class Store:
     # ---- saved texts (gate/savedtexts.py): exact wording, never clipped or reformatted ----
 
     def _saved_row(self, r: Any) -> Dict[str, Any]:
+        graph_at = r["graph_at"] if "graph_at" in r.keys() else None
         return {"id": int(r["id"]), "title": r["title"], "text": r["text"],
                 "created_at": float(r["created_at"]), "updated_at": float(r["updated_at"]),
-                "retired_at": None if r["retired_at"] is None else float(r["retired_at"])}
+                "retired_at": None if r["retired_at"] is None else float(r["retired_at"]),
+                "graph_at": None if graph_at is None else float(graph_at)}
 
     def save_text(self, title: str, text: str, now: Optional[float] = None) -> Dict[str, Any]:
         """Keep `text` exactly as given under `title`. The same title (spacing and case aside) already
@@ -6384,9 +6395,9 @@ class Store:
         title = " ".join(str(title or "").split())
         text = str(text if text is not None else "")
         if not title:
-            raise ValueError("a saved text needs a title")
+            raise ValueError("a kept text needs a title")
         if not text.strip():
-            raise ValueError("a saved text needs text")
+            raise ValueError("a kept text needs words")
         now = time.time() if now is None else float(now)
         key = _saved_title_key(title)
         with self._lock:
@@ -6411,7 +6422,8 @@ class Store:
                 self._db.rollback()
                 raise
         return {"id": new_id, "title": title, "text": text, "created_at": now, "updated_at": now,
-                "retired_at": None, "replaced_id": int(live[-1]["id"]) if live else None, "unchanged": False}
+                "retired_at": None, "graph_at": None, "replaced_id": int(live[-1]["id"]) if live else None,
+                "unchanged": False}
 
     def list_texts(self, include_retired: bool = False) -> List[Dict[str, Any]]:
         sql = "SELECT * FROM saved_texts" + ("" if include_retired else " WHERE retired_at IS NULL")
@@ -6485,9 +6497,9 @@ class Store:
             try:
                 row = self._db.execute("SELECT retired_at FROM saved_texts WHERE id=?", (int(text_id),)).fetchone()
                 if row is None:
-                    raise ValueError(f"no saved text {int(text_id)}")
+                    raise ValueError(f"no kept text t-{int(text_id)}")
                 if share and row["retired_at"] is not None:
-                    raise ValueError("that saved text was replaced; a retired text is shared with nobody")
+                    raise ValueError("that text was replaced by a newer wording; a retired text is shared with nobody")
                 changed = self._set_share_locked(int(text_id), role, bool(share), by, now)
                 aid = self._share_audit("share" if share else "take back", int(text_id), role, by, now) \
                     if changed else None
@@ -6507,6 +6519,35 @@ class Store:
         for r in rows:
             out.setdefault(int(r["text_id"]), []).append(r["role"])
         return out
+
+    def text_share_roles(self, text_id: int) -> List[str]:
+        """The roles one live kept text is shared with now; [] for a retired or unknown one (brainaccess.text_readable)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT s.role FROM saved_text_shares s JOIN saved_texts t ON t.id = s.text_id "
+                "WHERE s.text_id=? AND t.retired_at IS NULL ORDER BY s.role", (int(text_id),)).fetchall()
+        return [r["role"] for r in rows]
+
+    def text_share_rows(self, text_id: int) -> List[Dict[str, Any]]:
+        """One live kept text's shares: role, when and who asked (the owner's view of the episode)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT s.role, s.shared_at, s.asked_by FROM saved_text_shares s JOIN saved_texts t ON t.id = s.text_id "
+                "WHERE s.text_id=? AND t.retired_at IS NULL ORDER BY s.shared_at, s.role", (int(text_id),)).fetchall()
+        return [{"role": r["role"], "shared_at": float(r["shared_at"]), "asked_by": r["asked_by"]} for r in rows]
+
+    def texts_not_in_graph(self) -> List[Dict[str, Any]]:
+        """The live kept texts the memory graph has not accepted yet, oldest first (savedtexts.graph_sync)."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM saved_texts WHERE retired_at IS NULL AND graph_at IS NULL "
+                                    "ORDER BY created_at, id").fetchall()
+        return [self._saved_row(r) for r in rows]
+
+    def mark_text_in_graph(self, text_id: int, now: Optional[float] = None) -> None:
+        with self._lock:
+            self._db.execute("UPDATE saved_texts SET graph_at=? WHERE id=?",
+                             (time.time() if now is None else float(now), int(text_id)))
+            self._db.commit()
 
     def texts_shared_with(self, roles: List[str]) -> List[Dict[str, Any]]:
         """The live saved texts shared with any of these roles, newest first."""
@@ -6550,7 +6591,7 @@ class Store:
                 if back_on:
                     live = self._db.execute("SELECT retired_at FROM saved_texts WHERE id=?", (text_id,)).fetchone()
                     if live is None or live["retired_at"] is not None:
-                        raise ValueError("that saved text was replaced; a retired text is shared with nobody")
+                        raise ValueError("that text was replaced by a newer wording; a retired text is shared with nobody")
                 self._set_share_locked(text_id, role, back_on, by, now)
                 aid = self._share_audit("undo", text_id, role, by, now, undoes=int(audit_id))
                 self._db.execute("UPDATE saved_text_share_audit SET undone_by=? WHERE id=?", (aid, int(audit_id)))
