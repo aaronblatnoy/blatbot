@@ -40,7 +40,10 @@ def note(summary, nid="not_Aa11b", title="Supplier sync"):
 
 MINE = ("Quick sync about the quote.\n\n## Next steps\n- Sam: send the revised quote to Theo\n"
         "- Priya books the site visit\n- Theo will confirm the delivery date")
-THEIRS = "Quick sync about the quote.\n\n## Next steps\n- Priya books the site visit\n- Theo will confirm the delivery date"
+THEIRS = ("Quick sync about the quote.\n\n## Next steps\n- Priya to book the site visit\n"
+          "- Confirm the delivery date with the vendor (Theo, Priya)")
+UNNAMED = ("Quick sync about the quote.\n\n## Next steps\n- Priya to book the site visit\n"
+           "- Send five sample files to Sam\n- Draft the summary memo")
 
 
 # -- which next-step lines are his ---------------------------------------------------------------------------------
@@ -51,7 +54,10 @@ THEIRS = "Quick sync about the quote.\n\n## Next steps\n- Priya books the site v
     "Sam Owner: send the revised quote", "Sam Owner to send the revised quote",
     "You to confirm the date", "you will confirm the date", "You: confirm the date",
     "Confirm the date (owner: Sam)", "Confirm the date (Owner: Sam Owner)", "Confirm the date with Theo @Sam",
-    "@sam please confirm the date"])
+    "@sam please confirm the date",
+    "Send the revised quote to the vendor (Sam)", "Send the quote (Sam, Priya)", "Send the quote (Priya & Sam)",
+    "Send the quote (Priya and Sam).", "Send the quote (Priya + Sam)  ", "Send the quote (Theo/Sam)",
+    "Send the quote (Sam Owner)", "Send the quote (sam)"])
 def test_a_line_that_names_him_as_the_one_to_act_is_his(line):
     assert meetingnotes.own_steps([line], FIRST, FULL) == [line]
 
@@ -60,9 +66,26 @@ def test_a_line_that_names_him_as_the_one_to_act_is_his(line):
     "Priya to send the revised quote", "Theo will confirm the delivery date", "Priya: ask Sam for the quote",
     "Ask Sam to send the quote", "Priya to send Sam the quote", "Samantha to send the quote", "Sam-Lee to send the quote",
     "Young to send the quote", "Send the quote to you", "Confirm the date (owner: Priya)",
-    "Mail theo@sam.example the quote", "Someone to follow up"])
+    "Mail theo@sam.example the quote", "Someone to follow up", "Send five sample files to Sam",
+    "Send the quote (Priya)", "Send the quote (Priya, Theo)", "Send the quote to Sam.", "Send the quote (Samantha)",
+    "Send the quote (Sam) to Priya"])
 def test_a_line_for_other_people_or_that_only_mentions_him_is_not(line):
     assert meetingnotes.own_steps([line], FIRST, FULL) == []
+
+
+@pytest.mark.parametrize("line", [
+    "Send the quote (Priya)", "Send the quote (Priya, Theo Brandt)", "Send the quote (Priya & Theo).",
+    "Priya: ask Sam", "Priya to book it", "Theo will confirm the date", "Priya - book it", "Confirm (owner: Priya)"])
+def test_a_line_that_names_only_other_people_as_the_doers_is_explicitly_someone_elses(line):
+    assert meetingnotes.is_someone_elses(line, FIRST, FULL) and not meetingnotes.is_his(line, FIRST, FULL)
+
+
+@pytest.mark.parametrize("line", [
+    "Send five sample files to Sam", "Send the quote (Sam, Priya)", "Draft the memo", "Add to the data room",
+    "Send the deck (Friday)", "Send the quote (TBD)", "Someone to follow up", "Send the quote (Sam Okafor)",
+    "Send the quote to Priya", "You to confirm"])
+def test_a_line_that_names_nobody_or_could_be_his_is_not_explicitly_someone_elses(line):
+    assert not meetingnotes.is_someone_elses(line, FIRST, FULL)
 
 
 def test_his_lines_keep_their_order_and_the_others_are_dropped():
@@ -78,10 +101,12 @@ def test_with_no_name_known_only_you_names_him():
 # -- the fact, on both paths ----------------------------------------------------------------------------------------
 
 def deal_item(summary, nid="n-100"):
-    steps = meetingnotes.next_steps(summary)
+    marked = meetingnotes.next_step_lines(summary)
+    steps = [t for t, _ in marked]
     return {"key": f"deal_meetings:{nid}:aaaa", "title": "Larkspur call", "when": "2026-12-16T18:00:00Z",
             "subject": "Larkspur call (Project Larkspur)", "gist": "Discussed the quote.",
-            "attendees": ["Priya Nand", "Theo Brandt"], "next_steps": steps, "held_at": 1_797_500_000.0}
+            "attendees": ["Priya Nand", "Theo Brandt"], "next_steps": steps,
+            "next_steps_detail": [d for _, d in marked], "held_at": 1_797_500_000.0}
 
 
 def deal_facts(m, summary):
@@ -102,6 +127,7 @@ def test_both_paths_carry_the_next_steps_and_the_ones_that_are_his(tmp_path, mon
         assert facts["next_steps"] == ["Sam: send the revised quote to Theo", "Priya books the site visit",
                                        "Theo will confirm the delivery date"]
         assert facts["own_next_steps"] == ["Sam: send the revised quote to Theo"]
+        assert facts["unassigned_next_steps"] == ["Priya books the site visit"]      # names nobody as the doer
         assert facts["asks_owner_directly"] is True
 
 
@@ -110,19 +136,46 @@ def test_a_note_with_next_steps_none_of_which_is_his_has_an_empty_list_and_asks_
     for facts in (deal_facts(m, THEIRS), stored_facts(m, THEIRS)):
         assert len(facts["next_steps"]) == 2
         assert facts["own_next_steps"] == [] and facts["asks_owner_directly"] is False
+        assert facts["unassigned_next_steps"] == []                          # both are explicitly someone else's
+
+
+def test_a_receiver_at_the_end_of_a_line_is_not_the_doer(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    for facts in (deal_facts(m, UNNAMED), stored_facts(m, UNNAMED)):
+        assert facts["own_next_steps"] == [] and facts["asks_owner_directly"] is False
+        assert facts["unassigned_next_steps"] == ["Send five sample files to Sam", "Draft the summary memo"]
+
+
+DETAILED = ("Notes.\n\n## Next steps\n- Send the revised quote to the vendor (Sam)\nInclude the discount tiers.\n"
+            "Cc the finance lead.\n- Book the site visit (Priya)\nAsk for the Monday slot.\n- Draft the memo\nKeep it short.")
+
+
+def test_a_detail_line_travels_with_its_step_and_is_never_counted_on_its_own(tmp_path, monkeypatch):
+    marked = meetingnotes.next_step_lines(DETAILED)
+    assert [d for _, d in marked] == [False, True, True, False, True, False, True]
+    assert meetingnotes.next_steps(DETAILED)[1] == "Include the discount tiers."
+    m, _ = _manager(tmp_path, monkeypatch)
+    for facts in (deal_facts(m, DETAILED), stored_facts(m, DETAILED)):
+        assert facts["own_next_steps"] == ["Send the revised quote to the vendor (Sam)", "Include the discount tiers.",
+                                           "Cc the finance lead."]
+        assert facts["unassigned_next_steps"] == ["Draft the memo", "Keep it short."]
+        assert facts["asks_owner_directly"] is True
+    # a section with no bullets has one step per line
+    assert [d for _, d in meetingnotes.next_step_lines("## Next steps\nCall Dana\nSend deck")] == [False, False]
 
 
 def test_a_note_without_a_next_steps_section_has_empty_lists_on_both_paths(tmp_path, monkeypatch):
     m, _ = _manager(tmp_path, monkeypatch)
     for facts in (deal_facts(m, "Quick sync only"), stored_facts(m, "Quick sync only")):
         assert facts["next_steps"] == [] and facts["own_next_steps"] == [] and facts["asks_owner_directly"] is False
+        assert facts["unassigned_next_steps"] == []
 
 
 def test_the_stored_path_reads_the_section_with_the_one_function_the_deal_path_uses(tmp_path, monkeypatch):
     m, _ = _manager(tmp_path, monkeypatch)
     seen = []
-    real = meetingnotes.next_steps
-    monkeypatch.setattr(meetingnotes, "next_steps", lambda text: seen.append(text) or real(text))
+    real = meetingnotes.next_step_lines
+    monkeypatch.setattr(meetingnotes, "next_step_lines", lambda text: seen.append(text) or real(text))
     stored_facts(m, MINE)
     assert seen and "Sam: send the revised quote to Theo" in seen[0]
     seen.clear()                      # and the deal-team path reads it with the same function
@@ -137,6 +190,7 @@ def test_a_note_that_was_never_stored_has_no_work_of_his(tmp_path, monkeypatch):
     it = _meeting_item(note(MINE, nid="not_absent2"))
     facts = sg.item_facts(m.store, "meetings", it, ref=sg.item_key("meetings", it))
     assert facts["own_next_steps"] == [] and facts["asks_owner_directly"] is False
+    assert facts["unassigned_next_steps"] == []
 
 
 # -- the decision reads them, and code holds the line --------------------------------------------------------------
@@ -155,6 +209,7 @@ def test_the_facts_reach_the_decision_prompt(tmp_path, monkeypatch):
     shown = prompt_body(model.calls[0][1])["items"][0]["facts"]
     assert shown["next_steps"] == facts["next_steps"] and shown["own_next_steps"] == ["Sam: send the revised quote to Theo"]
     assert shown["attendees"] == ["Priya Nand", "Theo Brandt"]
+    assert shown["unassigned_next_steps"] == ["Priya books the site visit"]
 
 
 def test_the_guidance_holds_both_rules():
@@ -163,10 +218,12 @@ def test_the_guidance_holds_both_rules():
     assert "the only card is for work he himself has to do that comes out of the meeting" in arrive.SYSTEM
     assert "(the item's own_next_steps)" in arrive.SYSTEM
     assert "Never offer to file, summarise, share or record the note" in arrive.SYSTEM
+    assert "a next step that names nobody (unassigned_next_steps) may be his" in arrive.SYSTEM
+    assert "say in why which step you took as his" in arrive.SYSTEM
 
 
 @pytest.mark.parametrize("path", ["deal_meetings", "meetings"])
-def test_a_card_for_a_note_with_nothing_of_his_is_recorded_as_nothing_and_no_work_is_prepared(tmp_path, monkeypatch, path):
+def test_a_card_for_a_note_whose_every_step_is_someone_elses_is_nothing_and_no_work_is_prepared(tmp_path, monkeypatch, path):
     m, channel = _manager(tmp_path, monkeypatch)
     if path == "meetings":
         facts, it = stored_facts(m, THEIRS), _meeting_item(note(THEIRS))
@@ -188,24 +245,32 @@ def test_a_card_for_a_note_with_nothing_of_his_is_recorded_as_nothing_and_no_wor
 
 
 @pytest.mark.parametrize("path", ["deal_meetings", "meetings"])
-def test_a_card_for_a_note_with_a_next_step_of_his_stands(tmp_path, monkeypatch, path):
+@pytest.mark.parametrize("summary", [MINE, UNNAMED, "Quick sync only"])
+def test_the_model_decision_stands_for_a_note_with_a_step_of_his_a_step_naming_nobody_or_no_section(
+        tmp_path, monkeypatch, path, summary):
     m, _ = _manager(tmp_path, monkeypatch)
     if path == "meetings":
-        facts, it = stored_facts(m, MINE), _meeting_item(note(MINE))
+        facts, it = stored_facts(m, summary), _meeting_item(note(summary))
     else:
-        facts, it = deal_facts(m, MINE), deal_item(MINE)
+        facts, it = deal_facts(m, summary), deal_item(summary)
     model = Model(answer([decision(it["key"], "card", offer=OFFER, todo="owner", why="he said he would send it")]))
     d = _decide(m, facts, path, it, model)
     assert d["outcome"] == "card" and d["todo"] == "owner" and d["offer"]["title"] == "Send the revised quote"
 
 
-def test_the_rule_does_not_touch_other_sources_or_notes_that_ask_him_directly(tmp_path, monkeypatch):
-    m, _ = _manager(tmp_path, monkeypatch)
-    assert not arrive.note_without_his_work("mail", {"source": "mail", "own_next_steps": []})
-    assert arrive.note_without_his_work("meetings", {"source": "meetings"})
-    assert not arrive.note_without_his_work("meetings", {"source": "meetings", "asks_owner_directly": True})
-    assert not arrive.note_without_his_work("meetings", {"source": "meetings", "own_next_steps": ["You to call Theo"]})
-    facts = stored_facts(m, THEIRS)
+def test_the_rule_needs_evidence_and_does_not_touch_other_sources_or_direct_asks(tmp_path, monkeypatch):
+    other = {"source": "meetings", "next_steps": ["Priya to book it"], "own_next_steps": [], "unassigned_next_steps": []}
+    assert arrive.note_without_his_work("meetings", other)
+    assert arrive.note_without_his_work("deal_meetings", {**other, "source": "deal_meetings"})
+    assert not arrive.note_without_his_work("mail", {**other, "source": "mail"})
+    assert not arrive.note_without_his_work("meetings", {**other, "asks_owner_directly": True})
+    assert not arrive.note_without_his_work("meetings", {**other, "own_next_steps": ["You to call Theo"]})
+    assert not arrive.note_without_his_work("meetings", {**other, "unassigned_next_steps": ["Draft the memo"]})
+    assert not arrive.note_without_his_work("meetings", {**other, "next_steps": []})        # no section: no evidence
+    assert not arrive.note_without_his_work("meetings", {"source": "meetings"})
+    gone = {k: v for k, v in other.items() if k != "unassigned_next_steps"}                   # an older event
+    assert not arrive.note_without_his_work("meetings", gone)
+    facts = stored_facts(m := _manager(tmp_path, monkeypatch)[0], THEIRS)
     it = _meeting_item(note(THEIRS))
     model = Model(answer([decision(it["key"], "info", why="worth knowing")]))
     assert _decide(m, facts, "meetings", it, model)["outcome"] == "info"      # only a card is held back

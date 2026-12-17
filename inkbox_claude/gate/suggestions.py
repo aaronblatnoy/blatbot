@@ -1164,17 +1164,21 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
     own: List[str] = []
     if is_note:
         # A meeting note, from either path: the lines of its next-steps section (found by code, the same function
-        # for both) and the ones among them that are his to do (own_next_steps).
+        # for both), the ones among them that are his to do (own_next_steps) and the ones that name nobody as the
+        # doer (unassigned_next_steps); a line of detail travels with the step above it.
         from inkbox_claude import instance
         if note:                         # his own note, stored: its summary (and his notes), as it was written
-            raw = meetingnotes.next_steps("\n\n".join(str(note.get(k) or "") for k in ("summary", "private_notes")))
+            marked = meetingnotes.next_step_lines("\n\n".join(str(note.get(k) or "") for k in ("summary", "private_notes")))
         else:                            # filed in the deal-team application (feedspecs deal_meetings)
-            raw = steps_given or []
+            flags = item.get("next_steps_detail") if isinstance(item.get("next_steps_detail"), list) else []
+            marked = [(str(x), bool(flags[n]) if n < len(flags) else False) for n, x in enumerate(steps_given or [])]
             if steps_given is not None:  # who attended, and whether the same meeting is already stored from his own notes
                 meeting.update({"attendees": _attendees(item.get("attendees")), **stored_twin(store, item)})
-        steps = [ownertext.one_line(ownertext.scrub(str(x)), 200) for x in raw if str(x).strip()][:12]
-        own = meetingnotes.own_steps(steps, _OWNER_FIRST, instance.OWNER_NAME)
-        meeting.update({"next_steps": steps, "own_next_steps": own})
+        cleaned = [(ownertext.one_line(ownertext.scrub(t), 200), d) for t, d in marked if t.strip()][:12]
+        steps, details = [t for t, _ in cleaned], [d for _, d in cleaned]
+        own = meetingnotes.own_steps(steps, _OWNER_FIRST, instance.OWNER_NAME, details)
+        meeting.update({"next_steps": steps, "own_next_steps": own,
+                        "unassigned_next_steps": meetingnotes.unassigned_steps(steps, _OWNER_FIRST, instance.OWNER_NAME, details)})
     if item.get("direct") is True:
         direct = True                    # a source whose every item is assigned to him or waits on him (feedspecs)
     elif is_note:

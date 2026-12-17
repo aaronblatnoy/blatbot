@@ -36,7 +36,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -506,17 +506,20 @@ def _plain(words: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", str(words or "").lower()).split())
 
 
-def next_steps(text: str) -> List[str]:
-    """The lines of a note's next-steps section: under a heading (or a line that is all bold) reading, ignoring
-    case and punctuation, next steps, action items, actions, follow ups, follow-ups, to dos or todos; its list
-    items or lines up to the next heading or a blank-line gap (blank lines straight under the heading are
-    skipped); at most 12 lines of at most 200 characters. No such section: []."""
+def next_step_lines(text: str) -> List[Tuple[str, bool]]:
+    """The lines of a note's next-steps section, each with whether it is a detail line: under a heading (or a line
+    that is all bold) reading, ignoring case and punctuation, next steps, action items, actions, follow ups,
+    follow-ups, to dos or todos; its list items or lines up to the next heading or a blank-line gap (blank lines
+    straight under the heading are skipped); at most 12 lines of at most 200 characters. When the section has
+    bulleted lines, a line without a bullet that follows another line is the detail of the step above it (a step is
+    often a bullet line and a plain line of detail under it); a section with no bullets has one step per line.
+    No such section: []."""
     lines = str(text or "").splitlines()
     for i, line in enumerate(lines):
         head = _heading_text(line) or (line.strip().rstrip(":") if line.strip().endswith(":") else "")
         if _plain(head) not in NEXT_HEADINGS:
             continue
-        out: List[str] = []
+        out: List[Tuple[str, bool]] = []
         for nxt in lines[i + 1:]:
             if not nxt.strip():
                 if out:
@@ -527,29 +530,124 @@ def next_steps(text: str) -> List[str]:
             item = _BULLET.sub("", nxt).strip()
             item = re.sub(r"\s+", " ", item.replace("**", "").replace("__", ""))
             if item:
-                out.append(item[:NEXT_MAX_CHARS])
+                out.append((item[:NEXT_MAX_CHARS], bool(_BULLET.match(nxt))))
             if len(out) >= NEXT_MAX_LINES:
                 break
-        return out
+        bulleted = any(b for _, b in out)
+        return [(t, bulleted and not b and n > 0) for n, (t, b) in enumerate(out)]
     return []
 
 
-def own_steps(lines: List[str], first: str = "", full: str = "") -> List[str]:
-    """The next-step lines that are his to do, in their order. A line is his when it names him as the one to act,
-    ignoring case: it starts with his first name or full name followed by a colon, a dash, " to " or " will ", or
-    it starts with "you " or "You:", or it holds "(owner: <his first or full name>)" or "@<his first name>". A name
-    anywhere else in a line (a step for someone else that mentions him) does not make it his."""
-    names = sorted({w.strip() for w in (first, full) if w and w.strip().lower() not in ("the owner", "")},
-                   key=len, reverse=True)
+def next_steps(text: str) -> List[str]:
+    """The lines of a note's next-steps section (next_step_lines, without the detail marks)."""
+    return [t for t, _ in next_step_lines(text)]
+
+
+# -- whose a next step is ----------------------------------------------------------------------------------------
+# A step names who does it in one of three ways: it starts with a name ("Priya: ...", "Priya to ...", "Priya will
+# ..."), it ends with a parenthetical of names ("... (Sam)", "(Sam, Priya)", "(Priya & Sam)"), or it holds
+# "(owner: <name>)" or "@<name>". A bare name anywhere else ("Send the files to Sam") is the receiver, not the doer.
+_NOT_NAMES = frozenset("""
+monday tuesday wednesday thursday friday saturday sunday january february march april may june july august
+september october november december today tomorrow tbd asap eod eow optional urgent draft done high low medium
+note notes next action actions todo todos owner owners deadline due blocked pending open context update updates
+question questions decision decisions risk risks follow followup someone somebody anyone everyone everybody team
+all both we i he she they it who this that these those the a an and or but if when then also still
+send share add check review confirm schedule set book get make prepare draft call email ping move put sync
+submit follow reach ask find look talk meet discuss circulate update create build write finalize finalise
+approve sign collect gather arrange organize organise plan provide request resend revise fix test list log
+""".split())
+_PAREN_END = re.compile(r"\(([^()]*)\)[\s.]*$")
+_PAREN_SPLIT = re.compile(r"\s*(?:,|&|\+|/|\band\b)\s*", re.I)
+_NAME_TOKEN = re.compile(r"^[A-Z][A-Za-z'\u2019.\-]*(?: [A-Z][A-Za-z'\u2019.\-]*){0,2}$")
+_LEAD_NAME = re.compile(r"^(?P<n>[A-Z][A-Za-z'\u2019\-]*(?: [A-Z][A-Za-z'\u2019\-]*){0,2})"
+                        r"(?:\s*:|\s+[-\u2013\u2014]\s|\s+to\s|\s+will\s)")
+
+
+def _his_names(first: str, full: str) -> List[str]:
+    return sorted({w.strip() for w in (first, full) if w and w.strip().lower() not in ("the owner", "")},
+                  key=len, reverse=True)
+
+
+def _paren_names(line: str) -> List[str]:
+    """The tokens of a parenthetical that ends the line ("(Sam, Priya)", "(owner: Sam)"), else []."""
+    m = _PAREN_END.search(str(line).strip())
+    if not m:
+        return []
+    inner = re.sub(r"^\s*owner\s*:\s*", "", m.group(1), flags=re.I)
+    return [t.strip() for t in _PAREN_SPLIT.split(inner) if t.strip()]
+
+
+def _looks_like_name(token: str) -> bool:
+    words = token.split()
+    return (bool(_NAME_TOKEN.match(token)) and not (len(token) > 1 and token.isupper())
+            and words[0].lower() not in _NOT_NAMES)
+
+
+def _could_be_him(name: str, first: str, full: str) -> bool:
+    low = name.lower().strip()
+    mine = [n.lower() for n in _his_names(first, full)]
+    return low in mine or (bool(first) and first.strip().lower() not in ("the owner", "")
+                           and low.split()[0] == first.strip().lower())
+
+
+def is_his(line: str, first: str = "", full: str = "") -> bool:
+    """Whether a next-step line names him as the one to act, ignoring case: it starts with his first or full name
+    followed by a colon, a dash, " to " or " will "; or it starts with "you " or "You:"; or it ends with a
+    parenthetical that names him (his first or full name, alone or among names separated by commas, "and", "&", "+"
+    or "/": "(Sam)", "(Sam, Priya)", "(Priya & Sam)"; a trailing period or spaces after the ")" are fine); or it
+    holds "(owner: <his name>)" or "@<his first name>". A bare name at the end of a line is the receiver, not the
+    doer, and a name elsewhere in a line does not make it his."""
+    names = _his_names(first, full)
     pat = "|".join(re.escape(n) for n in names)
     rules = [r"^you(?:\s|:)"]
     if names:
-        rules.append(rf"^(?:{pat})(?:\s*:|\s+[-–—]\s|\s*[–—]|\s+to\s|\s+will\s)")
+        rules.append(rf"^(?:{pat})(?:\s*:|\s+[-\u2013\u2014]\s|\s*[\u2013\u2014]|\s+to\s|\s+will\s)")
         rules.append(rf"\(\s*owner\s*:\s*(?:{pat})\s*\)")
     if first and first.strip().lower() not in ("the owner", ""):
         rules.append(rf"(?<![A-Za-z0-9._%+-])@{re.escape(first.strip())}(?![A-Za-z0-9_]|\.[A-Za-z])")
-    rx = re.compile("|".join(f"(?:{r})" for r in rules), re.I)
-    return [str(line) for line in lines or [] if rx.search(str(line).strip())]
+    text = str(line).strip()
+    if re.search("|".join(f"(?:{r})" for r in rules), text, re.I):
+        return True
+    mine = {n.lower() for n in names}
+    return any(t.lower() in mine for t in _paren_names(text))
+
+
+def is_someone_elses(line: str, first: str = "", full: str = "") -> bool:
+    """Whether a next-step line is explicitly someone else's: it ends with a parenthetical of names none of which
+    is, or could be, his, or it starts with another person's name (a capitalised name that is not a common verb or
+    label) followed by a colon, a dash, " to " or " will ". A line that is his is never someone else's."""
+    text = str(line).strip()
+    if is_his(text, first, full):
+        return False
+    tokens = _paren_names(text)
+    if tokens and all(_looks_like_name(t) and not _could_be_him(t, first, full) for t in tokens):
+        return True
+    m = _LEAD_NAME.match(text)
+    return bool(m and _looks_like_name(m.group("n")) and not _could_be_him(m.group("n"), first, full))
+
+
+def _roles(lines: List[str], details: Optional[List[bool]], first: str, full: str) -> List[str]:
+    """Each line's role: "his", "other" or "none" (names nobody); a detail line has the role of the step above it."""
+    out: List[str] = []
+    for n, line in enumerate(lines or []):
+        if details and n < len(details) and details[n] and out:
+            out.append(out[-1])
+        else:
+            out.append("his" if is_his(line, first, full) else
+                       "other" if is_someone_elses(line, first, full) else "none")
+    return out
+
+
+def own_steps(lines: List[str], first: str = "", full: str = "", details: Optional[List[bool]] = None) -> List[str]:
+    """The next-step lines that are his to do, in their order (is_his); a detail line that follows a step of his
+    (`details`: which lines are details) is carried with it."""
+    return [str(l) for l, r in zip(lines or [], _roles(lines, details, first, full)) if r == "his"]
+
+
+def unassigned_steps(lines: List[str], first: str = "", full: str = "", details: Optional[List[bool]] = None) -> List[str]:
+    """The steps that name nobody as the doer (neither his nor explicitly someone else's), with their detail lines."""
+    return [str(l) for l, r in zip(lines or [], _roles(lines, details, first, full)) if r == "none"]
 
 
 def is_note_source(source: str) -> bool:

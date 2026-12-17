@@ -115,7 +115,9 @@ SYSTEM = (
     "A meeting note: the only card is for work he himself has to do that comes out of the meeting: a next step that "
     "is his (the item's own_next_steps), something he said he would do, a follow-up he owes someone. The offer names "
     "that work, its plan lists each of his next steps and what you will prepare for it, and its to-do is his. Next "
-    "steps that belong to other people are not his work. When nothing in the note is his to do, the outcome is "
+    "steps that belong to other people are not his work; a next step that names nobody (unassigned_next_steps) may "
+    "be his when he recorded the note or it follows from what he said he would do: say in why which step you took "
+    "as his. When nothing in the note is his to do, the outcome is "
     "nothing: the note is already kept in memory. Never offer to file, summarise, share or record the note.\n\n"
     "THE READING RULES (act = card with prepare true, tell = info or an offer, skip = nothing):\n"
     + prepare.SYSTEM + "\n\n"
@@ -558,11 +560,15 @@ NOTE_NOTHING_WHY = "a meeting note with nothing for him to do"
 
 
 def note_without_his_work(source: str, facts: Dict[str, Any]) -> bool:
-    """A meeting note whose facts show no work of his: none of its next steps is his (own_next_steps is empty) and
-    no direct ask of him (asks_owner_directly). Such a note is recorded as nothing, whatever the model answered."""
+    """A meeting note that shows evidence none of it is his: no direct ask of him (asks_owner_directly), none of its
+    next steps is his (own_next_steps is empty), it has next steps, and every one of them is explicitly someone
+    else's (unassigned_next_steps, the steps that name nobody, is empty). A note with a step that names nobody, or
+    with no next-steps section at all, is the model's to decide. A fact the event was written without (an event
+    from before unassigned_next_steps) never counts as evidence."""
     from . import meetingnotes
-    return (meetingnotes.is_note_source(str(facts.get("source") or source)) and not facts.get("own_next_steps")
-            and not facts.get("asks_owner_directly"))
+    return (meetingnotes.is_note_source(str(facts.get("source") or source)) and not facts.get("asks_owner_directly")
+            and not facts.get("own_next_steps") and bool(facts.get("next_steps"))
+            and isinstance(facts.get("unassigned_next_steps"), list) and not facts["unassigned_next_steps"])
 
 
 async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,

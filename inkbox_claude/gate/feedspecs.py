@@ -592,11 +592,13 @@ def meeting_items(day_answers: list, notes_of: dict, now: float) -> list:
                 updated = text(pick(note, ("updated_at", "modified_at", "created_at")))
                 filed = " ".join(text(pick(entry, ("deal.name", "mandate.name", "company.name", "company"))
                                       or pick(ev, ("deal.name",))).split())
-                steps = meetingnotes.next_steps(body)
+                marked = meetingnotes.next_step_lines(body)
+                steps = [t for t, _ in marked]
                 it = feeds.item(f"deal_meetings:{nid}:{feeds.digest([body, updated])[:16]}", title,
                                 text(ev.get("start")), "; ".join(t for t in (filed, ", ".join(attendees[:5])) if t))
                 it.update({"subject": f"{title} ({filed})" if filed else title, "gist": " ".join(body.split())[:_CLIP_SAYS],
-                           "attendees": attendees, "next_steps": steps, "held_at": held})
+                           "attendees": attendees, "next_steps": steps,
+                           "next_steps_detail": [d for _, d in marked], "held_at": held})
                 out.append(it)
     return out
 
