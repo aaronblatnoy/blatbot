@@ -136,38 +136,38 @@ def email_of(row: Dict[str, Any]) -> Dict[str, Any]:
     mailbox = _first(row, _MAILBOX_KEYS)
     if isinstance(mailbox, dict):
         mailbox = mailbox.get("name") or mailbox.get("display_name") or mailbox.get("email") or ""
-    return {"from": _who(sender[:1]), "from_name": sender[0][0] if sender else "",
+    return {"from_people": [list(p) for p in sender[:1]], "from": _who(sender[:1]), "from_name": sender[0][0] if sender else "",
             "from_address": sender[0][1] if sender else "",
             "to": _people(_first(row, _TO_KEYS)), "cc": _people(_first(row, _CC_KEYS)),
             "date": str(_first(row, _DATE_KEYS) or ""), "subject": " ".join(str(_first(row, _SUBJECT_KEYS) or "").split()),
             "body": _body(row), "mailbox": " ".join(str(mailbox or "").split())}
 
 
+def card_message(msg: Dict[str, Any]) -> Dict[str, Any]:
+    """A message read by code (email_of) as the fields a card lays out (gate/emailcard.py), never parsed from prose."""
+    from . import emailcard
+    return emailcard.message(frm=msg.get("from_people") or msg.get("from"), to=[list(p) for p in msg.get("to") or []],
+                             cc=[list(p) for p in msg.get("cc") or []], date=msg.get("date"),
+                             subject=msg.get("subject"), body=msg.get("body"))
+
+
 def email_text(msg: Dict[str, Any], earlier: Optional[List[Dict[str, Any]]] = None) -> str:
-    """An email as it is attached: its header lines, the full body, then the earlier messages of the thread, newest
-    first, within ORIGINAL_MAX."""
-    def one(m: Dict[str, Any]) -> str:
-        lines = [f"From: {m.get('from') or 'unknown'}"]
-        if m.get("to"):
-            lines.append("To: " + _who(m["to"]))
-        if m.get("cc"):
-            lines.append("Cc: " + _who(m["cc"]))
-        if m.get("date"):
-            lines.append(f"Date: {m['date']}")
-        if m.get("subject"):
-            lines.append(f"Subject: {m['subject']}")
-        return "\n".join(lines) + "\n\n" + (str(m.get("body") or "").strip() or "(no text)")
-    text = one(msg)
-    rest = [m for m in (earlier or []) if m]
-    if rest:
-        text += "\n\n\n---- Earlier in this thread, newest first ----"
-        for m in rest:
-            part = "\n\n\n" + one(m)
-            if len(text) + len(part) > ORIGINAL_MAX:
-                text += "\n\n(older messages left out)"
-                break
-            text += part
-    return text[:ORIGINAL_MAX]
+    """An email as it is attached: the same layout the card uses (gate/emailcard.py), the full body as received,
+    then the earlier messages of its thread, newest first, within ORIGINAL_MAX."""
+    from . import emailcard
+    return emailcard.file_text(card_message(msg), [card_message(m) for m in earlier or []], most=ORIGINAL_MAX)
+
+
+def email_original(msg: Dict[str, Any], earlier: List[Dict[str, Any]], *, title: str, when: str) -> Dict[str, Any]:
+    """The original of an email: its whole text attached, and its newest message's fields for the card."""
+    from . import emailcard
+    att = original("email", email_text(msg, earlier), title=msg.get("subject") or title,
+                   head=_head(msg.get("from_name") or msg.get("from_address") or msg.get("from") or "",
+                              msg.get("date") or when),
+                   facts=_facts_of_email(msg))
+    att["email"] = emailcard.kept(card_message(msg))
+    att["earlier"] = len([m for m in earlier if m])
+    return att
 
 
 def _head(name: str, when: str) -> str:
@@ -271,9 +271,7 @@ async def own_mail(source: str, item: Dict[str, Any], *, reader: Optional[Reader
     from .. import accountledger
     if accountledger.excluded("\n".join((msg["from"], msg["subject"], msg["body"]))):
         return missing("email", "it is kept out of the assistant's records", title=subject)
-    return original("email", email_text(msg, earlier), title=msg["subject"] or subject,
-                    head=_head(msg["from_name"] or msg["from_address"] or msg["from"], msg["date"] or str(item.get("when") or "")),
-                    facts=_facts_of_email(msg))
+    return email_original(msg, earlier, title=subject, when=str(item.get("when") or ""))
 
 
 def _facts_of_email(msg: Dict[str, Any]) -> Dict[str, Any]:
@@ -356,9 +354,7 @@ async def deal_email(item: Dict[str, Any], *, reader: Optional[Reader] = None) -
     msg = email_of(found)
     thread = [email_of(e) for e in _emails_in(found.get("thread")) if isinstance(found.get("thread"), (list, dict))] \
         if found.get("thread") else []
-    return original("email", email_text(msg, thread), title=msg["subject"] or subject,
-                    head=_head(msg["from_name"] or msg["from_address"], msg["date"] or str(item.get("when") or "")),
-                    facts=_facts_of_email(msg))
+    return email_original(msg, thread, title=subject, when=str(item.get("when") or ""))
 
 
 # -- the rest -------------------------------------------------------------------------------------------------------
@@ -470,12 +466,21 @@ def about_email(source: str, item: Dict[str, Any]) -> bool:
 
 # -- the card's attachments --------------------------------------------------------------------------------------
 
-def draft(text: str, *, name: str = "Draft reply", title: str = "") -> Optional[Dict[str, Any]]:
-    from . import cardrules
+def draft(text: str, *, name: str = "Draft reply", title: str = "", email: Optional[Dict[str, Any]] = None
+          ) -> Optional[Dict[str, Any]]:
+    """The draft: the words exactly as they will go out. An email draft (`email`, its fields: gate/emailcard.py) is
+    attached in the same layout the card shows it, From the account it goes out from and no Date."""
+    from . import cardrules, emailcard
     words = cardrules.plain_value(text).strip()
     if not words:
         return None
-    return {"kind": "draft", "name": name, "title": ownertext.one_line(title, 120), "text": words}
+    out = {"kind": "draft", "name": name, "title": ownertext.one_line(title, 120), "text": words}
+    if email:
+        msg = dict(email)
+        msg["body"] = words
+        out["email"] = emailcard.kept(msg)
+        out["text"] = emailcard.file_text(msg, draft=True)
+    return out
 
 
 def file(path: str) -> Dict[str, Any]:

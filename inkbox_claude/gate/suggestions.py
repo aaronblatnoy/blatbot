@@ -1792,7 +1792,12 @@ async def with_attachments(manager: Any, item: Dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001 - read() never raises; this is the last guard
         orig = originals.missing("item", f"the read failed ({type(exc).__name__})")
     d = item.get("draft") if isinstance(item.get("draft"), dict) else {}
-    draft = originals.draft(str(d.get("text") or ""), name=str(d.get("name") or "Draft reply")) if d else None
+    mail = None
+    if d and isinstance(orig.get("email"), dict):
+        # A proposed reply to the email is laid out like an email (gate/emailcard.py): to its sender, Re: its subject.
+        from . import emailcard
+        mail = emailcard.reply_to(orig["email"], str(d.get("text") or ""))
+    draft = originals.draft(str(d.get("text") or ""), name=str(d.get("name") or "Draft reply"), email=mail) if d else None
     where = originals.ref_folder(str((item.get("refs") or [""])[0] or it.get("key") or ""))
     item["attachments"] = originals.stored(originals.built(orig, draft), where)
 

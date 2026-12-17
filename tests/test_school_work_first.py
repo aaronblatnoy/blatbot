@@ -568,19 +568,21 @@ def test_an_email_reply_card_shows_its_words_and_attaches_its_file(held_reply, r
     files = call.kwargs['files']
     assert [os.path.basename(f) for f in files] == ['Draft reply.txt', os.path.basename(reply_files)]
     with open(files[0], encoding='utf-8') as fh:
-        assert fh.read().strip() == RC.BODY.strip()
+        assert fh.read().strip().endswith('Subject: Re: Vendor rating\n\n' + RC.BODY.strip())
     shown, rows, _ = labels(m, req)
     assert RC.BODY in shown and rows == [['Send', 'Draft', 'Edit', 'Skip']]
 
 
 def test_a_long_email_reply_opens_behind_more_and_is_attached_as_a_text_file(held_reply, reply_files):
     m = held_reply
-    long_body = 'Hi Dana,\n\n' + 'The tracker keeps each vendor as one row with a status column. ' * 20 + '\n\nBest,\nSam'
+    long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
+                                             for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = RC.ready_request(m, args={**RC.HELD, 'body': long_body})
     files = m.send_to_approver.call_args.kwargs['files']
     assert files[1] == reply_files and len(files) == 2 and files[0].endswith('Draft reply.txt')
     with open(files[0], encoding='utf-8') as fh:
-        assert fh.read().strip() == long_body.strip()                # the complete draft, word for word
+        # The complete draft, word for word, under its headers (gate/emailcard.py: the card's own layout).
+        assert fh.read().strip().endswith('Subject: Re: Vendor rating\n\n' + long_body.strip())
     shown, rows, opened = labels(m, req)
     assert long_body.strip() in telegram.visible(opened)            # and whole behind More
     assert rows == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]

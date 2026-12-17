@@ -24,6 +24,15 @@ EMAIL = ("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz <sam@example.com>\nDa
          "Subject: Re: Vendor rating\n\nHi Sam,\n\nCould we rate vendors in the tracker? A one-page scope would help "
          "before Friday.\n\nThanks,\nDana")
 WHEN = "2026-12-08T17:05:00+00:00"
+DANA_ROW = {"id": "m-1", "from": "Dana Lee <dana@example.com>", "to": "Sam Ortiz <sam@example.com>",
+            "cc": "Ann Cole <ann@example.com>", "date": "Tue, 8 Dec 2026 12:05:00 -0500", "subject": "Re: Vendor rating",
+            "body": "Hi Sam,\n\nCould we rate vendors in the tracker? A one-page scope would help before Friday.\n\n"
+                    "Thanks,\nDana"}
+
+
+def dana_original():
+    """Dana's email as code reads it: its own fields (from, to, cc, date, subject, body), never parsed from prose."""
+    return originals.email_original(originals.email_of(DANA_ROW), [], title="Re: Vendor rating", when=WHEN)
 REPLY = "Hi Dana,\n\nYes, a rating fits as one more column in the tracker. The one-page scope is attached.\n\nBest,\nSam"
 PROPOSAL = json.dumps({"draft": "Hi Priya,\n\nThanks for sending the Q3 numbers. We will check the revenue line and "
                                 "come back by Thursday.\n\nBest,\nSam"})
@@ -69,7 +78,7 @@ def deal_reader(to: str = "lee@example.com"):
 # ---------------------------------------------------------------------------------------------
 
 def email_offer():
-    orig = originals.original("email", EMAIL, title="Re: Vendor rating", head="Dana Lee · Tue 12/8 12:05 PM")
+    orig = dana_original()
     offer = sg.structured({
         "title": "Reply to Dana Lee about Vendor rating", "text": "Dana asked for a scope.",
         "task": "Draft a reply to Dana Lee with a one-page scope; send nothing.", "why": "Dana asked",
@@ -85,7 +94,12 @@ EMAIL_OFFER = """Reply to Dana Lee about Vendor rating
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
-Dana Lee · Tue 12/8 12:05 PM
+From: Dana Lee <dana@example.com>
+To: Sam Ortiz <sam@example.com>
+Cc: Ann Cole <ann@example.com>
+Date: Tue, Dec 8, 12:05 PM
+Subject: Re: Vendor rating
+
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -110,8 +124,7 @@ def test_golden_email_offer_card():
 
 
 def ready_request(*, original=True):
-    orig = originals.stored([originals.original("email", EMAIL, title="Re: Vendor rating",
-                                                head="Dana Lee · Tue 12/8 12:05 PM")], "golden-ready")[0]
+    orig = originals.stored([dana_original()], "golden-ready")[0]
     confirm = {"tool": "mcp__example-google__send_gmail_message", "kind": "send", "prepared": True,
                "args": {"user_google_email": "sam@example.com", "thread_id": "t-1", "to": "Dana Lee <dana@example.com>",
                         "subject": "Re: Vendor rating", "body": REPLY},
@@ -134,7 +147,12 @@ EMAIL_READY = """Reply to Dana Lee about the vendor rating is ready
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
-Dana Lee · Tue 12/8 12:05 PM
+From: Dana Lee <dana@example.com>
+To: Sam Ortiz <sam@example.com>
+Cc: Ann Cole <ann@example.com>
+Date: Tue, Dec 8, 12:05 PM
+Subject: Re: Vendor rating
+
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -142,7 +160,10 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
-To: Dana Lee
+From: sam@example.com
+To: Dana Lee <dana@example.com>
+Subject: Re: Vendor rating
+
 Hi Dana,
 
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
@@ -168,9 +189,11 @@ def test_golden_email_ready_card(monkeypatch):
     assert names == ["Original email - Re Vendor rating.txt", "Draft reply.txt"]
     files = readycard.attachments(req, confirm)
     assert Path(files[0]).read_text(encoding="utf-8").startswith("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz")
-    assert Path(files[1]).read_text(encoding="utf-8").strip() == REPLY
-    # The subject is on the card once: the header names it, so no Subject line repeats it.
-    assert shown(rest).count("endor rating") == 1
+    assert Path(files[1]).read_text(encoding="utf-8").strip() == (
+        "From: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\n" + REPLY)
+    # Both emails are laid out like emails: every header line, one blank line, the paragraphs as written; the draft
+    # goes out from his account and has no Date.
+    assert "From: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\nHi Dana," in shown(rest)
 
 
 def test_a_ready_card_about_an_email_whose_original_was_not_read_says_so():
@@ -190,12 +213,20 @@ DEAL_REPLY = """Reply to Priya Shah about Q3 numbers
 
 ↩ Priya Shah · email in Lee Park's mailbox · Tue 12/8 10:00 AM
 
-Priya Shah · Tue 12/8 10:00 AM
+From: Priya Shah <priya@example.com>
+To: Lee Park <lee@example.com>
+Date: Tue, Dec 8, 10:00 AM
+Subject: Fw: Q3 numbers
+
 Hi Lee,
 
 Forwarding the Q3 numbers for the Harbor deal. Can you confirm the revenue line by Thursday?
 
 Priya
+
+From: Lee Park <lee@example.com>
+To: Priya Shah <priya@example.com>
+Subject: Re: Q3 numbers
 
 Hi Priya,
 
@@ -327,7 +358,12 @@ RESULT = """Prep for your call with Dana Lee is ready
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
-Dana Lee · Tue 12/8 12:05 PM
+From: Dana Lee <dana@example.com>
+To: Sam Ortiz <sam@example.com>
+Cc: Ann Cole <ann@example.com>
+Date: Tue, Dec 8, 12:05 PM
+Subject: Re: Vendor rating
+
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -528,7 +564,7 @@ def test_an_email_is_read_by_its_id_with_its_thread_newest_first(monkeypatch):
     assert calls == ["get_gmail_messages_content_batch", "get_gmail_thread_content"]
     text = att["text"]
     assert text.startswith("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz <sam@example.com>\n"
-                           "Cc: Ann Cole <ann@example.com>\nDate: Tue, 8 Dec 2026 12:05:00 -0500\n"
+                           "Cc: Ann Cole <ann@example.com>\nDate: Tue, Dec 8, 12:05 PM\n"
                            "Subject: Re: Vendor rating\n\nCould we rate vendors?")
     assert text.index("Second note.") < text.index("First note.")
     assert att["name"] == "Original email" and not att.get("missing")

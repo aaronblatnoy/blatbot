@@ -340,8 +340,47 @@ def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content
         orig = originals.missing("email", "it was not read when the work started")
     word = "Draft reply" if prepared(req).get("kind") in ("reply", "") and str(_status(req).get("feed_source") or "") \
         else "Draft"
-    draft = originals.draft(content, name=word) if content else None
+    mail = None
+    try:
+        from . import askcard
+        c = confirm if confirm is not None else _confirm(req)
+        d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, about=c.get("about"))
+        mail = draft_email(req, c, d, content)
+    except Exception:  # noqa: BLE001 - the words alone still go
+        mail = None
+    draft = originals.draft(content, name=word, email=mail) if content else None
     return originals.built(orig, draft, promised_files(req, confirm))
+
+
+def draft_email(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]], content: str
+                ) -> Optional[Dict[str, Any]]:
+    """The held email as a message (gate/emailcard.py): From the account it goes out from, its To and Cc by name
+    where the call names them, its Subject, its words. None for a write that is not an email."""
+    from . import emailcard
+    if not content or str((d or {}).get("kind") or "") != "email":
+        return None
+    args = confirm.get("args") or {}
+    msg = emailcard.from_call(args)
+    if len(msg["to"]) == 1 and not msg["to"][0][0]:
+        # One recipient given by address alone: his name from the people the card already knows.
+        try:
+            from . import askcard
+            name = askcard.email_people(req, args, str(confirm.get("tool") or "").rsplit("__", 1)[-1],
+                                        threaded=bool(args.get("thread_id"))).get("to_name") or ""
+            if name and "@" not in name:
+                msg["to"] = [[str(name), msg["to"][0][1]]]
+        except Exception:  # noqa: BLE001 - the address alone stands
+            pass
+    if not msg["to"]:
+        try:
+            from . import askcard
+            people = askcard.email_people(req, args, str(confirm.get("tool") or "").rsplit("__", 1)[-1],
+                                          threaded=bool(args.get("thread_id")))
+            msg["to"] = emailcard._person(people.get("to_name") or "")
+        except Exception:  # noqa: BLE001 - no To line rather than an invented one
+            pass
+    msg["body"] = content
+    return msg
 
 
 def _subject_in(header: str, subject: str) -> bool:
@@ -370,6 +409,25 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
     changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
     if clips and promised_files(req, c) and where not in FILE_CHANNELS + ("plain",):
         clips += NO_FILES_NOTE
+    mail = draft_email(req, c, d, content)
+    if mail is not None:
+        # An email reply or message laid out like an email (gate/emailcard.py): the original and the draft share the
+        # room one card has; what does not fit is cut at a paragraph end and is whole in the attached files.
+        orig = original_of(req)
+        emails = 1 + int(bool(orig and isinstance(orig.get("email"), dict)))
+        room = askcard.email_room(head, source, steps, clips, changed, shares=emails)
+        quote = askcard.original_part(orig, where, limit=room)
+        block = askcard.email_draft_part(mail, where, limit=room)
+        if where != "telegram":
+            return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
+                                             quote, block, steps, clips) if x), ""
+        trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
+        note = askcard._i(changed) if changed else ""
+        rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, block, steps, clips) if x)
+        whole = askcard.email_draft_part(mail, where)
+        full = "\n\n".join(x for x in (askcard._b(head), note, trig, askcard.original_part(orig, where), whole,
+                                         steps, clips) if x)
+        return rest, (full if full != rest else "")
     quote = askcard.original_part(original_of(req), where)
     if where != "telegram":
         write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))

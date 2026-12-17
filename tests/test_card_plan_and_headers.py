@@ -348,7 +348,9 @@ def test_the_access_card_order_and_the_write_word_for_word(tmp_path):
     assert lines[0] == FORM["header"]
     assert lines[1] == "↩ " + FORM["source"]
     assert lines[2:5] == [f"{i + 1}. {s}" for i, s in enumerate(FORM["plan"])]
+    # The write is laid out like an email (gate/emailcard.py): its headers, one blank line, its words as written.
     assert lines[5:9] == ["To: Dana Lee", "Subject: Signed contract", WRITE["content"], "📎 contract-signed.pdf"]
+    assert "Subject: Signed contract\n\n" + WRITE["content"] in telegram.visible(rest)
     assert lines[9].startswith("🔑 ") and len(lines) == 10
     assert markup and markup[-1][0]["callback_data"] == f"ask:{req.id}:yes"
     long_words = "Hi Dana, " + "the terms are below. " * 60
@@ -357,8 +359,9 @@ def test_the_access_card_order_and_the_write_word_for_word(tmp_path):
                               "write": {**WRITE, "content": long_words}}, m, req2)
     req2 = m.store.get_request(req2.id)
     rest, markup, full, _ = askcard.render_card("", req2.id, "telegram", req=req2, manager=m)
-    assert long_words.strip() not in telegram.visible(rest) and long_words.strip() in telegram.visible(full)
-    assert any(b["callback_data"].endswith(":more") for row in markup for b in row)
+    # An email that fits the card with the rest of it is shown whole (the owner: an email on a card is the email).
+    assert long_words.strip() in telegram.visible(rest)
+    assert not any(b["callback_data"].endswith(":more") for row in markup for b in row)     # nothing is folded
 
 
 # --- a schedule's result notice keeps its name -----------------------------------------------------------------

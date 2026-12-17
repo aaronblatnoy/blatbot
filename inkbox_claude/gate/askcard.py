@@ -2423,17 +2423,35 @@ def _derawed(text: str) -> str:
     return cardrules.unescape("\n".join(out))
 
 
-def original_part(att: Optional[Dict[str, Any]], where: str) -> str:
-    """The original's opening on a card, in an expandable quote with who and when on its first line."""
-    from . import originals
+def original_part(att: Optional[Dict[str, Any]], where: str, *, limit: int = 0) -> str:
+    """The original on a card. An email is laid out like an email (gate/emailcard.py: From, To, Cc, Date, Subject,
+    then its body as written, newest message only), in one expandable quote on Telegram and as plain text elsewhere,
+    whole when it fits `limit`, else cut at a paragraph end (the whole is attached). Anything else: its opening, in an
+    expandable quote with who and when on its first line."""
+    from . import emailcard, originals
     if not att or att.get("missing"):
         return ""
+    if isinstance(att.get("email"), dict):
+        return emailcard.block(att["email"], where, earlier=int(att.get("earlier") or 0), limit=limit)
     head, opening_ = (str(att.get("head") or ""), str(att.get("opening") or "")) if att.get("opening") else \
         originals.opening(att)
     if not opening_.strip():
         return ""
     body = "\n".join(x for x in (no_ids(head), _verbatim(opening_)) if x)
     return plain_quote(body) if where != "telegram" else _q(body, expandable=True)
+
+
+def email_draft_part(msg: Dict[str, Any], where: str, *, limit: int = 0) -> str:
+    """A draft email on a card, in the same layout as the original (From the account it goes out from, no Date)."""
+    from . import emailcard
+    return emailcard.block(msg, where, draft=True, limit=limit, newest_only=False)
+
+
+def email_room(*others: str, shares: int = 1) -> int:
+    """How many characters each email on a card may take so the card fits one message with the rest of it."""
+    from .. import telegram
+    used = sum(telegram._u16(telegram.visible(o)) for o in others if o) + 120
+    return max(400, (CARD_ROOM - used) // max(1, shares))
 
 
 def draft_part(text: str, where: str, *, whole: bool = False) -> str:
@@ -2488,12 +2506,22 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
     if plan:
         fixed = len(head) + len(trig) + 16
         steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM))
-        draft_full = _att_text(draft_att)
+        draft_full = str((draft_att or {}).get("email", {}).get("body") or "") if isinstance(
+            (draft_att or {}).get("email"), dict) else _att_text(draft_att)
+        emails = int(bool(orig and isinstance(orig.get("email"), dict))) + int(bool(draft_att and
+                                                                                  isinstance(draft_att.get("email"), dict)))
+        room = email_room(head, trig, steps, clips, shares=max(1, emails))
+
+        def parts_for(w: str) -> Tuple[str, str]:
+            q = original_part(orig, w, limit=room)
+            if draft_att and isinstance(draft_att.get("email"), dict):
+                return q, email_draft_part(draft_att["email"], w, limit=room)
+            return q, draft_part(draft_full, w)
         if where != "telegram":
-            parts = (head, trig, original_part(orig, where), draft_part(draft_full, where), steps, clips)
+            q, dr = parts_for(where)
+            parts = (head, trig, q, dr, steps, clips)
             return "\n\n".join(_derawed(p) for p in parts if p), None, "", []
-        quote = original_part(orig, where)
-        draft_ = draft_part(draft_full, where)
+        quote, draft_ = parts_for(where)
         trig_ = (ownertext.TRIGGER + _i(trig)) if trig else ""
         rest = "\n\n".join(p for p in (_b(head), trig_, quote, draft_, steps, clips) if p)
         task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
@@ -2501,8 +2529,9 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
             # What it rests on is on the card already (the original's quote, its file): More adds what the action
             # runs, and the whole draft.
             whole_draft = draft_part(draft_full, where, whole=True)
+            email_draft = draft_att is not None and isinstance(draft_att.get("email"), dict)
             top = [_b(head), trig_, quote, _q(whole_draft, expandable=True) if whole_draft and whole_draft != draft_
-                   else draft_, steps, clips]
+                   and not email_draft else draft_, steps, clips]
         else:
             unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
             top = [_b(head)] + (unfolded or [trig_]) + [steps, clips]
@@ -2976,6 +3005,18 @@ def access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram"
     w = ask.get("write") if isinstance(ask.get("write"), dict) else None
     lines: List[str] = []
     content = ""
+    if w and str(w.get("action") or "").lower() == "send" and str(w.get("content") or "").strip():
+        # An email or message the access ends in: laid out like an email (gate/emailcard.py), as it will go out.
+        from . import emailcard
+        files = [ownertext.one_line(str(a)) for a in (w.get("attachments") or []) if str(a).strip()]
+        clip = ("📎 " + ", ".join(files)) if files else ""
+        msg = emailcard.message(to=str(w.get("target") or ""), subject=w.get("subject") or "", body=w.get("content"))
+        mail = emailcard.block(msg, where, draft=True, limit=email_room(head, source, steps, access), newest_only=False)
+        trig = (ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source and where == "telegram" else \
+            (f"{cardtemplates.TRIGGER_MARK} {source}" if source else "")
+        first = _b(head) if where == "telegram" else head
+        rest = "\n\n".join(p for p in (first, trig, steps, mail, clip, access) if p)
+        return rest, ""
     if w:
         to = ownertext.one_line(str(w.get("target") or ""))
         lines.append(f"To: {to}" if to else "")

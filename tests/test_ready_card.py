@@ -210,12 +210,12 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     lines = shown.split('\n')
     assert lines[0] == READY['header']
     # One fixed order on every card: header, source line, the original, the write (who, then its words), the plan,
-    # one line per attachment. The header names the subject, so no Subject line says it again.
+    # one line per attachment. The draft is laid out like an email (gate/emailcard.py).
     order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'To: Dana Lee', 'Hi Dana,',
                                        '1. Read Dana Lee', '2. Checked how vendors', '3. Wrote the reply below',
                                        '📎 Original email could not be read', '📎 Draft reply',
                                        '📎 vendor-rating-scope.pdf')]
-    assert order == sorted(order) and 'Subject: Re: Vendor rating' not in shown
+    assert order == sorted(order)
     assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
     plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
@@ -229,7 +229,9 @@ def test_the_ready_card_for_an_email_reply(held_reply):
 
 def test_a_long_reply_folds_behind_more_and_stays_at_five_buttons(held_reply):
     m = held_reply
-    long_body = 'Hi Dana,\n\n' + 'The tracker keeps each vendor as one row with a status column. ' * 20 + '\n\nBest,\nSam'
+    # Too long for one card with the rest of it: cut at a paragraph end on the card, whole behind More and attached.
+    long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
+                                             for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = ready_request(m, args={**HELD, 'body': long_body})
     shown, labels, markup, opened = laid_out(m, req)
     assert labels == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
