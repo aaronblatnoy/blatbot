@@ -61,6 +61,7 @@ def why_failed(exc: BaseException) -> str:
 NEW = "new_task"
 NO_TASK = "no_task"
 STEER_PARALLEL = "parallel"
+SETTLES_NONE = "none"
 LEDGER_FLAT_SCORE_MAX = 40
 
 
@@ -1342,7 +1343,8 @@ class TaskPicker:
 
     async def judge_steer_or_parallel(self, *, message: str, sender_label: str,
                                       runs: List[Dict[str, Any]], history: List[Dict[str, Any]],
-                                      in_group: bool = False, addressed: bool = False) -> Dict[str, Any]:
+                                      in_group: bool = False, addressed: bool = False,
+                                      owner: bool = False) -> Dict[str, Any]:
         """A message arrived while work from this chat is still in progress. Does it belong
         inside one of those runs (it corrects, adds to, redirects or answers that work: a
         steer), or is it an ask of its own that should run alongside them (parallel)?
@@ -1355,7 +1357,15 @@ class TaskPicker:
         Returns {"choice": "R<id>" | "parallel", "steer_id": int | None, "confidence",
         "probabilities", "reason"}. A steer is returned only above GATE_STEER_MIN; below
         it, and whenever the call fails, the answer is parallel: a missed steer costs a
-        duplicate answer, a wrong steer corrupts a run."""
+        duplicate answer, a wrong steer corrupts a run.
+
+        A run marked "waiting" is an ask held for the owner's approval, not started: a
+        message that adds to it joins it. A run asked by someone else is listed only when
+        code allows the sender to reach it (the owner, or someone's message about one of
+        the owner's tasks). Two more answers come from the same call, never a second one:
+        "settles_id", the waiting ask of the sender's own that new_message asks again
+        (answering it would answer that one too), and, for the owner's message about
+        someone else's waiting ask, "owner_answer" ("go" or "skip")."""
         parallel = {"choice": STEER_PARALLEL, "steer_id": None, "confidence": 0.0, "probabilities": {}}
         recent = [r for r in runs if r.get("burst_eligible", True)
                   and 0 <= float(r.get("seconds_since_last_message", 1e9)) <= BURST_WINDOW_S]
@@ -1372,12 +1382,16 @@ class TaskPicker:
 
         options: Dict[str, Any] = {}
         for r in runs[:6]:
+            waiting = bool(r.get("waiting"))
             options[f"R{r['id']}"] = {
-                "meaning": "new_message belongs inside this work already in progress: steer it.",
+                "meaning": ("new_message adds to, corrects, narrows or hints at how to do this ask that is waiting "
+                            "for the owner's approval: it is a follow-up to it, not a new request." if waiting else
+                            "new_message belongs inside this work already in progress: steer it."),
                 "what_was_asked": str(r.get("asked") or "")[:600],
                 "short_title": str(r.get("summary") or "")[:200],
                 "asked_by": r.get("asked_by") or "the same person",
-                "state": ("working on it now" if r.get("started")
+                "state": ("waiting for the owner's approval; nothing has been done yet" if waiting else
+                          "working on it now" if r.get("started")
                           else "accepted, not started yet (still being prepared)"),
                 "asked": ago(r.get("asked_seconds_ago")),
                 "last_message_on_this_work": ago(r.get("seconds_since_last_message")),
@@ -1390,6 +1404,7 @@ class TaskPicker:
             "or person. It runs by itself, alongside the work already going.")
         state = {
             "sender": sender_label,
+            "sender_is_the_owner": bool(owner),
             "in_a_group_chat": bool(in_group),
             "opens_by_naming_the_assistant": bool(addressed),
             "conversation_so_far": [f"[{m.get('kind')}] {str(m.get('text') or '')[:300]}" for m in history[-8:]],
@@ -1426,18 +1441,70 @@ class TaskPicker:
                     "fragment or correction of it, a message long after is more likely new, but a short gap "
                     "never turns an independent question into part of another run.",
                     f"Outside the burst window, when unsure, choose {STEER_PARALLEL}; inside it, prefer the latest run.",
+                    "An ask waiting for the owner's approval has not started. A message that adds to, corrects, "
+                    "narrows or hints at how to do that waiting ask (where to look, who it is about, what to "
+                    "include) is a follow-up to it, not a new request. A message about something else is a new "
+                    f"request: {STEER_PARALLEL}.",
+                    "Work asked by someone other than the sender is listed only when the message may be about it. "
+                    "Choose it only when new_message plainly changes, adds to or answers for that work.",
                 ],
             },
             "criteria": options,
         }}}
+        waiting_own = [r for r in runs[:6] if r.get("waiting") and r.get("own")]
+        if waiting_own:
+            # The same ask asked again (not a follow-up that adds to it): answering this message answers that one.
+            settles = {f"R{r['id']}": f"new_message asks the same thing as this waiting ask: "
+                                      f"{str(r.get('asked') or '')[:300]}" for r in waiting_own}
+            settles[SETTLES_NONE] = "new_message asks something else, or only adds to a waiting ask."
+            body["questions"]["settles"] = {
+                "type": "choice",
+                "instructions": "Would a full answer to `new_message` also answer one of these asks of the same "
+                                "sender that are still waiting for the owner's approval, because it asks the same "
+                                "thing again? Name that ask; otherwise none.",
+                "criteria": settles}
+        if owner and any(r.get("waiting") and not r.get("own") for r in runs[:6]):
+            body["questions"]["owner_answer"] = {
+                "type": "choice",
+                "instructions": "The owner wrote `new_message`. If it is about an ask listed as waiting for his "
+                                "approval, is he telling the assistant to go ahead with it (his words are how to do "
+                                "it) or not to do it?",
+                "criteria": {"go": "Go ahead: do the ask, taking his words into account.",
+                             "skip": "Do not do it: he declines, says to leave it, or says he will handle it."}}
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 r = await client.post(TYPESAFE_URL, headers={"Authorization": f"Bearer {self.api_key}"}, json=body)
                 r.raise_for_status()
-                ans = r.json()["answers"]["route"]
+                answers = r.json()["answers"]
+                ans = answers["route"]
         except Exception as exc:
             logger.warning("steer judgment via TypeSafe failed: %s; running in parallel", why_failed(exc))
             return dict(parallel, reason=f"error: {exc}")
+        extra = self._steer_extras(answers, options)
+        verdict = self._steer_route(ans, options, runs, latest)
+        verdict.update(extra)
+        return verdict
+
+    @staticmethod
+    def _steer_extras(answers: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
+        """The two optional answers of the steer call: the waiting ask this message settles, and the owner's
+        go or skip on someone else's waiting ask. Each only above GATE_STEER_MIN; otherwise left out."""
+        floor = float(_settings.get("GATE_STEER_MIN"))
+        out: Dict[str, Any] = {}
+        settles = answers.get("settles") or {}
+        pick = str(settles.get("choice") or "")
+        if (pick.startswith("R") and pick[1:].isdigit() and pick in options
+                and float(settles.get("confidence") or 0.0) >= floor):
+            out["settles_id"] = int(pick[1:])
+        said = answers.get("owner_answer") or {}
+        if str(said.get("choice") or "") in ("go", "skip"):
+            out["owner_answer"] = str(said["choice"])
+            out["owner_answer_confidence"] = float(said.get("confidence") or 0.0)
+        return out
+
+    @staticmethod
+    def _steer_route(ans: Dict[str, Any], options: Dict[str, Any], runs: List[Dict[str, Any]],
+                     latest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         choice = str(ans.get("choice") or "")
         conf = float(ans.get("confidence") or 0.0)
         probs = ans.get("probabilities") or {}

@@ -85,7 +85,9 @@ def test_group_short_fragment_cannot_steer_other_sender(setup):
     async def go():
         await say(m, ASK, 'group', GROUP)
         await wait_for(lambda: 1 in m.executor.started)
-        await say(m, 'dugout', 'group', dict(GROUP, sender='guest@example.com'))
+        # Someone else in the room (their own conversation id: with the owner's, the message would be his, and his
+        # message may steer anyone's work in the room).
+        await say(m, 'dugout', 'group', dict(GROUP, sender='guest@example.com', conversation_id='group-id'))
         assert not m.executor.steers
         assert not m.task_picker.steer_calls
         await finish(m)

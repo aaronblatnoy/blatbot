@@ -1475,7 +1475,9 @@ class GateSession:
             # Work from this chat still in progress that this sender may steer: whether this
             # message belongs inside it or runs alongside, asked with everything else.
             steerable = self._steerable_runs(self.m.store.running_requests_for_thread(self.chat_id))
-            if steerable and not wording.is_progress_question(body) and not wording.parse_stop(body)[0]:
+            # Already judged this turn with these runs among its options (_follow_up_on_open_requests): not again.
+            if (steerable and self._early_steer is None and not wording.is_progress_question(body)
+                    and not wording.parse_stop(body)[0]):
                 calls.append(("steer", picker.judge_steer_or_parallel(
                     message=message, sender_label=label, runs=self._steer_inputs(steerable),
                     history=history, in_group=self.in_group(),
@@ -1689,6 +1691,8 @@ class GateSession:
 
     async def _inbound_chain(self, body: str, notify: str, sent_before: int) -> None:
         """One inbound turn's steps, in order, each of which may take the message."""
+        self._early_steer = None
+        self._settles_waiting = None
         burst = self._burst_target(body)
         if burst is not None and await self._steer_into_run(burst, body, body):
             return
@@ -1710,6 +1714,10 @@ class GateSession:
             from . import understand
             if await understand.after_fixed_handler(self, body):
                 return
+        if (self.in_group() or not self.is_approver()) and await self._follow_up_on_open_requests(body):
+            # A follow-up to an ask still waiting for the owner, his word on someone else's request, or someone's
+            # change to his own work: taken here, before it can become a new request.
+            return
         is_group = body.lstrip().startswith(("[inkbox:group_sms ", "[inkbox:group_imessage "))
         if not self.is_approver() and self.mode != "voice" and not is_group:
             # Deterministic FYI to the owner for every direct inbound; group chatter is
@@ -2694,7 +2702,10 @@ class GateSession:
             logger.info("[gate %s] steer judgment: parallel (no run in progress was started by this sender)",
                         self.chat_id)
             return {"target": None, "verdict": {"choice": "parallel", "reason": "other sender"}}
-        verdict = (preflight or {}).get("steer")
+        # The judgment this turn already made with these runs among its options (_follow_up_on_open_requests):
+        # used as it is, never asked a second time.
+        early = self.__dict__.pop("_early_steer", None)
+        verdict = early or (preflight or {}).get("steer")
         if not verdict:
             try:
                 verdict = await judge(
@@ -2706,6 +2717,151 @@ class GateSession:
                 verdict = {"choice": "parallel", "steer_id": None, "reason": f"error: {exc}"}
         target = next((r for r in candidates if r.id == verdict.get("steer_id")), None)
         return {"target": target, "verdict": verdict}
+
+    # -- a message that belongs to a request other than its sender's own running run ----------------------------
+    # 2026-12-17: a colleague's ask in a group was held for the owner's yes; her hint for it twelve seconds later
+    # ("you'll find him on linkedin") was read as a new request, ran and answered in the group, and his card still
+    # asked whether to do that work. The steer judgment now sees, beside the sender's own running runs:
+    #   1. the sender's own asks waiting for the owner (owner_deferral, at most WAITING_JOIN_WINDOW_S old): a
+    #      follow-up joins the ask (GateSessionManager.join_waiting_request), at most LATER_MESSAGE_FOLDS_MAX times;
+    #   2. for the owner: anyone's request in this chat. One that runs, his message steers at once; one waiting for
+    #      his yes, his message answers (go ahead, with his words as his instruction, or skip);
+    #   3. for anyone else: the owner's own work in this chat. Never steered by them: he gets one card (Apply /
+    #      Skip) and the work carries on unchanged until he answers;
+    #   4. a third person's request is never shown: the message is a new request, as before.
+    WAITING_JOIN_WINDOW_S = 30 * 60
+    _early_steer: Optional[Dict[str, Any]] = None
+    _settles_waiting: Optional[int] = None
+
+    @staticmethod
+    def _waiting_on_owner(req: Request) -> bool:
+        """Someone else's ask held for the owner's yes (owner_deferral), not yet answered or skipped. Requests held
+        for other reasons (a held send, a run's access ask or question) are not this."""
+        st = req.status or {}
+        return (req.state == "pending" and bool(st.get("owner_deferral"))
+                and not (st.get("confirm") or {}).get("tool") and not st.get("ask"))
+
+    @staticmethod
+    def _owner_work_waiting(req: Request) -> bool:
+        """The owner's own request, waiting to start (its start card), with nothing else held on it."""
+        st = req.status or {}
+        return req.state == "pending" and not any(st.get(k) for k in (
+            "confirm", "ask", "owner_deferral", "suggestion_id", "prepare", "feed_source", "held_message",
+            "admin_hold", "access_request", "change_proposal", "goal_proposal"))
+
+    def _owners_request(self, req: Request) -> bool:
+        return bool(self.m._owner_message(req) or self.m._is_owner_handle(req.sender))
+
+    def _follow_up_candidates(self) -> List[Tuple[Request, str]]:
+        """(request, how this sender stands to it) for every request in this chat the message may belong to."""
+        me = self._sender()
+        owner = self.is_approver() or self._is_owner_person()
+        now = time.time()
+        store = self.m.store
+        out: List[Tuple[Request, str]] = []
+        for r in store.running_requests_for_thread(self.chat_id):
+            if me and r.sender == me:
+                out.append((r, "own_running"))
+            elif owner:
+                out.append((r, "others_running"))
+            elif self._owners_request(r):
+                out.append((r, "owner_running"))
+        waiting = [r for r in store.pending() if r.chat_id == self.chat_id and not r.schedule_id]
+        for r in sorted(waiting, key=lambda x: -x.id):
+            fresh = now - float(r.created_at or now) <= self.WAITING_JOIN_WINDOW_S
+            own = bool(me) and r.sender == me
+            if own and not owner and fresh and self._waiting_on_owner(r):
+                out.append((r, "own_waiting"))
+            elif owner and not own and self._waiting_on_owner(r):
+                out.append((r, "others_waiting"))
+            elif not owner and not own and fresh and self._owners_request(r) and self._owner_work_waiting(r):
+                out.append((r, "owner_waiting"))
+        return out
+
+    def _follow_up_inputs(self, cands: List[Tuple[Request, str]]) -> List[Dict[str, Any]]:
+        """The judgment's view of each candidate: the same fields a running run is shown with, plus whether it waits
+        for the owner and whether it is the sender's own."""
+        now = time.time()
+        own = [r for r, rel in cands if rel.startswith("own_")]
+        burst = self.m.store.sender_burst(self.inbound_id, self._sender(), self.chat_id, own) if own else None
+        out = []
+        for r, rel in cands:
+            waiting = rel.endswith("_waiting")
+            if waiting:
+                doing = "Waiting for the owner's approval; nothing has been done yet."
+            else:
+                try:
+                    doing = self._progress_reply(r)
+                except Exception:  # noqa: BLE001 - background for the judgment only
+                    doing = r.summary or ""
+            asked_by = r.sender_name or r.sender or ""
+            if rel.startswith("owner_"):
+                asked_by = _OWNER_FIRST
+            out.append({"id": r.id, "asked": ownertext.split_group_tag(r.original_message or "")[2]
+                        or r.original_message or r.summary or "",
+                        "summary": r.summary or "", "asked_by": asked_by,
+                        "started": r.state == "running", "waiting": waiting, "own": rel.startswith("own_"),
+                        "asked_seconds_ago": now - float(r.created_at or now),
+                        "seconds_since_last_message": self.m.store.run_message_gap(self.inbound_id, r, now),
+                        "burst_eligible": bool(burst and burst["request"].id == r.id),
+                        "doing_now": doing})
+        return out
+
+    async def _follow_up_on_open_requests(self, body: str) -> bool:
+        """The step for a message that may belong to a request other than the sender's own running run (see
+        above). True when it took the message; False sends it on to the steps after it, unchanged (and when the
+        judgment picked the sender's own running run, those steps hand it to that run with this same verdict)."""
+        self._early_steer = None
+        self._settles_waiting = None
+        if self.mode == "voice" or not str(body or "").strip() or (self.reply_meta or {}).get("reaction"):
+            return False
+        # A stop or a fixed check-in phrase keeps its own handling. A question is not left out here (the looser
+        # is_progress_question takes any question): asked again about a waiting ask, it may be that ask.
+        if wording.parse_stop(body)[0] or wording.is_fixed_progress_phrase(body):
+            return False
+        judge = self._steer_judge()
+        if judge is None:
+            return False
+        try:
+            cands = self._follow_up_candidates()
+        except Exception:  # noqa: BLE001 - the message goes on as before
+            logger.exception("[gate %s] could not list the requests a message may belong to", self.chat_id)
+            return False
+        if not any(rel != "own_running" for _, rel in cands):
+            return False        # only the sender's own running runs: the steps after this one judge those
+        owner = self.is_approver() or self._is_owner_person()
+        try:
+            verdict = dict(await judge(
+                message=body, sender_label=self._sender_name() or self._sender() or "",
+                runs=self._follow_up_inputs(cands), history=self.m.store.history(self.record_id, limit=20)[:-1],
+                in_group=self.in_group(), addressed=wording.addressed_to_assistant(body), owner=owner) or {})
+        except Exception as exc:  # noqa: BLE001 - a failed judgment is a new message, as before
+            logger.warning("[gate %s] judging what this message belongs to failed (%s); it goes on as before",
+                           self.chat_id, exc)
+            return False
+        kinds = {r.id: (r, rel) for r, rel in cands}
+        settles = verdict.get("settles_id")
+        if settles in kinds and kinds[settles][1] == "own_waiting":
+            # The same ask as one still waiting: a run that answers this message closes that one too.
+            self._settles_waiting = int(settles)
+        picked = kinds.get(verdict.get("steer_id"))
+        if picked is None or picked[1] == "own_running":
+            self._early_steer = verdict
+        if picked is None:
+            logger.info("[gate %s] this message is its own ask (%d request(s) it could have belonged to)",
+                        self.chat_id, len(cands))
+            return False
+        target, rel = picked
+        logger.info("[gate %s] this message belongs to #%s (%s)", self.chat_id, target.id, rel)
+        if rel == "own_running":
+            return False
+        if rel == "own_waiting":
+            return await self.m.join_waiting_request(self, target, body)
+        if rel == "others_running":
+            return await self._steer_into_run(target, body, body, by_owner=True)
+        if rel == "others_waiting":
+            return await self.m.owner_answers_waiting(self, target, body, str(verdict.get("owner_answer") or "go"))
+        return await self.m.propose_owner_task_change(self, target, body)
 
     async def _role_ask_in_context(self, body: str, *, force: bool = False) -> str:
         """The owner's role/access ask read with the recent thread (rolework.py); "" when it
@@ -3200,7 +3356,11 @@ class GateSession:
                 return await self.send_to_sender(out.reply, role="answer")
             return False
         # Validate scopes (pydantic already rejected unknown ones).
-        if self.m.store.pending_for_thread(self.chat_id, sender=self._sender()) and not approver:
+        waiting_here = None if approver else self.m.store.pending_for_thread(self.chat_id, sender=self._sender())
+        # The same ask as the one waiting (the steer judgment said so): it may still run on the sender's own roles,
+        # and its answer then closes the waiting one (GateSessionManager.close_waiting_it_answered).
+        same_ask = waiting_here is not None and waiting_here.id == self._settles_waiting
+        if waiting_here is not None and not same_ask:
             self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
             if out.reply:
                 return await self.send_to_sender(out.reply, role="ack")
@@ -3230,6 +3390,12 @@ class GateSession:
             if trusted:
                 logger.info(f"[gate %s] %s is trusted for %s; running without asking {_OWNER_FIRST}",
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
+        if same_ask and not trusted:
+            # It would wait for him too: one card for the one ask is enough.
+            self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
+            if out.reply:
+                return await self.send_to_sender(out.reply, role="ack")
+            return False
         req, created = self.m.store.create_request_once(
             chat_id=self.chat_id, sender=self._sender(), sender_name=self._sender_name(), mode=self.mode,
             subject=str(self.reply_meta.get("subject") or ""), original_message=body,
@@ -3247,6 +3413,9 @@ class GateSession:
             logger.info("[gate %s] request deduped onto #%s for sender %s; not acknowledging or running again",
                         self.chat_id, req.id, self._sender())
             return False
+        if same_ask:
+            self.m.store.put_status(req.id, "settles_waiting", int(waiting_here.id))
+            req = self.m.store.get_request(req.id) or req
         if trusted:
             # It runs on this person's roles alone: say which scopes that was and whose roles, so
             # every tool call re-reads the roles (permhook.role_refusal), not only this routing.
@@ -3295,7 +3464,8 @@ class GateSession:
 
     STEER_WINDOW_S = float(os.environ.get("GATE_STEER_WINDOW_S", "0") or 0)   # 0 = the whole run
 
-    async def _steer_into_run(self, running: Any, body: str, message: str, *, acknowledge: bool = True) -> bool:
+    async def _steer_into_run(self, running: Any, body: str, message: str, *, acknowledge: bool = True,
+                              by_owner: bool = False) -> bool:
         """A message from the same person, in the same chat, while their request runs, is
         written into that run as one more user turn, the way a message sent to a running
         session is. The run keeps its own scopes, tools and permission checks; text that
@@ -3303,11 +3473,13 @@ class GateSession:
         it the ordinary way). True when delivered or merged before execution. A short
         follow-up within the sender's 90-second burst is taken in silently; any other steer
         (a judged one later in a long run, or from someone other than the owner) is
-        acknowledged with wording.STEER_ACK."""
+        acknowledged with wording.STEER_ACK. `by_owner`: the owner's own message about someone else's
+        request in this chat (_follow_up_on_open_requests): he may steer anyone's run; nobody else may."""
         if wording.is_progress_question(body):
             return False
         burst_follow_up = self._burst_target(body) is not None
-        if running.sender and running.sender != self._sender():
+        owner_steer = by_owner and (self.is_approver() or self._is_owner_person())
+        if running.sender and running.sender != self._sender() and not owner_steer:
             return False
         if (self.STEER_WINDOW_S > 0 and time.time() - float(running.created_at or 0) > self.STEER_WINDOW_S
                 and self._burst_target(body) is None):
@@ -3331,7 +3503,8 @@ class GateSession:
                 logger.info("[gate %s] steer for #%s names scopes the run lacks (%s); queuing instead",
                             self.chat_id, running.id, sorted(missing))
                 return False
-        note = wording.steer_note(running.sender_name, body)
+        note = wording.steer_note((self._sender_name() or _OWNER_FIRST) if owner_steer and running.sender != self._sender()
+                                  else running.sender_name, body)
         if self.m.store.merge_queued_message(running.id, note):
             logger.info("[gate %s] merged message into queued #%s", self.chat_id, running.id)
         elif steer is not None and steer(running.id, note):
@@ -6167,6 +6340,192 @@ class GateSessionManager:
             await self.send_to_approver(text_if_no_card)
         return shown
 
+    # -- a message that belongs to a request waiting for him, or to his own work (GateSession._follow_up_on_open_requests)
+
+    async def join_waiting_request(self, session: GateSession, req: Request, body: str) -> bool:
+        """A follow-up from the same person, in the same chat, about the same thing as their ask that waits for the
+        owner's yes: no new request. Its words go under the ask, in order and with their time (the run that does it
+        reads all of them), the request notes the join, and the card already in his chat is laid out again in place
+        (askcard.rerender): one request, one card. The sender gets no second acknowledgement. False (the message
+        then goes on as a new request, as before) past LATER_MESSAGE_FOLDS_MAX follow-ups or on any error, logged."""
+        try:
+            fresh = self.store.get_request(req.id)
+            if fresh is None or not session._waiting_on_owner(fresh):
+                return False
+            words = (ownertext.split_group_tag(body)[2] or body or "").strip()
+            if not words:
+                return False
+            held = len((fresh.status or {}).get("follow_ups") or [])
+            if held >= LATER_MESSAGE_FOLDS_MAX:
+                logger.info("[gate %s] #%s already holds %d follow-ups; this message is a new request",
+                            session.chat_id, fresh.id, held)
+                return False
+            at = time.time()
+            who = session._sender_name() or fresh.sender_name or "The person who asked"
+            after = max(0, int(at - float(fresh.created_at or at)))
+            note = (f"Follow-up from {who} at {time.strftime('%H:%M:%S', time.localtime(at))} ({after} seconds after "
+                    f"the ask above), part of the same ask:\n{words}")
+            entry = {"message_id": session.inbound_id, "at": at, "who": who, "words": words}
+            if not self.store.join_waiting_request(fresh.id, prompt_note=note, words=words, entry=entry,
+                                                   limit=LATER_MESSAGE_FOLDS_MAX):
+                logger.info("[gate %s] #%s could not take the follow-up (answered meanwhile or full); a new "
+                            "request instead", session.chat_id, fresh.id)
+                return False
+        except Exception:  # noqa: BLE001 - the message goes on as a new request, as before
+            logger.exception("[gate %s] joining a follow-up to #%s failed; it becomes a new request",
+                             session.chat_id, req.id)
+            return False
+        logger.info("[gate %s] follow-up (inbound #%s) joined #%s, waiting for %s (%d of %d)", session.chat_id,
+                    session.inbound_id, req.id, _OWNER_FIRST, held + 1, LATER_MESSAGE_FOLDS_MAX)
+        try:
+            self.task_note(fresh, "note", f"Follow-up from {who}, joined to the waiting ask: {words}")
+        except Exception:  # noqa: BLE001
+            logger.debug("[gate] could not note the follow-up on #%s's task", req.id, exc_info=True)
+        self.store.set_thread(session.chat_id, THREAD_AWAITING_OWNER)
+        from . import askcard
+        try:
+            laid = await askcard.rerender(self, int(req.id))
+            if laid.get("error"):
+                logger.info("[gate] #%s card not laid out again (%s); the follow-up is on the ask", req.id,
+                            laid["error"])
+        except Exception as exc:  # noqa: BLE001 - the follow-up is on the ask either way
+            logger.warning("[gate] #%s card could not be laid out again: %s", req.id, type(exc).__name__)
+        return True
+
+    async def owner_answers_waiting(self, session: GateSession, req: Request, body: str, answer: str) -> bool:
+        """His own message in a chat, about someone else's ask there that waits for his yes, is his answer to it:
+        "go" runs it with his words added as his instruction, "skip" closes it. The card shows which and loses its
+        buttons (ownerdeferral.decide); he is not asked again. False when it was already answered."""
+        words = (ownertext.split_group_tag(body)[2] or body or "").strip()
+        go = str(answer or "go").strip().lower() != "skip"
+        out = await self.decide_request(req.id, "yes" if go else "no", actor=_OWNER_FIRST, source=session.mode,
+                                        note=words if go else "")
+        logger.info("[gate %s] his message answered #%s: %s (%s)", session.chat_id, req.id,
+                    "go ahead" if go else "skip", "ok" if out.get("ok") else out.get("error"))
+        return bool(out.get("ok"))
+
+    CHANGE_APPLY, CHANGE_SKIP = "Apply", "Skip"
+
+    async def propose_owner_task_change(self, session: GateSession, target: Request, body: str) -> bool:
+        """Someone else's message that would change the owner's own work: never applied by them. It waits as a
+        proposal (its own pending request) on one card to him, headed by who wants to change which work, their
+        words, and Apply / Skip (settle_change_proposal). His work carries on unchanged meanwhile; the person is
+        told once, where they wrote, that it waits for him."""
+        words = (ownertext.split_group_tag(body)[2] or body or "").strip()
+        task_id = self.store.task_id_for_request(target.id)
+        if not words or not task_id:
+            return False
+        who = session._sender_name() or session._sender() or "Someone"
+        name = wording.plain_title(self.store, target) or target.summary or "your request"
+        prop, created = self.store.create_request_once(
+            chat_id=session.chat_id, sender=session._sender(), sender_name=session._sender_name(), mode=session.mode,
+            subject="", original_message=body, summary=wording.work_name(f"Change to {name}"),
+            scopes=list(target.scopes or ["web"]), prompt=words, state="pending", task_id=task_id,
+            inbound_id=session.inbound_id)
+        if not created:
+            return True
+        self.store.set_state(prop.id, "pending", status={**(prop.status or {}), "change_proposal": {
+            "target": int(target.id), "words": words, "who": who, "chat": self._ask_group(target) or ""}})
+        from . import askcard, ownerdeferral
+        text = ownerdeferral.bold(f"{who} wants to change {name}") + "\n\n" + f"“{words}”"
+        buttons = [[{"text": self.CHANGE_APPLY, "callback_data": f"ask:{prop.id}:yes"},
+                    {"text": self.CHANGE_SKIP, "callback_data": f"ask:{prop.id}:no"}]]
+        await self.send_to_approver(text, kind="approval", buttons=buttons, channel=askcard.channel(self),
+                                    extra_meta={"ask_request_id": int(prop.id), "card_for": f"#{prop.id}"})
+        logger.info("[gate %s] %s's change to his #%s waits for him as #%s", session.chat_id, who, target.id, prop.id)
+        await session.send_to_sender(f"That change is waiting for {_OWNER_FIRST}.", role="ack")
+        return True
+
+    async def settle_change_proposal(self, req: Request, word: str) -> Dict[str, Any]:
+        """His Apply or Skip on someone's change to his work (propose_owner_task_change). Apply: a run of it
+        takes the words now; one that waits to start takes them on its ask; one that has finished gets a follow-up
+        request of his with them. Skip: nothing happens to his work. Once."""
+        yes = word in _YES or word in ("approve", "run", "go", "apply")
+        no = word in _NO or word in ("stop", "decline", "drop", "reject", "skip")
+        if not yes and not no:
+            return {"ok": False, "error": "This change needs Apply or Skip.", "state": req.state}
+        if not self.store.claim_confirmation(req.id):
+            return {"ok": False, "error": "That change was already answered.", "state": req.state}
+        status = dict(req.status or {})
+        p = dict(status.get("change_proposal") or {})
+        if no:
+            self.store.set_state(req.id, "rejected", status={**status, "outcome": "skipped"})
+            await self.card_outcome(req.id, "Skipped.")
+            return {"ok": True, "state": "rejected", "error": ""}
+        target = self.store.get_request(int(p.get("target") or 0))
+        how = await self._apply_change(target, p) if target is not None else ""
+        self.store.set_state(req.id, "done" if how else "failed", status={**status, "outcome": how or "not applied"})
+        await self.card_outcome(req.id, "Applied." if how else "Could not apply it.")
+        return {"ok": bool(how), "state": "done" if how else "failed", "error": "" if how else "Could not apply it."}
+
+    async def _apply_change(self, target: Request, p: Dict[str, Any]) -> str:
+        """Hand an applied change to his work: what was done ("steered", "joined", "follow-up #N"), "" if nothing."""
+        words = str(p.get("words") or "")
+        note = wording.steer_note(str(p.get("who") or ""), words)
+        fresh = self.store.get_request(target.id) or target
+        if fresh.state in ("approved", "running"):
+            steer = getattr(self.executor, "steer", None)
+            hold = getattr(self.executor, "hold_steer", None)
+            if (self.store.merge_queued_message(fresh.id, note) or (steer is not None and steer(fresh.id, note))
+                    or (hold is not None and self.run_in_flight(fresh.id) and hold(fresh.id, note))):
+                self.task_note(fresh, "note", f"{_OWNER_FIRST} applied {p.get('who')}'s change: {words}")
+                return "steered"
+        if fresh.state == "pending" and GateSession._owner_work_waiting(fresh):
+            if self.store.join_waiting_request(fresh.id, prompt_note=note, words=words, limit=10 ** 6,
+                                               entry={"at": time.time(), "who": p.get("who"), "words": words}):
+                from . import askcard
+                try:
+                    await askcard.rerender(self, int(fresh.id))
+                except Exception as exc:  # noqa: BLE001 - the change is on the ask either way
+                    logger.warning("[gate] #%s card could not be laid out again: %s", fresh.id, type(exc).__name__)
+                return "joined"
+        task_id = self.store.task_id_for_request(fresh.id)
+        if not task_id:
+            return ""
+        result = " ".join(str((fresh.status or {}).get("summary") or "").split())[:1500]
+        prompt = (f"{fresh.prompt}\n\n--- A CHANGE {_OWNER_FIRST.upper()} APPLIED AFTER THE REQUEST ABOVE ENDED ---\n{note}"
+                  + (f"\n\nWhat the earlier run found:\n{result}" if result else ""))
+        new, created = self.store.create_request_once(
+            chat_id=fresh.chat_id, sender=fresh.sender, sender_name=fresh.sender_name, mode=fresh.mode,
+            subject=fresh.subject or "", original_message=words, summary=wording.work_name(f"{fresh.summary}: change"),
+            scopes=list(fresh.scopes or ["web"]), prompt=prompt, state="approved", task_id=task_id,
+            bypass_dedupe=True)     # its words are the proposal's own, which is not this request
+        if not created:
+            return ""
+        self._prepare_run_session(new, self.get(fresh.chat_id))
+        asyncio.create_task(self.execute(new))
+        return f"follow-up #{new.id}"
+
+    async def close_waiting_it_answered(self, req: Request) -> None:
+        """A run that answered, in its chat, the same ask as one of its sender's asks still waiting for the owner
+        (the steer judgment marked it: settles_waiting) closes that one: "answered by request <id>", and its card
+        says where it was answered, with no buttons. Nothing changes when the run did not succeed."""
+        try:
+            fresh = self.store.get_request(req.id)
+            st = (fresh.status or {}) if fresh is not None else {}
+            wid = st.get("settles_waiting")
+            if not wid or fresh is None or fresh.state != "done" or st.get("ok") is False:
+                return
+            w = self.store.get_request(int(wid))
+            if (w is None or not GateSession._waiting_on_owner(w) or w.chat_id != fresh.chat_id
+                    or w.sender != fresh.sender):
+                return
+            if not self.store.claim_confirmation(w.id):
+                return
+            self._cancel_auto_followups(w.id, ["remind"])
+            self.store.set_state(w.id, "done", status={**(w.status or {}), "outcome": f"answered by request {fresh.id}",
+                                                       "answered_by": int(fresh.id)})
+            where = (((w.status or {}).get("owner_deferral") or {}).get("chat") or self._ask_group(w)
+                     or w.sender_name or "the chat")
+            await self.card_outcome(w.id, f"Answered in {where}.")
+            self.task_note(w, "done", f"Answered by request #{fresh.id} in {where}.")
+            logger.info("[gate %s] #%s answered the ask #%s waited on; closed it", w.chat_id, fresh.id, w.id)
+            if (self.store.thread_state(w.chat_id) == THREAD_AWAITING_OWNER
+                    and self.store.pending_for_thread(w.chat_id) is None):
+                self.store.set_thread(w.chat_id, "idle")
+        except Exception:  # noqa: BLE001 - the run's own answer is out either way
+            logger.exception("[gate] closing the ask #%s answered failed", req.id)
+
     def already_text(self, req: Request) -> str:
         """What an answer to an ask that is no longer open says: the state it is in, the
         same sentence however often he asks (idempotent)."""
@@ -6798,6 +7157,9 @@ class GateSessionManager:
                     asyncio.create_task(self.execute(self.store.get_request(req.id), notify=False))
                 return {"ok": True, "state": "approved", "error": ""}
             return {"ok": False, "state": req.state, "error": "That prepared ask needs yes, no, or edit."}
+        if (req.status or {}).get("change_proposal"):
+            # Someone's change to his own work, waiting on his Apply or Skip (propose_owner_task_change).
+            return await self.settle_change_proposal(req, (decision or "").strip().lower())
         if (req.status or {}).get("owner_deferral"):
             from . import ownerdeferral
             return await ownerdeferral.decide(self, req, (decision or '').strip().lower(), note)
@@ -8602,6 +8964,8 @@ class GateSessionManager:
             if outer:
                 from . import goals as _goals
                 _goals.after_run(self, req)   # ended before its result is true: an outcome goal
+                # Answered the same ask as one of its sender's asks still waiting for him: that one is closed.
+                await self.close_waiting_it_answered(req)
             return result
         finally:
             runguard.unbind(token)

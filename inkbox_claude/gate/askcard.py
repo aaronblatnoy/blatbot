@@ -3597,7 +3597,11 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
         return {"error": "not a card in the owner's chat"}
     confirm = (req.status or {}).get("confirm") or {}
     question = waits_on_answer(req) or permission_question(req)
-    if not confirm.get("tool") and not question:
+    # Someone else's ask waiting on him (or his own work waiting to start) whose words grew since it was sent:
+    # laid out again from the request as it is now (manager.join_waiting_request).
+    asked = not confirm.get("tool") and not question and bool(
+        (req.status or {}).get("follow_ups") and hasattr(manager, "format_request"))
+    if not confirm.get("tool") and not question and not asked:
         return {"error": "not a held write"}
     try:
         meta = json.loads(row.get("meta_json") or "{}")
@@ -3614,6 +3618,11 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
                                                  options=options, req=req, manager=manager, more_follow=later)
         if options:
             meta["ask_options"] = options
+    elif asked:
+        text = manager.format_request(req)
+        await summarize_trigger(manager, req)
+        rest, markup, full, follow = render_card(text, int(rid), "telegram", edit=False, req=req, manager=manager,
+                                                 more_follow=later)
     else:
         if confirm.get("prepared"):
             from . import prepare
