@@ -1,6 +1,6 @@
 """Suggestions follow what comes up, not the clock (2026-12-14: more on a busy day, fewer or none on a quiet one).
 Items a watched source brings are decided as they arrive by the one decision on arriving items (gate/arrive.py),
-and an offer it makes goes out at once as a card; items arriving together are one card with a Yes per offer and one
+and an offer it makes goes out at once as a card; items arriving together are one card with an action per offer and one
 No; an item is never decided twice; one sweep a day catches the rest; the fixed times drive nothing. A real manager on a throwaway store, a recording channel and a stub model. Fictional names only."""
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ async def test_an_item_that_is_a_task_is_offered_at_once(tmp_path, monkeypatch):
     assert (target, mode) == (TG, "telegram")
     assert telegram.visible(text).split("\n")[0] == REPLY["title"]
     sid = out['sent'][0]
-    assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no"), ("Edit", f"ask:{sid}:edit"),
+    assert _buttons(meta) == [("Draft", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no"),
                               ("More", f"ask:{sid}:more")]
     # The same item again (a replay, a second poll): never decided twice, never offered twice.
     again = await _arrive(m, [MAIL], [REPLY])
@@ -142,7 +142,8 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     assert lines[2] == REPLY["title"] and lines[3] == f"1. {plan_for(REPLY)[0]}"
     assert PREP["title"] in lines and f"1. {plan_for(PREP)[0]}" in lines
     labels = [label for label, _ in _buttons(meta)]
-    assert labels[-2:] == ["No", "More"] and len(labels) == 4 and all(lbl.startswith("Yes: ") for lbl in labels[:2])
+    assert labels[-2:] == ["Skip", "More"] and len(labels) == 4
+    assert labels[0].startswith("Draft: ") and labels[1].startswith("Save: ")      # each offer's own soft write
     assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no",
                                                     f"ask:{first}:more"]
     assert {r["id"] for r in sg.pending(m.store)} == {first, second}

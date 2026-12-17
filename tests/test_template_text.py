@@ -122,13 +122,13 @@ def test_failed_probe_is_throttled_and_survives_restart(tmp_path, monkeypatch):
     assert m.executor.quota_state()['state'] == 'exhausted'
 
 
-@pytest.mark.parametrize('tool,verb', [('send_email','Send'), ('build_app','Build'), ('create_event','Book'),
+@pytest.mark.parametrize('tool,verb', [('send_email','Send'), ('build_app','Build'), ('create_event','Create'),
                                       ('post_update','Post'), ('start_agent','Run'), ('delete_email','Delete'),
                                       ('post_message','Post'), ('update_event','Update')])
 def test_card_verbs(tool, verb):
     req = SimpleNamespace(status={'confirm': {'tool': tool, 'args': {}}}, summary='Work')
     _, rows = askcard.deliverable('Work', 4, 'telegram', req=req, edit=True, always=True)
-    assert [b['text'] for b in rows[0]] == [verb, 'Skip', 'Edit', 'Always allow']
+    assert [b['text'] for b in rows[0]] == [verb, 'Edit', 'Skip', 'Always allow']
     assert rows[0][0]['callback_data'] == 'ask:4:yes'
 
 

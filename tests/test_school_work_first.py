@@ -483,8 +483,8 @@ def test_the_study_plan_arrives_as_a_result_card_with_its_file(manager, monkeypa
     lines = text.split('\n')
     assert lines[0] == f'Study plan for Midterm Exam in {COURSE} is ready'
     when = askcard.when_text(schoolwork.due_at(exam))
-    order = [text.index(x) for x in (f'↩ {COURSE} · exam {when}', "1. Read the midterm announcement",
-                                     '3. Made Midterm study plan.pdf (4 pages)', 'Eight days, gears first',
+    order = [text.index(x) for x in (f'↩ {COURSE} · exam {when}', 'Eight days, gears first',
+                                     "1. Read the midterm announcement", '3. Made Midterm study plan.pdf (4 pages)',
                                      '📎 Midterm study plan.pdf')]
     assert order == sorted(order)
     assert call.kwargs['files'] == [plan]                               # the file goes with the card
@@ -563,7 +563,12 @@ def test_an_email_reply_card_shows_its_words_and_attaches_its_file(held_reply, r
     m = held_reply
     req, _ = RC.ready_request(m)
     call = m.send_to_approver.call_args
-    assert call.kwargs['files'] == [reply_files]                     # short words: on the card, no text file
+    # Its attachments, in their fixed order (gate/originals.py): the draft as it will go out, then its file. The
+    # original was not read here (no mailbox in the test), so the card says so and no file stands for it.
+    files = call.kwargs['files']
+    assert [os.path.basename(f) for f in files] == ['Draft reply.txt', os.path.basename(reply_files)]
+    with open(files[0], encoding='utf-8') as fh:
+        assert fh.read().strip() == RC.BODY.strip()
     shown, rows, _ = labels(m, req)
     assert RC.BODY in shown and rows == [['Send', 'Draft', 'Edit', 'Skip']]
 
@@ -573,8 +578,8 @@ def test_a_long_email_reply_opens_behind_more_and_is_attached_as_a_text_file(hel
     long_body = 'Hi Dana,\n\n' + 'The tracker keeps each vendor as one row with a status column. ' * 20 + '\n\nBest,\nSam'
     req, _ = RC.ready_request(m, args={**RC.HELD, 'body': long_body})
     files = m.send_to_approver.call_args.kwargs['files']
-    assert files[0] == reply_files and len(files) == 2 and files[1].endswith('(full text).txt')
-    with open(files[1], encoding='utf-8') as fh:
+    assert files[1] == reply_files and len(files) == 2 and files[0].endswith('Draft reply.txt')
+    with open(files[0], encoding='utf-8') as fh:
         assert fh.read().strip() == long_body.strip()                # the complete draft, word for word
     shown, rows, opened = labels(m, req)
     assert long_body.strip() in telegram.visible(opened)            # and whole behind More

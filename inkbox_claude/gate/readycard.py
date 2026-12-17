@@ -13,10 +13,13 @@ request carries the `arrive` mark (MARK). For such a request:
 * the run's write is held, never performed (permhook): no Always rule lets it through and it sends him nothing
   while it works; it declares the card's fields (header, source, the plan saying what was done, `options`) with
   state_why right before the held write, or delivers a result that has no outgoing write (deliver_result);
-* the card is built only from those fields and the held call itself, in a fixed order (card): header, source
-  line, the numbered plan, the write exactly as it will go out, then the buttons;
+* the card is built only from those fields, the held call itself and the attachments code built (gate/originals.py),
+  in the one order every card keeps (card): header, source line, the original's opening, the write exactly as it
+  will go out, the numbered plan, one line per attachment, then the buttons; the original, the draft and the files go
+  with it as documents (attachments);
 * the buttons are the writes he can approve (options_for), from a fixed vocabulary (OPTIONS) that code knows how
-  to carry out and label, kept only when the held call can be carried out that way; Edit and Skip come last;
+  to carry out, labelled from the one table of writes (gate/writekinds.py), kept only when the held call can be
+  carried out that way; Edit and Skip come last;
 * each option is carried out by code from the stored call (manager.perform_confirmed for every write, the
   existing draft path for Draft); the card then says what was done (done_line); every tap is recorded with
   the option chosen (record_tap);
@@ -44,8 +47,8 @@ MAX_BUTTONS = 5
 # The writes he can approve: what code carries out for each, and its button. Submit: a submission to the learning
 # system (schoolwork.is_lms_submission), carried out by schoolwork.perform_assignment after its checks.
 OPTIONS = ("send", "draft", "post", "merge", "open_pr", "save", "create", "submit")
-LABELS = {"send": "Send", "draft": "Draft", "post": "Post", "merge": "Merge", "open_pr": "Open PR",
-          "save": "Save", "create": "Create", "submit": "Submit"}
+# Each option's button: the one table of writes and their labels (gate/writekinds.py).
+from .writekinds import LABELS  # noqa: E402
 # The channels a card's files go on as files (the gateway's Telegram documents, iMessage media). On any other the
 # card names each file and says how it went.
 FILE_CHANNELS = ("telegram", "imessage")
@@ -218,7 +221,7 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
     plan = got.get("plan")
     if not isinstance(plan, list) or cardrules.plan_problems(plan, title=header):
         plan = [cardrules.step(f"Read {_who(req)}'s {_surface(req)}"),
-                cardrules.step(f"Wrote the {word} below")]
+                cardrules.step(f"Wrote the {word} shown above")]
     return {"header": header, "source": source, "plan": cardrules.clean_plan(plan)}
 
 
@@ -321,35 +324,68 @@ def _write_lines(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]])
     return [x for x in lines if x], content, clip
 
 
+def original_of(req: Any) -> Optional[Dict[str, Any]]:
+    """The original the card's work was done from, as code read it when the work started (gate/originals.py)."""
+    got = prepared(req).get("original")
+    return got if isinstance(got, dict) else None
+
+
+def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content: str = "",
+                     header: str = "") -> List[Dict[str, Any]]:
+    """The card's attachments in their fixed order, built by code: the original, the draft (the words exactly as
+    they will go out), each file the work made."""
+    from . import originals
+    orig = original_of(req)
+    if orig is None and originals.about_email(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {}):
+        orig = originals.missing("email", "it was not read when the work started")
+    word = "Draft reply" if prepared(req).get("kind") in ("reply", "") and str(_status(req).get("feed_source") or "") \
+        else "Draft"
+    draft = originals.draft(content, name=word) if content else None
+    return originals.built(orig, draft, promised_files(req, confirm))
+
+
+def _subject_in(header: str, subject: str) -> bool:
+    from . import cardrules
+    bare = " ".join(re.findall(r"\w+", cardrules.bare_subject(subject).casefold()))
+    return bool(bare) and bare in " ".join(re.findall(r"\w+", str(header or "").casefold()))
+
+
 def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "telegram",
          manager: Any = None) -> Tuple[str, str]:
-    """(the card at rest, the card opened for More or "") of a ready write, built only from its fields and the
-    held call, in this order: the header, the source line, the numbered plan, the write exactly as it will go out
-    (who it is to, the subject, the words, the attachments by name). Long words fold behind More."""
-    from . import askcard, cardrules, cardtemplates
+    """(the card at rest, the card opened for More or "") of a ready write, built only from its fields, the held
+    call and the attachments code built, in the one order every card keeps: the header, the source line, the
+    original's opening in an expandable quote, the write exactly as it will go out (who it is to, then its words as
+    normal text, shortened at a sentence end and whole behind More), the numbered plan, one line per attachment."""
+    from . import askcard, cardrules, cardtemplates, originals
     c = confirm if confirm is not None else _confirm(req)
     d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
     f = fields(req, c, d)
     head = askcard.no_ids(f["header"])
     source = askcard.no_ids(f["source"])
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]], room=askcard.CARD_ROOM // 2)
-    lines, content, clip = _write_lines(req, c, d)
+    lines, content, _clip = _write_lines(req, c, d)
+    lines = [x for x in lines if not (x.startswith("Subject: ") and _subject_in(head, x[len("Subject: "):]))]
+    atts = card_attachments(req, c, content, head)
+    clips = "\n".join(originals.lines(atts))
     changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
-    if clip and where not in FILE_CHANNELS + ("plain",):
-        clip += NO_FILES_NOTE
+    if clips and promised_files(req, c) and where not in FILE_CHANNELS + ("plain",):
+        clips += NO_FILES_NOTE
+    quote = askcard.original_part(original_of(req), where)
     if where != "telegram":
-        write = "\n".join(lines + ([askcard.plain_quote(content)] if content else []) + ([clip] if clip else []))
+        write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))
         return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                         steps, write) if x), ""
+                                         quote, write, steps, clips) if x), ""
     trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
+    short = askcard.draft_part(content, where) if content else ""
 
     def write_part(whole: bool) -> str:
-        shown = lines + ([askcard._q(content, expandable=len(content) > askcard.WRITE_SHORT)]
-                         if content and (whole or len(content) <= askcard.WRITE_SHORT) else [])
-        return "\n".join(shown + ([clip] if clip else []))
+        words = short
+        if whole and content and askcard.draft_part(content, where, whole=True) != short:
+            words = askcard._q(askcard.draft_part(content, where, whole=True), expandable=True)
+        return "\n".join(lines + ([words] if words else []))
     note = askcard._i(changed) if changed else ""
-    rest = "\n\n".join(x for x in (askcard._b(head), note, trig, steps, write_part(False)) if x)
-    full = "\n\n".join(x for x in (askcard._b(head), note, trig, steps, write_part(True)) if x)
+    rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(False), steps, clips) if x)
+    full = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(True), steps, clips) if x)
     return rest, (full if full != rest else "")
 
 
@@ -468,11 +504,10 @@ def words_file(req: Any, content: str, header: str = "") -> str:
 
 
 def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: Any = None) -> List[str]:
-    """What goes to him as files with this ready card: its files that are there, and its words as a text file when
-    they are too long for the card at rest (they also open whole behind More)."""
-    from . import askcard
+    """What goes to him as documents with this ready card (gate/originals.py): the original in full, the draft as it
+    will go out, and the files the work made that are there, in that order."""
+    from . import askcard, originals
     c = confirm if confirm is not None else _confirm(req)
-    files = [p for p in promised_files(req, c) if _readable(p)]
     try:
         d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
         _lines, content, _clip = _write_lines(req, c, d)
@@ -480,11 +515,9 @@ def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: 
         logger.warning("[ready] #%s its words could not be read for a file (%s)", getattr(req, "id", 0),
                        type(exc).__name__)
         content = ""
-    if len(content) > askcard.WRITE_SHORT:
-        kept = words_file(req, content, fields(req, c).get("header") or "")
-        if kept:
-            files.append(kept)
-    return files
+    atts = card_attachments(req, c, content, fields(req, c).get("header") or "")
+    atts = [a for a in atts if a.get("kind") != "file" or _readable(str(a.get("path") or ""))]
+    return originals.files(atts, f"r{int(getattr(req, 'id', 0) or 0)}")
 
 
 # -- a result with no outgoing write ----------------------------------------------------------------------------
@@ -494,14 +527,22 @@ def result_text(req: Any, result: Dict[str, Any]) -> str:
     result and the files that go with it. No button: there is nothing to approve."""
     import os
     from . import askcard, cardrules, cardtemplates
+    from . import originals
     f = fields(req, {READY: result})
-    body = str(result.get("result") or "").strip()
+    body = askcard._verbatim(cardrules.plain_value(result.get("result") or "")).strip()
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
-    names = [os.path.basename(p) for p in result_files(req)]
-    clip = ("📎 " + ", ".join(ownertext.one_line(n) for n in names)) if names else ""
+    clips = "\n".join(originals.lines(result_attachments(req)))
+    _ = os
     return "\n\n".join(x for x in (askcard._b(askcard.no_ids(f["header"])), askcard._i(trig) if trig else "",
-                                     steps, askcard._verbatim(body) if body else "", clip) if x)
+                                     askcard.original_part(original_of(req), "telegram"),
+                                     body, steps, clips) if x)
+
+
+def result_attachments(req: Any) -> List[Dict[str, Any]]:
+    """A result card's attachments: the original, then each file the work made."""
+    from . import originals
+    return originals.built(original_of(req), None, result_files(req))
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
@@ -523,7 +564,9 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
         await fallback_offer(manager, shown, "its file was missing, empty or unreadable")
         return True
     try:
-        await send_files(manager, result_text(shown, result), result_files(shown), kind="proactive", exact=True,
+        from . import originals
+        sent_files = originals.files(result_attachments(shown), f"r{int(req.id)}")
+        await send_files(manager, result_text(shown, result), sent_files, kind="proactive", exact=True,
                          extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}),
                                      "ready_result": int(req.id)})
     except Exception as exc:  # noqa: BLE001
@@ -600,7 +643,11 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
         f"-r{int(req.id)}"
     sent: List[int] = []
     try:
-        sent = await suggestions._deliver(manager, slot, [offer_with_note(offer)], together=True,
+        out_offer = offer_with_note(offer)
+        if original_of(fresh) is not None and out_offer.get("attachments") is None:
+            # The original read when the work started goes on the offer as it is (never read twice).
+            out_offer["attachments"] = [dict(original_of(fresh))]
+        sent = await suggestions._deliver(manager, slot, [out_offer], together=True,
                                           origin=mark.get("origin") or None)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its offer could not be sent (%s)", req.id, type(exc).__name__)

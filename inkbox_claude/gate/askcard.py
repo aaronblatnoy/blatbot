@@ -86,7 +86,7 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
                 "description": "The ways this write may leave, for him to choose from (an email reply: send, draft)"}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
-_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3])$")
+_DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3]|w_[a-z_]{2,12})$")
 # At most this many buttons side by side, so a card's buttons stay readable on a phone (a card with
 # a Draft button: the rest goes on a second row, in the same order).
 ROW_MAX = 4
@@ -2059,7 +2059,17 @@ def action_verb(req: Any = None, text: str = "", *, held: bool = False) -> str:
         # A held card laid out for a call its request does not hold (a preview of a prepared step): the
         # card's own headline, which its template wrote, says its kind.
         kind = cardtemplates.kind_from_headline(telegram_visible(text))
-    return cardtemplates.verb(kind, cardtemplates.generic_slots(tool, args) if kind == "tool" else None)
+    own = cardtemplates.verb(kind, cardtemplates.generic_slots(tool, args) if kind == "tool" else None)
+    from . import writekinds
+    if tool:
+        # The write the held call performs names its button (gate/writekinds.py); a call the table has no kind for
+        # keeps its template's verb, never Yes, Approve or Allow.
+        return writekinds.button_label(writekinds.of_call(tool, args, str(call.get("kind") or "")), own)
+    access = status.get("access_request") or {}
+    if kind == "access" and isinstance(access.get("write"), dict):
+        # Access that ends in a write: the write it performs, never Allow (read-only access keeps Allow).
+        return writekinds.button_label(writekinds.access_write(access["write"]), "Run")
+    return own
 
 
 # An ask he edited carries his words under this marker in its prompt (manager.decide_request).
@@ -2287,8 +2297,9 @@ def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str
         return "\n\n".join(parts), None, "", []
     body = [_b(head)] + ([words] if words else []) + (
         [ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}")] if why else [])
-    markup = [[{"text": cardtemplates.verb("suggestion"), "callback_data": f"ask:{int(rid)}:yes"},
-               {"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]]
+    action = cardtemplates.TAKE_ON if status.get("goal_proposal") else cardtemplates.verb("suggestion")
+    markup = [[{"text": action, "callback_data": f"ask:{int(rid)}:yes"},
+               {"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"}]]
     return "\n\n".join(body), markup, "", []
 
 
@@ -2309,8 +2320,11 @@ def offer_trigger(sources: List[Dict[str, Any]], why: str = "") -> str:
     from . import cardtemplates
     lines: List[str] = []
     for f in sources:
-        line = _source_line(str(f.get("from") or ""), _surface_of(str(f.get("source") or "")),
-                            short_when(f.get("when")))
+        surface = _surface_of(str(f.get("source") or ""))
+        if f.get("mailbox") and f.get("to_owner") is None:
+            # A deal-team thread whose recipients are not known: whose mailbox it is in, on the source line.
+            surface = f"{surface or 'email'} in {ownertext.one_line(str(f['mailbox']), 60)}'s mailbox"
+        line = _source_line(str(f.get("from") or ""), surface, short_when(f.get("when")))
         if line and line not in lines:
             lines.append(line)
     said = "; ".join(lines) or ownertext.one_line(why, 200)
@@ -2330,7 +2344,8 @@ def offer_sources(sources: List[Dict[str, Any]], more: str = "") -> List[str]:
         part = [_i(f"{cardtemplates.TRIGGER_MARK} {head}")] if head else []
         if f.get("subject"):
             part.append(_b(ownertext.one_line(str(f["subject"]))))
-        words = ownertext.one_line(more or str(f.get("says") or ""))
+        from . import cardrules
+        words = ownertext.one_line(cardrules.plain_value(more or str(f.get("says") or "")))
         if words and _norm(words) != _norm(str(f.get("subject") or "")):
             part.append(_q(words))
         if f.get("deadline"):
@@ -2340,24 +2355,39 @@ def offer_sources(sources: List[Dict[str, Any]], more: str = "") -> List[str]:
     return out
 
 
-SUGGESTION_ROW = ("yes", "no", "edit", "more")
+SUGGESTION_ROW = ("yes", "edit", "no", "more")
 
 
-def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True) -> list:
-    """A suggestion's one button row, always in this order: Yes, No, Edit, More (no Yes when it needs his words)."""
-    from . import cardtemplates
-    label = {"yes": cardtemplates.verb("suggestion"), "no": cardtemplates.NO, "edit": cardtemplates.EDIT,
-             "more": cardtemplates.MORE}
-    row = [{"text": label[c], "callback_data": f"ask:{int(rid)}:{c}"} for c in SUGGESTION_ROW
-           if (c != "yes" or can_run) and (c != "more" or more)]
-    return [row]
+def offer_actions(offer: Dict[str, Any]) -> List[str]:
+    """An offer's action buttons as write kinds: its soft writes, else the soft form of its end product
+    (writekinds.soft_actions); none when it needs his words first or has nothing to run."""
+    from . import writekinds
+    if not " ".join(str(offer.get("task") or "").split()) or offer.get("needs") == "words":
+        return []
+    writes = writekinds.known(offer.get("writes") or []) or writekinds.default_for(str(offer.get("kind") or ""))
+    pr = any(w in ("merge", "open_pr") for w in writes) and not any(w in writekinds.SOFT for w in writes)
+    return writekinds.soft_actions(writes, draft_pr=writekinds.can_open_draft_pr() if pr else False)
+
+
+def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True, actions: Optional[List[str]] = None) -> list:
+    """A suggestion's one button row, always in this order: its actions (the soft writes a tap performs: Draft,
+    Save; gate/writekinds.py), Edit, Skip, More. No action when it needs his words."""
+    from . import cardtemplates, writekinds
+    kinds = list(actions) if actions is not None else (["draft"] if can_run else [])
+    row = writekinds.action_buttons(rid, kinds) if can_run else []
+    row.append({"text": cardtemplates.EDIT, "callback_data": f"ask:{int(rid)}:edit"})
+    row.append({"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"})
+    if more:
+        row.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
+    return [row[i:i + ROW_MAX] for i in range(0, len(row), ROW_MAX)]
 
 
 def card_problems(shown: str, markup: Any = None) -> List[str]:
-    """What breaks the card contract in a laid-out suggestion card: no headline or a headline that names nothing,
-    a raw id, a tool name or "on the server", a part said twice, buttons out of their fixed order."""
+    """What breaks the card contract in a laid-out card: no headline or a headline that names nothing, a raw id, a
+    tool name or "on the server", a part said twice, buttons out of their fixed order, a button that says Yes, No,
+    Approve, Reject or Allow on a write, and raw data (a JSON object, a literal \\n, an unbalanced quote block)."""
     from .. import telegram
-    from . import cardtemplates
+    from . import cardrules, cardtemplates, writekinds
     text = telegram.visible(str(shown or ""))
     parts = [p.strip() for p in text.split("\n\n") if p.strip()]
     out: List[str] = []
@@ -2369,31 +2399,78 @@ def card_problems(shown: str, markup: Any = None) -> List[str]:
         out.append("tool words")
     if len({_norm(p) for p in parts}) != len(parts):
         out.append("said twice")
-    order = [(_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2]
-             for row in (markup or []) for b in row]
+    if cardrules.raw_data_problems(text) or cardrules.raw_data_problems(str(shown or "")):
+        out.append("raw data")
+    buttons_ = [b for row in (markup or []) for b in row]
+    order = [(_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2] for b in buttons_]
     plain = [c for c in order if c in SUGGESTION_ROW]
     if plain and plain != [c for c in SUGGESTION_ROW if c in plain]:
         out.append("button order")
+    if any(str(b.get("text") or "") in writekinds.BANNED and c in ("yes", "no", "draft") or c.startswith("w_")
+           and str(b.get("text") or "") in writekinds.BANNED for b, c in zip(buttons_, order)):
+        out.append("yes or no on a write")
     return out
+
+
+def _derawed(text: str) -> str:
+    """A card part rebuilt from its structure when it shows raw data: a JSON value as its text, escapes made real."""
+    from . import cardrules
+    out = []
+    for line in str(text or "").split("\n"):
+        if cardrules.raw_data_problems(line):
+            line = cardrules.plain_value(line)
+        out.append(line)
+    return cardrules.unescape("\n".join(out))
+
+
+def original_part(att: Optional[Dict[str, Any]], where: str) -> str:
+    """The original's opening on a card, in an expandable quote with who and when on its first line."""
+    from . import originals
+    if not att or att.get("missing"):
+        return ""
+    head, opening_ = (str(att.get("head") or ""), str(att.get("opening") or "")) if att.get("opening") else \
+        originals.opening(att)
+    if not opening_.strip():
+        return ""
+    body = "\n".join(x for x in (no_ids(head), _verbatim(opening_)) if x)
+    return plain_quote(body) if where != "telegram" else _q(body, expandable=True)
+
+
+def draft_part(text: str, where: str, *, whole: bool = False) -> str:
+    """The draft on a card as normal text, shortened at a sentence or word end with an ellipsis (whole behind More
+    and in its attachment)."""
+    from . import cardrules
+    words = cardrules.plain_value(text).replace("\r\n", "\n").strip()
+    if not words:
+        return ""
+    if not whole:
+        words, _ = cardrules.shorten(words, WRITE_SHORT)
+    return words
+
+
+def _att_text(att: Optional[Dict[str, Any]]) -> str:
+    from . import originals
+    return originals.text_of(att)
 
 
 def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
                     ) -> Tuple[str, Optional[list], str, List[str]]:
-    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS). With a plan (the
-    owner, 2026-12-16: "i need more specificity as to what it's planning to do"): the action named as the headline,
-    one ↩ line of what prompted it with who and when, then the plan as numbered lines, one step per line; nothing
-    else (no would_do sentence, no caption, no closing line). An offer kept from before plans existed shows its
-    would_do sentence under the headline as it always did. Then Yes, No, Edit, More. More unfolds what it rests on
-    (sender, time and content, as the step was given them) and what Yes runs, in place, and Hide folds it. On
-    iMessage the same parts as one text. Checked against the card contract before it goes out (card_problems): a
-    part said twice goes, an id goes, a headline that names nothing is rebuilt; the card still goes out, logged.
-    Too long for one card: steps are dropped from the end, never cut."""
-    from . import cardrules, cardtemplates
+    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS) and the attachments
+    code built for it (gate/originals.py), in one fixed order with the same marks as every card: the header (the
+    action named), the source line (↩ who, where, when), the original's opening in an expandable quote (who and when
+    on its first line), the draft as normal text when there is one, the plan as numbered lines, one line per
+    attachment (📎 and its name; "Original email could not be read" when it could not), then the buttons: the soft
+    writes a tap performs (Draft, Save), Edit, Skip, More. An offer kept from before plans existed shows its would_do
+    sentence under the header as it always did. More unfolds what it rests on and what the action runs. On iMessage
+    the same parts as one text. Checked against the card contract before it goes out (card_problems): raw data is
+    rebuilt from the structure, a part said twice goes, an id goes, a headline that names nothing is rebuilt; the
+    card still goes out, logged. Too long for one card: steps are dropped from the end, never cut."""
+    from . import cardrules, cardtemplates, originals
     head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
     head = no_ids(cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get(),
                                         body=str(offer.get("would_do") or "")))
-    plan = [no_ids(ownertext.one_line(str(x))) for x in (offer.get("plan") or []) if str(x).strip()]
-    words = "" if plan else no_ids(ownertext.one_line(str(offer.get("would_do") or "")))
+    plan = [no_ids(ownertext.one_line(cardrules.plain_value(x))) for x in (offer.get("plan") or []) if str(x).strip()]
+    words = "" if plan else no_ids(ownertext.one_line(cardrules.plain_value(offer.get("would_do") or "")))
     if _norm(words) == _norm(head):
         words = ""
     edits = [] if plan else [no_ids(ownertext.one_line(str(e), 300)) for e in (offer.get("edits") or [])
@@ -2402,46 +2479,67 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
     trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
     if _norm(trig.lstrip(cardtemplates.TRIGGER_MARK + " ")) in (_norm(words), _norm(head)):
         trig = ""
-    can_run = bool(" ".join(str(offer.get("task") or "").split())) and offer.get("needs") != "words"
+    actions = offer_actions(offer)
+    can_run = bool(actions)
+    atts = [a for a in (offer.get("attachments") or []) if isinstance(a, dict)]
+    orig = next((a for a in atts if a.get("kind") == "original"), None)
+    draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
+    clips = "\n".join(originals.lines(atts))
     if plan:
         fixed = len(head) + len(trig) + 16
-        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed))
+        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM))
+        draft_full = _att_text(draft_att)
         if where != "telegram":
-            return "\n\n".join(p for p in (head, trig, steps) if p), None, "", []
-        body = [_b(head)] + ([ownertext.TRIGGER + _i(trig)] if trig else []) + [steps]
-        rest = "\n\n".join(body)
-        unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
-        top = [_b(head)] + (unfolded or ([ownertext.TRIGGER + _i(trig)] if trig else [])) + [steps]
+            parts = (head, trig, original_part(orig, where), draft_part(draft_full, where), steps, clips)
+            return "\n\n".join(_derawed(p) for p in parts if p), None, "", []
+        quote = original_part(orig, where)
+        draft_ = draft_part(draft_full, where)
+        trig_ = (ownertext.TRIGGER + _i(trig)) if trig else ""
+        rest = "\n\n".join(p for p in (_b(head), trig_, quote, draft_, steps, clips) if p)
         task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
+        if orig is not None and not orig.get("missing"):
+            # What it rests on is on the card already (the original's quote, its file): More adds what the action
+            # runs, and the whole draft.
+            whole_draft = draft_part(draft_full, where, whole=True)
+            top = [_b(head), trig_, quote, _q(whole_draft, expandable=True) if whole_draft and whole_draft != draft_
+                   else draft_, steps, clips]
+        else:
+            unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
+            top = [_b(head)] + (unfolded or [trig_]) + [steps, clips]
         if task:
-            top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what Yes runs, as Edit would change it
-        full = "\n\n".join(top)
+            top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
+        full = "\n\n".join(p for p in top if p)
         if _norm(full) == _norm(rest):
             full = ""
-        markup = suggestion_buttons(rid, can_run=can_run, more=bool(full))
+        markup = suggestion_buttons(rid, can_run=can_run, more=bool(full), actions=actions)
         problems = card_problems(rest, markup)
+        if "raw data" in problems:
+            rest, full = _derawed(rest), _derawed(full)
         if problems and not _READ_ONLY.get():
             logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
         return rest, markup, full, []
     if where != "telegram":
-        parts = [head] + [p for p in (words, *(f"✏️ {e}" for e in edits), trig) if p]
+        parts = [head] + [p for p in (words, *(f"✏️ {e}" for e in edits), trig, clips) if p]
         return "\n\n".join(parts), None, "", []
     body = [_b(head)] + ([words] if words else []) + [f"✏️ {e}" for e in edits]
-    rest = "\n\n".join(body + ([ownertext.TRIGGER + _i(trig)] if trig else []))
+    rest = "\n\n".join(body + ([ownertext.TRIGGER + _i(trig)] if trig else []) + ([clips] if clips else []))
     unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
     if not unfolded and trig:
         unfolded = [ownertext.TRIGGER + _i(trig)]
     task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
     if task and _norm(task) not in (_norm(words), _norm(head)):
-        unfolded.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what Yes runs, as Edit would change it
+        unfolded.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
     full = "\n\n".join(body + unfolded) if unfolded else ""
     if full and _norm(full) == _norm(rest):
         full = ""
-    markup = suggestion_buttons(rid, can_run=can_run, more=bool(full))
+    markup = suggestion_buttons(rid, can_run=can_run, more=bool(full), actions=actions)
     problems = card_problems(rest, markup)
     if problems and not _READ_ONLY.get():
         logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
     return rest, markup, full, []
+
+
+OPENING_ROOM = 800       # what the original's quote and the draft may take on a card at rest
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -2578,21 +2676,22 @@ def opened(head: str, card: str, *, dedupe: bool = True) -> str:
 
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False,
             draft: bool = False, no: str = "") -> list:
-    """The card's buttons, one row: the action's verb, Skip, Edit (Always allow when offered), then
-    More when part of the card is folded ("Hide" folds it again). An ask that needs his words
-    (decide=False) has no verb or Skip. An email card that can be put in his drafts as held
-    (draft=True, offers_draft) has Draft right after the verb (Send / Draft / Skip / Edit), and its
-    buttons go ROW_MAX to a row, the rest on the next row in the same order."""
+    """The card's buttons, one row: the write the action performs (gate/writekinds.py), Edit, Skip (Always allow
+    when offered), then More when part of the card is folded ("Hide" folds it again). An ask that needs his words
+    (decide=False) has no action or Skip. An email card that can be put in his drafts as held (draft=True,
+    offers_draft) has Draft right after the write (Send / Draft / Edit / Skip), and its buttons go ROW_MAX to a row,
+    the rest on the next row in the same order."""
     from .cardtemplates import ALWAYS, DRAFT, EDIT, HIDE, SKIP
     row = []
     if decide:
         row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"}]
-        if draft:
+        if draft and verb != DRAFT:
             # The owner's rule (2026-12-12): Draft is an option for emails.
             row.append({"text": DRAFT, "callback_data": f"ask:{int(rid)}:draft"})
-        row.append({"text": no or SKIP, "callback_data": f"ask:{int(rid)}:no"})
         if edit:
             row.append({"text": EDIT, "callback_data": f"ask:{int(rid)}:edit"})
+        # Skip, never No (gate/writekinds.py): the write's own name, Edit, then Skip.
+        row.append({"text": SKIP if no in ("", "No") else no, "callback_data": f"ask:{int(rid)}:no"})
         if always:
             # Remembers this tool and kind of call, or this kind of message to exactly these people
             # (alwaysrules.py); never offered for merges, deploys, deletes, access, spending or settings.
@@ -2945,7 +3044,12 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
     body = [_b(head)] + ([trig_line] if trig_line and planned else []) + [listed]
     if trig_line and not planned:
         body.append(trig_line)
-    rows = [[{"text": f"{cardtemplates.verb('suggestion')}: {replystyle.short_label(t)}",
+    from . import writekinds
+
+    def action_of(o: Dict[str, Any]) -> str:
+        kinds = offer_actions({"task": "run", **o})
+        return writekinds.label(kinds[0]) if kinds else cardtemplates.verb("suggestion")
+    rows = [[{"text": f"{action_of(o)}: {replystyle.short_label(t)}",
               "callback_data": f"ask:{int(rid)}:o{i}"}]
             for i, (o, t) in enumerate(zip(offers, titles))
             if (open_ids is None or int(o.get("id") or 0) in open_ids) and o.get("needs") != "words"]
@@ -2956,7 +3060,7 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
         if srcs:
             unfolded.append(_b(t) + "\n" + "\n".join(srcs))
     full = "\n\n".join([_b(head), *unfolded]) if unfolded else ""
-    last = [{"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]
+    last = [{"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"}]
     if full:
         last.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
     markup = rows + [last] if rows or open_ids is None else []
@@ -3326,6 +3430,14 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             await _send_more_follow(manager, req, meta, t)
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
+    # Every tap is recorded with the write kind it chose (gate/writekinds.py). A second action button names its write
+    # in its data (w_<kind>); it reaches the run the way the first one does.
+    named = choice[2:] if choice.startswith("w_") else ""
+    if named:
+        from . import readycard as _rc
+        choice = "draft" if named == "draft" and _rc.marked(req) else "yes"
+    from . import writekinds
+    writekinds.record_tap(manager.store, rid, tap_write(req, choice, named), choice=choice)
     if choice == "edit" and (req.status or {}).get("suggestion_id"):
         # A suggestion's task changed before it runs: his next message here is the change (cardedit, suggestions.edit).
         if req.state != "suggested":
@@ -3397,7 +3509,9 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         choice = "yes"
     if (req.status or {}).get("suggestion_id"):
         from . import suggestions
-        out = await suggestions.decide(manager, rid, choice)
+        write = tap_write(req, choice, named) if choice == "yes" else ""
+        out = await suggestions.decide(manager, rid, choice, **({"write": write} if write in writekinds.SOFT +
+                                                                 ("open_pr",) else {}))
     else:
         out = await manager.decide_request(rid, choice, actor=f"{_OWNER_FIRST}", source="telegram card")
     if out.get("ok"):
@@ -3517,6 +3631,36 @@ async def _tap_ready(manager: Any, t: Dict[str, Any], req: Any, choice: str, say
     return {"result": "already"}
 
 
+def tap_write(req: Any, choice: str, named: str = "") -> str:
+    """The write kind a tap chose: the write its button named; Skip, Edit, an answer or Always allow otherwise."""
+    from . import writekinds
+    if named:
+        return named
+    if choice == "no":
+        return "skip"
+    if choice in ("edit", "draft"):
+        return choice
+    if choice.startswith("o") and choice[1:].isdigit():
+        bundle = [b for b in ((getattr(req, "status", None) or {}).get("suggestion_bundle") or []) if isinstance(b, dict)]
+        idx = int(choice[1:])
+        if bundle and idx < len(bundle):
+            kinds = offer_actions({"task": "run", **bundle[idx]})
+            return kinds[0] if kinds else "start"
+        return "answer"
+    status = getattr(req, "status", None) or {}
+    if isinstance(status.get("offer"), dict) and status.get("suggestion_id"):
+        kinds = offer_actions(status["offer"])
+        return kinds[0] if kinds else "start"
+    call = status.get("confirm") or {}
+    if call.get("tool"):
+        kind = writekinds.of_call(str(call.get("tool") or ""), call.get("args") or {}, str(call.get("kind") or ""))
+        return kind or "run"
+    access = status.get("access_request") or {}
+    if access:
+        return writekinds.access_write(access.get("write")) or "allow"
+    return "start" if choice in ("yes", "always") else choice
+
+
 def _no_id(line: str, rid: int) -> str:
     """A line for him with the ask's number taken out ("#12" reads "it"): no id is shown to him."""
     out = re.sub(rf"#{int(rid)}\b", "it", str(line or ""))
@@ -3532,7 +3676,8 @@ async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: A
         await say("This ask is no longer open.")
         return {"result": "unknown"}
     sid = int(offers[idx].get("id") or 0)
-    out = await suggestions.decide(manager, sid, "yes")
+    kinds = offer_actions({"task": "run", **offers[idx]})
+    out = await suggestions.decide(manager, sid, "yes", **({"write": kinds[0]} if kinds else {}))
     if not out.get("ok"):
         said = str(out.get("error") or out.get("reply") or "Already answered.")
         await say(ownertext.one_line(said, 180))
@@ -3769,6 +3914,8 @@ def _button_data(markup: Any) -> List[Dict[str, Any]]:
             item: Dict[str, Any] = {"label": str(b.get("text") or ""), "row": r}
             if choice.startswith("o") and choice[1:].isdigit():
                 item.update(does="answer", answer=int(choice[1:]))
+            elif choice.startswith("w_"):
+                item.update(does="yes", write=choice[2:])      # a second action button: its write named
             else:
                 item["does"] = _DOES.get(choice, choice)
             out.append(item)

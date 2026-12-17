@@ -3,7 +3,7 @@
 - Sharing (and taking it back) is always held for his yes on one card, in every chat; never from a schedule, a goal,
   a timer, prepared work or anyone else's request.
 - The card: "Let the <role> role read "<title>"", one sentence naming who holds the role now, one ↩ line of what he
-  said, Approve / No. Never the text, never a tool name.
+  said, Share / Skip. Never the text, never a tool name.
 - Approved, the share and an audit row are written; a person holding the role is then given the text the way his
   own turns are; nobody else is. A retired text is shared with nobody. His own use is unchanged.
 - Access is the permission: a key in a message to people who may all read the item it came from (a text shared
@@ -155,7 +155,7 @@ def test_the_card_names_the_role_the_title_and_who_holds_it_never_the_text(tmp_p
     assert lines[0] == head
     assert "Lee Second and Pat Member hold that role now." in lines
     assert any(ln.startswith("↩") and said in ln for ln in lines)
-    assert got["buttons"] == ["Approve", "No"]
+    assert got["buttons"] == (["Stop sharing", "Skip"] if take_back else ["Share", "Skip"])
     for shown in (card, got["opened"], telegram.visible(got["imessage"])):
         assert PASSWORD not in shown and "shift-lead" not in shown
         assert "saved_text_share" not in shown and "on the server" not in shown.lower()

@@ -586,6 +586,6 @@ def test_a_new_email_a_forward_and_a_held_draft(manager):
     dreq, dtext = held(manager, DRAFT, n=90)
     surfaces, labels = email_faces(manager, dreq, dtext)
     assert all(face.startswith('Draft reply to Dana Lee\n\nRe: Call notes') for face in surfaces)
-    assert labels[0] == 'Save draft' and 'Send' not in labels
+    assert labels[0] == 'Draft' and 'Send' not in labels
     surfaces, _ = email_faces(manager, req, card(manager, req, DRAFT, new))
     assert surfaces[0].startswith('Draft to Zoe Park\n\nBoard review')

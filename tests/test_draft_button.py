@@ -75,25 +75,25 @@ def test_a_held_reply_has_send_draft_skip_edit_at_rest_and_opened(held_reply, mo
     # A short incoming message is whole at rest, so its card opens nothing and has no More.
     short_req, short_text = hold(m, deliver=False, n=7)
     _, markup, _, _ = askcard.render_card(short_text, short_req.id, 'telegram', req=short_req, manager=m)
-    assert rows_of(markup) == [['Send', 'Draft', 'Skip', 'Edit']]
+    assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip']]
     # A long one sits behind More: the rest of this test is about that card.
     import tests.test_always_draft as always_draft
     monkeypatch.setitem(always_draft.ITEM, 'gist', 'Can we walk the venue on Thursday, before the caterer comes? ' * 6)
     req, text = hold(m, deliver=False)
     deliver_opened(m, req, text)
     _, markup, opened, _ = askcard.render_card(text, req.id, 'telegram', req=req, manager=m)
-    assert rows_of(markup) == [['Send', 'Draft', 'Skip', 'Edit'], ['More']]
+    assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
     assert all(len(row) <= askcard.ROW_MAX == 4 for row in markup)
-    assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'no', 'edit')]
+    assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
     # With Always allow: the same first row, the rest on the second in the same order.
     _, markup, _, _ = askcard.render_card(text, req.id, 'telegram', always=True, req=req, manager=m)
-    assert rows_of(markup) == [['Send', 'Draft', 'Skip', 'Edit'], ['Always allow', 'More']]
+    assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip'], ['Always allow', 'More']]
     # Opened with More, and folded again: the same Draft button.
     out = tap(m, req, 'more', text)
     assert out['result'] == 'opened' and BODY in telegram.visible(m.calls['edits'][-1][2])
-    assert rows_of(m.calls['markups'][-1]) == [['Send', 'Draft', 'Skip', 'Edit'], ['Hide']]
+    assert rows_of(m.calls['markups'][-1]) == [['Send', 'Draft', 'Edit', 'Skip'], ['Hide']]
     assert tap(m, req, 'less', text)['result'] == 'folded'
-    assert rows_of(m.calls['markups'][-1]) == [['Send', 'Draft', 'Skip', 'Edit'], ['More']]
+    assert rows_of(m.calls['markups'][-1]) == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
     # iMessage has no buttons: nothing changes there.
     assert askcard.render_card(text, req.id, 'imessage', req=req, manager=m)[1] is None
     assert m.referent_mail.made == [] and m.mail_drafts.made == []
@@ -186,7 +186,7 @@ def test_a_draft_tool_error_leaves_the_card_and_tells_him_in_one_line(held_reply
     assert f'#{req.id}' not in toast
     assert m.send_to_approver.await_count == 1                  # told in the tap's answer, no new message
     _, markup, _, _ = askcard.render_card(text, req.id, 'telegram', req=fresh, manager=m)
-    assert rows_of(markup)[0] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert rows_of(markup)[0] == ['Send', 'Draft', 'Edit', 'Skip']
     # Still open: Draft again once the mailbox answers.
     m.referent_mail = Mail()
     assert tap(m, req, 'draft', text)['result'] == 'drafted'
@@ -211,7 +211,7 @@ def test_a_draft_that_breaks_after_claiming_the_ask_gives_the_card_back(held_rep
     assert m.calls['edits'] == []
     assert m.calls['answers'][-1] == "I couldn't make the draft."
     _, markup, _, _ = askcard.render_card(text, req.id, 'telegram', req=fresh, manager=m)
-    assert rows_of(markup)[0] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert rows_of(markup)[0] == ['Send', 'Draft', 'Edit', 'Skip']
 
 
 # ---------------------------------------------------------------------------------------------
@@ -228,7 +228,7 @@ def test_no_draft_button_on_a_draft_call_a_text_or_a_merge(held_reply):
     asyncio.run(m.ask_confirmation(other, {'confirm': {'tool': DRAFT, 'args': dict(HELD), 'kind': 'write'}}))
     draft_call = m.store.get_request(other.id)
     labels = face(m, draft_call, m.send_to_approver.call_args.args[0])[1]
-    assert labels[0] == 'Save draft' and 'Draft' not in labels
+    assert labels[0] == 'Draft' and labels.count('Draft') == 1
 
     text_req, text_card = hold(m, tool='mcp__host__imessage_send', n=2, deliver=False,
                                args={'chat': 'Rosa Vance', 'text': 'Running five minutes late.'})
@@ -263,7 +263,7 @@ def test_with_the_switch_off_holding_an_email_makes_no_draft(held_reply):
     assert 'draft_copy' not in req.status and req.state == 'pending'
     rest, labels, im = face(m, req, text)
     assert draftcopy.MARK not in rest and draftcopy.MARK not in im
-    assert labels[:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert labels[:4] == ['Send', 'Draft', 'Edit', 'Skip']
     assert tap(m, req, 'no', text)['result'] == 'rejected'
     line = m.calls['edits'][-1][2]
     assert line.endswith('\n\nSkipped.') and 'Still in your drafts' not in line
@@ -276,7 +276,7 @@ def test_with_the_switch_on_the_held_email_is_saved_as_before(held_reply, monkey
     req, text = hold(m)
     assert m.mail_drafts.made == [(DRAFT, HELD)] and m.events == ['draft', 'card']
     rest, labels, _ = face(m, req, text)
-    assert draftcopy.MARK in rest and labels[:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert draftcopy.MARK in rest and labels[:4] == ['Send', 'Draft', 'Edit', 'Skip']
     # Draft on a card whose email is already saved settles it with that draft: no second one.
     assert tap(m, req, 'draft', text)['result'] == 'drafted'
     assert m.mail_drafts.made == [(DRAFT, HELD)] and m.referent_mail.made == []

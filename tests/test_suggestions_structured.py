@@ -3,7 +3,7 @@
 The one decision on arriving items (gate/arrive.py) is given each item as facts (who sent it and who they are to the
 owner, when, its subject, what it says, whether it asks him directly, any deadline), must answer in the declared
 structure (one repair attempt, then the safe default), and every offer goes out as one card with a fixed layout and
-the fixed row Yes, No, Edit, More. An item in which a person asks the owner for something directly always reaches
+the fixed row: the soft writes it ends in (Draft, Save), Edit, Skip, More. An item in which a person asks the owner for something directly always reaches
 him, once.
 A real manager on a throwaway store, a recording channel and a stub model. Fictional names only."""
 from __future__ import annotations
@@ -141,8 +141,10 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
-    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
-    assert _buttons(meta) == ["Yes", "No", "Edit", "More"]
+    # The plan, then the attachment line (no mailbox is reachable here, so the original says it could not be read).
+    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])] + ["📎 Original email could not be read"]
+    # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip, More.
+    assert _buttons(meta) == ["Save", "Edit", "Skip", "More"]
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []
     opened = telegram.visible(meta["card_more"])
     assert "Healthcare first" in opened and "runs the partner desk" in opened and WORK["task"] in opened
@@ -155,7 +157,7 @@ async def test_a_muted_reply_kind_does_not_mute_a_direct_ask(tmp_path, monkeypat
     as_reply = {**WORK, "kind": "reply", "title": "Draft the reply to Dana"}
     out = await _arrive(m, [MAIL], _asks(as_reply))
     assert out["outcome"] == "sent"
-    assert _buttons(_one_card(channel)[3]) == ["Yes", "No", "Edit", "More"]
+    assert _buttons(_one_card(channel)[3]) == ["Draft", "Edit", "Skip", "More"]
 
 
 @pytest.mark.asyncio
@@ -177,22 +179,32 @@ async def test_nothing_offered_for_a_direct_ask_is_the_plain_card(tmp_path, monk
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     shown = telegram.visible(text)
-    assert shown.split("\n")[0] == "Draft the reply to Dana Reyes"
-    assert "1. Read Dana Reyes's email \"Next prospect batches\" again for exactly what it asks" in shown
+    assert shown.split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
+    assert "1. Read the email from Dana Reyes" in shown
     assert "2. Draft the reply to Dana Reyes about the prospect batches" in shown
-    assert _buttons(meta) == ["Yes", "No", "Edit", "More"]
+    assert _buttons(meta) == ["Draft", "Edit", "Skip", "More"]
     row = sg.get(m.store, out["sent"][0])
     assert row["kind"] == "reply" and "prospect batches" in row["task"]
 
 
 @pytest.mark.asyncio
-async def test_a_direct_ask_with_no_step_to_take_has_no_yes(tmp_path, monkeypatch):
+async def test_a_direct_ask_by_email_with_no_reading_is_offered_as_a_drafted_reply(tmp_path, monkeypatch):
+    # The owner, 2026-12-17: a card about an email names its sender and subject and offers the soft write its reply
+    # ends in (Draft), never a header like "Answer <subject> about their" with no action at all.
     m, channel = _manager(tmp_path, monkeypatch)
     out = await _arrive(m, [MAIL], [decision(KEY, "nothing", direct=True)])
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
-    assert _buttons(meta) == ["No", "Edit", "More"]
-    assert telegram.visible(text).split("\n")[0] == "Answer Dana Reyes about their email"
+    assert _buttons(meta) == ["Draft", "Edit", "Skip", "More"]
+    assert telegram.visible(text).split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
+
+
+def test_a_direct_ask_that_is_not_an_email_with_no_step_to_take_has_no_action():
+    e = {"source": "deal_asks", "item": {"key": "deal_asks:a-1"}, "ref": "deal_asks:a-1", "verdict": {},
+         "facts": {"source": "deal_asks", "from": "Dana Reyes", "subject": "Sector split", "says": "Which sector first?"}}
+    offer = sg.plain_offer(e)
+    assert offer["needs"] == "words" and askcard.offer_actions(offer) == []
+    assert offer["title"] == "Dana Reyes asked you about Sector split"
 
 
 @pytest.mark.asyncio
@@ -233,10 +245,10 @@ async def test_more_unfolds_the_source_and_hide_folds_it(tmp_path, monkeypatch):
     assert res["result"] == "opened", res
     text, buttons = edited[-1]
     assert "Healthcare first" in telegram.visible(text)
-    assert [b["text"] for row in buttons for b in row] == ["Yes", "No", "Edit", "Hide"]
+    assert [b["text"] for row in buttons for b in row] == ["Save", "Edit", "Skip", "Hide"]
     res = await askcard.tap(m, _tap(sid, "less"))
     assert res["result"] == "folded"
-    assert [b["text"] for row in edited[-1][1] for b in row] == ["Yes", "No", "Edit", "More"]
+    assert [b["text"] for row in edited[-1][1] for b in row] == ["Save", "Edit", "Skip", "More"]
 
 
 @pytest.mark.asyncio
@@ -355,6 +367,7 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     assert out["outcome"] == "sent" and len(out["sent"]) == 2
     _, text, _, meta = _one_card(channel)
     labels = _buttons(meta)
-    assert [x.split(": ")[0] for x in labels[:2]] == ["Yes", "Yes"]
-    assert labels[2:] == ["No", "More"]
+    # Each offer's own soft write names its button (both end in a file for him: Save).
+    assert [x.split(": ")[0] for x in labels[:2]] == ["Save", "Save"]
+    assert labels[2:] == ["Skip", "More"]
     assert "Healthcare first" in telegram.visible(meta["card_more"])

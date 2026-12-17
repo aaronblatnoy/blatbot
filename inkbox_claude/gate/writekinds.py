@@ -1,0 +1,178 @@
+"""The writes a card can start or approve, and the label each one has on a button, in one table.
+
+The owner, 2026-12-17: "instead of yes, no, edit, have it say the kinds of writes that are going to be performed"
+(earlier: "give like a list of writes that i can approve, like send, draft, skip, edit, etc"). So no card that starts
+or approves a write shows Yes, No, Approve, Reject or Allow (BANNED): its action buttons are the labels of the writes a
+tap performs (WRITES), and its other buttons are Edit and Skip (Skip replaces No everywhere), then More / Hide.
+
+Each write kind is soft or hard. A soft write leaves nothing outside the owner's own drafts and files (draft, save);
+every other one is hard. An offer (the work is not done yet) offers only soft writes: a hard write is never offered
+before its words or files exist, it appears on the ready card. An offer whose writes are all hard gets the soft form
+of its end product (soft_actions): a reply ends in send, its button is Draft; a code change ends in merge, its button
+is Open PR only when the connection can open a draft pull request, else Draft.
+
+Every tap on a card is recorded with the write kind chosen (record_tap).
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+# kind: (label, soft). Order is the order buttons come in.
+WRITES: Dict[str, Tuple[str, bool]] = {
+    "draft": ("Draft", True),
+    "send": ("Send", False),
+    "post": ("Post", False),
+    "merge": ("Merge", False),
+    "open_pr": ("Open PR", False),
+    "save": ("Save", True),
+    "create": ("Create", False),
+    "submit": ("Submit", False),
+    "delete": ("Delete", False),
+    "pay": ("Pay", False),
+    "start": ("Start", False),
+}
+KINDS = tuple(WRITES)
+SOFT = tuple(k for k, (_, soft) in WRITES.items() if soft)
+HARD = tuple(k for k, (_, soft) in WRITES.items() if not soft)
+LABELS = {k: label for k, (label, _) in WRITES.items()}
+# Words no button that starts or approves a write may carry.
+BANNED = ("Yes", "No", "Approve", "Reject", "Allow")
+# A card's other buttons.
+EDIT, SKIP = "Edit", "Skip"
+TAPS = "card_taps"                 # request status: every tap on any card, with the write kind chosen
+DATA_PREFIX = "w_"                 # callback data of a second action button: ask:<id>:w_<kind>
+
+
+def label(kind: str) -> str:
+    return LABELS.get(str(kind or ""), "")
+
+
+def is_soft(kind: str) -> bool:
+    return kind in SOFT
+
+
+def known(kinds: Any) -> List[str]:
+    """The write kinds in `kinds` this table knows, deduplicated, in the table's order."""
+    given = {str(k).strip().lower() for k in (kinds if isinstance(kinds, (list, tuple, set)) else [kinds]) if k}
+    return [k for k in KINDS if k in given]
+
+
+# What an offer's kind of action ends in, when it did not say (suggestions.KINDS).
+DEFAULT_BY_OFFER_KIND = {"reply": ["send"], "followup": ["send"], "work": ["save"], "prep": ["save"],
+                         "info": ["save"], "deadline": ["save"], "fix": ["merge"], "retry": ["start"],
+                         "other": ["save"]}
+
+
+def default_for(offer_kind: str) -> List[str]:
+    return list(DEFAULT_BY_OFFER_KIND.get(str(offer_kind or "").lower(), ["save"]))
+
+
+def soft_form(kind: str, *, draft_pr: bool = False) -> str:
+    """The soft write that stands for a hard one before its words or files exist: a code change's is a draft pull
+    request when the connection can open one, every other one's is a draft."""
+    if kind in SOFT:
+        return kind
+    if kind in ("merge", "open_pr") and draft_pr:
+        return "open_pr"
+    return "draft"
+
+
+def soft_actions(writes: Iterable[str], *, draft_pr: bool = False) -> List[str]:
+    """An offer's action buttons: its soft writes; when it has none, the soft form of its end product (its last
+    hard write). Never a hard write, except Open PR standing for a merge on a connection that opens draft PRs."""
+    kinds = known(list(writes or []))
+    soft = [k for k in kinds if k in SOFT]
+    if soft:
+        return soft
+    if not kinds:
+        return ["draft"]
+    return [soft_form(kinds[-1], draft_pr=draft_pr)]
+
+
+def can_open_draft_pr() -> bool:
+    """Whether a coding connection here can open a draft pull request (a repo agent that opens PRs as drafts)."""
+    try:
+        from . import workactions
+        return bool(workactions.agent_available(repo=True))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# -- the write a held call performs ---------------------------------------------------------------------------
+
+_DELETE_RE = re.compile(r"(?:^|_)(?:delete|remove|trash|destroy|purge|cancel)(?:_|$)")
+_PAY_RE = re.compile(r"(?:^|_)(?:pay|charge|transfer|refund|payment)(?:_|$)")
+_DRAFT_RE = re.compile(r"(?:^|_)(?:draft|create_draft|save_draft)(?:_|$)")
+
+
+def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") -> str:
+    """The write kind a held call IS ("" when the table has none for it)."""
+    from . import readycard, workactions
+    tool = str(tool or "")
+    args = args or {}
+    short = tool.rsplit("__", 1)[-1].lower()
+    if tool in (workactions.START_AGENT, workactions.START_WORK):
+        return "start"
+    if _DRAFT_RE.search(short):
+        return "draft"
+    from . import cardtemplates, prepare
+    if kind == "send" and (cardtemplates.is_web(tool) or prepare._READ.match(short)):
+        kind = ""                       # a read or a browser step is never a send, whatever it was held as
+    own = readycard.option_of_call(tool, args, kind)
+    if own:
+        return own
+    if short == "manage_event" and str(args.get("action") or "").lower() in ("delete", "cancel"):
+        return "delete"
+    if _DELETE_RE.search(short):
+        return "delete"
+    if _PAY_RE.search(short):
+        return "pay"
+    return ""
+
+
+def access_write(write: Any) -> str:
+    """The write kind of an access ask's structured write (hosttools.WRITE_ACTIONS), "" for read-only access."""
+    if not isinstance(write, dict):
+        return ""
+    action = str(write.get("action") or "").lower()
+    return action if action in WRITES else ""
+
+
+def button_label(kind: str, fallback: str = "") -> str:
+    """The label of a card's action button: the write's own label; else the card's own verb, never a banned word."""
+    got = label(kind)
+    if got:
+        return got
+    fallback = str(fallback or "").strip()
+    return fallback if fallback and fallback not in BANNED else "Run"
+
+
+# -- the tap ----------------------------------------------------------------------------------------------------
+
+def record_tap(store: Any, rid: int, write: str, *, choice: str = "", by: str = "telegram card") -> None:
+    """Every tap on a card, with the write kind chosen ("edit", "skip" or "more" for the other buttons), kept on the
+    request (the later tuning reads them)."""
+    try:
+        req = store.get_request(int(rid))
+        status = (getattr(req, "status", None) or {}) if req is not None else {}
+        taps = list(status.get(TAPS) or [])
+        taps.append({"write": str(write or ""), "choice": str(choice or ""), "at": time.time(), "by": by})
+        store.put_status(int(rid), TAPS, taps[-20:])
+        logger.info("[cards] #%s tapped: %s", rid, write or choice)
+    except Exception as exc:  # noqa: BLE001 - the tap itself still counts
+        logger.warning("[cards] #%s its tap could not be recorded (%s)", rid, type(exc).__name__)
+
+
+def data_for(rid: int, kind: str, first: bool) -> str:
+    """The callback data of an action button: the first action keeps "yes" (how a tap reaches a run), any other
+    names its write."""
+    return f"ask:{int(rid)}:yes" if first else f"ask:{int(rid)}:{DATA_PREFIX}{kind}"
+
+
+def action_buttons(rid: int, kinds: List[str]) -> List[Dict[str, str]]:
+    return [{"text": label(k), "callback_data": data_for(rid, k, i == 0)} for i, k in enumerate(kinds) if label(k)]

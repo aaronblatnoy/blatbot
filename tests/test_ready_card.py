@@ -209,10 +209,13 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
     lines = shown.split('\n')
     assert lines[0] == READY['header']
-    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', '1. Read Dana Lee',
-                                       '2. Checked how vendors', '3. Wrote the reply below', 'To: Dana Lee',
-                                       'Subject: Re: Vendor rating', 'Hi Dana,', '📎 vendor-rating-scope.pdf')]
-    assert order == sorted(order)
+    # One fixed order on every card: header, source line, the original, the write (who, then its words), the plan,
+    # one line per attachment. The header names the subject, so no Subject line says it again.
+    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'To: Dana Lee', 'Hi Dana,',
+                                       '1. Read Dana Lee', '2. Checked how vendors', '3. Wrote the reply below',
+                                       '📎 Original email could not be read', '📎 Draft reply',
+                                       '📎 vendor-rating-scope.pdf')]
+    assert order == sorted(order) and 'Subject: Re: Vendor rating' not in shown
     assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
     plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
@@ -248,7 +251,7 @@ def test_the_ready_card_for_a_code_change(manager):
     # Merge was declared, but the held call opens a pull request: Merge is dropped, never invented.
     assert labels == [['Open PR', 'Edit', 'Skip']]
     assert shown.split('\n')[0] == ready['header']
-    assert shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request') < shown.index('Adds a rating')
+    assert shown.index('Adds a rating') < shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request')
     assert readycard.options_for(req) == ['open_pr']
 
 
@@ -270,7 +273,7 @@ def test_an_option_list_the_run_did_not_declare_is_what_the_call_itself_can_do(h
     # Made by code, the header and the plan still keep the card rules.
     head = shown.split('\n')[0]
     assert cardrules.header_problem(head) == '' and head.endswith('is ready')
-    assert '1. Read Dana Lee' in shown and '2. Wrote the reply below' in shown
+    assert '1. Read Dana Lee' in shown and '2. Wrote the reply shown above' in shown
 
 
 def test_state_why_refuses_card_fields_that_break_the_rules(manager):
@@ -298,7 +301,7 @@ def test_a_result_with_no_outgoing_write_is_one_card_with_no_buttons(manager):
     call = manager.send_to_approver.call_args
     text = telegram.visible(call.args[0])
     assert text.split('\n')[0] == result['header'] and result['result'] in text
-    assert text.index('↩ Dana Lee') < text.index('1. Read your last') < text.index('Dana runs vendor')
+    assert text.index('↩ Dana Lee') < text.index('Dana runs vendor') < text.index('1. Read your last')
     assert 'ask' not in call.kwargs and 'buttons' not in call.kwargs
     assert manager.store.get_request(req.id).state == 'done'
 

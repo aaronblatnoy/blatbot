@@ -4929,7 +4929,8 @@ class GateSessionManager:
                 # The start card: the work's name, then what would start in words. Never a bare name.
                 text = plain_text = askcard.start_card_text(req)
                 full, follow = "", []
-                markup = [[{"text": "Go", "callback_data": f"ask:{req.id}:yes"}]]
+                from . import cardtemplates as _ct
+                markup = [[{"text": _ct.verb("start"), "callback_data": f"ask:{req.id}:yes"}]]
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(

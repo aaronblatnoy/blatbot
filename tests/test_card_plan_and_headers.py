@@ -89,7 +89,7 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
     assert lines[1].startswith("↩ Sam Ortiz · ")
     assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
     assert OFFER["would_do"] not in telegram.visible(rest)
-    assert [b["text"] for b in markup[0]] == ["Yes", "No", "Edit", "More"]
+    assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip", "More"]
     assert askcard.card_problems(rest, markup) == []
     opened = telegram.visible(full)
     assert "Could you send me the Q3 vendor list?" in opened and OFFER["task"] in opened and PLAN[2] in opened

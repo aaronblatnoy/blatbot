@@ -70,7 +70,7 @@ def test_message_card_is_destination_message_source_and_their_words(manager):
     assert not re.search(r'#\d', shown)
     # The headline carries the whole message: opened, the card shows nothing more, so it has no More
     # (the owner's decision, 2026-12-14: More only when expanding adds something).
-    assert _labels(markup) == ['Send', 'Skip', 'Edit']
+    assert _labels(markup) == ['Send', 'Edit', 'Skip']
 
 
 def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
@@ -82,7 +82,7 @@ def test_long_message_and_trigger_fold_and_more_shows_each_once(manager):
     words = 'on it, the list is empty this week. ' + ('More detail here. ' * 40)
     card = _card(manager, req, 'mcp__host__telegram_send', {'chat': '-1001', 'text': words})
     rest, markup = askcard.deliverable(card, req.id, 'telegram')
-    assert _labels(markup) == ['Send', 'Skip', 'Edit', 'More']
+    assert _labels(markup) == ['Send', 'Edit', 'Skip', 'More']
     shown = telegram.visible(rest)
     # The message is whole at rest (never cut, never summarized); their long words, with no summary
     # (no model in tests), are not at rest: the trigger line is who and when, the words behind More.
@@ -110,7 +110,7 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     assert '<blockquote' not in html
     assert 'Definition of done' not in html and len(telegram.visible(rest).splitlines()[0]) <= 90
     assert telegram.visible(rest).count('Verify the activities-tab fix') == 1 and '…' not in telegram.visible(rest)
-    assert _labels(markup) == ['Build', 'Skip', 'Edit', 'More']
+    assert _labels(markup) == ['Start', 'Edit', 'Skip', 'More']
     full_html = telegram.to_html(askcard.full_text(card))
     # Opened: the same headline, then the brief from where the headline's sentence ends, in a quote.
     assert full_html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.</b>')
@@ -188,7 +188,7 @@ def test_plain_asks_fold_their_words(manager):
                          would='Blatbot would read the club Drive and send email')
     rest, markup = askcard.deliverable(text, 12, 'telegram')
     assert telegram.visible(rest) == 'Dana Whitfield, Book Club\n\nBlatbot would read the club Drive and send email.'
-    assert _labels(markup) == ['Run', 'Skip', 'Edit', 'More']
+    assert _labels(markup) == ['Run', 'Edit', 'Skip', 'More']
     q = ownertext.ask('Dana Whitfield', 'words', note='Which day works? ' * 40)
     rest, markup = askcard.deliverable(q, 13, 'telegram', answer=True)
     assert rest == 'Dana Whitfield\n\n' + ('Which day works? ' * 40).strip()     # the question whole
@@ -224,12 +224,12 @@ def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
     assert out['result'] == 'opened'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['parse_mode'] == 'HTML' and '<blockquote expandable>' in edit['text']
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Build', 'Skip', 'Edit', 'Hide']
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Start', 'Edit', 'Skip', 'Hide']
     out = asyncio.run(askcard.tap(m, tap_of(req.id, 'less')))
     assert out['result'] == 'folded'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
     assert edit['text'] == telegram.to_html(rest)
-    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Build', 'Skip', 'Edit', 'More']
+    assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Start', 'Edit', 'Skip', 'More']
     assert m.store.get_request(req.id).state == 'pending'      # opening a card decides nothing
     json.dumps(meta)
 

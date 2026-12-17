@@ -5,12 +5,12 @@
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
-      "body": "7913054e1b78ca09628402b41dc4614823acfb54a7ff5d577878b421724d0dec",
-      "count": 3
+      "count": 3,
+      "body": "b423a4b9e902b31ebc535561bbfc4934e68579099a73e1f788d2a8d0050b06db"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
-      "body": "c4fba97004a7358794cb8016a30ac24e59cbeac1cc019cc955a0e0bb1ab2d2fd",
-      "count": 1
+      "count": 1,
+      "body": "ab2e2e1f06e76a9450e638ad7219e16958e23d63efba6c5fe47d28a7188334f1"
     },
     "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
       "body": "953ae6bbd77fc26ee3b82eae00936c4f5584e3c98c6d71d13c23c6d3e77af6fa",
@@ -327,8 +327,8 @@
       "count": 1
     },
     "inkbox_claude/gate/suggestions.py::decide -> <definition>": {
-      "body": "cf834a81b8e90385b57de607759e134cd8609e0bcd2d34621a6129d6a96edf9c",
-      "count": 1
+      "count": 1,
+      "body": "51f99dc9bebb2c3d307ad3f7f8873ca016c458b9ccc403e6c963db5e19ce82c1"
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_action -> <definition>": {
       "body": "f63db6fa713092f44a4006f0c329247bbb42923f12d912f95bd6b877f1886a65",

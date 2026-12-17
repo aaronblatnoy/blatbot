@@ -133,7 +133,7 @@ def test_a_held_reply_is_saved_to_drafts_as_held_before_the_card(saving):
     rest, labels, im = face(saving, req, text)
     assert draftcopy.MARK in rest and draftcopy.MARK in im
     assert rest.index('Re: Venue for the offsite') < rest.index(draftcopy.MARK) < rest.index('Hi Rosa,')
-    assert labels[:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert labels[:4] == ['Send', 'Draft', 'Edit', 'Skip']
     for raw in ('r-ex-1', 'msg-ex-1', 'thread-venue-1'):        # no id is ever shown to him
         assert raw not in rest and raw not in im
 
@@ -380,7 +380,7 @@ def test_the_same_draft_call_in_someone_elses_request_stays_held(saving):
     assert fresh.state == 'pending'
     assert saving.mail_drafts.made == []
     labels = face(saving, fresh, saving.send_to_approver.call_args.args[0])[1]
-    assert labels[0] == 'Save draft'
+    assert labels[0] == 'Draft'
 
 
 # ---------------------------------------------------------------------------------------------
@@ -449,7 +449,7 @@ def test_a_slow_save_sends_the_card_on_time_then_marks_it_in_place(saving, monke
     assert saving.mail_drafts.made == [(DRAFT, HELD)]
     # The card he already has is edited in place to carry the mark; no new message.
     assert len(edits) == 1 and edits[0][1] == '55' and draftcopy.MARK in telegram.visible(edits[0][2])
-    assert [b['text'] for row in edits[0][3] for b in row][:4] == ['Send', 'Draft', 'Skip', 'Edit']
+    assert [b['text'] for row in edits[0][3] for b in row][:4] == ['Send', 'Draft', 'Edit', 'Skip']
     assert saving.send_to_approver.await_count == 1
     assert 'card marked in place' in caplog.text and 'after the card went out' in caplog.text
     # "put this in my drafts" afterwards: the draft that exists, no second one.
@@ -533,7 +533,7 @@ def test_the_same_paused_draft_call_from_someone_else_stays_held(tmp_path):
     assert m.mail_drafts.made == [] and m.executor.ran == [req.id]
     fresh = m.store.get_request(req.id)
     assert fresh.state == 'pending'
-    assert face(m, fresh, cards_for(m, req.id)[-1])[1][0] == 'Save draft'
+    assert face(m, fresh, cards_for(m, req.id)[-1])[1][0] == 'Draft'
 
 
 def test_his_paused_draft_call_that_fails_leaves_a_held_card(tmp_path):
@@ -543,7 +543,7 @@ def test_his_paused_draft_call_that_fails_leaves_a_held_card(tmp_path):
     assert m.executor.ran == [req.id]                            # still paused, as today
     fresh = m.store.get_request(req.id)
     assert fresh.state == 'pending'
-    assert face(m, fresh, cards_for(m, req.id)[-1])[1][0] == 'Save draft'
+    assert face(m, fresh, cards_for(m, req.id)[-1])[1][0] == 'Draft'
 
 
 # ---------------------------------------------------------------------------------------------

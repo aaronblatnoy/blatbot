@@ -189,7 +189,7 @@ def test_a_failed_model_call_gives_the_safe_default(tmp_path, monkeypatch):
     _run(m, [MAIL, NEWS], model)
     assert len(model.calls) == 2                  # one repair attempt, then the safe default
     cards = _cards(channel)
-    assert len(cards) == 1 and "Dana Reyes's email" in telegram.visible(cards[0][1])
+    assert len(cards) == 1 and "Read the email from Dana Reyes" in telegram.visible(cards[0][1])
     rec = _recorded(m)
     assert rec[sg.item_key("mail", MAIL)]["outcome"] == "card"
     assert rec[sg.item_key("mail", NEWS)]["outcome"] == "nothing"

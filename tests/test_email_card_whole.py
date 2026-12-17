@@ -6,7 +6,7 @@ plain to see, never cut or summarized, well formatted, and always drafted.
   paragraphs and line breaks, as plain text between the bold header and the italic trigger line (as
   a message card shows its words), never cut, never ending in "…", never replaced by a phrased
   "I would ..." description.
-* A held mail draft says Draft in the header and Save draft on its button, never Send.
+* A held mail draft says Draft in the header and on its button, never Send.
 * An email too long for one Telegram card continues whole in the messages right under the card;
   the quoted incoming email gives way first.
 * "put this in my drafts" typed after tapping Edit drafts that card through referent and re-runs
@@ -98,7 +98,7 @@ def test_held_reply_shows_the_whole_email_at_rest_and_opened_on_both_channels(ma
     # Who it goes to (the person answered, from the item) is the headline; the subject is its own line.
     assert rest.split('\n\n', 2)[:2] == ['Reply to Dana Lee', 'Re: Call notes\nreply all, cc lee@example.com']
     assert im.split('\n\n', 2)[:2] == ['Reply to Dana Lee', 'Re: Call notes\nreply all, cc lee@example.com']
-    assert labels == ['Send', 'Draft', 'Skip', 'Edit']           # nothing is hidden, so no More (2026-12-12)
+    assert labels == ['Send', 'Draft', 'Edit', 'Skip']           # nothing is hidden, so no More (2026-12-12)
     # The trigger is still one line under the email at rest.
     assert rest.index(BODY) < rest.index('↩ ')
     for raw in ('thread-call-1', 'call-1@mail.example.com', 'sam@example.com', 'mcp__'):
@@ -123,9 +123,9 @@ def test_held_draft_says_draft_and_shows_the_whole_email(manager):
     shown, labels, more, im = assert_whole_email(manager, req, text)
     assert telegram.visible(shown).split('\n', 1)[0] == 'Draft reply to Dana Lee'
     assert im.split('\n', 1)[0] == 'Draft reply to Dana Lee'
-    assert labels[0] == 'Save draft' and 'Send' not in labels
+    assert labels[0] == 'Draft' and 'Send' not in labels
     assert not re.search(r'\bSend\b', telegram.visible(shown).split('\n', 1)[0])
-    assert askcard.action_verb(req) == 'Save draft'
+    assert askcard.action_verb(req) == 'Draft'
     assert referent.is_email(req)
 
 
@@ -138,7 +138,7 @@ def test_a_revised_draft_keeps_its_mark_and_never_says_send(manager):
     text = asyncio.run(askcard.held_card(manager, req, req.status['confirm']))
     shown, labels, *_ = faces(manager, req, text)
     assert telegram.visible(shown).startswith('Draft reply to Dana Lee ✏️\n\nRe: Call notes')
-    assert labels[0] == 'Save draft'
+    assert labels[0] == 'Draft'
 
 
 # ---------------------------------------------------------------------------------------------
