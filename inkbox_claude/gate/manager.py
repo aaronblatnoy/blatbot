@@ -5884,9 +5884,12 @@ class GateSessionManager:
             if rule is not None and await self._send_under_rule(req, rule, card):
                 return
             from .workactions import send_files
-            await send_files(self, card,
-                             status["prepare"].get("work", {}).get("files") or [],
-                             kind="approval", ask=req.id, exact=True)
+            from . import readycard
+            # A ready card carries its work product: its files, and its words in a file when too long for the card
+            # (gate/readycard.py attachments). Card and files are one send: the files go right under the card.
+            files = (readycard.attachments(req, c, manager=self) if readycard.marked(req)
+                     else status["prepare"].get("work", {}).get("files") or [])
+            await send_files(self, card, files, kind="approval", ask=req.id, exact=True)
             return
         self.store.set_state(req.id, "pending", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, THREAD_AWAITING_OWNER)
@@ -6530,6 +6533,14 @@ class GateSessionManager:
                 except Exception as exc:
                     status = {"ok": False, "error": f"the submit failed ({type(exc).__name__})",
                               "school_state": "unknown; check the quiz before the deadline"}
+            elif prepared and schoolwork.is_assignment_submission(req, c):
+                # Submit on an assignment's card: the stored call, by code, once, after the deadline and the file
+                # are checked; then read back (gate/schoolwork.py). Never retried.
+                try:
+                    status = await schoolwork.perform_assignment(self, req, c["args"],
+                                                                 (self.jev_agent or self.caller).perform)
+                except Exception as exc:
+                    status = {"ok": False, "error": f"the submission failed ({type(exc).__name__})"}
             elif c["tool"] == outcomes.SEND_TOOL:
                 said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
                 sent = said.startswith(("Sent to", "Queued for"))
@@ -6775,7 +6786,8 @@ class GateSessionManager:
                     learned.stash_edit(status, previous, note)       # his words, kept for when he approves
                 notes = learned.select(self.store, status["feed_source"], p["kind"], prepare.item_who(p["item"], status["feed_source"]))
                 prompt = prepare.prompt_for(status["feed_source"], p["item"], p["task"], previous, note.strip(),
-                                            kind=p["kind"], learned=notes)
+                                            kind=p["kind"], learned=notes, ready=bool(p.get("arrive")),
+                                            school=str((p.get("schoolwork") or {}).get("kind") or ""))
                 self.store.revise_prompt(req.id, prompt)
                 self.store.set_state(req.id, "approved", status=status)
                 learned.attach(self.store, req.id, notes)

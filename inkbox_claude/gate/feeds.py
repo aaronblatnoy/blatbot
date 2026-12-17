@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -345,9 +346,34 @@ def due_epoch(at: Any) -> float:
         return 0.0
 
 
+COURSEWORK_DAYS = 7      # how far ahead the coursework feed reads what is due
+
+
+async def _exams_further_out(now: float, seen: list[dict]) -> list[dict]:
+    """Exams past the feed's own week and within SCHOOL_EXAM_PLAN_DAYS, so the school routine gets each one early
+    enough for its study plan (gate/schoolwork.py). Nothing else is read further out: every other item keeps the
+    feed's own window."""
+    from . import schoolwork
+    if not settings.get('SCHOOL_EXAM_PLANS') or not settings.get('SCHOOL_ROUTINE'):
+        return []
+    days = schoolwork.plan_days()
+    if days <= COURSEWORK_DAYS:
+        return []
+    known = {(str(it.get('course_id')), str(it.get('item_id') or it.get('id') or it.get('name'))) for it in seen}
+    out = []
+    for it in rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': int(math.ceil(days)), 'limit': 100})):
+        ident = (str(it.get('course_id')), str(it.get('item_id') or it.get('id') or it.get('name')))
+        if ident in known or not schoolwork.is_exam(it) or not 0 <= due_epoch(it.get('due_date')) - now <= days * 86400:
+            continue
+        known.add(ident)
+        out.append(it)
+    return out
+
+
 async def coursework(now: float) -> list[dict]:
     out = []
-    due = rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': 7, 'limit': 100}))
+    due = rows(await call('mcp__brightspace__bs_whats_due', {'days_ahead': COURSEWORK_DAYS, 'limit': 100}))
+    due += await _exams_further_out(now, due)
     for it in due:
         if it.get('date_completed') or it.get('is_exempt'):
             continue
@@ -610,11 +636,11 @@ def due_text(it: dict, now: float) -> str:
 
 async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float) -> int:
     """Send each due-soon coursework item once on his updates channel; returns how many went."""
-    if source != 'coursework' or manager is None:
+    from . import schoolwork
+    if not schoolwork.is_coursework_source(source) or manager is None:
         return 0
     store = manager.store
     told = 0
-    from . import schoolwork
     for it in due_soon(items, now):
         if schoolwork.owned(store, it):
             # On a card, submitted, already done, or being prepared now: never also this notice.
@@ -633,9 +659,9 @@ async def tell_due_soon(manager: Any, source: str, items: list[dict], now: float
             store._db.commit()
         try:
             text = due_text(it, now)
-            left = schoolwork.left_reason(store, it)
+            left = schoolwork.left_line(store, it)
             if left:
-                text += '\nNot started by me: ' + left
+                text += '\n' + left
             await manager.send_to_approver(text, kind='proactive')
             told += 1
             logger.info('[feeds] told the owner about coursework due within 36 hours')

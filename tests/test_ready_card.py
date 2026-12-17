@@ -46,9 +46,15 @@ OFFER = sg.structured({'title': 'Reply to Dana Lee about the vendor rating',
 
 
 @pytest.fixture(autouse=True)
-def _work_first(_world, monkeypatch):
-    """Work first at its default (on), over the offer tests' world this module borrows."""
+def _work_first(_world, monkeypatch, tmp_path):
+    """Work first at its default (on), over the offer tests' world this module borrows. The reply's attachment is a
+    real file: a ready card that promises a file is never sent without it (readycard.missing_files)."""
     monkeypatch.delenv('ARRIVE_WORK_FIRST', raising=False)
+    monkeypatch.setenv('BLATBOT_GENERATED_DIR', str(tmp_path / 'generated'))
+    scope = tmp_path / 'work' / 'vendor-rating-scope.pdf'
+    scope.parent.mkdir(parents=True, exist_ok=True)
+    scope.write_bytes(b'%PDF-1.4 a one-page scope')
+    monkeypatch.setitem(HELD, 'attachments', [str(scope)])
     settings.invalidate()
 
 
@@ -207,7 +213,7 @@ def test_the_ready_card_for_an_email_reply(held_reply):
                                        '2. Checked how vendors', '3. Wrote the reply below', 'To: Dana Lee',
                                        'Subject: Re: Vendor rating', 'Hi Dana,', '📎 vendor-rating-scope.pdf')]
     assert order == sorted(order)
-    assert BODY in shown and '/tmp/work' not in shown and 'thread-vendor-1' not in shown
+    assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
     plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
     assert plain.split('\n')[0] == READY['header'] and BODY in plain

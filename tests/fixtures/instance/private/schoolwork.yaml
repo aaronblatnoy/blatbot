@@ -1,0 +1,7 @@
+# The owner's own rules for his school work (gate/schoolwork.py), made up for the tests: plain sentences added to
+# the instructions of the run that does an assignment, and of the run that makes an exam's study plan.
+assignment_rules:
+  - Write in the first person and keep to the page limit the directions give.
+  - Cite every source the memo uses in the style the course asks for.
+study_plan_rules:
+  - Put the hardest topic first and leave the last evening for one timed practice set.

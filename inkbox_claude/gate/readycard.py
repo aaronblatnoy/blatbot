@@ -41,10 +41,15 @@ TAPS = "ready_taps"             # request status: every tap on a ready card, wit
 STALE_AFTER_S = 3600            # an email card older than this is checked against its thread before it goes
 MAX_BUTTONS = 5
 
-# The writes he can approve: what code carries out for each, and its button.
-OPTIONS = ("send", "draft", "post", "merge", "open_pr", "save", "create")
+# The writes he can approve: what code carries out for each, and its button. Submit: a submission to the learning
+# system (schoolwork.is_lms_submission), carried out by schoolwork.perform_assignment after its checks.
+OPTIONS = ("send", "draft", "post", "merge", "open_pr", "save", "create", "submit")
 LABELS = {"send": "Send", "draft": "Draft", "post": "Post", "merge": "Merge", "open_pr": "Open PR",
-          "save": "Save", "create": "Create"}
+          "save": "Save", "create": "Create", "submit": "Submit"}
+# The channels a card's files go on as files (the gateway's Telegram documents, iMessage media). On any other the
+# card names each file and says how it went.
+FILE_CHANNELS = ("telegram", "imessage")
+NO_FILES_NOTE = " (sent as files with this card on Telegram or iMessage; this channel carries no files)"
 # Every option but Draft carries out the held call itself (a tap is "yes"); Draft saves it in his drafts.
 CHOICE = {o: ("draft" if o == "draft" else "yes") for o in OPTIONS}
 COULD_NOT_PREPARE = "Tried to prepare this first; it could not be done"
@@ -84,10 +89,12 @@ def on() -> bool:
 def option_of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") -> str:
     """Which option of the vocabulary this held call IS ("" when none): what code does when that button is tapped
     is perform this exact call. `kind`: the confirm's kind ("send" for an outgoing message)."""
-    from . import codework
+    from . import codework, schoolwork
     tool = str(tool or "")
     short = tool.rsplit("__", 1)[-1].lower()
     args = args or {}
+    if schoolwork.is_lms_submission(tool):
+        return "submit"
     if tool == codework.MERGE_TOOL or _MERGE_RE.search(short):
         return "merge"
     if _OPEN_PR_RE.search(short):
@@ -194,9 +201,11 @@ def _write_word(req: Any, d: Optional[Dict[str, Any]]) -> str:
 def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """{header, source, plan}: the run's declared fields where they keep the card rules, each one made by code
     from the item and the held call where they do not."""
-    from . import cardrules
+    from . import cardrules, schoolwork
     got = ready_fields(req, confirm)
     p = prepared(req)
+    if schoolwork.school_of(req).get("kind") in (schoolwork.ASSIGNMENT, schoolwork.PLAN):
+        return school_fields(req, got, confirm)
     offer = (p.get(MARK) or {}).get("offer") or {}
     word = _write_word(req, d)
     header = ownertext.one_line(str(got.get("header") or ""))
@@ -211,6 +220,55 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
         plan = [cardrules.step(f"Read {_who(req)}'s {_surface(req)}"),
                 cardrules.step(f"Wrote the {word} below")]
     return {"header": header, "source": source, "plan": cardrules.clean_plan(plan)}
+
+
+_PAGES_RE = re.compile(r"\b\d+(?:\s*(?:-|to)\s*\d+)?\s*-?\s*pages?\b", re.I)
+
+
+def school_fields(req: Any, got: Dict[str, Any], confirm: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """{header, source, plan} of a school card (gate/schoolwork.py), made by code from the item: "<assignment> for
+    <course> is ready to submit" or "Study plan for <exam> in <course> is ready", the course with the due date or
+    the exam's date, and the run's plan with its last step the file made, its page count read from the file."""
+    import os
+    from . import askcard, cardrules, schoolwork
+    s = schoolwork.school_of(req)
+    plan_card = s.get("kind") == schoolwork.PLAN
+    item = prepared(req).get("item") or {}
+    title = ownertext.one_line(str(item.get("title") or item.get("name") or ""), 90) or \
+        ("the exam" if plan_card else "the assignment")
+    course = ownertext.one_line(str(item.get("course_name") or item.get("detail") or ""), 80)
+    when = askcard.when_text(schoolwork.due_at(item) or s.get("due_at") or "")
+    if plan_card:
+        heads = ([f"Study plan for {title} in {course} is ready"] if course else []) + \
+            [f"Study plan for {title} is ready", "Your study plan for the exam is ready"]
+        source = " · ".join(x for x in (course, f"exam {when}" if when else "") if x)
+        files = result_files(req)
+        first = f"Read what the course site says about {title}"
+    else:
+        heads = ([f"{title} for {course} is ready to submit"] if course else []) + \
+            [f"{title} is ready to submit", "Your assignment is ready to submit"]
+        source = " · ".join(x for x in (course, f"due {when}" if when else "") if x)
+        c = confirm if confirm is not None else _confirm(req)
+        files = schoolwork.submission_files(c.get("args") or {}) or promised_files(req, c)
+        first = f"Read the directions and the rubric for {title}"
+    header = next((h for h in heads if not cardrules.header_problem(h)), "") or \
+        cardrules.fixed_header(heads[0], kind="ready", where="school card")
+    made = ""
+    if files:
+        name = os.path.basename(files[0])
+        pages = schoolwork.page_count(files[0])
+        made = cardrules.step(f"Made {name}" + (f" ({pages} page{'s' if pages != 1 else ''})" if pages else ""))
+    run = got.get("plan") if isinstance(got.get("plan"), list) else []
+    names = [os.path.basename(f).casefold() for f in files]
+    # The run's steps, less any that names the file or a page count (the file step says those, read from the file).
+    steps = [cardrules.step(x) for x in run if isinstance(x, str) and x.strip() and not _PAGES_RE.search(x)
+             and not any(n and n in x.casefold() for n in names)]
+    steps = steps[:cardrules.PLAN_MAX - (1 if made else 0)] + ([made] if made else [])
+    if len(steps) < cardrules.PLAN_MIN:
+        steps = [cardrules.step(first)] + steps
+    if cardrules.plan_problems(steps, title=header):
+        steps = [cardrules.step(first), made or cardrules.step("Made the file attached below")]
+    return {"header": header, "source": source or code_source(req), "plan": cardrules.clean_plan(steps)}
 
 
 _HIDDEN_ARGS = {"user_google_email", "thread_id", "in_reply_to", "references", "message_id", "reply_to_message_id",
@@ -241,7 +299,7 @@ def _write_lines(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]])
                 lines.append("Cc: " + ownertext.one_line(", ".join(cc)))
         elif kind in askcard._MESSAGE_KINDS:
             lines.append(f"To: {who}" if who else "")
-        elif who:
+        elif who and kind != "school":          # a school card's course is on its source line already
             lines.append(who)
         subject = str(d.get("subject") or askcard.text_of_subject(args) or "")
         if kind == "email" and subject.strip():
@@ -256,7 +314,9 @@ def _write_lines(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]])
         lines.extend(f"{k.replace('_', ' ').capitalize()}: {ownertext.one_line(str(v), 160)}"
                      for k, v in shown.items() if len(str(v)) <= 160 and not _ID_RE.match(str(v)))
     content = askcard._unmark(content).strip()
-    files = prepare.attachment_names(args)
+    import os
+    files = list(dict.fromkeys(prepare.attachment_names(args) +
+                               [os.path.basename(f) for f in promised_files(req, confirm)]))
     clip = ("📎 " + ", ".join(ownertext.one_line(f) for f in files)) if files else ""
     return [x for x in lines if x], content, clip
 
@@ -275,6 +335,8 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]], room=askcard.CARD_ROOM // 2)
     lines, content, clip = _write_lines(req, c, d)
     changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
+    if clip and where not in FILE_CHANNELS + ("plain",):
+        clip += NO_FILES_NOTE
     if where != "telegram":
         write = "\n".join(lines + ([askcard.plain_quote(content)] if content else []) + ([clip] if clip else []))
         return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
@@ -317,29 +379,153 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
     return rest, buttons(rid, opts, verb=verb, more=more), full, []
 
 
+# -- the work product: every ready card and result card carries it ------------------------------------------------
+#
+# The owner, 2026-12-17: "with all of these suggestions, the workproduct needs to be attached, so in case of emails
+# the content of the draft, or in the context of homework, the assignment itself." So, for every ready card and
+# result card, from any source: its words as they will go out are on the card (behind More when long) and, when too
+# long for the card, also attached as a text file; its files go to him as documents with the card, in the same send
+# (manager.send_to_approver -> the gateway: the card with its one row of buttons, then each file under it). A card
+# that promises a file is never sent without it: the work goes down the could-not-be-prepared path instead.
+
+_ATTACH_KEYS = ("attachments", "attachment_paths", "attachment_file_paths", "attachment_path", "files",
+                "file_paths", "file_path", "attachment")
+
+
+def _local(entry: Any) -> str:
+    if isinstance(entry, dict):
+        entry = entry.get("path") or entry.get("file_path") or entry.get("local_path") or ""
+    entry = str(entry or "")
+    return entry if entry.startswith("/") else ""
+
+
+def promised_files(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The local files this card hands him: the held call's own attachments (a path on this machine, not a Drive id
+    or an address) and the files its file work made."""
+    c = confirm if confirm is not None else _confirm(req)
+    args = c.get("args") or {}
+    out: List[str] = []
+    for key in _ATTACH_KEYS:
+        value = args.get(key)
+        for entry in value if isinstance(value, list) else [value] if value else []:
+            path = _local(entry)
+            if path and path not in out:
+                out.append(path)
+    for path in result_files(req):
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def result_files(req: Any) -> List[str]:
+    """The files the run's file work made (prepare "work"), in its order."""
+    work = prepared(req).get("work") or {}
+    return [str(f) for f in work.get("files") or [] if _local(f)]
+
+
+def _readable(path: str) -> bool:
+    try:
+        from pathlib import Path
+        p = Path(path)
+        if p.is_symlink() or not p.is_file() or p.stat().st_size <= 0:
+            return False
+        with p.open("rb") as fh:
+            return bool(fh.read(1))
+    except OSError:
+        return False
+
+
+def missing_files(req: Any, confirm: Optional[Dict[str, Any]] = None, *, result: bool = False) -> List[str]:
+    """The names of the files this card promises that are missing, empty or unreadable now ([] when all are there).
+    `result`: a result card (only the files its work made)."""
+    import os
+    paths = result_files(req) if result else promised_files(req, confirm)
+    return [os.path.basename(p) for p in paths if not _readable(p)]
+
+
+def words_dir() -> "Any":
+    import os
+    from pathlib import Path
+    base = os.getenv("BLATBOT_GENERATED_DIR") or str(Path.home() / "blatbot" / "media" / "generated")
+    return Path(base) / "cards"
+
+
+def words_file(req: Any, content: str, header: str = "") -> str:
+    """The whole of a write's words as a text file (for a card whose words are too long to show at rest), or ""."""
+    if not str(content or "").strip():
+        return ""
+    name = re.sub(r"[^\w .,'()-]+", "", ownertext.one_line(header or "Draft", 70)).strip() or "Draft"
+    folder = words_dir() / str(int(getattr(req, "id", 0) or 0))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name} (full text).txt"
+        path.write_text(str(content).strip() + "\n", encoding="utf-8")
+        return str(path)
+    except OSError as exc:
+        logger.warning("[ready] #%s its words could not be kept as a file (%s)", getattr(req, "id", 0),
+                       type(exc).__name__)
+        return ""
+
+
+def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: Any = None) -> List[str]:
+    """What goes to him as files with this ready card: its files that are there, and its words as a text file when
+    they are too long for the card at rest (they also open whole behind More)."""
+    from . import askcard
+    c = confirm if confirm is not None else _confirm(req)
+    files = [p for p in promised_files(req, c) if _readable(p)]
+    try:
+        d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
+        _lines, content, _clip = _write_lines(req, c, d)
+    except Exception as exc:  # noqa: BLE001 - the files still go
+        logger.warning("[ready] #%s its words could not be read for a file (%s)", getattr(req, "id", 0),
+                       type(exc).__name__)
+        content = ""
+    if len(content) > askcard.WRITE_SHORT:
+        kept = words_file(req, content, fields(req, c).get("header") or "")
+        if kept:
+            files.append(kept)
+    return files
+
+
 # -- a result with no outgoing write ----------------------------------------------------------------------------
 
 def result_text(req: Any, result: Dict[str, Any]) -> str:
-    """A result for him alone (a write-up, a lookup): its header, source and what was done, then the result. No
-    button: there is nothing to approve."""
+    """A result for him alone (a write-up, a lookup, a study plan): its header, source and what was done, then the
+    result and the files that go with it. No button: there is nothing to approve."""
+    import os
     from . import askcard, cardrules, cardtemplates
     f = fields(req, {READY: result})
     body = str(result.get("result") or "").strip()
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
+    names = [os.path.basename(p) for p in result_files(req)]
+    clip = ("📎 " + ", ".join(ownertext.one_line(n) for n in names)) if names else ""
     return "\n\n".join(x for x in (askcard._b(askcard.no_ids(f["header"])), askcard._i(trig) if trig else "",
-                                     steps, askcard._verbatim(body) if body else "") if x)
+                                     steps, askcard._verbatim(body) if body else "", clip) if x)
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
-    """Send the run's result card and close the work. False when it could not be sent."""
-    from . import prepare
+    """Send the run's result card, with the files its work made as documents in the same send, and close the work.
+    A result card is the card the decision gave, never a muted heads-up. False when it could not be sent; a file it
+    promises that is missing, empty or unreadable sends nothing and gives the could-not-be-prepared path."""
+    from . import prepare, schoolwork
+    from .workactions import send_files
     p = (status.get("prepare") or {})
     result = p.get(RESULT) or {}
+    shown = manager.store.get_request(int(req.id)) or req
+    shown.status = status
+    missing = missing_files(shown, result=True)
+    if missing:
+        logger.warning("[ready] #%s its result's file is missing, empty or unreadable (%s)", req.id, ", ".join(missing))
+        manager.store.set_state(req.id, "done", status=status)
+        prepare.record(manager.store, req.id, "dropped")
+        manager.store.set_thread(req.chat_id, "idle")
+        await fallback_offer(manager, shown, "its file was missing, empty or unreadable")
+        return True
     try:
-        await manager.send_to_approver(result_text(req, result), kind="proactive", topic="feeds", exact=True,
-                                       extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}),
-                                                   "ready_result": int(req.id)})
+        await send_files(manager, result_text(shown, result), result_files(shown), kind="proactive", exact=True,
+                         extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}),
+                                     "ready_result": int(req.id)})
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its result could not be sent (%s)", req.id, type(exc).__name__)
         return False
@@ -347,6 +533,7 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
     prepare.record(manager.store, req.id, "delivered")
     manager.store.set_thread(req.chat_id, "idle")
     _record_item(manager.store, p, "result", "the work was done first: its result", int(req.id))
+    schoolwork.delivered(manager.store, shown)
     return True
 
 
@@ -392,6 +579,16 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     p[MARK] = mark
     status["prepare"] = p
     manager.store.put_status(int(req.id), "prepare", p)
+    from . import schoolwork
+    if schoolwork.school_of(fresh):
+        # School work done first has no offer: its row says why, and the 36-hour notice tells him (gate/schoolwork.py).
+        logger.info("[ready] #%s school work could not be done first (%s)", req.id, why)
+        try:
+            await schoolwork.unprepared(manager, fresh, why)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ready] #%s the school routine could not be told (%s)", req.id, type(exc).__name__)
+        _record_item(manager.store, p, "nothing", f"school work that could not be prepared ({why})", None)
+        return None
     logger.info("[ready] #%s the work could not be done first (%s); its offer goes out", req.id, why)
     if not isinstance(offer, dict) or not offer.get("text"):
         _record_item(manager.store, p, "nothing", f"the work could not be prepared ({why}) and had no offer", None)
@@ -457,7 +654,8 @@ def done_line(req: Any) -> str:
             pass
     option = perform_option(req)
     return {"send": f"Sent to {who}." if who else "Sent.", "post": "Posted.", "merge": "Merged.",
-            "open_pr": "Opened the PR.", "save": "Saved.", "create": "Created."}.get(option, "Done.")
+            "open_pr": "Opened the PR.", "save": "Saved.", "create": "Created.",
+            "submit": "Submitted."}.get(option, "Done.")
 
 
 def _thread_of(req: Any) -> str:
