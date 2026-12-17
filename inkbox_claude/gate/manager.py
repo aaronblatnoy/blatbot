@@ -4152,7 +4152,7 @@ class GateSessionManager:
             # it masked; a message to anyone else is held for him with it masked, and only that can go.
             if is_owner:
                 text = secretsend.mask(text)
-            else:
+            elif not self._secret_readable(target, text, meta):
                 return await self._hold_secret(target, text, mode, meta, chat_id=chat_id, kind=kind)
         if is_owner:
             from . import ownerdelivery
@@ -5148,6 +5148,22 @@ class GateSessionManager:
         if chatreply.UUID_RE.search(address) or chatreply.HEX_ID_RE.search(address):
             return "someone"
         return address
+
+    def _secret_readable(self, target: str, text: str, meta: Dict[str, Any]) -> bool:
+        """Every key in this message comes from an item the recipient may already read (a saved text shared with
+        a role they hold, a message their memory rule lets them read): it goes out whole (gate/secretreaders.py).
+        A group chat reads what that chat may read. Any doubt: no."""
+        from . import secretreaders
+        handles = [str(meta.get(k) or "") for k in ("to", "sender")]
+        tg = str(meta.get("telegram_user_id") or "")
+        if tg:
+            handles.append(f"telegram:{tg}")
+        reader = secretreaders.reader(self.store, target, handles=handles)
+        ok = secretreaders.released(self.store, text, [reader])
+        if ok:
+            logger.info("[gate] a key in a message to %s comes from what they may read: sent whole",
+                        self._recipient_label(target, meta))
+        return ok
 
     async def _hold_secret(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
                            chat_id: str = "", kind: str = "reply") -> Any:

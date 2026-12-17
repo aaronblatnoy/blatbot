@@ -329,7 +329,7 @@ def _ordinary(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str],
     allowed_set = set(allowed)
     if name in HARNESS_TOOLS:
         return "allow", "", ""
-    kept = _secret_kept_out(req, name, args, owner_handle, protected)
+    kept = _secret_kept_out(req, name, args, owner_handle, protected, manager=manager)
     if kept and kept[0] == "deny":
         return kept         # refused before anything else could keep the call (a prepared hold stores it)
     decision = _ordinary_checks(req, name, args, allowed_set, from_owner=from_owner, protected=protected,
@@ -629,7 +629,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
 
 
 def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: Any,
-                     protected: Any) -> Optional[tuple[str, str, str]]:
+                     protected: Any, manager: Any = None) -> Optional[tuple[str, str, str]]:
     """A message to someone else that carries a key, token or password (gate/secretsend.py): held for
     the owner, shown masked, whatever else would have let it run (a refusal still refuses it); refused
     where nothing can be held. Build proof to the owner is refused only when it carries one.
@@ -644,11 +644,23 @@ def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: An
         return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
     if not secretsend.reaches_others(name, args, owner_only):
         return None
+    if secret_readable(manager, args, owner_handle, protected):
+        return None         # every recipient may read where each key came from: it goes out whole
     status = getattr(req, "status", None) or {}
     logger.warning("[permhook] #%s %s carries a secret", getattr(req, "id", "?"), callclass.short_name(name))
     if "prepare" in status or status.get("feed_source"):
         return "deny", secretsend.REFUSED, "secret"
     return "defer", secretsend.hold_reason(_OWNER_FIRST), "send"
+
+
+def secret_readable(manager: Any, args: Dict[str, Any], owner_handle: Any, protected: Any) -> bool:
+    """Every key in this call comes from an item every recipient may read (gate/secretreaders.py): a saved text
+    shared with a role they hold, or a message their memory rule lets them read. The owner among them reads all."""
+    from . import secretreaders
+    from .jevagent import recipients_of
+    store = getattr(manager, "store", None) if manager is not None else None
+    is_owner = (lambda r: owner_handle(r, list(protected or []))) if owner_handle is not None else None
+    return secretreaders.released_to(store, args or {}, recipients_of(args or {}), is_owner=is_owner)
 
 
 def decide_unjudged(*args: Any, **kwargs: Any) -> tuple[str, str, str]:

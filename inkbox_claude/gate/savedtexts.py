@@ -94,9 +94,6 @@ SHARE_REFUSAL = (f"Only {_OWNER_FIRST}'s own request can share one of his saved 
                  "yes on a card. Do not try another route; say in one line that it was not done.")
 SHARED_HEADER = f"SAVED TEXTS {_OWNER_FIRST.upper()} SHARED WITH YOUR ROLE (exact wording, quote them unchanged):"
 
-# Labels that put a password or a code right after them ("Password: ...", "pin - 1234").
-_SECRET_LABEL = re.compile(r"(?im)\b(?:password|passcode|passwd|pass ?phrase|pass|pwd|pw|pin|otp|secret|api ?key|"
-                           r"token|security code|access code)\b\s*[:=\-]\s*(\S+)")
 
 
 def _date_words(ts: float) -> str:
@@ -273,26 +270,6 @@ def tool_share(args: Dict[str, Any], store: Any, owner_asked: bool, by: str = ""
             + f' "{row["title"]}" (saved text {text_id}).')
 
 
-def secret_values(text: str) -> List[str]:
-    """The values written after a password-like label in a text ("Password: hunter22" gives "hunter22")."""
-    out: List[str] = []
-    for m in _SECRET_LABEL.finditer(str(text or "")):
-        v = m.group(1).strip().strip(".,;\"'")
-        if len(v) >= 4 and v not in out:
-            out.append(v)
-    return out
-
-
-def guard_secrets(text: str) -> int:
-    """Count every password-like value in a shared text as a stored secret (logredact), so a message carrying it to
-    anyone else is held for the owner and shown masked (secretsend), and it is never logged. Returns how many."""
-    from .. import logredact
-    values = secret_values(text)
-    for v in values:
-        logredact.add_secret(v)
-    return len(values)
-
-
 def shared_block(store: Any, roles: List[str], query: str) -> str:
     """The saved texts shared with any of `roles` that match this turn's message, verbatim, laid out as the owner's
     own recall block; "" when none. A role member's turn only (manager.GateSession.saved_texts_block)."""
@@ -300,10 +277,7 @@ def shared_block(store: Any, roles: List[str], query: str) -> str:
     if not allowed:
         return ""
     matches = [r for r in find(store, query, limit=50, strict=True) if r["id"] in allowed]
-    out = _block(matches, SHARED_HEADER)
-    for row in matches[:MAX_TEXTS]:
-        guard_secrets(row["text"])
-    return out
+    return _block(matches, SHARED_HEADER)
 
 
 def open_store() -> Any:

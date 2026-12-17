@@ -6,7 +6,9 @@
   said, Approve / No. Never the text, never a tool name.
 - Approved, the share and an audit row are written; a person holding the role is then given the text the way his
   own turns are; nobody else is. A retired text is shared with nobody. His own use is unchanged.
-- A password in a shared text is still held, masked, in any message to someone else.
+- Access is the permission: a key in a message to people who may all read the item it came from (a text shared
+  with their role, a message their memory rule lets them read) goes out whole, unheld. Anyone else, a mixed
+  audience, or a key from nowhere the gate can tie to such an item is still held and masked.
 
 Invented people, roles and texts only; no model is called."""
 from __future__ import annotations
@@ -19,7 +21,7 @@ import pytest
 
 from inkbox_claude import telegram
 from inkbox_claude.console import api as console_api
-from inkbox_claude.gate import alwaysrules, hosttools, jevagent, permhook, savedtexts, secretsend
+from inkbox_claude.gate import alwaysrules, hosttools, jevagent, permhook, savedtexts, secretreaders, secretsend
 from inkbox_claude.gate.scopes import BLATBOT_ADMIN_SCOPE, tools_for
 from inkbox_claude.gate.store import Store
 from tests import cardcases
@@ -27,7 +29,8 @@ from tests import cardcases
 TOOL = savedtexts.SHARE_TOOL
 ROLE = "night shift"
 TITLE = "Workshop door sign-in"
-TEXT = "Workshop door\nUser: shift-lead\nPassword: Qx7-lantern-plum\n"
+KEY = "secret_TESTONLYdoorpanel42"
+TEXT = f"Workshop door\nUser: shift-lead\nPassword: Qx7-lantern-plum\nPanel key: {KEY}\n"
 PASSWORD = "Qx7-lantern-plum"
 OWNER = "owner@example.com"
 MEMBER = "pat.member@example.org"
@@ -270,23 +273,123 @@ def test_a_chat_bound_to_the_role_is_given_it(tmp_path):
     assert other.saved_texts_block("workshop door sign-in") == ""
 
 
-# -- secrets stay guarded --------------------------------------------------------------------------------------------
+# -- access is the permission: what a reader may read reaches them whole ---------------------------------------------
 
-def test_a_password_in_a_shared_text_is_still_held_and_masked_when_sent_to_someone_else(tmp_path):
-    s = store_with_role(tmp_path)
-    row = s.save_text(TITLE, TEXT)
-    s.share_text(row["id"], ROLE, by="t")
-    assert savedtexts.secret_values(TEXT) == [PASSWORD]
-    block = savedtexts.shared_block(s, [ROLE], "workshop door sign-in")     # given to a member's turn
-    assert PASSWORD in block
-    args = {"to": MEMBER, "subject": "Door", "body": f"Here it is: {PASSWORD}"}
-    assert secretsend.found(args)
-    d = decide(args, name="mcp__inkbox__inkbox_send_email", confirm_sends=False)
-    assert d[0] == "defer" and d[2] == "send" and "password" in d[1]
-    shown = secretsend.mask(args)
-    assert PASSWORD not in str(shown) and secretsend.MASK in shown["body"]
-    # Sharing by itself sends nothing.
-    assert s.text_share_history()[0]["action"] == "share"
+def _shared(m):
+    m.store.set_role(ROLE, [], "")
+    m.store.set_trust(MEMBER, person="Pat Member", role=ROLE)
+    m.store.set_trust(OTHER, person="Sam Other", role="")
+    row = m.store.save_text(TITLE, TEXT)
+    m.store.share_text(row["id"], ROLE, by="test")
+    return row
+
+
+def _deliver(m, sent, target, text, meta):
+    before = len(sent)
+    asyncio.run(m._send(target, text, "email", meta))
+    return sent[before:]
+
+
+def test_a_role_member_gets_the_shared_text_whole_with_no_card_and_no_mask(tmp_path):
+    from tests.test_gate import make_manager
+    m, sent = make_manager(tmp_path)
+    _shared(m)
+    member = _session(m, _meta(MEMBER))
+    block = member.saved_texts_block("workshop door sign-in")
+    assert TEXT in block                                     # given as it was saved, password line and key
+    out = _deliver(m, sent, MEMBER, f"Here it is:\n{TEXT}", _meta(MEMBER))
+    assert [s[0] for s in out] == [MEMBER]                   # to them, and nothing to the owner
+    assert TEXT in out[0][1] and secretsend.MASK not in out[0][1]
+    assert not [r for r in m.store.pending() if (r.status or {}).get("held_message")]
+
+
+def test_a_group_bound_to_the_role_gets_it_whole(tmp_path):
+    from tests.test_gate import make_manager
+    m, sent = make_manager(tmp_path)
+    _shared(m)
+    m.store.bind_role_chat(ROLE, "-1005550001", "Night room")
+    out = _deliver(m, sent, "tg:-1005550001", f"Door: {KEY}", {"conversation_kind": "group"})
+    assert [s[0] for s in out] == ["tg:-1005550001"] and KEY in out[0][1]
+    # A group not bound to the role is held as before: nothing reaches it.
+    out = _deliver(m, sent, "tg:-1005550002", f"Door: {KEY}", {"conversation_kind": "group"})
+    assert all(s[0] != "tg:-1005550002" for s in out) and all(KEY not in s[1] for s in out)
+
+
+def test_someone_outside_the_role_gets_nothing_and_a_key_to_them_is_held_masked(tmp_path):
+    from tests.test_gate import make_manager
+    m, sent = make_manager(tmp_path)
+    _shared(m)
+    assert _session(m, _meta(OTHER)).saved_texts_block("workshop door sign-in") == ""
+    out = _deliver(m, sent, OTHER, f"Door: {KEY}", _meta(OTHER))
+    assert all(s[0] != OTHER for s in out)                   # not sent to them
+    assert out and all(KEY not in s[1] for s in out) and secretsend.MASK in out[-1][1]   # the owner sees it masked
+
+
+def _decide_send(m, to, body):
+    req = SimpleNamespace(id=9, status={}, schedule_id=None, chat_id="owner", scopes=["email_send"], mode="telegram",
+                          sender="telegram:1", prompt="", original_message="", summary="")
+    name = "mcp__inkbox__inkbox_send_email"
+    return permhook.decide(req, name, {"to": to, "subject": "Door", "body": body}, [name], from_owner=True,
+                           protected=[OWNER], manager=m, confirm_sends=False, owner_handle=owner_handle)
+
+
+def test_a_call_to_people_who_may_all_read_it_runs_whole_and_a_mixed_audience_is_held(tmp_path):
+    from tests.test_gate import make_manager
+    m, _ = make_manager(tmp_path)
+    _shared(m)
+    m.store.set_trust("lee.second@example.org", person="Lee Second", role=ROLE)
+    assert _decide_send(m, [MEMBER, "lee.second@example.org"], f"Key: {KEY}")[0] == "allow"
+    # The owner among them reads everything: the key changes nothing about how the call is decided.
+    assert _decide_send(m, [MEMBER, OWNER], f"Key: {KEY}") == _decide_send(m, [MEMBER, OWNER], "Key: none")
+    held = _decide_send(m, [MEMBER, OTHER], f"Key: {KEY}")
+    assert held[0] == "defer" and held[2] == "send"
+    shown = secretsend.mask({"body": f"Key: {KEY}"})
+    assert KEY not in str(shown)
+
+
+def test_a_key_from_nowhere_they_may_read_is_held_as_before(tmp_path):
+    from tests.test_gate import make_manager
+    m, _ = make_manager(tmp_path)
+    _shared(m)
+    elsewhere = "secret_TESTONLYfoundelsewhere7"
+    d = _decide_send(m, [MEMBER], f"Key: {elsewhere}")
+    assert d[0] == "defer" and d[2] == "send"
+    # A key in the owner's own private chat is not theirs to read either.
+    m.store.add_message("owner-chat", "inbound", f"my own key {elsewhere}")
+    assert _decide_send(m, [MEMBER], f"Key: {elsewhere}")[0] == "defer"
+    # A stored secret (a connection's key) is never released, wherever it sits.
+    from inkbox_claude import logredact
+    stored = "TESTONLYstoredconnectionvalue99"
+    logredact.add_secret(stored)
+    m.store.save_text("Stored", f"value {stored}")
+    m.store.share_text(m.store.list_texts()[0]["id"], ROLE, by="test")
+    assert secretreaders.values({"body": stored}) is None
+    assert _decide_send(m, [MEMBER], f"Key: {stored}")[0] == "defer"
+
+
+def test_an_episode_a_person_may_read_reaches_them_whole_even_with_a_key(tmp_path):
+    from tests.test_gate import make_manager
+    m, sent = make_manager(tmp_path)
+    key = "secret_TESTONLYtheirownchat31"
+    # A message in their own conversation that holds the key as written (add_message masks pasted keys today; a
+    # message kept before that, or kept another way, still holds it).
+    m.store._db.execute("INSERT INTO messages(chat_id, kind, mode, text, created_at) VALUES(?,?,?,?,?)",
+                        (MEMBER, "inbound", "email", f"my locker key is {key}", 1.0))
+    m.store._db.commit()
+    out = _deliver(m, sent, MEMBER, f"You said: {key}", _meta(MEMBER))
+    assert [s[0] for s in out] == [MEMBER] and key in out[0][1]
+    # Someone else may not read that conversation: held, masked.
+    out = _deliver(m, sent, OTHER, f"They said: {key}", _meta(OTHER))
+    assert all(s[0] != OTHER for s in out) and all(key not in s[1] for s in out)
+
+
+def test_the_owners_own_messages_are_unchanged(tmp_path):
+    from tests.test_gate import approver_meta, make_manager
+    m, sent = make_manager(tmp_path)
+    _shared(m)
+    out = _deliver(m, sent, "robin", f"Key: {KEY}", approver_meta())
+    assert out and KEY in out[-1][1]                          # to him, whole, as before
+    assert not hasattr(savedtexts, "guard_secrets")           # a shared text adds no secret of its own
 
 
 # -- the console ------------------------------------------------------------------------------------------------------

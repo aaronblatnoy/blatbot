@@ -1020,7 +1020,8 @@ class Executor:
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
             if secretsend.found(input_data or {}) and secretsend.reaches_others(
-                    tool_name, input_data or {}, lambda recips: all(_is_owner_handle(r, self.protected) for r in recips)):
+                    tool_name, input_data or {}, lambda recips: all(_is_owner_handle(r, self.protected) for r in recips)) \
+                    and not permhook.secret_readable(self.manager, input_data or {}, _is_owner_handle, self.protected):
                 # Nothing can be held on this path: a message to someone else with a key in it is refused (gate/secretsend.py).
                 denied_steps.append({"tool": tool_name, "args": secretsend.mask(dict(input_data or {})), "ok": False,
                                      "denied": "secret"})
@@ -1163,7 +1164,10 @@ class Executor:
         def _secret_masked(result: Dict[str, Any], name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             # An allowed message to someone else goes out with no key, token or password in it (gate/secretsend.py).
             # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
-            return secretsend.hook_result(googleaccounts.hook_result(result, name, args), name, args,
+            result = googleaccounts.hook_result(result, name, args)
+            if permhook.secret_readable(self.manager, args, _is_owner_handle, self.protected):
+                return result   # every recipient may read where each key came from (gate/secretreaders.py)
+            return secretsend.hook_result(result, name, args,
                                           lambda recips: all(_is_owner_handle(r, self.protected) for r in recips))
 
         async def permission_hook(input_data: Dict[str, Any], tool_use_id: str, context: Any):
