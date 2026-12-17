@@ -218,7 +218,9 @@ def test_the_inbox_hands_a_goal_event_to_the_goal_handler(tmp_path):
             await asyncio.sleep(0.02)
         await box.close()
     asyncio.run(go())
+    facts = seen[0].pop('facts')
     assert seen == [{'origin': 'goal', 'goal_id': 1, 'request_id': 7}]
+    assert facts['kind'] == 'goal' and facts['origin']['kind'] == 'goal'
     assert store.inbox_kind_counts().get('goal') == 1
     store._db.close()
 

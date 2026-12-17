@@ -1880,12 +1880,18 @@ class Store:
     def insert_inbox_event(self, chat_id: str, source: str, source_event_id: str,
                            mode: str, body: str, meta: Dict[str, Any],
                            kind: str = "message", lane: str = "") -> Optional[int]:
+        # Every event carries its facts, built here once, as it is written (gate/eventfacts.py). Outside the lock:
+        # the builders read the people records.
+        from . import eventfacts
+        now = time.time()
+        meta = eventfacts.attach(self, kind=kind, chat_id=chat_id, source=source, source_event_id=source_event_id,
+                                 mode=mode, body=body, meta=meta, at=now)
         with self._lock:
             row = self._db.execute(
                 "INSERT INTO inbox_events(chat_id,lane,source,source_event_id,kind,mode,body,meta_json,created_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_event_id) DO NOTHING RETURNING id",
                 (chat_id, lane or chat_id, source, source_event_id, kind, mode, body,
-                 json.dumps(meta, default=str), time.time()),
+                 json.dumps(meta, default=str), now),
             ).fetchone()
             self._db.commit()
         return int(row["id"]) if row else None
