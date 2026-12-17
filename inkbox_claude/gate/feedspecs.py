@@ -123,6 +123,12 @@ class Spec:
     fetch_with: str = ""
     extra_tools: tuple = ()
     meeting_notes: bool = False  # the items are meeting notes (meetingnotes.is_note_source: routed on as suggested)
+    # Row fields an item carries as they are, for the code that reads the item later: (item field, row path).
+    carry: tuple = ()
+    # Rows of these kinds (an email to answer) carry no sender at all: their sender is the email's, read by code
+    # (gate/originals.py), never the row's worker, vendor, company or subject. Rows of any other kind are named by
+    # their subject when no person is found (an automation run is its own name).
+    no_sender_kinds: Optional[tuple] = None
 
 
 @dataclass(frozen=True)
@@ -187,8 +193,14 @@ SPECS: tuple = (
     Spec("deal_tasks", "Deal-team tasks", "Work", "tasks", _DEAL_SERVER, "list_my_tasks",
          lists=("rows",), id=("key",), version=("state", "worker", "verb", "preparing"),
          title_f=("subject", "ask"), when_f=("when",), detail_f=("verb", "ask", "worker", "deal.name"),
-         from_f=("worker", "vendor", "company", "subject"), deal_f=("deal.name", "company"), says_f=("proposal", "ask"),
+         # A reply row's sender is its email's (read by code, gate/originals.py), never its subject; its proposal is the
+         # application's own proposed reply (a JSON string), carried as it is and parsed where it is shown.
+         from_f=("worker", "vendor", "company"), deal_f=("deal.name", "company"), says_f=("proposal", "ask"),
+         no_sender_kinds=("reply",),
          where=(("kind", "not_in", ("review", "call")), ("state", "in", ("open", "running"))),
+         carry=(("task_kind", "kind"), ("verb", "verb"), ("deal_slug", "deal.slug"), ("mail_vendor", "source"),
+                ("mail_link", "route"), ("proposal", "proposal"), ("mail_subject", "subject")),
+         extra_tools=("deal_emails", "source_messages"),
          direct=True, interval=300, systems=(_DEAL_SYSTEM,)),
     Spec("deal_comments", "Deal-team comments", "Work", "chat", _DEAL_SERVER, "my_comments",
          args={"view": "assigned"}, lists=("groups",), nest="comments", id=("id",),
@@ -490,7 +502,10 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
     """What the item carries for suggestions.item_facts: from, subject, gist (what it says), due, direct. Only what
     the row has; a spec with none of these adds nothing."""
     out: dict = {}
-    who = " ".join(text(pick(row, spec.from_f)).split()) if spec.from_f else ""
+    no_sender = spec.no_sender_kinds is not None and str(row.get("kind") or "") in spec.no_sender_kinds
+    who = " ".join(text(pick(row, spec.from_f)).split()) if spec.from_f and not no_sender else ""
+    if not who and spec.no_sender_kinds is not None and not no_sender:
+        who = " ".join(text(row.get("subject")).split())
     if who:
         from email.utils import parseaddr
         name, address = parseaddr(who)
@@ -499,7 +514,12 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
     deal = " ".join(text(pick(row, spec.deal_f)).split()) if spec.deal_f else ""
     if deal:
         out["subject"] = f"{title[:150]} ({deal[:60]})"
-    says = " ".join(text(pick(row, spec.says_f)).split()) if spec.says_f else ""
+    says = pick(row, spec.says_f) if spec.says_f else ""
+    if says:
+        # A value that is JSON (a proposal) is its text, never raw data (cardrules.plain_value).
+        from .cardrules import plain_value
+        says = plain_value(says)
+    says = " ".join(str(says or "").split())
     if says:
         out["gist"] = says[:_CLIP_SAYS]
     due = text(pick(row, spec.due_f)) if spec.due_f else ""
@@ -507,6 +527,10 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
         out["due"] = due
     if spec.direct:
         out["direct"] = True
+    for field_name, path in spec.carry:
+        v = _value(row, path)
+        if v not in (None, "", [], {}):
+            out[field_name] = v if isinstance(v, (str, int, float, bool)) else json.dumps(v, default=str)
     return out
 
 

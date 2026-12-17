@@ -31,8 +31,9 @@ How it works:
   takes part in a bare yes or in the 24 hour approval expiry) and is sent to the owner alone,
   on his own Telegram chat with the bot, as a card built only from the offer's validated structure
   (OFFER_FIELDS; askcard.suggestion_card: the action named as its headline, one or two sentences of what
-  would be done naming who asked and what, one ↩ line of what prompted it with who and when, then Yes,
-  No, Edit, More: Edit changes the task before it runs, More unfolds what it rests on), outbox
+  would be done naming who asked and what, one ↩ line of what prompted it with who and when, the original it rests
+  on with its attachments (gate/originals.py), then the soft writes it ends in (Draft, Save; gate/writekinds.py),
+  Edit, Skip, More: Edit changes the task before it runs, More unfolds what it rests on), outbox
   kind "proactive" (the owner's choice, 2026-12-14: suggestions come where he works). Only when
   Telegram cannot reach him does it go to his iMessage chat instead, as the same parts in one text.
   NOTIFY_SUGGESTIONS (on unless he turns it off) is the switch that keeps them on the console only.
@@ -67,7 +68,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import cardrules, ownertext
+from . import cardrules, ownertext, writekinds
 from . import settings as _settings
 from .cardrules import PLAN_MAX, PLAN_MIN, PLAN_STEP_MAX
 
@@ -163,6 +164,9 @@ OFFER_FIELDS: Dict[str, Dict[str, Any]] = {
     "needs": {"type": "string", "enum": NEEDS},
     "deadline": {"type": "string", "max": 80},
     "more": {"type": "string", "max": FACT_SAYS_MAX},
+    # What the work ends in, from the one table of writes (gate/writekinds.py). Optional: an offer without it (one kept
+    # from before, or a model that left it out) gets its kind's default (writekinds.default_for).
+    "writes": {"type": "list of write kinds", "enum": writekinds.KINDS, "optional": True},
 }
 ANSWER_FIELDS = ("suggestions", "quiet_reason")
 REPAIR_NOTE = ("\n\nYOUR LAST ANSWER BROKE THE SCHEMA: {errors}. Answer again, JSON only, in exactly the declared "
@@ -207,6 +211,10 @@ OFFER_GUIDE = (
     "needs: yes when his yes alone can run it, words when it needs his words first.\n"
     "deadline: the date or deadline in it, '' when none.\n"
     "more: the exact words of the item the offer rests on that matter most, quoted from it ('' to show all).\n"
+    "writes: what the work ends in, a list from " + " | ".join(writekinds.KINDS) + " (an email reply: [\"send\"]; a "
+    "file, list or write-up for him: [\"save\"]; a code change: [\"merge\"]). The card offers only the soft ones (draft, "
+    "save) and the soft form of the rest (a reply is drafted first): a send, post, merge or submit is offered only on the "
+    "card that holds its finished words or files.\n"
 )
 
 SYSTEM = (
@@ -839,40 +847,83 @@ def _reply_gist(reply: str, who: str) -> str:
 
 def plain_offer(e: Dict[str, Any]) -> Dict[str, Any]:
     """The card for an item that asks him directly when the step offered nothing for it: who asked, what they
-    asked, and Yes for the obvious next step when the assistant can take it (the triage's reading names the work
-    or the reply); otherwise no Yes (needs his words: No, Edit, More)."""
+    asked, and the obvious next step the assistant can take, as plain sentences (the owner, 2026-12-17, about a card
+    reading "Answer Fw: <subject> about their": a subject never stands where a person belongs). An email (his own
+    mailbox, or a deal-team task's) is answered by a drafted reply (its write: send, so its button is Draft); work the
+    triage names is done and shown first; anything else needs his words (no action button)."""
+    from . import originals
     f, v = e["facts"], (e.get("verdict") or {})
-    who = f.get("from") or "Someone"
+    item = e.get("item") or {}
+    who = f.get("from") or ""
+    if who and cardrules._SUBJECT_TOKEN_RE.match(who):
+        who = ""                         # a subject line is never the person
+    asker = who or "Someone"
     asked = _first_sentence(f.get("says") or "") or f.get("subject") or "something"
     asked = asked if asked[-1:] in ".!?" else asked + "."
     work = ownertext.one_line(str(v.get("action") or ""), 200).rstrip(".")
     reply = ownertext.one_line(str(v.get("task") or ""), 300).rstrip(".")
-    where = f"{f.get('source') or 'a source'}" + (f", subject: {f['subject']}" if f.get("subject") else "")
+    subject = cardrules.bare_subject(f.get("subject") or "")
+    where = f"{f.get('source') or 'a source'}" + (f", subject: {subject}" if subject else "")
     from .askcard import _surface_of
     surface = _surface_of(str(f.get("source") or "")) or "message"
-    read = cardrules.step(f"Read {who}'s {surface}" + (f" \"{f['subject']}\"" if f.get("subject") else "") +
-                          " again for exactly what it asks")
+    email = originals.about_email(str(e.get("source") or f.get("source") or ""), item) or surface == "email"
+    if email:
+        surface = "email"
+    read = cardrules.step(f"Read the {surface} from {who}" if who else
+                          (f"Read the {surface} about {subject}" if subject else f"Read the {surface} again"))
+    end_reply = cardrules.step("Show you the draft here; nothing is sent without your yes")
     if work:
-        offer = {"kind": "work", "title": work[:60].rstrip(" ,;:"),
-                 "would_do": f"{who} asked: {asked} I would do the work and show it to you first.",
-                 "task": (f"{work}. {who} asked for it ({where}): \"{asked}\". Do the work and show the result to "
+        offer = {"kind": "work", "title": work[:60].rstrip(" ,;:"), "writes": ["save"],
+                 "would_do": f"{asker} asked: {asked} I would do the work and show it to you first.",
+                 "task": (f"{work}. {asker} asked for it ({where}): \"{asked}\". Do the work and show the result to "
                           f"{_OWNER_FIRST}; send nothing to anyone and change nothing outside."),
-                 "plan": [read, cardrules.step(f"{work}, from what {who} sent"),
-                          cardrules.step(f"Show you the result here; nothing goes to {who} without your yes")]}
-    elif reply:
-        offer = {"kind": "reply", "title": f"Draft the reply to {who}"[:60],
-                 "would_do": f"{who} asked: {asked} I would draft the reply for you to read.",
-                 "task": (f"Draft this for {_OWNER_FIRST} and show it to him; send nothing: {reply} ({who}, {where}: "
-                          f"\"{asked}\")."),
-                 "plan": [read, cardrules.step(f"Draft the reply to {who}" + (
-                     _reply_gist(reply, who) or ", answering what they asked")),
-                          cardrules.step(f"Show you the draft here; it is not sent to {who} without your yes")]}
+                 "plan": [read, cardrules.step(f"{work}, from what {who or 'they'} sent"),
+                          cardrules.step("Show you the result here; nothing goes out without your yes")]}
+    elif reply or email:
+        title = cardrules.reply_header(who, subject)
+        draft_line = cardrules.step(f"Draft the reply to {who}" + (_reply_gist(reply, who) if reply else "")
+                                    if who else "Draft a reply that answers what the email asks")
+        if who and not reply:
+            draft_line = cardrules.step(f"Draft the reply to {who}, answering what they asked")
+        deal = str(e.get("source") or "") == originals.DEAL_SOURCE
+        if deal and f.get("proposed_draft"):
+            draft_line = cardrules.step("Check the application's proposed reply against the email and improve it")
+        where_note = (" The email is in the deal-team application's connected mailbox: read it through that "
+                      "application's tools" + ("; check and improve the reply the application already proposes"
+                                               if f.get("proposed_draft") else "") + "." if deal else "")
+        offer = {"kind": "reply", "title": title, "writes": ["send"],
+                 "would_do": f"{asker} asked: {asked} I would draft the reply for you to read.",
+                 "task": (f"Draft this for {_OWNER_FIRST} and show it to him; send nothing: "
+                          f"{reply or 'a reply that answers what the email asks'} ({asker}, {where}: \"{asked}\")."
+                          + where_note),
+                 "plan": [read, draft_line, end_reply]}
     else:
-        offer = {"kind": "other", "title": f"Answer {who} about their {surface}"[:60], "would_do": f"{who} asked: {asked}", "task": "",
-                 "plan": [read, cardrules.step(f"Do nothing more until you tell me how to answer {who}")]}
-    return structured({**offer, "thing": "request", "from": who, "asked": asked, "refs": [e["ref"]],
-                       "why_now": f"{who} asked you directly", "deadline": f.get("deadline") or "",
+        offer = {"kind": "other", "title": (f"{asker} asked you about {subject}" if subject else
+                                            f"{asker} is waiting on your answer"),
+                 "would_do": f"{asker} asked: {asked}", "task": "",
+                 "plan": [read, cardrules.step("Wait for your words on how to answer, then do exactly that")]}
+    if cardrules.header_problem(offer["title"]):
+        offer["title"] = cardrules.reply_header(who, subject) if email else \
+            cardrules.fixed_header(offer["title"], summary=asked, kind="card", where="direct-ask card")
+    return structured({**offer, "thing": "request", "from": asker, "asked": asked, "refs": [e["ref"]],
+                       "why_now": f"{asker} asked you directly", "deadline": f.get("deadline") or "",
                        "from_items": [{"source": e["source"], "item": e["item"]}], "sources": [f], "direct": True})
+
+
+def fit_offer(source: str, item: Dict[str, Any], facts: Dict[str, Any], offer: Dict[str, Any]) -> Dict[str, Any]:
+    """An offer about an email held to the card rules by code: a reply's header names the sender and the subject
+    (cardrules.reply_header) whenever its own breaks the header rule, and always for a deal-team reply task; a deal-team
+    reply carries the application's own proposed reply as its draft."""
+    from . import originals
+    if not originals.about_email(source, item):
+        return offer
+    reply = offer.get("kind") == "reply" or "send" in (offer.get("writes") or [])
+    deal = source == originals.DEAL_SOURCE
+    if reply and (deal or cardrules.header_problem(offer.get("title") or "")):
+        offer["title"] = cardrules.reply_header(facts.get("from") or "", facts.get("subject") or "")
+    if deal and facts.get("proposed_draft") and not offer.get("draft"):
+        offer["draft"] = {"text": str(facts["proposed_draft"]), "name": "Proposed reply"}
+    return offer
 
 
 # -- what each arriving item is, as facts -------------------------------------
@@ -1191,13 +1242,45 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
         direct = (asks_owner(subject, says, _OWNER_FIRST) and not (addr and peopleindex.is_automated_email(addr))
                   and not reads_as_mass(f"{subject} {says}", known=bool(known)))
     due = _DUE_RE.search(f"{subject} {says}")
-    return {"key": ref, "source": source, "from": known.get("name") or prepare.item_who(item, source),
+    mail = deal_mail_facts(store, source, item)
+    if mail.get("subject"):
+        subject = mail.pop("subject")
+    sender = mail.pop("from") if "from" in mail else (known.get("name") or prepare.item_who(item, source))
+    return {"key": ref, "source": source, "from": sender,
             "who_they_are": known.get("note") or known.get("role") or "",
             "when": when, "subject": subject, "says": says,
             "asks_owner_directly": bool(direct), "deadline": (str(item["due"]) if item.get("direct") is True and item.get("due")
                         else due.group(0) if due else str(item.get("due") or "")),
             "reading": reading, "same_organization": same_organization(source, item), **meeting,
-            **({"memory_facts": int(memory_facts)} if memory_facts is not None else {})}
+            **({"memory_facts": int(memory_facts)} if memory_facts is not None else {}), **mail}
+
+
+def deal_mail_facts(store: Any, source: str, item: Dict[str, Any]) -> Dict[str, Any]:
+    """A deal-team reply task's email facts, from the original read by code (originals.read, cached for an hour; the
+    caller read it first, read_content): `from` the email's sender (never its subject), `mail` {vendor, link},
+    `to_owner` (true when one of his own addresses is among its recipients, false when they are known and he is not,
+    absent when unknown), `mailbox` (whose mailbox it is, when the answer says), `proposed_draft` (the application's own
+    proposed reply, parsed from the row's proposal) and the email's own subject. {} for any other item."""
+    from . import originals
+    if source != originals.DEAL_SOURCE or not originals.is_deal_reply(item):
+        return {}
+    out: Dict[str, Any] = {"mail": {"vendor": str(item.get("mail_vendor") or ""), "link": str(item.get("mail_link") or "")}}
+    draft = cardrules.plain_value(item.get("proposal")).strip() if item.get("proposal") else ""
+    if draft:
+        out["proposed_draft"] = draft[:4000]
+    att = originals.cached(source, item) or {}
+    facts = att.get("facts") or {}
+    # The email's sender, or nobody when it could not be read: never the row's worker, vendor or subject.
+    out["from"] = ownertext.one_line(str(facts.get("from") or ""), 80)
+    if facts.get("mailbox"):
+        out["mailbox"] = ownertext.one_line(str(facts["mailbox"]), 80)
+    told = originals.to_owner(facts, originals.owner_addresses(store))
+    if told is not None:
+        out["to_owner"] = told
+    subject = cardrules.bare_subject(facts.get("subject") or item.get("mail_subject") or "")
+    if subject:
+        out["subject"] = ownertext.one_line(ownertext.scrub(subject), 200)
+    return out
 
 
 ATTENDEES_MAX = 20
@@ -1289,7 +1372,13 @@ def body_opening(raw: Any) -> str:
 async def read_content(source: str, item: Dict[str, Any]) -> str:
     """A mail item's body opening, read only, the way a feed run reads mail (the feed's own read tools); "" for
     any other item or when it cannot be read."""
-    from . import feeds, prepare
+    from . import feeds, originals, prepare
+    if source == originals.DEAL_SOURCE and originals.is_deal_reply(item):
+        # A deal-team reply task's email lives in the application's connected mailbox: read whole by code, once an
+        # hour (its facts come from the same read, deal_mail_facts).
+        att = await originals.read(source, item)
+        _, opening = originals.opening(att)
+        return ownertext.one_line(ownertext.scrub(opening.rstrip("…")), FACT_SAYS_MAX) if opening else ""
     if source not in prepare.MAIL_SOURCES:
         return ""
     server, _, mid = str(item.get("key") or "").partition(":")
@@ -1340,9 +1429,14 @@ def validate(data: Any) -> List[str]:
                 errors.append(f"suggestions[{i}] has unknown field {k!r}")
         for k, spec in OFFER_FIELDS.items():
             if k not in item:
-                errors.append(f"suggestions[{i}] lacks {k!r}")
+                if not spec.get("optional"):
+                    errors.append(f"suggestions[{i}] lacks {k!r}")
                 continue
             v = item[k]
+            if spec["type"] == "list of write kinds":
+                if not isinstance(v, list) or any(str(x).strip().lower() not in writekinds.KINDS for x in v):
+                    errors.append(f"suggestions[{i}].{k} must be a list from {', '.join(writekinds.KINDS)}")
+                continue
             if spec["type"] == "plan":
                 errors.extend(cardrules.plan_problems(v, title=item.get("title") or "", name=f"suggestions[{i}].{k}"))
                 continue
@@ -1374,6 +1468,7 @@ def normalize(offer: Dict[str, Any]) -> Dict[str, Any]:
         out["title"] = ownertext.one_line(wording.work_name(out["would_do"], 8), 90).rstrip(".")
     out["rests_on"] = [ownertext.one_line(str(r), 200) for r in (offer.get("rests_on") or []) if str(r).strip()][:6]
     out["plan"] = cardrules.clean_plan(ownertext.clean(str(s)) for s in (offer.get("plan") or []))
+    out["writes"] = writekinds.known(offer.get("writes") or []) or writekinds.default_for(out["kind"])
     if not out["task"]:
         out["needs"] = "words"          # nothing to run on a yes: the card asks for his words (Edit)
     out.update({"text": out["would_do"], "why": out["why_now"], "refs": out["rests_on"]})
@@ -1396,10 +1491,12 @@ def structured(item: Dict[str, Any]) -> Dict[str, Any]:
              "why_now": str(item.get("why_now") or item.get("why") or ""),
              "needs": str(item.get("needs") or ("yes" if item.get("task") else "words")),
              "deadline": str(item.get("deadline") or ""), "more": str(item.get("more") or "")}
+    if item.get("writes"):
+        offer["writes"] = writekinds.known(item.get("writes"))
     errors = validate({"suggestions": [offer], "quiet_reason": ""})
     if errors:
         raise ValueError("; ".join(errors))
-    extra = {k: v for k, v in item.items() if k in ("from_items", "sources", "direct")}
+    extra = {k: v for k, v in item.items() if k in ("from_items", "sources", "direct", "attachments", "draft")}
     return {**normalize(offer), **extra}
 
 
@@ -1648,11 +1745,14 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *, toge
         return await _deliver_together(manager, slot, items, task_id, origin=origin)
     sent: List[int] = []
     for item in items:
+        await with_attachments(manager, item)
         req = _record(store, slot, item, task_id, extra)
         text = message_for(req.id, item["text"])
+        files = card_files(item)
         try:
             await manager.send_to_approver(text, kind="proactive", ask=req.id, topic="suggestions",
-                                           channel="telegram", **({"extra_meta": extra} if extra else {}))
+                                           channel="telegram", **({"extra_meta": extra} if extra else {}),
+                                           **({"files": files} if files else {}))
             sent.append(req.id)
             logger.info("[suggest] %s sent #%s to the owner", slot, req.id)
         except Exception as exc:
@@ -1663,12 +1763,54 @@ async def _deliver(manager: Any, slot: str, items: List[Dict[str, Any]], *, toge
 
 
 def offer_record(item: Dict[str, Any]) -> Dict[str, Any]:
-    """What the card is built from (askcard.offer_card): the validated offer and the facts of what it rests on."""
+    """What the card is built from (askcard.offer_card): the validated offer, the facts of what it rests on, and its
+    attachments as code built them (gate/originals.py: each text kept as a file, the original's opening for the card)."""
     out = {k: item.get(k) for k in OFFER_FIELDS if k in item}
     out["sources"] = [{k: f.get(k) for k in ("key", "source", "from", "who_they_are", "when", "subject", "says",
-                                              "deadline")} for f in (item.get("sources") or []) if isinstance(f, dict)]
+                                              "deadline", "mailbox", "to_owner")}
+                      for f in (item.get("sources") or []) if isinstance(f, dict)]
     out["direct"] = bool(item.get("direct"))
+    out["attachments"] = [dict(a) for a in (item.get("attachments") or []) if isinstance(a, dict)]
     return out
+
+
+async def with_attachments(manager: Any, item: Dict[str, Any]) -> None:
+    """An offer that rests on an arriving item gets its attachments, built by code before its card is made: the
+    original read whole from where it lives (originals.read; never silently missing), and the draft when the offer
+    carries one (a deal-team task's proposed reply). Each text is kept as a file. An offer that already carries them
+    (the offer of work that could not be prepared, readycard.fallback_offer) keeps its own."""
+    from . import originals
+    if item.get("attachments") is not None:
+        return
+    froms = [f for f in (item.get("from_items") or []) if isinstance(f, dict) and isinstance(f.get("item"), dict)]
+    if not froms:
+        return
+    source, it = str(froms[0].get("source") or ""), froms[0]["item"]
+    facts = next((f for f in (item.get("sources") or []) if isinstance(f, dict)), {})
+    try:
+        orig = await originals.read(source, it, store=getattr(manager, "store", None), facts=facts)
+    except Exception as exc:  # noqa: BLE001 - read() never raises; this is the last guard
+        orig = originals.missing("item", f"the read failed ({type(exc).__name__})")
+    d = item.get("draft") if isinstance(item.get("draft"), dict) else {}
+    mail = None
+    if d and isinstance(orig.get("email"), dict):
+        # A proposed reply to the email is laid out like an email (gate/emailcard.py): to its sender, Re: its subject.
+        from . import emailcard
+        mail = emailcard.reply_to(orig["email"], str(d.get("text") or ""))
+    draft = originals.draft(str(d.get("text") or ""), name=str(d.get("name") or "Draft reply"), email=mail) if d else None
+    where = originals.ref_folder(str((item.get("refs") or [""])[0] or it.get("key") or ""))
+    item["attachments"] = originals.stored(originals.built(orig, draft), where)
+
+
+def card_files(item: Dict[str, Any]) -> List[str]:
+    from . import originals
+    return originals.files(item.get("attachments") or [])
+
+
+def original_prompt(item: Dict[str, Any]) -> str:
+    from . import originals
+    orig = next((a for a in (item.get("attachments") or []) if a.get("kind") == "original"), None)
+    return originals.for_prompt(orig)
 
 
 PLAN_HEAD = f"The steps {_OWNER_FIRST} saw on the card and said yes to (do each of them):"
@@ -1689,7 +1831,8 @@ def _record(store: Any, slot: str, item: Dict[str, Any], task_id: int, extra: Op
     req = store.create_request(
         chat_id=OWNER_THREAD, sender=_OWNER_FIRST, sender_name=_OWNER_FIRST, mode="imessage", subject="",
         original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
-        scopes=[], prompt=run_prompt(item["task"], item.get("plan")), state=SUGGESTED, task_id=task_id)
+        scopes=[], prompt=run_prompt(item["task"], item.get("plan")) + original_prompt(item), state=SUGGESTED,
+        task_id=task_id)
     store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, askcard.OFFER_WHY: item["why"],
                                                askcard.OFFER_TITLE: item.get("title") or "",
                                                "from_items": item.get("from_items") or [],
@@ -1707,17 +1850,21 @@ async def _deliver_together(manager: Any, slot: str, items: List[Dict[str, Any]]
     its own); the first carries the card and the list of all of them (BUNDLE)."""
     store = manager.store
     extra = {"origin": dict(origin)} if origin else None
+    for item in items:
+        await with_attachments(manager, item)
     reqs = [_record(store, slot, item, task_id, extra) for item in items]
     bundle = [{"id": r.id, "title": it.get("title") or "", "text": it["text"], "why": it["why"],
                "needs": it.get("needs") or "yes", "plan": list(it.get("plan") or []),
-               "sources": offer_record(it)["sources"]}
+               "writes": list(it.get("writes") or []), "sources": offer_record(it)["sources"],
+               "attachments": offer_record(it)["attachments"]}
               for r, it in zip(reqs, items)]
     first = reqs[0]
     store.put_status(first.id, BUNDLE, bundle)
     try:
+        files = [f for it in items for f in card_files(it)]
         await manager.send_to_approver(message_for(first.id, items[0]["text"]), kind="proactive", ask=first.id,
                                        topic="suggestions", channel="telegram",
-                                       **({"extra_meta": extra} if extra else {}))
+                                       **({"extra_meta": extra} if extra else {}), **({"files": files} if files else {}))
         logger.info("[suggest] %s sent %s to the owner on one card", slot, ", ".join(f"#{r.id}" for r in reqs))
         return [r.id for r in reqs]
     except Exception as exc:
@@ -1770,9 +1917,19 @@ async def handle_reply(manager: Any, session: Any, text: str) -> bool:
     return True
 
 
+# What the run a tap on an offer's action starts ends at (the soft write its button names).
+END_AT = {
+    "draft": ("End at a draft: put the finished words in a draft where they would be sent from (his drafts, or what "
+              "the application offers for saving that reply), show it to him here, and send nothing."),
+    "save": f"End at a saved file: keep what you made as a file, show it to {_OWNER_FIRST} here, and send nothing.",
+    "open_pr": "End at a draft pull request with the change; merge nothing and deploy nothing.",
+}
+
+
 async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
-                 actor: str = _OWNER_FIRST) -> Dict[str, Any]:
-    """The one place a suggestion is answered, from a text or the console."""
+                 actor: str = _OWNER_FIRST, write: str = "") -> Dict[str, Any]:
+    """The one place a suggestion is answered, from a text, a card or the console. `write`: the soft write the
+    tapped button named (writekinds); the run it starts ends at that write (END_AT)."""
     store = manager.store
     if decision not in ("yes", "no"):
         return {"ok": False, "state": "", "error": "That suggestion needs a yes or a no", "reply": ""}
@@ -1836,7 +1993,13 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     task = store.create_task(_short(row["text"], 150), [(req.sender, _OWNER_FIRST)])
     store.link_request_task(sid, int(task["id"]))
     store.set_scopes(sid, scopes)
-    store.set_state(sid, "approved", status={"suggestion_id": sid, "why": row.get("why") or ""})
+    end = END_AT.get(str(write or ""))
+    if end and end not in str(req.prompt or ""):
+        from .store import sha256
+        prompt = f"{req.prompt or ''}\n\n{end}"
+        _write(store, "UPDATE requests SET prompt=?, prompt_sha256=? WHERE id=?", (prompt, sha256(prompt), sid))
+    store.set_state(sid, "approved", status={"suggestion_id": sid, "why": row.get("why") or "",
+                                             **({"write": write} if write else {})})
     fresh = store.get_request(sid)
     manager.task_note(fresh, "approved", f"{actor} said yes to the suggestion: {row['text']}", state="running")
     asyncio.create_task(manager.execute(fresh))

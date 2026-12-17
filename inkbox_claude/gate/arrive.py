@@ -118,7 +118,13 @@ SYSTEM = (
     "steps that belong to other people are not his work; a next step that names nobody (unassigned_next_steps) may "
     "be his when he recorded the note or it follows from what he said he would do: say in why which step you took "
     "as his. When nothing in the note is his to do, the outcome is "
-    "nothing: the note is already kept in memory. Never offer to file, summarise, share or record the note.\n\n"
+    "nothing: the note is already kept in memory. Never offer to file, summarise, share or record the note.\n"
+    "A deal-team task to answer an email (its facts carry mail): the email lives in the deal-team application's "
+    "connected mailbox, read through that application's tools, not in his own mailbox; mailbox says whose it is. "
+    "When its facts carry proposed_draft, the application already proposes a reply: the work is to check and improve "
+    "that draft against the original email, and the write is whatever the application offers for saving or sending "
+    "that reply. The offer's title names the sender and the subject (\"Reply to Dana Lee about the Q3 numbers\"), "
+    "never the subject where the person belongs.\n\n"
     "THE READING RULES (act = card with prepare true, tell = info or an offer, skip = nothing):\n"
     + prepare.SYSTEM + "\n\n"
     "THE OFFER (an object in the field offer of every card; null otherwise):\n" + suggestions.OFFER_GUIDE +
@@ -450,6 +456,7 @@ def _bar() -> float:
         return 0.3
 
 
+THREAD_NOT_HIS = "a thread in someone else's mailbox"
 MEETING_SOURCE = "meetings"      # = meetingnotes.SOURCE: his own Granola notes and notes shared to him as a link (see meetingnotes.is_note_source for every source that is meeting notes)
 
 # The floors: an item they hold for is never ignored, whatever Jev says (Jev is still asked; its p is kept beside the
@@ -481,6 +488,10 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
                            "hint_lines": lines, "bar": bar}
     if "memory_facts" in facts:
         out["memory_facts"] = facts["memory_facts"]
+    if facts.get("to_owner") is False:
+        # The owner, 2026-12-17: a deal-team reply task on a thread in a colleague's mailbox is not his task. Its
+        # recipients are known and none of his own addresses is among them (suggestions.deal_mail_facts).
+        return {**out, "route": "ignore", "by": "rule", "why": THREAD_NOT_HIS}
     from . import meetingnotes
     if meetingnotes.is_note_source(str(facts.get("source") or source)):
         if facts.get("same_as") and not (facts.get("next_steps") and not facts.get("same_as_had_next_steps")):
@@ -732,11 +743,11 @@ def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                         "covers": [d["ref"]]})
             if d.get("direct"):
                 one["direct"] = True
-            return one
+            return suggestions.fit_offer(source, d["item"], d["facts"], one)
         except ValueError as exc:
             logger.info("[arrive] %s: its offer broke the structure (%s)", d["ref"], exc)
     if d.get("direct"):
-        return suggestions.plain_offer(e)
+        return suggestions.fit_offer(source, d["item"], d["facts"], suggestions.plain_offer(e))
     return None
 
 

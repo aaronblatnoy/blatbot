@@ -45,20 +45,23 @@ TRIGGER_MARK = "↩"
 # Button labels (the callback data under each is fixed in askcard.buttons: yes / draft / no / edit /
 # always / more). A question's answers are its own buttons, in the run's words.
 SKIP, EDIT, DRAFT, ALWAYS, MORE, HIDE = "Skip", "Edit", "Draft", "Always allow", "More", "Hide"
-HELD_BUTTONS = ("{verb}", DRAFT, SKIP, EDIT, ALWAYS, MORE)     # Draft only on an email, Always allow when offered
+HELD_BUTTONS = ("{verb}", DRAFT, EDIT, SKIP, ALWAYS, MORE)     # Draft only on an email, Always allow when offered
 QUESTION_BUTTONS = ("{answers}", EDIT, MORE)
 # A question about the owner's own request posted in the group he asked in (gate/groupask.py): the question
 # alone, as a reply to his message (the reply is its trigger, so no headline or trigger line), and its
 # answers as buttons; no Edit or More, which belong to his own chat.
 GROUP_QUESTION_BUTTONS = ("{answers}",)
 START_BUTTONS = ("{verb}",)
-# Something it offers to do on its own (a suggested task, a proposed standing goal): Yes runs it as his own
-# request, No dismisses it (gate/suggestions.py, goals.proposal_slot).
+# Something it offers to do on its own (a suggested task, a proposed standing goal): its action runs it as his own
+# request, Skip dismisses it (gate/suggestions.py, goals.proposal_slot). No card that starts or approves a write says
+# Yes or No (gate/writekinds.py): NO is kept only for old callers and is never a button.
 NO = "No"
-OFFER_BUTTONS = ("{verb}", NO)                           # a proposed standing goal
-# A suggested task (gate/suggestions.py, askcard.suggestion_card): always Yes, No, Edit, More in this order; no Yes
-# when it needs his words first. Edit changes its instruction before it runs; More unfolds what it rests on.
-SUGGESTION_BUTTONS = ("{verb}", NO, EDIT, MORE)
+OFFER_BUTTONS = ("{verb}", SKIP)                         # a proposed standing goal
+TAKE_ON = "Take on"                                      # a proposed standing goal's action
+# A suggested task (gate/suggestions.py, askcard.suggestion_card): its soft writes (Draft, Save: what a tap does and
+# where it ends), Edit, Skip, More, in this order; no action when it needs his words first. Edit changes its
+# instruction before it runs; More unfolds what it rests on.
+SUGGESTION_BUTTONS = ("{writes}", EDIT, SKIP, MORE)
 
 
 @dataclass(frozen=True)
@@ -83,12 +86,12 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              words="the subject line, who it goes to, then the email exactly as it goes out"),
     Template("email forward", ("Forward to {person}{edited}",), {"person": _PERSON, "edited": _EDITED}, "Send",
              words="the subject line, who it goes to, then the email exactly as it goes out"),
-    Template("email draft", ("Draft to {person}{edited}",), {"person": _PERSON, "edited": _EDITED}, "Save draft",
+    Template("email draft", ("Draft to {person}{edited}",), {"person": _PERSON, "edited": _EDITED}, "Draft",
              words="the subject line, then the draft exactly as it is saved in your mailbox"),
     Template("email draft reply", ("Draft reply to {person}{edited}",), {"person": _PERSON, "edited": _EDITED},
-             "Save draft", words="the subject line, then the draft exactly as it is saved in your mailbox"),
+             "Draft", words="the subject line, then the draft exactly as it is saved in your mailbox"),
     Template("email draft forward", ("Draft forward to {person}{edited}",), {"person": _PERSON, "edited": _EDITED},
-             "Save draft", words="the subject line, then the draft exactly as it is saved in your mailbox"),
+             "Draft", words="the subject line, then the draft exactly as it is saved in your mailbox"),
     # --- messages ---------------------------------------------------------------------------------
     Template("message", ("{channel} {person}{edited} — {line}", "{channel} {person}{edited}"),
              {"channel": "the channel it goes out on (Telegram, Text, WhatsApp, Message, iMessage, Post, Call)",
@@ -103,11 +106,11 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("calendar add", ("Add {title} on {when}{edited}", "Add {title}{edited}", "Add an event on {when}{edited}",
                               "Add an event to your calendar{edited}"),
              {"title": "the event's title", "when": "when it starts (Fri 12/18 12:00 PM, else the day)",
-              "edited": _EDITED}, "Book", words="the event's fields: title, time, place, Meet"),
+              "edited": _EDITED}, "Create", words="the event's fields: title, time, place, Meet"),
     Template("calendar invite", ("Invite {people} to {title} on {when}{edited}", "Invite {people} to {title}{edited}",
                                  "Invite {people} to an event on {when}{edited}", "Invite {people} to an event{edited}"),
              {"people": "who is invited, by name", "title": "the event's title", "when": "when it starts",
-              "edited": _EDITED}, "Book", words="the event's fields: title, time, place, Meet"),
+              "edited": _EDITED}, "Create", words="the event's fields: title, time, place, Meet"),
     Template("calendar change", ("Change {title} on {when}{edited}", "Change {title}{edited}",
                                  "Change the event on {when}{edited}", "Change an event on your calendar{edited}"),
              {"title": "the event's title", "when": "when it starts", "edited": _EDITED}, "Update",
@@ -128,7 +131,7 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
                        "Build {work}{model}{edited}"),
              {"target": "the repository the agent works in", "work": "the first sentence of its brief",
               "model": "{model}: \" · Fable\" the model it runs on, one value (gate/agentmodel.py), empty before one is decided",
-              "edited": _EDITED}, "Build", words="the brief, whole behind More"),
+              "edited": _EDITED}, "Start", words="the brief, whole behind More"),
     # --- school -----------------------------------------------------------------------------------
     Template("school", ("Submit {work} for {course}{edited} — {due}", "Submit {work} for {course}{edited}"),
              {"work": "the quiz or assignment", "course": "the course", "due": "when it is due",
@@ -161,11 +164,11 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
                   "(a bare tool name) the pattern goes without its place"),
     # --- a text the owner asked to keep word for word, and a role (gate/savedtexts.py) ------------------
     Template("kept text share", ("Let the {role} role read {title}", "Let the {role} role read a text you kept"),
-             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Approve",
-             words="one sentence naming who holds that role now", buttons=("{verb}", NO)),
+             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Share",
+             words="one sentence naming who holds that role now", buttons=("{verb}", SKIP)),
     Template("kept text take back", ("Stop the {role} role reading {title}", "Stop the {role} role reading a text you kept"),
-             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Approve",
-             words="one sentence naming who holds that role now", buttons=("{verb}", NO)),
+             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Stop sharing",
+             words="one sentence naming who holds that role now", buttons=("{verb}", SKIP)),
     # --- asks that are not a held call ------------------------------------------------------------
     Template("access", ("Access for {person} — {scopes}: {why}", "Access for {person} — {scopes}",
                         "Access for {person}", "Access to {scopes}: {why}", "Access to {scopes}"),
@@ -189,15 +192,16 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("permission", ("Answer {person}{revised} — {request}", "Answer {person}{revised}", "{request}{revised}"),
              {"person": "who asked, when it is not you", "request": "the request's name",
               "revised": "\", revised\" after your edit"}, "Allow"),
-    Template("start", ("{request}",), {"request": "your request's name"}, "Go",
+    Template("start", ("{request}",), {"request": "your request's name"}, "Start",
              words="what would start, in words (start_words): never the bare name", buttons=START_BUTTONS),
     # --- what it offers to do on its own (gate/suggestions.py) ---------------------------------------
     Template("suggestion", ("{task}",),
              {"task": "the task named: its verb, its object, and the person or event when there is one "
-                      "(\"Prep for your 2pm with Dana\")"}, "Yes",
+                      "(\"Prep for your 2pm with Dana\")"}, "Draft",
              words="one or two sentences of what would be done, naming who asked and what, then one ↩ line of "
                    "what prompted it, with who and when",
-             buttons=SUGGESTION_BUTTONS, note="a proposed standing goal: Yes / No only (OFFER_BUTTONS)"),
+             buttons=SUGGESTION_BUTTONS, note="the action is the offer's soft writes (writekinds.soft_actions); a "
+                                               "proposed standing goal: Take on / Skip only (OFFER_BUTTONS)"),
     # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
     Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
              {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",

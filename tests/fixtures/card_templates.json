@@ -3,8 +3,8 @@
   "telegram": "Reply to Dana Whitfield\n\nRe: Review the outline\nto Dana Whitfield, cc team@example.org\n\nThe outline looks good.\n\nBest,\nRobin\n\n↩ Dana Whitfield: Could you review it today?",
   "buttons": [
    "Send",
-   "Skip",
    "Edit",
+   "Skip",
    "Always allow"
   ]
  },
@@ -12,17 +12,17 @@
   "telegram": "Email Sam Rivera\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ email Sam about Friday · Fri 12/12 5:40 PM",
   "buttons": [
    "Send",
-   "Skip",
    "Edit",
+   "Skip",
    "Always allow"
   ]
  },
  "email draft": {
   "telegram": "Draft to sam.rivera@example.com\n\nFriday's plan\n\nHi Sam,\n\nShall we meet at the trailhead at 7?\n\nRobin\n\n↩ draft a note to Sam about Friday · Fri 12/12 5:40 PM",
   "buttons": [
-   "Save draft",
-   "Skip",
+   "Draft",
    "Edit",
+   "Skip",
    "Always allow"
   ]
  },
@@ -30,8 +30,8 @@
   "telegram": "Telegram Weekend Hikers — See you at the trailhead at 7.\n\n↩ tell the hikers when we meet · Fri 12/12 5:40 PM",
   "buttons": [
    "Send",
-   "Skip",
    "Edit",
+   "Skip",
    "Always allow"
   ]
  },
@@ -39,8 +39,8 @@
   "telegram": "Text Sam Rivera — Running ten minutes late.\n\n↩ text Sam that I'm late · Fri 12/12 5:40 PM",
   "buttons": [
    "Send",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "held message": {
@@ -54,9 +54,9 @@
  "calendar: add": {
   "telegram": "Add Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ put team lunch on friday · Fri 12/12 5:40 PM",
   "buttons": [
-   "Book",
-   "Skip",
+   "Create",
    "Edit",
+   "Skip",
    "Always allow",
    "More"
   ]
@@ -64,9 +64,9 @@
  "calendar: invite": {
   "telegram": "Invite Sam Rivera to Team lunch on Fri 12/18 12:00 PM\n\nTeam lunch\nFri 12/18 12:00 PM → 1:00 PM ET\n\n↩ invite Sam to team lunch on friday · Fri 12/12 5:40 PM",
   "buttons": [
-   "Book",
-   "Skip",
+   "Create",
    "Edit",
+   "Skip",
    "More"
   ]
  },
@@ -74,8 +74,8 @@
   "telegram": "Change Team lunch on Fri 12/18 1:00 PM\n\nTeam lunch\nFri 12/18 1:00 PM → 2:00 PM ET\n\n↩ move team lunch to 1 · Fri 12/12 5:40 PM",
   "buttons": [
    "Update",
-   "Skip",
    "Edit",
+   "Skip",
    "Always allow",
    "More"
   ]
@@ -84,82 +84,83 @@
   "telegram": "Cancel Team lunch\n\n↩ cancel team lunch · Fri 12/12 5:40 PM",
   "buttons": [
    "Delete",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "merge": {
   "telegram": "Merge acme/shop — fixing the cart total on the checkout page\n\nhttps://github.com/acme/shop/pull/12\n\n↩ fix the cart total on the shop · Fri 12/12 5:40 PM",
   "buttons": [
    "Merge",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "agent": {
   "telegram": "Build acme/shop — Fix the cart total on the checkout page.\n\nIt double counts the shipping line when a coupon is applied.\n\n↩ the cart total is wrong on the shop, fix it · Fri 12/12 5:40 PM",
   "buttons": [
-   "Build",
-   "Skip",
-   "Edit"
+   "Start",
+   "Edit",
+   "Skip"
   ]
  },
  "agent without its brief": {
   "telegram": "Start agent on the server — Make the example repo private.\n\n↩ lock down the repo · Fri 12/12 5:40 PM",
   "buttons": [
-   "Build",
-   "Skip",
-   "Edit"
+   "Start",
+   "Edit",
+   "Skip"
   ]
  },
  "submission": {
   "telegram": "Submit Biology 101, Lab report 3 — files: lab3.pdf\n\n↩ turn in my lab report · Fri 12/12 5:40 PM",
   "buttons": [
    "Submit",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "reaction": {
   "telegram": "React 👍 to Sam Rivera\n\n↩ thumbs up Sam's message · Fri 12/12 5:40 PM",
   "buttons": [
    "Send",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "web step": {
   "telegram": "Click Send Reset Link\n\nI would click Send Reset Link on the tracker sign-in page.\n\n↩ reset my tracker password · Fri 12/12 5:40 PM",
   "buttons": [
    "Run",
-   "Skip",
-   "Edit"
+   "Edit",
+   "Skip"
   ]
  },
  "page console read": {
   "telegram": "Read the console of the open page\n\nI would check the browser console error messages to see why the logos do not move.\n\n↩ why do the logos not move on the club site? · Fri 12/12 5:40 PM",
   "buttons": [
    "Run",
-   "Skip",
    "Edit",
+   "Skip",
    "Always allow"
   ]
  },
  "other tool": {
-  "telegram": "Update deal on Example Crm — Harbor renewal\n\nI would mark the Harbor renewal deal as won.\n\n↩ mark the harbor deal won · Fri 12/12 5:40 PM",
+  "telegram": "Mark the harbor deal won: update deal\n\nUpdate deal on Example Crm\nname: Harbor renewal\nstage: won\nThen: Mark the harbor deal won\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
    "Update",
-   "Skip",
    "Edit",
-   "Always allow"
+   "Skip",
+   "Always allow",
+   "More"
   ]
  },
  "other tool, one-word name": {
-  "telegram": "Restart on Example Deploy\n\nI would restart the tracker.\n\n↩ You · Fri 12/12 5:40 PM",
+  "telegram": "Restart the tracker: restart\n\nRestart on Example Deploy\nThen: Restart the tracker\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
    "Run",
-   "Skip",
    "Edit",
+   "Skip",
    "More"
   ]
  },
@@ -209,7 +210,7 @@
  "start": {
   "telegram": "Build the trail map page\n\nI would build the trail map page.",
   "buttons": [
-   "Go"
+   "Start"
   ]
  },
  "request from someone in a group": {

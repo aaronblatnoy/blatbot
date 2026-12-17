@@ -149,7 +149,7 @@ def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailb
     assert '…' not in telegram.visible(tg)
     assert '<blockquote' not in html and '<i>↩ Dana Whitfield' in html
     assert '<b>x</b>' not in html
-    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Edit', 'Skip', 'More']
     full = askcard.full_text(text)
     assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(full) and ARGS['body'] in full
 

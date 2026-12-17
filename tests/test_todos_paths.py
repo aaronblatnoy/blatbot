@@ -77,7 +77,7 @@ async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkey
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
     assert telegram.visible(text).split("\n")[0] == ASK["title"]
-    assert _buttons(meta) == ["Yes", "No", "Edit", "More"]      # the suggestion card's fixed row
+    assert _buttons(meta) == ["Draft", "Edit", "Skip", "More"]  # the suggestion card's fixed row
     assert out["cards"][0] in (e["card_request_id"], e["request_id"])
     # The same item again, and the next sync of the log: still one entry and one card.
     await _arrive(m, DEADLINE, todo="owner", direct=True)

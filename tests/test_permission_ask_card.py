@@ -23,8 +23,8 @@ from test_prepare import manager  # noqa: F401
 
 QUESTION = "Shall I add the finer filters to the shop's Orders page as a backend and frontend change?"
 OWN_OPTIONS = ["Yes, the shop", "Not now"]
-GENERIC = {"Run", "Allow", "Skip", "Edit", "Always allow", "Go", "Answer", "Send", "Book", "Update", "Delete",
-           "Merge", "Build", "Submit", "Share", "Save draft", "Draft", "More"}
+GENERIC = {"Run", "Allow", "Edit", "Skip", "Always allow", "Go", "Answer", "Send", "Book", "Update", "Delete",
+           "Merge", "Build", "Submit", "Share", "Save draft", "Draft", "More", "Start", "Create"}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -160,7 +160,7 @@ def test_a_merge_a_send_a_delete_and_a_payment_still_ask(question, asking):
 
 def test_a_merge_still_comes_as_its_own_card(tmp_path, monkeypatch):
     got = cardcases.merge(tmp_path, monkeypatch)
-    assert got["buttons"][:2] == ["Merge", "Skip"]
+    assert got["buttons"][:2] == ["Merge", "Edit"]
 
 
 def test_a_truly_ambiguous_request_still_asks_its_question(asking, tmp_path, monkeypatch):

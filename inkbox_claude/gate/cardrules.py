@@ -1,4 +1,4 @@
-"""The two rules every card and header the assistant sends the owner is held to, in one place.
+"""The rules every card and header the assistant sends the owner is held to, in one place.
 
 * The header rule (the owner, 2026-12-16: "headers shouldn't just be one random word that doesn't make sense"):
   the first line of anything sent to him says what it is about AND what happened or what is being done, in a
@@ -11,6 +11,11 @@
   access ask states, as 2 to 5 numbered steps of at most 110 characters, exactly what will be done, each starting
   with a verb and naming the concrete thing; no step repeats the header, is a vague verb with no object, or is a
   question. plan_problems() says what breaks it.
+* The shape of a header (the owner, 2026-12-17, about "Answer Fw: <subject> about their"): it never ends on a function
+  word, and a subject line or file name never stands where a person belongs. A reply's header is reply_header().
+* No raw data (the owner, 2026-12-17: "also please have it render nicely"): a value that is JSON is rendered as its
+  text (plain_value), escaped characters become real ones, text is shortened only at a sentence or word end
+  (shorten), and raw_data_problems() says what in a card's text is raw.
 
 Used by the suggestion card (suggestions.py, askcard.suggestion_card), every card headline
 (cardtemplates.checked), the house-format texts (ownertext.compose), the run's replies (replystyle.prepare),
@@ -21,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Iterable, List, Sequence
+from typing import Any, Iterable, List, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +67,7 @@ _LABEL_RE = re.compile(r"^[^\s:]+(?:\s[^\s:]+)?:\s*\S+(?:\s\S+){0,2}$")
 _SYSTEM_RE = re.compile(r"^(?:[\w]+[-_./][\w./-]+|[a-z]+[A-Z]\w*)$")
 _TAGS_RE = re.compile(r"<[^>]+>")
 _WORD_RE = re.compile(r"[\w'’@.\-/]+", re.U)
-_DANGLING = frozenset("a an the to of for with from in on at by and or but if that this my your our their is".split())
+_DANGLING = frozenset("a an the to of for with from in on at by and or but if that this my your our their is about".split())
 
 
 def _plain(text: Any) -> str:
@@ -79,6 +84,10 @@ def has_verb(text: Any) -> bool:
     if not words:
         return False
     if _is_lead(words[0]) or words[0] in ("no", "here", "there"):
+        return True
+    # "<task>: <action>" (a held call's header, gate/heldcall.py): the action after the colon opens with its verb.
+    after = re.search(r":\s*([A-Za-z]+)", _plain(text))
+    if after and _is_lead(after.group(1).casefold()):
         return True
     return any(w in _STATE_WORDS or w in _LEAD_VERBS and i > 0 and words[i - 1] in ("to", "will", "can", "you",
                                                                                      "i", "we", "they", "please")
@@ -111,7 +120,163 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
         return "no verb or outcome"
     if len(words) < HEADER_MIN_WORDS:
         return f"fewer than {HEADER_MIN_WORDS} words"
+    return _shape_problem(head)
+
+
+# A header never ends on one of these (the owner, 2026-12-17, about "Answer Fw: <subject> about their"): it is the
+# start of a longer phrase. "Log in", "Sign on" and the like are whole.
+HEADER_FUNCTION_WORDS = frozenset("their the a an to about for of and on in with".split())
+_PARTICLE_OK_RE = re.compile(r"\b(?:log|sign|check|opt|plug|switch|turn|logged|signed|checked|carry|hold|move|"
+                             r"keep|go|come|later|from)\s+(?:in|on)$", re.I)
+# A subject line or a file name where a person belongs: right after a verb that names who it reaches.
+_PERSON_VERB_RE = re.compile(r"^(?:answer|reply to|reply|email|message|text|call|thank|ask|remind|invite|forward to|"
+                             r"write to|draft the reply to|draft a reply to)\s+", re.I)
+_SUBJECT_TOKEN_RE = re.compile(r"^(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:|[\w.-]+\.(?:pdf|docx?|xlsx?|pptx?|txt|csv|"
+                               r"md|png|jpe?g|zip|key|numbers|pages)\b)", re.I)
+
+
+def _shape_problem(head: str) -> str:
+    """The two rules on a header's shape: it never ends on a function word, and a subject line or file name never
+    stands where a person belongs."""
+    words = _words(head)
+    last = words[-1].casefold().strip(".'’") if words else ""
+    if last in HEADER_FUNCTION_WORDS and not _PARTICLE_OK_RE.search(head):
+        return "ends on a function word"
+    m = _PERSON_VERB_RE.match(head)
+    if m and _SUBJECT_TOKEN_RE.match(head[m.end():]):
+        return "a subject line or file name where a person belongs"
     return ""
+
+
+_REPLY_PREFIX_RE = re.compile(r"^\s*(?:(?:re|fw|fwd|aw|sv)\s*(?:\[\d+\])?\s*:\s*)+", re.I)
+
+
+def bare_subject(subject: Any) -> str:
+    """A subject line without its Re: / Fw: prefixes, on one line."""
+    return " ".join(_REPLY_PREFIX_RE.sub("", _plain(subject)).split())
+
+
+def _fit_words(words: List[str], room: int) -> List[str]:
+    out = list(words[:max(0, room)])
+    while out and out[-1].casefold().strip(".,;:'’") in HEADER_FUNCTION_WORDS:
+        out.pop()
+    return out
+
+
+def reply_header(who: Any, subject: Any) -> str:
+    """The header of a card about answering an email: "Reply to <sender's name> about <subject without Re: or Fw:>";
+    with no sender known, "Reply on <subject>". The subject is shortened at a whole word to keep the header within
+    HEADER_MAX_WORDS, never ending on a function word."""
+    name = " ".join(_plain(who).split())
+    if name and (_SUBJECT_TOKEN_RE.match(name) or "@" in name and " " not in name):
+        name = ""                       # a subject line or an address is never the person
+    topic = bare_subject(subject).rstrip(".!?:;,")
+    if name:
+        lead = f"Reply to {name}".split()
+        if not topic:
+            made = " ".join(lead + ["about their email"]) if len(lead) < HEADER_MIN_WORDS else " ".join(lead)
+            return made if not header_problem(made) else " ".join(lead + ["about their email"])
+        words = _fit_words(topic.split(), HEADER_MAX_WORDS - len(lead) - 1)
+        if words:
+            return " ".join(lead + ["about"] + words)
+        return " ".join(lead + ["about their email"])
+    if not topic:
+        return "Reply to the email waiting on you"
+    words = _fit_words(topic.split(), HEADER_MAX_WORDS - 2)
+    made = " ".join(["Reply", "on"] + words)
+    if len(made.split()) < HEADER_MIN_WORDS:
+        made = " ".join(["Reply", "on", "the"] + words + ["thread"])
+    return made
+
+
+# -- no raw data on a card ------------------------------------------------------------------------------------
+#
+# The owner, 2026-12-17, about a card whose quote held {"draft": "Hi ...\n\nThanks for ... cut mid-word: "also please
+# have it render nicely". A value that is JSON is parsed and its parts rendered as text; escaped characters become real
+# ones; text is shortened only at the end of a sentence or a word, with an ellipsis (and what was shortened is
+# attached in full by the caller).
+
+_JSON_OBJECT_RE = re.compile(r"\{\s*\"[^\"\n]{1,60}\"\s*:")
+_ESCAPED_RE = re.compile(r"\\[nrt]")
+_TEXT_KEYS = ("draft", "body", "text", "content", "message", "reply", "summary", "result", "value")
+
+
+def _parts(value: Any) -> List[str]:
+    if isinstance(value, dict):
+        for k in _TEXT_KEYS:
+            if isinstance(value.get(k), (str, dict, list)) and str(value.get(k) or "").strip():
+                return _parts(value[k])
+        out: List[str] = []
+        for v in value.values():
+            out.extend(_parts(v))
+        return out
+    if isinstance(value, list):
+        out = []
+        for v in value:
+            out.extend(_parts(v))
+        return out
+    if value is None or isinstance(value, bool):
+        return []
+    return [str(value)]
+
+
+def unescape(text: Any) -> str:
+    """Literal \\n, \\r, \\t and \\" written into a value become the real characters."""
+    s = str(text or "")
+    if not _ESCAPED_RE.search(s) and '\\"' not in s:
+        return s
+    return s.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n").replace("\\t", " ").replace('\\"', '"')
+
+
+def plain_value(value: Any) -> str:
+    """A value as text for a card: JSON (an object, a list, or a string holding one) parsed and its text parts
+    joined, a `{"draft": ...}` proposal its draft; escaped characters made real; never braces or field names."""
+    import json
+    if isinstance(value, (dict, list)):
+        return "\n\n".join(unescape(p).strip() for p in _parts(value) if str(p).strip())
+    s = str(value or "")
+    t = s.strip()
+    if t[:1] in "{[" and t[-1:] in "}]":
+        try:
+            return plain_value(json.loads(t))
+        except Exception:  # noqa: BLE001 - not JSON after all
+            pass
+    if t[:1] == "{" and _JSON_OBJECT_RE.match(t):
+        # A JSON object cut short (no closing brace): its first text value, as far as it goes.
+        m = re.match(r"\{\s*\"[^\"]+\"\s*:\s*\"((?:[^\"\\]|\\.)*)", t, re.S)
+        if m:
+            return unescape(m.group(1)).strip()
+    return unescape(s)
+
+
+def raw_data_problems(text: Any) -> List[str]:
+    """What is raw data in a card's text: a JSON object, a literal \\n, an unbalanced quote block."""
+    s = str(text or "")
+    out: List[str] = []
+    if _JSON_OBJECT_RE.search(s):
+        out.append("a JSON object")
+    if re.search(r"\\n", s):
+        out.append("a literal \\n")
+    from .. import telegram
+    opened = len(re.findall(r"<blockquote\b", s, re.I)) + s.count(telegram.QUOTE_START) + s.count(telegram.BLOCK[0])
+    closed = len(re.findall(r"</blockquote>", s, re.I)) + s.count(telegram.QUOTE_END) + s.count(telegram.BLOCK[1])
+    if opened != closed:
+        out.append("an unbalanced quote block")
+    return out
+
+
+def shorten(text: Any, limit: int) -> Tuple[str, bool]:
+    """(the text within `limit` characters, whether it was shortened). Shortened only at the end of a sentence, else
+    of a word, with an ellipsis; never mid-word."""
+    s = str(text or "").strip()
+    if len(s) <= limit:
+        return s, False
+    room = s[:max(1, limit - 1)]
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", room)]
+    if ends and ends[-1] >= limit // 2:
+        return room[:ends[-1]].rstrip() + " …", True
+    cut = room.rsplit(None, 1)[0] if " " in room or "\n" in room else room
+    return cut.rstrip(" ,;:-—") + "…", True
 
 
 def _short_ok_leads() -> frozenset:

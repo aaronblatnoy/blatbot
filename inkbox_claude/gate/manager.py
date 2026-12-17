@@ -5232,7 +5232,8 @@ class GateSessionManager:
                 # The start card: the work's name, then what would start in words. Never a bare name.
                 text = plain_text = askcard.start_card_text(req)
                 full, follow = "", []
-                markup = [[{"text": "Go", "callback_data": f"ask:{req.id}:yes"}]]
+                from . import cardtemplates as _ct
+                markup = [[{"text": _ct.verb("start"), "callback_data": f"ask:{req.id}:yes"}]]
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -6239,7 +6240,11 @@ class GateSessionManager:
             # "#<id> yes" reply mechanics themselves are unchanged.
             await self.send_schedule_notice(schedule, full_text, kind="approval", ask=req.id)
         else:
-            await self.send_to_approver(full_text, kind="approval", ask=req.id)
+            from . import heldcall
+            # A long script or argument list goes whole as a file with its card (gate/heldcall.py); More opens it too.
+            long = heldcall.files(req, c.get("tool") or "", shown) if heldcall.is_script(c.get("tool") or "", shown) \
+                else []
+            await self.send_to_approver(full_text, kind="approval", ask=req.id, **({"files": long} if long else {}))
             if not drafted:
                 self._arm_reminder(req)
 

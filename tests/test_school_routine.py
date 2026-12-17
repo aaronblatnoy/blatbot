@@ -244,7 +244,7 @@ def test_an_untimed_unlimited_quiz_is_answered_saved_and_put_on_one_card(school)
     # Every answer is on the card at rest: opened, it shows nothing more, so it has no More
     # (the owner's decision, 2026-12-14: More only when expanding adds something).
     assert full.split("\n", 1)[0] == lines[0]
-    assert labels == ["Submit", "Skip", "Edit"]
+    assert labels == ["Submit", "Edit", "Skip"]
     req = school.store.get_request(meta["ask_request_id"])
     assert req.state == "pending" and req.status["confirm"]["tool"] == schoolwork.SUBMIT_TOOL
 
@@ -508,7 +508,7 @@ def test_a_timed_limited_quiz_goes_on_a_card_and_is_never_started_before_the_tap
     text = telegram.visible(text)
     assert text.startswith(f"Submit {QUIZ} for {COURSE}") and "30 minutes" in text
     assert "attempt 1 of 2" in out[0][3]["card_more"]
-    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Skip", "Edit", "More"]
+    assert [b["text"] for row in out[0][3]["telegram_buttons"] for b in row] == ["Submit", "Edit", "Skip", "More"]
 
 
 

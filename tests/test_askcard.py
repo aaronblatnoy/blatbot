@@ -157,7 +157,7 @@ def test_cards_stay_short(manager):
     # A long brief with no usable summary (no model in tests) is not at rest: whole behind More.
     assert 'Background detail.' not in head and '…' not in head
     assert head.count('Verify the activities-tab fix worked for Bram.') == 1
-    assert [b['text'] for row in markup for b in row] == ['Build', 'Skip', 'Edit', 'More']
+    assert [b['text'] for row in markup for b in row] == ['Start', 'Edit', 'Skip', 'More']
     full = askcard.full_text(card)
     assert 'Background detail.' in full and len(telegram.visible(telegram.fit(full))) <= telegram.MAX_LENGTH
 
@@ -204,7 +204,7 @@ def test_deliverable_per_channel():
     text = 'email → dana@example.org\nWhy: x.\n\n' + ownertext.DETAIL + 'Hello.'
     tg, markup = askcard.deliverable(text, 9, 'telegram')
     assert telegram.visible(tg) == 'email → dana@example.org\nWhy: x.' and 'yes / no' not in tg
-    assert [b['text'] for row in markup for b in row] == ['Send', 'Skip', 'Edit', 'More']
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Edit', 'Skip', 'More']
     im, none = askcard.deliverable(text, 9, 'imessage')
     assert im == ownertext.unfold(text) and none is None
     q, markup = askcard.deliverable('Dana asked a question.\n\n' + ownertext.DETAIL + 'Their words.', 9, 'telegram', answer=True)
@@ -213,7 +213,7 @@ def test_deliverable_per_channel():
     assert bare == 'A message waiting for your yes'                  # answered by tapback, as before
     bare_tg, markup = askcard.deliverable('A message waiting for your yes', 9, 'telegram')
     assert telegram.visible(bare_tg) == 'A message waiting for your yes' and markup
-    assert [b['text'] for row in markup for b in row] == ['Run', 'Skip', 'Edit']
+    assert [b['text'] for row in markup for b in row] == ['Run', 'Edit', 'Skip']
 
 
 def approver_manager(tmp_path, monkeypatch, *, channel_setting=None, tg_chat=True):

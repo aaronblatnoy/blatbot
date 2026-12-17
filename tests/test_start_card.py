@@ -68,7 +68,7 @@ def test_a_vague_message_still_gets_the_start_card_and_its_text_names_the_work(t
     head, _, words = got["telegram"].partition("\n\n")
     assert head == "Donors tab build"
     assert words.strip() and "donors tab" in words.lower()
-    assert got["buttons"] == ["Go"]
+    assert got["buttons"] == ["Start"]
 
 
 def test_a_linked_tasks_old_ask_never_appears_in_the_new_requests_summary(tmp_path):

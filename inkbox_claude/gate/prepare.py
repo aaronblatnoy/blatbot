@@ -303,6 +303,16 @@ def scopes_for(source: str, item: dict) -> list[str]:
     systems = list(_SOURCE_SYSTEMS.get(source, []) or systems_for(source))
     server = str(item.get("key") or "").split(":", 1)[0]
     systems += _SERVER_SYSTEMS.get(server, [])
+    mail = item.get("mail") if isinstance(item.get("mail"), dict) else {}
+    mail_server = str(mail.get("server") or "")
+    if mail_server:
+        # An item about an email in one of his own mailboxes: that mailbox's read scope. A deal-team task's email is
+        # read through the deal-team application, whose scopes the source already gives.
+        from . import feedspecs as _fs
+        own = {str(a.get("server") or ""): str(a.get("system") or "") for a in _fs.MAIL_ACCOUNTS if isinstance(a, dict)}
+        if mail_server in own and own[mail_server]:
+            systems.append(own[mail_server])
+        systems += _SERVER_SYSTEMS.get(mail_server, [])
     if not systems:
         return standing_scopes()
     wanted = set(systems)
@@ -526,7 +536,7 @@ def followup_text(followup: dict) -> str:
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "", learned: list | None = None, check_note: str = "", update: str = "",
                action: str = "", action_repo: bool = False, followup: dict | None = None,
-               ready: bool = False, school: str = "") -> str:
+               ready: bool = False, school: str = "", original: str = "") -> str:
     """The prepared run's instructions. `school`: the school work it does (schoolwork.ASSIGNMENT, an assignment done
     first; schoolwork.PLAN, an exam's study plan), "" for anything else."""
     if source == GOAL_SOURCE:
@@ -633,8 +643,12 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
     if check_note:
         text += ("\nA check found that the previously held call does not carry out the task: "
                  + check_note + " Make the one held call that does the work itself.")
+    if source == DEAL_TASKS_SOURCE and str(item.get("task_kind") or "").lower() == "reply":
+        text += deal_reply_line(item)
     if ready:
         text += READY_LINE
+    if original:
+        text += original
     lines = learning.block(learned)
     if lines:
         text += "\n" + lines
@@ -642,6 +656,23 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
 
 
 MAIL_SOURCES = ("mail",) + tuple(_private("prepare", "mail_sources", []) or [])
+DEAL_TASKS_SOURCE = "deal_tasks"   # the deal-team application's tasks (feedspecs); its reply rows answer an email
+
+
+def deal_reply_line(item: dict) -> str:
+    """A deal-team reply task's instructions: where the email lives, and what to do with a draft the application
+    already proposes."""
+    from . import cardrules
+    out = ("\nThis task answers an email that lives in the deal-team application's connected mailbox, read through "
+           "that application's tools (its deal's emails, or a search of the connected mailbox), not in "
+           f"{_OWNER_FIRST}'s own mailbox. The original is below when it could be read.")
+    if item.get("proposal") and cardrules.plain_value(item.get("proposal")).strip():
+        out += (" The application already proposes a reply (proposal): the work is to check and improve that draft "
+                "against the original email (facts, names, what was asked), and the held write is whatever the "
+                "application offers for saving or sending that reply.")
+    else:
+        out += (" The held write is whatever the application offers for saving or sending a reply on that thread.")
+    return out
 GOAL_SOURCE = "goal"   # a goal heartbeat's check run (goalbeat.py)
 HANDOFF_SOURCE = "handoff"   # a coding run's finding carried on as a held data change (handoff.py)
 # Chats: banter is skipped, a run of messages is one item, a reply goes from his own account.
@@ -1313,11 +1344,23 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
         elif row["verdict"] == "act":
             notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
             extra = {**action_extra(source, row), **(extras.get(row["key"]) or {})}
+            original = ""
+            if extra.get("arrive"):
+                # Work done first is done from the real thing: the original, read by code from where it lives, goes
+                # to the run and onto its card (gate/originals.py).
+                from . import originals
+                try:
+                    att = await originals.read(source, item, store=manager.store)
+                except Exception as exc:  # noqa: BLE001 - read() never raises; the last guard
+                    att = originals.missing("item", f"the read failed ({type(exc).__name__})")
+                original = originals.for_prompt(att)
+                extra["original"] = (originals.stored([att], originals.ref_folder(str(item.get("key") or "")))
+                                     or [att])[0]
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
                                   action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
-                                  ready=bool(extra.get("arrive"))),
+                                  ready=bool(extra.get("arrive")), original=original),
                 scopes=scopes_for(source, item),
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
                 **({"prepare_extra": extra} if extra else {}))

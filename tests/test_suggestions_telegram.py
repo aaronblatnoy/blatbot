@@ -1,6 +1,6 @@
 """Suggested tasks and proposed standing goals reach the owner on his Telegram chat with the bot as cards
 (the owner's choice, 2026-12-14): the task named as the headline, the one sentence of what would be done,
-one ↩ line of why, and Yes / No. Yes runs it as his own request, No dismisses it, exactly as "#id yes" /
+one ↩ line of why, and its soft write / Skip. The action runs it as his own request, Skip dismisses it, exactly as "#id yes" /
 "#id no" do. iMessage only when Telegram cannot reach him. A real manager on a throwaway store; the
 channel is a recording stub, so nothing is sent anywhere. Fictional names only."""
 from __future__ import annotations
@@ -87,8 +87,9 @@ async def test_a_suggestion_is_a_card_on_his_telegram_chat(tmp_path, monkeypatch
     assert lines[1] == "↩ the 2pm with Dana on your calendar"   # why
     assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(plan_for(IDEA))]   # the plan, numbered
     assert IDEA["text"] not in shown
-    # The fixed row: Yes, No, Edit, More (More unfolds what it rests on and what Yes would run).
-    assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no"), ("Edit", f"ask:{sid}:edit"),
+    # The fixed row: the soft write it ends in (a prep is a file for him: Save), Edit, Skip, More (More unfolds
+    # what it rests on and what the action would run).
+    assert _buttons(meta) == [("Save", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no"),
                               ("More", f"ask:{sid}:more")]
     assert IDEA["task"] in telegram.visible(meta.get("card_more") or "")
     assert meta.get("ask_request_id") == sid
@@ -114,7 +115,9 @@ async def test_yes_on_the_card_runs_it_as_his_own_request(tmp_path, monkeypatch)
     await asyncio.sleep(0)
     assert res["result"] == "approved", res
     req = m.store.get_request(sid)
-    assert req.state == "approved" and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA)) and req.scopes
+    # The run ends at the write its button named (Save: a file for him, nothing sent).
+    assert req.state == "approved" and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA)) + "\n\n" + \
+        sg.END_AT["save"] and req.scopes
     assert ran == [sid] and sg.get(m.store, sid)["status"] == "accepted"
     assert said == ["Started"]
 
@@ -208,7 +211,7 @@ async def test_a_proposed_standing_goal_is_a_yes_no_card_too(tmp_path, monkeypat
     lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
     assert lines[0] == "Take on inbox under a day as a standing goal"
     assert lines[-1] == "↩ you asked about old emails twice this week"
-    assert _buttons(meta) == [("Yes", f"ask:{rid}:yes"), ("No", f"ask:{rid}:no")]
+    assert _buttons(meta) == [("Take on", f"ask:{rid}:yes"), ("Skip", f"ask:{rid}:no")]
     res = await askcard.tap(m, _tap(rid, "yes", "101"))
     assert res["result"] == "approved", res
     g = goals.get(m.store, int(m.store.get_request(rid).status["goal_proposal"]))
