@@ -13,6 +13,8 @@ work_github_system: cobalt_github
 coursework_system: hvc_brightspace
 crm_server: cobalt-crm
 crm_system: cobalt_crm
+deal_app_server: cobalt-desk
+deal_app_system: cobalt_desk
 work_vercel: [vercel-cobalt, cobalt_vercel]
 coolify_instances:
   - [coolify, Coolify, coolify, coolify]

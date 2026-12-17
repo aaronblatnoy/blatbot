@@ -1128,7 +1128,8 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
     """One arriving item as the facts the suggestion step reads: where it came from, who sent it and who they are
     to him, when, its subject, what it says (its content's opening, else what the item carries), whether it asks
     him for something directly, any deadline in it, the triage's reading of it when there is one, whether the
-    sender is in his own organization (same_organization), and, when it was looked up (memory_counts), how many
+    sender is in his own organization (same_organization; an item that carries direct: true, a watched source whose
+    every item is his, always asks him directly), and, when it was looked up (memory_counts), how many
     facts the memory graph holds on the sender (memory_facts; absent means not known either way)."""
     from . import prepare
     known = known_as(store, item)
@@ -1157,7 +1158,20 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
         if summary:
             says = ownertext.one_line(ownertext.scrub(summary), FACT_SAYS_MAX)
         meeting["attendees"] = _attendees(note.get("attendees"))
-    if verdict is not None:
+    steps_given = item.get("next_steps") if isinstance(item.get("next_steps"), list) else None
+    named = False
+    if steps_given is not None and not note:
+        # A meeting note filed in the deal-team application (feedspecs deal_meetings): who attended, the lines of
+        # its next-steps section (found by code), and whether the same meeting is already stored from his own notes.
+        from inkbox_claude import instance
+        steps = [ownertext.one_line(ownertext.scrub(str(x)), 200) for x in steps_given if str(x).strip()][:12]
+        named = meetingnotes_names_owner(steps, _OWNER_FIRST, instance.OWNER_NAME)
+        meeting.update({"attendees": _attendees(item.get("attendees")), "next_steps": steps, **stored_twin(store, item)})
+    if item.get("direct") is True:
+        direct = True                    # a source whose every item is assigned to him or waits on him (feedspecs)
+    elif steps_given is not None and not note:
+        direct = named                   # a meeting note asks him only where a next step names him
+    elif verdict is not None:
         direct = direct_from_verdict(source, verdict)
     elif note:
         direct = False                   # a meeting note is routed by its own rule (gate/arrive.py route_item)
@@ -1170,12 +1184,47 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
     return {"key": ref, "source": source, "from": known.get("name") or prepare.item_who(item, source),
             "who_they_are": known.get("note") or known.get("role") or "",
             "when": when, "subject": subject, "says": says,
-            "asks_owner_directly": bool(direct), "deadline": due.group(0) if due else str(item.get("due") or ""),
+            "asks_owner_directly": bool(direct), "deadline": (str(item["due"]) if item.get("direct") is True and item.get("due")
+                        else due.group(0) if due else str(item.get("due") or "")),
             "reading": reading, "same_organization": same_organization(source, item), **meeting,
             **({"memory_facts": int(memory_facts)} if memory_facts is not None else {})}
 
 
 ATTENDEES_MAX = 20
+TWIN_WINDOW_S = 1800.0           # a stored note's meeting time may differ from the other copy's by this much
+TWIN_STORED_S = 86400.0          # and it must have been stored within the last day
+
+
+def meetingnotes_names_owner(lines: List[str], first: str, full: str) -> bool:
+    from . import meetingnotes
+    return meetingnotes.names_owner(lines, first, full)
+
+
+def _same_title(a: Any, b: Any) -> bool:
+    plain = lambda t: " ".join(re.sub(r"[^a-z0-9]+", " ", str(t or "").lower()).split())  # noqa: E731
+    return bool(plain(a)) and plain(a) == plain(b)
+
+
+def stored_twin(store: Any, item: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+    """The stored note (meeting_notes) that is the same meeting as this item: the same title (ignoring case and
+    punctuation), held within half an hour of this one, and stored within the last day. {"same_as": the stored
+    note's reference (the one its own feed item has), "same_as_had_next_steps": whether the stored note has a
+    next-steps section} or {}. The arriving-item step lets such an item pass as already seen, unless it has next
+    steps and the stored note had none (arrive.route_item)."""
+    from . import meetingnotes
+    try:
+        held = float(item.get("held_at") or 0)
+        if not held or store is None:
+            return {}
+        now = time.time() if now is None else now
+        for row in meetingnotes.find(store, since=held - TWIN_WINDOW_S, until=held + TWIN_WINDOW_S + 1, limit=20):
+            if _same_title(row.get("title"), item.get("title")) and now - float(row.get("first_seen") or 0) <= TWIN_STORED_S:
+                text = "\n".join(str(row.get(k) or "") for k in ("summary", "private_notes"))
+                return {"same_as": f"{meetingnotes.SOURCE}:{meetingnotes.SOURCE}:{row['note_id']}",
+                        "same_as_had_next_steps": bool(meetingnotes.next_steps(text))}
+    except Exception as exc:  # noqa: BLE001 - not knowing it is stored means no duplicate is claimed
+        logger.info("[suggestions] could not look for a stored copy of a meeting note (%s)", type(exc).__name__)
+    return {}
 
 
 def _attendees(raw: Any) -> List[str]:

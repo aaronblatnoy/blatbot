@@ -224,7 +224,7 @@ def test_chat_submit_caps_per_chat_for_new_chat_sources(setup):
 
 CONNECTIONS = (
     'analytics-admin analytics-mcp apollo auth0 aws-mcp brightspace browser-use comfy-cloud coolify '
-    'coolify-cobalt coolify-orbit cobalt-dugout cobalt-dugout-contoso cobalt-crm cobalt-google cobalt-operators '
+    'coolify-cobalt coolify-orbit cobalt-desk cobalt-dugout cobalt-dugout-contoso cobalt-crm cobalt-google cobalt-operators '
     'cobaltiq crew-brain docusign dol dropbox github github-cobalt granola imessage linear brightpath-google '
     'brightpath-legal brightpath-mcp brightpath-uscis open-design pension-filings playwright quickbooks runpod '
     'lkba-admin marlow-drive supabase supabase-cobalt lakeside-admin lakeside-drive lakeside-instagram lakeside-linkedin '

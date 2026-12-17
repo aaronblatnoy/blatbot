@@ -487,6 +487,71 @@ async def sync(store: Any, now: Optional[float] = None, call: Optional[Caller] =
     return counts
 
 
+# ---- next steps, found by code ----------------------------------------------------------------------------------------
+NEXT_HEADINGS = frozenset({"next steps", "action items", "actions", "follow ups", "to dos", "todos"})
+NEXT_MAX_LINES = 12
+NEXT_MAX_CHARS = 200
+_MD_HEAD = re.compile(r"^\s{0,3}#{1,6}\s+(?P<t>.+?)\s*#*\s*$")
+_BOLD_LINE = re.compile(r"^\s*(?:\*\*|__)(?P<t>.+?)(?:\*\*|__)\s*:?\s*$")
+_BULLET = re.compile(r"^\s*(?:[-*\u2022\u25cf\u25e6+]|\d{1,2}[.)])\s+(?:\[[ xX]?\]\s*)?")
+
+
+def _heading_text(line: str) -> str:
+    """The words of a heading line (a # heading or a line that is all bold), "" for any other line."""
+    m = _MD_HEAD.match(line) or _BOLD_LINE.match(line)
+    return m.group("t") if m else ""
+
+
+def _plain(words: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(words or "").lower()).split())
+
+
+def next_steps(text: str) -> List[str]:
+    """The lines of a note's next-steps section: under a heading (or a line that is all bold) reading, ignoring
+    case and punctuation, next steps, action items, actions, follow ups, follow-ups, to dos or todos; its list
+    items or lines up to the next heading or a blank-line gap (blank lines straight under the heading are
+    skipped); at most 12 lines of at most 200 characters. No such section: []."""
+    lines = str(text or "").splitlines()
+    for i, line in enumerate(lines):
+        head = _heading_text(line) or (line.strip().rstrip(":") if line.strip().endswith(":") else "")
+        if _plain(head) not in NEXT_HEADINGS:
+            continue
+        out: List[str] = []
+        for nxt in lines[i + 1:]:
+            if not nxt.strip():
+                if out:
+                    break
+                continue
+            if _heading_text(nxt):
+                break
+            item = _BULLET.sub("", nxt).strip()
+            item = re.sub(r"\s+", " ", item.replace("**", "").replace("__", ""))
+            if item:
+                out.append(item[:NEXT_MAX_CHARS])
+            if len(out) >= NEXT_MAX_LINES:
+                break
+        return out
+    return []
+
+
+def names_owner(lines: List[str], first: str = "", full: str = "") -> bool:
+    """Whether a line names him as the one to act: his first name, his full name or "you"."""
+    words = [w for w in (first, full) if w and w.strip().lower() not in ("the owner", "")]
+    pattern = "|".join([r"you"] + [re.escape(w.strip()) for w in words])
+    rx = re.compile(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", re.I)
+    return any(rx.search(str(line)) for line in lines or [])
+
+
+def is_note_source(source: str) -> bool:
+    """Whether a feed source is meeting notes: his Granola notes (`meetings`) or any watched source whose spec
+    says it carries meeting notes (feedspecs.Spec.meeting_notes). The one place that says so."""
+    if source == SOURCE:
+        return True
+    from . import feedspecs
+    spec = feedspecs.by_name().get(str(source))
+    return bool(spec and spec.meeting_notes)
+
+
 def note_id_of(item: Dict[str, Any]) -> str:
     """The Granola note a `meetings` feed item is about (its key is "meetings:<note id>")."""
     key = str(item.get("key") or "")
