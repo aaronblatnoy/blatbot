@@ -6,7 +6,10 @@ source brings (mail, calendar, coursework, work mail, work chat, any feed) goes 
 only:
 
 * the Inbox: the feed event, with its origin (the watch timer and the source);
-* Decide (`decide`, the only judgment on an arriving item): ONE model call per batch reads every item as facts
+* Ignore or suggested (`route_item`, before the decision): one Jev probability question per item, asked from the facts
+  its event carries with hints stated by code; an item under the bar (ARRIVE_SUGGEST_BAR) is recorded as nothing
+  and goes no further, every other item (and every item when the judgment fails or ARRIVE_JEV is off) goes on;
+* Decide (`decide`, the one decision on what becomes of an item that goes on): ONE model call per batch reads every item as facts
   (suggestions.item_facts, the mail body's opening included; built by the watcher before it wrote the event and
   read here from the event, gate/eventfacts.py), the item itself, what is already in hand, how he
   answered recent cards and which kinds he muted, the systems and capabilities there are, and the rules for
@@ -38,6 +41,7 @@ from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -224,6 +228,276 @@ def _default(e: Dict[str, Any], why: str) -> Dict[str, Any]:
             "why": why, "default": True}
 
 
+# -- before the decision: ignore or suggested (Jev) ------------------------------------------------------------
+#
+# The owner, 2026-12-16: from the inbox an event is act, ignore or suggested; anything not his own prompt "goes
+# through a jev of whether it should ignore or suggested", with hints ("if an email is addressed to me, and has a
+# task it should nearly always be a suggested. or if an email asks something specific of me"; "with telegram, if
+# something is specifically asked of me, then it's usually suggestable"). So each item a watched source brings is
+# first one Jev probability question, asked from its facts: should he be offered work on it? At or over the bar
+# (ARRIVE_SUGGEST_BAR) it is suggested and goes on to the one decision above, unchanged; under it, it is ignored:
+# recorded as nothing, exactly as a "nothing" decision is, and never shown to the decision's model. The hints are
+# stated to Jev as context, built here by code from the facts alone (`hints_for`); his guidance is the question's
+# weighting. Nothing is ever ignored because the judgment failed: an error, a timeout, an answer that is not a
+# probability, no key, facts it may not be sent (patient information, `_withheld`), or the step switched off
+# (ARRIVE_JEV) all give suggested, by "default". An item whose facts already show a person asking him directly
+# (asks_owner_directly, the signal that has always guaranteed such an item a card) is never ignored either.
+# Every route keeps the hints given, Jev's p, the bar in force and the route, in the item's recorded decision, so a
+# later step can compare them with what he did with the item.
+
+ROUTES = ("ignore", "suggested")
+UNKNOWN_FACTS_UNDER = 3     # under this many memory-graph facts (and not in his records or organization): a stranger
+JEV_TIMEOUT_S = 10.0
+_WITHHELD_WHY = "its facts may concern patient information, so they are not sent to Jev"
+
+_ASKS_SOMETHING = re.compile(r"\?|\b(?:send|share|review|check|look (?:at|over)|sign|approve|confirm|call|reply|"
+                             r"get back|need (?:you|your)|can you|could you|would you|will you|please)\b", re.I)
+_TASK_WORDS = re.compile(r"\b(?:please|need(?:s|ed)? (?:you|your|to)|action required|to-?do|deadline|due|submit|"
+                         r"review|sign|approve|send (?:me|over|us|it)|fill (?:out|in)|complete|prepare|follow up|"
+                         r"can you|could you)\b", re.I)
+_BULK_WORDS = re.compile(r"\bunsubscribe\b|\bnewsletter\b|view (?:it |this email )?in (?:your |a )?browser|"
+                         r"manage (?:your )?(?:email )?preferences|\bwebinar\b|\bdigest\b|\bthis week in\b|"
+                         r"\d+% off\b|\bpromo(?:tion)?\b|\bflash sale\b|\bmailing list\b", re.I)
+_NOTICE_WORDS = re.compile(r"\breceipt\b|\byour order\b|\border (?:confirm|#)|\bhas shipped\b|\bout for delivery\b|"
+                           r"\bverification code\b|\bpassword reset\b|\bsign-?in (?:attempt|alert)\b|\bsecurity alert\b|"
+                           r"\bstatement is (?:ready|available)\b|\bpayment (?:received|confirmation)\b|"
+                           r"\bautomatically (?:generated|sent)\b|\bdo not reply\b", re.I)
+_PITCH_WORDS = re.compile(r"\bquick call\b|\b1?5 minutes\b|\bdemo\b|\bwould you be open\b|"
+                          r"\bi'?d love to (?:show|connect|chat|hop)\b|\bpartnership opportunit|\bour (?:platform|solution)\b|"
+                          r"\bbook a (?:call|meeting|time)\b|\bfree trial\b", re.I)
+
+# The question, and his guidance as its weighting.
+OFFER_QUESTION = {
+    "question": f"Should {_OWNER_FIRST} be offered work on `item`: is it something he would want brought to him as a "
+                "task or an offer (a reply, an answer, a file, a decision, work to do), rather than recorded quietly? "
+                "`hints` are facts about the item stated by code; weigh them.",
+    "count_as_yes": [
+        "It is addressed to him himself (not a list or a broadcast) and holds a task or a deadline: nearly always yes.",
+        "It asks something specific of him, in mail or in a chat (Telegram included): yes.",
+        "A person he knows writes to him about work, plans or something he owes them.",
+        "The sender is in his own organization and it asks something of him or holds a task.",
+    ],
+    "neutral": [
+        "The sender being in his own organization, on its own, counts neither way.",
+    ],
+    "count_as_no": [
+        "A newsletter, a digest, a promotion or anything sent to a list.",
+        "An automatic notice: a receipt, an order or shipping update, a sign-in or security alert, a code.",
+        "A sales pitch from someone he does not know.",
+        "Banter or a remark that asks nothing of him, or a thread he has already answered.",
+    ],
+}
+OFFER_CRITERIA = {"true": "Offer him work on it: it goes on to the decision of what card he gets.",
+                  "false": "Record it quietly: nothing is offered to him."}
+
+
+class JevFailed(Exception):
+    """The ignore-or-suggested judgment could not be had."""
+
+
+def _owner_named(text: str) -> bool:
+    name = str(_OWNER_FIRST or "").strip()
+    return bool(name) and bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text or "", re.I))
+
+
+def _automated_sender(name: str) -> bool:
+    from .peopleindex import _AUTOMATED_LOCAL_RE
+    local = re.sub(r"\s+", "-", str(name or "").strip().lower()).split("@", 1)[0]
+    return bool(local) and bool(_AUTOMATED_LOCAL_RE.match(local))
+
+
+def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    """(the hints' names, the sentences stated to Jev), built from an item's facts alone: who it is from and who
+    they are to him, its subject, the opening of what it says, its deadline, and whether it asks him directly. Each
+    sentence holds only words the facts hold."""
+    from . import prepare
+    source = str(facts.get("source") or "")
+    who = str(facts.get("from") or "").strip()
+    known = str(facts.get("who_they_are") or "").strip()
+    subject = str(facts.get("subject") or "")
+    says = str(facts.get("says") or "")
+    text = f"{subject} {says}"
+    chat = source in prepare.CHAT_SOURCES
+    names: List[str] = []
+    lines: List[str] = []
+
+    def hint(name: str, line: str) -> None:
+        names.append(name)
+        lines.append(line)
+
+    opening = says.strip()[:60]
+    named = _owner_named(text)
+    if (chat and named) or re.match(rf"^\W*(?:(?:hi|hey|hello|dear|morning|good (?:morning|afternoon|evening))\W+)?"
+                                    rf"{re.escape(str(_OWNER_FIRST or ''))}(?!\w)", opening, re.I):
+        hint("addressed_to_owner", "It is addressed to him by name.")
+    task = bool(str(facts.get("deadline") or "").strip()) or bool(_TASK_WORDS.search(text))
+    if task:
+        hint("has_task", "It holds a task or a deadline" + (f" ({facts['deadline']})." if facts.get("deadline") else "."))
+    if facts.get("asks_owner_directly"):
+        hint("asks_specific", "It asks something specific of him directly.")
+    elif named and _ASKS_SOMETHING.search(says):
+        # A chat line (or mail) that names him and asks for something: the same hint, from the facts at hand.
+        hint("asks_specific", "It names him and asks for something.")
+    # Who the sender is to him: the people records, else the memory graph's count of facts on them (memory_facts,
+    # absent when it was not looked up or could not be: then nothing is said either way from the graph).
+    count = facts.get("memory_facts")
+    count = count if isinstance(count, int) and not isinstance(count, bool) else None
+    if known:
+        hint("known_sender", f"The sender{f', {who},' if who else ''} is someone he knows: {known}.")
+    elif count is not None and count >= _known_facts():
+        hint("known_sender", "The sender is someone he already has a history with.")
+    if facts.get("same_organization") is True:
+        hint("same_organization", "The sender is in his own organization.")
+    if not known and count is not None and count < UNKNOWN_FACTS_UNDER and facts.get("same_organization") is not True:
+        hint("unknown_sender", "The sender is new to him.")
+    if _automated_sender(who) or _BULK_WORDS.search(text):
+        hint("broadcast", "It reads as mail sent to a list: a newsletter, a digest, a promotion or an automatic sender.")
+    if _NOTICE_WORDS.search(text):
+        hint("automatic_notice", "It reads as an automatic notice (a receipt, an order or delivery update, an alert, a code).")
+    if not known and _PITCH_WORDS.search(text):
+        hint("sales_pitch", "It reads as a sales pitch from someone he does not know.")
+    if chat and not {"addressed_to_owner", "has_task", "asks_specific"} & set(names):
+        hint("chat_remark", "A chat message that does not name him or ask him for anything.")
+    return names, lines
+
+
+def _clean_value(v: Any) -> Any:
+    from . import ccsessions
+    from ..logredact import mask_credentials
+    if isinstance(v, str):
+        return ccsessions._SECRETS.sub("[masked]", mask_credentials(v))
+    return v
+
+
+def _withheld(facts: Dict[str, Any]) -> bool:
+    """The rule every Jev call that reads his material follows (the Claude ledger's ingest, the dream): text the
+    server's patient-data pattern matches is never sent (episodes.phi)."""
+    from . import episodes
+    return episodes.phi(" ".join(str(v) for v in facts.values() if isinstance(v, (str, int, float))))
+
+
+SENT_FACTS = ("source", "from", "who_they_are", "when", "subject", "says", "deadline", "asks_owner_directly",
+              "same_organization")
+
+
+def jev_state(facts: Dict[str, Any], lines: List[str]) -> Dict[str, Any]:
+    """What Jev is given: the item's facts (no more than the facts hold, credentials masked) and the hints."""
+    return {"item": {k: _clean_value(facts.get(k)) for k in SENT_FACTS if facts.get(k) not in (None, "")},
+            "hints": [_clean_value(x) for x in lines] or ["No hint either way."]}
+
+
+async def ask_jev(state: Dict[str, Any], question: Dict[str, Any]) -> float:
+    """One TypeSafe request (the client, key, model and address the other Jev judgments use): Jev's probability
+    that he should be offered work on the item. Raises JevFailed on any failure."""
+    import httpx
+    from .taskpick import TYPESAFE_URL
+    key = (os.getenv("TYPESAFE_API_KEY") or "").strip()
+    if not key:
+        raise JevFailed("no TypeSafe key")
+    body = {"state": state, "model": (os.getenv("TYPESAFE_MODEL") or "jev-latest").strip(),
+            "questions": {"offer": {"type": "noul", "instructions": question, "criteria": OFFER_CRITERIA}}}
+    try:
+        async with httpx.AsyncClient(timeout=JEV_TIMEOUT_S) as client:
+            r = await client.post(TYPESAFE_URL, headers={"Authorization": f"Bearer {key}"}, json=body)
+            r.raise_for_status()
+            return float(r.json()["answers"]["offer"]["noul"])
+    except Exception as exc:  # noqa: BLE001
+        raise JevFailed(f"{type(exc).__name__}") from exc
+
+
+def _known_facts() -> int:
+    try:
+        return int(_settings.get("ARRIVE_KNOWN_FACTS"))
+    except Exception:  # noqa: BLE001
+        return 10
+
+
+def _bar() -> float:
+    try:
+        return float(_settings.get("ARRIVE_SUGGEST_BAR"))
+    except Exception:  # noqa: BLE001
+        return 0.5
+
+
+async def route_item(facts: Optional[Dict[str, Any]], *,
+                jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None
+                ) -> Dict[str, Any]:
+    """Ignore or suggested, for one arriving item, from its facts: {"route", "p" (Jev's probability that he
+    should be offered work on it; None when Jev was not asked), "why", "by" ("jev" | "default"), "hints" (their
+    names), "hint_lines" (what Jev was told), "bar" (the bar in force)}. Never raises; never ignores on a failure."""
+    facts = facts if isinstance(facts, dict) else {}
+    names, lines = hints_for(facts) if facts else ([], [])
+    bar = _bar()
+    out: Dict[str, Any] = {"route": "suggested", "p": None, "why": "", "by": "default", "hints": names,
+                           "hint_lines": lines, "bar": bar}
+    if "memory_facts" in facts:
+        out["memory_facts"] = facts["memory_facts"]
+    if not _settings.get("ARRIVE_JEV"):
+        return {**out, "why": "the Jev step is off"}
+    if not facts:
+        return {**out, "why": "the event carries no facts for it"}
+    if _withheld(facts):
+        return {**out, "hint_lines": [], "why": _WITHHELD_WHY}
+    try:
+        p = await asyncio.wait_for((jev or ask_jev)(jev_state(facts, lines), OFFER_QUESTION), JEV_TIMEOUT_S)
+        p = float(p)
+        if not 0.0 <= p <= 1.0:
+            raise JevFailed(f"not a probability: {p!r}")
+    except Exception as exc:  # noqa: BLE001 - a failed judgment passes the item on
+        logger.warning("[arrive] %s: the ignore-or-suggested judgment failed (%s); suggested by default",
+                       facts.get("key") or "an item", type(exc).__name__ if not isinstance(exc, JevFailed) else exc)
+        return {**out, "why": "the judgment failed: suggested by default"}
+    shown = ", ".join(names) or "no hints"
+    if p >= bar:
+        return {**out, "route": "suggested", "p": p, "by": "jev", "why": f"Jev {p:.2f} at or over {bar:.2f} ({shown})"}
+    if facts.get("asks_owner_directly"):
+        return {**out, "route": "suggested", "p": p, "by": "jev", "floor": "asks_owner_directly",
+                "why": f"Jev {p:.2f} under {bar:.2f}, but a person asks him directly ({shown})"}
+    return {**out, "route": "ignore", "p": p, "by": "jev", "why": f"Jev {p:.2f} under {bar:.2f} ({shown})"}
+
+
+async def routes(items: List[Dict[str, Any]], facts: Optional[Dict[str, Dict[str, Any]]], *,
+                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None
+                 ) -> Dict[str, Dict[str, Any]]:
+    """Each item's route, keyed by the item's key, the calls made concurrently."""
+    keys = [str(it.get("key")) for it in items]
+    got = await asyncio.gather(*[route_item((facts or {}).get(k), jev=jev) for k in keys])
+    return dict(zip(keys, got))
+
+
+async def route_preview(store: Any, source: str, items: List[Dict[str, Any]], *,
+                        facts: Optional[Dict[str, Dict[str, Any]]] = None,
+                        content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
+                        jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None
+                        ) -> List[Dict[str, Any]]:
+    """The dry run of the ignore-or-suggested step: for each item (taken one per conversation, as the live step
+    takes them), its facts, Jev's route, p, why and the hints given. Facts not given are built here (the mail
+    body's opening read only). Sends, records, claims and decides nothing else."""
+    items = prepare.bursts(source, [dict(it) for it in items if isinstance(it, dict) and it.get("key") is not None])
+    built: Dict[str, Dict[str, Any]] = {}
+    read = content or suggestions.read_content
+    missing = [it for it in items if not (isinstance((facts or {}).get(str(it.get("key"))), dict)
+                                          and (facts or {}).get(str(it.get("key"))))]
+    counts = await suggestions.memory_counts(store, source, missing) if missing else {}
+    for i, it in enumerate(items):
+        key = str(it.get("key"))
+        given = (facts or {}).get(key)
+        if isinstance(given, dict) and given:
+            built[key] = given
+            continue
+        body = ""
+        if i < suggestions.MAX_CONTENT_READS:
+            try:
+                body = await asyncio.wait_for(read(source, it), suggestions.CONTENT_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001
+                logger.info("[arrive] preview: content could not be read (%s)", type(exc).__name__)
+        built[key] = suggestions.item_facts(store, source, it, ref=suggestions.item_key(source, it), content=body,
+                                            memory_facts=counts.get(key))
+    got = await routes(items, built, jev=jev)
+    return [{"source": source, "key": str(it.get("key")), "facts": built[str(it.get("key"))],
+             **got[str(it.get("key"))]} for it in items]
+
+
 async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
                  model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
@@ -388,6 +662,10 @@ def record(store: Any, ref: str, source: str, outcome: str, why: str, d: Optiona
     if d is not None:
         keep["verdict"] = d.get("verdict")
         keep["default"] = bool(d.get("default"))
+        if isinstance(d.get("route"), dict):
+            # The ignore-or-suggested judgment beside the decision: the hints given, Jev's p, the bar, the route.
+            keep["route"] = {k: d["route"].get(k) for k in ("route", "p", "bar", "hints", "memory_facts", "by", "why", "floor")
+                             if k in d["route"]}
     try:
         suggestions._write(store, "UPDATE suggestion_items SET source=?, outcome=?, why=?, decision_json=?, "
                                   "card_request_id=?, todo_id=?, decided_at=?, suggestion_id=COALESCE(?, suggestion_id) "
@@ -413,9 +691,11 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                  model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
                  now: Optional[float] = None,
-                 facts: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+                 facts: Optional[Dict[str, Dict[str, Any]]] = None,
+                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None) -> Dict[str, Any]:
     """A batch of items a watched source brought (the feed event's handler, and nothing else, calls this): each
-    claimed once, decided once (`decide`), filtered once (`screen`), and turned into what the decision says:
+    claimed once, routed once (`route_item`: an ignored item is recorded as nothing and goes no further), decided once
+    (`decide`), filtered once (`screen`), and turned into what the decision says:
     the prepared work started, one card, one short info card (NOTIFY_FEEDS) or nothing; its to-do recorded as
     that same decision; exactly one recorded outcome per item. Returns {"outcomes": {ref: outcome}, "cards": [...]}."""
     store = manager.store
@@ -428,7 +708,24 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         return out
     items = [it for it, _ in fresh]
     refs = {str(it.get("key")): ref for it, ref in fresh}
+    # Ignore or suggested, per item, before the decision (its calls concurrent). An ignored item never reaches the
+    # decision's model: it is recorded as nothing, as a "nothing" decision is, with the judgment kept beside it.
+    routed = await routes(items, facts, jev=jev)
+    for it in items:
+        key = str(it.get("key"))
+        r = routed[key]
+        if r["route"] != "ignore":
+            continue
+        why = f"ignored: {r['why']}"
+        record(store, refs[key], source, "nothing", why,
+               {"key": key, "outcome": "nothing", "todo": "none", "direct_ask": False, "why": why, "route": r})
+        out["outcomes"][refs[key]] = "nothing"
+    items = [it for it in items if routed[str(it.get("key"))]["route"] != "ignore"]
+    if not items:
+        return out
     decisions = await decide(manager, source, items, model=model, content=content, now=now, refs=refs, facts=facts)
+    for d in decisions:
+        d["route"] = routed.get(d["key"])
 
     def done(d: Dict[str, Any], outcome: str, why: str, card: Optional[int] = None) -> None:
         todo_id = None
@@ -536,3 +833,65 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         for d in infos:
             done(d, outcome, d.get("why") or "worth knowing")
     return out
+
+
+# -- the dry run from a shell ----------------------------------------------------------------------------------
+
+def _recent_feed_events(store: Any, limit: int) -> List[Tuple[str, List[Dict[str, Any]], Dict[str, Dict[str, Any]]]]:
+    """The newest feed events in the inbox (read only): (source, items, the facts each item carries)."""
+    from . import eventfacts
+    rows = store._db.execute("SELECT meta_json FROM inbox_events WHERE kind='external' ORDER BY id DESC LIMIT ?",
+                             (max(1, int(limit)) * 20,)).fetchall()
+    out = []
+    for row in rows:
+        try:
+            meta = json.loads(dict(row)["meta_json"] or "{}")
+        except Exception:  # noqa: BLE001
+            continue
+        if meta.get("event_type") != "feed" or not meta.get("source"):
+            continue
+        given = eventfacts.of(meta).get("items")
+        out.append((str(meta["source"]), list(meta.get("items") or []), given if isinstance(given, dict) else {}))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _main(argv: List[str]) -> int:
+    """python -m inkbox_claude.gate.arrive route-preview [--events N | --file items.json --source S]
+    Prints one JSON line per item: its source, key, route, p, by, why, the hints given and the facts read. Asks
+    Jev (one question per item) and nothing else: no card, no record, no claim, no decision."""
+    import argparse
+    from .store import Store
+    ap = argparse.ArgumentParser(prog="arrive")
+    ap.add_argument("cmd", choices=["route-preview"])
+    ap.add_argument("--events", type=int, default=0, help="the newest N feed events in the inbox, with their facts")
+    ap.add_argument("--file", default="", help="a JSON list of items (or {source, items, facts})")
+    ap.add_argument("--source", default="mail")
+    args = ap.parse_args(argv[1:])
+    store = Store(os.getenv("GATE_DB_PATH"))
+    batches: List[Tuple[str, List[Dict[str, Any]], Dict[str, Dict[str, Any]]]] = []
+    if args.events:
+        batches = _recent_feed_events(store, args.events)
+    elif args.file:
+        with open(args.file) as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            batches = [(str(data.get("source") or args.source), list(data.get("items") or []),
+                        dict(data.get("facts") or {}))]
+        else:
+            batches = [(args.source, list(data), {})]
+    else:
+        ap.error("give --events N or --file")
+
+    async def run() -> None:
+        for source, items, given in batches:
+            for row in await route_preview(store, source, items, facts=given or None):
+                print(json.dumps(row, ensure_ascii=False, default=str))
+    asyncio.run(run())
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(_main(sys.argv))
