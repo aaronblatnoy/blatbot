@@ -51,7 +51,7 @@ def check(text: str, asker: str = "") -> List[str]:
     if len(lines) > MAX_LINES or any(len(ln) > MAX_LINE_CHARS for ln in lines) or len(body) > MAX_TOTAL_CHARS:
         problems.append("too long: one to three short lines")
     if blob.is_blob(body):
-        problems.append("a blob of text")
+        problems.append(BLOB)
     if _INTERNAL.search(body):
         problems.append("internal mechanics (errors, retries, held or declined calls, numbers, \"I've stopped\")")
     if _PROCEED.search(body):
@@ -68,30 +68,63 @@ def check(text: str, asker: str = "") -> List[str]:
 REWRITE_SYSTEM = (
     "You rewrite a message that Blatbot (an assistant) is about to post in a group chat, to the person who "
     "asked for something. Rules: address the person by first name; say what was done or what happens next in "
-    "one to three short lines, plain words; no errors, retries, declined or held steps, doubts about checks, "
+    f"one to three short lines, plain words: each line one sentence, two at most, under {MAX_LINE_CHARS} "
+    f"characters, with an empty line between lines, and under {MAX_TOTAL_CHARS} characters in all; no errors, "
+    "retries, declined or held steps, doubts about checks, "
     "run, task or record numbers, no \"I've stopped\", no \"where things stand\"; no question about how "
     f"Blatbot should proceed; nothing about what {_OWNER_FIRST} or any teammate will or will not do. Use only facts "
     "already in the draft. Reply with the message only."
 )
+REWRITES = 2
+BLOB = "a blob of text"
+
+
+def laid_out(text: str, asker: str = "") -> str:
+    """`text` with only its layout changed, when that alone makes it pass; otherwise "".
+
+    The block-of-text check reads lines that follow each other as one paragraph, so three short lines in a
+    row count as a block. Each line as its own paragraph, or the block reshaped by rule (blob.restructure),
+    changes no word of it."""
+    if check(text, asker) != [BLOB]:
+        return ""
+    for shaped in ("\n\n".join(_lines(text)), blob.restructure(text)):
+        if shaped and not check(shaped, asker):
+            return shaped
+    return ""
 
 
 async def ensure(text: str, asker: str = "", *, model: Any = None) -> Tuple[bool, str]:
-    """(may go, the text): a failing draft is rewritten once by the model and checked again."""
+    """(may go, the text). A draft whose only fault is its layout is laid out by rule. Any other failing
+    draft is rewritten by the model, which is told what is wrong, at most REWRITES times; each rewrite
+    gets the same layout fix before it is given up on."""
     if not check(text, asker):
         return True, text
+    shaped = laid_out(text, asker)
+    if shaped:
+        return True, shaped
     ask = model
     if ask is None:
         from .prepare import ask_model as ask
-    try:
-        out = "\n".join(ln.strip() for ln in str(await ask(
-            REWRITE_SYSTEM, f"Person who asked: {asker or 'unknown'}\n\nDraft:\n{text}") or "").splitlines() if ln.strip())
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[grouppost] rewrite failed (%s); not sent", type(exc).__name__)
-        return False, text
-    if out and not check(out, asker):
-        return True, out
-    logger.warning("[grouppost] the rewrite still fails: %s", "; ".join(check(out, asker)))
-    return False, out or text
+    draft = text
+    for _attempt in range(REWRITES):
+        wrong = "\n".join(f"- {p}" for p in check(draft, asker))
+        try:
+            out = "\n".join(ln.strip() for ln in str(await ask(
+                REWRITE_SYSTEM, f"Person who asked: {asker or 'unknown'}\n\nWhat is wrong with the draft:\n{wrong}"
+                                f"\n\nDraft:\n{draft}") or "").splitlines() if ln.strip())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[grouppost] rewrite failed (%s); not sent", type(exc).__name__)
+            return False, draft
+        if not out:
+            continue
+        if not check(out, asker):
+            return True, out
+        shaped = laid_out(out, asker)
+        if shaped:
+            return True, shaped
+        draft = out
+    logger.warning("[grouppost] the rewrite still fails: %s", "; ".join(check(draft, asker)))
+    return False, draft
 
 
 def is_group_target(target: str, meta: Optional[dict]) -> bool:
