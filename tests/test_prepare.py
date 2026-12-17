@@ -312,12 +312,14 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     from inkbox_claude import telegram
     assert telegram.visible(text).startswith('Accept Review the outline from Dana Whitfield')
     assert req.status['confirm']['kind'] == 'write'
-    # A call the card does not know is phrased in plain words instead.
+    # A call the card does not know is said by code from its own arguments (gate/heldcall.py): the task and the
+    # action as its header, the tool's title and each argument, then what the run does next. No model sentence.
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
     asyncio.run(park(manager, req2, tool='mcp__example__share_folder', args={'folder': 'f-1'}))
-    text = manager.send_to_approver.call_args.args[0]
-    assert telegram.visible(text).startswith('Share folder on Example\n\nI would accept the planning invite.')
-    manager._phrase_confirmation.assert_awaited_once()
+    text = telegram.visible(manager.send_to_approver.call_args.args[0])
+    assert text.split('\n\n')[1].startswith('Share folder on Example\nfolder: f-1\nThen: ')
+    assert 'I would accept the planning invite.' not in text
+    manager._phrase_confirmation.assert_not_awaited()
 
 
 def test_manager_completion_reads_persisted_hold_not_stale_request(manager):

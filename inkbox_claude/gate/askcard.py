@@ -780,6 +780,7 @@ def plain_quote(text: str) -> str:
 # * what does not fit one Telegram message continues, word for word, in messages sent right under
 #   the card (split_follow).
 
+HELD_CALL = "held call"        # a held call no card layout knows: its body is built by gate/heldcall.py
 ICONS = {"Telegram": "💬", "text": "💬", "iMessage": "💬", "WhatsApp": "💬", "message": "💬",
          "email": "📧", "agent": "🤖", "merge": "🔀", "calendar": "📅", "submit": "🎓", "school": "🎓",
          "post": "📝", "call": "📞", "reaction": "👍", "access": "🔑"}
@@ -1306,6 +1307,10 @@ def _action(d: Dict[str, Any], content: str, fields: List[str], *, opened: bool,
             if m:
                 brief = brief[m.end():].strip()
         return brief, False
+    if kind == HELD_CALL:
+        # A held call no layout knows: the list code built from its own arguments (gate/heldcall.py), whole at rest
+        # and opened alike, never a model's summary.
+        return content, False
     shown = [f for f in fields if not _NOISE_RE.match(f)]
     if kind == "email":
         # The subject (and, opened, cc / bcc), then the email itself whole as plain text, at rest
@@ -1686,7 +1691,7 @@ def _summary_wants(d: Dict[str, Any], content: str, fields: List[str], trig: Dic
                    who: str) -> List[Tuple[str, str, str, Any]]:
     """(slot, the whole text, the instruction, the check) for each long part of this card."""
     wants: List[Tuple[str, str, str, Any]] = []
-    if d.get("kind") not in _MESSAGE_KINDS:
+    if d.get("kind") not in _MESSAGE_KINDS and d.get("kind") != HELD_CALL:
         words = action_words(d, content, fields)
         if len(words) > ACTION_SHORT:
             what = (f"the brief the owner's assistant would give a coding agent working on {who}"
@@ -1822,8 +1827,17 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     tool, args = confirm["tool"], confirm.get("args") or {}
     p = (getattr(req, "status", None) or {}).get("prepare") or {}
     d = describe(req, tool, args, manager=manager, about=confirm.get("about"))
-    phrased = d is None            # a step no layout knows: phrased in plain words
-    if d is None:
+    phrased = d is None            # a step no layout knows
+    from . import cardtemplates as _ct
+    listed = phrased and not _ct.is_web(tool)      # said by code from its own arguments (a browser step: its own
+    if listed:                                     # template headline, and its plain-words phrase, as before)
+        # The owner, 2026-12-17, about a card whose body was one model sentence: "not actually clear on what it's
+        # gonna do." What the call does is listed by code from the call itself (gate/heldcall.py), then what the run
+        # does with the result; the run's own why is at most one line under it. No model call.
+        from . import heldcall
+        d = {"kind": HELD_CALL, "who": _system(tool) + " · " + tool.rsplit("__", 1)[-1].replace("_", " "),
+             "fields": [], "content": heldcall.body(req, tool, args, str(confirm.get("why") or ""))}
+    elif d is None:
         short = tool.rsplit("__", 1)[-1]
         phrase = ""
         if _READ_ONLY.get():
@@ -1873,7 +1887,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         trig = {"line": "🔧 Coding run", "words": words, "rest_words": words}
     # With nothing to show as the trigger, the run's own words stand in (never as "Why:"): its
     # first whole sentence at rest, all of it when opened.
-    note_full = "" if trig else _unmark(ownertext.scrub(confirm.get("why") or "")) or (
+    note_full = "" if trig or listed else _unmark(ownertext.scrub(confirm.get("why") or "")) or (
         "" if trig else ownertext.one_line(_unmark(why_for(req, confirm, manager))))
     note_full = ownertext.one_line(note_full)
     note = whole_sentences(note_full, WHY_LIMIT) if note_full else ""
@@ -1893,13 +1907,24 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
                               trig_summary=summary, bare=bare), chat)
 
     rest = at_rest()
-    head = headline(req, rest, confirm, manager=manager)
+    if listed:
+        # The task the call belongs to and the action asked; the trigger stays the source line.
+        from . import heldcall
+        head = heldcall.header(req, tool, args)
+    else:
+        head = headline(req, rest, confirm, manager=manager)
     detail = _norm(head.partition(" — ")[2])
     # A message the headline carries whole, exactly, is not said again under it, opened or at rest.
     carried = bool(detail and d["kind"] in _MESSAGE_KINDS and d["kind"] != "email" and content.strip()
                    and detail == _norm(email_body(content)))
     full = _layout(header, ("", False) if carried else _action(d, content, fields, opened=True), list(extras), trig,
                    opened=True, note=note_full)
+    if listed:
+        # More: the whole script, or every argument whole.
+        from . import heldcall
+        whole = heldcall.whole_text(tool, args)
+        if whole:
+            full += "\n\n" + _q(whole, expandable=True)
     if extra_why:
         # The sibling cards of a several-write job: opened only, under the trigger.
         full += "\n\n" + _unmark(ownertext.one_line(ownertext.scrub(extra_why)))
@@ -2061,6 +2086,9 @@ def action_verb(req: Any = None, text: str = "", *, held: bool = False) -> str:
         kind = cardtemplates.kind_from_headline(telegram_visible(text))
     own = cardtemplates.verb(kind, cardtemplates.generic_slots(tool, args) if kind == "tool" else None)
     from . import writekinds
+    from . import heldcall
+    if tool and heldcall.is_script(tool, args):
+        return heldcall.SCRIPT_ACTION          # what the yes does: run the script shown on the card
     if tool:
         # The write the held call performs names its button (gate/writekinds.py); a call the table has no kind for
         # keeps its template's verb, never Yes, Approve or Allow.

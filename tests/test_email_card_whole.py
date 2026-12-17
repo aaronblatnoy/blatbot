@@ -371,5 +371,7 @@ def test_a_card_for_an_unknown_call_never_doubles_its_subject(manager):
     req, _ = make_request(manager, key='example-x:thing-1', source='calendar')
     text = asyncio.run(askcard.held_card(manager, req, {'tool': 'mcp__example__file_note', 'args': {'n': 1}}))
     shown = telegram.visible(ownertext.unfold(text))
-    assert 'A reply would go to Dana Lee in the Call notes thread.' in shown
-    assert 'I would a' not in shown and 'would a reply' not in shown
+    # A call no card layout knows is said by code from its own arguments (gate/heldcall.py), never a model sentence.
+    assert 'File note on Example\nn: 1' in shown
+    assert 'A reply would go' not in shown and 'I would a' not in shown and 'would a reply' not in shown
+    manager._phrase_confirmation.assert_not_awaited()

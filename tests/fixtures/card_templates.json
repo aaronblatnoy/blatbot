@@ -146,16 +146,17 @@
   ]
  },
  "other tool": {
-  "telegram": "Update deal on Example Crm — Harbor renewal\n\nI would mark the Harbor renewal deal as won.\n\n↩ mark the harbor deal won · Fri 12/12 5:40 PM",
+  "telegram": "Mark the harbor deal won: update deal\n\nUpdate deal on Example Crm\nname: Harbor renewal\nstage: won\nThen: Mark the harbor deal won\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
    "Update",
    "Edit",
    "Skip",
-   "Always allow"
+   "Always allow",
+   "More"
   ]
  },
  "other tool, one-word name": {
-  "telegram": "Restart on Example Deploy\n\nI would restart the tracker.\n\n↩ You · Fri 12/12 5:40 PM",
+  "telegram": "Restart the tracker: restart\n\nRestart on Example Deploy\nThen: Restart the tracker\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
    "Run",
    "Edit",

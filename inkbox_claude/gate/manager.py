@@ -5932,7 +5932,11 @@ class GateSessionManager:
             # "#<id> yes" reply mechanics themselves are unchanged.
             await self.send_schedule_notice(schedule, full_text, kind="approval", ask=req.id)
         else:
-            await self.send_to_approver(full_text, kind="approval", ask=req.id)
+            from . import heldcall
+            # A long script or argument list goes whole as a file with its card (gate/heldcall.py); More opens it too.
+            long = heldcall.files(req, c.get("tool") or "", shown) if heldcall.is_script(c.get("tool") or "", shown) \
+                else []
+            await self.send_to_approver(full_text, kind="approval", ask=req.id, **({"files": long} if long else {}))
             if not drafted:
                 self._arm_reminder(req)
 

@@ -85,6 +85,10 @@ def has_verb(text: Any) -> bool:
         return False
     if _is_lead(words[0]) or words[0] in ("no", "here", "there"):
         return True
+    # "<task>: <action>" (a held call's header, gate/heldcall.py): the action after the colon opens with its verb.
+    after = re.search(r":\s*([A-Za-z]+)", _plain(text))
+    if after and _is_lead(after.group(1).casefold()):
+        return True
     return any(w in _STATE_WORDS or w in _LEAD_VERBS and i > 0 and words[i - 1] in ("to", "will", "can", "you",
                                                                                      "i", "we", "they", "please")
                or _SUFFIX_VERB_RE.match(w) for i, w in enumerate(words))
