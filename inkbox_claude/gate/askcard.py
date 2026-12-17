@@ -73,7 +73,17 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
     "why": {"type": "string", "description": "one short sentence, under 25 words"},
     "needs_previous": {"type": "boolean", "description": (
         "true when this write only makes sense if the write you held just before it goes out "
-        f"(the invite after the confirming email); it is withdrawn if {_OWNER_FIRST} rejects that one")}}}
+        f"(the invite after the confirming email); it is withdrawn if {_OWNER_FIRST} rejects that one")},
+    # The ready card's fields (gate/readycard.py), when the prompt asks for them: work done first for an item
+    # that arrived on its own is shown to him as one card built only from these and the held call.
+    "header": {"type": "string", "description": "The card's first line: what is ready, 4 to 10 words"},
+    "source": {"type": "string", "description": "What prompted it: who, which channel, when, in one line"},
+    "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
+             "description": "2 to 5 steps saying what you did, in order, each starting with a verb, each at most "
+                            "110 characters; the last one is the write below"},
+    "options": {"type": "array", "items": {"type": "string", "enum": ["send", "draft", "post", "merge", "open_pr",
+                                                                    "save", "create"]},
+                "description": "The ways this write may leave, for him to choose from (an email reply: send, draft)"}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3])$")
@@ -2758,6 +2768,16 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         from . import cardtemplates
         go = [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(rid)}:yes"}]]
         return start_card_text(req), (go if where == "telegram" else None), "", []
+    if req is not None and ((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool"):
+        from . import readycard
+        if readycard.marked(req):
+            # Work done first for an arriving item: the finished write, built only from its fields and the held
+            # call, with the ways it can leave as its buttons, then Edit and Skip (gate/readycard.py).
+            shown, markup, full, _ = readycard.render(req, rid, where, manager=manager)
+            if where != "telegram":
+                return shown, None, "", []
+            shown, full, follow = split_follow(shown, full, on_more=more_follow)
+            return shown, markup, full, follow
     access = (getattr(req, "status", None) or {}).get("access_request") or {} if req is not None else {}
     if access.get("header") and access.get("plan"):
         # An access ask the run filled in (hosttools.request_access): built only from its fields.
@@ -3315,16 +3335,26 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("Editing")
         await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
         return {"result": "editing"}
+    from . import readycard
+    ready = readycard.marked(req)
     if choice == "edit":
         if req.state != "pending":
             await say("Already resolved.")
             return {"result": "already"}
+        if ready:
+            readycard.record_tap(manager.store, rid, "edit")
+            req = manager.store.get_request(rid) or req
         manager.store.set_state(req.id, "pending", status={**(req.status or {}), "card_edit_at": time.time()})
         await say("Editing")
         await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
         return {"result": "editing"}
     if choice == "draft":
+        if ready and req.state == "pending":
+            readycard.record_tap(manager.store, rid, "draft")
+            req = manager.store.get_request(rid) or req
         return await _tap_draft(manager, t, req, say)
+    if ready and choice in ("yes", "no"):
+        return await _tap_ready(manager, t, req, choice, say, newest or row)
     if choice.startswith("o") and choice[1:].isdigit() and (req.status or {}).get("suggestion_bundle"):
         return await _tap_offer(manager, t, req, int(choice[1:]), say)
     if choice.startswith("o") and choice[1:].isdigit():
@@ -3444,6 +3474,47 @@ async def _tap_draft(manager: Any, t: Dict[str, Any], req: Any, say: Any) -> Dic
     if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
         await _edit_tapped(t, referent.DRAFTED_LINE)         # make_draft found no card row to settle
     return {"result": "drafted"}
+
+
+async def _tap_ready(manager: Any, t: Dict[str, Any], req: Any, choice: str, say: Any,
+                     card_row: Dict[str, Any]) -> Dict[str, Any]:
+    """An option or Skip on a ready card (gate/readycard.py): the option's write is carried out by code from the
+    stored call (the same decision as "#N yes"), Skip sends nothing; the tap is recorded with the option chosen.
+    An email card older than an hour is checked against its thread first: when a newer message arrived or he
+    already replied, nothing is sent and the card comes again saying what changed."""
+    from . import draftcopy, readycard
+    rid = int(req.id)
+    if req.state != "pending":
+        await say(_no_id(manager.already_text(req), rid))
+        return {"result": "already"}
+    if choice == "yes":
+        changed = await readycard.check_before_send(manager, req, float(card_row.get("sent_at") or 0))
+        if changed:
+            readycard.record_tap(manager.store, rid, f"{readycard.tapped_option(req, choice)} (held: thread changed)")
+            await say(ownertext.one_line(changed, 180))
+            try:
+                await rerender(manager, rid)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[cards] #%s the card could not be laid out again: %s", rid, type(exc).__name__)
+            return {"result": "changed", "line": changed}
+    option = readycard.tapped_option(req, choice)
+    readycard.record_tap(manager.store, rid, option)
+    started = time.time()
+    out = await manager.decide_request(rid, choice, actor=f"{_OWNER_FIRST}", source="telegram card")
+    if out.get("ok"):
+        fresh = manager.store.get_request(rid) or req
+        line = readycard.done_line(fresh) if choice == "yes" else readycard.SKIPPED
+        await say(ownertext.one_line(line, 180))
+        if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
+            kept = draftcopy.skip_line(req) if choice != "yes" else ""
+            await _edit_tapped(t, kept or line)
+            _mark_settled(manager, rid)
+        return {"result": "approved" if choice == "yes" else "rejected", "option": option}
+    fresh = manager.store.get_request(rid) or req
+    said = str(out.get("error") or out.get("reply") or manager.already_text(fresh))
+    await say(ownertext.one_line(said, 180))
+    await _edit_tapped(t, said)
+    return {"result": "already"}
 
 
 def _no_id(line: str, rid: int) -> str:
@@ -3941,6 +4012,10 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
     if choice == "draft":
         if req.state != "pending":
             return {"ok": False, "state": req.state, "line": "", "error": _no_id(manager.already_text(req), int(rid))}
+        from . import readycard
+        if readycard.marked(req):
+            readycard.record_tap(manager.store, int(rid), "draft", by="console")
+            req = manager.store.get_request(int(rid)) or req
         try:
             line = await referent.make_draft(manager, None, req)
         except Exception as exc:  # noqa: BLE001
@@ -4008,10 +4083,17 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
 async def console_settle(manager: Any, rid: int, decision: str, note: str, started: float) -> None:
     """After a yes / skip / edit from the console: the Telegram card shows it and loses its buttons, as
     after a tap, when the decision itself did not already settle it."""
+    from . import readycard
+    req = manager.store.get_request(int(rid))
+    ready = readycard.marked(req)
+    if ready and decision in ("yes", "no", "edit"):
+        readycard.record_tap(manager.store, int(rid), readycard.tapped_option(req, decision), by="console")
     if float((getattr(manager, "_cards_settled", None) or {}).get(int(rid), 0)) >= started:
         return
     line = {"yes": "Started.", "no": "Skipped. Nothing was done.",
             "edit": ("Changed: " + ownertext.one_line(note, 160)) if note else "Changed."}.get(decision, "")
+    if ready and decision in ("yes", "no"):
+        line = readycard.done_line(req) if decision == "yes" else readycard.SKIPPED
     if line:
         try:
             await settle(manager, int(rid), line)

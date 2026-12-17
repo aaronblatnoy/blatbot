@@ -923,7 +923,7 @@ class Executor:
         if prepare_run:
             scoped_allowed += [t for t in ("mcp__host__send_message", "mcp__host__nothing_to_send",
                                           "mcp__host__where_to_reach", "mcp__host__rows_where",
-                                          "mcp__host__state_why")
+                                          "mcp__host__state_why", "mcp__host__deliver_result")
                                if t not in scoped_allowed]
         if req.mode == "voice":
             # A live call speaks the run's result to the caller; it keeps ending that way.

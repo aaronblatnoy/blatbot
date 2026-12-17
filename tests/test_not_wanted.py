@@ -144,6 +144,7 @@ def _arrive(manager, item, model):
 
 def test_a_dismissed_suggestion_stops_its_family_and_a_yes_clears_it(manager, monkeypatch):
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")      # the offer cards themselves (tests/test_ready_card.py)
     settings.invalidate()
     calls = []
     out = _arrive(manager, FIRST, _model([OFFER], calls))
