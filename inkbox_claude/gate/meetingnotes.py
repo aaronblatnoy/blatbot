@@ -534,12 +534,22 @@ def next_steps(text: str) -> List[str]:
     return []
 
 
-def names_owner(lines: List[str], first: str = "", full: str = "") -> bool:
-    """Whether a line names him as the one to act: his first name, his full name or "you"."""
-    words = [w for w in (first, full) if w and w.strip().lower() not in ("the owner", "")]
-    pattern = "|".join([r"you"] + [re.escape(w.strip()) for w in words])
-    rx = re.compile(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", re.I)
-    return any(rx.search(str(line)) for line in lines or [])
+def own_steps(lines: List[str], first: str = "", full: str = "") -> List[str]:
+    """The next-step lines that are his to do, in their order. A line is his when it names him as the one to act,
+    ignoring case: it starts with his first name or full name followed by a colon, a dash, " to " or " will ", or
+    it starts with "you " or "You:", or it holds "(owner: <his first or full name>)" or "@<his first name>". A name
+    anywhere else in a line (a step for someone else that mentions him) does not make it his."""
+    names = sorted({w.strip() for w in (first, full) if w and w.strip().lower() not in ("the owner", "")},
+                   key=len, reverse=True)
+    pat = "|".join(re.escape(n) for n in names)
+    rules = [r"^you(?:\s|:)"]
+    if names:
+        rules.append(rf"^(?:{pat})(?:\s*:|\s+[-–—]\s|\s*[–—]|\s+to\s|\s+will\s)")
+        rules.append(rf"\(\s*owner\s*:\s*(?:{pat})\s*\)")
+    if first and first.strip().lower() not in ("the owner", ""):
+        rules.append(rf"(?<![A-Za-z0-9._%+-])@{re.escape(first.strip())}(?![A-Za-z0-9_]|\.[A-Za-z])")
+    rx = re.compile("|".join(f"(?:{r})" for r in rules), re.I)
+    return [str(line) for line in lines or [] if rx.search(str(line).strip())]
 
 
 def is_note_source(source: str) -> bool:

@@ -1159,22 +1159,28 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
             says = ownertext.one_line(ownertext.scrub(summary), FACT_SAYS_MAX)
         meeting["attendees"] = _attendees(note.get("attendees"))
     steps_given = item.get("next_steps") if isinstance(item.get("next_steps"), list) else None
-    named = False
-    if steps_given is not None and not note:
-        # A meeting note filed in the deal-team application (feedspecs deal_meetings): who attended, the lines of
-        # its next-steps section (found by code), and whether the same meeting is already stored from his own notes.
+    from . import meetingnotes
+    is_note = bool(note) or steps_given is not None or meetingnotes.is_note_source(source)
+    own: List[str] = []
+    if is_note:
+        # A meeting note, from either path: the lines of its next-steps section (found by code, the same function
+        # for both) and the ones among them that are his to do (own_next_steps).
         from inkbox_claude import instance
-        steps = [ownertext.one_line(ownertext.scrub(str(x)), 200) for x in steps_given if str(x).strip()][:12]
-        named = meetingnotes_names_owner(steps, _OWNER_FIRST, instance.OWNER_NAME)
-        meeting.update({"attendees": _attendees(item.get("attendees")), "next_steps": steps, **stored_twin(store, item)})
+        if note:                         # his own note, stored: its summary (and his notes), as it was written
+            raw = meetingnotes.next_steps("\n\n".join(str(note.get(k) or "") for k in ("summary", "private_notes")))
+        else:                            # filed in the deal-team application (feedspecs deal_meetings)
+            raw = steps_given or []
+            if steps_given is not None:  # who attended, and whether the same meeting is already stored from his own notes
+                meeting.update({"attendees": _attendees(item.get("attendees")), **stored_twin(store, item)})
+        steps = [ownertext.one_line(ownertext.scrub(str(x)), 200) for x in raw if str(x).strip()][:12]
+        own = meetingnotes.own_steps(steps, _OWNER_FIRST, instance.OWNER_NAME)
+        meeting.update({"next_steps": steps, "own_next_steps": own})
     if item.get("direct") is True:
         direct = True                    # a source whose every item is assigned to him or waits on him (feedspecs)
-    elif steps_given is not None and not note:
-        direct = named                   # a meeting note asks him only where a next step names him
+    elif is_note:
+        direct = bool(own)               # a meeting note asks him only where a next step is his
     elif verdict is not None:
         direct = direct_from_verdict(source, verdict)
-    elif note:
-        direct = False                   # a meeting note is routed by its own rule (gate/arrive.py route_item)
     else:
         from . import peopleindex
         addr = _sender_address(item)
@@ -1193,11 +1199,6 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
 ATTENDEES_MAX = 20
 TWIN_WINDOW_S = 1800.0           # a stored note's meeting time may differ from the other copy's by this much
 TWIN_STORED_S = 86400.0          # and it must have been stored within the last day
-
-
-def meetingnotes_names_owner(lines: List[str], first: str, full: str) -> bool:
-    from . import meetingnotes
-    return meetingnotes.names_owner(lines, first, full)
 
 
 def _same_title(a: Any, b: Any) -> bool:

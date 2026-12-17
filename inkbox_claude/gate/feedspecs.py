@@ -180,13 +180,15 @@ SPECS: tuple = (
          detail_f=("repository_url", "number", "user.login"), interval=1800, systems=("github_personal",)),
     # The deal-team application (read only; its connection and account come from the instance's private values).
     # Four reads, each covering what the others do not, so nothing arrives twice: what waits in the task manager
-    # (without the review rows, which are the reviews source), comments assigned to him, asks waiting on him, and
+    # (without the review rows, which are the reviews source, and without the call rows, the application's own chore of
+    # filing a recorded call's note under a company: the assistant never surfaces, works on or asks him about it),
+    # comments assigned to him, asks waiting on him, and
     # reviews waiting on him. His own actions (what he wrote, assigned or submitted himself) are left out.
     Spec("deal_tasks", "Deal-team tasks", "Work", "tasks", _DEAL_SERVER, "list_my_tasks",
          lists=("rows",), id=("key",), version=("state", "worker", "verb", "preparing"),
          title_f=("subject", "ask"), when_f=("when",), detail_f=("verb", "ask", "worker", "deal.name"),
          from_f=("worker", "vendor", "company", "subject"), deal_f=("deal.name", "company"), says_f=("proposal", "ask"),
-         where=(("kind", "not_in", ("review",)), ("state", "in", ("open", "running"))),
+         where=(("kind", "not_in", ("review", "call")), ("state", "in", ("open", "running"))),
          direct=True, interval=300, systems=(_DEAL_SYSTEM,)),
     Spec("deal_comments", "Deal-team comments", "Work", "chat", _DEAL_SERVER, "my_comments",
          args={"view": "assigned"}, lists=("groups",), nest="comments", id=("id",),

@@ -426,8 +426,12 @@ def test_the_facts_of_a_filed_note_hold_subject_when_attendees_says_and_next_ste
             'asks_owner_directly'] is True
         none = facts_for(store, meet('Quick sync only')[0], mp=monkeypatch)
         assert none['next_steps'] == [] and none['asks_owner_directly'] is False
-        assert facts_for(store, meet(SUMMARY.replace('Robin to', 'Marlow, Robin to'))[0], first='Robin', full='Robin Marlow',
+        # Changed with the own-next-steps rule: a line is his only when it starts with his name (the full name counts),
+        # so "Marlow, Robin to ..." no longer names him; "Robin Marlow to ..." does.
+        assert facts_for(store, meet(SUMMARY.replace('Robin to', 'Robin Marlow to'))[0], first='Robin', full='Robin Marlow',
                          mp=monkeypatch)['asks_owner_directly'] is True
+        assert facts_for(store, meet(SUMMARY.replace('Robin to', 'Marlow, Robin to'))[0], first='Robin', full='Robin Marlow',
+                         mp=monkeypatch)['asks_owner_directly'] is False
     finally:
         store._db.close()
 
