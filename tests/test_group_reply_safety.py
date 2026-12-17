@@ -111,7 +111,7 @@ def test_working_notes_fail_the_group_check(bad):
 
 
 @pytest.mark.asyncio
-async def test_a_failing_draft_is_rewritten_once_and_a_second_failure_is_not_sent():
+async def test_a_failing_draft_is_rewritten_and_one_that_keeps_failing_is_not_sent():
     calls = []
 
     async def good(system, prompt):
@@ -125,7 +125,62 @@ async def test_a_failing_draft_is_rewritten_once_and_a_second_failure_is_not_sen
     assert ok and text.startswith("Luke,") and len(calls) == 1
     calls.clear()
     ok, text = await grouppost.ensure(CLOSING, "Luke Ashworth", model=bad)
-    assert not ok and len(calls) == 1
+    assert not ok and len(calls) == grouppost.REWRITES
+
+
+# --- a reply whose only fault is its layout is laid out by rule, never held --------------------------
+# The miss: an answer to a colleague's research ask was held for the owner because "the rewrite still
+# fails: a blob of text". Three short lines that follow each other count as one block, and the rewrite
+# was never told so.
+
+THREE_LINES = ("Luke, I compared the two profiles you named.\n"
+               "The first has run three funds and the second has run one.\n"
+               "On public record alone the first has the longer track record.")
+
+
+def test_three_short_lines_in_a_row_fail_only_as_a_block():
+    assert grouppost.check(THREE_LINES, "Luke Ashworth") == [grouppost.BLOB]
+
+
+@pytest.mark.asyncio
+async def test_a_layout_fault_alone_is_fixed_by_rule_with_no_model_call():
+    async def never(system, prompt):
+        raise AssertionError("no rewrite is needed for a layout fault")
+    ok, text = await grouppost.ensure(THREE_LINES, "Luke Ashworth", model=never)
+    assert ok and grouppost.check(text, "Luke Ashworth") == []
+    assert text.split() == THREE_LINES.split()          # not a word changed
+
+
+@pytest.mark.asyncio
+async def test_a_rewrite_that_comes_back_as_a_block_is_laid_out_and_sent():
+    seen = []
+
+    async def three_in_a_row(system, prompt):
+        seen.append(prompt)
+        return THREE_LINES
+    ok, text = await grouppost.ensure(CLOSING, "Luke Ashworth", model=three_in_a_row)
+    assert ok and len(seen) == 1 and grouppost.check(text, "Luke Ashworth") == []
+    assert "What is wrong with the draft:" in seen[0]
+    assert any(f"- {p}" in seen[0] for p in grouppost.check(CLOSING, "Luke Ashworth"))
+
+
+@pytest.mark.asyncio
+async def test_a_second_rewrite_is_told_what_the_first_got_wrong():
+    seen = []
+
+    async def learns(system, prompt):
+        seen.append(prompt)
+        if len(seen) == 1:
+            return "Luke, I've stopped. How should I proceed?"
+        return "Luke, the comparison is done. The first profile has the longer record."
+    ok, text = await grouppost.ensure(CLOSING, "Luke Ashworth", model=learns)
+    assert ok and len(seen) == 2
+    assert "asks the group how Blatbot should proceed" in seen[1]
+
+
+def test_a_draft_with_any_other_fault_is_not_released_by_its_layout():
+    assert grouppost.laid_out("Luke, I've stopped.\nTask #2 is logged.\nHow should I proceed?", "Luke Ashworth") == ""
+    assert grouppost.laid_out("Luke, done.", "Luke Ashworth") == ""       # nothing to lay out
 
 
 # --- the fallback: Luke's 23:39 message ---------------------------------------------------------------
