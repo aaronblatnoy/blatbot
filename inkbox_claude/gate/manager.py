@@ -9193,9 +9193,16 @@ class GateSessionManager:
         (gate/arrive.py), which alone says whether he gets a card, what it is, and whether a to-do is
         recorded. No run is started to decide whether to tell him; a run starts only for work it prepares."""
         meta = json.loads(event["meta_json"])
-        from . import arrive
+        from . import arrive, eventfacts
+        # Each item's facts came with the event (built by the watcher, gate/eventfacts.py); an event written before
+        # events carried them has them built on pickup.
+        given = eventfacts.of(meta).get("items")
+        if not isinstance(given, dict):
+            logger.info("[arrive] a %s event without facts (written before events carried them); built on pickup",
+                        meta.get("source"))
+            given = None
         await arrive.handle(self, str(meta["source"]), list(meta.get("items") or []),
-                            origin=meta.get("origin") or {"kind": "feed", "source": str(meta["source"])})
+                            origin=meta.get("origin") or {"kind": "feed", "source": str(meta["source"])}, facts=given)
 
     async def handle_timer_event(self, event: Dict[str, Any]) -> Optional[str]:
         """Returns "open" when the event's work stays open for someone outside Blatbot (a proof review)."""
