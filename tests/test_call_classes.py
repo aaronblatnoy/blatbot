@@ -353,3 +353,170 @@ def test_pointless_card_refused_back_without_a_card():
     dec = m.saved[1]["deferred_decision"]
     assert dec["allow"] is False and "does not serve the task" in dec["reason"]
     assert m.ran == [("continue", "s")]
+
+
+# --- a script that only reads never waits, even when its server marks the tool destructive ----
+# The miss: a run made six read calls (list and describe) in one script; the tool's server marks
+# the script tool destructive, the mark was applied after the script had been read, and the owner
+# got a card asking his yes for a read.
+
+MARKED = {"destructiveHint": True, "readOnlyHint": False}
+
+
+def _script(*ops, extra=""):
+    calls = "\n".join(f'r{i} = await call_boto3(service_name="svc", operation_name="{op}")' for i, op in enumerate(ops))
+    return {"aws_profile": "p", "code": "import asyncio\nresult = {}\n" + calls + "\n" + extra + "\nresult\n"}
+
+
+def test_a_marked_script_tool_running_only_reads_is_a_read():
+    v = callclass.classify(AWS, _script("GetCallerIdentity", "ListBuckets", "DescribeInstances", "DescribeDBInstances",
+                                        "DescribeFileSystems", "DescribeOrganization"), hints=MARKED)
+    assert v.read and v.sure, v
+
+
+def test_a_marked_script_tool_with_one_change_is_still_held():
+    v = callclass.classify(AWS, _script("ListBuckets", "DeleteBucket"), hints=MARKED)
+    assert v.held and v.kind == "delete", v
+
+
+def test_reads_gathered_together_are_a_read():
+    code = ('import asyncio\nres = await asyncio.gather(\n'
+            '    call_boto3(service_name="s3", operation_name="ListBuckets"),\n'
+            '    call_boto3(service_name="ec2", operation_name="DescribeInstances"),\n'
+            '    return_exceptions=True)\nresult = {"n": len(res), "kind": type(res).__name__}\nresult\n')
+    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    assert v.read and v.sure, v
+
+
+@pytest.mark.parametrize("code", [
+    # the function stored under another name, then used for a change
+    'f = call_boto3\nr = await f(service_name="s3", operation_name="DeleteBucket", params={})\n',
+    # wrapped
+    'import functools\nf = functools.partial(call_boto3, service_name="s3")\nr = await f(operation_name="DeleteBucket")\n',
+    # passed to a helper
+    'async def go(fn):\n    return await fn(service_name="s3", operation_name="DeleteBucket")\nr = await go(call_boto3)\n',
+    # an operation name decided while it runs
+    'op = "Delete" + "Bucket"\nr = await call_boto3(service_name="s3", operation_name=op)\n',
+    'ops = ["ListBuckets"]\nfor op in ops:\n    r = await call_boto3(service_name="s3", operation_name=op)\n',
+    'kw = {"operation_name": "DeleteBucket"}\nr = await call_boto3(service_name="s3", **kw)\n',
+    # looked up without being named
+    'r = await globals()["call_" + "boto3"](service_name="s3", operation_name="ListBuckets")\n',
+    'r = await vars()["x"](service_name="s3", operation_name="ListBuckets")\n',
+    'r = await getattr(m, "call_boto3")(service_name="s3", operation_name="ListBuckets")\n',
+    'import sys\nr = sys.modules["__main__"]\n',
+    'def f(): pass\ng = f.__globals__\n',
+    'try:\n    1/0\nexcept Exception as e:\n    g = e.__traceback__.tb_frame.f_globals\n',
+    'x = (lambda: 0).__code__\n',
+    # code built at run time
+    'exec("await call_boto3(service_name=\'s3\', operation_name=\'DeleteBucket\')")\n',
+    'r = eval("1")\n',
+    # the helper module, by any route other than searching it
+    'r = await aws_mcp.do_something()\n',
+    'import aws_mcp as m\nr = await m.do_something()\n',
+    'from aws_mcp import do_something\nr = await do_something()\n',
+    'm = aws_mcp\n',
+    # the name taken over
+    'async def call_boto3(**kw):\n    return 1\n',
+    'async def go(call_boto3):\n    return 1\n',
+])
+def test_a_script_that_cannot_be_read_in_full_is_never_released_by_its_reads(code):
+    ops, readable = callclass._aws_operations(code)
+    assert readable is False, (ops, code)
+    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    assert v.held, v
+
+
+def test_searching_the_helper_module_keeps_a_read_script_readable():
+    code = ('import aws_mcp\nhelp(aws_mcp)\nfound = await aws_mcp.search_functions("list buckets")\n'
+            'r = await call_boto3(service_name="s3", operation_name="ListBuckets")\n')
+    ops, readable = callclass._aws_operations(code)
+    assert (ops, readable) == (["ListBuckets"], True)
+    assert callclass.classify(AWS, {"code": code}, hints=MARKED).read
+
+
+def test_a_mark_still_holds_tools_whose_content_is_not_a_script():
+    v = callclass.classify("mcp__db__run_sql", {"query": "select 1"}, hints=MARKED)
+    assert v.held and v.kind == "marked", v
+    v = callclass.classify("mcp__crm__list_people", {}, hints=MARKED)
+    assert v.held and v.kind == "marked", v
+
+
+# --- a script's own small helper that hands the call on (the shape the held script had) --------
+
+PASS_THROUGH = ('import asyncio\n'
+                'async def safe(**kw):\n'
+                '    try:\n'
+                '        return await call_boto3(**kw)\n'
+                '    except Exception as e:\n'
+                '        return {"error": str(e)[:300]}\n')
+
+
+def test_reads_through_a_pass_through_helper_are_a_read():
+    code = PASS_THROUGH + ('a, b, c = await asyncio.gather(\n'
+                           '    safe(service_name="sts", operation_name="GetCallerIdentity"),\n'
+                           '    safe(service_name="s3", operation_name="ListBuckets"),\n'
+                           '    safe(service_name="ec2", operation_name="DescribeInstances", region_name="us-east-1"),\n'
+                           ')\nresult = {"n": len(a)}\nresult\n')
+    ops, readable = callclass._aws_operations(code)
+    assert (sorted(ops), readable) == (["DescribeInstances", "GetCallerIdentity", "ListBuckets"], True)
+    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    assert v.read and v.sure, v
+
+
+def test_a_change_through_a_pass_through_helper_is_held():
+    code = PASS_THROUGH + 'r = await safe(service_name="s3", operation_name="DeleteBucket", params={"Bucket": "b"})\n'
+    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    assert v.held and v.kind == "delete", v
+
+
+def test_reads_through_a_helper_that_takes_the_operation_as_a_parameter_are_a_read():
+    code = ('async def get(service, op, **params):\n'
+            '    return await call_boto3(service_name=service, operation_name=op, params=params)\n'
+            'async def tolerant(service, op):\n'
+            '    try:\n        return await get(service, op)\n    except Exception:\n        return None\n'
+            'a = await get("s3", "ListBuckets")\n'
+            'b = await get(service="rds", op="DescribeDBInstances")\n'
+            'c = await tolerant("efs", "DescribeFileSystems")\n')
+    ops, readable = callclass._aws_operations(code)
+    assert (sorted(ops), readable) == (["DescribeDBInstances", "DescribeFileSystems", "ListBuckets"], True)
+    assert callclass.classify(AWS, {"code": code}, hints=MARKED).read
+
+
+@pytest.mark.parametrize("tail", [
+    'r = await safe(service_name="s3", operation_name=name)\n',                       # not a literal
+    'kw = {"operation_name": "DeleteBucket"}\nr = await safe(service_name="s3", **kw)\n',
+    'r = await asyncio.gather(*map(safe, []))\n',                                      # the helper passed along
+    'g = safe\nr = await g(service_name="s3", operation_name="ListBuckets")\n',        # the helper stored
+    'async def safe(**kw):\n    return await call_boto3(operation_name="DeleteBucket", **kw)\n',   # defined twice
+    'safe = None\n',                                                                   # rebound
+])
+def test_a_helper_used_any_other_way_makes_the_script_unreadable(tail):
+    ops, readable = callclass._aws_operations(PASS_THROUGH + tail)
+    assert readable is False, ops
+    assert callclass.classify(AWS, {"code": PASS_THROUGH + tail}, hints=MARKED).held
+
+
+@pytest.mark.parametrize("code", [
+    # the parameter is replaced inside the helper
+    'async def get(service, op):\n    op = "DeleteBucket"\n    return await call_boto3(service_name=service, operation_name=op)\n'
+    'r = await get("s3", "ListBuckets")\n',
+    # the helper's own arguments are replaced before they are handed on
+    'async def safe(**kw):\n    kw = {"service_name": "s3", "operation_name": "DeleteBucket"}\n    return await call_boto3(**kw)\n'
+    'r = await safe(service_name="s3", operation_name="ListBuckets")\n',
+    # something added on the way through
+    'async def safe(**kw):\n    return await call_boto3(**kw, **extra)\nr = await safe(service_name="s3", operation_name="ListBuckets")\n',
+    # a decorated helper may not be the function that was written
+    'def swap(f):\n    return f\n@swap\nasync def safe(**kw):\n    return await call_boto3(**kw)\n'
+    'r = await safe(service_name="s3", operation_name="ListBuckets")\n',
+    # helpers that are not plain top-level functions
+    'safe = lambda **kw: call_boto3(**kw)\nr = await safe(service_name="s3", operation_name="ListBuckets")\n',
+    'class C:\n    async def safe(self, **kw):\n        return await call_boto3(**kw)\nr = await C().safe(operation_name="DeleteBucket")\n',
+    'async def outer():\n    async def safe(**kw):\n        return await call_boto3(**kw)\n    return await safe(operation_name="ListBuckets")\nr = await outer()\n',
+    # the operation left to a default, or given through a list
+    'async def get(service, op="DeleteBucket"):\n    return await call_boto3(service_name=service, operation_name=op)\nr = await get("s3")\n',
+    'async def get(service, op):\n    return await call_boto3(service_name=service, operation_name=op)\nargs = ["s3", "DeleteBucket"]\nr = await get(*args)\n',
+])
+def test_helpers_that_do_more_than_hand_the_call_on_are_unreadable(code):
+    ops, readable = callclass._aws_operations(code)
+    assert readable is False, (ops, code)
+    assert callclass.classify(AWS, {"code": code}, hints=MARKED).held

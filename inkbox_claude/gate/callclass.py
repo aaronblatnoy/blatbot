@@ -176,39 +176,198 @@ _AWS_OP_KIND = [
 ]
 
 
+# Names a script could use to reach AWS without naming the operation where it can be read:
+# building code or looking a function up at run time.
+_SCRIPT_ESCAPES = frozenset({"exec", "eval", "compile", "__import__", "getattr", "setattr", "delattr",
+                             "globals", "locals", "vars", "__builtins__", "breakpoint"})
+# Modules that can hand a script the function without its name (the module table, frames, live
+# objects, rebuilt code). Modules that only touch the sandbox's own files or processes are not here:
+# the sandbox reaches AWS through call_boto3 alone.
+_SCRIPT_ESCAPE_MODULES = frozenset({"importlib", "builtins", "sys", "inspect", "ctypes", "runpy", "code",
+                                    "pickle", "marshal", "types", "gc"})
+# Attributes that lead from an object to the namespace holding call_boto3 (frames, a function's
+# globals, class internals). The few double-underscore names a plain script reads are let through.
+_SCRIPT_FRAME_ATTRS = frozenset({"f_globals", "f_locals", "f_builtins", "f_back", "gi_frame", "cr_frame",
+                                 "ag_frame", "tb_frame", "func_globals"})
+_SCRIPT_PLAIN_DUNDERS = frozenset({"__name__", "__doc__", "__qualname__"})
+_AWS_HELPER = "aws_mcp"
+_AWS_HELPER_READS = frozenset({"search_functions"})
+
+
+_FUNC_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_OPAQUE = object()      # inside a lambda or a class: a call there can be read, but cannot be a helper
+_KW = "kw"              # the operation is given as the keyword operation_name
+
+
+def _own_params(fn: Any) -> set:
+    a = fn.args
+    return {x.arg for x in (a.posonlyargs + a.args + a.kwonlyargs)}
+
+
+def _stores(fn: Any, name: str) -> bool:
+    """Whether the function ever rebinds `name` (then what it forwards cannot be read)."""
+    return any(isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+               for n in ast.walk(fn))
+
+
+def _op_argument(call: ast.Call, how: Any, defs: Dict[str, Any], callee: str) -> Any:
+    """The expression that gives the operation in this call, or None when the call does not
+    give it in plain sight."""
+    if how == _KW:
+        return next((k.value for k in call.keywords if k.arg == "operation_name"), None)
+    param = how[1]
+    named = next((k.value for k in call.keywords if k.arg == param), None)
+    if named is not None:
+        return named
+    fn = defs[callee]
+    order = [x.arg for x in (fn.args.posonlyargs + fn.args.args)]
+    if param in order:
+        i = order.index(param)
+        if i < len(call.args) and not any(isinstance(x, ast.Starred) for x in call.args[:i + 1]):
+            return call.args[i]
+    return None
+
+
+def _forwards(call: ast.Call, how: Any, fn: Any, defs: Dict[str, Any], callee: str) -> Any:
+    """How `fn` hands the operation it was given on to this call: None when it does not.
+
+    Two plain shapes only: its own **kwargs passed straight through, or one of its own
+    parameters used as the operation. The parameter must never be rebound inside it."""
+    if not isinstance(fn, _FUNC_DEFS) or fn.decorator_list:
+        return None
+    given = _op_argument(call, how, defs, callee)
+    if isinstance(given, ast.Name) and given.id in _own_params(fn) and not _stores(fn, given.id):
+        return ("param", given.id)
+    if given is None and how == _KW and fn.args.kwarg is not None:
+        spread = [k.value for k in call.keywords if k.arg is None]
+        if len(spread) == 1 and isinstance(spread[0], ast.Name) and spread[0].id == fn.args.kwarg.arg \
+                and not _stores(fn, fn.args.kwarg.arg):
+            return _KW
+    return None
+
+
 def _aws_operations(code: str) -> tuple[List[str], bool]:
-    """Every AWS operation the script names, and whether every call's operation was a literal.
+    """Every AWS operation the script names, and whether the script can be read in full.
 
     The sandbox reaches AWS only through call_boto3 (operation_name=...) and the aws_mcp helper
-    module; a helper call or an operation name built at run time cannot be read."""
+    module. The script is readable only when every way it could reach AWS is in plain sight:
+    call_boto3, and any small function of the script's own that only hands its operation on to
+    it, is only ever called directly with a literal operation name; none of them is stored,
+    passed, wrapped, redefined or looked up; the helper module is used only to search its own
+    functions; and nothing builds code or finds names at run time. Anything else cannot be read."""
     ops: List[str] = []
     readable = True
     try:
         tree = compile(code or "", "<script>", "exec", flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     except (SyntaxError, ValueError):
         tree = None
-    if tree is not None:
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+    if tree is None:
+        # Not parseable as Python: read what can be read, and call it unreadable.
+        for m in re.finditer(r"operation_name\s*=\s*(['\"])([A-Za-z0-9_]+)\1", code or ""):
+            ops.append(m.group(2)[:1].upper() + m.group(2)[1:])
+        return ops, False
+
+    # Where each call sits: the function of the script's own that contains it (None at the top).
+    inside: Dict[int, Any] = {}
+    calls: List[ast.Call] = []
+    defs: Dict[str, Any] = {}
+    defined_twice: set = set()
+
+    def visit(node: Any, fn: Any) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = fn
+            if isinstance(child, _FUNC_DEFS):
+                if child.name in defs:
+                    defined_twice.add(child.name)
+                defs[child.name] = child
+                inner = child if fn is None else _OPAQUE      # only top-level functions can be helpers
+            elif isinstance(child, (ast.Lambda, ast.ClassDef)):
+                inner = _OPAQUE
+            if isinstance(child, ast.Call):
+                calls.append(child)
+                inside[id(child)] = fn
+            visit(child, inner)
+
+    visit(tree, None)
+
+    # The functions that reach AWS: call_boto3, and the script's own functions that hand on to it.
+    reach: Dict[str, Any] = {"call_boto3": _KW}
+    grew = True
+    while grew:
+        grew = False
+        for call in calls:
+            callee = call.func.id if isinstance(call.func, ast.Name) else ""
+            fn = inside[id(call)]
+            if callee not in reach or not isinstance(fn, _FUNC_DEFS) or fn.name in reach:
                 continue
-            fn = node.func
-            fname = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
-            owner = fn.value.id if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ""
-            if fname == "call_boto3":
-                op = next((k.value for k in node.keywords if k.arg == "operation_name"), None)
-                if isinstance(op, ast.Constant) and isinstance(op.value, str):
-                    ops.append(op.value[:1].upper() + op.value[1:])
-                else:
+            how = _forwards(call, reach[callee], fn, defs, callee)
+            if how:
+                reach[fn.name] = how
+                grew = True
+    if "call_boto3" in defs or defined_twice & set(reach):
+        readable = False
+
+    direct: set = set()                    # names in `reach` that are the function of a call
+    helper_reads: set = set()              # aws_mcp names used as aws_mcp.<a read>(...) or help(aws_mcp)
+    for call in calls:
+        fn_expr = call.func
+        fname = fn_expr.attr if isinstance(fn_expr, ast.Attribute) else fn_expr.id if isinstance(fn_expr, ast.Name) else ""
+        owner = fn_expr.value.id if isinstance(fn_expr, ast.Attribute) and isinstance(fn_expr.value, ast.Name) else ""
+        if isinstance(fn_expr, ast.Name) and fname in reach:
+            direct.add(id(fn_expr))
+            where = inside[id(call)]
+            if isinstance(where, _FUNC_DEFS) and where.name in reach \
+                    and _forwards(call, reach[fname], where, defs, fname):
+                continue                   # a helper handing its own operation on: its callers name it
+            given = _op_argument(call, reach[fname], defs, fname)
+            if isinstance(given, ast.Constant) and isinstance(given.value, str):
+                ops.append(given.value[:1].upper() + given.value[1:])
+            else:
+                readable = False
+        elif fname == "call_boto3":
+            readable = False               # reached through something else (x.call_boto3)
+        elif owner == _AWS_HELPER:
+            if fname in _AWS_HELPER_READS:
+                helper_reads.add(id(fn_expr.value))
+            else:
+                readable = False
+        elif fname == "help" and len(call.args) == 1 and isinstance(call.args[0], ast.Name) \
+                and call.args[0].id == _AWS_HELPER:
+            helper_reads.add(id(call.args[0]))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if node.id in reach and id(node) not in direct:
+                readable = False           # stored, passed, wrapped or rebound: later calls cannot be read
+            elif node.id == _AWS_HELPER and id(node) not in helper_reads:
+                readable = False
+            elif node.id in _SCRIPT_ESCAPES:
+                readable = False
+        elif isinstance(node, ast.Attribute):
+            if node.attr == "call_boto3" or node.attr in _SCRIPT_FRAME_ATTRS \
+                    or (node.attr.startswith("__") and node.attr not in _SCRIPT_PLAIN_DUNDERS):
+                readable = False           # a route to the function that does not name it
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                bound = alias.asname or root
+                if root in _SCRIPT_ESCAPE_MODULES or bound in reach \
+                        or (root == _AWS_HELPER and (alias.asname or "." in alias.name)):
                     readable = False
-            elif owner == "aws_mcp" and fname not in ("search_functions",):
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root in _SCRIPT_ESCAPE_MODULES or root == _AWS_HELPER or node.level \
+                    or any((a.asname or a.name) in reach or a.name == "*" for a in node.names):
                 readable = False
-            elif fname in ("exec", "eval", "__import__", "compile"):
-                readable = False
-        return ops, readable
-    # Not parseable as Python: read what can be read, and call it unreadable.
-    for m in re.finditer(r"operation_name\s*=\s*(['\"])([A-Za-z0-9_]+)\1", code or ""):
-        ops.append(m.group(2)[:1].upper() + m.group(2)[1:])
-    return ops, False
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and set(node.names) & set(reach):
+            readable = False
+        elif isinstance(node, ast.arg) and node.arg in reach:
+            readable = False
+        elif isinstance(node, ast.ExceptHandler) and node.name in reach:
+            readable = False
+        elif isinstance(node, ast.ClassDef) and node.name in reach:
+            readable = False
+    return ops, readable
 
 
 def _snake_to_camel(op: str) -> str:
@@ -460,7 +619,8 @@ def lms_refusal(tool: str, args: Optional[Dict[str, Any]] = None, *, ref_name: O
 # ---------------------------------------------------------------------------------------------
 # An MCP server may mark a tool destructiveHint or readOnlyHint (the hints are recorded at sync,
 # gate/scopes.py TOOL_HINTS). They only ever add caution:
-#   - destructiveHint: true holds the call for the owner, whatever its name says;
+#   - destructiveHint: true holds the call for the owner, whatever its name says; the one
+#     exception is a script for the cloud script tool that was read in full and only reads;
 #   - readOnlyHint: true makes a call a read only when its name has no verb at all, so the name
 #     cannot say either way, and nothing about it is destructive or reaches anyone.
 # A hint never releases a call the name or arguments place in the held class or name as a change.
@@ -487,8 +647,19 @@ def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bo
                         read_scope_tools=read_scope_tools, allowed_hosts=allowed_hosts,
                         read_only_hint=hints.get("readOnlyHint") is True and hints.get("destructiveHint") is not True)
     if hints.get("destructiveHint") is True and not verdict.held:
+        if verdict.read and verdict.sure and content_was_read(tool):
+            # The mark says what the tool can do; here the whole script was read and every
+            # operation in it only reads. A read never waits for the owner.
+            return verdict
         return Verdict(HELD, "marked", f"{short_name(tool)} is marked destructive by {server_of(tool) or 'its server'}")
     return verdict
+
+
+def content_was_read(tool: str) -> bool:
+    """Whether the call's own content decides its class and can be read in full: a script for
+    the cloud script tool, whose every operation is named in the script (_aws_operations).
+    Queries and HTTP calls are not here: a server's mark on those still holds the call."""
+    return server_of(tool).startswith("aws") and short_name(tool) in AWS_SCRIPT_TOOLS
 
 
 def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,

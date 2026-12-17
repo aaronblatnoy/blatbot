@@ -530,9 +530,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                 return "deny", "No owner destination is available.", "feed"
             if not dest["owner"] or dest["mode"] == "email" or args.get("images"):
                 return "deny", f"Feed runs may send only one short text to {_OWNER_FIRST}.", "feed"
-        elif callclass.tool_hints(name).get("destructiveHint") is True:
+        elif callclass.tool_hints(name).get("destructiveHint") is True and not callclass.classify(name, args or {}).read:
             # Background work: a tool its server marks destructive never runs from a feed, which has no card
-            # to hold it on (marks_apply).
+            # to hold it on (marks_apply). A script read in full that only reads is a read (callclass.classify).
             return "deny", f"{callclass.short_name(name)} is marked destructive by its server; a feed only reads.", "feed"
         # Feed tools have already been restricted to reads and the two outcomes.
         return "allow", "", ""

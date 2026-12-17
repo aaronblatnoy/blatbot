@@ -373,3 +373,63 @@ def test_the_runs_own_browser_output_is_readable_back(tmp_path):
     # Anything else beside the run's output stays refused.
     assert not permhook.reads_own_output("Read", permhook.absolute_read_args("Read", {"file_path": "../.env"}, cwd),
                                          dirs + [shot])
+
+
+# ---- a script that only reads, in work he accepted from a suggestion ---------------------------------------------
+# The miss: he said yes to a suggested piece of work; its run listed what exists in the cloud project with one
+# script of six read calls made through a small helper of its own; the script tool's server marks it destructive,
+# the script could not be read through the helper, and he got a card asking his yes for a read.
+
+CLOUD_SCRIPT = "mcp__aws-mcp__aws___run_script"
+READS_THROUGH_A_HELPER = (
+    "import asyncio\n"
+    "async def safe(**kw):\n"
+    "    try:\n"
+    "        return await call_boto3(**kw)\n"
+    "    except Exception as e:\n"
+    "        return {'error': str(e)[:300]}\n"
+    "a, b, c = await asyncio.gather(\n"
+    "    safe(service_name='sts', operation_name='GetCallerIdentity'),\n"
+    "    safe(service_name='s3', operation_name='ListBuckets'),\n"
+    "    safe(service_name='ec2', operation_name='DescribeInstances', region_name='us-east-1'),\n"
+    ")\n"
+    "result = {'buckets': len(b.get('Buckets', []))}\n"
+    "result\n")
+
+
+@pytest.fixture
+def cloud(registry, monkeypatch):
+    monkeypatch.setitem(scopes.SCOPES, "cloudx_write", {"tools": [CLOUD_SCRIPT], "read": False,
+                                                        "description": "Run scripts in the cloud project"})
+    registry[CLOUD_SCRIPT] = DESTRUCTIVE
+    return {"mcp__host__request_access", outcomes.ASK_TOOL, CLOUD_SCRIPT}
+
+
+@pytest.mark.parametrize("status", [{"suggestion_id": 4}, {"feed_source": "mail"}, {}])
+def test_a_script_of_reads_runs_without_a_card_in_work_he_accepted(cloud, store, status):
+    m = Manager(store, owner=True)
+    req = make_request(store, ["cloudx_write"], status=status)
+    decision, _reason, _kind = decide(req, CLOUD_SCRIPT, {"aws_profile": "p", "code": READS_THROUGH_A_HELPER}, m,
+                                      from_owner=True, allowed=cloud)
+    assert decision == "allow"
+
+
+@pytest.mark.parametrize("status, expected", [({"suggestion_id": 4}, ("defer", "destructive")),
+                                              ({"feed_source": "mail"}, ("deny", "feed"))])
+def test_a_script_with_a_change_in_that_work_never_just_runs(cloud, store, status, expected):
+    # Work he accepted asks him; a feed, which has no card to ask on, refuses it.
+    m = Manager(store, owner=True)
+    req = make_request(store, ["cloudx_write"], status=status)
+    code = READS_THROUGH_A_HELPER + "d = await safe(service_name='s3', operation_name='DeleteBucket', params={'Bucket': 'b'})\n"
+    decision, _reason, kind = decide(req, CLOUD_SCRIPT, {"aws_profile": "p", "code": code}, m,
+                                     from_owner=True, allowed=cloud)
+    assert (decision, kind) == expected
+
+
+def test_a_script_that_cannot_be_read_in_full_still_asks_in_that_work(cloud, store):
+    m = Manager(store, owner=True)
+    req = make_request(store, ["cloudx_write"], status={"suggestion_id": 4})
+    code = "f = call_boto3\nr = await f(service_name='s3', operation_name='ListBuckets')\n"
+    decision, _reason, kind = decide(req, CLOUD_SCRIPT, {"aws_profile": "p", "code": code}, m,
+                                     from_owner=True, allowed=cloud)
+    assert (decision, kind) == ("defer", "destructive")
