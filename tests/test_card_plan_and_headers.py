@@ -359,3 +359,32 @@ def test_the_access_card_order_and_the_write_word_for_word(tmp_path):
     rest, markup, full, _ = askcard.render_card("", req2.id, "telegram", req=req2, manager=m)
     assert long_words.strip() not in telegram.visible(rest) and long_words.strip() in telegram.visible(full)
     assert any(b["callback_data"].endswith(":more") for row in markup for b in row)
+
+
+# --- a schedule's result notice keeps its name -----------------------------------------------------------------
+
+def test_a_long_schedule_name_with_a_long_result_keeps_the_whole_name_and_shortens_the_result():
+    from inkbox_claude.gate import schedules
+    from inkbox_claude.gate.cardtemplates import HEADLINE_MAX
+    name = "Weekly check of the shared vendor pricing sheet for every supplier we track"
+    result = ("The unit price of the standard steel bracket rose from four dollars to four dollars and twenty "
+              "cents since last week.")
+    head = schedules._result_header(name, result)
+    assert head.startswith(name + ": ") and len(head) <= HEADLINE_MAX
+    shown = head[len(name) + 2:]
+    assert shown and result.startswith(shown) and result[len(shown)] == " "      # cut on a word boundary
+    text = ownertext.compose("timer", head, body=result, checked=True)
+    assert text.split("\n\n")[0] == head and result in text                      # the whole result stays below
+    short = schedules._result_header("Team total watch", "Total went from $4,027.39 to $4,922.45.")
+    assert short == "Team total watch: Total went from $4,027.39 to $4,922.45"     # past 10 words, still whole
+
+
+def test_a_schedule_name_past_the_cap_stays_whole_and_the_result_opens_the_body():
+    from inkbox_claude.gate import schedules
+    from inkbox_claude.gate.cardtemplates import HEADLINE_MAX
+    name = "Every morning read the shared vendor pricing sheet and compare each supplier's quote with last week"
+    assert len(name) > HEADLINE_MAX
+    head = schedules._result_header(name, "Two quotes went up.")
+    assert head == name
+    text = ownertext.compose("timer", head, body="Two quotes went up.", checked=True)
+    assert text.split("\n\n")[:2] == [name, "Two quotes went up."]

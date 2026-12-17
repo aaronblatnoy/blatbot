@@ -565,7 +565,7 @@ def bullets(items: Iterable[object]) -> str:
 
 
 def compose(kind: str, headline: str, *, facts: Sequence[Tuple[str, object]] = (),
-            body: object = "", handle: str = "", tail: object = "") -> str:
+            body: object = "", handle: str = "", tail: object = "", checked: bool = False) -> str:
     """Build one structured text in the house format.
 
     kind     one of MARKS ("done", "failed", "ask", "held", "fyi", "timer", "people",
@@ -581,7 +581,9 @@ def compose(kind: str, headline: str, *, facts: Sequence[Tuple[str, object]] = (
     # The header rule (gate/cardrules.py): a header that is one word, a bare name or noun, a system name or a label
     # is rebuilt from the body (or the kind of text it heads), logged, never sent as it is and never dropped.
     from . import cardrules
-    fixed = cardrules.fixed_header(head, clean(body), kind=kind, where=f"{kind or 'text'} compose")
+    # `checked`: a header its maker already holds to its own form (a schedule's result: its name, then what it
+    # found, capped by characters; schedules._result_header) is not rebuilt here.
+    fixed = head if checked else cardrules.fixed_header(head, clean(body), kind=kind, where=f"{kind or 'text'} compose")
     body = cardrules.without_said(fixed, clean(body))         # a header that already says the body's opening: once
     head = fixed
     blocks = [head]
