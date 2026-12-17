@@ -113,7 +113,7 @@ KNOBS: List[Dict[str, Any]] = [
      "label": "Jev sorts arriving items first",
      "help": "Each item a watched source brings is first judged by Jev: offer him work on it, or record it "
              "quietly. Off: every item goes to the one decision, as before."},
-    {"name": "ARRIVE_SUGGEST_BAR", "kind": "number", "default": 0.5, "min": 0, "max": 1, "step": 0.05,
+    {"name": "ARRIVE_SUGGEST_BAR", "kind": "number", "default": 0.3, "min": 0, "max": 1, "step": 0.05,
      "group": "Speaking", "label": "How sure Jev must be to pass an item on",
      "help": "An arriving item whose chance of being worth offering is at or over this goes on to the one "
              "decision; under it, it is recorded as nothing. A failed judgment always passes it on."},

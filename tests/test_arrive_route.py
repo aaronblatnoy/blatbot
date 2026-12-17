@@ -151,13 +151,13 @@ def test_no_key_is_suggested_by_default(monkeypatch):
 
 
 def test_the_bar_is_a_setting(monkeypatch):
-    assert _route(NEWS_FACTS, Jev(0.5))["route"] == "suggested"         # at the bar: suggested
-    assert _route(NEWS_FACTS, Jev(0.49))["route"] == "ignore"
-    monkeypatch.setenv("ARRIVE_SUGGEST_BAR", "0.3")
+    assert _route(NEWS_FACTS, Jev(0.3))["route"] == "suggested"         # at the default bar: suggested
+    assert _route(NEWS_FACTS, Jev(0.29))["route"] == "ignore"
+    monkeypatch.setenv("ARRIVE_SUGGEST_BAR", "0.5")
     settings.invalidate()
-    r = _route(NEWS_FACTS, Jev(0.4))
-    assert r["route"] == "suggested" and r["bar"] == 0.3
-    assert _route(NEWS_FACTS, Jev(0.2))["route"] == "ignore"
+    r = _route(NEWS_FACTS, Jev(0.5))
+    assert r["route"] == "suggested" and r["bar"] == 0.5
+    assert _route(NEWS_FACTS, Jev(0.4))["route"] == "ignore"
 
 
 def test_the_switch_turns_the_step_off(monkeypatch):
@@ -169,8 +169,8 @@ def test_the_switch_turns_the_step_off(monkeypatch):
 
 
 def test_a_direct_ask_is_never_ignored():
-    r = _route(ASK_FACTS, Jev(0.1))
-    assert r["route"] == "suggested" and r["p"] == 0.1 and r["floor"] == "asks_owner_directly"
+    r = _route({**ASK_FACTS, "who_they_are": ""}, Jev(0.1))
+    assert r["route"] == "suggested" and r["p"] == 0.1 and r["floor"] == "asks_owner_directly" and r["by"] == "floor"
 
 
 def test_facts_that_may_concern_patient_information_are_not_sent():
@@ -193,7 +193,7 @@ def test_a_newsletter_is_ignored_recorded_as_nothing_with_its_judgment_and_makes
     stored = rec["decision"]["route"]
     # The four things a later tuning step compares with what he did: the hints, Jev's p, the bar, the route.
     assert stored["hints"] and "broadcast" in stored["hints"]
-    assert stored["p"] == 0.04 and stored["bar"] == 0.5 and stored["route"] == "ignore"
+    assert stored["p"] == 0.04 and stored["bar"] == 0.3 and stored["route"] == "ignore"
     assert [c for c in channel.sent if c[3].get("ask_request_id")] == []
 
 
