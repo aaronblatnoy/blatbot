@@ -159,12 +159,12 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
               "edited": _EDITED}, "{action}",
              note="the yes button is the action as BUTTON_VERBS says it, else Run; with no connection "
                   "(a bare tool name) the pattern goes without its place"),
-    # --- one of the owner's saved texts and a role (gate/savedtexts.py) ---------------------------------
-    Template("saved text share", ("Let the {role} role use {title}", "Let the {role} role use a saved text"),
-             {"role": "the role's name", "title": "the saved text's title (never its words)"}, "Approve",
+    # --- a text the owner asked to keep word for word, and a role (gate/savedtexts.py) ------------------
+    Template("kept text share", ("Let the {role} role read {title}", "Let the {role} role read a text you kept"),
+             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Approve",
              words="one sentence naming who holds that role now", buttons=("{verb}", NO)),
-    Template("saved text take back", ("Stop the {role} role using {title}", "Stop the {role} role using a saved text"),
-             {"role": "the role's name", "title": "the saved text's title (never its words)"}, "Approve",
+    Template("kept text take back", ("Stop the {role} role reading {title}", "Stop the {role} role reading a text you kept"),
+             {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Approve",
              words="one sentence naming who holds that role now", buttons=("{verb}", NO)),
     # --- asks that are not a held call ------------------------------------------------------------
     Template("access", ("Access for {person} — {scopes}: {why}", "Access for {person} — {scopes}",
@@ -209,7 +209,7 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
              words="none", buttons=("{verb}", "Stop here")),
 )}
 
-SAVED_TEXT_KINDS = ("saved text share", "saved text take back")
+SAVED_TEXT_KINDS = ("kept text share", "kept text take back")
 
 # The kinds whose place is never its own line on the opened card: an email's recipients are their own
 # line under its subject, and a generic call, a browser step or a page read would be named by its
@@ -691,8 +691,8 @@ def described_kind(d: Optional[Dict[str, Any]], args: Optional[Dict[str, Any]] =
         return k
     if k == "access":
         return "data change"
-    if k == "saved text":
-        return "saved text take back" if d.get("take_back") else "saved text share"
+    if k == "kept text":
+        return "kept text take back" if d.get("take_back") else "kept text share"
     return ""
 
 

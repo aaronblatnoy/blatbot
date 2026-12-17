@@ -387,12 +387,12 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
                 return v
         return ""
 
-    # --- one of the owner's saved texts shared with a role (gate/savedtexts.py) ----------------
+    # --- a text the owner asked to keep word for word, shared with a role (gate/savedtexts.py) ----
     from . import savedtexts
     if tool == savedtexts.SHARE_TOOL:
         # The role, the text's title and who holds the role now; never the text itself.
         c = savedtexts.share_card(getattr(manager, "store", None) if manager is not None else None, args)
-        return {"kind": "saved text", "who": c["title"] or "a saved text", "fields": [], "content": c["sentence"],
+        return {"kind": "kept text", "who": c["title"] or "a text you kept", "fields": [], "content": c["sentence"],
                 "role": c["role"], "title": c["title"], "take_back": c["take_back"]}
 
     # --- a coding run's finding carried on as data (handoff.py) -----------------------------
@@ -1257,7 +1257,7 @@ def trigger(req: Any, manager: Any = None) -> Dict[str, Any]:
     res = out(_source_line(who, group, short_when(getattr(req, "created_at", 0) or 0)), words)
     res["chat"] = group
     if _saved_text_kind(req):
-        # Letting a role use a saved text: his own words only, as one line; never the conversation around them,
+        # Letting a role read a kept text: his own words only, as one line; never the conversation around them,
         # which holds the message the text was saved from (the text itself stays off every card).
         from . import secretsend
         masked = secretsend.mask(res["words"])
@@ -2827,7 +2827,7 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     opens = opens or bool(more_follow)
     no = ""
     if req is not None and _saved_text_kind(req):
-        # Letting a role use a saved text: Approve / No, nothing to edit and never "always".
+        # Letting a role read a kept text: Approve / No, nothing to edit and never "always".
         from . import cardtemplates
         always, edit, no = False, False, cardtemplates.NO
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
@@ -2884,7 +2884,7 @@ def access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram"
 
 
 def _saved_text_kind(req: Any) -> bool:
-    """Whether this ask holds a call that lets a role use a saved text (or takes that back)."""
+    """Whether this ask holds a call that lets a role read a kept text (or takes that back)."""
     from . import savedtexts
     return str(((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool") or "") == savedtexts.SHARE_TOOL
 

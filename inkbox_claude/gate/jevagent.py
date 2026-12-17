@@ -120,7 +120,6 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__vault_search": {"description": hosttools.VAULT_SEARCH_DESCRIPTION, "schema": hosttools.VAULT_SEARCH_SCHEMA},
     "mcp__host__vault_read": {"description": hosttools.VAULT_READ_DESCRIPTION, "schema": hosttools.VAULT_READ_SCHEMA},
     "mcp__host__vault_list": {"description": hosttools.VAULT_LIST_DESCRIPTION, "schema": hosttools.VAULT_LIST_SCHEMA},
-    "mcp__host__saved_text_find": {"description": _savedtexts.FIND_DESCRIPTION, "schema": _savedtexts.FIND_SCHEMA},
     "mcp__host__saved_text_save": {"description": _savedtexts.SAVE_DESCRIPTION, "schema": _savedtexts.SAVE_SCHEMA},
     "mcp__host__skill_list": {"description": hosttools.SKILL_LIST_DESCRIPTION, "schema": hosttools.SKILL_LIST_SCHEMA},
     "mcp__host__skill_read": {"description": hosttools.SKILL_READ_DESCRIPTION, "schema": hosttools.SKILL_READ_SCHEMA},
@@ -527,8 +526,6 @@ class ToolBox:
             return hosttools.vault_read(args)
         if name == "mcp__host__vault_list":
             return hosttools.vault_list(args)
-        if name == "mcp__host__saved_text_find":
-            return await asyncio.to_thread(_savedtexts.tool_find, args, getattr(self._manager, "store", None), self._owner_asked())
         if name == "mcp__host__saved_text_save":
             return await asyncio.to_thread(_savedtexts.tool_save, args, getattr(self._manager, "store", None), self._owner_asked())
         if name == "mcp__host__skill_list":

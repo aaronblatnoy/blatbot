@@ -24,12 +24,13 @@ def test_decide_parts_are_the_graph_nodes(tmp_path):
     assert next(p for p in _parts(store, "decide") if p["key"] == "pick_task")["name"] == "Pick task"
 
 
-def test_memory_parts_count_saved_texts(tmp_path):
+def test_memory_parts_have_no_separate_layer_for_kept_texts(tmp_path):
+    """A text kept word for word is an episode of the brain graph, not a layer of its own."""
     store = Store(str(tmp_path / "console.db"))
     store.save_text("Intro note", "Exact words, kept as written.")
     memory = {p["key"]: p for p in _parts(store, "memory")}
-    assert {"task_ledger", "brain_graph", "notes_vault", "saved_texts", "learned_notes", "owner_context"} <= set(memory)
-    assert memory["saved_texts"]["active"] is True and memory["saved_texts"]["count"] == 1
+    assert {"task_ledger", "brain_graph", "notes_vault", "learned_notes", "owner_context"} <= set(memory)
+    assert "saved_texts" not in memory and not any("saved" in p["name"].lower() for p in memory.values())
 
 
 def test_speaking_parts_follow_the_notify_switches(tmp_path, monkeypatch):

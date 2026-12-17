@@ -82,6 +82,12 @@ A Granola call shared as a link in a Telegram chat (gate/sharednotes.py, the own
                             transcripts (tgacct-<chat>-...). Shared in several chats: the readers of each. A note from
                             his own account that nobody shared has no share and stays owner only.
 
+A text the owner asked to keep word for word (gate/savedtexts.py):
+
+  text-<id>                 the owner's, and whoever holds a role it is shared with now (text_readable, the one rule
+                            for a kept text and everything learned from it). A broad memory grant (memory:all,
+                            memory:groups, memory:chat:..., memory:topic:...) or a team never opens one.
+
 Unknown names, unknown chats and any error give a non-owner nothing (fails closed). Read-only.
 """
 
@@ -115,6 +121,8 @@ MEMBER_KEY = "tgmember:"    # one per Telegram id the reader holds (chat-member 
 ADDR_KEY = "addr:"          # one per email address on the reader's person (own correspondence)
 PERSON_KEY = "person:"      # the reader's person on record (an override naming them, gate/brainoverrides.py)
 BOUND_KEY = "boundchat:"    # one per bound group chat the reader is in now (its key follows: graphmem.group_for)
+ROLE_KEY = "role:"          # one per role the reader holds now (a group chat: each role it is bound to); only a kept
+                            # text shared with that role reads by it (text_readable)
 CACHE_S = 60.0
 
 _MSG = re.compile(r"msg-(\d{1,11})")
@@ -122,6 +130,7 @@ _TG = re.compile(r"tgacct-(-?\d+)-\d+-\d+")
 _MAIL = re.compile(r"gmail-([0-9a-f]{16})-.+")
 _WA = re.compile(r"wa-([0-9a-f]{12})-\d+-\d+")
 _NOTE = re.compile(r"granola-([A-Za-z0-9_-]{4,80})")
+_TEXT = re.compile(r"text-(\d{1,12})")
 
 
 def known(team: Any) -> bool:
@@ -170,6 +179,19 @@ def members_in(groups: Any) -> Set[str]:
     return {g[len(MEMBER_KEY):] for g in (str(x or "") for x in groups or []) if g.startswith(MEMBER_KEY)}
 
 
+def role_key(role: Any) -> str:
+    return ROLE_KEY + norm(role)
+
+
+def role_keys(roles: Iterable[Any]) -> List[str]:
+    """The reader keys for the roles a reader holds (graphmem.groups_for_grants, graphmem.chat_role_keys)."""
+    return list(dict.fromkeys(role_key(r) for r in roles or [] if norm(r)))
+
+
+def roles_in(groups: Any) -> Set[str]:
+    return {g[len(ROLE_KEY):] for g in (str(x or "") for x in groups or []) if g.startswith(ROLE_KEY) and g[len(ROLE_KEY):]}
+
+
 def label_text(label: str) -> str:
     """The access label as stored in an episode's source description."""
     return f"access {label}"
@@ -182,12 +204,19 @@ _cache: Dict[str, Any] = {"at": -1e9, "tg": {}, "mail": {}, "chats": {}, "wa": {
 _team_chats_lookup: Optional[Callable[[str], Iterable[str]]] = None
 _bound_lookup: Optional[Callable[[], Dict[str, Set[str]]]] = None
 _note_shares_lookup: Optional[Callable[[str], Iterable[Dict[str, Any]]]] = None
+_text_shares_lookup: Optional[Callable[[int], Iterable[str]]] = None
 
 
 def set_note_shares_lookup(fn: Optional[Callable[[str], Iterable[Dict[str, Any]]]]) -> None:
     """Where a kept Granola note was shared (the store registers Store.note_shares)."""
     global _note_shares_lookup
     _note_shares_lookup = fn
+
+
+def set_text_shares_lookup(fn: Optional[Callable[[int], Iterable[str]]]) -> None:
+    """The roles a kept text is shared with now (the store registers Store.text_share_roles: a live text's only)."""
+    global _text_shares_lookup
+    _text_shares_lookup = fn
 
 
 def set_bound_lookup(fn: Optional[Callable[[], Dict[str, Set[str]]]]) -> None:
@@ -366,6 +395,9 @@ def classify(name: str, msg_chat: Optional[str] = None) -> Tuple[str, Optional[s
     m = _NOTE.fullmatch(name)
     if m:
         return "note", None, m.group(1)
+    m = _TEXT.fullmatch(name)
+    if m:
+        return "text", None, m.group(1)
     if _WA.fullmatch(name):
         chat = ledger_chat(name)
         if chat:
@@ -430,6 +462,42 @@ def note_readable(name: str, allowed: Set[str], chat_key: Callable[[str], str]) 
     return False
 
 
+def text_id(name: Any) -> Optional[int]:
+    """The kept text a `text-<id>` episode name is, or None."""
+    m = _TEXT.fullmatch(str(name or ""))
+    return int(m.group(1)) if m else None
+
+
+def text_readable(name: Any, allowed: Any) -> bool:
+    """THE rule for a text the owner asked to keep word for word (gate/savedtexts.py), episode `text-<id>`, and for
+    every fact learned from it. Every reader of one goes through here: the episode list and read (episodes.allowed),
+    the facts (graphmem.readable_by, through fact_allowed), the per-turn block and the tools (both through episodes),
+    the secret hold (secretreaders) and the console's View as (brainreaders).
+
+      allowed None      the owner: every kept text, retired ones included;
+      anyone else       only a live text shared with a role they hold now (ROLE_KEY in their memory groups: in a
+                        direct chat every role they hold, by hand or through a bound group chat; in a group chat the
+                        roles that chat is bound to; graphmem.groups_for_grants and graphmem.chat_role_keys). No
+                        other key opens one: memory:all, memory:groups, memory:chat:..., memory:topic:... and a
+                        team grant do not;
+      any error         nobody (fails closed).
+
+    A reader it admits reads the text whole."""
+    if allowed is None:
+        return True
+    tid = text_id(name)
+    if tid is None or _text_shares_lookup is None:
+        return False
+    try:
+        roles = roles_in(allowed)
+        if not roles:
+            return False
+        shared = {norm(r) for r in (_text_shares_lookup(tid) or [])}
+    except Exception:  # noqa: BLE001 - fails closed
+        return False
+    return bool(roles & shared)
+
+
 def _member_of(chat: str, members: Set[str]) -> bool:
     """A Telegram group the reader is a member of, on the team's list (its own bot chat)."""
     tg, _ = _lists()
@@ -460,6 +528,8 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
                 continue                # their own correspondence, whosever mailbox or chat it is
             if kind == "note" and note_readable(n, allowed, chat_key):
                 continue                # a call shared in a chat they may read
+            if kind == "text" and text_readable(n, allowed):
+                continue                # a kept text shared with a role they hold
             if kind == "msg" and not team and detail and bound_key(chat_key(detail)) in allowed:
                 continue                # a bound chat they are in now: its own messages
             if team not in teams:
@@ -480,8 +550,10 @@ def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[s
                 if not (detail and (chat_key(detail) in allowed or (ALL_CHATS in allowed and not team))):
                     return False
             elif not ((kind in ("tg", "mail") and correspondent(n, allowed))
-                      or (kind == "note" and note_readable(n, allowed, chat_key))):
-                return False        # ledger and other episodes: owner only, unless their own correspondence or a shared call
+                      or (kind == "note" and note_readable(n, allowed, chat_key))
+                      or (kind == "text" and text_readable(n, allowed))):
+                return False        # ledger and other episodes: owner only, unless their own correspondence, a shared
+                                    # call or a kept text shared with their role
         return True
     if not base_ok:
         return False

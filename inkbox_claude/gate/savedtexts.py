@@ -1,29 +1,34 @@
-"""Saved texts: wording the owner asked to keep exactly (a message he sends, a template, a bio, a
-signature). The long-term memory graph turns whatever it is given into short facts, so the
-wording of a note written to it is gone; this table keeps the text itself, byte for byte, and
-gives it back the same way.
+"""Texts the owner asked to keep word for word (a message he sends, a template, a bio, a signature): episodes of the
+long-term memory graph like any other.
 
-  store.py        the saved_texts table and its methods (SQLite and Postgres)
-  this module     the small API the rest uses, the owner's recall block, the two run tools
-                  (saved_text_find, saved_text_save) and a command line
+The owner (2026-12-16): "just do whatever graphiti does." Graphiti's model: it is given an episode, keeps the
+episode's own words, and learns dated facts that point back to it. A kept text is such an episode, the way a stored
+message, a Granola note and a ledger email already are:
 
-Command line (opens the store the way the running gateway does: config.read_config().gate_db_path,
-from GATE_DB_PATH, a SQLite file or a postgresql:// address; run it with the gateway's environment):
+  store.py        the `saved_texts` table: where the words are kept whole, byte for byte (the role `messages` and
+                  `meeting_notes` play for their kinds). A change is a new row; the old one is kept retired.
+  this module     keeping a text (save, the saved_text_save tool), giving it to the graph as the episode
+                  `text-<id>` (graph_payload, write_to_graph, graph_sync), the per-turn block, sharing one with a
+                  role (saved_text_share) and a command line
+  episodes.py     the episode kind "text" (ref t-<id>): listed, found, opened and read back whole, by
+                  memory_episodes, the console's episode views and the per-turn block
+  brainaccess.py  text_readable: the one rule for who reads a kept text and every fact learned from it: the owner,
+                  and whoever holds a role it is shared with now (in their own direct chat, or in a group chat bound
+                  to that role); nobody else, whatever memory grant they hold; any error, nobody.
 
-  python -m inkbox_claude.gate.savedtexts add --title "LinkedIn note for club alumni" < note.txt
+Command line (opens the store the way the running gateway does: config.read_config().gate_db_path, from
+GATE_DB_PATH, a SQLite file or a postgresql:// address; run it with the gateway's environment):
+
+  python -m inkbox_claude.gate.savedtexts add --title "Note for club alumni" < note.txt
   python -m inkbox_claude.gate.savedtexts list
   python -m inkbox_claude.gate.savedtexts show 12
+  python -m inkbox_claude.gate.savedtexts graph-sync     # every live text the graph does not have yet; idempotent
 
-Only the owner's private turns are given saved texts (manager.GateSession.saved_texts_block), and the
-two tools answer his own requests only.
-
-Sharing one with a role (saved_text_share): the owner may let a role use one saved text, and take that back.
-The call is always held for his yes on a card (permhook), from his own request only (never a schedule, a
-goal, prepared work or anyone else's request), and every share and take-back is audited in the store
-(saved_text_share_audit, undoable). A person who holds that role (by hand, or through a group chat bound to
-it) is then given that text the way his own turns are given his (shared_block): in their own direct chat,
-or in a chat bound to the role, never in any other group. Sharing sends nothing by itself, and a message
-carrying a password from a shared text to anyone else is still held for him and shown masked (secretsend).
+Sharing one with a role (saved_text_share): the owner may let a role read one kept text, and take that back. The
+call is always held for his yes on a card (permhook), from his own request only (never a schedule, a goal, prepared
+work or anyone else's request), and every share and take-back is audited in the store (saved_text_share_audit,
+undoable). Sharing sends nothing by itself, and a message carrying a password from a shared text to anyone else is
+still held for him and shown masked (secretsend, secretreaders).
 """
 
 from __future__ import annotations
@@ -32,68 +37,61 @@ from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
 
 import argparse
 import logging
+import os
 import re
 import sys
 import time
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
 
 from . import graphmem
 
 logger = logging.getLogger(__name__)
 
-HEADER = "SAVED TEXTS (exact wording, quote them unchanged):"
+HEADER = f"TEXTS {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD (exact wording, quote them unchanged):"
+SHARED_HEADER = (f"TEXTS {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD AND SHARED WITH YOUR ROLE "
+                 "(exact wording, quote them unchanged):")
 MAX_TEXTS = 3          # whole texts shown per turn
 MAX_CHARS = 4000       # their characters together; a text that does not fit is named, never clipped
 MAX_NAMED = 5          # titles named for the ones left out
-OWNER_ONLY_MESSAGE = f"{_OWNER_FIRST}'s saved texts are his alone: only a request he wrote himself can use them."
+OWNER_ONLY_MESSAGE = (f"Only a request {_OWNER_FIRST} wrote himself can keep a text word for word for him; "
+                      "say in one line that it was not done.")
 
-FIND_DESCRIPTION = (
-    f"FIND A TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD (a message he sends, a template, a bio, a signature): "
-    "give words from its title or its wording; the best matches come back with their id, title and the "
-    "full exact text. Quote the text unchanged: never reword, shorten or fix it. Read-only. His own "
-    "requests only. Facts in long-term memory only summarize a saved text; this holds the words themselves."
-)
-FIND_SCHEMA = {"type": "object", "required": ["query"], "properties": {
-    "query": {"type": "string", "description": "words from the title or the wording; leave short, a few words"},
-    "limit": {"type": "integer", "description": "how many texts at most (default 3, up to 10)"}}}
 SAVE_DESCRIPTION = (
-    f"SAVE AN EXACT TEXT FOR {_OWNER_FIRST.upper()}, WORD FOR WORD, when he asks to save, keep or remember an exact "
+    f"KEEP AN EXACT TEXT FOR {_OWNER_FIRST.upper()}, WORD FOR WORD, when he asks to save, keep or remember an exact "
     "message, template, bio or signature. `title` is his own words for what it is, short; `text` is the "
     "text exactly as he gave it (newlines, quotes, spacing, emoji unchanged; never rewritten, never "
-    "summarized). Saving under a title that already exists replaces it and keeps the old wording "
-    "retired. His own requests only."
+    "summarized). It becomes an episode of long-term memory, read back whole with memory_episodes. Keeping "
+    "it under a title that already exists replaces it and keeps the old wording retired. His own requests only."
 )
 SAVE_SCHEMA = {"type": "object", "required": ["title", "text"], "properties": {
     "title": {"type": "string", "description": "his words for what this text is, short"},
     "text": {"type": "string", "description": "the exact text, unchanged"}}}
-PURPOSE = {
-    "mcp__host__saved_text_find": f"FIND A TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD (a message he sends, a template, a bio, a signature) and quote it unchanged. Read-only. Use it when he asks for exact wording that was saved.",
-    "mcp__host__saved_text_save": f"SAVE AN EXACT TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP, word for word, under his own words as the title. Never reword it.",
-}
-FIND_TOOL = "mcp__host__saved_text_find"
 SAVE_TOOL = "mcp__host__saved_text_save"
 SHARE_TOOL = "mcp__host__saved_text_share"
-TOOLS = (FIND_TOOL, SAVE_TOOL)
+TOOLS = (SAVE_TOOL,)
+PURPOSE = {
+    SAVE_TOOL: (f"KEEP AN EXACT TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP, word for word, under his own words as the "
+                "title; it becomes an episode of long-term memory (memory_episodes reads it back whole). Never reword it."),
+}
 
 SHARE_DESCRIPTION = (
-    f"LET A ROLE USE ONE OF {_OWNER_FIRST.upper()}'S SAVED TEXTS, or take that back, when he asks for it (\"this should "
-    "be accessible by the X role\", \"stop letting X see it\"). `id` is the saved text's number, or `title` words "
-    "from its title (when he replies to the message it was saved from, it is the text saved then: match it by "
-    "its title and time with saved_text_find); `role` is the role's name; `take_back` true takes the share away. Never quote the text itself "
-    "here or in a group. Always waits for his yes on a card. His own requests only."
+    f"LET A ROLE READ ONE TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD, or take that back, when he asks for it "
+    "(\"this should be accessible by the X role\", \"stop letting X see it\"). `id` is the text's number (the n of its "
+    "episode t-n in memory_episodes), or `title` words from its title (when he replies to the message it was kept "
+    "from, it is the text kept then: find it by its title and time with memory_episodes); `role` is the role's name; "
+    "`take_back` true takes the share away. Never quote the text itself here or in a group. Always waits for his yes "
+    "on a card. His own requests only."
 )
 SHARE_SCHEMA = {"type": "object", "required": ["role"], "properties": {
-    "id": {"type": "integer", "description": "the saved text's number"},
+    "id": {"type": "integer", "description": "the kept text's number (t-<number> in memory_episodes)"},
     "title": {"type": "string", "description": "words from its title, when the number is not known"},
     "role": {"type": "string", "description": "the role's name"},
     "take_back": {"type": "boolean", "description": "true to take the share away (default false)"}}}
-PURPOSE[SHARE_TOOL] = (f"LET A ROLE USE ONE OF {_OWNER_FIRST.upper()}'S SAVED TEXTS, or take that back, by the text's "
-                       "number and the role's name. Waits for his yes.")
-SHARE_REFUSAL = (f"Only {_OWNER_FIRST}'s own request can share one of his saved texts with a role, and only after his "
+PURPOSE[SHARE_TOOL] = (f"LET A ROLE READ ONE TEXT {_OWNER_FIRST.upper()} ASKED TO KEEP WORD FOR WORD, or take that "
+                       "back, by the text's number and the role's name. Waits for his yes.")
+SHARE_REFUSAL = (f"Only {_OWNER_FIRST}'s own request can let a role read a text he asked to keep, and only after his "
                  "yes on a card. Do not try another route; say in one line that it was not done.")
-SHARED_HEADER = f"SAVED TEXTS {_OWNER_FIRST.upper()} SHARED WITH YOUR ROLE (exact wording, quote them unchanged):"
-
 
 
 def _date_words(ts: float) -> str:
@@ -101,80 +99,108 @@ def _date_words(ts: float) -> str:
     return f"{d.strftime('%B')} {d.day}, {d.year}"
 
 
-def graph_note(title: str, ts: float) -> str:
-    """The one statement the graph gets: that the text exists, never its wording."""
-    return (f'An exact text titled "{title}" was saved on {_date_words(ts)}. It can be read back '
-            f'word for word from saved texts.')
+# ---- the graph is given the episode -------------------------------------------------------------------------------------
+def graph_payload(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One kept text as the episode the graph learns from, named text-<id>, at the time it was saved: the title on the
+    first line, then the words. A pasted key of a well-known form (an API key, a token: logredact) is masked in the
+    graph's copy only, exactly as the message path masks it before the graph (store.add_message); the table keeps
+    every word, and every read back (episodes.py) comes from the table, whole."""
+    from ..logredact import mask_credentials
+    from . import brainaccess
+    title = " ".join(str(row.get("title") or "").split())
+    at = datetime.fromtimestamp(float(row.get("created_at") or time.time()), tz=timezone.utc).isoformat()
+    owner = (os.getenv("OWNER_NAME") or "").strip() or "the owner"
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+        "name": f"text-{int(row['id'])}", "content": f"{title}\n{mask_credentials(str(row.get('text') or ''))}",
+        "timestamp": at, "role_type": "user", "role": owner,
+        "source_description": f"A text {owner} asked to keep word for word; "
+                              + brainaccess.label_text("owner and the roles it is shared with"),
+    }]}
+
+
+def _graph_on() -> bool:
+    try:
+        return graphmem.enabled() and graphmem.backend() != graphmem.TEAM_BRAIN and not graphmem._local()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def write_to_graph(store: Any, row: Dict[str, Any], post: Optional[Callable[[Dict[str, Any]], bool]] = None) -> bool:
+    """Give one kept text to the graph as its episode; True when the graph accepted it (then marked, so graph_sync
+    never writes it again). Never raises: whatever the graph does, the text is already kept."""
+    try:
+        ok = bool((post or graphmem.write_now)(graph_payload(row)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[savedtexts] graph write failed (the text is kept): %s", type(exc).__name__)
+        return False
+    if ok:
+        try:
+            store.mark_text_in_graph(int(row["id"]))
+        except Exception as exc:  # noqa: BLE001 - written; the next sync may write it again
+            logger.warning("[savedtexts] could not mark text %s as in the graph: %s", row.get("id"), type(exc).__name__)
+    return ok
+
+
+def graph_sync(store: Any, post: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Dict[str, int]:
+    """Give the graph every live kept text it does not have yet, oldest first; stop at the first refusal (the graph
+    is not taking writes; the next run tries again). Idempotent: a text the graph accepted is never written again."""
+    if post is None and not _graph_on():
+        return {"written": 0, "left": len(store.texts_not_in_graph())}
+    written = 0
+    rows = store.texts_not_in_graph()
+    for row in rows:
+        if not write_to_graph(store, row, post):
+            break
+        written += 1
+    return {"written": written, "left": len(rows) - written}
 
 
 def save(store: Any, title: str, text: str, *, note_graph: bool = True) -> Dict[str, Any]:
-    """Keep `text` exactly under `title`, then tell the graph it exists. The graph write never
-    fails the save: whatever it does, the row is already stored. `graph` says whether it was accepted."""
+    """Keep `text` exactly under `title`, then give it to the graph as its episode (a change is a new row, so a new
+    episode). The graph write never fails the save. `graph` says whether the graph accepted it."""
     row = store.save_text(title, text)
     row["graph"] = False
-    if note_graph and not row.get("unchanged"):
-        try:
-            row["graph"] = bool(graphmem.write_now(graphmem.episode("owner", "inbound", graph_note(row["title"], row["created_at"]))))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[savedtexts] graph note failed (the text is saved): %s", exc)
+    if note_graph and (not row.get("unchanged") or not row.get("graph_at")):
+        row["graph"] = write_to_graph(store, row)
     return row
 
 
-def find(store: Any, query: str, limit: int = MAX_TEXTS, strict: bool = False) -> List[Dict[str, Any]]:
-    return store.search_texts(query, limit=limit, strict=strict)
+# ---- the per-turn block: built from the episodes, under the one rule ---------------------------------------------------
+def recall_block(store: Any, query: str, groups: Any = None) -> str:
+    """The kept texts one turn's message means, whole, for a reader with these memory groups (None: the owner; anyone
+    else: only those shared with a role they hold, brainaccess.text_readable through episodes.allowed), or "". At most
+    MAX_TEXTS and MAX_CHARS together; for the owner a match that does not fit is named by title and episode."""
+    from . import episodes
+    eps = episodes.texts_matching(store, query, groups=groups, limit=MAX_TEXTS + MAX_NAMED)
+    return _block(eps, HEADER if groups is None else SHARED_HEADER)
 
 
-def recall_block(store: Any, query: str) -> str:
-    """The block of matching saved texts for one private turn of the owner's, or "". Whole texts only:
-    at most MAX_TEXTS and MAX_CHARS together; a match that does not fit is named by title and id."""
-    return _block(find(store, query, limit=MAX_TEXTS + MAX_NAMED, strict=True), HEADER)
-
-
-def _block(matches: List[Dict[str, Any]], header: str) -> str:
-    if not matches:
+def _block(eps: List[Dict[str, Any]], header: str) -> str:
+    if not eps:
         return ""
     shown: List[str] = []
     named: List[str] = []
     used = 0
     count = 0
-    for row in matches[:MAX_TEXTS + MAX_NAMED]:
-        text = row["text"]
+    for ep in eps[:MAX_TEXTS + MAX_NAMED]:
+        text = ep["text"]
         if count < MAX_TEXTS and used + len(text) <= MAX_CHARS:
             used += len(text)
             count += 1
-            shown.append(f'[saved text {row["id"]}] {row["title"]} (saved {_date_words(row["updated_at"])})\n'
+            shown.append(f'[{ep["id"]}] "{ep["subject"]}" (kept {_date_words(ep["updated"] or ep["at"])})\n'
                          f"<<<\n{text}\n>>>")
         else:
-            named.append(f'[saved text {row["id"]}] {row["title"]}')
+            named.append(f'[{ep["id"]}] "{ep["subject"]}"')
     if not shown and header != HEADER:
         return ""
     parts = [header] + shown
     if named and header == HEADER:
-        parts.append("Too long to show here; read one with saved_text_find before quoting it:\n"
+        parts.append("Too long to show here; read one whole with memory_episodes (episode=<its id>) before quoting it:\n"
                      + "\n".join(named[:MAX_NAMED]))
     return "\n\n".join(parts)
 
 
-def tool_find(args: Dict[str, Any], store: Any, owner_asked: bool) -> str:
-    if not owner_asked:
-        return "ERROR: " + OWNER_ONLY_MESSAGE
-    query = " ".join(str((args or {}).get("query") or "").split())
-    if not query:
-        return "ERROR: a query is required"
-    try:
-        limit = max(1, min(int((args or {}).get("limit") or MAX_TEXTS), 10))
-    except (TypeError, ValueError):
-        limit = MAX_TEXTS
-    rows = find(store, query, limit=limit)
-    if not rows:
-        return f"No saved text matches {query!r}."
-    out = [HEADER]
-    for row in rows:
-        out.append(f'[saved text {row["id"]}] {row["title"]} (saved {_date_words(row["updated_at"])})\n'
-                   f'<<<\n{row["text"]}\n>>>')
-    return "\n\n".join(out)
-
-
+# ---- keeping one: the owner's own requests only --------------------------------------------------------------------------
 def tool_save(args: Dict[str, Any], store: Any, owner_asked: bool) -> str:
     if not owner_asked:
         return "ERROR: " + OWNER_ONLY_MESSAGE
@@ -183,14 +209,14 @@ def tool_save(args: Dict[str, Any], store: Any, owner_asked: bool) -> str:
     except ValueError as exc:
         return f"ERROR: {exc}"
     if row.get("unchanged"):
-        return f'Already saved under "{row["title"]}" (saved text {row["id"]}); nothing changed.'
-    return (f'Saved word for word as "{row["title"]}" (saved text {row["id"]})'
-            + (f"; the earlier wording under that title (saved text {row['replaced_id']}) is kept retired" if row.get("replaced_id") else "")
+        return f'Already kept word for word as "{row["title"]}" (episode t-{row["id"]}); nothing changed.'
+    return (f'Saved word for word as "{row["title"]}" (episode t-{row["id"]})'
+            + (f"; the earlier wording under that title (episode t-{row['replaced_id']}) is kept retired"
+               if row.get("replaced_id") else "")
             + ".")
 
 
-# ---- sharing one saved text with a role ----------------------------------------------------------------------
-
+# ---- sharing one with a role ----------------------------------------------------------------------------------------------
 def _role_name(role: Any) -> str:
     return " ".join(str(role or "").split()).lower()
 
@@ -215,17 +241,21 @@ def holders_sentence(names: List[str]) -> str:
     return f"{joined} {'holds' if len(names) == 1 else 'hold'} that role now."
 
 
+def _text_number(value: Any) -> Optional[int]:
+    s = str(value if value is not None else "").strip()
+    m = re.fullmatch(r"(?:t-|text-)?(\d{1,12})", s)
+    return int(m.group(1)) if m else None
+
+
 def resolve(store: Any, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The saved text a share call means: by its number, else the newest live text whose title holds the words
-    given as `title` (so the run never has to read the text itself to name it). None when neither finds one."""
+    """The kept text a share call means: by its number (t-12 taken too), else the newest live text whose title holds
+    the words given as `title` (so the run never has to read the text itself to name it). None when neither finds one."""
     args = args or {}
     if store is None:
         return None
     if args.get("id") not in (None, ""):
-        try:
-            return store.get_text(int(args.get("id")))
-        except (TypeError, ValueError):
-            return None
+        n = _text_number(args.get("id"))
+        return store.get_text(n) if n is not None else None
     title = " ".join(str(args.get("title") or "").split())
     if not title:
         return None
@@ -235,7 +265,8 @@ def resolve(store: Any, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def share_card(store: Any, args: Dict[str, Any]) -> Dict[str, Any]:
-    """What the card for one share call shows: the role, the text's title, who holds the role now. Never the text."""
+    """What the card for one share call shows: the role, the text's title in quotes, who holds the role now. Never
+    the text."""
     args = args or {}
     row = resolve(store, args)
     title = " ".join(str((row or {}).get("title") or "").split())
@@ -245,7 +276,8 @@ def share_card(store: Any, args: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - a card is never held back for its members line
         logger.warning("[savedtexts] holders of %r unreadable: %s", role, exc)
         sentence = ""
-    return {"role": role, "title": title, "take_back": bool(args.get("take_back")), "sentence": sentence}
+    return {"role": role, "title": f'"{title}"' if title else "", "take_back": bool(args.get("take_back")),
+            "sentence": sentence}
 
 
 def tool_share(args: Dict[str, Any], store: Any, owner_asked: bool, by: str = "") -> str:
@@ -256,7 +288,7 @@ def tool_share(args: Dict[str, Any], store: Any, owner_asked: bool, by: str = ""
     take_back = bool(args.get("take_back"))
     row = resolve(store, args)
     if row is None:
-        return "ERROR: no saved text matches; give its number as id (saved_text_find) or words from its title"
+        return "ERROR: no kept text matches; give its number as id (t-<number> in memory_episodes) or words from its title"
     text_id = int(row["id"])
     try:
         done = store.share_text(text_id, str(args.get("role") or ""), share=not take_back, by=by or "owner")
@@ -266,18 +298,8 @@ def tool_share(args: Dict[str, Any], store: Any, owner_asked: bool, by: str = ""
     if not done["changed"]:
         return (f'"{row["title"]}" was already ' + ("not shared with" if take_back else "shared with")
                 + f" the {role} role; nothing changed.")
-    return (f'The {role} role ' + ("no longer uses" if take_back else "can now use")
-            + f' "{row["title"]}" (saved text {text_id}).')
-
-
-def shared_block(store: Any, roles: List[str], query: str) -> str:
-    """The saved texts shared with any of `roles` that match this turn's message, verbatim, laid out as the owner's
-    own recall block; "" when none. A role member's turn only (manager.GateSession.saved_texts_block)."""
-    allowed = {row["id"] for row in store.texts_shared_with(roles)}
-    if not allowed:
-        return ""
-    matches = [r for r in find(store, query, limit=50, strict=True) if r["id"] in allowed]
-    return _block(matches, SHARED_HEADER)
+    return (f'The {role} role ' + ("no longer reads" if take_back else "can now read")
+            + f' "{row["title"]}" (episode t-{text_id}).')
 
 
 def open_store() -> Any:
@@ -287,14 +309,16 @@ def open_store() -> Any:
     return Store(read_config().gate_db_path)
 
 
-def main(argv: Optional[List[str]] = None, store: Any = None, stdin: Any = None, out: Any = None) -> int:
+def main(argv: Optional[List[str]] = None, store: Any = None, stdin: Any = None, out: Any = None,
+         post: Optional[Callable[[Dict[str, Any]], bool]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m inkbox_claude.gate.savedtexts")
     sub = ap.add_subparsers(dest="command", required=True)
-    add = sub.add_parser("add", help="save the exact text read from stdin")
+    add = sub.add_parser("add", help="keep the exact text read from stdin")
     add.add_argument("--title", required=True)
-    sub.add_parser("list", help="list the live saved texts")
-    show = sub.add_parser("show", help="print one saved text exactly")
+    sub.add_parser("list", help="list the live kept texts")
+    show = sub.add_parser("show", help="print one kept text exactly")
     show.add_argument("id", type=int)
+    sub.add_parser("graph-sync", help="give the memory graph every live kept text it does not have yet (idempotent)")
     args = ap.parse_args(argv)
     out = out or sys.stdout
     store = store or open_store()
@@ -313,9 +337,16 @@ def main(argv: Optional[List[str]] = None, store: Any = None, stdin: Any = None,
         for row in store.list_texts():
             out.write(f"{row['id']}\t{row['title']}\t{_date_words(row['updated_at'])}\t{len(row['text'])} characters\n")
         return 0
+    if args.command == "graph-sync":
+        if post is None and not _graph_on():
+            print("error: no memory graph is configured here (GRAPHITI_URL)", file=sys.stderr)
+            return 1
+        done = graph_sync(store, post)
+        out.write(f"written {done['written']}, left {done['left']}\n")
+        return 0 if done["left"] == 0 else 1
     row = store.get_text(args.id)
     if row is None:
-        print(f"error: no saved text {args.id}", file=sys.stderr)
+        print(f"error: no kept text {args.id}", file=sys.stderr)
         return 1
     if hasattr(out, "buffer"):
         out.flush()

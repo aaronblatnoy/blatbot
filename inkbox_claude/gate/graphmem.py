@@ -32,6 +32,11 @@ contacts records that gate everything else:
                             chat, minus patient information and credentials, gate/memtopics.py);
   anyone else, or any error the current chat only (fails closed).
 
+A text the owner asked to keep word for word is its own episode (`text-<id>`, gate/savedtexts.py), and it and every
+fact learned from it are read by one rule (brainaccess.text_readable): the owner, and a reader holding a role it is
+shared with now, which the reader's groups carry as role keys (groups_for_grants: a person's roles; chat_role_keys: a
+group chat's bound roles). No `memory:` grant opens one.
+
 search() asks the shared group for more facts than it needs, maps each fact's episodes to
 message ids and those to chats (Store.message_chats, registered through set_chat_lookup),
 and keeps only facts with a supporting message from a readable chat. A fact with no
@@ -245,8 +250,13 @@ def readable_groups(store: Any, chat_id: str, *, is_approver: bool, is_group: bo
     own = group_for(chat_id)
     if is_group:
         # Checked before the owner: in a group others are present, so even the owner's turn
-        # there reads that group's own conversation only (gate/knowledge.py).
-        return [own]
+        # there reads that group's own conversation only (gate/knowledge.py), and the kept texts
+        # shared with a role the chat is bound to (everyone in it holds that role).
+        try:
+            return [own] + chat_role_keys(store, chat_id)
+        except Exception as exc:  # noqa: BLE001 - unresolved bindings never widen access
+            _log_error("chat roles", exc)
+            return [own]
     if is_approver:
         return None
     try:
@@ -260,13 +270,20 @@ def readable_groups(store: Any, chat_id: str, *, is_approver: bool, is_group: bo
         return [own]
 
 
-def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id: str = "") -> List[str]:
+def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id: str = "",
+                      roles: Optional[List[str]] = None) -> List[str]:
     """What a reader holding these `memory:` entries reads: their own chat (own, a group_for key) and,
     for a person on record, every direct chat of theirs, plus what the entries open. readable_groups()
     answers with this once it knows who is talking; the console's reader views (gate/brainreaders.py)
-    call it for a person, a role or a team, so both use the one rule. Raises on a store error (the
-    callers fail closed)."""
+    call it for a person, a role or a team, so both use the one rule. The roles held (`roles`, and a
+    person's own: by hand or through a bound group chat) are keys too, which open only a kept text shared
+    with one of them (brainaccess.text_readable). Raises on a store error (the callers fail closed)."""
     groups = ([own] if own else []) + ([group_for(c) for c in store.memory_chats_for_person(person_id)] if person_id else [])
+    held = list(roles or [])
+    if person_id and hasattr(store, "get_person"):
+        from .store import held_role_names
+        held += held_role_names(store.get_person(person_id) or {})
+    groups += brainaccess.role_keys(held)
     if person_id:
         # Who they are, for their own correspondence (a mail they are on, their Telegram chats with the owner) and
         # for an override that names them (gate/brainaccess.py, gate/brainoverrides.py): their person's contacts.
@@ -294,6 +311,18 @@ def groups_for_grants(store: Any, grants: List[str], *, own: str = "", person_id
         extra = [g for g in extra if g not in team]
     groups += extra
     return list(dict.fromkeys(groups))
+
+
+def chat_role_keys(store: Any, chat_id: str) -> List[str]:
+    """The role keys of a group chat's own turn: the roles the chat is bound to (gate/chatroles.py), since everyone in
+    it holds them and everyone in it reads the reply. [] for a chat bound to none or not a Telegram group. Raises on a
+    store error (the callers fail closed)."""
+    from . import chatroles
+    chat = chatroles.norm_chat(chat_id)
+    if not chat or not hasattr(store, "role_chat_bindings"):
+        return []
+    return brainaccess.role_keys(sorted(role for role, rows in (store.role_chat_bindings() or {}).items()
+                                        if any(chatroles.norm_chat(b.get("chat")) == chat for b in rows or [])))
 
 
 def bound_chat_groups(store: Any, person_id: str) -> List[str]:
@@ -334,8 +363,9 @@ def groups_for_request(store: Any, req: Any, from_owner: bool) -> Optional[List[
         is_group = meta.get("conversation_kind") == "group" or bool(meta.get("group_title"))
         if is_group:
             # A run in a group answers the whole group: its own conversation only, even
-            # when the owner asked (the Jev engine passes his admin scope as from_owner).
-            return own
+            # when the owner asked (the Jev engine passes his admin scope as from_owner),
+            # and the kept texts shared with a role the chat is bound to.
+            return own + chat_role_keys(store, chat)
         if from_owner:
             return None
         sender = str(getattr(req, "sender", "") or "").strip()

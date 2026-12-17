@@ -1238,11 +1238,6 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     _saved_owner = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
 
-    @tool("saved_text_find", savedtexts.FIND_DESCRIPTION, savedtexts.FIND_SCHEMA)
-    async def _saved_text_find(args: Dict[str, Any]) -> Dict[str, Any]:
-        text = await asyncio.to_thread(savedtexts.tool_find, args, getattr(manager, "store", None), _saved_owner)
-        return {"content": [{"type": "text", "text": text}]}
-
     @tool("saved_text_save", savedtexts.SAVE_DESCRIPTION, savedtexts.SAVE_SCHEMA)
     async def _saved_text_save(args: Dict[str, Any]) -> Dict[str, Any]:
         text = await asyncio.to_thread(savedtexts.tool_save, args, getattr(manager, "store", None), _saved_owner)
@@ -1263,7 +1258,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _cancel_followup, _wait_for, _request_access,
              _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
-             _saved_text_find, _saved_text_save, _saved_text_share,
+             _saved_text_save, _saved_text_share,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
              _telegram_set_group_photo,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
@@ -1613,17 +1608,17 @@ def skill_read(args: Dict[str, Any], owner_asked: bool = False) -> str:
 # may read, fixed by the executor before the run starts.
 # ---------------------------------------------------------------------------
 
-SAVED_TEXTS_MEMORY_NOTE = (
-    f"An exact wording {_OWNER_FIRST} asked to keep is in saved texts, not in these facts: find it with "
-    "saved_text_find and quote it unchanged; when he says to save or remember an exact message or "
-    "template, call saved_text_save with his words for the title.")
+KEPT_TEXTS_MEMORY_NOTE = (
+    f"A text {_OWNER_FIRST} asked to keep word for word is an episode of its own (id t-<number>): these facts only "
+    "summarize it, so read it whole with memory_episodes and quote it unchanged; when he says to save or remember an "
+    "exact message or template, call saved_text_save with his words for the title.")
 MEMORY_SEARCH_DESCRIPTION = (
     f"SEARCH {_ASSISTANT_UPPER}'S LONG-TERM MEMORY (a knowledge graph built from every past conversation {_ASSISTANT} has had, "
     "on every channel): dated facts about people, what they asked for, what was agreed, decided, sent or done, "
     "and when. Use it to look back past the recent conversation, to find who someone is or what happened "
     "before. Facts carry the date they became true and, if they stopped being true, when. Read-only. Not "
     f"{_OWNER_FIRST}'s own written notes (that is the vault), and not a live system: check the system itself for "
-    "current state. " + SAVED_TEXTS_MEMORY_NOTE
+    "current state. " + KEPT_TEXTS_MEMORY_NOTE
 )
 MEMORY_SEARCH_SCHEMA = {"type": "object", "required": ["query"], "properties": {
     "query": {"type": "string", "description": "what to look for, in plain words: a name, a topic, a question"},
@@ -1670,7 +1665,8 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
 MEMORY_EPISODES_DESCRIPTION = (
     f"READ WHAT WAS ACTUALLY SAID, WORD FOR WORD, from {_ASSISTANT_UPPER}'S LONG-TERM MEMORY: the episodes the memory "
     "graph learned from (each message in a chat, each day of the owner's Telegram team chats, each ledger email, "
-    "each Granola meeting note of the owner's: title, when, who attended, summary, his notes and its link), "
+    "each Granola meeting note of the owner's: title, when, who attended, summary, his notes and its link, each "
+    "text the owner asked to keep word for word: its title and its exact words, to quote unchanged), "
     "whole, with who said it, in which chat and on which channel, and when. Find them by words, by meaning, by "
     "person (what that person said), by chat, and by date; or open one episode with the episodes just before and "
     "after it in its conversation. Use it when someone asks what exactly someone said or wrote, to quote it, or to "
@@ -1685,8 +1681,8 @@ MEMORY_EPISODES_SCHEMA = {"type": "object", "properties": {
     "chat": {"type": "string", "description": "only this chat (words of its name: a person's name or a group's title)"},
     "since": {"type": "string", "description": "only on or after this day, YYYY-MM-DD"},
     "until": {"type": "string", "description": "only on or before this day, YYYY-MM-DD"},
-    "episode": {"type": "string", "description": "open one episode whole by the id this tool printed (m-123, g-... or n-... for a meeting note), "
-                                                 "or by an episode name a fact carries (msg-123)"},
+    "episode": {"type": "string", "description": "open one episode whole by the id this tool printed (m-123, g-..., n-... for a meeting note "
+                                                 "or t-... for a text kept word for word), or by an episode name a fact carries (msg-123, text-4)"},
     "around": {"type": "integer", "description": "with episode: how many episodes before and after it to include (default 3, up to 10)"},
     "offset": {"type": "integer", "description": "with episode: where to continue a very long one (the tool says when)"},
     "limit": {"type": "integer", "description": "how many episodes at most (default 6, up to 20)"},
@@ -1890,7 +1886,7 @@ OWN_READ_ONLY_TOOLS = frozenset({
     "mcp__host__texts_brief", "mcp__host__vault_search", "mcp__host__vault_read", "mcp__host__vault_list",
     "mcp__host__memory_search", "mcp__host__memory_episodes", "mcp__host__skill_list", "mcp__host__skill_read",
     "mcp__host__telegram_find_chats", "mcp__host__telegram_list_chats", "mcp__host__telegram_read_chat",
-    "mcp__host__connections_list", "mcp__host__saved_text_find", "mcp__host__search_stored_files",
+    "mcp__host__connections_list", "mcp__host__search_stored_files",
     "mcp__host__read_stored_file", "mcp__host__read_course_file", "mcp__host__look_at_made_file",
     "mcp__host__where_to_reach", "mcp__host__code_list", "mcp__host__code_search", "mcp__host__code_read",
     "mcp__host__code_log",
@@ -1924,7 +1920,7 @@ OWN_CHANGES_ASKED_WITH_SENDS = frozenset({
 
 
 # The owner's own changes that are always held for his yes, in every chat and for every kind of run, and refused
-# outright to anything but his own request (permhook._ordinary_checks): letting a role use one of his saved texts.
+# outright to anything but his own request (permhook._ordinary_checks): letting a role read a text he asked to keep.
 OWN_CHANGES_ALWAYS_HELD = frozenset({"mcp__host__saved_text_share"})
 
 
