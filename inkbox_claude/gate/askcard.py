@@ -2264,6 +2264,8 @@ def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str
     together = [b for b in (status.get("suggestion_bundle") or []) if isinstance(b, dict)]
     if len(together) > 1:
         return offers_card(together, rid, where, req=req)
+    if isinstance(status.get("offer"), dict) and status.get("suggestion_id"):
+        return suggestion_card(status["offer"], rid, where, req=req)
     words = ownertext.one_line(telegram_visible(_HANDLE_RE.sub("", str(text or ""))), 1200)
     head = cardtemplates.fill("suggestion", {"task": offer_title(req)}) or ""
     head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get())
@@ -2278,6 +2280,132 @@ def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str
     markup = [[{"text": cardtemplates.verb("suggestion"), "callback_data": f"ask:{int(rid)}:yes"},
                {"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]]
     return "\n\n".join(body), markup, "", []
+
+
+_SURFACE_WORD = {"mail": "email", "calendar": "invite", "coursework": "coursework", "telegram": "Telegram"}
+
+
+def _surface_of(source: str) -> str:
+    from . import prepare
+    if source in prepare.MAIL_SOURCES:
+        return "email"
+    if source in prepare.CHAT_SOURCES:
+        return "message"
+    return _SURFACE_WORD.get(source, "")
+
+
+def offer_trigger(sources: List[Dict[str, Any]], why: str = "") -> str:
+    """The ↩ line of a suggestion: what prompted it, with who and when (from the facts it rests on), else why now."""
+    from . import cardtemplates
+    lines: List[str] = []
+    for f in sources:
+        line = _source_line(str(f.get("from") or ""), _surface_of(str(f.get("source") or "")),
+                            short_when(f.get("when")))
+        if line and line not in lines:
+            lines.append(line)
+    said = "; ".join(lines) or ownertext.one_line(why, 200)
+    return f"{cardtemplates.TRIGGER_MARK} {said}" if said else ""
+
+
+def offer_sources(sources: List[Dict[str, Any]], more: str = "") -> List[str]:
+    """What More unfolds: each source as the step was given it: who (and who they are to him), where and when,
+    its subject, and its own words."""
+    from . import cardtemplates
+    out: List[str] = []
+    for f in sources:
+        who = ownertext.one_line(str(f.get("from") or ""))
+        if f.get("who_they_are"):
+            who = f"{who} ({ownertext.one_line(str(f['who_they_are']), 120)})"
+        head = _source_line(who, _surface_of(str(f.get("source") or "")), short_when(f.get("when")))
+        part = [_i(f"{cardtemplates.TRIGGER_MARK} {head}")] if head else []
+        if f.get("subject"):
+            part.append(_b(ownertext.one_line(str(f["subject"]))))
+        words = ownertext.one_line(more or str(f.get("says") or ""))
+        if words and _norm(words) != _norm(str(f.get("subject") or "")):
+            part.append(_q(words))
+        if f.get("deadline"):
+            part.append(f"⏰ {ownertext.one_line(str(f['deadline']))}")
+        if part:
+            out.append("\n".join(part))
+    return out
+
+
+SUGGESTION_ROW = ("yes", "no", "edit", "more")
+
+
+def suggestion_buttons(rid: int, *, can_run: bool, more: bool = True) -> list:
+    """A suggestion's one button row, always in this order: Yes, No, Edit, More (no Yes when it needs his words)."""
+    from . import cardtemplates
+    label = {"yes": cardtemplates.verb("suggestion"), "no": cardtemplates.NO, "edit": cardtemplates.EDIT,
+             "more": cardtemplates.MORE}
+    row = [{"text": label[c], "callback_data": f"ask:{int(rid)}:{c}"} for c in SUGGESTION_ROW
+           if (c != "yes" or can_run) and (c != "more" or more)]
+    return [row]
+
+
+def card_problems(shown: str, markup: Any = None) -> List[str]:
+    """What breaks the card contract in a laid-out suggestion card: no headline or a headline that names nothing,
+    a raw id, a tool name or "on the server", a part said twice, buttons out of their fixed order."""
+    from .. import telegram
+    from . import cardtemplates
+    text = telegram.visible(str(shown or ""))
+    parts = [p.strip() for p in text.split("\n\n") if p.strip()]
+    out: List[str] = []
+    if not parts or cardtemplates.problem(parts[0]):
+        out.append("headline")
+    if re.search(r"(?<![\w&])#\d+\b", text):
+        out.append("raw id")
+    if re.search(r"mcp__|\bon the server\b", text, re.I):
+        out.append("tool words")
+    if len({_norm(p) for p in parts}) != len(parts):
+        out.append("said twice")
+    order = [(_DATA_RE.match(str(b.get("callback_data") or "")) or [None, None, ""])[2]
+             for row in (markup or []) for b in row]
+    plain = [c for c in order if c in SUGGESTION_ROW]
+    if plain and plain != [c for c in SUGGESTION_ROW if c in plain]:
+        out.append("button order")
+    return out
+
+
+def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
+                    ) -> Tuple[str, Optional[list], str, List[str]]:
+    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS): the action named as
+    the headline; one or two sentences of what would be done (naming who asked and what); one ↩ line of what
+    prompted it, with who and when; then Yes, No, Edit, More. More unfolds what it rests on (sender, time and
+    content, as the step was given them) in place, and Hide folds it. On iMessage the same parts as one text.
+    Checked against the card contract before it goes out (card_problems): a part said twice goes, an id goes, a
+    headline that names nothing is rebuilt; the card still goes out, logged."""
+    from . import cardtemplates
+    head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
+    head = no_ids(cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get()))
+    words = no_ids(ownertext.one_line(str(offer.get("would_do") or "")))
+    if _norm(words) == _norm(head):
+        words = ""
+    edits = [no_ids(ownertext.one_line(str(e), 300)) for e in (offer.get("edits") or []) if str(e).strip()]
+    sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
+    trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
+    if _norm(trig.lstrip(cardtemplates.TRIGGER_MARK + " ")) in (_norm(words), _norm(head)):
+        trig = ""
+    can_run = bool(" ".join(str(offer.get("task") or "").split())) and offer.get("needs") != "words"
+    if where != "telegram":
+        parts = [head] + [p for p in (words, *(f"✏️ {e}" for e in edits), trig) if p]
+        return "\n\n".join(parts), None, "", []
+    body = [_b(head)] + ([words] if words else []) + [f"✏️ {e}" for e in edits]
+    rest = "\n\n".join(body + ([ownertext.TRIGGER + _i(trig)] if trig else []))
+    unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
+    if not unfolded and trig:
+        unfolded = [ownertext.TRIGGER + _i(trig)]
+    task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
+    if task and _norm(task) not in (_norm(words), _norm(head)):
+        unfolded.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what Yes runs, as Edit would change it
+    full = "\n\n".join(body + unfolded) if unfolded else ""
+    if full and _norm(full) == _norm(rest):
+        full = ""
+    markup = suggestion_buttons(rid, can_run=can_run, more=bool(full))
+    problems = card_problems(rest, markup)
+    if problems and not _READ_ONLY.get():
+        logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
+    return rest, markup, full, []
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -2695,6 +2823,9 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
         if why and why not in whys:
             whys.append(why)
     why = "; ".join(whys)
+    every = [f for o in offers for f in (o.get("sources") or []) if isinstance(f, dict)]
+    if every:
+        why = offer_trigger(every).lstrip(cardtemplates.TRIGGER_MARK).strip() or why
     if where != "telegram":
         parts = [head, "\n".join(f"• {line}" for line in lines if line)]
         if why:
@@ -2705,9 +2836,20 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
         body.append(ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}"))
     rows = [[{"text": f"{cardtemplates.verb('suggestion')}: {replystyle.short_label(t)}",
               "callback_data": f"ask:{int(rid)}:o{i}"}]
-            for i, (o, t) in enumerate(zip(offers, titles)) if open_ids is None or int(o.get("id") or 0) in open_ids]
-    markup = rows + [[{"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]] if rows else []
-    return "\n\n".join(body), (markup or None), "", []
+            for i, (o, t) in enumerate(zip(offers, titles))
+            if (open_ids is None or int(o.get("id") or 0) in open_ids) and o.get("needs") != "words"]
+    # More unfolds each offer's source (the facts it rests on), in place; Hide folds it again.
+    unfolded: List[str] = []
+    for o, t in zip(offers, titles):
+        srcs = offer_sources([f for f in (o.get("sources") or []) if isinstance(f, dict)])
+        if srcs:
+            unfolded.append(_b(t) + "\n" + "\n".join(srcs))
+    full = "\n\n".join([_b(head), *unfolded]) if unfolded else ""
+    last = [{"text": cardtemplates.NO, "callback_data": f"ask:{int(rid)}:no"}]
+    if full:
+        last.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
+    markup = rows + [last] if rows or open_ids is None else []
+    return "\n\n".join(body), (markup or None), full, []
 
 
 def cardtemplates_kind(req: Any) -> str:
@@ -3059,7 +3201,7 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         if choice == "more" and meta.get("card_more_buttons"):
             markup = list(meta["card_more_buttons"])      # a compact card's other buttons sit behind More
         from . import goals as _goals
-        if req.state not in ("pending", _goals.ASKED_STATE):
+        if req.state not in ("pending", _goals.ASKED_STATE, "suggested"):
             markup = [r for r in markup if not any(_DATA_RE.match(str(b.get("callback_data") or ""))
                                                    and (_DATA_RE.match(b["callback_data"]).group(2) in ("yes", "no", "always", "draft")
                                                         or _DATA_RE.match(b["callback_data"]).group(2).startswith("o"))
@@ -3073,6 +3215,15 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             await _send_more_follow(manager, req, meta, t)
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
+    if choice == "edit" and (req.status or {}).get("suggestion_id"):
+        # A suggestion's task changed before it runs: his next message here is the change (cardedit, suggestions.edit).
+        if req.state != "suggested":
+            await say("Already resolved.")
+            return {"result": "already"}
+        manager.store.put_status(req.id, "card_edit_at", time.time())
+        await say("Editing")
+        await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
+        return {"result": "editing"}
     if choice == "edit":
         if req.state != "pending":
             await say("Already resolved.")

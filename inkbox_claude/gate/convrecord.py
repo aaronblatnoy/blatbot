@@ -342,7 +342,7 @@ def _ask_kind(req: Any) -> str:
 def _edit_tapped(req: Any) -> bool:
     """A pending card he tapped Edit on, whose "Changes?" is still unanswered (gate/cardedit.py)."""
     from . import cardedit
-    return req.state == "pending" and cardedit.asked_at(req) > 0
+    return req.state in ("pending", "suggested") and cardedit.asked_at(req) > 0
 
 
 def _ask_question(req: Any) -> str:

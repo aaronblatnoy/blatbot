@@ -3,6 +3,8 @@ runs it as his own request, "#id no" dismisses it for good."""
 
 from __future__ import annotations
 
+from tests.suggest_shape import shaped
+
 import asyncio
 import json
 import re
@@ -45,7 +47,7 @@ def _manager(tmp_path):
 def _model(items, quiet=""):
     async def call(system, prompt):
         call.prompts.append(prompt)
-        return json.dumps({"suggestions": items, "quiet_reason": quiet})
+        return json.dumps({"suggestions": [shaped(i) for i in items], "quiet_reason": quiet})
     call.prompts = []
     return call
 

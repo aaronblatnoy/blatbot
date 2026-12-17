@@ -83,7 +83,7 @@ READ_TOOLS = frozenset({
     f'mcp__{WORK_GOOGLE_SERVER}__search_gmail_messages',
     f'mcp__{WORK_GOOGLE_SERVER}__get_gmail_messages_content_batch',
     *(f'mcp__{server}__{tool}' for server in [a['server'] for a in feedspecs.MAIL_ACCOUNTS]
-      for tool in ('search_gmail_messages', 'list_calendars', 'get_events')),
+      for tool in ('search_gmail_messages', 'get_gmail_messages_content_batch', 'list_calendars', 'get_events')),
     'mcp__brightspace__bs_whats_due', 'mcp__brightspace__bs_notifications',
     'mcp__brightspace__bs_list_courses', 'mcp__brightspace__bs_my_grades',
     'mcp__brightspace__bs_list_announcements', 'mcp__brightspace__bs_my_submissions',

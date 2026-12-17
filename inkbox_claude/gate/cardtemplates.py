@@ -55,7 +55,10 @@ START_BUTTONS = ("{verb}",)
 # Something it offers to do on its own (a suggested task, a proposed standing goal): Yes runs it as his own
 # request, No dismisses it (gate/suggestions.py, goals.proposal_slot).
 NO = "No"
-OFFER_BUTTONS = ("{verb}", NO)
+OFFER_BUTTONS = ("{verb}", NO)                           # a proposed standing goal
+# A suggested task (gate/suggestions.py, askcard.suggestion_card): always Yes, No, Edit, More in this order; no Yes
+# when it needs his words first. Edit changes its instruction before it runs; More unfolds what it rests on.
+SUGGESTION_BUTTONS = ("{verb}", NO, EDIT, MORE)
 
 
 @dataclass(frozen=True)
@@ -192,8 +195,9 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("suggestion", ("{task}",),
              {"task": "the task named: its verb, its object, and the person or event when there is one "
                       "(\"Prep for your 2pm with Dana\")"}, "Yes",
-             words="the one sentence of what would be done, then one ↩ line of what prompted it",
-             buttons=OFFER_BUTTONS),
+             words="one or two sentences of what would be done, naming who asked and what, then one ↩ line of "
+                   "what prompted it, with who and when",
+             buttons=SUGGESTION_BUTTONS, note="a proposed standing goal: Yes / No only (OFFER_BUTTONS)"),
     # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
     Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
              {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",

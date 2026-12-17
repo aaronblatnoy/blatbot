@@ -7292,6 +7292,11 @@ class GateSessionManager:
         (decide_request "edit"), and the new card follows. The tap's mark is cleared first. A request to save the
         draft of an email card is that card's draft, made now by referent, never an edit note that re-runs it
         (2026-12-12)."""
+        if (req.status or {}).get("suggestion_id") and req.state == "suggested":
+            # A suggestion's task changed by his words before it runs; its card comes again (suggestions.edit).
+            from . import suggestions as _sg
+            await _sg.edit(self, req.id, schedprop.strip_group_tag(text))
+            return
         status = dict(req.status or {})
         status.pop("card_edit_at", None)
         self.store.set_state(req.id, "pending", status=status)
@@ -9201,7 +9206,7 @@ class GateSessionManager:
                 tell = await prepare.handle(self, str(meta["source"]), items, verdicts)
                 # What triage left as news may still be a task for him: looked at now as a suggestion
                 # (gate/suggestions.py consider); what it prepared as an ask is already in hand.
-                _suggestions.consider(self, str(meta["source"]), tell)
+                _suggestions.consider(self, str(meta["source"]), tell, verdicts)
                 # What triage judged as his work but could not prepare is his to-do, logged now (gate/todos.py).
                 from . import todos as _todos
                 _todos.consider(self, str(meta["source"]), items, verdicts)
