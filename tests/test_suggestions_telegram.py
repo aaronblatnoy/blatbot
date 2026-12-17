@@ -11,6 +11,8 @@ import re
 
 import pytest
 
+from tests.suggest_shape import shaped
+
 from inkbox_claude import telegram
 from inkbox_claude.gate import askcard, cardtemplates, goals, lookahead, notify, ownerroute, settings
 from inkbox_claude.gate import suggestions as sg
@@ -37,7 +39,7 @@ def _quiet_world(monkeypatch):
 
 def _model(items):
     async def call(system, prompt):
-        return json.dumps({"suggestions": items, "quiet_reason": ""})
+        return json.dumps({"suggestions": [shaped(i) for i in items], "quiet_reason": ""})
     return call
 
 
@@ -85,7 +87,10 @@ async def test_a_suggestion_is_a_card_on_his_telegram_chat(tmp_path, monkeypatch
     assert lines[1] == IDEA["text"]                         # what would be done
     assert lines[2] == "↩ the 2pm with Dana on your calendar"   # why
     assert len(lines) == 3
-    assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no")]
+    # The fixed row: Yes, No, Edit, More (More unfolds what it rests on and what Yes would run).
+    assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no"), ("Edit", f"ask:{sid}:edit"),
+                              ("More", f"ask:{sid}:more")]
+    assert IDEA["task"] in telegram.visible(meta.get("card_more") or "")
     assert meta.get("ask_request_id") == sid
     assert not re.search(r"#\d+", shown) and "Something I can do for you" not in shown
     # Never a pending ask: a bare yes elsewhere cannot pick it up.
@@ -166,7 +171,7 @@ def test_the_headline_names_the_task_even_without_a_title(tmp_path, monkeypatch)
 
 def test_the_model_is_asked_for_the_cards_title():
     assert '"title"' in sg.SYSTEM
-    items, _ = sg.parse(json.dumps({"suggestions": [IDEA]}))
+    items, _ = sg.parse(json.dumps({"suggestions": [shaped(IDEA)], "quiet_reason": ""}))
     assert items[0]["title"] == "Prep for your 2pm with Dana"
 
 

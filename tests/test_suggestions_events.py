@@ -14,13 +14,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.suggest_shape import shaped
+
 from inkbox_claude import telegram
 from inkbox_claude.gate import askcard, lookahead, notify, ownerroute, prepare, settings
 from inkbox_claude.gate import suggestions as sg
 from tests.test_owner_channel import OWNER_TG, TG, build
 
 MAIL = {"key": "example-mail:m-1", "title": "Lease renewal terms",
-        "detail": "Sam Rivera <sam@example.org>", "gist": "Can you confirm the new lease terms by Friday?"}
+        "detail": "Sam Rivera <sam@example.org>", "gist": "The new lease terms are attached for the renewal."}
 INVITE = {"key": "example-cal:e-7", "title": "Budget review with Lee", "when": "tomorrow 2pm",
           "detail": "Lee Park", "gist": "Quarterly budget review"}
 REPLY = {"kind": "reply", "title": "Draft the reply to Sam about the lease",
@@ -51,7 +53,7 @@ def _model(items, calls=None):
     async def call(system, prompt):
         if calls is not None:
             calls.append((system, prompt))
-        return json.dumps({"suggestions": items, "quiet_reason": "nothing here needs you"})
+        return json.dumps({"suggestions": [shaped(i) for i in items], "quiet_reason": "nothing here needs you"})
     return call
 
 
@@ -94,7 +96,9 @@ async def test_an_item_that_is_a_task_is_offered_at_once(tmp_path, monkeypatch):
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
     assert telegram.visible(text).split("\n")[0] == REPLY["title"]
-    assert _buttons(meta) == [("Yes", f"ask:{out['sent'][0]}:yes"), ("No", f"ask:{out['sent'][0]}:no")]
+    sid = out['sent'][0]
+    assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no"), ("Edit", f"ask:{sid}:edit"),
+                              ("More", f"ask:{sid}:more")]
     # The same item again (a replay, a second poll): never looked at twice, never offered twice.
     again = await sg.on_items(m, [{"source": "mail", "item": MAIL}], model=_model([REPLY], calls))
     assert again["outcome"] == "quiet" and len(calls) == 1 and len(channel.sent) == 1
@@ -127,8 +131,9 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     assert lines[0] == f"{REPLY['title']} · {PREP['title']}"
     assert lines[1] == f"• {REPLY['text']}" and lines[2] == f"• {PREP['text']}"
     labels = [label for label, _ in _buttons(meta)]
-    assert labels[-1] == "No" and len(labels) == 3 and all(lbl.startswith("Yes: ") for lbl in labels[:2])
-    assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no"]
+    assert labels[-2:] == ["No", "More"] and len(labels) == 4 and all(lbl.startswith("Yes: ") for lbl in labels[:2])
+    assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no",
+                                                    f"ask:{first}:more"]
     assert {r["id"] for r in sg.pending(m.store)} == {first, second}
     # Yes on the second runs that one only; the card keeps a Yes for the first, and No.
     res = await askcard.tap(m, _tap(first, "o1"))
@@ -137,7 +142,8 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     assert ran == [second] and sg.get(m.store, second)["status"] == "accepted"
     assert sg.get(m.store, first)["status"] == "pending"
     text_after, markup = edited[-1]
-    assert [b["callback_data"] for row in markup for b in row] == [f"ask:{first}:o0", f"ask:{first}:no"]
+    assert [b["callback_data"] for row in markup for b in row] == [f"ask:{first}:o0", f"ask:{first}:no",
+                                                                   f"ask:{first}:more"]
     assert text_after.endswith(f"Started: {PREP['title']}.")
     # No dismisses what is still open.
     res = await askcard.tap(m, _tap(first, "no"))
@@ -224,7 +230,7 @@ def test_the_feed_handler_offers_only_what_triage_left_as_news(tmp_path, monkeyp
     monkeypatch.setattr(prepare, "triage", AsyncMock(return_value=verdicts))
     monkeypatch.setattr(prepare, "handle", AsyncMock(return_value=[INVITE]))
     taken = []
-    monkeypatch.setattr(sg, "consider", lambda manager, source, items: taken.append((source, list(items))))
+    monkeypatch.setattr(sg, "consider", lambda manager, source, items, *a: taken.append((source, list(items))))
     asyncio.run(m.handle_feed_event({"meta_json": json.dumps({"source": "calendar", "items": [MAIL, INVITE]})}))
     assert taken == [("calendar", [INVITE])]
     # With the prepared path off (or its triage failing), every item is looked at.

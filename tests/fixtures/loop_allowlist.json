@@ -5,8 +5,8 @@
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
-      "body": "4e099d752558d1fe2f45e847d080d90d4e88b36540ea2a19cbf460df83ea10a0",
-      "count": 2
+      "body": "7870a27f28810e65fff75b2899ef03f4a0687662b0a3696aa733af88ac2b1918",
+      "count": 3
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "body": "c4fba97004a7358794cb8016a30ac24e59cbeac1cc019cc955a0e0bb1ab2d2fd",
@@ -323,7 +323,7 @@
       "count": 1
     },
     "inkbox_claude/gate/suggestions.py::decide -> <definition>": {
-      "body": "6a49124495f6f53c67548083480891a7e119c9a272ae911a8aab23f5dd198782",
+      "body": "cf834a81b8e90385b57de607759e134cd8609e0bcd2d34621a6129d6a96edf9c",
       "count": 1
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_action -> <definition>": {
