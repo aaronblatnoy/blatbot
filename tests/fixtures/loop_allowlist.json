@@ -127,7 +127,7 @@
       "count": 1
     },
     "inkbox_claude/gate/arrive.py::decide -> <definition>": {
-      "body": "5f47f77ebaa8e36a58510b6d77932e6fa1c4c6b3b63198dcc4fd1a30010af61a",
+      "body": "5f404a974cb7d419d74db1b287768c6edbc6977da7391445faaf7589b89da8e6",
       "count": 1
     },
     "inkbox_claude/gate/brainoverrides.py::decide -> <definition>": {

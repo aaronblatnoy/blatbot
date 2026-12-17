@@ -494,12 +494,29 @@ def disabled() -> set[str]:
     return {s.strip().lower() for s in str(settings.get('FEEDS_OFF') or '').split(',') if s.strip()}
 
 
+def _shown(source: str, fresh: list[dict]) -> list[dict]:
+    """The new items one event carries: the first 15, or for a chat up to 10 from each conversation."""
+    if not (source == WORK_CHAT or feedspecs.is_chat(source)):
+        return fresh[:15]
+    per_chat: dict[str, int] = {}
+    shown = []
+    for it in fresh:
+        chat = it['key'].rsplit(':', 1)[0]
+        per_chat[chat] = per_chat.get(chat, 0) + 1
+        if per_chat[chat] <= 10:
+            shown.append(it)
+    return shown
+
+
 async def submit(manager: Any, source: str, items: list[dict], *,
                  now: float | None = None, seed: bool = False, origin: dict | None = None) -> int:
     """Submit once before recording keys; a failed inbox submission consumes nothing.
 
-    This contains no await between dedupe and recording, so callers in the gateway's
-    event loop cannot race. Inbox dedupe also covers a crash before the SQL commit.
+    The facts of each item (gate/eventfacts.py: who sent it and who they are to him, the opening of its body,
+    whether it asks him directly, any deadline) are built here, before the event is written, and travel with it.
+    Building them awaits content reads, so what is new is worked out again after them: there is still no await
+    between the last dedupe and recording, so callers in the gateway's event loop cannot race. Inbox dedupe also
+    covers a crash before the SQL commit.
     """
     if not settings.get('GATE_FEEDS') or source in disabled():
         return 0
@@ -507,24 +524,25 @@ async def submit(manager: Any, source: str, items: list[dict], *,
     now = time.time() if now is None else now
     store = manager.store
     items = list({it['key']: it for it in items}.values())
-    with store._lock:
-        seen = {r['item_key'] for r in store._db.execute(
-            'SELECT item_key FROM feed_items WHERE source=?', (source,)).fetchall()}
-    fresh = [it for it in items if it['key'] not in seen]
+
+    def unseen() -> list[dict]:
+        with store._lock:
+            seen = {r['item_key'] for r in store._db.execute(
+                'SELECT item_key FROM feed_items WHERE source=?', (source,)).fetchall()}
+        return [it for it in items if it['key'] not in seen]
+
+    fresh = unseen()
+    item_facts: dict = {}
+    if fresh and not seed:
+        from . import eventfacts
+        item_facts = await eventfacts.arriving_items(store, source, _shown(source, fresh))
+        fresh = unseen()
     if fresh and not seed:
         from . import learned
         learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
-        shown = fresh[:15]
-        if source == WORK_CHAT or feedspecs.is_chat(source):
-            per_chat: dict[str, int] = {}
-            shown = []
-            for it in fresh:
-                chat = it['key'].rsplit(':', 1)[0]
-                per_chat[chat] = per_chat.get(chat, 0) + 1
-                if per_chat[chat] <= 10:
-                    shown.append(it)
+        shown = _shown(source, fresh)
         meta = {'event_type': 'feed', 'source': source, 'items': shown,
-                'more_count': len(fresh) - len(shown)}
+                'more_count': len(fresh) - len(shown), 'facts': {'items': item_facts}}
         if origin:
             # The timer that read these: its id and the source it watches.
             meta['origin'] = {'kind': 'timer', 'timer_id': origin.get('timer_id'), 'source': source}
