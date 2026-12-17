@@ -109,6 +109,14 @@ KNOBS: List[Dict[str, Any]] = [
              "waits for a yes by text. Turn this on to act on calls from your number directly."},
     {"name": "GATE_PREPARE", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Prepare actions from feeds", "help": "Do the reading and drafting first; hold the final write for your yes."},
+    {"name": "ARRIVE_JEV", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "Jev sorts arriving items first",
+     "help": "Each item a watched source brings is first judged by Jev: offer him work on it, or record it "
+             "quietly. Off: every item goes to the one decision, as before."},
+    {"name": "ARRIVE_SUGGEST_BAR", "kind": "number", "default": 0.5, "min": 0, "max": 1, "step": 0.05,
+     "group": "Speaking", "label": "How sure Jev must be to pass an item on",
+     "help": "An arriving item whose chance of being worth offering is at or over this goes on to the one "
+             "decision; under it, it is recorded as nothing. A failed judgment always passes it on."},
     {"name": "GATE_DRAFT_ON_HOLD", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Save every held email to my drafts",
      "help": "When an email waits for your yes it is also saved to your mail drafts before its card "
@@ -375,6 +383,8 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_FYI_INBOUND": {"short": "Copies of messages to it", "aliases": ["fyi", "inbound copies"]},
     "GATE_VOICE_TRUST_APPROVER": {"short": "Voice trust on calls", "aliases": ["trust my voice"]},
     "GATE_PREPARE": {"short": "Prepared actions", "aliases": ["prepare"]},
+    "ARRIVE_JEV": {"short": "Jev sorting of arriving items", "aliases": ["arrive jev", "jev sorting"]},
+    "ARRIVE_SUGGEST_BAR": {"short": "Jev bar for arriving items", "aliases": ["suggest bar"]},
     "GATE_DRAFT_ON_HOLD": {"short": "Drafts of held emails", "aliases": ["draft on hold", "auto drafts"]},
     "GATE_LEARN": {"short": "Learning from corrections", "aliases": ["learning"]},
     "UPDATES_CHANNEL": {"words": dict(_CHANNELS), "aliases": ["updates channel", "updates", "notifications"]},
