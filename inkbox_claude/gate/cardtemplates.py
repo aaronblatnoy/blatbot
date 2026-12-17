@@ -58,6 +58,11 @@ START_BUTTONS = ("{verb}",)
 NO = "No"
 OFFER_BUTTONS = ("{verb}", SKIP)                         # a proposed standing goal
 TAKE_ON = "Take on"                                      # a proposed standing goal's action
+# A schedule or reminder waiting for his yes (gate/schedprop.py, schedules.py): its action, then Edit, then Skip.
+# The action says what the yes does: a new schedule is set up, one that only messages him reminds him, a change to
+# one he already has is changed.
+SCHEDULE_VERBS: Dict[str, str] = {"set_up": "Set up", "remind": "Remind me", "change": "Change"}
+SCHEDULE_BUTTONS = ("{verb}", EDIT, SKIP)
 # A suggested task (gate/suggestions.py, askcard.suggestion_card): its soft writes (Draft, Save: what a tap does and
 # where it ends), Edit, Skip, More, in this order; no action when it needs his words first. Edit changes its
 # instruction before it runs; More unfolds what it rests on.

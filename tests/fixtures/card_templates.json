@@ -233,5 +233,32 @@
    "Share",
    "Skip"
   ]
+ },
+ "schedule: one-off": {
+  "telegram": "Set up \"Follow up with Sam Rivera\"?\n\nWhen: Sun Dec 20 at 9:00 AM\nIt will: find and send back the files people sent\nYou hear from it: every time it runs",
+  "buttons": [
+   "Set up",
+   "Edit",
+   "Skip"
+  ],
+  "imessage": "Set up \"Follow up with Sam Rivera\"?\n\nWhen: Sun Dec 20 at 9:00 AM\nIt will: find and send back the files people sent\nYou hear from it: every time it runs"
+ },
+ "schedule: repeating reminder": {
+  "telegram": "Set up \"Club newsletter\"?\n\nWhen: Mondays at 9:00 AM\nIt will: remind you here\nYou hear from it: every time it runs",
+  "buttons": [
+   "Remind me",
+   "Edit",
+   "Skip"
+  ],
+  "imessage": "Set up \"Club newsletter\"?\n\nWhen: Mondays at 9:00 AM\nIt will: remind you here\nYou hear from it: every time it runs"
+ },
+ "schedule: change": {
+  "telegram": "Change Team page watch?\n\nWhen: Fridays at 4:00 PM\nIt will: read public web pages",
+  "buttons": [
+   "Change",
+   "Edit",
+   "Skip"
+  ],
+  "imessage": "Change Team page watch?\n\nWhen: Fridays at 4:00 PM\nIt will: read public web pages"
  }
 }

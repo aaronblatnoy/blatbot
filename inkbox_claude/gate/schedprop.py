@@ -365,6 +365,50 @@ def parse_stop_when(text: str) -> Optional[str]:
     return cond
 
 
+# "Remind me ...": the thing he asks to be reminded of is his to do. The reminder's job is to tell him at that time,
+# so it needs nothing beyond messaging him, whatever the thing mentions (a person, an email, a form). Read from the
+# shape of his own words, never a model: it opens with "remind me", says when, and says what ("to ...", "about ...").
+# Words that hand the doing to the assistant ("for me", "have you send ...") make it work for the assistant instead.
+_REMIND_ME_RE = re.compile(
+    r"^\s*(?:(?:hey|ok|okay|oh)[,!.\s]+)?(?:please\s+|pls\s+|(?:can|could|would|will) you\s+)?remind me\b(?P<rest>.*)$",
+    re.I | re.S)
+_REMIND_WHAT_RE = re.compile(r"\b(?:to|about)\b\s+(?P<what>.+)$", re.I | re.S)
+_REMIND_THAT_RE = re.compile(r"\b(?:that|of)\b\s+(?P<what>.+)$", re.I | re.S)
+_FOR_ME_RE = re.compile(
+    r"\b(?:for me|on my behalf|have you|get you to|you (?:should|can|will|could) |(?:do|send|handle) it yourself)",
+    re.I)
+_WHEN_SAID_RE = re.compile(
+    r"\b(?:in\s+(?:\d+|an?|a few|half an)\s+\w+|at\s+\d|on\s+(?:the\s+)?\w+|by\s+\w+|tomorrow|tonight|today|"
+    r"this (?:morning|afternoon|evening|weekend|week)|next\s+\w+|noon|midnight|later today|"
+    r"(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|"
+    r"(?:jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d+|may\s+\d+|"
+    r"\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\d{1,2}/\d{1,2}|every\s+\w+|each\s+\w+|daily|weekly)\b", re.I)
+
+
+def reminder_task(text: str) -> str:
+    """What he asked to be reminded to do, when his own words are a plain reminder to himself ("remind me on the
+    20th to follow up with Sam"); "" for anything else: no "remind me", no time said, or the doing handed to the
+    assistant ("... for me")."""
+    body = strip_group_tag(text)
+    m = _REMIND_ME_RE.match(body)
+    if not m:
+        return ""
+    rest = m.group("rest")
+    if _FOR_ME_RE.search(rest) or not _WHEN_SAID_RE.search(rest):
+        return ""
+    what = _REMIND_WHAT_RE.search(rest) or _REMIND_THAT_RE.search(rest)
+    task = " ".join((what.group("what") if what else "").split()).rstrip(" .!?")
+    return task
+
+
+def reminder_prompt(task: str, said: str) -> str:
+    """The unattended run of a plain reminder: it tells him, and does nothing else."""
+    words = " ".join(strip_group_tag(said).split())
+    return (f"{_OWNER_FIRST} asked to be reminded: \"{words}\". The thing to do is his, not yours: do not contact "
+            "anyone, look anything up or change anything. End with a RESULT line that reminds him, in one plain "
+            f"sentence, to {task}, then STATUS: OK.")
+
+
 def follow_up_prompt(prompt: str, stop_when: str) -> str:
     """The schedule's prompt with its stop condition stated as the first check of
     every run, so the run itself ends the follow-up with STATUS: STOP."""
@@ -423,7 +467,7 @@ def group_scopes(scopes: Iterable[str], said_text: str, prompt: str, meta: Optio
 _DIGEST_WORDS = [
     "summary", "summarize", "summarise", "recap", "digest", "brief", "briefing",
     "report", "roundup", "send me", "text me", "tell me every", "each morning",
-    "every morning",
+    "every morning", "remind",
 ]
 _WATCH_WORDS = ["when ", "if ", "changes", "alert me", "let me know if"]
 
@@ -508,12 +552,115 @@ def _until_text(schedule: Any) -> str:
 # What he reads
 # ---------------------------------------------------------------------------
 
+def _day_time(when: Optional[float], timezone_name: str) -> str:
+    """"Sun Dec 20 at 9:00 AM": one moment, said once (the year only when it is not this year)."""
+    if when is None:
+        return "an unknown time"
+    tz = ZoneInfo(timezone_name or "America/New_York")
+    dt = datetime.fromtimestamp(when, tz)
+    day = dt.strftime("%a %b %-d")
+    if dt.year != datetime.fromtimestamp(time.time(), tz).year:
+        day += dt.strftime(", %Y")
+    return f"{day} at {dt.strftime('%-I:%M %p')}"
+
+
+def _once_at(schedule: Any) -> Optional[float]:
+    """The moment a one-time schedule runs, from its own cadence (a time already past included)."""
+    from . import cadence as cadence_mod
+    try:
+        at = cadence_mod._parse_once_at(str((schedule.cadence or {})["at"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=ZoneInfo(schedule.timezone or "America/New_York"))
+    return at.timestamp()
+
+
+def _first_run_obvious(schedule: Any) -> bool:
+    """Whether the cadence alone says when it first runs: a time of day ("daily at 8:00 AM") with no later start
+    he stated and no run right away. An interval or a cron line does not say it."""
+    cadence = getattr(schedule, "cadence", None) or {}
+    return (schedule.cadence_kind in ("daily", "weekdays", "weekly")
+            and not cadence.get("not_before") and not cadence.get("anchor") and not cadence.get("start_now"))
+
+
+def when_text(schedule: Any) -> str:
+    """The "When" of a proposal, saying each moment once: a one-time schedule's day and time; a repeating one's
+    cadence, then its first run when the cadence does not already say it."""
+    if schedule.cadence_kind == "once":
+        return _day_time(_once_at(schedule), schedule.timezone)
+    if _first_run_obvious(schedule):
+        return _cadence_text(schedule)
+    return f"{_cadence_text(schedule)}, starting {_first_run_text(schedule)}"
+
+
+def messages_only(schedule: Any) -> bool:
+    """A schedule that can do nothing but message him in his own chat: a reminder."""
+    return not list(getattr(schedule, "scopes", None) or []) and group_title(schedule) is None
+
+
+def _will_text(schedule: Any) -> str:
+    does: List[str] = []
+    group = group_title(schedule)
+    if group:
+        does.append(f"post in the {group} group")
+    if schedule.scopes:
+        does.append(labels(schedule.scopes))
+    return " and ".join(does) if does else "remind you here"
+
+
+def action_kind(schedule: Any, *, change: bool = False) -> str:
+    """What his yes on the question does, as a key of cardtemplates.SCHEDULE_VERBS."""
+    if change:
+        return "change"
+    return "remind" if messages_only(schedule) else "set_up"
+
+
+def card_buttons(schedule_id: int, kind: str) -> List[List[Dict[str, str]]]:
+    """The question's one row of buttons: the action, Edit, Skip. They ride the schedule's own tap route
+    (whichs:<id>:yes|edit|no, gate/followbuttons.py): the owner's tap in his own chat, once."""
+    from . import cardtemplates
+    sid = int(schedule_id)
+    return [[{"text": cardtemplates.SCHEDULE_VERBS[kind], "callback_data": f"whichs:{sid}:yes"},
+             {"text": cardtemplates.EDIT, "callback_data": f"whichs:{sid}:edit"},
+             {"text": cardtemplates.SKIP, "callback_data": f"whichs:{sid}:no"}]]
+
+
+def typed_answer(text: str, schedule: Any, *, change: bool = False) -> str:
+    """A button's own label typed as a whole message ("set up", "skip"): "yes", "no", "edit", or ""."""
+    from . import cardtemplates
+    said = " ".join(re.sub(r"[^\w\s]", " ", str(text or "").lower()).split())
+    if not said:
+        return ""
+    if said == cardtemplates.SCHEDULE_VERBS[action_kind(schedule, change=change)].lower():
+        return "yes"
+    if said == cardtemplates.SKIP.lower():
+        return "no"
+    if said == cardtemplates.EDIT.lower():
+        return "edit"
+    return ""
+
+
+def outcome_line(schedule: Any, outcome: str, next_run: Optional[float] = None) -> str:
+    """The first line of an answered question: what happened ("Set up.", with when it first runs)."""
+    if outcome == "skipped":
+        return "Skipped."
+    if outcome == "kept":
+        return "Skipped. Kept as it was."
+    when = _day_time(next_run, schedule.timezone) if next_run else ""
+    if outcome == "changed":
+        return f"Changed. Next run {when}." if when else "Changed."
+    if schedule.cadence_kind == "once":
+        return f"Set up for {when}." if when else "Set up."
+    return f"Set up. First run {when}." if when else "Set up."
+
+
 def format_proposal(schedule: Any) -> str:
     """The proposal message, in the house format (ownertext.py). No scope names, no
-    cadence kind, no cron string, no "#<id>" and no markdown: a bare yes on this
-    thread answers it."""
+    cadence kind, no cron string, no "#<id>" and no markdown: its buttons, a typed
+    yes or a bare yes on this thread answer it."""
     from . import ownertext
-    when = f"{_cadence_text(schedule)}, starting {_first_run_text(schedule)}"
+    when = when_text(schedule)
     if getattr(schedule, "until", None):
         when += f", until {_until_text(schedule)}"
     stop = stop_condition(schedule)
@@ -523,16 +670,8 @@ def format_proposal(schedule: Any) -> str:
         ends = stop
         if follow_up and schedule.cadence_kind != "once":
             ends += f", or it gives up after {getattr(schedule, 'max_runs', 20)} tries"
-    does: List[str] = []
-    group = group_title(schedule)
-    if group:
-        does.append(f"post in the {group} group")
-    if schedule.scopes:
-        does.append(labels(schedule.scopes))
-    # Belt and suspenders: manager.py refuses to propose a schedule with no
-    # capabilities at all, but this must never read "It will: ." if that guard is
-    # ever bypassed (an edit path, a test).
-    will = " and ".join(does) if does else "not be able to use any tools"
+    # A schedule with nothing beyond messaging him is a reminder: it reminds him here, never "It will: .".
+    will = _will_text(schedule)
     if follow_up:
         hears = "only when it ends"
     else:
@@ -549,10 +688,15 @@ def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
     from . import ownertext
     facts = []
     if any(k in changes for k in ("cadence_kind", "cadence", "until", "report_every_time")):
-        facts.append(("Runs", f"{_cadence_text(schedule)}, next {_first_run_text(schedule)}"))
+        runs = (when_text(schedule) if schedule.cadence_kind == "once"
+                else f"{_cadence_text(schedule)}, next {_first_run_text(schedule)}")
+        facts.append(("Runs", runs))
     added = changes.get("scopes")
     if added:
         facts.append(("Also allowed to", labels(added)))
+    if not facts and "prompt" in changes:
+        # What it does changed, nothing else: what it will then do, and when.
+        facts = [("When", when_text(schedule)), ("It will", _will_text(schedule))]
     if not facts:
         return ""
     return ownertext.compose("ask", f"Change {schedule.title}?", facts=facts)

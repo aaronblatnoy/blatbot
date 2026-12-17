@@ -219,6 +219,27 @@ async def settle_which(manager: Any, ids: List[int], schedules: Optional[List[in
     return n
 
 
+async def settle_schedule(manager: Any, schedule_id: int, headline: Optional[str] = None) -> int:
+    """A schedule's question (schedules.ScheduleService._ask): once answered or replaced, its buttons go. With
+    `headline`, its first line becomes what happened ("Set up. First run ...") and its facts stay. Only the question
+    itself (its row is stamped with the schedule), never a "which one?" message that also names it."""
+    prefix = f"whichs:{int(schedule_id)}:"
+
+    def its_question(meta: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        return (str(b.get("callback_data") or "").startswith(prefix)
+                and int(meta.get("ask_schedule_id") or 0) == int(schedule_id))
+    n = 0
+    for row in rows_matching(manager, f'"callback_data": "{prefix}', its_question):
+        text = None
+        if headline:
+            _, stored = _fresh(manager, row)
+            words = str(stored or row.get("text") or "")
+            rest = words.split("\n\n", 1)[1] if "\n\n" in words else ""
+            text = f"{headline}\n\n{rest}" if rest.strip() else headline
+        n += bool(await settle(manager, row, drop=is_action, text=text, force=bool(text)))
+    return n
+
+
 async def settle_limit_notices(manager: Any, text: Optional[str] = None) -> int:
     """The usage-limit notices: Run now / Drop mean nothing once the held requests have run or been dropped,
     and only the newest notice should offer them."""

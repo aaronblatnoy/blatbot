@@ -456,15 +456,10 @@ async def _handle_change(manager: Any, schedule: Schedule, changes: Dict[str, An
     except ValueError as exc:
         return _friendly_action_error(schedule, exc)
     updated = result["schedule"]
-    if result["needs_approval"]:
-        display_changes = dict(edit_changes)
-        if added_scopes:
-            display_changes["scopes"] = added_scopes
-        return schedprop.format_change(updated, display_changes)
-    if was_proposed:
-        # Revising a proposal that has not started yet resends the whole thing
-        # for a fresh yes, rather than announcing an "applied" change.
-        return schedprop.format_proposal(updated)
+    if result["needs_approval"] or was_proposed:
+        # The question for his yes went out with its buttons (ScheduleService.edit): a change asks as a change, a
+        # proposal not started yet comes again whole. Nothing more to say here.
+        return ""
     old_cadence = cadence_module.describe(schedule.cadence_kind, schedule.cadence, schedule.timezone) \
         if schedule.cadence_kind else ""
     new_cadence = cadence_module.describe(updated.cadence_kind, updated.cadence, updated.timezone)

@@ -322,17 +322,26 @@ def _repair_known_tool_names() -> "set":
 SELF_SERVE_SCOPES = frozenset({"imessage_send", "sms_send", "email_send"})
 
 
-def self_serve(scopes: List[str]) -> bool:
+def self_serve(scopes: List[str], *, reminder: bool = False) -> bool:
     """Whether every capability in `scopes` is one a self-serve schedule may start
-    with unasked. An empty list is not self-serve: it is nothing at all."""
-    return bool(scopes) and all(s in READ_SCOPES or s in SELF_SERVE_SCOPES for s in scopes)
+    with unasked. An empty list is not self-serve (it is nothing at all), except for
+    a plain reminder to himself (schedprop.reminder_task): it only messages him."""
+    if not scopes:
+        return reminder
+    return all(s in READ_SCOPES or s in SELF_SERVE_SCOPES for s in scopes)
 
 
-def starts_unasked(cadence_kind: str, scopes: List[str]) -> bool:
+def starts_unasked(cadence_kind: str, scopes: List[str], *, reminder: bool = False) -> bool:
     """A one-time, self-serve ask ("remind me in 12 hours") starts without a proposal.
     Recurring work keeps the proposal: its timing and reach are worth one look before
     it runs unattended for weeks."""
-    return cadence_kind == "once" and self_serve(scopes)
+    return cadence_kind == "once" and self_serve(scopes, reminder=reminder)
+
+
+# A question's Edit tap waits for his words here (store setting): which schedule, and when he tapped.
+CARD_EDIT_SETTING = "SCHEDULE_CARD_EDIT"
+CARD_EDIT_WINDOW_S = 30 * 60
+EDIT_QUESTION = "What should change?"
 
 
 def _repair_recover_timing(prompt: str) -> Optional[Dict[str, Any]]:
@@ -469,14 +478,75 @@ class ScheduleService:
         from . import schedprop
         return schedprop.capability_match(text)
 
-    async def _notice(self, schedule: Schedule, text: str, *, kind: str = "schedule") -> None:
+    async def _notice(self, schedule: Schedule, text: str, *, kind: str = "schedule",
+                      buttons: Optional[List[List[Dict[str, str]]]] = None) -> None:
+        extra = {"buttons": buttons} if buttons else {}
         try:
-            await self.manager.send_schedule_notice(schedule, text, kind=kind)
+            await self.manager.send_schedule_notice(schedule, text, kind=kind, **extra)
         except TypeError as exc:
-            if "unexpected keyword argument 'kind'" not in str(exc):
+            if "unexpected keyword argument" not in str(exc):
                 raise
             # Older manager stand-ins still have the two-argument send method.
             await self.manager.send_schedule_notice(schedule, text)
+
+    # -- the question for his yes, and what happens to it once answered -----
+    def _is_change(self, schedule: Schedule) -> bool:
+        """A change to a schedule he already approved (not a new one, nor a revised proposal)."""
+        revert = self._edit_revert(schedule)
+        return revert is not None and revert.get("state") in ("active", "paused")
+
+    async def _ask(self, schedule: Schedule, text: str) -> None:
+        """Send the question with its row of buttons (the action, Edit, Skip). An older question about the same
+        schedule loses its buttons first: only the newest can be answered."""
+        from . import schedprop
+        change = self._is_change(schedule)
+        buttons = None
+        if hasattr(schedprop, "card_buttons"):        # a stand-in schedprop (tests) has no buttons
+            buttons = schedprop.card_buttons(schedule.id, schedprop.action_kind(schedule, change=change))
+        await self._settle_card(schedule, None)
+        await self._notice(schedule, text, kind="approval", buttons=buttons)
+
+    async def _settle_card(self, schedule: Schedule, headline: Optional[str]) -> int:
+        """The question's message on Telegram, edited in place: its buttons go, and with `headline` its first
+        line says what happened while its facts stay. The number of messages edited (0 when none is known)."""
+        from . import stalebuttons
+        try:
+            return await stalebuttons.settle_schedule(self.manager, schedule.id, headline)
+        except Exception as exc:  # noqa: BLE001 - the answer stands whether or not the card could be edited
+            logger.warning("[schedules] %s its question could not be edited: %s", schedule.id, type(exc).__name__)
+            return 0
+
+    def start_edit(self, schedule_id: int) -> None:
+        """Edit was tapped on its question: his next words in that chat are what to change (manager.py)."""
+        self.store.set_setting(CARD_EDIT_SETTING, json.dumps({"id": int(schedule_id), "at": time.time()}))
+
+    def editing(self) -> Optional[Schedule]:
+        """The proposal whose Edit was tapped in the last half hour and is still waiting, or None."""
+        try:
+            raw = json.loads(self.store.settings().get(CARD_EDIT_SETTING) or "{}")
+        except (TypeError, ValueError):
+            raw = {}
+        if not raw or time.time() - float(raw.get("at") or 0) > CARD_EDIT_WINDOW_S:
+            return None
+        schedule = self.store.get_schedule(int(raw.get("id") or 0))
+        return schedule if schedule is not None and schedule.state == "proposed" else None
+
+    def end_edit(self, schedule_id: Optional[int] = None) -> None:
+        try:
+            raw = json.loads(self.store.settings().get(CARD_EDIT_SETTING) or "{}")
+        except (TypeError, ValueError):
+            raw = {}
+        if raw and (schedule_id is None or int(raw.get("id") or 0) == int(schedule_id)):
+            self.store.clear_setting(CARD_EDIT_SETTING)
+
+    async def ask_edit(self, schedule_id: int) -> bool:
+        """Edit on its question: one short line asks what to change; the question keeps its buttons meanwhile."""
+        schedule = self.store.get_schedule(int(schedule_id))
+        if schedule is None or schedule.state != "proposed":
+            return False
+        self.start_edit(schedule.id)
+        await self._notice(schedule, EDIT_QUESTION, kind="reply")
+        return True
 
     async def _owner_notice(self, text: str) -> None:
         try:
@@ -554,18 +624,31 @@ class ScheduleService:
             logger.info("[schedules] %s self-serve: started without a proposal: %s", schedule.id, title)
             return await self.decide(schedule.id, True)
         logger.info("[schedules] %s proposed: %s", schedule.id, title)
-        await self._notice(schedule, self._proposal_text(schedule), kind="approval")
+        await self._ask(schedule, self._proposal_text(schedule))
         return schedule
 
     @staticmethod
-    def self_serve(scopes: List[str]) -> bool:
-        return self_serve(scopes)
+    def self_serve(scopes: List[str], *, reminder: bool = False) -> bool:
+        return self_serve(scopes, reminder=reminder)
 
     @staticmethod
-    def starts_unasked(cadence_kind: str, scopes: List[str]) -> bool:
-        return starts_unasked(cadence_kind, scopes)
+    def starts_unasked(cadence_kind: str, scopes: List[str], *, reminder: bool = False) -> bool:
+        return starts_unasked(cadence_kind, scopes, reminder=reminder)
 
-    async def decide(self, schedule_id: int, approve: bool) -> Schedule:
+    async def _answered(self, schedule: Schedule, outcome: str, next_run: Optional[float], text: str, *,
+                        tapped: bool) -> None:
+        """His answer is shown on the question itself (its first line says what happened, its buttons go). The
+        line in the chat follows as before, except after a tap on the question: there the edited card is the
+        answer."""
+        from . import schedprop
+        self.end_edit(schedule.id)
+        line = schedprop.outcome_line(schedule, outcome, next_run) if hasattr(schedprop, "outcome_line") else None
+        settled = await self._settle_card(schedule, line)
+        if tapped and settled:
+            return
+        await self._notice(schedule, text, kind="reply")
+
+    async def decide(self, schedule_id: int, approve: bool, *, tapped: bool = False) -> Schedule:
         schedule = self.store.get_schedule(schedule_id)
         if schedule is None:
             raise ValueError(f"no such schedule: {schedule_id}")
@@ -573,6 +656,7 @@ class ScheduleService:
             raise ValueError(f"{schedule.title} is not waiting for an answer")
         now = time.time()
         was_edit = self._edit_revert(schedule) is not None
+        change = self._is_change(schedule)
         if not approve:
             revert = self._edit_revert(schedule)
             if revert is not None and revert.get("state") in ("active", "paused"):
@@ -585,7 +669,7 @@ class ScheduleService:
                     schedule_id, prompt=revert["prompt"], scopes=revert["scopes"], state=state,
                     next_run=next_run, notes=[], last_outcome="a change was rejected; kept as it was")
                 logger.info("[schedules] %s edit rejected; reverted", schedule_id)
-                await self._notice(updated, f"Left {updated.title} as it was.", kind="reply")
+                await self._answered(updated, "kept", None, f"Left {updated.title} as it was.", tapped=tapped)
                 return updated
             # Either a brand-new proposal, or an edit snapshot whose own pre-edit state
             # was "proposed" (he never actually said yes to it even once): either way
@@ -594,7 +678,7 @@ class ScheduleService:
             updated = self.store.update_schedule(schedule_id, state="ended", next_run=None,
                                                  last_outcome="rejected")
             logger.info("[schedules] %s rejected", schedule_id)
-            await self._notice(updated, f"Rejected {updated.title}.", kind="reply")
+            await self._answered(updated, "skipped", None, f"Rejected {updated.title}.", tapped=tapped)
             return updated
         cadence = dict(schedule.cadence or {})
         start_now = bool(cadence.pop("start_now", False))
@@ -613,8 +697,9 @@ class ScheduleService:
             schedule = self.store.get_schedule(schedule_id)  # type: ignore[assignment]
         updated = self.store.update_schedule(schedule_id, state="active", next_run=next_run, notes=[])
         logger.info("[schedules] %s activated, first run %s", schedule_id, next_run)
-        await self._notice(updated, f"Changed {updated.title}. Next check {_shown(next_run, updated.timezone)}."
-                           if was_edit else self._started_text(updated, next_run), kind="reply")
+        await self._answered(updated, "changed" if change else "set_up", next_run,
+                             f"Changed {updated.title}. Next check {_shown(next_run, updated.timezone)}."
+                             if was_edit else self._started_text(updated, next_run), tapped=tapped)
         return updated
 
     def _started_text(self, schedule: Schedule, next_run: Optional[float]) -> str:
@@ -851,9 +936,25 @@ class ScheduleService:
             updated = self.store.update_schedule(
                 schedule_id, prompt=prompt, scopes=scopes, state="proposed",
                 revision=old.revision + 1, notes=[json.dumps({"_edit_revert": revert})])
-            await self._notice(updated, _insert_before_reply_yes(
-                self._proposal_text(updated), extra_proposal_note), kind="approval")
+            # A change to one he already approved asks as a change (Change / Edit / Skip); a revised proposal
+            # asks as the proposal it still is.
+            text = self._proposal_text(updated)
+            if self._is_change(updated):
+                from . import schedprop
+                shown = dict(changes)
+                if "scopes" in shown:
+                    shown["scopes"] = [s for s in scopes if s not in (old.scopes or [])]
+                    if not shown["scopes"]:
+                        shown.pop("scopes")
+                if hasattr(schedprop, "format_change"):
+                    text = schedprop.format_change(updated, shown) or text
+            await self._ask(updated, _insert_before_reply_yes(text, extra_proposal_note))
             message = f"Updated proposal sent for {updated.title}."
+        elif immediate and old.state == "proposed":
+            # A proposal revised before he answered it: the question comes again as it now is.
+            await self._ask(updated, self._proposal_text(updated))
+            message = f"Updated proposal sent for {updated.title}."
+        self.end_edit(schedule_id)
         if immediate or needs_approval:
             updated = self.store.update_schedule(schedule_id, failure_reset_at=time.time(),
                                                  retry_at=None, consecutive_failures=0, last_outcome="",
