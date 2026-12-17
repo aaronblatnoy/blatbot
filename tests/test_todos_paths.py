@@ -1,6 +1,7 @@
 """The to-do log's two paths (gate/todos.py): a to-do the assistant may do itself starts with no card; one that
-needs the owner is forwarded as ONE card through the suggestion card path, never for a family he marked not
-wanted, never twice; nothing loosens an approval. A real manager on a throwaway store, a recording channel, the
+needs the owner has ONE card: for an arriving item, the card the one decision on arriving items made
+(gate/arrive.py), never one of the log's own, never for a family he marked not wanted, never twice; nothing loosens
+an approval. A real manager on a throwaway store, a recording channel, the
 made-up workstreams of tests/fixtures/instance/private/todos.yaml and made-up names only."""
 from __future__ import annotations
 
@@ -9,8 +10,9 @@ import asyncio
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import consolechat, notify, notwanted, ownerroute, settings
+from inkbox_claude.gate import arrive, consolechat, notify, notwanted, ownerroute, settings
 from inkbox_claude.gate import suggestions as sg
+from tests.arrive_shape import Model, answer, decision
 from inkbox_claude.gate import todos
 from inkbox_claude.gate import workstreams as ws
 from tests.test_owner_channel import TG, build
@@ -48,31 +50,48 @@ def _buttons(meta):
     return [b["text"] for row in meta.get("telegram_buttons") or [] for b in row]
 
 
+ASK = {"kind": "reply", "title": "Send Sam the report figures", "text": "Sam asked for the quarterly figures by "
+       "Friday; I will gather them for you to check.", "task": "Gather the quarterly report figures for Sam.",
+       "why": "Sam's email", "refs": ["mail:example-mail:m-7"]}
+
+
+async def _arrive(m, item, outcome="card", **kw):
+    rows = [decision(item["key"], outcome, offer=ASK if outcome == "card" else None, **kw)]
+    return await arrive.handle(m, "mail", [dict(item)], model=Model(answer(rows)))
+
+
+def _entry_of(m):
+    tid = sg.arrivals(m.store)[0]["todo_id"]
+    return todos.get(m.store, tid) if tid else None
+
+
 @pytest.mark.asyncio
 async def test_an_item_that_needs_him_is_one_entry_and_one_card(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
-    assert e is not None and e["workstream"] == "Work" and (e["path"], e["state"]) == ("owner", "waiting")
+    out = await _arrive(m, DEADLINE, todo="owner", direct=True)
+    e = _entry_of(m)
+    assert e is not None and e["workstream"] == "Work" and e["path"] == "owner"
     assert len(channel.sent) == 1
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
-    assert telegram.visible(text).split("\n")[0] == e["title"]
+    assert telegram.visible(text).split("\n")[0] == ASK["title"]
     assert _buttons(meta) == ["Yes", "No", "Edit", "More"]      # the suggestion card's fixed row
+    assert out["cards"][0] in (e["card_request_id"], e["request_id"])
     # The same item again, and the next sync of the log: still one entry and one card.
-    again = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
+    await _arrive(m, DEADLINE, todo="owner", direct=True)
     todos.sync(m.store)
     todos.sync(m.store)
-    assert again["id"] == e["id"] and len(channel.sent) == 1
+    assert await todos.forward(m, e["id"]) in ("own card", "already")
+    assert len(channel.sent) == 1
     assert [x["id"] for x in todos.entries(m.store, None)] == [e["id"]]
 
 
 @pytest.mark.asyncio
 async def test_plain_news_is_not_a_todo(tmp_path, monkeypatch):
-    # The feed triage's own verdict decides: news ("tell") and nothing ("skip") make no entry and no card.
+    # The one decision says: news ("info") and nothing make no entry and no card.
     m, channel = _manager(tmp_path, monkeypatch)
-    todos.consider(m, "mail", [NEWS], [{"key": NEWS["key"], "verdict": "tell", "kind": "other", "task": ""}])
-    todos.consider(m, "mail", [NEWS], [{"key": NEWS["key"], "verdict": "skip", "kind": "other", "task": ""}])
-    await asyncio.sleep(0.05)
+    await _arrive(m, NEWS, "info")
+    await _arrive(m, {**NEWS, "key": "example-mail:m-9"}, "nothing")
     assert todos.entries(m.store, None) == [] and channel.sent == []
 
 
@@ -82,24 +101,24 @@ async def test_a_family_he_marked_not_wanted_makes_no_card(tmp_path, monkeypatch
     # He left an earlier item of the same mail thread without acting: its family is not wanted.
     earlier = {**DEADLINE, "key": "example-mail:m-6", "gist": "The quarterly report figures are attached."}
     assert notwanted.mark(m.store, source="mail", item=earlier, origin="suggestion dismissed") is not None
-    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
-    assert e is not None and e["forwarded"] == "not wanted"          # on his list, and no card
-    assert channel.sent == []
+    # (A direct question, a deadline or money always comes through a mark: this one has none.)
+    later = {**DEADLINE, "gist": "More of the quarterly report figures are attached."}
+    await _arrive(m, later, todo="owner")
+    e = _entry_of(m)
+    assert e is not None and not e["card_request_id"]                 # on his list, and no card
+    assert sg.arrivals(m.store)[0]["outcome"] == "screened"
+    assert await todos.forward(m, e["id"]) == "already" and channel.sent == []
 
 
 @pytest.mark.asyncio
 async def test_an_item_already_offered_is_that_one_card(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    sent = await sg.offer(m, {"kind": "reply", "title": "Send Sam the report figures", "text": "I will gather them.",
-                              "task": "Gather the quarterly report figures for Sam.", "why": "Sam's email",
-                              "refs": ["mail:example-mail:m-7"]}, origin="event")
-    assert len(sent) == 1 and len(channel.sent) == 1
-    sg._write(m.store, "INSERT INTO suggestion_items(key, considered_at, suggestion_id) VALUES(?,?,?)",
-              (sg.item_key("mail", DEADLINE), 0.0, sent[0]))
-    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
+    out = await _arrive(m, DEADLINE, todo="owner")
+    assert len(out["cards"]) == 1 and len(channel.sent) == 1
     todos.sync(m.store)
+    e = _entry_of(m)
     assert len(channel.sent) == 1                                   # no second card
-    assert len(todos.entries(m.store, None)) == 1 and e["card_request_id"] == sent[0]
+    assert len(todos.entries(m.store, None)) == 1 and out["cards"][0] in (e["card_request_id"], e["request_id"])
 
 
 @pytest.mark.asyncio
@@ -156,8 +175,11 @@ async def test_a_failed_judgment_keeps_the_line_his(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_forwarding_off_sends_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("TODO_FORWARD", "0")
+async def test_an_arriving_to_do_is_never_forwarded_as_a_card_of_its_own(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    e = await todos.on_item(m, "mail", DEADLINE, kind="reply", forward_after=0)
-    assert e is not None and e["forwarded"] == "off" and channel.sent == []
+    await _arrive(m, DEADLINE, "info", todo="owner")
+    e = _entry_of(m)
+    assert e is not None and e["forwarded"] == "decided: no card"
+    assert await todos.forward(m, e["id"]) == "already" and channel.sent == []
+
+

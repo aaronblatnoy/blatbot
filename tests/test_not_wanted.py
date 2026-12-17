@@ -19,8 +19,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from inkbox_claude.console import routes
-from inkbox_claude.gate import notwanted, prepare, settings
+from inkbox_claude.gate import arrive, notwanted, prepare, settings
 from inkbox_claude.gate import suggestions as sg
+from tests.arrive_shape import rows_model
 from tests.test_prepare import manager  # noqa: F401 - the fixture
 
 SUBJECT = "Re: Spring volunteer selection"
@@ -63,9 +64,11 @@ def test_one_skipped_reply_stops_the_next_one_in_the_same_thread(manager):
     assert len(marks) == 1 and marks[0]["label"] == "Spring volunteer selection"
     assert marks[0]["action"] == "reply:acknowledge" and marks[0]["origin"] == "prepared declined"
     manager.execute = AsyncMock()
-    tell = asyncio.run(prepare.handle(manager, "mail", [SECOND], _act(SECOND, "Lee")))
-    assert tell == [] and SECOND["key"] not in _prepared_keys(manager)
+    # The filters of the one decision on arriving items hold it back (arrive.screen).
+    asyncio.run(arrive.handle(manager, "mail", [SECOND], model=rows_model(_act(SECOND, "Lee"))))
+    assert SECOND["key"] not in _prepared_keys(manager)
     manager.execute.assert_not_called()
+    assert sg.arrivals(manager.store)[0]["outcome"] == "screened"
     assert notwanted.active(manager.store)[0]["held"] == 1
 
 
@@ -123,36 +126,47 @@ OFFER = {"kind": "reply", "title": "Thank Sam for accepting", "text": "Sam accep
 
 
 def _model(items, calls):
+    """The one decision answering a card with each offer, on the item it was asked about."""
+    from tests.arrive_shape import decision, prompt_keys
+
     async def call(system, prompt):
         calls.append(prompt)
-        return json.dumps({"suggestions": [shaped(i) for i in items], "quiet_reason": ""})
+        keys = prompt_keys(prompt)
+        return json.dumps({"items": [decision(k, "card" if items else "nothing",
+                                              offer=items[0] if items else None) for k in keys]})
     return call
+
+
+def _arrive(manager, item, model):
+    out = asyncio.run(arrive.handle(manager, "mail", [dict(item)], model=model))
+    return {"outcome": "sent" if out["cards"] else "quiet", "sent": out["cards"]}
 
 
 def test_a_dismissed_suggestion_stops_its_family_and_a_yes_clears_it(manager, monkeypatch):
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
     settings.invalidate()
     calls = []
-    out = asyncio.run(sg.on_items(manager, [{"source": "mail", "item": FIRST}], model=_model([OFFER], calls)))
+    out = _arrive(manager, FIRST, _model([OFFER], calls))
     sid = out["sent"][0]
     assert manager.store.get_request(sid).status["from_items"] == [{"source": "mail", "item": FIRST}]
     assert asyncio.run(sg.decide(manager, sid, "no"))["state"] == "dismissed"
     assert notwanted.active(manager.store)[0]["origin"] == "suggestion dismissed"
-    again = asyncio.run(sg.on_items(manager, [{"source": "mail", "item": SECOND}], model=_model([OFFER], calls)))
-    assert again["outcome"] == "quiet" and len(calls) == 1            # not even looked at
+    again = _arrive(manager, SECOND, _model([OFFER], calls))
+    assert again["outcome"] == "quiet" and sg.arrivals(manager.store)[0]["outcome"] == "screened"
     # A suggestion he lets lapse marks it the same way; one he takes clears it.
     notwanted.clear(manager.store, mark_id=notwanted.active(manager.store)[0]["id"], by="test")
     third = {**SECOND, "key": "example-mail:m-3", "detail": "Kim Lo <kim@lomail.example>"}
-    out = asyncio.run(sg.on_items(manager, [{"source": "mail", "item": third}], model=_model([
+    out = _arrive(manager, third, _model([
         {**OFFER, "title": "Welcome Kim to the team", "text": "Kim joined the volunteer group; I will draft a welcome note.",
-         "task": "Draft a welcome note to Kim Lo and show it to me.", "refs": ["mail:example-mail:m-3"]}], calls)))
+         "task": "Draft a welcome note to Kim Lo and show it to me.", "refs": ["mail:example-mail:m-3"]}], calls))
     assert out["outcome"] == "sent", out
     sg.expire_old(manager.store, older_than=-1)
     assert notwanted.active(manager.store)[0]["origin"] == "suggestion expired"
     fourth = {**SECOND, "key": "example-mail:m-4", "gist": "One question: when do we start?"}
-    out = asyncio.run(sg.on_items(manager, [{"source": "mail", "item": fourth}],
-                                  model=_model([{**OFFER, "title": "Answer the start date", "text": "I will answer when you start.",
-                                                 "task": "Draft the start date answer.", "refs": ["mail:example-mail:m-4"]}], calls)))
+    out = _arrive(manager, fourth, _model([{**OFFER, "title": "Answer the start date",
+                                            "text": "I will answer when you start.",
+                                            "task": "Draft the start date answer.", "refs": ["mail:example-mail:m-4"]}],
+                                          calls))
     manager.execute = AsyncMock(return_value="")
     assert asyncio.run(sg.decide(manager, out["sent"][0], "yes"))["ok"]
     assert notwanted.active(manager.store) == []

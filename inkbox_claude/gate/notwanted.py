@@ -6,8 +6,8 @@ He wants the assistant to know from his silence on the first not to bother with 
 
 So when he skips, dismisses or lets lapse without acting a prepared action (prepare.record: declined or
 lapsed) or a suggested task that came from an item (suggestions.decide no, suggestions.expire_old), its
-task FAMILY is marked not wanted, and no further item of that family is prepared (prepare.handle) or
-suggested (suggestions.on_items). One ignored item is enough for its own family. This is narrower and
+task FAMILY is marked not wanted, and no further item of that family is prepared or carded (the filters of
+the one decision on arriving items, arrive.screen; a direct ask still comes through). One ignored item is enough for its own family. This is narrower and
 faster than the "kinds he waved off" rules (prepare.avoided: a source and kind left three times in 30
 days; suggestions.avoided_kinds), which stay as they are.
 

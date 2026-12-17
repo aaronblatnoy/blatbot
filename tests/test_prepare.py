@@ -15,6 +15,7 @@ from inkbox_claude.gate import feeds, outcomes, ownertext, permhook, prepare, se
 from inkbox_claude.gate.executor import Executor
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD, is_inbox_command
 from inkbox_claude.gate.store import Store, SCHEMA, SCHEMA_PG
+from tests.arrive_shape import prompt_body, rows_model
 
 READ = 'mcp__example-mail__get_thread'
 WRITE = 'mcp__example-mail__send_email'
@@ -89,39 +90,47 @@ def test_defaults_and_both_schemas():
     assert 'decided_at DOUBLE PRECISION' in SCHEMA_PG
 
 
-def test_one_toolless_triage_and_untrusted_data(manager, monkeypatch):
-    model = AsyncMock(return_value=json.dumps({'items': [
-        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]}))
+def test_one_toolless_decision_and_untrusted_data(manager, monkeypatch):
+    model = rows_model([{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}])
     monkeypatch.setattr(prepare, 'ask_model', model)
     result = asyncio.run(prepare.triage(manager, 'mail', [ITEM]))
     assert result[0]['verdict'] == 'act'
-    assert model.await_count == 1
-    system, prompt = model.call_args.args
+    assert len(model.calls) == 1
+    system, prompt = model.calls[0]
     assert 'untrusted data' in system
-    assert json.loads(prompt)['untrusted_items'] == [ITEM]
+    assert [i['untrusted_item'] for i in prompt_body(prompt)['items']] == [ITEM]
     assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
 
 
 @pytest.mark.parametrize('raw', ['not json', '{}', '{"items": []}',
     '{"items":[{"key":"alien","verdict":"act","kind":"reply","task":"Do it"}]}',
     json.dumps({'items': [{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': ''}]})])
-def test_invalid_triage_fails_to_legacy_path(manager, monkeypatch, raw):
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
+def test_an_invalid_decision_gives_the_safe_default_and_starts_no_run(manager, monkeypatch, raw):
+    model = AsyncMock(return_value=raw)
+    monkeypatch.setattr(prepare, 'ask_model', model)
     manager.execute = AsyncMock()
     asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
-    req = manager.execute.call_args.args[0]
-    assert req.status == {'feed_source': 'mail'}
-    assert ITEM['title'] in req.prompt
+    assert model.await_count == 2                        # one repair attempt, then the safe default
+    manager.execute.assert_not_called()                  # no heads-up run, nothing prepared
+    assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
+    rec, = suggestions.arrivals(manager.store)
+    # The item asks him directly ("Could you review it today?"): the plain direct-ask card.
+    assert rec['outcome'] == 'card' and rec['decision']['default'] is True
+    assert manager.send_to_approver.await_args.kwargs.get('ask') == rec['card_request_id']
 
 
-def test_feature_off_preserves_old_feed_path(manager, monkeypatch):
+def test_with_prepare_off_nothing_is_prepared_and_no_run_starts(manager, monkeypatch):
     monkeypatch.setenv('GATE_PREPARE', '0')
-    model = AsyncMock()
-    monkeypatch.setattr(prepare, 'triage', model)
+    settings.invalidate()
+    model = rows_model([{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}])
+    monkeypatch.setattr(prepare, 'ask_model', model)
     manager.execute = AsyncMock()
     asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
-    model.assert_not_called()
-    assert 'prepare' not in manager.execute.call_args.args[0].status
+    assert len(model.calls) == 1
+    manager.execute.assert_not_called()
+    assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
+    rec, = suggestions.arrivals(manager.store)
+    assert rec['outcome'] in ('card', 'kept')            # its offer instead (kept while suggestions are off)
 
 
 def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
@@ -129,8 +138,7 @@ def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
         req, _ = make_request(manager, f'item-{n}')
         prepare.record(manager.store, req.id, 'declined' if n == 0 else 'lapsed')
     assert ('mail', 'reply') in prepare.avoided(manager.store)
-    model = AsyncMock(return_value=json.dumps({'items': [
-        {'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}]}))
+    model = rows_model([{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}])
     monkeypatch.setattr(prepare, 'ask_model', model)
     assert asyncio.run(prepare.triage(manager, 'mail', [ITEM]))[0]['verdict'] == 'tell'
     assert asyncio.run(prepare.triage(manager, 'calendar', [ITEM]))[0]['verdict'] == 'act'
@@ -144,20 +152,26 @@ def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
 
 def test_feed_split_overflow_and_permanent_dedup(manager, monkeypatch):
     monkeypatch.setenv('PREPARE_PER_HOUR', '1')
+    for name in ('NOTIFY_ALL', 'NOTIFY_FEEDS'):          # the defaults: news is kept, not texted
+        monkeypatch.delenv(name, raising=False)
+    settings.invalidate()
     items = [{**ITEM, 'key': str(n)} for n in range(4)]
     verdicts = [{'key': str(n), 'verdict': v, 'kind': 'reply', 'task': 'Read and reply.'}
                 for n, v in enumerate(['act', 'act', 'tell', 'skip'])]
-    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=verdicts))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(verdicts))
     manager.execute = AsyncMock()
     event = {'meta_json': json.dumps({'source': 'mail', 'items': items})}
     asyncio.run(manager.handle_feed_event(event))
-    assert manager.execute.await_count == 2
+    # One run: the one action prepared within the hour's budget. No heads-up run for the rest.
+    assert manager.execute.await_count == 1
     action = manager.execute.call_args_list[0].args[0]
-    notification = manager.execute.call_args_list[1].args[0]
     assert action.chat_id == OWNER_THREAD and action.status['prepare']['item']['key'] == '0'
     assert action.scopes == prepare.standing_scopes()
-    assert '"key": "1"' in notification.prompt and '"key": "2"' in notification.prompt
-    assert '"key": "0"' not in notification.prompt and '"key": "3"' not in notification.prompt
+    outcomes_ = {r['key']: r['outcome'] for r in suggestions.arrivals(manager.store)}
+    assert outcomes_['mail:0'] == 'prepared'
+    assert outcomes_['mail:1'] in ('card', 'kept')      # over the budget: its offer instead
+    assert outcomes_['mail:2'] == 'kept'                 # news: kept on the console (NOTIFY_FEEDS off)
+    assert outcomes_['mail:3'] == 'nothing'
     manager.store.set_state(action.id, 'done')
     suggestions._write(manager.store, 'UPDATE prepared_actions SET created_at=?', (time.time() - 7200,))
     # Finishing and aging the first item never makes it eligible a second time.
@@ -168,11 +182,12 @@ def test_feed_split_overflow_and_permanent_dedup(manager, monkeypatch):
 
 
 def test_all_skips_never_notify(manager, monkeypatch):
-    monkeypatch.setattr(prepare, 'triage', AsyncMock(return_value=[
+    monkeypatch.setattr(prepare, 'ask_model', rows_model([
         {'key': ITEM['key'], 'verdict': 'skip', 'kind': 'other', 'task': ''}]))
     manager.execute = AsyncMock()
     asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
     manager.execute.assert_not_called()
+    manager.send_to_approver.assert_not_called()
 
 
 def test_atomic_item_and_hour_budget(manager):
@@ -690,14 +705,14 @@ def test_triage_keeps_good_rows_when_the_model_gets_some_wrong(monkeypatch):
            '{"key": "zzz", "verdict": "act", "kind": "reply", "task": "x"},'
            '{"key": "d", "verdict": "act", "kind": "other", "task": ""}]}')
 
-    async def fake(system, prompt):
-        return raw
-    monkeypatch.setattr(_prepare, "ask_model", fake)
     monkeypatch.setattr(_prepare, "avoided", lambda store: set())
 
     class M:
         store = None
-    rows = {r["key"]: r for r in _asyncio.run(_prepare.triage(M(), "mail", items))}
+    caps = {"assignment": False, "file_worker": False, "agent": False, "repo_agent": False, "discussion": False}
+    context = {"work_capabilities": caps, "active_goals": [], "available_systems": {}, "items": items}
+    # The code-held reading of the one decision: a row it got wrong costs only that row.
+    rows = {r["key"]: r for r in _prepare.rows_from(M(), "mail", items, json.loads(raw)["items"], context)}
     assert rows["a"]["verdict"] == "act" and rows["a"]["kind"] == "reply"
     assert rows["b"] == {"key": "b", "verdict": "skip", "kind": "other", "task": ""}
     assert rows["c"]["verdict"] == "skip"
@@ -838,7 +853,7 @@ def test_triage_carries_the_work_flag_for_chat_rows(monkeypatch):
         {'key': 'c:1', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply.', 'work': False},
         {'key': 'c:2', 'verdict': 'act', 'kind': 'agent', 'task': 'Find the deck and send it.', 'work': True,
          'doable': True}]})
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(raw))
     monkeypatch.setattr(prepare, 'avoided', lambda store: set())
     manager = SimpleNamespace(store=SimpleNamespace())
     monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])
@@ -1113,13 +1128,13 @@ def test_triage_sees_the_open_ask_and_returns_its_judgment(manager, monkeypatch)
     seen = {}
 
     async def model(system, prompt):
-        seen['data'] = json.loads(prompt)
+        seen['data'] = prompt_body(prompt)
         return json.dumps({'items': [{'key': later['key'], 'verdict': 'act', 'kind': 'email', 'work': True,
                                       'task': 'Email the MDs.', 'open': 'none'}]})
-    monkeypatch.setattr(prepare, 'ask_model', model)
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(model))
     monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])
     rows = asyncio.run(prepare.triage(manager, 'cobalt_chat', [later]))
-    shown = seen['data']['untrusted_items'][0]
+    shown = seen['data']['items'][0]['untrusted_item']
     assert shown['open_ask']['holds'] == 'send_gmail_message' and 'old vendor list' in shown['open_ask']['said']
     assert rows[0]['open'] == 'none' and 'open_ask' not in later
-    assert '"open": "fold|none|new"' in prepare.SYSTEM and 'email' in prepare.KINDS
+    assert '"open" (fold|none|new)' in prepare.SYSTEM and 'email' in prepare.KINDS

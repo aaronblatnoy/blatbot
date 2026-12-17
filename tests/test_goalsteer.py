@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from tests.arrive_shape import prompt_body, rows_model
+
 from inkbox_claude.gate import codework, goalbeat, goals, prepare, settings
 from inkbox_claude.gate.manager import GateSessionManager, OWNER_THREAD
 from inkbox_claude.gate.store import Store
@@ -56,10 +58,10 @@ def test_triage_links_an_item_to_a_goal_and_wakes_it(manager, monkeypatch):
     g = goal(manager)
     seen = {}
     async def fake(system, prompt):
-        seen['prompt'] = json.loads(prompt)
+        seen['prompt'] = prompt_body(prompt)
         return json.dumps({'items': [{'key': 'm:1', 'verdict': 'skip', 'kind': 'other', 'task': '', 'goal': g['id']},
                                      {'key': 'm:2', 'verdict': 'skip', 'kind': 'other', 'task': ''}]})
-    monkeypatch.setattr(prepare, 'ask_model', fake)
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(fake))
     items = [{'key': 'm:1', 'title': 'Club app: sign-in errors for new members', 'detail': 'Riley <riley@example.org>'},
              {'key': 'm:2', 'title': 'Weekly newsletter', 'detail': 'news@example.org'}]
     rows = asyncio.run(prepare.triage(manager, 'mail', items))
@@ -78,7 +80,7 @@ def test_casual_chat_stays_skip_even_near_a_goal(manager, monkeypatch):
     g = goal(manager)
     async def fake(system, prompt):
         return json.dumps({'items': [{'key': 'c:1', 'verdict': 'skip', 'kind': 'other', 'task': '', 'goal': g['id']}]})
-    monkeypatch.setattr(prepare, 'ask_model', fake)
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(fake))
     rows = asyncio.run(prepare.triage(manager, 'cobalt_chat', [{'key': 'c:1', 'title': 'Dana Whitfield: lol the app'}]))
     assert rows[0]['verdict'] == 'skip' and 'goal' not in rows[0]
 
@@ -86,7 +88,7 @@ def test_casual_chat_stays_skip_even_near_a_goal(manager, monkeypatch):
 def test_unknown_goal_ids_are_ignored(manager, monkeypatch):
     async def fake(system, prompt):
         return json.dumps({'items': [{'key': 'm:1', 'verdict': 'skip', 'kind': 'other', 'task': '', 'goal': 999}]})
-    monkeypatch.setattr(prepare, 'ask_model', fake)
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(fake))
     rows = asyncio.run(prepare.triage(manager, 'mail', [{'key': 'm:1', 'title': 'x'}]))
     assert rows[0]['verdict'] == 'skip' and 'goal' not in rows[0]
 

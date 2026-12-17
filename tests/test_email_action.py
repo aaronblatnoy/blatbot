@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude.gate import askcard, prepare, suggestions
+from tests.arrive_shape import rows_model
 from tests.test_prepare import check, manager  # noqa: F401
 
 REPLY = 'mcp__example-mail__send_email'
@@ -32,7 +33,7 @@ FOLLOW_ARGS = {'to': 'dana.lee@example.org', 'cc': 'team@example.org', 'subject'
 
 
 def triage_with(monkeypatch, rows, caps=CAPS):
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=json.dumps({'items': rows})))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(json.dumps({'items': rows})))
     monkeypatch.setattr(prepare, 'avoided', lambda store: set())
     monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: caps)
     monkeypatch.setattr(prepare, 'open_asks', lambda store, source: {})

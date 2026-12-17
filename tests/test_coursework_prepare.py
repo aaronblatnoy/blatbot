@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.arrive_shape import rows_model
+
 from inkbox_claude.gate import feeds, prepare
 from inkbox_claude.gate.store import Store
 
@@ -37,7 +39,7 @@ def triage(manager, monkeypatch, item, verdict='skip', kind='other', capabilitie
         monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: capabilities)
     model = AsyncMock(return_value=json.dumps({'items': [
         {'key': item['key'], 'verdict': verdict, 'kind': kind, 'task': 'Handle the concrete item.'}]}))
-    monkeypatch.setattr(prepare, 'ask_model', model)
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(model))
     return asyncio.run(prepare.triage(manager, 'coursework', [item]))[0]
 
 
@@ -166,8 +168,8 @@ def test_agent_prompt_uses_held_launch():
 
 def test_unavailable_agent_is_never_selected(triage_env, monkeypatch):
     monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: {**CAPABILITIES, 'agent': False})
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=json.dumps({'items': [
-        {'key': 'fictional-action', 'verdict': 'act', 'kind': 'agent', 'task': 'Research five companies.'}]})))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(AsyncMock(return_value=json.dumps({'items': [
+        {'key': 'fictional-action', 'verdict': 'act', 'kind': 'agent', 'task': 'Research five companies.'}]}))))
     # Availability alone suffices to reject this; no launcher is contacted.
     assert asyncio.run(prepare.triage(triage_env, 'cobalt_chat', [{'key': 'fictional-action'}]))[0]['verdict'] == 'tell'
 
@@ -179,8 +181,8 @@ def test_unavailable_agent_is_never_selected(triage_env, monkeypatch):
 ])
 def test_agent_cannot_use_an_unavailable_execution_mode(triage_env, monkeypatch, source, item, capabilities):
     monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: capabilities)
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=json.dumps({'items': [
-        {'key': 'fictional-action', 'verdict': 'act', 'kind': 'agent', 'task': 'Investigate the failure.'}]})))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(AsyncMock(return_value=json.dumps({'items': [
+        {'key': 'fictional-action', 'verdict': 'act', 'kind': 'agent', 'task': 'Investigate the failure.'}]}))))
     result = asyncio.run(prepare.triage(triage_env, source, [{'key': 'fictional-action', **item}]))
     assert result[0]['verdict'] == 'tell'
 
