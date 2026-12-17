@@ -7,8 +7,9 @@ stand between a person and an item they may read.
 released(store, value, readers) is True only when EVERY secret in the message is in an item that EVERY reader may
 read. Who may read an item is never decided here, only looked up through the rules that already decide it:
 
-  a saved text      shared with a role the reader holds now (store.texts_shared_with; a person's roles from
-                    store.trust_for, a group chat's from the roles it is bound to, as manager.shared_roles);
+  a kept text      a text the owner asked to keep word for word: its episode passes brainaccess.text_readable, the
+                    one rule for it, for the reader's memory groups (a role they hold now that it is shared with; a
+                    group chat's roles are the ones it is bound to);
   a message         its episode passes episodes.allowed for the reader's memory groups (graphmem.readable_groups,
                     the rule every live turn uses: a person's own chats and grants, a group's own conversation).
 
@@ -51,10 +52,9 @@ def values(value: Any) -> Optional[List[str]]:
 
 
 def reader(store: Any, chat: str, *, handles: Iterable[str] = (), is_group: Optional[bool] = None) -> Optional[Dict[str, Any]]:
-    """One recipient as a reader: their memory groups (graphmem.readable_groups) and the roles they hold now
-    (a group chat: the roles it is bound to). None when they cannot be placed."""
+    """One recipient as a reader: their memory groups (graphmem.readable_groups: their chats and grants, and the roles
+    they hold now; a group chat: its own conversation and the roles it is bound to). None when they cannot be placed."""
     from . import chatroles, graphmem, knowledge
-    from .store import role_names
     chat = str(chat or "").strip()
     handles = [str(h) for h in handles if str(h or "").strip()]
     if not chat and not handles:
@@ -66,28 +66,24 @@ def reader(store: Any, chat: str, *, handles: Iterable[str] = (), is_group: Opti
         else:
             group = bool(is_group)
         if group:
-            c = chatroles.norm_chat(chat)
-            roles = sorted(r for r, rows in store.role_chat_bindings().items()
-                           if c and any(chatroles.norm_chat(b.get("chat")) == c for b in rows))
-            return {"groups": [graphmem.group_for(chat)], "roles": roles}
+            return {"groups": [graphmem.group_for(chat)] + graphmem.chat_role_keys(store, chat)}
         own = chat or handles[0]
         if own.lower().startswith("tg:") and own[3:].isdigit():
             handles.append("telegram:" + own[3:])
         handles = list(dict.fromkeys([own] + handles))
-        groups = graphmem.readable_groups(store, own, is_approver=False, is_group=False, handles=handles)
-        roles = role_names(store.trust_for(handles).get("role"))
-        return {"groups": groups, "roles": roles}
+        return {"groups": graphmem.readable_groups(store, own, is_approver=False, is_group=False, handles=handles)}
     except Exception as exc:  # noqa: BLE001 - a reader the gate cannot place reads nothing
         logger.info("[secretreaders] reader unresolved: %s: %s", type(exc).__name__, exc)
         return None
 
 
 def _text_readable(store: Any, value: str, readers: List[Dict[str, Any]]) -> bool:
-    shares = store.text_shares()
+    """A live kept text holds the value and every reader may read its episode (brainaccess.text_readable)."""
+    from . import brainaccess, episodes
     for row in store.list_texts():
         if value in row["text"]:
-            roles = set(shares.get(row["id"]) or [])
-            if roles and all(roles & set(r.get("roles") or []) for r in readers):
+            name = episodes.text_name(row["id"])
+            if all(r.get("groups") is not None and brainaccess.text_readable(name, r.get("groups")) for r in readers):
                 return True
     return False
 
