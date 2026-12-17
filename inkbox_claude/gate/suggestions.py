@@ -925,12 +925,80 @@ def same_organization(source: str, item: Dict[str, Any]) -> bool:
         return False
 
 
+MEMORY_LOOKUP_S = 2.0       # one memory-graph lookup of a sender may take this long; past it, not known either way
+
+
+def graph_name(store: Any, source: str, item: Dict[str, Any]) -> str:
+    """The sender's name as the memory graph would hold it, or "" when there is none to look up: a mail item's
+    display name (else the people records' name for its address), never an address alone and never an automatic
+    sender; a chat item's one sender. Other sources have no sender to look up."""
+    from email.utils import parseaddr
+    from . import peopleindex, prepare
+    if source in prepare.MAIL_SOURCES:
+        name, addr = parseaddr(str(item.get("detail") or item.get("from") or item.get("sender") or ""))
+        if addr and peopleindex.is_automated_email(addr):
+            return ""
+        if "@" in name:
+            name = ""
+        name = name or known_as(store, item).get("name") or ""
+    elif source in prepare.CHAT_SOURCES:
+        name = prepare.item_who(item, source)
+        if name == "An update" or " and " in name:
+            return ""
+    else:
+        return ""
+    return " ".join(ownertext.scrub(name, ids=False).split())
+
+
+def graph_count(store: Any, name: str) -> int:
+    """How many facts the long-term memory graph holds on the entity named `name` (equal ignoring case), read the
+    way the console's graph search reads it (console/routes.get_memory_graph_search: console.memgraph.search, its
+    names as console.api.graph_names draws them). 0 when no result has that name. Raises when there is no graph or
+    it does not answer."""
+    from ..console import api, memgraph
+    if not memgraph.available():
+        raise memgraph.GraphError("no graph")
+    view = memgraph.search(name)
+    try:
+        view = api.graph_names(store, view)
+    except Exception:  # noqa: BLE001 - the names as the graph holds them
+        pass
+    want = " ".join(str(name or "").split()).casefold()
+    for r in view.get("results") or []:
+        if " ".join(str(r.get("name") or "").split()).casefold() == want:
+            return int(r.get("facts") or 0)
+    return 0
+
+
+async def memory_counts(store: Any, source: str, items: List[Dict[str, Any]]) -> Dict[str, int]:
+    """The memory graph's fact count on each item's sender, keyed by the item's key, the lookups made concurrently
+    (one per distinct name, each within MEMORY_LOOKUP_S). An item whose sender has no name, or whose lookup failed or
+    ran out of time, has no entry: not known either way, never 0."""
+    names: Dict[str, str] = {}
+    for it in items:
+        try:
+            names[str(it.get("key"))] = graph_name(store, source, it)
+        except Exception:  # noqa: BLE001
+            names[str(it.get("key"))] = ""
+    unique = sorted({n for n in names.values() if len(n) >= 2})
+
+    async def one(name: str) -> Tuple[str, Optional[int]]:
+        try:
+            return name, int(await asyncio.wait_for(asyncio.to_thread(graph_count, store, name), MEMORY_LOOKUP_S))
+        except Exception as exc:  # noqa: BLE001 - the graph is optional
+            logger.info("[suggestions] the memory graph gave no count for a sender (%s)", type(exc).__name__)
+            return name, None
+    got = dict(await asyncio.gather(*[one(n) for n in unique])) if unique else {}
+    return {k: got[n] for k, n in names.items() if n and got.get(n) is not None}
+
+
 def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdict: Optional[Dict[str, Any]] = None,
-               content: str = "") -> Dict[str, Any]:
+               content: str = "", memory_facts: Optional[int] = None) -> Dict[str, Any]:
     """One arriving item as the facts the suggestion step reads: where it came from, who sent it and who they are
     to him, when, its subject, what it says (its content's opening, else what the item carries), whether it asks
-    him for something directly, any deadline in it, the triage's reading of it when there is one, and whether the
-    sender is in his own organization (same_organization)."""
+    him for something directly, any deadline in it, the triage's reading of it when there is one, whether the
+    sender is in his own organization (same_organization), and, when it was looked up (memory_counts), how many
+    facts the memory graph holds on the sender (memory_facts; absent means not known either way)."""
     from . import prepare
     known = known_as(store, item)
     subject = ownertext.one_line(ownertext.scrub(str(item.get("subject") or item.get("title") or "")), 200)
@@ -956,7 +1024,8 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
             "who_they_are": known.get("note") or known.get("role") or "",
             "when": str(item.get("when") or item.get("due") or ""), "subject": subject, "says": says,
             "asks_owner_directly": bool(direct), "deadline": due.group(0) if due else str(item.get("due") or ""),
-            "reading": reading, "same_organization": same_organization(source, item)}
+            "reading": reading, "same_organization": same_organization(source, item),
+            **({"memory_facts": int(memory_facts)} if memory_facts is not None else {})}
 
 
 def _mail_account(server: str) -> str:

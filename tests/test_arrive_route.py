@@ -301,7 +301,7 @@ def test_a_public_mail_provider_is_never_an_organization(tmp_path, monkeypatch):
     m, _ = _manager(tmp_path, monkeypatch)
     facts = _org_facts(m, monkeypatch, f"pat@{PUBLIC}", mailbox=f"sam@{PUBLIC}", own={PUBLIC})
     assert facts["same_organization"] is False
-    names, _ = arrive.hints_for(facts)
+    names, _ = arrive.hints_for({**facts, "memory_facts": 0})
     assert "same_organization" not in names and "unknown_sender" in names
 
 
@@ -309,7 +309,7 @@ def test_another_company_is_an_unknown_sender_as_today(tmp_path, monkeypatch):
     m, _ = _manager(tmp_path, monkeypatch)
     facts = _org_facts(m, monkeypatch, "pat@globex-supply.example")
     assert facts["same_organization"] is False
-    names, _ = arrive.hints_for(facts)
+    names, _ = arrive.hints_for({**facts, "memory_facts": 1})
     assert "unknown_sender" in names and "same_organization" not in names
 
 
@@ -324,12 +324,14 @@ def test_an_unreadable_mailbox_is_not_the_same_organization(tmp_path, monkeypatc
     assert _org_facts(m, monkeypatch, "pat@acmewidgets.example", mailbox="")["same_organization"] is False
 
 
-def test_an_event_written_before_the_fact_reads_as_it_always_did():
-    old = {k: v for k, v in NEWS_FACTS.items() if k != "same_organization"}
-    assert "same_organization" not in old
+def test_an_event_written_before_these_facts_says_nothing_about_who_the_sender_is():
+    # No same_organization and no memory_facts: neither hint comes from the graph, and unknown_sender is never
+    # given on the strength of a missing number. A sender in his people records is still known_sender.
+    old = {k: v for k, v in NEWS_FACTS.items() if k not in ("same_organization", "memory_facts")}
     names, lines = arrive.hints_for(old)
-    assert "unknown_sender" in names and "same_organization" not in names
+    assert not {"unknown_sender", "known_sender", "same_organization"} & set(names)
     assert arrive.hints_for({**old, "same_organization": False}) == (names, lines)
+    assert "known_sender" in arrive.hints_for({**old, "who_they_are": "his landlord"})[0]
 
 
 def test_the_stored_decision_lists_the_organization_hint(tmp_path, monkeypatch):
@@ -339,3 +341,139 @@ def test_the_stored_decision_lists_the_organization_hint(tmp_path, monkeypatch):
     stored = _recorded(m)[sg.item_key("mail", NEWS)]["decision"]["route"]
     assert "same_organization" in stored["hints"] and "unknown_sender" not in stored["hints"]
     assert stored["route"] == "ignore" and stored["p"] == 0.1
+
+
+# -- who the sender is, from the memory graph (suggestions.memory_counts) ------------------------------------------
+
+class Graph:
+    """A stub of the console's graph search (console.memgraph.search): results by name, or an exception, or a delay."""
+
+    def __init__(self, results=None, error=None, delay=0.0):
+        self.results, self.error, self.delay, self.asked = results or [], error, delay, []
+
+    def __call__(self, q, limit=8):
+        import time
+        self.asked.append(q)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return {"results": [dict(r) for r in self.results]}
+
+
+def _graph(monkeypatch, graph):
+    from inkbox_claude.console import memgraph
+    monkeypatch.setattr(memgraph, "available", lambda: True)
+    monkeypatch.setattr(memgraph, "search", graph)
+    return graph
+
+
+SENDER = {"key": "box-server:m-12", "title": "Thursday", "when": "", "detail": "Rowan Hale <rowan@globex-supply.example>"}
+
+
+def _counted(m, item=SENDER, source="mail"):
+    counts = asyncio.run(sg.memory_counts(m.store, source, [item]))
+    facts = sg.item_facts(m.store, source, item, ref=sg.item_key(source, item), content="Hi Sam, see you Thursday.",
+                          memory_facts=counts.get(item["key"]))
+    return counts, facts
+
+
+def test_a_sender_the_graph_knows_well_is_known(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    _graph(monkeypatch, Graph([{"id": "n1", "name": "Rowan Hale", "facts": 40, "type": "person"}]))
+    counts, facts = _counted(m)
+    assert facts["memory_facts"] == 40
+    assert "Rowan" not in json.dumps({k: v for k, v in facts.items() if k not in ("from", "says")})
+    names, lines = arrive.hints_for(facts)
+    assert "known_sender" in names and "unknown_sender" not in names
+    assert "The sender is someone he already has a history with." in lines
+    assert not any("40" in x for x in lines)
+
+
+def test_a_sender_the_graph_barely_knows_and_no_record_is_unknown(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    _graph(monkeypatch, Graph([{"id": "n1", "name": "Rowan Hale", "facts": 2}]))
+    _, facts = _counted(m)
+    names, _ = arrive.hints_for(facts)
+    assert facts["memory_facts"] == 2 and "unknown_sender" in names and "known_sender" not in names
+    # The same sender in his own organization is not a stranger.
+    assert "unknown_sender" not in arrive.hints_for({**facts, "same_organization": True})[0]
+
+
+def test_a_sender_between_the_bars_gets_neither_hint(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    _graph(monkeypatch, Graph([{"id": "n1", "name": "Rowan Hale", "facts": 5}]))
+    _, facts = _counted(m)
+    names, _ = arrive.hints_for(facts)
+    assert facts["memory_facts"] == 5 and not {"known_sender", "unknown_sender"} & set(names)
+
+
+@pytest.mark.parametrize("graph", [Graph(error=RuntimeError("down")), Graph(delay=0.5)])
+def test_a_graph_that_fails_or_is_slow_gives_no_count_and_neither_hint(tmp_path, monkeypatch, graph):
+    m, _ = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(sg, "MEMORY_LOOKUP_S", 0.05)
+    _graph(monkeypatch, graph)
+    counts, facts = _counted(m)
+    assert counts == {} and "memory_facts" not in facts
+    assert not {"known_sender", "unknown_sender"} & set(arrive.hints_for(facts)[0])
+
+
+def test_no_graph_configured_gives_no_count(tmp_path, monkeypatch):
+    from inkbox_claude.console import memgraph
+    m, _ = _manager(tmp_path, monkeypatch)
+    monkeypatch.setattr(memgraph, "available", lambda: False)
+    counts, facts = _counted(m)
+    assert counts == {} and "memory_facts" not in facts
+
+
+def test_the_name_must_match_whole_ignoring_case(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    _graph(monkeypatch, Graph([{"id": "n1", "name": "Rowan Hale Jr", "facts": 90},
+                               {"id": "n2", "name": "rowan  HALE", "facts": 33}]))
+    assert _counted(m)[1]["memory_facts"] == 33
+    _graph(monkeypatch, Graph([{"id": "n1", "name": "Rowan Hale Jr", "facts": 90}]))
+    assert _counted(m)[1]["memory_facts"] == 0
+
+
+def test_no_lookup_without_a_person_name(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    graph = _graph(monkeypatch, Graph([{"id": "n1", "name": "Noreply", "facts": 50}]))
+    bare = {**SENDER, "detail": "orders@globex-supply.example"}
+    robot = {**SENDER, "detail": "Globex <noreply@globex-supply.example>"}
+    counts = asyncio.run(sg.memory_counts(m.store, "mail", [bare, robot]))
+    assert counts == {} and graph.asked == []
+    assert asyncio.run(sg.memory_counts(m.store, "calendar", [SENDER])) == {} and graph.asked == []
+
+
+def test_lookups_for_a_batch_run_together(tmp_path, monkeypatch):
+    import time
+    m, _ = _manager(tmp_path, monkeypatch)
+    _graph(monkeypatch, Graph([], delay=0.3))
+    items = [{**SENDER, "key": f"box-server:m-{i}", "detail": f"Person {chr(65 + i)} <p{i}@globex-supply.example>"}
+             for i in range(5)]
+    start = time.monotonic()
+    counts = asyncio.run(sg.memory_counts(m.store, "mail", items))
+    assert time.monotonic() - start < 1.2 and set(counts.values()) == {0}
+
+
+def test_the_known_bar_is_a_setting(monkeypatch):
+    facts = {**NEWS_FACTS, "from": "Rowan Hale", "memory_facts": 12}
+    assert "known_sender" in arrive.hints_for(facts)[0]
+    monkeypatch.setenv("ARRIVE_KNOWN_FACTS", "20")
+    settings.invalidate()
+    assert "known_sender" not in arrive.hints_for(facts)[0]
+    assert "known_sender" in arrive.hints_for({**facts, "memory_facts": 20})[0]
+
+
+def test_the_stored_decision_keeps_the_memory_count(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = {**NEWS_FACTS, "from": "Rowan Hale", "memory_facts": 2}
+    _handle(m, [NEWS], Model(answer([])), Jev(0.05), {NEWS_KEY: facts})
+    stored = _recorded(m)[sg.item_key("mail", NEWS)]["decision"]["route"]
+    assert stored["memory_facts"] == 2 and "unknown_sender" in stored["hints"]
+
+
+def test_the_count_is_not_sent_to_jev():
+    jev = Jev(0.7)
+    _route({**ASK_FACTS, "memory_facts": 77}, jev)
+    assert "77" not in json.dumps(jev.calls[0][0])

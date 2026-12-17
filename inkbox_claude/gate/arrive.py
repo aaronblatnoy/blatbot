@@ -246,6 +246,7 @@ def _default(e: Dict[str, Any], why: str) -> Dict[str, Any]:
 # later step can compare them with what he did with the item.
 
 ROUTES = ("ignore", "suggested")
+UNKNOWN_FACTS_UNDER = 3     # under this many memory-graph facts (and not in his records or organization): a stranger
 JEV_TIMEOUT_S = 10.0
 _WITHHELD_WHY = "its facts may concern patient information, so they are not sent to Jev"
 
@@ -337,13 +338,18 @@ def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     elif named and _ASKS_SOMETHING.search(says):
         # A chat line (or mail) that names him and asks for something: the same hint, from the facts at hand.
         hint("asks_specific", "It names him and asks for something.")
+    # Who the sender is to him: the people records, else the memory graph's count of facts on them (memory_facts,
+    # absent when it was not looked up or could not be: then nothing is said either way from the graph).
+    count = facts.get("memory_facts")
+    count = count if isinstance(count, int) and not isinstance(count, bool) else None
     if known:
         hint("known_sender", f"The sender{f', {who},' if who else ''} is someone he knows: {known}.")
+    elif count is not None and count >= _known_facts():
+        hint("known_sender", "The sender is someone he already has a history with.")
     if facts.get("same_organization") is True:
         hint("same_organization", "The sender is in his own organization.")
-    elif not known and who and not chat:
-        # An event written before items carried same_organization reads as it always did.
-        hint("unknown_sender", "The sender is not in his people records.")
+    if not known and count is not None and count < UNKNOWN_FACTS_UNDER and facts.get("same_organization") is not True:
+        hint("unknown_sender", "The sender is new to him.")
     if _automated_sender(who) or _BULK_WORDS.search(text):
         hint("broadcast", "It reads as mail sent to a list: a newsletter, a digest, a promotion or an automatic sender.")
     if _NOTICE_WORDS.search(text):
@@ -399,6 +405,13 @@ async def ask_jev(state: Dict[str, Any], question: Dict[str, Any]) -> float:
         raise JevFailed(f"{type(exc).__name__}") from exc
 
 
+def _known_facts() -> int:
+    try:
+        return int(_settings.get("ARRIVE_KNOWN_FACTS"))
+    except Exception:  # noqa: BLE001
+        return 10
+
+
 def _bar() -> float:
     try:
         return float(_settings.get("ARRIVE_SUGGEST_BAR"))
@@ -417,6 +430,8 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
     bar = _bar()
     out: Dict[str, Any] = {"route": "suggested", "p": None, "why": "", "by": "default", "hints": names,
                            "hint_lines": lines, "bar": bar}
+    if "memory_facts" in facts:
+        out["memory_facts"] = facts["memory_facts"]
     if not _settings.get("ARRIVE_JEV"):
         return {**out, "why": "the Jev step is off"}
     if not facts:
@@ -461,6 +476,9 @@ async def route_preview(store: Any, source: str, items: List[Dict[str, Any]], *,
     items = prepare.bursts(source, [dict(it) for it in items if isinstance(it, dict) and it.get("key") is not None])
     built: Dict[str, Dict[str, Any]] = {}
     read = content or suggestions.read_content
+    missing = [it for it in items if not (isinstance((facts or {}).get(str(it.get("key"))), dict)
+                                          and (facts or {}).get(str(it.get("key"))))]
+    counts = await suggestions.memory_counts(store, source, missing) if missing else {}
     for i, it in enumerate(items):
         key = str(it.get("key"))
         given = (facts or {}).get(key)
@@ -473,7 +491,8 @@ async def route_preview(store: Any, source: str, items: List[Dict[str, Any]], *,
                 body = await asyncio.wait_for(read(source, it), suggestions.CONTENT_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001
                 logger.info("[arrive] preview: content could not be read (%s)", type(exc).__name__)
-        built[key] = suggestions.item_facts(store, source, it, ref=suggestions.item_key(source, it), content=body)
+        built[key] = suggestions.item_facts(store, source, it, ref=suggestions.item_key(source, it), content=body,
+                                            memory_facts=counts.get(key))
     got = await routes(items, built, jev=jev)
     return [{"source": source, "key": str(it.get("key")), "facts": built[str(it.get("key"))],
              **got[str(it.get("key"))]} for it in items]
@@ -645,7 +664,7 @@ def record(store: Any, ref: str, source: str, outcome: str, why: str, d: Optiona
         keep["default"] = bool(d.get("default"))
         if isinstance(d.get("route"), dict):
             # The ignore-or-suggested judgment beside the decision: the hints given, Jev's p, the bar, the route.
-            keep["route"] = {k: d["route"].get(k) for k in ("route", "p", "bar", "hints", "by", "why", "floor")
+            keep["route"] = {k: d["route"].get(k) for k in ("route", "p", "bar", "hints", "memory_facts", "by", "why", "floor")
                              if k in d["route"]}
     try:
         suggestions._write(store, "UPDATE suggestion_items SET source=?, outcome=?, why=?, decision_json=?, "

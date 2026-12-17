@@ -117,6 +117,10 @@ KNOBS: List[Dict[str, Any]] = [
      "group": "Speaking", "label": "How sure Jev must be to pass an item on",
      "help": "An arriving item whose chance of being worth offering is at or over this goes on to the one "
              "decision; under it, it is recorded as nothing. A failed judgment always passes it on."},
+    {"name": "ARRIVE_KNOWN_FACTS", "kind": "number", "default": 10, "min": 1, "max": 1000, "step": 1,
+     "group": "Speaking", "label": "Facts in memory that make a sender someone I know",
+     "help": "A sender the memory graph holds at least this many facts on is told to Jev as someone you already "
+             "have a history with, even when they are not in your people records."},
     {"name": "GATE_DRAFT_ON_HOLD", "kind": "bool", "default": False, "group": "Speaking",
      "label": "Save every held email to my drafts",
      "help": "When an email waits for your yes it is also saved to your mail drafts before its card "
@@ -385,6 +389,7 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_PREPARE": {"short": "Prepared actions", "aliases": ["prepare"]},
     "ARRIVE_JEV": {"short": "Jev sorting of arriving items", "aliases": ["arrive jev", "jev sorting"]},
     "ARRIVE_SUGGEST_BAR": {"short": "Jev bar for arriving items", "aliases": ["suggest bar"]},
+    "ARRIVE_KNOWN_FACTS": {"short": "Facts that make a sender known", "aliases": ["known facts"]},
     "GATE_DRAFT_ON_HOLD": {"short": "Drafts of held emails", "aliases": ["draft on hold", "auto drafts"]},
     "GATE_LEARN": {"short": "Learning from corrections", "aliases": ["learning"]},
     "UPDATES_CHANNEL": {"words": dict(_CHANNELS), "aliases": ["updates channel", "updates", "notifications"]},

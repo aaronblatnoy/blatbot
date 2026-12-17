@@ -306,6 +306,11 @@ async def arriving_items(store: Any, source: str, items: List[Dict[str, Any]], *
     merged = prepare.bursts(source, [dict(it) for it in items if isinstance(it, dict) and it.get("key") is not None])
     refs = {str(it.get("key")): suggestions.item_key(source, it) for it in merged}
     before = _claimed_before(store, list(refs.values()))
+    try:
+        counts = await suggestions.memory_counts(store, source, [it for it in merged if refs[str(it.get("key"))] not in before])
+    except Exception as exc:  # noqa: BLE001 - the graph is optional
+        logger.info("[eventfacts] %s: no memory counts (%s)", source, type(exc).__name__)
+        counts = {}
     out: Dict[str, Dict[str, Any]] = {}
     reads = 0
     for it in merged:
@@ -320,7 +325,8 @@ async def arriving_items(store: Any, source: str, items: List[Dict[str, Any]], *
                 logger.info("[eventfacts] %s: its content could not be read (%s)", source, type(exc).__name__)
                 body = ""
         try:
-            out[key] = suggestions.item_facts(store, source, it, ref=ref, content=body or "")
+            out[key] = suggestions.item_facts(store, source, it, ref=ref, content=body or "",
+                                              memory_facts=counts.get(key))
         except Exception as exc:  # noqa: BLE001 - the deciding step builds this one on pickup
             logger.warning("[eventfacts] %s: the facts of %s could not be built (%s)", source, ref,
                            type(exc).__name__)
