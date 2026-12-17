@@ -242,6 +242,28 @@ def _title_for_sentence(title: str) -> str:
     return (title or "").rstrip(".!?:;,")
 
 
+def _result_header(title: str, result: str) -> str:
+    """A schedule's result notice header: always the schedule's name, then what it found ("Price watch: The price
+    dropped to $9"). For this header the 10-word maximum of the header rule does not apply; it is capped at the card
+    templates' HEADLINE_MAX characters instead, by shortening the result part on a word boundary, never the name.
+    A name that alone passes the cap stays whole as the header, and the result is the first line of the body (the
+    caller's body already opens with it). The whole result stays in the body whenever the header shortens it."""
+    from .cardtemplates import HEADLINE_MAX
+    name = " ".join(str(title or "").split())
+    first = re.split(r"(?<=[.!?])\s+", " ".join(str(result or "").split()))[0].rstrip(".!")
+    if not first or len(name) + 2 >= HEADLINE_MAX:
+        return name
+    room = HEADLINE_MAX - len(name) - 2
+    if len(first) > room:
+        words = first[:room + 1].split(" ")
+        words = words[:-1] if len(first) > room and not first[room:room + 1].isspace() else words
+        while words and (words[-1].casefold().strip(",;:") in {"a", "an", "the", "to", "of", "for", "with", "from",
+                                                               "in", "on", "at", "by", "and", "or"} or not words[-1]):
+            words.pop()
+        first = " ".join(words).rstrip(",;:")
+    return f"{name}: {first}" if first else name
+
+
 def _ot():
     """ownertext, imported late (it is a leaf module, but schedules is imported early)."""
     from . import ownertext
@@ -1380,7 +1402,8 @@ class ScheduleService:
             facts = []
             if schedule.cadence_kind != "once" and next_run is not None:
                 facts.append(("Next check", _shown(next_run, schedule.timezone)))
-            return ownertext.compose("timer", title, body=_sentence(result_line or self._shown_text(run)),
+            body = _sentence(result_line or self._shown_text(run))
+            return ownertext.compose("timer", _result_header(title, body), body=body, checked=True,
                                      tail="\n".join(f"{k}: {v}" for k, v in facts))
         if outcome == "incomplete" and not run.get("denied"):
             return ownertext.compose("failed", f"{title} could not finish",
@@ -1424,4 +1447,5 @@ class ScheduleService:
             if schedule.consecutive_failures == 2:
                 tail += "\nOne more miss and I will pause it."
             return ownertext.compose("failed", f"{title} could not finish", body=_sentence(reason), tail=tail)
-        return ownertext.compose("timer", title, body=_sentence(result_line))
+        return ownertext.compose("timer", _result_header(title, _sentence(result_line)), body=_sentence(result_line),
+                                 checked=True)

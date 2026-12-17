@@ -4797,6 +4797,12 @@ class GateSessionManager:
         sends only those pieces: the rest of card `ask`'s words, right under it on Telegram
         (`follow_reply_to`: the card's message id), as askcard._send_more_follow does on More."""
         text = ownertext.strip_ids(text)
+        if not ask and follow_on is None:
+            # The header rule (gate/cardrules.py) for anything with a bold header that did not come through
+            # ownertext.compose or a card: rebuilt from the text's own words when it breaks the rule, logged.
+            from . import cardrules
+            text = cardrules.fix_text_header(text, kind="reply" if kind == "reply" else "",
+                                             where=f"{kind} to the owner")
         if failure is not None:
             failure = self.store.get_request(failure.id) or failure
             buttons = wording.failure_buttons(failure.id, failure.status or {})

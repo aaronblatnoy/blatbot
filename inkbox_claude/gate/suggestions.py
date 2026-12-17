@@ -67,8 +67,9 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import ownertext
+from . import cardrules, ownertext
 from . import settings as _settings
+from .cardrules import PLAN_MAX, PLAN_MIN, PLAN_STEP_MAX
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,7 @@ OFFER_FIELDS: Dict[str, Dict[str, Any]] = {
     "kind": {"type": "string", "enum": KINDS},
     "title": {"type": "string", "max": 90},
     "would_do": {"type": "string", "max": 600, "filled": True},
+    "plan": {"type": "plan", "min": PLAN_MIN, "most": PLAN_MAX, "max": PLAN_STEP_MAX},
     "task": {"type": "string", "max": 2000},
     "why_now": {"type": "string", "max": 300},
     "needs": {"type": "string", "enum": NEEDS},
@@ -179,15 +181,28 @@ OFFER_GUIDE = (
     "event coming up), deadline (something due soon), followup (a due follow-up or loose end he set), fix (a "
     "schedule or setup of his that keeps failing), info (for his information), retry (a RETRY CANDIDATE), "
     "other. When someone asked for work you can do, the kind is work, not reply.\n"
-    "title: the action named in plain words, the headline of its card: a verb, what it acts on, and the "
-    "person or event when there is one, e.g. 'Prep for your 2pm with Dana' or 'Pull the vendor list Sam "
-    "asked for'. At most 60 characters, no period.\n"
+    "title: the action named in plain words, the headline of its card, 4 to 10 words: a verb, what it acts on, "
+    "and the person or event when there is one, e.g. 'Prep for your 2pm with Dana' or 'Pull the Q3 vendor "
+    "list for Sam Ortiz'. Never only a name, a system or file name, a bare noun ('Vendor call') or a label ('Feed: "
+    "mail'). At most 60 characters, no period.\n"
     f"would_do: what you would do, to {_OWNER_FIRST}, one or two short sentences, first person, plain, naming "
     "who asked and what they asked when someone did; no question mark at the end, no greeting, no markdown, "
-    "no em dashes. Use the relative time already on that item in the context.\n"
+    "no em dashes. Use the relative time already on that item in the context. It is the one-line summary; "
+    "the card shows the plan instead.\n"
+    f"plan: the exact steps you will take if he says yes, {PLAN_MIN} to {PLAN_MAX} of them, each at most "
+    f"{PLAN_STEP_MAX} characters, in order. Each step starts with a verb and names the concrete thing: what is "
+    "read or looked up and where (which mailbox, system or file), what is made (how many, of what, in what "
+    "form), who it is for, and where the result goes. The last step says how it ends for him; when the work "
+    "ends in a send, a post or a merge, it says nothing goes out without his approval. No step repeats the "
+    "title, uses a vague verb with no object ('look into it', 'handle the request'), or asks a question. "
+    "Good: ['Read Sam Ortiz\'s email of Tuesday in your work mailbox', 'Pull the Q3 vendor list from the "
+    "shared Vendors sheet', 'Draft the reply to Sam with both files attached; you approve before it sends']. "
+    "Good: ['Look up your 2pm with Dana Lee on your work calendar', 'Read your last 5 emails with Dana and "
+    "the Harbor deal notes', 'Write a one-page prep with 3 open questions and send it to you here']. "
+    "Bad: ['Look into it', 'Pull the Q3 vendor list for Sam Ortiz' (only the title again), 'Should I email Sam?'].\n"
     f"task: the instruction you would run if he says yes, written as {_OWNER_FIRST} asking you, complete "
-    f"enough to run on its own, ending with the result sent to {_OWNER_FIRST}. Drafts are shown to him, "
-    "never sent.\n"
+    f"enough to run on its own, covering every step of the plan, ending with the result sent to "
+    f"{_OWNER_FIRST}. Drafts are shown to him, never sent.\n"
     "why_now: one short line on why now.\n"
     "needs: yes when his yes alone can run it, words when it needs his words first.\n"
     "deadline: the date or deadline in it, '' when none.\n"
@@ -810,6 +825,18 @@ def _first_sentence(text: str, limit: int = 200) -> str:
     return ownertext.one_line(m.group(1) if m else one, limit)
 
 
+def _reply_gist(reply: str, who: str) -> str:
+    """What a reply would say, without its own "Reply to <who>" opening (the step already names who), led by how it
+    joins the step: " about the batches" or ": the signed NDA is attached"."""
+    gist = re.sub(r"^(?:draft\s+)?(?:a\s+|the\s+)?(?:reply|respond|answer|write back)(?:\s+to)?\s*", "", reply.strip(),
+                  flags=re.I)
+    for name in ([who, who.split()[0]] if who.strip() else []):
+        gist = re.sub(r"^" + re.escape(name) + r"\b[\s,:]*", "", gist, flags=re.I)
+    if not gist:
+        return ""
+    return (" " if re.match(r"(?:about|on|with|re|regarding|that|to say)\b", gist, re.I) else ": ") + gist
+
+
 def plain_offer(e: Dict[str, Any]) -> Dict[str, Any]:
     """The card for an item that asks him directly when the step offered nothing for it: who asked, what they
     asked, and Yes for the obvious next step when the assistant can take it (the triage's reading names the work
@@ -821,18 +848,28 @@ def plain_offer(e: Dict[str, Any]) -> Dict[str, Any]:
     work = ownertext.one_line(str(v.get("action") or ""), 200).rstrip(".")
     reply = ownertext.one_line(str(v.get("task") or ""), 300).rstrip(".")
     where = f"{f.get('source') or 'a source'}" + (f", subject: {f['subject']}" if f.get("subject") else "")
+    from .askcard import _surface_of
+    surface = _surface_of(str(f.get("source") or "")) or "message"
+    read = cardrules.step(f"Read {who}'s {surface}" + (f" \"{f['subject']}\"" if f.get("subject") else "") +
+                          " again for exactly what it asks")
     if work:
         offer = {"kind": "work", "title": work[:60].rstrip(" ,;:"),
                  "would_do": f"{who} asked: {asked} I would do the work and show it to you first.",
                  "task": (f"{work}. {who} asked for it ({where}): \"{asked}\". Do the work and show the result to "
-                          f"{_OWNER_FIRST}; send nothing to anyone and change nothing outside.")}
+                          f"{_OWNER_FIRST}; send nothing to anyone and change nothing outside."),
+                 "plan": [read, cardrules.step(f"{work}, from what {who} sent"),
+                          cardrules.step(f"Show you the result here; nothing goes to {who} without your yes")]}
     elif reply:
         offer = {"kind": "reply", "title": f"Draft the reply to {who}"[:60],
                  "would_do": f"{who} asked: {asked} I would draft the reply for you to read.",
                  "task": (f"Draft this for {_OWNER_FIRST} and show it to him; send nothing: {reply} ({who}, {where}: "
-                          f"\"{asked}\").")}
+                          f"\"{asked}\")."),
+                 "plan": [read, cardrules.step(f"Draft the reply to {who}" + (
+                     _reply_gist(reply, who) or ", answering what they asked")),
+                          cardrules.step(f"Show you the draft here; it is not sent to {who} without your yes")]}
     else:
-        offer = {"kind": "other", "title": f"Answer {who}"[:60], "would_do": f"{who} asked: {asked}", "task": ""}
+        offer = {"kind": "other", "title": f"Answer {who} about their {surface}"[:60], "would_do": f"{who} asked: {asked}", "task": "",
+                 "plan": [read, cardrules.step(f"Do nothing more until you tell me how to answer {who}")]}
     return structured({**offer, "thing": "request", "from": who, "asked": asked, "refs": [e["ref"]],
                        "why_now": f"{who} asked you directly", "deadline": f.get("deadline") or "",
                        "from_items": [{"source": e["source"], "item": e["item"]}], "sources": [f], "direct": True})
@@ -1115,6 +1152,9 @@ def validate(data: Any) -> List[str]:
                 errors.append(f"suggestions[{i}] lacks {k!r}")
                 continue
             v = item[k]
+            if spec["type"] == "plan":
+                errors.extend(cardrules.plan_problems(v, title=item.get("title") or "", name=f"suggestions[{i}].{k}"))
+                continue
             if spec["type"] == "list of strings":
                 if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
                     errors.append(f"suggestions[{i}].{k} must be a list of strings")
@@ -1142,6 +1182,7 @@ def normalize(offer: Dict[str, Any]) -> Dict[str, Any]:
         from . import wording
         out["title"] = ownertext.one_line(wording.work_name(out["would_do"], 8), 90).rstrip(".")
     out["rests_on"] = [ownertext.one_line(str(r), 200) for r in (offer.get("rests_on") or []) if str(r).strip()][:6]
+    out["plan"] = cardrules.clean_plan(ownertext.clean(str(s)) for s in (offer.get("plan") or []))
     if not out["task"]:
         out["needs"] = "words"          # nothing to run on a yes: the card asks for his words (Edit)
     out.update({"text": out["would_do"], "why": out["why_now"], "refs": out["rests_on"]})
@@ -1160,6 +1201,7 @@ def structured(item: Dict[str, Any]) -> Dict[str, Any]:
              "thing": thing if thing in THINGS else "news", "kind": kind,
              "title": str(item.get("title") or "") or ownertext.one_line(str(item.get("text") or ""), 60),
              "would_do": str(item.get("would_do") or item.get("text") or ""), "task": str(item.get("task") or ""),
+             "plan": [str(x) for x in (item.get("plan") or [])],
              "why_now": str(item.get("why_now") or item.get("why") or ""),
              "needs": str(item.get("needs") or ("yes" if item.get("task") else "words")),
              "deadline": str(item.get("deadline") or ""), "more": str(item.get("more") or "")}
@@ -1438,13 +1480,25 @@ def offer_record(item: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+PLAN_HEAD = f"The steps {_OWNER_FIRST} saw on the card and said yes to (do each of them):"
+
+
+def run_prompt(task: str, plan: Optional[List[str]] = None) -> str:
+    """What the run after his Yes is given: the task, then the same numbered steps he saw on the card."""
+    task = str(task or "").strip()
+    steps = cardrules.clean_plan(plan or [])
+    if not task or not steps:
+        return task
+    return f"{task}\n\n{PLAN_HEAD}\n{cardrules.numbered(steps)}"
+
+
 def _record(store: Any, slot: str, item: Dict[str, Any], task_id: int, extra: Optional[Dict[str, Any]] = None) -> Any:
     from . import askcard
     from .manager import OWNER_THREAD
     req = store.create_request(
         chat_id=OWNER_THREAD, sender=_OWNER_FIRST, sender_name=_OWNER_FIRST, mode="imessage", subject="",
         original_message=item["task"], summary=f"Suggestion: {_short(item['text'], 140)}",
-        scopes=[], prompt=item["task"], state=SUGGESTED, task_id=task_id)
+        scopes=[], prompt=run_prompt(item["task"], item.get("plan")), state=SUGGESTED, task_id=task_id)
     store.set_state(req.id, SUGGESTED, status={"suggestion_id": req.id, askcard.OFFER_WHY: item["why"],
                                                askcard.OFFER_TITLE: item.get("title") or "",
                                                "from_items": item.get("from_items") or [],
@@ -1464,7 +1518,8 @@ async def _deliver_together(manager: Any, slot: str, items: List[Dict[str, Any]]
     extra = {"origin": dict(origin)} if origin else None
     reqs = [_record(store, slot, item, task_id, extra) for item in items]
     bundle = [{"id": r.id, "title": it.get("title") or "", "text": it["text"], "why": it["why"],
-               "needs": it.get("needs") or "yes", "sources": offer_record(it)["sources"]}
+               "needs": it.get("needs") or "yes", "plan": list(it.get("plan") or []),
+               "sources": offer_record(it)["sources"]}
               for r, it in zip(reqs, items)]
     first = reqs[0]
     store.put_status(first.id, BUNDLE, bundle)
@@ -1597,6 +1652,18 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
     return {"ok": True, "state": "approved", "error": "", "reply": ""}
 
 
+def plan_after_edit(plan: List[str], words: str) -> List[str]:
+    """The plan after his Edit, without a model call: his words (as he wrote them, whole words, at most one step's
+    length) become the step before the last one; the last step (how it ends for him) stays last. A plan that would
+    pass PLAN_MAX loses its earliest middle step. With no plan before, his words and how it ends."""
+    change = cardrules.step(f"Apply your change: {words}")
+    end = plan[-1] if plan else f"Show you the result here; nothing goes out without your yes"
+    middle = plan[:-1] if plan else []
+    while len(middle) + 2 > PLAN_MAX and len(middle) > 1:
+        middle.pop(1)
+    return middle + [change, end]
+
+
 async def edit(manager: Any, sid: int, words: str) -> Dict[str, Any]:
     """His words after Edit on a suggestion's card: they change the task's instruction before it runs (kept on the
     suggestion and its request, so Yes runs the changed task), and the card comes again with his change on it."""
@@ -1618,10 +1685,15 @@ async def edit(manager: Any, sid: int, words: str) -> Dict[str, Any]:
     new_task = (f"{task}\n\n{_OWNER_FIRST}'s change: {words}" if task else
                 f"{words}" + (f" (about: {about})" if about else "") +
                 f". Show the result to {_OWNER_FIRST}; send nothing to anyone without his yes.")
+    # No model call here: his words become a step of the plan, before its last step (how it ends for him), so the
+    # card and the run after Yes carry the same steps (plan_after_edit).
+    plan = plan_after_edit(list(offer.get("plan") or []), words)
+    prompt = run_prompt(new_task, plan)
     _write(store, "UPDATE suggestions SET task=? WHERE id=?", (new_task, int(sid)))
     _write(store, "UPDATE requests SET prompt=?, prompt_sha256=?, original_message=? WHERE id=?",
-           (new_task, sha256(new_task), new_task, int(sid)))
-    offer.update({"task": new_task, "needs": "yes", "edits": list(offer.get("edits") or []) + [words]})
+           (prompt, sha256(prompt), new_task, int(sid)))
+    offer.update({"task": new_task, "needs": "yes", "plan": plan,
+                  "edits": list(offer.get("edits") or []) + [words]})
     status[OFFER_KEY] = offer
     store.set_state(req.id, SUGGESTED, status=status)
     await manager.send_to_approver(message_for(int(sid), row["text"]), kind="proactive", ask=int(sid),

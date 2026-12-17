@@ -217,7 +217,8 @@ async def test_complete_notice_whole_string(tmp_path):
     await asyncio.sleep(0)
     updated = m.store.get_schedule(schedule.id)
     next_text = schedcmd._clock_text(updated.next_run, updated.timezone)
-    assert sent[-1][1] == f"Price watch\n\nThe price dropped to $9.\n\nNext check: {next_text}"
+    # The header rule (gate/cardrules.py): the schedule's name and what it found, said once.
+    assert sent[-1][1] == f"Price watch: The price dropped to $9\n\nNext check: {next_text}"
 
 
 @pytest.mark.asyncio

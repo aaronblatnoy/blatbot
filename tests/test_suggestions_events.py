@@ -18,6 +18,7 @@ from inkbox_claude import telegram
 from inkbox_claude.gate import arrive, askcard, lookahead, notify, ownerroute, settings
 from inkbox_claude.gate import suggestions as sg
 from tests.arrive_shape import Model, answer, decision
+from tests.suggest_shape import plan_for
 from tests.test_owner_channel import OWNER_TG, TG, build
 
 MAIL = {"key": "example-mail:m-1", "title": "Lease renewal terms",
@@ -134,7 +135,10 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     target, text, mode, meta = channel.sent[0]
     lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
     assert lines[0] == f"{REPLY['title']} · {PREP['title']}"
-    assert lines[1] == f"• {REPLY['text']}" and lines[2] == f"• {PREP['text']}"
+    # The source line, then each offer's title over its numbered plan.
+    assert lines[1].startswith("↩ ")
+    assert lines[2] == REPLY["title"] and lines[3] == f"1. {plan_for(REPLY)[0]}"
+    assert PREP["title"] in lines and f"1. {plan_for(PREP)[0]}" in lines
     labels = [label for label, _ in _buttons(meta)]
     assert labels[-2:] == ["No", "More"] and len(labels) == 4 and all(lbl.startswith("Yes: ") for lbl in labels[:2])
     assert [data for _, data in _buttons(meta)] == [f"ask:{first}:o0", f"ask:{first}:o1", f"ask:{first}:no",
