@@ -5957,6 +5957,9 @@ class GateSessionManager:
                 return None
             if "prepare" in status:
                 p = status.get("prepare") or {}
+                from . import readycard
+                if p.get(readycard.MARK):
+                    return None     # work done first for an arriving item: nothing leaves before his tap
                 if (not c.get("prepared") or p.get("checked") != "ok" or p.get("family") or p.get("more")
                         or (p.get("work") or {}).get("files") or p.get("change")
                         or status.get("feed_source") in (prepare.HANDOFF_SOURCE, prepare.GOAL_SOURCE)):
@@ -6620,8 +6623,11 @@ class GateSessionManager:
             return
         if prepared:
             from .prepare import item_who
+            from . import readycard
             who = item_who(req.status["prepare"]["item"], req.status["feed_source"])
             line = (f"Sent your reply to {who}." if c.get("kind") == "send" else "Made the change you approved.")
+            if readycard.marked(req):
+                line = readycard.done_line(req)     # what the option he tapped did ("Sent to Dana Lee.")
             from . import goalbeat
             line = await goalbeat.after_yes(self, req, status, ok, line if ok else "The approved action could not finish.")
             # Sent under an always rule: its notice already showed him what went out; only a failure is said.

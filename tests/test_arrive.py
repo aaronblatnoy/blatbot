@@ -43,6 +43,8 @@ def _world(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
     monkeypatch.setenv("GATE_PREPARE", "1")
+    # These tests are the decision and its offer cards: work first off (tests/test_ready_card.py has it on).
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     monkeypatch.setattr("inkbox_claude.gate.goalbeat.triage_goals", lambda store: [])
     monkeypatch.setattr(prepare, "work_capabilities", lambda systems=None: {
         "file_worker": False, "agent": False, "repo_agent": False, "assignment": False, "discussion": False})

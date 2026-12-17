@@ -1,0 +1,498 @@
+"""Work first on arriving items, and the ready card (gate/arrive.py, gate/readycard.py).
+
+The owner, 2026-12-17: "the reply should already be ready", and "instead of yes, no, edit, give like a list of
+writes that i can approve, like send, draft, skip, edit". So an arriving item that earns a card is worked first,
+and the one card he gets is the finished write with the ways it can leave as its buttons; nothing leaves before
+his tap. Invented people, companies and example.com addresses only; nothing is sent anywhere."""
+from __future__ import annotations
+
+import asyncio
+import time
+from unittest.mock import AsyncMock
+
+import pytest
+
+from inkbox_claude import telegram
+from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, mailquote, outcomes, prepare, readycard,
+                                settings, suggestions as sg)
+from tests.arrive_shape import Model, answer, decision
+from tests.test_arrive import KEY, MAIL, WORK, _body, _cards, _manager, _recorded, _run, _world  # noqa: F401
+from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
+from tests.test_draft_button import held_reply  # noqa: F401
+from tests.test_prepare import check, manager  # noqa: F401
+from tests.test_referent import owner  # noqa: F401
+
+SEND = 'mcp__example-google__send_gmail_message'
+DRAFT = 'mcp__example-google__draft_gmail_message'
+BODY = ('Hi Dana,\n\nThe tracker keeps each vendor as one row with a status column, so a rating fits as one more '
+        'column. The one-page scope is attached.\n\nBest,\nSam')
+HELD = {'user_google_email': 'sam@example.com', 'thread_id': 'thread-vendor-1', 'to': 'dana@example.com',
+        'subject': 'Re: Vendor rating', 'body': BODY, 'attachments': ['/tmp/work/vendor-rating-scope.pdf']}
+ITEM = {'key': 'example-google:msg-vendor-1', 'title': 'Vendor rating', 'detail': 'Dana Lee <dana@example.com>',
+        'gist': 'Could we rate vendors in the tracker? A one-page scope would help.',
+        'when': '2026-12-17T17:05:00+00:00', 'thread': 'thread-vendor-1'}
+READY = {'header': 'Reply to Dana Lee about the vendor rating is ready', 'source': 'Dana Lee · email · 12:05 PM',
+         'plan': ["Read Dana Lee's email of today in your work mailbox",
+                  'Checked how vendors are stored in the tracker',
+                  'Wrote the reply below with a one-page scope attached'],
+         'options': ['send', 'draft']}
+OFFER = sg.structured({'title': 'Reply to Dana Lee about the vendor rating',
+                       'text': 'Dana asked for a vendor rating scope; I will write it and the reply.',
+                       'task': 'Reply to Dana Lee with a one-page scope for the vendor rating.',
+                       'why': 'Dana asked today', 'refs': [f"mail:{ITEM['key']}"],
+                       'plan': ["Read Dana Lee's email of today",
+                                'Write a one-page scope and the reply; you approve before it sends'],
+                       'needs': 'yes', 'kind': 'reply'})
+
+
+@pytest.fixture(autouse=True)
+def _work_first(_world, monkeypatch):
+    """Work first at its default (on), over the offer tests' world this module borrows."""
+    monkeypatch.delenv('ARRIVE_WORK_FIRST', raising=False)
+    settings.invalidate()
+
+
+def ready_request(m, *, key=ITEM['key'], tool=SEND, args=None, ready=READY, offer=OFFER, finish=True):
+    """A prepared ask made first for an arriving email (the mark), its card's fields declared with state_why,
+    its write held by the hook, and the run finished: (the request, the card's text)."""
+    item = {**ITEM, 'key': key}
+    rows = sg._rows(m.store, 'SELECT id FROM tasks WHERE title=?', ('Prepared actions',))
+    tid = rows[0]['id'] if rows else m.store.create_task('Prepared actions', [])['id']
+    req, _ = m.store.create_prepared_request(
+        source='mail', item=item, task=OFFER['task'], kind='reply',
+        prompt=prepare.prompt_for('mail', item, OFFER['task'], kind='reply', ready=True),
+        scopes=prepare.standing_scopes(), task_id=tid, limit=100,
+        prepare_extra={'arrive': {'ref': f'mail:{key}', 'offer': dict(offer or {}), 'direct': True,
+                                  'origin': {'kind': 'timer', 'timer_id': 7, 'source': 'mail'}}})
+    m.store.set_state(req.id, 'running')
+    if ready is not None:
+        assert m.store.note_prepared_why(req.id, 'Dana asked today.', ready=ready)
+    if tool:
+        assert check(m, req, tool, dict(args or HELD))[0] == 'deny'
+    if finish:
+        asyncio.run(prepare.finish(m, m.store.get_request(req.id), {'ok': True}))
+    text = m.send_to_approver.call_args.args[0] if m.send_to_approver.call_args else ''
+    return m.store.get_request(req.id), text
+
+
+def laid_out(m, req, where='telegram'):
+    shown, markup, opened, _ = askcard.render_card('', req.id, where, req=req, manager=m)
+    return telegram.visible(shown), [[b['text'] for b in row] for row in markup or []], markup, opened
+
+
+# ---------------------------------------------------------------------------------------------
+# (1) work first: the item is prepared whatever the model's flag says; no card when the work starts
+# ---------------------------------------------------------------------------------------------
+
+def test_the_setting_is_on_by_default():
+    spec = next(k for k in settings.KNOBS if k['name'] == 'ARRIVE_WORK_FIRST')
+    assert spec['kind'] == 'bool' and spec['default'] is True
+
+
+def test_an_item_the_model_would_only_offer_is_worked_first_and_no_card_goes_out(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    model = Model(answer([decision(KEY, 'card', prepare=False, offer=WORK, todo='owner', direct=True)]))
+    _run(m, [MAIL], model)
+    rows = sg._rows(m.store, 'SELECT request_id FROM prepared_actions')
+    assert len(rows) == 1
+    m.execute.assert_awaited_once()                # the work runs now
+    assert channel.sent == []                      # and nothing at all is sent when it starts
+    req = m.store.get_request(rows[0]['request_id'])
+    p = req.status['prepare']
+    assert p['kind'] == 'reply'                    # mail that asks for work is answered by a reply carrying it
+    assert p['arrive']['offer']['title'] == WORK['title'] and p['arrive']['direct'] is True
+    assert p['arrive']['origin'] == {'kind': 'timer', 'timer_id': 7, 'source': 'mail'}
+    assert 'he gets ONE card when you end' in req.prompt and 'deliver_result' in req.prompt
+    assert _recorded(m)[sg.item_key('mail', MAIL)]['outcome'] == 'prepared'
+
+
+def test_needs_words_gives_the_offer_card(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    _run(m, [MAIL], Model(answer([decision(KEY, 'card', offer={**WORK, 'needs': 'words'}, direct=True)])))
+    assert sg._rows(m.store, 'SELECT request_id FROM prepared_actions') == []
+    m.execute.assert_not_called()
+    assert len(_cards(channel)) == 1
+    assert _recorded(m)[sg.item_key('mail', MAIL)]['outcome'] == 'card'
+
+
+def test_work_the_assistant_cannot_do_gives_the_offer_card(tmp_path, monkeypatch):
+    # A chat card for work no agent here can do (the fixture has no agent): the code's own capability check.
+    m, channel = _manager(tmp_path, monkeypatch)
+    chat = {'key': 'tg-team:-1001:55', 'title': 'Rosa Vance: can you pull the Q3 vendor list for me?'}
+    offer = {**WORK, 'rests_on': [f"telegram:{chat['key']}"], 'from': 'Rosa Vance'}
+    _run(m, [chat], Model(answer([decision(chat['key'], 'card', offer=offer, direct=True, work=True,
+                                           doable=True, kind='agent', task='Pull the Q3 vendor list')])),
+         source='telegram')
+    assert sg._rows(m.store, 'SELECT request_id FROM prepared_actions') == []
+    m.execute.assert_not_called()
+    assert len(_cards(channel)) == 1
+
+
+def test_over_the_hourly_limit_gives_the_offer_card(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv('PREPARE_PER_HOUR', '0')
+    settings.invalidate()
+    _run(m, [MAIL], Model(answer([decision(KEY, 'card', offer=WORK, direct=True)])))
+    m.execute.assert_not_called()
+    assert len(_cards(channel)) == 1
+    assert _recorded(m)[sg.item_key('mail', MAIL)]['outcome'] == 'card'
+
+
+def test_with_the_setting_off_the_old_offer_card_comes_back(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv('ARRIVE_WORK_FIRST', '0')
+    settings.invalidate()
+    _run(m, [MAIL], Model(answer([decision(KEY, 'card', offer=WORK, direct=True)])))
+    assert sg._rows(m.store, 'SELECT request_id FROM prepared_actions') == []
+    m.execute.assert_not_called()
+    cards_ = _cards(channel)
+    assert len(cards_) == 1
+    req = m.store.get_request(cards_[0][3]['ask_request_id'])
+    assert req.state == 'suggested'                # the Yes / No offer, as before
+    # And work the model chose to prepare carries no mark: today's held card.
+    m2, _ = _manager(tmp_path / 'two', monkeypatch)
+    _run(m2, [MAIL], Model(answer([decision(KEY, 'card', prepare=True, kind='reply', task='Reply to Dana',
+                                            offer=WORK, direct=True)])))
+    row = sg._rows(m2.store, 'SELECT request_id FROM prepared_actions')[0]
+    assert 'arrive' not in m2.store.get_request(row['request_id']).status['prepare']
+
+
+# ---------------------------------------------------------------------------------------------
+# (2) no hard write in a prepared run
+# ---------------------------------------------------------------------------------------------
+
+def test_a_prepared_runs_send_is_held_never_run_and_no_rule_or_heads_up_gets_out(manager, monkeypatch):
+    req, _ = ready_request(manager, tool='', finish=False)
+    # An Always rule that would let this very call run in an ordinary prepared run.
+    monkeypatch.setattr(alwaysrules, 'covers', lambda *a, **k: True)
+    decision_, reason, _ = check(manager, req, SEND, HELD)
+    assert decision_ == 'deny' and reason.startswith('Held for')
+    held = manager.store.get_request(req.id).status['prepare']['held']
+    assert held['tool'] == SEND and held['args'] == HELD and held['ready'] == READY
+    for tool, args in (('mcp__example-crm__delete_record', {'id': 'r-1'}),
+                       ('mcp__example-git__merge_pull_request', {'pr': 7})):
+        assert check(manager, req, tool, args)[0] == 'deny'       # held too (or refused past the limit)
+    # Nothing he is told while it works: no heads-up text to him.
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: {'owner': True, 'mode': 'imessage'})
+    d, reason, _ = check(manager, req, outcomes.SEND_TOOL, {'to': 'owner', 'text': 'Working on it.'})
+    assert d == 'deny' and 'one card when it ends' in reason
+    manager.caller.perform.assert_not_awaited()
+    # The rule never sends a held write of work done first either.
+    assert manager._send_rule(manager.store.get_request(req.id), {
+        'confirm': {'tool': SEND, 'args': HELD, 'prepared': True},
+        'prepare': manager.store.get_request(req.id).status['prepare']}) is None
+
+
+def test_an_ordinary_prepared_run_keeps_its_heads_up(manager, monkeypatch):
+    from tests.test_prepare import make_request
+    req, _ = make_request(manager)
+    monkeypatch.setattr(outcomes, 'resolve', lambda *a: {'owner': True, 'mode': 'imessage'})
+    assert check(manager, req, outcomes.SEND_TOOL, {'to': 'owner', 'text': 'Heads up.'})[0] == 'allow'
+
+
+# ---------------------------------------------------------------------------------------------
+# (3, 4) the ready card: its order, its buttons
+# ---------------------------------------------------------------------------------------------
+
+def test_the_ready_card_for_an_email_reply(held_reply):
+    m = held_reply
+    req, text = ready_request(m)
+    assert req.state == 'pending' and m.send_to_approver.await_count == 1
+    shown, labels, markup, opened = laid_out(m, req)
+    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
+    lines = shown.split('\n')
+    assert lines[0] == READY['header']
+    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', '1. Read Dana Lee',
+                                       '2. Checked how vendors', '3. Wrote the reply below', 'To: Dana Lee',
+                                       'Subject: Re: Vendor rating', 'Hi Dana,', '📎 vendor-rating-scope.pdf')]
+    assert order == sorted(order)
+    assert BODY in shown and '/tmp/work' not in shown and 'thread-vendor-1' not in shown
+    # The text he would get on a channel with no buttons: the same parts, in the same order.
+    plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
+    assert plain.split('\n')[0] == READY['header'] and BODY in plain
+    # It passes the header rule and the plan rule.
+    assert cardrules.header_problem(lines[0]) == ''
+    assert cardrules.plan_problems(READY['plan'], title=READY['header']) == []
+    # No "Yes", "No" or "Started" anywhere on it.
+    assert not {'Yes', 'No', 'Approve', 'Run'} & {b for row in labels for b in row}
+
+
+def test_a_long_reply_folds_behind_more_and_stays_at_five_buttons(held_reply):
+    m = held_reply
+    long_body = 'Hi Dana,\n\n' + 'The tracker keeps each vendor as one row with a status column. ' * 20 + '\n\nBest,\nSam'
+    req, _ = ready_request(m, args={**HELD, 'body': long_body})
+    shown, labels, markup, opened = laid_out(m, req)
+    assert labels == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
+    assert sum(len(r) for r in labels) <= readycard.MAX_BUTTONS
+    assert long_body.strip() in telegram.visible(opened)
+
+
+def test_the_ready_card_for_a_code_change(manager):
+    tool = 'mcp__example-git__create_pull_request'
+    args = {'repo': 'acme/tracker', 'title': 'Add a vendor rating column', 'head': 'feat/vendor-rating',
+            'body': 'Adds a rating column to the vendors table and shows it on the vendor page.'}
+    ready = {'header': 'Vendor rating column for the tracker is ready', 'source': 'Dana Lee · email · 12:05 PM',
+             'plan': ['Read Dana Lee\'s email of today about vendor ratings',
+                      'Added a rating column to the vendors table on a new branch',
+                      'Wrote the pull request below for that branch'],
+             'options': ['open_pr', 'merge']}
+    req, _ = ready_request(manager, tool=tool, args=args, ready=ready)
+    shown, labels, markup, _ = laid_out(manager, req)
+    # Merge was declared, but the held call opens a pull request: Merge is dropped, never invented.
+    assert labels == [['Open PR', 'Edit', 'Skip']]
+    assert shown.split('\n')[0] == ready['header']
+    assert shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request') < shown.index('Adds a rating')
+    assert readycard.options_for(req) == ['open_pr']
+
+
+def test_an_option_the_connections_cannot_carry_out_is_dropped(held_reply, monkeypatch):
+    m = held_reply
+    req, _ = ready_request(m, ready={**READY, 'options': ['send', 'draft', 'post', 'merge']})
+    assert readycard.options_for(req) == ['send', 'draft']
+    # No exact draft can be made on this connection: Draft goes too.
+    monkeypatch.setattr(askcard, 'offers_draft', lambda req: False)
+    assert readycard.options_for(req) == ['send']
+    assert laid_out(m, req)[1] == [['Send', 'Edit', 'Skip']]
+
+
+def test_an_option_list_the_run_did_not_declare_is_what_the_call_itself_can_do(held_reply):
+    m = held_reply
+    req, _ = ready_request(m, ready=None)
+    shown, labels, _, _ = laid_out(m, req)
+    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    # Made by code, the header and the plan still keep the card rules.
+    head = shown.split('\n')[0]
+    assert cardrules.header_problem(head) == '' and head.endswith('is ready')
+    assert '1. Read Dana Lee' in shown and '2. Wrote the reply below' in shown
+
+
+def test_state_why_refuses_card_fields_that_break_the_rules(manager):
+    from inkbox_claude.gate import hosttools
+    req, _ = ready_request(manager, tool='', ready=None, finish=False)
+    got, problems = hosttools.ready_inputs({'why': 'x', 'header': 'Vendors', 'source': 'Dana',
+                                            'plan': ['Handle it'], 'options': ['send', 'fax']}, req)
+    assert got is None
+    text = '; '.join(problems)
+    assert 'header is' in text and 'source must' in text and 'plan must have' in text and 'options must' in text
+    got, problems = hosttools.ready_inputs({'why': 'x', **READY}, req)
+    assert problems == [] and got == READY
+
+
+def test_a_result_with_no_outgoing_write_is_one_card_with_no_buttons(manager):
+    from inkbox_claude.gate import hosttools
+    req, _ = ready_request(manager, tool='', ready=None, finish=False)
+    result = {'header': 'Prep for your call with Dana Lee is ready', 'source': 'Dana Lee · email · 12:05 PM',
+              'plan': ['Read your last five emails with Dana Lee', 'Wrote a one-page prep with three questions'],
+              'result': 'Dana runs vendor reviews. Ask about the rating scale, the owners and the due date.'}
+    got, problems = hosttools.result_inputs(result, req)
+    assert problems == [] and manager.store.note_prepared_result(req.id, got)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
+    assert manager.send_to_approver.await_count == 1
+    call = manager.send_to_approver.call_args
+    text = telegram.visible(call.args[0])
+    assert text.split('\n')[0] == result['header'] and result['result'] in text
+    assert text.index('↩ Dana Lee') < text.index('1. Read your last') < text.index('Dana runs vendor')
+    assert 'ask' not in call.kwargs and 'buttons' not in call.kwargs
+    assert manager.store.get_request(req.id).state == 'done'
+
+
+# ---------------------------------------------------------------------------------------------
+# (1) a failed preparation gives the offer card, saying so
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('ending', [{'ok': False, 'error': 'timed out'}, {'ok': True}])
+def test_a_failed_or_empty_preparation_gives_the_offer_card_with_one_line(manager, monkeypatch, ending):
+    monkeypatch.setenv('GATE_SUGGESTIONS', '1')
+    settings.invalidate()
+    req, _ = ready_request(manager, tool='', ready=None, finish=False)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), ending))
+    assert manager.send_to_approver.await_count == 1             # one card: the offer
+    rows = sg._rows(manager.store, 'SELECT id, text FROM suggestions')
+    assert len(rows) == 1
+    card = manager.store.get_request(rows[0]['id'])
+    plan = card.status[sg.OFFER_KEY]['plan']
+    assert plan[0] == readycard.COULD_NOT_PREPARE and 'timed out' not in ' '.join(plan)
+    assert manager.store.get_request(req.id).status['prepare']['arrive']['fallback'] == card.id
+    # Once: the same ending again sends nothing more.
+    asyncio.run(readycard.fallback_offer(manager, req, 'again'))
+    assert manager.send_to_approver.await_count == 1
+
+
+def test_a_write_that_fails_the_check_twice_gives_the_offer_card(manager, monkeypatch):
+    monkeypatch.setenv('GATE_SUGGESTIONS', '1')
+    settings.invalidate()
+    monkeypatch.setattr(prepare, 'check', AsyncMock(return_value={'ok': False, 'why': 'it only promises'}))
+    monkeypatch.setattr(prepare, '_reprepare',
+                        lambda mgr, req, status, **k: mgr.store.set_state(req.id, 'running', status=status))
+    req, _ = ready_request(manager, finish=False)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))   # prepared once more
+    manager.send_to_approver.assert_not_awaited()
+    fresh = manager.store.get_request(req.id)
+    fresh.status['prepare']['held'] = {'tool': SEND, 'args': HELD}
+    manager.store.set_state(req.id, 'running', status=fresh.status)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
+    assert manager.send_to_approver.await_count == 1
+    assert len(sg._rows(manager.store, 'SELECT id FROM suggestions')) == 1
+    manager.caller.perform.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------------------------
+# (5) each tap does exactly what it says
+# ---------------------------------------------------------------------------------------------
+
+def _deliver(m, req, msg_id='55', sent_at=None):
+    text = askcard.render_card('', req.id, 'telegram', req=req, manager=m)[0]
+    deliver_card(m, req.id, text, msg_id=msg_id)
+    if sent_at is not None:
+        sg._write(m.store, 'UPDATE outbox SET sent_at=? WHERE id=?', (sent_at, m.store.newest_card(req.id)['id']))
+    return text
+
+
+def _tap(m, req, choice, text):
+    return asyncio.run(askcard.tap(m, tap_of(req.id, choice, text=text)))
+
+
+def _taps(m, req):
+    return [t['option'] for t in m.store.get_request(req.id).status.get(readycard.TAPS) or []]
+
+
+def test_send_carries_out_exactly_the_stored_write_and_says_so(held_reply):
+    m = held_reply
+    req, _ = ready_request(m)
+    text = _deliver(m, req)
+    out = _tap(m, req, 'yes', text)
+    assert out['result'] == 'approved' and out['option'] == 'send'
+    m.caller.perform.assert_awaited_once_with(SEND, HELD)       # exactly the held call, from the stored write
+    assert m.store.get_request(req.id).state == 'done'
+    assert m.calls['answers'][-1] == 'Sent to Dana Lee.'
+    assert _taps(m, req) == ['send']
+
+
+def test_draft_saves_a_draft_and_sends_nothing(held_reply):
+    m = held_reply
+    req, _ = ready_request(m)
+    text = _deliver(m, req)
+    assert _tap(m, req, 'draft', text)['result'] == 'drafted'
+    m.caller.perform.assert_not_awaited()
+    assert len(m.referent_mail.made) == 1 and m.referent_mail.made[0][0] == DRAFT
+    assert m.referent_mail.made[0][1]['body'] == BODY and m.referent_mail.made[0][1]['to'] == HELD['to']
+    assert m.store.get_request(req.id).state == 'drafted'
+    assert _taps(m, req) == ['draft']
+
+
+def test_skip_sends_nothing_and_keeps_the_records(held_reply):
+    m = held_reply
+    req, _ = ready_request(m)
+    text = _deliver(m, req)
+    out = _tap(m, req, 'no', text)
+    assert out['result'] == 'rejected'
+    m.caller.perform.assert_not_awaited()
+    assert m.referent_mail.made == []
+    assert m.calls['answers'][-1] == 'Skipped.'
+    assert m.calls['edits'][-1][2].endswith('Skipped.')
+    assert _taps(m, req) == ['skip']
+    assert sg._rows(m.store, 'SELECT outcome FROM prepared_actions WHERE request_id=?', (req.id,))[0]['outcome'] \
+        in ('declined', 'skipped', 'rejected')
+
+
+def test_edit_asks_for_the_change_and_the_card_comes_again_with_the_same_buttons(held_reply):
+    m = held_reply
+    req, _ = ready_request(m)
+    text = _deliver(m, req)
+    assert _tap(m, req, 'edit', text)['result'] == 'editing'
+    assert _taps(m, req) == ['edit']
+    # His change re-prepares the same ask; the new held call comes back as the same card with the new words.
+    fresh = m.store.get_request(req.id)
+    p = dict(fresh.status['prepare'])
+    p['held'] = {'tool': SEND, 'args': {**HELD, 'body': 'Hi Dana,\n\nShorter now.\n\nBest,\nSam'}}
+    status = {**fresh.status, 'prepare': p}
+    status.pop('confirm', None)
+    m.store.set_state(req.id, 'running', status=status)
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {'ok': True}))
+    again = m.store.get_request(req.id)
+    shown, labels, _, _ = laid_out(m, again)
+    assert 'Shorter now.' in shown and shown.split('\n')[0] == READY['header']
+    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
+
+
+# ---------------------------------------------------------------------------------------------
+# (6) staleness and expiry
+# ---------------------------------------------------------------------------------------------
+
+def _thread(*messages):
+    return '\n---\n\n'.join(f'Message ID: {mid}\nFrom: {who}\nDate: Thu, 17 Dec 2026 12:00:00 -0500\n'
+                            f'Subject: Vendor rating\n\n--- BODY ---\n{body}' for mid, who, body in messages)
+
+
+@pytest.fixture
+def thread_reads(monkeypatch):
+    reads = []
+    state = {'text': _thread(('msg-vendor-1', 'Dana Lee <dana@example.com>', 'Could we rate vendors?'))}
+
+    async def read(tool, args):
+        reads.append((tool, dict(args)))
+        return state['text']
+    monkeypatch.setattr(mailquote, '_read', read)
+    monkeypatch.setattr(mailquote, 'message_ref', lambda item: ('example-google', 'sam@example.com', 'msg-vendor-1'))
+    return reads, state
+
+
+@pytest.mark.parametrize('newer, line', [
+    (('msg-vendor-2', 'Dana Lee <dana@example.com>', 'Never mind, we decided.'),
+     'A newer message from Dana Lee arrived in this thread. Nothing was sent.'),
+    (('msg-vendor-2', 'Sam Ortiz <sam@example.com>', 'Done already.'),
+     'You already replied in this thread. Nothing was sent.')])
+def test_an_old_email_card_checks_its_thread_and_does_not_send_when_it_changed(held_reply, monkeypatch,
+                                                                                 thread_reads, newer, line):
+    m = held_reply
+    reads, state = thread_reads
+    req, _ = ready_request(m)
+    text = _deliver(m, req, sent_at=time.time() - 2 * 3600)
+    state['text'] = _thread(('msg-vendor-1', 'Dana Lee <dana@example.com>', 'Could we rate vendors?'), newer)
+    rerendered = []
+    monkeypatch.setattr(askcard, 'rerender', AsyncMock(side_effect=lambda mgr, rid: rerendered.append(rid)))
+    out = _tap(m, req, 'yes', text)
+    assert out['result'] == 'changed' and out['line'] == line
+    threads = [r for r in reads if r[0].endswith('get_gmail_thread_content')]
+    assert len(threads) == 1 and threads[0][1]['thread_id'] == 'thread-vendor-1'  # one read
+    m.caller.perform.assert_not_awaited()                                          # not sent
+    assert m.store.get_request(req.id).state == 'pending'
+    assert rerendered == [req.id]                                                   # the card comes again
+    shown, labels, _, _ = laid_out(m, m.store.get_request(req.id))
+    assert line in shown and labels == [['Send', 'Draft', 'Edit', 'Skip']]
+    # Having been shown what changed, his next tap sends it.
+    assert _tap(m, req, 'yes', text)['result'] == 'approved'
+    m.caller.perform.assert_awaited_once_with(SEND, HELD)
+
+
+def test_an_old_email_card_with_nothing_new_in_its_thread_sends(held_reply, thread_reads):
+    m = held_reply
+    reads, _ = thread_reads
+    req, _ = ready_request(m)
+    text = _deliver(m, req, sent_at=time.time() - 2 * 3600)
+    assert _tap(m, req, 'yes', text)['result'] == 'approved'
+    assert len([r for r in reads if r[0].endswith('get_gmail_thread_content')]) == 1
+    m.caller.perform.assert_awaited_once_with(SEND, HELD)
+
+
+def test_a_fresh_email_card_is_not_checked(held_reply, thread_reads):
+    m = held_reply
+    reads, _ = thread_reads
+    req, _ = ready_request(m)
+    text = _deliver(m, req)
+    assert _tap(m, req, 'yes', text)['result'] == 'approved'
+    assert [r for r in reads if r[0].endswith('get_gmail_thread_content')] == []
+
+
+def test_an_unanswered_ready_card_lapses_as_before(manager, monkeypatch):
+    req, _ = ready_request(manager)
+    expire = time.time() - (float(settings.get('PREPARE_EXPIRE_HOURS')) + 1) * 3600
+    sg._write(manager.store, 'UPDATE requests SET created_at=?, updated_at=? WHERE id=?', (expire, expire, req.id))
+    manager.card_outcome = AsyncMock()
+    manager.family_moved = AsyncMock()
+    asyncio.run(manager._expire_pending())
+    assert manager.store.get_request(req.id).state in ('expired', 'lapsed')
+    assert sg._rows(manager.store, 'SELECT outcome FROM prepared_actions WHERE request_id=?',
+                    (req.id,))[0]['outcome'] == 'lapsed'
+    manager.caller.perform.assert_not_awaited()

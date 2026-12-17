@@ -490,6 +490,23 @@ ACTION_LINE = (
     "with nothing_to_send.")
 
 
+# Work done first for an item that arrived on its own (gate/readycard.py): its one card is built from what the run
+# declares, and the buttons are the ways its write may leave.
+READY_LINE = (
+    f"\nThis item arrived on its own and the work is done before {_OWNER_FIRST} hears of it: he gets ONE card when "
+    "you end, built only from what you declare and the held call. In the state_why right before each held write "
+    "also give: header (4 to 10 words saying what is ready, e.g. \"Reply to Dana Lee about the vendor rating is "
+    "ready\"), source (who, which channel, when, one line, e.g. \"Dana Lee · email · 12:05 PM\"), plan (2 to 5 "
+    "steps saying what you DID, in order, each starting with a past-tense verb and naming the concrete thing, the "
+    "last one the write itself, e.g. [\"Read Dana Lee's email of today in your work mailbox\", \"Checked how "
+    "vendors are stored in the tracker\", \"Wrote the reply below with a one-page scope attached\"]) and "
+    "options: the ways this write may leave for him to choose from, from send, draft, post, merge, open_pr, save, "
+    "create (an email reply: [\"send\", \"draft\"]). Nothing you hold goes out until he taps one. When the work "
+    "is for him alone and nothing goes out to anyone (a write-up, a lookup, a prep), make no write: call "
+    "deliver_result with header, source, plan and the result, then end with nothing_to_send. Never message him "
+    "while you work.")
+
+
 def followup_text(followup: dict) -> str:
     """The prompt part for a follow-up email: the finished action's result is the new information."""
     files = [str(f) for f in followup.get("files") or [] if f]
@@ -506,7 +523,8 @@ def followup_text(followup: dict) -> str:
 
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "", learned: list | None = None, check_note: str = "", update: str = "",
-               action: str = "", action_repo: bool = False, followup: dict | None = None) -> str:
+               action: str = "", action_repo: bool = False, followup: dict | None = None,
+               ready: bool = False) -> str:
     if source == GOAL_SOURCE:
         from .goalbeat import prompt_text
         return prompt_text(item, task, previous, note) + WHY_LINE
@@ -606,6 +624,8 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
     if check_note:
         text += ("\nA check found that the previously held call does not carry out the task: "
                  + check_note + " Make the one held call that does the work itself.")
+    if ready:
+        text += READY_LINE
     lines = learning.block(learned)
     if lines:
         text += "\n" + lines
@@ -745,7 +765,7 @@ def _reprepare(manager: Any, req: Any, status: dict, *, update: str = "", check_
     prompt = prompt_for(source, p["item"], p["task"], p.get("previous"), p.get("change", ""),
                         kind=p["kind"], learned=notes, check_note=check_note, update=update,
                         action=p.get("action") or "", action_repo=bool(p.get("action_repo")),
-                        followup=p.get("followup"))
+                        followup=p.get("followup"), ready=bool(p.get("arrive")))
     manager.store.revise_prompt(req.id, prompt)
     manager.store.set_state(req.id, "approved", status=status)
     learning.attach(manager.store, req.id, notes)
@@ -901,8 +921,11 @@ def confirm_for(held: dict, item: dict) -> dict:
 async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
     """The prepared ask as a card (askcard.py): kind and who, the call's own fields, Why, the exact
     content. On Telegram only the first line and Why show until a tap (askcard.deliverable)."""
-    from . import askcard
+    from . import askcard, readycard
     p = req.status["prepare"]
+    if p.get(readycard.MARK):
+        # Work done first for an arriving item: its one card, built only from its fields and the held call.
+        return readycard.text(req, confirm, manager=manager)
     lead = ""
     if (req.status or {}).get("feed_source") == HANDOFF_SOURCE:
         from .handoff import lead_why
@@ -912,6 +935,7 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
 
 
 async def finish(manager: Any, req: Any, status: dict) -> None:
+    from . import readycard
     fresh = manager.store.get_request(req.id) or req
     saved = {**(fresh.status or {}), **status}
     # The tool hook persists the call; never trust an executor's stale Request object.
@@ -960,6 +984,9 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             manager.store.set_state(req.id, "done", status=saved)
             record(manager.store, req.id, "dropped")
             manager.store.set_thread(req.chat_id, "idle")
+            if p.get(readycard.MARK):
+                # Work done first for an arriving item that could not be done: its offer instead, never silence.
+                await readycard.fallback_offer(manager, fresh, "its write did not do the work, twice")
         else:
             # What the check said, kept on the ask: a send rule (alwaysrules.py) lets a held message go
             # without a card only after a check that passed, never on "no verdict".
@@ -972,6 +999,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 import logging
                 logging.getLogger(__name__).warning("[prepare] #%s email for the card: %s", req.id, type(exc).__name__)
             saved["confirm"] = confirm_for(held, p["item"])
+            if p.get(readycard.MARK) and isinstance(held.get(readycard.READY), dict):
+                p[readycard.READY] = held[readycard.READY]     # kept for the card that comes again after an edit
             if source == "coursework" and str(held.get("tool") or "").endswith("__bs_submit_assignment"):
                 # A school card lives until the assignment's deadline (schoolwork.lapsed).
                 from .feeds import due_epoch
@@ -992,10 +1021,21 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         # is missing and what would unblock it, never silence and never "I could not finish".
         from . import handoff
         await handoff.finished_without_hold(manager, fresh, saved)
+    elif p.get(readycard.MARK) and p.get(readycard.RESULT) and status.get("ok", True) is not False:
+        # Work done first whose result is for him alone: one card with what was done and the result.
+        if not await readycard.deliver_result(manager, fresh, saved):
+            manager.store.set_state(req.id, "done", status=saved)
+            record(manager.store, req.id, "done")
+            manager.store.set_thread(req.chat_id, "idle")
+            await readycard.fallback_offer(manager, fresh, "its result could not be sent")
     else:
         manager.store.set_state(req.id, "done", status=saved)
         record(manager.store, req.id, "done")
         manager.store.set_thread(req.chat_id, "idle")
+        if p.get(readycard.MARK):
+            # The run failed, timed out or ended with nothing to show: the offer goes out, saying so.
+            await readycard.fallback_offer(manager, fresh, "the run failed" if status.get("ok") is False else
+                                           "the run ended without a result")
     if saved.get("feed_source") == GOAL_SOURCE:
         from . import goalbeat
         try:
@@ -1187,13 +1227,15 @@ async def action_finished(manager: Any, req: Any, status: dict) -> str:
 
 
 async def handle(manager: Any, source: str, items: list[dict], verdicts: list[dict],
-                 results: dict | None = None) -> list[dict]:
+                 results: dict | None = None, extras: dict | None = None) -> list[dict]:
     """Prepare each action the one decision on arriving items chose to prepare (gate/arrive.py), returning the
     items that were not prepared (news and rate-limit overflow). `results` gets, per item key, what became of
     it here: ("prepared", #id), ("folded", #id) into the open ask of its conversation, ("in hand", #id) when that
     open ask already covers it, ("overflow", None), ("told", None) or ("skipped", None). The filters were
-    applied before this, once, by the decision's own screen (arrive.screen)."""
+    applied before this, once, by the decision's own screen (arrive.screen). `extras`: per item key, more to keep
+    on its prepared request's prepare status (the arriving item's mark and its offer, gate/readycard.py)."""
     results = {} if results is None else results
+    extras = extras or {}
     if not any(row["verdict"] == "act" for row in verdicts):
         by_key = {str(it["key"]): it for it in items}
         from .goalbeat import signal
@@ -1242,11 +1284,12 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
             results[row["key"]] = ("told", None)
         elif row["verdict"] == "act":
             notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
-            extra = action_extra(source, row)
+            extra = {**action_extra(source, row), **(extras.get(row["key"]) or {})}
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
-                                  action=extra.get("action", ""), action_repo=bool(extra.get("action_repo"))),
+                                  action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
+                                  ready=bool(extra.get("arrive"))),
                 scopes=scopes_for(source, item),
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
                 **({"prepare_extra": extra} if extra else {}))
