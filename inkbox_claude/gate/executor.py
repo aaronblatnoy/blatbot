@@ -953,6 +953,8 @@ class Executor:
             # writes and sends, while delete-like calls are parked for the owner's yes.
             from .jevagent import is_write_tool as _is_write
             allowed = [tool for tool in allowed if not _is_write(tool)]
+        # Always held for his yes (hosttools.OWN_CHANGES_ALWAYS_HELD): never pre-approved, so every call reaches the hook.
+        allowed = [t for t in allowed if t not in hosttools.OWN_CHANGES_ALWAYS_HELD]
         tool_calls: List[str] = []
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
@@ -1018,7 +1020,8 @@ class Executor:
             if native_defer:
                 return PermissionResultDeny(message=f"The tool call was not checked by {_ASSISTANT}. Stop and report what could not be done.")
             if secretsend.found(input_data or {}) and secretsend.reaches_others(
-                    tool_name, input_data or {}, lambda recips: all(_is_owner_handle(r, self.protected) for r in recips)):
+                    tool_name, input_data or {}, lambda recips: all(_is_owner_handle(r, self.protected) for r in recips)) \
+                    and not permhook.secret_readable(self.manager, input_data or {}, _is_owner_handle, self.protected):
                 # Nothing can be held on this path: a message to someone else with a key in it is refused (gate/secretsend.py).
                 denied_steps.append({"tool": tool_name, "args": secretsend.mask(dict(input_data or {})), "ok": False,
                                      "denied": "secret"})
@@ -1136,7 +1139,11 @@ class Executor:
                         f"asked for it. This would have reached: {who}. Do not try another tool or another "
                         "route to send it. Put the whole thing in your final status, exactly as you would send "
                         "it: every recipient, every cc, the subject, and the full text, then stop."))
-            if is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS:
+            if tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD and not permhook.owner_own(req, self.manager, bool(from_owner)):
+                from . import savedtexts as _saved
+                return PermissionResultDeny(message=_saved.SHARE_REFUSAL)
+            if (is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS
+                    or tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD):
                 nonlocal held_destructive
                 held_destructive, message = destructive_policy(req, tool_name, input_data or {})
                 return PermissionResultDeny(message=message)
@@ -1157,7 +1164,10 @@ class Executor:
         def _secret_masked(result: Dict[str, Any], name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             # An allowed message to someone else goes out with no key, token or password in it (gate/secretsend.py).
             # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
-            return secretsend.hook_result(googleaccounts.hook_result(result, name, args), name, args,
+            result = googleaccounts.hook_result(result, name, args)
+            if permhook.secret_readable(self.manager, args, _is_owner_handle, self.protected):
+                return result   # every recipient may read where each key came from (gate/secretreaders.py)
+            return secretsend.hook_result(result, name, args,
                                           lambda recips: all(_is_owner_handle(r, self.protected) for r in recips))
 
         async def permission_hook(input_data: Dict[str, Any], tool_use_id: str, context: Any):

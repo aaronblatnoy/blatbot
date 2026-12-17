@@ -519,9 +519,12 @@ class GateSession:
     def saved_texts_block(self, query: str) -> str:
         """The saved texts (gate/savedtexts.py) matching this turn's message, verbatim, for the
         owner's private turns only: the same gate as his ledger (reads_all_tasks), so a group turn,
-        even with him speaking, and anyone else's chat never carries them. "" when none match."""
-        if not self.reads_all_tasks() or not str(query or "").strip():
+        even with him speaking, and anyone else's chat never carries them. "" when none match. Any other turn
+        gets only the texts he shared with a role its reader holds (shared_texts_block)."""
+        if not str(query or "").strip():
             return ""
+        if not self.reads_all_tasks():
+            return self.shared_texts_block(query)
         try:
             from . import savedtexts
             # A follow-up rarely names the text again ("what was the text that i sent him. it's in your
@@ -533,6 +536,37 @@ class GateSession:
             return savedtexts.recall_block(self.m.store, words)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[gate %s] saved texts unavailable: %s", self.chat_id, exc)
+            return ""
+
+    def shared_roles(self) -> List[str]:
+        """The roles whose shared saved texts this turn may be given (gate/savedtexts.py): in a direct chat, every
+        role the sender holds now (by hand or through a bound group chat, store.resolve_handles); in a group chat,
+        only the roles that chat itself is bound to, since everyone in it holds them and everyone in it reads the
+        reply. Any other group, an unknown sender or any error: none."""
+        from . import chatroles
+        from .store import role_names
+        if self.in_group():
+            chat = chatroles.norm_chat(self.chat_id) or chatroles.norm_chat(self.record_id)
+            if not chat:
+                return []
+            return sorted(role for role, rows in self.m.store.role_chat_bindings().items()
+                          if any(chatroles.norm_chat(b.get("chat")) == chat for b in rows))
+        handles = self.handles()
+        if not handles:
+            return []
+        return role_names(self.m.store.trust_for(handles).get("role"))
+
+    def shared_texts_block(self, query: str) -> str:
+        """The saved texts the owner shared with a role this turn's reader holds, matching the message, verbatim;
+        "" for everyone else and on any error (fails closed)."""
+        try:
+            roles = self.shared_roles()
+            if not roles:
+                return ""
+            from . import savedtexts
+            return savedtexts.shared_block(self.m.store, roles, query)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[gate %s] shared saved texts unavailable: %s", self.chat_id, exc)
             return ""
 
     def thread_key(self) -> str:
@@ -4118,7 +4152,7 @@ class GateSessionManager:
             # it masked; a message to anyone else is held for him with it masked, and only that can go.
             if is_owner:
                 text = secretsend.mask(text)
-            else:
+            elif not self._secret_readable(target, text, meta):
                 return await self._hold_secret(target, text, mode, meta, chat_id=chat_id, kind=kind)
         if is_owner:
             from . import ownerdelivery
@@ -5114,6 +5148,22 @@ class GateSessionManager:
         if chatreply.UUID_RE.search(address) or chatreply.HEX_ID_RE.search(address):
             return "someone"
         return address
+
+    def _secret_readable(self, target: str, text: str, meta: Dict[str, Any]) -> bool:
+        """Every key in this message comes from an item the recipient may already read (a saved text shared with
+        a role they hold, a message their memory rule lets them read): it goes out whole (gate/secretreaders.py).
+        A group chat reads what that chat may read. Any doubt: no."""
+        from . import secretreaders
+        handles = [str(meta.get(k) or "") for k in ("to", "sender")]
+        tg = str(meta.get("telegram_user_id") or "")
+        if tg:
+            handles.append(f"telegram:{tg}")
+        reader = secretreaders.reader(self.store, target, handles=handles)
+        ok = secretreaders.released(self.store, text, [reader])
+        if ok:
+            logger.info("[gate] a key in a message to %s comes from what they may read: sent whole",
+                        self._recipient_label(target, meta))
+        return ok
 
     async def _hold_secret(self, target: str, text: str, mode: str, meta: Dict[str, Any], *,
                            chat_id: str = "", kind: str = "reply") -> Any:

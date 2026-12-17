@@ -329,7 +329,7 @@ def _ordinary(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str],
     allowed_set = set(allowed)
     if name in HARNESS_TOOLS:
         return "allow", "", ""
-    kept = _secret_kept_out(req, name, args, owner_handle, protected)
+    kept = _secret_kept_out(req, name, args, owner_handle, protected, manager=manager)
     if kept and kept[0] == "deny":
         return kept         # refused before anything else could keep the call (a prepared hold stores it)
     decision = _ordinary_checks(req, name, args, allowed_set, from_owner=from_owner, protected=protected,
@@ -370,6 +370,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
     refusal = role_refusal(req, name, manager, from_owner)
     if refusal:
         return "deny", refusal, "role"
+    if name in hosttools.OWN_CHANGES_ALWAYS_HELD and not owner_own(req, manager, from_owner):
+        # Letting a role use one of his saved texts: his own request only, never a schedule, a goal, a timer,
+        # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
+        from . import savedtexts
+        return "deny", savedtexts.SHARE_REFUSAL, "commander_only"
     from . import ownernamed
     if ownernamed.is_mail_tool(name):
         # He named one mailbox: no other is searched in its place (gate/ownernamed.py).
@@ -489,6 +494,9 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
+    if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
+        # Always held for his yes on a card, in every chat and for every kind of run (askcard lays it out).
+        return "defer", f"Ask {_OWNER_FIRST} first: this lets a role use one of his saved texts.", "destructive"
     from . import tgphoto
     if name == tgphoto.TOOL:
         # A group's photo is a change every member sees: his yes first, unless his own request just now named
@@ -621,7 +629,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
 
 
 def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: Any,
-                     protected: Any) -> Optional[tuple[str, str, str]]:
+                     protected: Any, manager: Any = None) -> Optional[tuple[str, str, str]]:
     """A message to someone else that carries a key, token or password (gate/secretsend.py): held for
     the owner, shown masked, whatever else would have let it run (a refusal still refuses it); refused
     where nothing can be held. Build proof to the owner is refused only when it carries one.
@@ -636,11 +644,23 @@ def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: An
         return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
     if not secretsend.reaches_others(name, args, owner_only):
         return None
+    if secret_readable(manager, args, owner_handle, protected):
+        return None         # every recipient may read where each key came from: it goes out whole
     status = getattr(req, "status", None) or {}
     logger.warning("[permhook] #%s %s carries a secret", getattr(req, "id", "?"), callclass.short_name(name))
     if "prepare" in status or status.get("feed_source"):
         return "deny", secretsend.REFUSED, "secret"
     return "defer", secretsend.hold_reason(_OWNER_FIRST), "send"
+
+
+def secret_readable(manager: Any, args: Dict[str, Any], owner_handle: Any, protected: Any) -> bool:
+    """Every key in this call comes from an item every recipient may read (gate/secretreaders.py): a saved text
+    shared with a role they hold, or a message their memory rule lets them read. The owner among them reads all."""
+    from . import secretreaders
+    from .jevagent import recipients_of
+    store = getattr(manager, "store", None) if manager is not None else None
+    is_owner = (lambda r: owner_handle(r, list(protected or []))) if owner_handle is not None else None
+    return secretreaders.released_to(store, args or {}, recipients_of(args or {}), is_owner=is_owner)
 
 
 def decide_unjudged(*args: Any, **kwargs: Any) -> tuple[str, str, str]:

@@ -889,6 +889,11 @@ async def post_memory_access_undo(request: web.Request) -> web.StreamResponse:
     return await _brain_call(brainperm.undo, _manager(request).store, await _payload(request))
 
 
+async def get_memory_saved_texts(request: web.Request) -> web.StreamResponse:
+    """The owner's saved texts by id, title and when, with who each is shared with (read-only, never the words)."""
+    return _json(api.saved_texts(_manager(request).store))
+
+
 async def get_memory_grants(request: web.Request) -> web.StreamResponse:
     from . import brainperm
     return await _brain_call(brainperm.grants_view, _manager(request).store, dict(request.query))
@@ -1182,6 +1187,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/memory/access/set", _endpoint(post_memory_access_set, mutation=True))
     app.router.add_post("/console/api/memory/access/forget", _endpoint(post_memory_access_forget, mutation=True))
     app.router.add_get("/console/api/memory/access/changes", _endpoint(get_memory_access_changes))
+    app.router.add_get("/console/api/memory/saved-texts", _endpoint(get_memory_saved_texts))
     app.router.add_post("/console/api/memory/access/undo", _endpoint(post_memory_access_undo, mutation=True))
     app.router.add_get("/console/api/memory/grants", _endpoint(get_memory_grants))
     app.router.add_get("/console/api/memory/reads", _endpoint(get_memory_reads))

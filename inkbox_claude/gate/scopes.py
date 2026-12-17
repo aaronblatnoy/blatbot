@@ -583,6 +583,9 @@ BLATBOT_ADMIN_TOOLS: List[str] = [
     "mcp__host__admin_set_person_access",
     "mcp__host__admin_show_access",
 ]
+# The owner's other access tools offered under the same admin scope, named with what they act on: letting a role
+# use one of his saved texts (gate/savedtexts.py; always held for his yes, hosttools.OWN_CHANGES_ALWAYS_HELD).
+ADMIN_SCOPE_TOOLS: List[str] = ["mcp__host__saved_text_share"]
 
 _generated_tools_for = tools_for
 
@@ -668,5 +671,5 @@ def tools_for(scopes: List[str]) -> List[str]:
     scopes = list(scopes or []) + [s for s in DEFAULT_SCOPES if s not in (scopes or [])]
     out = _generated_tools_for(scopes)
     if BLATBOT_ADMIN_SCOPE in (scopes or []):
-        out += [t for t in BLATBOT_ADMIN_TOOLS if t not in out]
+        out += [t for t in BLATBOT_ADMIN_TOOLS + ADMIN_SCOPE_TOOLS if t not in out]
     return out

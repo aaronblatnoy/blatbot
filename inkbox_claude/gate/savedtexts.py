@@ -16,6 +16,14 @@ from GATE_DB_PATH, a SQLite file or a postgresql:// address; run it with the gat
 
 Only the owner's private turns are given saved texts (manager.GateSession.saved_texts_block), and the
 two tools answer his own requests only.
+
+Sharing one with a role (saved_text_share): the owner may let a role use one saved text, and take that back.
+The call is always held for his yes on a card (permhook), from his own request only (never a schedule, a
+goal, prepared work or anyone else's request), and every share and take-back is audited in the store
+(saved_text_share_audit, undoable). A person who holds that role (by hand, or through a group chat bound to
+it) is then given that text the way his own turns are given his (shared_block): in their own direct chat,
+or in a chat bound to the role, never in any other group. Sharing sends nothing by itself, and a message
+carrying a password from a shared text to anyone else is still held for him and shown masked (secretsend).
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
 
 import argparse
 import logging
+import re
 import sys
 import time
 from datetime import datetime
@@ -64,7 +73,27 @@ PURPOSE = {
 }
 FIND_TOOL = "mcp__host__saved_text_find"
 SAVE_TOOL = "mcp__host__saved_text_save"
+SHARE_TOOL = "mcp__host__saved_text_share"
 TOOLS = (FIND_TOOL, SAVE_TOOL)
+
+SHARE_DESCRIPTION = (
+    f"LET A ROLE USE ONE OF {_OWNER_FIRST.upper()}'S SAVED TEXTS, or take that back, when he asks for it (\"this should "
+    "be accessible by the X role\", \"stop letting X see it\"). `id` is the saved text's number, or `title` words "
+    "from its title (when he replies to the message it was saved from, it is the text saved then: match it by "
+    "its title and time with saved_text_find); `role` is the role's name; `take_back` true takes the share away. Never quote the text itself "
+    "here or in a group. Always waits for his yes on a card. His own requests only."
+)
+SHARE_SCHEMA = {"type": "object", "required": ["role"], "properties": {
+    "id": {"type": "integer", "description": "the saved text's number"},
+    "title": {"type": "string", "description": "words from its title, when the number is not known"},
+    "role": {"type": "string", "description": "the role's name"},
+    "take_back": {"type": "boolean", "description": "true to take the share away (default false)"}}}
+PURPOSE[SHARE_TOOL] = (f"LET A ROLE USE ONE OF {_OWNER_FIRST.upper()}'S SAVED TEXTS, or take that back, by the text's "
+                       "number and the role's name. Waits for his yes.")
+SHARE_REFUSAL = (f"Only {_OWNER_FIRST}'s own request can share one of his saved texts with a role, and only after his "
+                 "yes on a card. Do not try another route; say in one line that it was not done.")
+SHARED_HEADER = f"SAVED TEXTS {_OWNER_FIRST.upper()} SHARED WITH YOUR ROLE (exact wording, quote them unchanged):"
+
 
 
 def _date_words(ts: float) -> str:
@@ -98,14 +127,17 @@ def find(store: Any, query: str, limit: int = MAX_TEXTS, strict: bool = False) -
 def recall_block(store: Any, query: str) -> str:
     """The block of matching saved texts for one private turn of the owner's, or "". Whole texts only:
     at most MAX_TEXTS and MAX_CHARS together; a match that does not fit is named by title and id."""
-    matches = find(store, query, limit=MAX_TEXTS + MAX_NAMED, strict=True)
+    return _block(find(store, query, limit=MAX_TEXTS + MAX_NAMED, strict=True), HEADER)
+
+
+def _block(matches: List[Dict[str, Any]], header: str) -> str:
     if not matches:
         return ""
     shown: List[str] = []
     named: List[str] = []
     used = 0
     count = 0
-    for row in matches:
+    for row in matches[:MAX_TEXTS + MAX_NAMED]:
         text = row["text"]
         if count < MAX_TEXTS and used + len(text) <= MAX_CHARS:
             used += len(text)
@@ -114,8 +146,10 @@ def recall_block(store: Any, query: str) -> str:
                          f"<<<\n{text}\n>>>")
         else:
             named.append(f'[saved text {row["id"]}] {row["title"]}')
-    parts = [HEADER] + shown
-    if named:
+    if not shown and header != HEADER:
+        return ""
+    parts = [header] + shown
+    if named and header == HEADER:
         parts.append("Too long to show here; read one with saved_text_find before quoting it:\n"
                      + "\n".join(named[:MAX_NAMED]))
     return "\n\n".join(parts)
@@ -153,6 +187,97 @@ def tool_save(args: Dict[str, Any], store: Any, owner_asked: bool) -> str:
     return (f'Saved word for word as "{row["title"]}" (saved text {row["id"]})'
             + (f"; the earlier wording under that title (saved text {row['replaced_id']}) is kept retired" if row.get("replaced_id") else "")
             + ".")
+
+
+# ---- sharing one saved text with a role ----------------------------------------------------------------------
+
+def _role_name(role: Any) -> str:
+    return " ".join(str(role or "").split()).lower()
+
+
+def role_holders(store: Any, role: str) -> List[str]:
+    """The names of the people who hold `role` now: given by hand, or through a group chat bound to it
+    (the console's own rule, console/api._role_members)."""
+    from ..console import api as console_api
+    names: List[str] = []
+    for m in console_api._role_members(store, _role_name(role)):
+        name = " ".join(str(m.get("person") or "").split())
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def holders_sentence(names: List[str]) -> str:
+    """One sentence naming who holds the role now."""
+    if not names:
+        return "Nobody holds that role now."
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{joined} {'holds' if len(names) == 1 else 'hold'} that role now."
+
+
+def resolve(store: Any, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The saved text a share call means: by its number, else the newest live text whose title holds the words
+    given as `title` (so the run never has to read the text itself to name it). None when neither finds one."""
+    args = args or {}
+    if store is None:
+        return None
+    if args.get("id") not in (None, ""):
+        try:
+            return store.get_text(int(args.get("id")))
+        except (TypeError, ValueError):
+            return None
+    title = " ".join(str(args.get("title") or "").split())
+    if not title:
+        return None
+    words = [w for w in re.findall(r"\w+", title.lower()) if len(w) >= 3]
+    rows = [r for r in store.list_texts() if words and all(w in r["title"].lower() for w in words)]
+    return rows[0] if rows else None
+
+
+def share_card(store: Any, args: Dict[str, Any]) -> Dict[str, Any]:
+    """What the card for one share call shows: the role, the text's title, who holds the role now. Never the text."""
+    args = args or {}
+    row = resolve(store, args)
+    title = " ".join(str((row or {}).get("title") or "").split())
+    role = _role_name(args.get("role"))
+    try:
+        sentence = holders_sentence(role_holders(store, role)) if store is not None and role else ""
+    except Exception as exc:  # noqa: BLE001 - a card is never held back for its members line
+        logger.warning("[savedtexts] holders of %r unreadable: %s", role, exc)
+        sentence = ""
+    return {"role": role, "title": title, "take_back": bool(args.get("take_back")), "sentence": sentence}
+
+
+def tool_share(args: Dict[str, Any], store: Any, owner_asked: bool, by: str = "") -> str:
+    """Runs only after his yes on the card (permhook holds every call). His own requests only."""
+    if not owner_asked:
+        return "ERROR: " + SHARE_REFUSAL
+    args = args or {}
+    take_back = bool(args.get("take_back"))
+    row = resolve(store, args)
+    if row is None:
+        return "ERROR: no saved text matches; give its number as id (saved_text_find) or words from its title"
+    text_id = int(row["id"])
+    try:
+        done = store.share_text(text_id, str(args.get("role") or ""), share=not take_back, by=by or "owner")
+    except ValueError as exc:
+        return f"ERROR: {exc}"
+    role = _role_name(args.get("role"))
+    if not done["changed"]:
+        return (f'"{row["title"]}" was already ' + ("not shared with" if take_back else "shared with")
+                + f" the {role} role; nothing changed.")
+    return (f'The {role} role ' + ("no longer uses" if take_back else "can now use")
+            + f' "{row["title"]}" (saved text {text_id}).')
+
+
+def shared_block(store: Any, roles: List[str], query: str) -> str:
+    """The saved texts shared with any of `roles` that match this turn's message, verbatim, laid out as the owner's
+    own recall block; "" when none. A role member's turn only (manager.GateSession.saved_texts_block)."""
+    allowed = {row["id"] for row in store.texts_shared_with(roles)}
+    if not allowed:
+        return ""
+    matches = [r for r in find(store, query, limit=50, strict=True) if r["id"] in allowed]
+    return _block(matches, SHARED_HEADER)
 
 
 def open_store() -> Any:
