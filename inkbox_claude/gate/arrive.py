@@ -274,6 +274,10 @@ OFFER_QUESTION = {
         "It is addressed to him himself (not a list or a broadcast) and holds a task or a deadline: nearly always yes.",
         "It asks something specific of him, in mail or in a chat (Telegram included): yes.",
         "A person he knows writes to him about work, plans or something he owes them.",
+        "The sender is in his own organization and it asks something of him or holds a task.",
+    ],
+    "neutral": [
+        "The sender being in his own organization, on its own, counts neither way.",
     ],
     "count_as_no": [
         "A newsletter, a digest, a promotion or anything sent to a list.",
@@ -335,7 +339,10 @@ def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         hint("asks_specific", "It names him and asks for something.")
     if known:
         hint("known_sender", f"The sender{f', {who},' if who else ''} is someone he knows: {known}.")
-    elif who and not chat:
+    if facts.get("same_organization") is True:
+        hint("same_organization", "The sender is in his own organization.")
+    elif not known and who and not chat:
+        # An event written before items carried same_organization reads as it always did.
         hint("unknown_sender", "The sender is not in his people records.")
     if _automated_sender(who) or _BULK_WORDS.search(text):
         hint("broadcast", "It reads as mail sent to a list: a newsletter, a digest, a promotion or an automatic sender.")
@@ -363,7 +370,8 @@ def _withheld(facts: Dict[str, Any]) -> bool:
     return episodes.phi(" ".join(str(v) for v in facts.values() if isinstance(v, (str, int, float))))
 
 
-SENT_FACTS = ("source", "from", "who_they_are", "when", "subject", "says", "deadline", "asks_owner_directly")
+SENT_FACTS = ("source", "from", "who_they_are", "when", "subject", "says", "deadline", "asks_owner_directly",
+              "same_organization")
 
 
 def jev_state(facts: Dict[str, Any], lines: List[str]) -> Dict[str, Any]:

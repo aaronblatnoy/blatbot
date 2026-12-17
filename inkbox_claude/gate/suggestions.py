@@ -886,11 +886,51 @@ def known_as(store: Any, item: Dict[str, Any]) -> Dict[str, str]:
             "role": ownertext.one_line(p.get("role") or "", 60)}
 
 
+def _own_domains() -> set:
+    """The owner's own organization domains, from the accounts the instance already names for him: his own Google
+    account, his organization's account and his work account (scopes.OWNER_ACCOUNT, scopes.ORG_ACCOUNT,
+    feeds.work_account). A public mail provider is never an organization."""
+    from ..console.prepared import org_domain
+    from . import feeds
+    from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT
+    out = set()
+    for account in (OWNER_ACCOUNT, ORG_ACCOUNT, feeds.work_account()):
+        try:
+            d = org_domain({"from": str(account or "")})
+        except Exception:  # noqa: BLE001
+            d = ""
+        if d:
+            out.add(d)
+    return out
+
+
+def same_organization(source: str, item: Dict[str, Any]) -> bool:
+    """Whether a mail item's sender is on the mail domain of the mailbox it arrived in (the account behind that
+    watched source, _mail_account) or on one of the owner's own organization domains (_own_domains). False for a
+    source that is not mail, a public mail provider, or an address or mailbox that cannot be read. Only the answer
+    is kept, never the address."""
+    from . import prepare
+    if source not in prepare.MAIL_SOURCES:
+        return False
+    try:
+        from ..console.prepared import org_domain
+        sender = org_domain({"from": _sender_address(item)})
+        if not sender:
+            return False
+        server = str(item.get("key") or "").partition(":")[0]
+        mailbox = org_domain({"from": _mail_account(server)}) if server else ""
+        return sender == mailbox or sender in _own_domains()
+    except Exception as exc:  # noqa: BLE001 - unknown is not the same organization
+        logger.info("[suggestions] could not tell the sender's organization (%s)", type(exc).__name__)
+        return False
+
+
 def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdict: Optional[Dict[str, Any]] = None,
                content: str = "") -> Dict[str, Any]:
     """One arriving item as the facts the suggestion step reads: where it came from, who sent it and who they are
     to him, when, its subject, what it says (its content's opening, else what the item carries), whether it asks
-    him for something directly, any deadline in it, and the triage's reading of it when there is one."""
+    him for something directly, any deadline in it, the triage's reading of it when there is one, and whether the
+    sender is in his own organization (same_organization)."""
     from . import prepare
     known = known_as(store, item)
     subject = ownertext.one_line(ownertext.scrub(str(item.get("subject") or item.get("title") or "")), 200)
@@ -916,7 +956,7 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
             "who_they_are": known.get("note") or known.get("role") or "",
             "when": str(item.get("when") or item.get("due") or ""), "subject": subject, "says": says,
             "asks_owner_directly": bool(direct), "deadline": due.group(0) if due else str(item.get("due") or ""),
-            "reading": reading}
+            "reading": reading, "same_organization": same_organization(source, item)}
 
 
 def _mail_account(server: str) -> str:

@@ -254,3 +254,88 @@ def test_the_dry_run_shows_each_verdict_and_records_nothing(tmp_path, monkeypatc
     assert "two more batches" in by_key[KEY]["facts"]["says"]
     assert sg.arrivals(m.store, 50) == []           # nothing claimed or recorded
     assert [c for c in channel.sent] == []          # nothing sent
+
+
+# -- the sender's organization (suggestions.same_organization) ---------------------------------------------------
+
+PUBLIC = "gmail" + ".com"          # a public mail provider (kept apart so no line reads as an address)
+
+
+def _org_item(sender: str) -> dict:
+    return {"key": "box-server:m-9", "title": "Numbers for the review", "when": "Wed, 16 Dec 2026 10:00:00 -0500",
+            "detail": f"Pat Lee <{sender}>"}
+
+
+def _org_facts(m, monkeypatch, sender, mailbox="sam@acmewidgets.example", own=(), source="mail"):
+    monkeypatch.setattr(sg, "_mail_account", lambda server: mailbox if server == "box-server" else "")
+    monkeypatch.setattr(sg, "_own_domains", lambda: set(own))
+    item = _org_item(sender)
+    return sg.item_facts(m.store, source, item, ref=sg.item_key(source, item), content="Hi Sam, could you check these?")
+
+
+def test_a_sender_on_the_mailbox_domain_is_his_own_organization(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = _org_facts(m, monkeypatch, "pat@mail.acmewidgets.example")
+    assert facts["same_organization"] is True
+    assert "pat@" not in json.dumps(facts)                  # the boolean only, never the address
+    names, lines = arrive.hints_for(facts)
+    assert "same_organization" in names and "unknown_sender" not in names
+    assert "The sender is in his own organization." in lines
+
+
+def test_one_of_his_own_organization_domains_counts_too(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = _org_facts(m, monkeypatch, "pat@northwind.example", mailbox=f"sam@{PUBLIC}", own={"northwind.example"})
+    assert facts["same_organization"] is True
+
+
+def test_his_own_domains_come_from_the_accounts_already_named(monkeypatch):
+    from inkbox_claude.gate import feeds, scopes
+    monkeypatch.setattr(scopes, "OWNER_ACCOUNT", f"sam@{PUBLIC}")
+    monkeypatch.setattr(scopes, "ORG_ACCOUNT", "ops@northwind.example")
+    monkeypatch.setattr(feeds, "work_account", lambda: "sam@contoso-labs.example")
+    assert sg._own_domains() == {"northwind.example", "contoso-labs.example"}
+
+
+def test_a_public_mail_provider_is_never_an_organization(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = _org_facts(m, monkeypatch, f"pat@{PUBLIC}", mailbox=f"sam@{PUBLIC}", own={PUBLIC})
+    assert facts["same_organization"] is False
+    names, _ = arrive.hints_for(facts)
+    assert "same_organization" not in names and "unknown_sender" in names
+
+
+def test_another_company_is_an_unknown_sender_as_today(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = _org_facts(m, monkeypatch, "pat@globex-supply.example")
+    assert facts["same_organization"] is False
+    names, _ = arrive.hints_for(facts)
+    assert "unknown_sender" in names and "same_organization" not in names
+
+
+def test_a_source_that_is_not_mail_is_never_the_same_organization(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    assert _org_facts(m, monkeypatch, "pat@acmewidgets.example", source="calendar")["same_organization"] is False
+    assert sg.same_organization("telegram", _org_item("pat@acmewidgets.example")) is False
+
+
+def test_an_unreadable_mailbox_is_not_the_same_organization(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    assert _org_facts(m, monkeypatch, "pat@acmewidgets.example", mailbox="")["same_organization"] is False
+
+
+def test_an_event_written_before_the_fact_reads_as_it_always_did():
+    old = {k: v for k, v in NEWS_FACTS.items() if k != "same_organization"}
+    assert "same_organization" not in old
+    names, lines = arrive.hints_for(old)
+    assert "unknown_sender" in names and "same_organization" not in names
+    assert arrive.hints_for({**old, "same_organization": False}) == (names, lines)
+
+
+def test_the_stored_decision_lists_the_organization_hint(tmp_path, monkeypatch):
+    m, _ = _manager(tmp_path, monkeypatch)
+    facts = {**NEWS_FACTS, "from": "Pat Lee", "same_organization": True}
+    _handle(m, [NEWS], Model(answer([])), Jev(0.1), {NEWS_KEY: facts})
+    stored = _recorded(m)[sg.item_key("mail", NEWS)]["decision"]["route"]
+    assert "same_organization" in stored["hints"] and "unknown_sender" not in stored["hints"]
+    assert stored["route"] == "ignore" and stored["p"] == 0.1
