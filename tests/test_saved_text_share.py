@@ -1,8 +1,8 @@
-"""One of the owner's saved texts shared with a role (gate/savedtexts.py, saved_text_share).
+"""A text the owner asked to keep word for word, shared with a role (gate/savedtexts.py, saved_text_share).
 
 - Sharing (and taking it back) is always held for his yes on one card, in every chat; never from a schedule, a goal,
   a timer, prepared work or anyone else's request.
-- The card: "Let the <role> role use <title>", one sentence naming who holds the role now, one ↩ line of what he
+- The card: "Let the <role> role read "<title>"", one sentence naming who holds the role now, one ↩ line of what he
   said, Approve / No. Never the text, never a tool name.
 - Approved, the share and an audit row are written; a person holding the role is then given the text the way his
   own turns are; nobody else is. A retired text is shared with nobody. His own use is unchanged.
@@ -145,8 +145,8 @@ def _card(tmp_path, monkeypatch, take_back=False):
 
 
 @pytest.mark.parametrize("take_back,head", [
-    (False, f"Let the {ROLE} role use {TITLE}"),
-    (True, f"Stop the {ROLE} role using {TITLE}"),
+    (False, f'Let the {ROLE} role read "{TITLE}"'),
+    (True, f'Stop the {ROLE} role reading "{TITLE}"'),
 ])
 def test_the_card_names_the_role_the_title_and_who_holds_it_never_the_text(tmp_path, monkeypatch, take_back, head):
     got, said = _card(tmp_path, monkeypatch, take_back)
@@ -159,7 +159,8 @@ def test_the_card_names_the_role_the_title_and_who_holds_it_never_the_text(tmp_p
     for shown in (card, got["opened"], telegram.visible(got["imessage"])):
         assert PASSWORD not in shown and "shift-lead" not in shown
         assert "saved_text_share" not in shown and "on the server" not in shown.lower()
-    assert got["console"]["headline"] == head
+        assert "saved text" not in shown.lower()                       # named by its title in quotes
+    assert got["console"]["headline"] == head and "saved text" not in str(got["console"]).lower()
 
 
 # -- approved: written and audited; given to the role, nobody else --------------------------------------------------
@@ -168,7 +169,7 @@ def test_approved_share_is_recorded_and_audited_then_taken_back(tmp_path):
     s = store_with_role(tmp_path)
     row = s.save_text(TITLE, TEXT)
     out = savedtexts.tool_share({"id": row["id"], "role": ROLE}, s, True, by="request 12")
-    assert f"The {ROLE} role can now use" in out and PASSWORD not in out
+    assert f'The {ROLE} role can now read "{TITLE}"' in out and PASSWORD not in out
     assert s.text_shares() == {row["id"]: [ROLE]}
     audit = s.text_share_history(row["id"])
     assert [(a["action"], a["role"], a["by"]) for a in audit] == [("share", ROLE, "request 12")]
@@ -178,7 +179,7 @@ def test_approved_share_is_recorded_and_audited_then_taken_back(tmp_path):
     assert len(s.text_share_history(row["id"])) == 1
     # Taken back.
     out = savedtexts.tool_share({"id": row["id"], "role": ROLE, "take_back": True}, s, True, by="request 13")
-    assert "no longer uses" in out and s.text_shares() == {}
+    assert "no longer reads" in out and s.text_shares() == {}
     assert [a["action"] for a in s.text_share_history(row["id"])] == ["take back", "share"]
     # Undone: the take-back is put back, and the undo is its own row.
     last = s.text_share_history(row["id"])[0]
@@ -203,7 +204,8 @@ def test_this_resolves_by_title_without_the_text(tmp_path):
     assert savedtexts.resolve(s, {"title": "workshop door"})["id"] == row["id"]
     assert savedtexts.resolve(s, {"title": "workshop alarm"})["id"] == old["id"]
     card = savedtexts.share_card(s, {"title": "workshop door", "role": ROLE})
-    assert card["title"] == TITLE and PASSWORD not in str(card)
+    assert card["title"] == f'"{TITLE}"' and PASSWORD not in str(card)
+    assert savedtexts.resolve(s, {"id": f"t-{row['id']}"})["id"] == row["id"]
 
 
 def test_a_retired_text_is_shared_with_nobody(tmp_path):
@@ -394,18 +396,13 @@ def test_the_owners_own_messages_are_unchanged(tmp_path):
 
 # -- the console ------------------------------------------------------------------------------------------------------
 
-def test_the_console_lists_saved_texts_and_a_roles_shared_texts_without_their_words(tmp_path):
+def test_the_console_names_a_roles_shared_texts_without_their_words(tmp_path):
     s = store_with_role(tmp_path)
     row = s.save_text(TITLE, TEXT)
     s.save_text("Second note", "other words")
     s.share_text(row["id"], ROLE, by="request 3")
-    listed = console_api.saved_texts(s)
-    assert listed["available"] is True
-    by_id = {t["id"]: t for t in listed["texts"]}
-    assert by_id[row["id"]]["shared_with"] == [ROLE] and by_id[row["id"]]["title"] == TITLE
-    assert by_id[row["id"]]["changes"][0]["action"] == "share"
-    assert PASSWORD not in str(listed) and "other words" not in str(listed)
     role = next(r for r in console_api.roles(s) if r["name"] == ROLE)
+    assert PASSWORD not in str(role) and "other words" not in str(role)
     assert role["saved_texts"] == [{"id": row["id"], "title": TITLE}]
     summary = next(r for r in console_api.roles_summary(s)["roles"] if r["name"] == ROLE)
     assert summary["saved_texts"] == [{"id": row["id"], "title": TITLE}]

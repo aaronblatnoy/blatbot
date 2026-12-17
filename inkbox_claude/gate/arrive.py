@@ -7,7 +7,8 @@ only:
 
 * the Inbox: the feed event, with its origin (the watch timer and the source);
 * Decide (`decide`, the only judgment on an arriving item): ONE model call per batch reads every item as facts
-  (suggestions.item_facts, the mail body's opening included), the item itself, what is already in hand, how he
+  (suggestions.item_facts, the mail body's opening included; built by the watcher before it wrote the event and
+  read here from the event, gate/eventfacts.py), the item itself, what is already in hand, how he
   answered recent cards and which kinds he muted, the systems and capabilities there are, and the rules for
   reading an item (prepare.SYSTEM). It answers in one declared structure per item (ITEM_FIELDS, validated in
   code: one repair attempt, then the safe default): `outcome` nothing | card | info; for a card whether the
@@ -226,10 +227,15 @@ def _default(e: Dict[str, Any], why: str) -> Dict[str, Any]:
 async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
                  model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
-                 now: Optional[float] = None, refs: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+                 now: Optional[float] = None, refs: Optional[Dict[str, str]] = None,
+                 facts: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """THE judgment on arriving items: one model call for the batch, one validated decision per item (one repair
     attempt, then the safe default). Returns, per item in order, the decision with its facts and its prepare
-    reading held to what is possible in code (`verdict`: prepare.rows_from). Sends and records nothing."""
+    reading held to what is possible in code (`verdict`: prepare.rows_from). Sends and records nothing.
+
+    `facts`: each item's facts as the feed event carries them (built by the watcher, gate/eventfacts.py), keyed by
+    the item's key; they are read as given, and nothing is read or built for those items. An item without them (an
+    event written before events carried facts, or a dry run) has its facts built here, as before."""
     store = manager.store
     now = time.time() if now is None else now
     if not items:
@@ -238,6 +244,12 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     entries = []
     for i, it in enumerate(items):
         ref = (refs or {}).get(str(it.get("key"))) or suggestions.item_key(source, it)
+        given = (facts or {}).get(str(it.get("key")))
+        if isinstance(given, dict) and given:
+            entries.append({"item": it, "ref": ref, "facts": given})
+            continue
+        if facts is not None:
+            logger.info("[arrive] %s: the event carries no facts for it; built on pickup", ref)
         body = ""
         if i < suggestions.MAX_CONTENT_READS:
             try:
@@ -400,7 +412,8 @@ def _info_line(d: Dict[str, Any]) -> str:
 async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, origin: Optional[Dict[str, Any]] = None,
                  model: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  content: Optional[Callable[[str, Dict[str, Any]], Awaitable[str]]] = None,
-                 now: Optional[float] = None) -> Dict[str, Any]:
+                 now: Optional[float] = None,
+                 facts: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """A batch of items a watched source brought (the feed event's handler, and nothing else, calls this): each
     claimed once, decided once (`decide`), filtered once (`screen`), and turned into what the decision says:
     the prepared work started, one card, one short info card (NOTIFY_FEEDS) or nothing; its to-do recorded as
@@ -415,7 +428,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         return out
     items = [it for it, _ in fresh]
     refs = {str(it.get("key")): ref for it, ref in fresh}
-    decisions = await decide(manager, source, items, model=model, content=content, now=now, refs=refs)
+    decisions = await decide(manager, source, items, model=model, content=content, now=now, refs=refs, facts=facts)
 
     def done(d: Dict[str, Any], outcome: str, why: str, card: Optional[int] = None) -> None:
         todo_id = None

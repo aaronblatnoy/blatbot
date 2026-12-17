@@ -1,5 +1,6 @@
-"""Saved texts: wording Robin asked to keep is stored byte for byte, comes back byte for byte,
-reaches his private turns only, and is found and saved by run tools that are his alone."""
+"""Texts Robin asked to keep word for word: stored byte for byte, given to the memory graph as the episode text-<id>,
+come back byte for byte, reach his private turns (and nobody else's unless shared with their role), and are kept by a
+run tool that is his alone. Read back through memory_episodes (tests/test_kept_text_episode.py)."""
 
 from __future__ import annotations
 
@@ -97,18 +98,22 @@ def test_table_is_created_on_an_existing_database(tmp_path):
     assert s.save_text("t", "x")["id"] >= 1 and s.saved_texts_available
 
 
-# -- the module: graph note, never failing the save ----------------------------------------------
+# -- the module: the graph is given the episode, never failing the save ---------------------------
 
 
-def test_graph_note_is_attempted_and_holds_the_title_not_the_text(tmp_path, monkeypatch):
+def test_the_graph_is_given_the_episode_title_first_then_the_exact_words(tmp_path, monkeypatch):
     posted = []
     monkeypatch.setattr(graphmem, "write_now", lambda payload: posted.append(payload) or True)
-    row = savedtexts.save(fresh(tmp_path), TITLE, NOTE)
+    s = fresh(tmp_path)
+    row = savedtexts.save(s, TITLE, NOTE)
     assert row["graph"] is True and len(posted) == 1
     msg = posted[0]["messages"][0]
-    assert msg["role_type"] == "user" and msg["timestamp"]
-    assert TITLE in msg["content"] and "saved texts" in msg["content"] and "word for word" in msg["content"]
-    assert "Best,\nRobin" not in msg["content"]
+    assert msg["name"] == f"text-{row['id']}" and msg["role_type"] == "user"
+    assert msg["content"] == f"{TITLE}\n{NOTE}"                                  # the words, byte for byte
+    from datetime import datetime
+    assert datetime.fromisoformat(msg["timestamp"]).timestamp() == pytest.approx(row["created_at"])
+    assert posted[0]["group_id"] == graphmem.SHARED_GROUP
+    assert s.get_text(row["id"])["graph_at"] is not None                        # the graph has it now
 
 
 def test_a_failing_graph_write_does_not_fail_the_save(tmp_path, monkeypatch):
@@ -131,6 +136,57 @@ def test_an_unchanged_save_does_not_tell_the_graph_again(tmp_path, monkeypatch):
     savedtexts.save(s, "t", "x")
     savedtexts.save(s, "t", "x")
     assert len(posted) == 1
+
+
+def test_a_change_is_a_new_episode_given_to_the_graph(tmp_path, monkeypatch):
+    posted = []
+    monkeypatch.setattr(graphmem, "write_now", lambda payload: posted.append(payload) or True)
+    s = fresh(tmp_path)
+    first = savedtexts.save(s, "My bio", "old bio")
+    second = savedtexts.save(s, "my bio", "new bio")
+    assert [p["messages"][0]["name"] for p in posted] == [f"text-{first['id']}", f"text-{second['id']}"]
+    assert posted[1]["messages"][0]["content"] == "my bio\nnew bio"
+
+
+def test_an_unchanged_save_the_graph_never_took_is_given_again(tmp_path, monkeypatch):
+    s = fresh(tmp_path)
+    monkeypatch.setattr(graphmem, "write_now", lambda payload: False)            # the graph is not taking writes
+    savedtexts.save(s, "t", "x")
+    posted = []
+    monkeypatch.setattr(graphmem, "write_now", lambda payload: posted.append(payload) or True)
+    savedtexts.save(s, "t", "x")
+    assert len(posted) == 1 and s.texts_not_in_graph() == []
+
+
+def test_graph_sync_writes_every_live_text_the_graph_lacks_once(tmp_path, monkeypatch):
+    s = fresh(tmp_path)
+    monkeypatch.setattr(graphmem, "write_now", lambda payload: False)
+    a = savedtexts.save(s, "Alpha", "alpha words", note_graph=False)
+    b = savedtexts.save(s, "Bravo", "bravo words")                              # refused at save time
+    old = s.save_text("Charlie", "first wording", now=10.0)
+    s.save_text("charlie", "second wording", now=20.0)                          # the first is retired: never synced
+    posted = []
+    post = lambda payload: posted.append(payload["messages"][0]["name"]) or True  # noqa: E731
+    assert savedtexts.graph_sync(s, post) == {"written": 3, "left": 0}
+    live = {r["id"] for r in s.list_texts()}
+    assert set(posted) == {f"text-{i}" for i in live} and f"text-{old['id']}" not in posted
+    assert {a["id"], b["id"]} <= live
+    assert savedtexts.graph_sync(s, post) == {"written": 0, "left": 0} and len(posted) == 3   # idempotent
+    # A refusal stops the run and leaves the rest for next time.
+    s.save_text("Delta", "delta words")
+    assert savedtexts.graph_sync(s, lambda payload: False) == {"written": 0, "left": 1}
+    out = io.StringIO()
+    assert savedtexts.main(["graph-sync"], store=s, out=out, post=post) == 0 and out.getvalue() == "written 1, left 0\n"
+    assert savedtexts.main(["graph-sync"], store=s, out=io.StringIO(), post=post) == 0 and len(posted) == 4
+
+
+def test_the_graph_copy_masks_a_pasted_key_as_the_message_path_does_and_the_table_keeps_it(tmp_path):
+    s = fresh(tmp_path)
+    key = "secret_TESTONLYkeptkeyvalue1234"
+    row = s.save_text("Door panel", f"Panel key: {key}\nPassword: plum-lantern-7")
+    content = savedtexts.graph_payload(row)["messages"][0]["content"]
+    assert key not in content and "Password: plum-lantern-7" in content
+    assert s.get_text(row["id"])["text"].endswith("plum-lantern-7") and key in s.get_text(row["id"])["text"]
 
 
 # -- recall: the owner's private turns only ------------------------------------------------------
@@ -217,8 +273,8 @@ def test_the_bound_names_a_text_too_long_to_fit_by_title_and_never_clips_it(tmp_
     block = savedtexts.recall_block(s, "linkedin bio")
     assert "Short bio here." in block
     assert big not in block and big[:200] not in block                         # not even a clipped piece
-    assert f"[saved text {big_row['id']}] LinkedIn long bio" in block and "Too long to show" in block
-    assert f"[saved text {small['id']}]" in block
+    assert f'[t-{big_row["id"]}] "LinkedIn long bio"' in block and "Too long to show" in block
+    assert "memory_episodes" in block and f"[t-{small['id']}]" in block
 
 
 def test_at_most_three_texts_and_four_thousand_characters_per_turn(tmp_path):
@@ -227,7 +283,7 @@ def test_at_most_three_texts_and_four_thousand_characters_per_turn(tmp_path):
         s.save_text(f"Pitch version {i}", f"pitch {i} " + "y" * 100, now=100.0 + i)
     block = savedtexts.recall_block(s, "pitch version")
     assert block.count("<<<") == 3 and block.count(">>>") == 3
-    assert block.count("[saved text") == 5                                        # the other two are named
+    assert block.count("[t-") == 5                                                # the other two are named
     s2 = Store(str(tmp_path / "second.db"))
     for i in range(3):
         s2.save_text(f"Template {i}", f"<{i}>" + "t" * 1800, now=10.0 + i)                    # 3 x 1800 > 4000
@@ -239,51 +295,44 @@ def test_at_most_three_texts_and_four_thousand_characters_per_turn(tmp_path):
 # -- tools: Robin's own requests only ------------------------------------------------------------
 
 
-def test_tools_find_and_save_for_robin_and_refuse_everyone_else(tmp_path, monkeypatch):
+def test_the_save_tool_is_robins_and_refuses_everyone_else(tmp_path, monkeypatch):
     monkeypatch.setattr(graphmem, "write_now", lambda payload: False)
     s = fresh(tmp_path)
     saved = savedtexts.tool_save({"title": TITLE, "text": NOTE}, s, True)
-    assert saved.startswith("Saved word for word") and s.list_texts()[0]["text"] == NOTE
-    found = savedtexts.tool_find({"query": "linkedin note"}, s, True)
-    assert NOTE in found and TITLE in found
+    row = s.list_texts()[0]
+    assert saved.startswith("Saved word for word") and row["text"] == NOTE and f"t-{row['id']}" in saved
     again = savedtexts.tool_save({"title": TITLE, "text": NOTE + "!"}, s, True)
     assert "kept retired" in again and len(s.list_texts()) == 1
-    assert savedtexts.tool_find({"query": "linkedin"}, s, False).startswith("ERROR")
     assert savedtexts.tool_save({"title": "x", "text": "y"}, s, False).startswith("ERROR")
     assert len(s.list_texts()) == 1
     assert savedtexts.tool_save({"title": "", "text": "y"}, s, True).startswith("ERROR")
-    assert savedtexts.tool_find({"query": "zzzzqq"}, s, True).startswith("No saved text matches")
 
 
-def test_tools_are_registered_owner_only_and_gated_in_both_engines(tmp_path, monkeypatch):
+def test_the_save_tool_is_registered_owner_only_and_gated_in_both_engines(tmp_path, monkeypatch):
     monkeypatch.setattr(graphmem, "write_now", lambda payload: False)
     assert sc.registry_problems() == []
-    assert {"saved_texts_read", "saved_texts_write"} <= sc.OWNER_ONLY_SCOPES
-    assert "mcp__host__saved_text_find" in sc.tools_for(["saved_texts_read"])
+    assert "saved_texts_write" in sc.OWNER_ONLY_SCOPES
     assert "mcp__host__saved_text_save" in sc.tools_for(["saved_texts_write"])
     assert set(savedtexts.TOOLS) <= set(sc.owner_gated_tools())
     assert set(savedtexts.TOOLS) <= set(jevagent.VIRTUAL_TOOLS)
-    assert jevagent.is_write_tool("mcp__host__saved_text_save") and not jevagent.is_write_tool("mcp__host__saved_text_find")
+    assert jevagent.is_write_tool("mcp__host__saved_text_save")
     assert not jevagent.is_destructive("mcp__host__saved_text_save", {})
-    request = SimpleNamespace(status={}, scopes=[], id=None)
-    assert "saved_texts_read" not in hosttools.access_choices(request, owner_asked=False)
-    assert "saved_texts_read" in hosttools.access_choices(request, owner_asked=True)
     s = fresh(tmp_path)
-    s.save_text(TITLE, NOTE)
     manager = SimpleNamespace(store=s)
     other = jevagent.ToolBox(None, {}, manager=manager, is_commander=False, request=SimpleNamespace(id=None))
     with pytest.raises(RuntimeError, match="belongs to Robin"):
-        asyncio.run(other.call("mcp__host__saved_text_find", {"query": "linkedin"}))
+        asyncio.run(other.call("mcp__host__saved_text_save", {"title": "t2", "text": "x"}))
     mine = jevagent.ToolBox(None, {}, manager=manager, is_commander=True, request=SimpleNamespace(id=None))
-    assert NOTE in asyncio.run(mine.call("mcp__host__saved_text_find", {"query": "linkedin"}))
     assert "Saved word for word" in asyncio.run(mine.call("mcp__host__saved_text_save", {"title": "t2", "text": "x"}))
     server = hosttools.sdk_server(manager=manager, is_commander=True, owner_asked=True)
     assert server is not None
 
 
-def test_memory_tool_tells_runs_where_an_exact_wording_lives():
+def test_memory_tools_tell_runs_where_an_exact_wording_lives():
     for text in (hosttools.MEMORY_SEARCH_DESCRIPTION, sc.TOOL_PURPOSE["mcp__host__memory_search"]):
-        assert "saved_text_find" in text and "unchanged" in text and "saved_text_save" in text
+        assert "memory_episodes" in text and "unchanged" in text and "saved_text_save" in text
+        assert "saved_text_find" not in text
+    assert "t-" in hosttools.MEMORY_EPISODES_SCHEMA["properties"]["episode"]["description"]
 
 
 # -- command line --------------------------------------------------------------------------------
