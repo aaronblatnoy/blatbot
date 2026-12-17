@@ -699,7 +699,10 @@ CARD_KEPT_KEYS = ("card_summaries", "card_more_sent")
 # Status keys about where the conversation about a request is (ownerroute.OWNER_CHAT: the chat of his
 # latest message on it): kept the same way, so a run's new status never moves it back.
 ROUTE_KEPT_KEYS = ("owner_chat",)
-KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS
+# The waiting ask a request answers again (manager.close_waiting_it_answered reads it when its run ends): kept the
+# same way, so the run's own status at the end never drops it.
+SETTLES_KEPT_KEYS = ("settles_waiting",)
+KEPT_KEYS = CARD_KEPT_KEYS + ROUTE_KEPT_KEYS + SETTLES_KEPT_KEYS
 
 
 class TaskRequired(RuntimeError):
@@ -5388,6 +5391,37 @@ class Store:
                 (prompt, sha256(prompt), row["original_message"] + "\n\n" + note, time.time(), rid))
             self._db.commit()
             return cur.rowcount > 0
+
+    def join_waiting_request(self, rid: int, *, prompt_note: str, words: str, entry: Dict[str, Any],
+                             limit: int) -> bool:
+        """A follow-up joins a request that is still waiting for the owner (manager.join_waiting_request): its
+        words go under the ask (the prompt the run will get and the words the card shows, in order) and it is
+        noted on the request (status "follow_ups"). Atomic, and only while the request still waits and holds
+        fewer than `limit` follow-ups. False otherwise: nothing is changed."""
+        with self._lock:
+            row = self._db.execute("SELECT prompt,original_message,status_json FROM requests "
+                                   "WHERE id=? AND state='pending'", (rid,)).fetchone()
+            if not row:
+                return False
+            try:
+                status = json.loads(row["status_json"] or "{}") or {}
+            except (TypeError, ValueError):
+                status = {}
+            joined = list(status.get("follow_ups") or [])
+            if len(joined) >= int(limit):
+                return False
+            status["follow_ups"] = joined + [dict(entry)]
+            prompt = row["prompt"] + "\n\n" + prompt_note
+            cur = self._db.execute(
+                "UPDATE requests SET prompt=?,prompt_sha256=?,original_message=?,status_json=?,updated_at=? "
+                "WHERE id=? AND state='pending'",
+                (prompt, sha256(prompt), (row["original_message"] or "") + "\n\n" + words, json.dumps(status),
+                 time.time(), rid))
+            self._db.commit()
+            changed = cur.rowcount > 0
+        if changed:
+            self.notify_change("request", int(rid))
+        return changed
 
     def mark_steered_message(self, mid: Optional[int], req: Request, *, inbox_ids: List[int]) -> None:
         if not mid:

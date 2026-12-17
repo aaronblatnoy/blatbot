@@ -58,9 +58,13 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "GATE_GROUP_PLAIN_TALK", "kind": "bool", "default": True, "group": "Speaking",
      "label": "Chat in groups without asking me",
      "help": "In a group chat, answer plain conversation from someone else straight away, with no "
-             "tools and nothing beyond what the room can already see. Anything that needs a tool, "
-             "a lookup, memory or an action still goes through your yes. Turn this off to handle "
-             "group messages the usual way."},
+             "tools and nothing beyond what the room can already see. Anything that needs work goes "
+             "the usual way: a lookup anyone may ask for runs, anything else waits for your yes. "
+             "Turn this off to handle group messages the usual way."},
+    {"name": "GATE_PUBLIC_SCOPES", "kind": "text", "default": "", "group": "Speaking",
+     "label": "Lookups anyone may ask for",
+     "help": "Scope names, comma separated, that anyone the assistant answers may use without asking you: "
+             "reads of public information only. Blank: the public web's reads. none: no lookups without you."},
     {"name": "GATE_ACTIONABLE_MIN", "kind": "number", "default": 0.4, "min": 0.0, "max": 1.0,
      "step": 0.05, "group": "Speaking",
      "label": "Bar for acting without asking what you meant",
@@ -396,6 +400,7 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_INBOX": {"short": "Message inbox", "aliases": ["inbox"]},
     "GATE_GROUP_REPLY_MIN": {"aliases": ["group bar", "speaking bar", "group reply bar"]},
     "GATE_GROUP_PLAIN_TALK": {"short": "Group chatter", "aliases": ["chatting in groups", "group chat replies"]},
+    "GATE_PUBLIC_SCOPES": {"short": "Public lookups", "aliases": ["public lookups", "public records"]},
     "GATE_ACTIONABLE_MIN": {"aliases": ["acting bar"]},
     "GATE_SLOW_ACK_AFTER_S": {"aliases": ["working note", "slow acknowledgement"]},
     "GATE_TELEGRAM_STALE_MIN": {"aliases": ["late telegram messages"]},

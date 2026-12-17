@@ -58,9 +58,19 @@ def test_router_semantic_deferral_with_no_matching_phrase(tmp_path, monkeypatch)
     assert sent[0][3]['ask_request_id'] == req.id
 
 
-def test_sentinel_cannot_fall_through_to_no_ask(tmp_path):
+def test_sentinel_alone_holds_nothing_the_usual_flow_decides(tmp_path):
+    # 2026-12-17: plain talk's sentinel means only "this needs work"; it used to hold the ask by itself, and so a
+    # colleague's public lookup waited for the owner. The usual flow decides: here its router answers in the room.
     m, sent = _manager(tmp_path, 'NEEDS_OWNER')
-    m.router.next = RouterOutput(reply='That is private.')
+    m.router.next = RouterOutput(reply='The Q3 report shows the outbound team did.')
+    _run_group(m, 'Who moved the needle most?')
+    assert m.store.pending() == []
+    assert any(c == 'tg:-100' and 'Q3 report' in t for c, t, _, _ in sent)
+
+
+def test_sentinel_then_router_says_his_to_decide_is_held(tmp_path):
+    m, sent = _manager(tmp_path, 'NEEDS_OWNER')
+    m.router.next = RouterOutput(reply='That is private.', needs_owner=True, owner_action='Share the numbers.')
     _run_group(m, 'Who moved the needle most?')
     assert len(m.store.pending()) == 1
 
