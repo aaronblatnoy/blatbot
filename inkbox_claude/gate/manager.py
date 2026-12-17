@@ -27,6 +27,7 @@ from .taskpick import TaskPicker, enabled as jev_enabled
 from .router import Router, RouterOutput, RouterRequest, ScheduleCommand
 from .scopes import SCOPES, READ_SCOPES, EXPLICIT_ONLY_SCOPES, NO_AUTOMATIC_SCOPES, OWNER_ONLY_SCOPES, BLATBOT_ADMIN_SCOPE, LABELS, ASK
 from .scopes import DEFAULT_SCOPES, needs_asking
+from . import scopes as scopes_mod
 from .store import Person, Request, Store, TaskRequired, task_key, sha256
 from .store import EDIT_MARK, TASK_WAITING_OWNER, THREAD_AWAITING_OWNER
 from .schedules import ScheduleService, starts_unasked
@@ -2581,8 +2582,9 @@ class GateSession:
             return False
         reply = wording.plain_dashes(" ".join(str(reply or "").split()))
         if not reply or reply == sentinel or sentinel in reply:
-            logger.info(f"[gate %s] plain talk: needs {_OWNER_FIRST}; using the usual flow", self.chat_id)
-            self._plain_needs_owner = True
+            # Only "not small talk: this needs work". It holds nothing (2026-12-17: this flag alone held a
+            # colleague's public lookup for his yes); the usual flow decides what waits for him.
+            logger.info("[gate %s] plain talk: this needs work; using the usual flow", self.chat_id)
             return False
         from . import ownerdeferral
         if ownerdeferral.is_deferral(reply):
@@ -3012,7 +3014,6 @@ class GateSession:
                         return await self.send_to_sender(
                             chatreply.finish(reply, cap=max(14, len(reply.splitlines()))), role="answer")
         from . import ownerdeferral
-        self._plain_needs_owner = False
         if not system_note and not approver and ownerdeferral.permissions_question(body):
             return await ownerdeferral.open_ask(self, body, permissions=True)
         if not system_note and not approver and admincmd.refuse_for_non_owner(body, self.m.store):
@@ -3243,8 +3244,9 @@ class GateSession:
             out, task = await self.decide(body=body, message=message, prior=prior, mode=self.mode,
                                           memory=memory, found=found, preflight=preflight)
         if not system_note and not approver and (
-                getattr(out, "needs_owner", False) or getattr(self, "_plain_needs_owner", False)
-                or ownerdeferral.is_deferral(out.reply or "")):
+                getattr(out, "needs_owner", False) or ownerdeferral.is_deferral(out.reply or "")):
+            # His to decide for a reason other than a tool (about him, private, his view, permissions): it waits.
+            # What the work may use is decided below, by code, against the person's roles and the public set.
             return await ownerdeferral.open_ask(self, body, out)
         if getattr(out, "confirm_start", False) and out.request is not None and approver:
             task = task or self.m.resolve_task(self, out, message=body)
@@ -3376,13 +3378,16 @@ class GateSession:
         # Someone the owner has trusted for exactly these scopes does not need him woken up.
         # Anyone else, and any scope outside what they were given, still waits for his yes.
         trusted = False
+        outside_roles: List[str] = []
         if not approver:
             t = self.trust()
             allowed = set(t.get("scopes") or [])
-            # Reading the public web is every run's (scopes.DEFAULT_SCOPES): on its own it
-            # never asks the owner, in a group or anywhere else. Anything beyond it still does.
-            beyond = set(needs_asking(out.request.scopes or []))
-            trusted = beyond <= allowed and (bool(allowed) or not beyond)
+            # What anyone may use without asking (scopes.free_for_anyone: the public set, "Lookups anyone may ask
+            # for", and every run's stored files) never asks the owner, in a group or anywhere else. Beyond it,
+            # their own roles' scopes; anything else waits for his yes.
+            free = set(scopes_mod.free_for_anyone())
+            beyond = {s for s in list(out.request.scopes or []) + scopes_mod.implied_for_anyone() if s not in free}
+            trusted = beyond <= allowed
             outside = role_reads_left_out(beyond, allowed)
             if not trusted and outside:
                 # A request inside their roles whose scope guess also named reads their roles do not hold: it
@@ -3394,8 +3399,15 @@ class GateSession:
                 logger.info("[gate %s] reads outside the roles left out, not asked: %s",
                             self.chat_id, sorted(outside))
             if trusted:
+                # It runs with exactly the public set and the scopes of their roles the judgment chose (every run
+                # carries DEFAULT_SCOPES already: those are not written onto the request again).
+                public = [s for s in scopes_mod.public_scopes()
+                          if s not in (out.request.scopes or []) and s not in DEFAULT_SCOPES]
+                out.request.scopes = [s for s in out.request.scopes if s in free or s in allowed] + public
                 logger.info(f"[gate %s] %s is trusted for %s; running without asking {_OWNER_FIRST}",
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
+            else:
+                outside_roles = sorted(beyond - allowed)
         if same_ask and not trusted:
             # It would wait for him too: one card for the one ask is enough.
             self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
@@ -3452,6 +3464,10 @@ class GateSession:
             asyncio.create_task(self.m.execute(req))
             return True
         self.m.store.set_thread(self.chat_id, THREAD_AWAITING_OWNER)
+        if outside_roles:
+            # His card names what this person may not use, in one line, not everything their roles allow.
+            self.m.store.put_status(req.id, "outside_roles", outside_roles)
+            req = self.m.store.get_request(req.id) or req
         await self.m.send_approval_text(req)
         if not sent_reply:
             await self.send_to_sender(HANDOFF_LINE, role="ack")
@@ -5877,6 +5893,11 @@ class GateSessionManager:
     def format_request(self, req: Request, revised: bool = False) -> str:
         # Scope labels are already verb phrases ("look up and manage your work calendar").
         would = f"I would {schedprop.short_labels(req.scopes)}" if req.scopes else ""
+        outside = [s for s in ((req.status or {}).get("outside_roles") or []) if s]
+        if outside:
+            # Held only because the work needs what this person may not use: that, in one line.
+            who = self._ask_who(req)
+            would = f"Needs {schedprop.short_labels(outside)}, which {'they' if who == 'You' else who} may not use"
         if (req.status or {}).get("owner_deferral"):
             from . import ownerdeferral
             would = ownerdeferral.would(req) or would

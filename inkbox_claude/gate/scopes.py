@@ -641,6 +641,55 @@ def needs_asking(scopes: List[str]) -> List[str]:
     return [s for s in (scopes or []) if s not in DEFAULT_SCOPES]
 
 
+# Lookups anyone may ask for (the owner, 2026-12-17: "public records like linkedin shouldn't require permission"):
+# read scopes that touch only public information. Any sender the assistant answers may use them without asking
+# him, beside their own roles' reads. GATE_PUBLIC_SCOPES names them (comma separated; "none" for no lookups at
+# all); blank means the read scopes of the registry's public web system, and none when it has no such system.
+PUBLIC_SYSTEM = "public_web"
+PUBLIC_KNOB = "GATE_PUBLIC_SCOPES"
+_EVERY_RUNS_WEB = ("web", "browser_read")      # DEFAULT_SCOPES that read the web
+
+
+def _public_setting() -> List[str]:
+    try:
+        from . import settings
+        raw = str(settings.get(PUBLIC_KNOB) or "")
+    except Exception:  # noqa: BLE001 - an unreadable setting is the default
+        raw = ""
+    return [x for x in (w.strip() for w in raw.replace(";", ",").split(",")) if x]
+
+
+def public_scopes() -> List[str]:
+    """The public set: the scopes GATE_PUBLIC_SCOPES names (registry scopes only), else the public web system's
+    read scopes."""
+    named = _public_setting()
+    if any(n.lower() == "none" for n in named):
+        return []
+    if named:
+        return [n for n in dict.fromkeys(named) if n in SCOPES]
+    if PUBLIC_SYSTEM not in SCOPE_TREE_SYSTEMS:
+        return []
+    from .workscope import system_scopes
+    return [s for s in system_scopes(PUBLIC_SYSTEM) if s in READ_SCOPES]
+
+
+def free_for_anyone() -> List[str]:
+    """What any sender may use without asking the owner, roles aside: the public set and every run's own stored
+    files. With the setting left blank, every run's web reads too (as before it existed); once he names the set,
+    only what he named."""
+    base = list(DEFAULT_SCOPES) if not _public_setting() else [s for s in DEFAULT_SCOPES if s not in _EVERY_RUNS_WEB]
+    return list(dict.fromkeys(public_scopes() + base))
+
+
+def implied_for_anyone() -> List[str]:
+    """The web reads every run carries whatever it asked for (tools_for), counted as asked for when the owner has
+    named the public set himself and left web reading out of it altogether ("none", or only other scopes)."""
+    public = public_scopes()
+    if not _public_setting() or any(s in public for s in _EVERY_RUNS_WEB):
+        return []
+    return [s for s in DEFAULT_SCOPES if s in _EVERY_RUNS_WEB]
+
+
 # Connections the owner added himself (gate/connections.py), merged into the dicts above in place.
 from . import connections as _connections  # noqa: E402
 _connections.apply()
