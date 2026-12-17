@@ -39,13 +39,17 @@ MORE_DATA = "reply:more"
 LESS_DATA = "reply:less"
 
 # The header the reply rule shows as its example (private, per instance).
-_EXAMPLE_HEADER = _private("replystyle", "example_header", "Launch plan")
+_EXAMPLE_HEADER = _private("replystyle", "example_header", "The launch plan is ready for review")
+if __import__("inkbox_claude.gate.cardrules", fromlist=["x"]).header_problem(_EXAMPLE_HEADER):
+    _EXAMPLE_HEADER = "The launch plan is ready for review"     # the example itself obeys the header rule
 RULE = (
     "Answer the question asked in the first answer line: Yes or No for a yes/no question, or the requested value. "
     f"Never narrate bookkeeping: no Told {_OWNER_FIRST}, Sent {_OWNER_FIRST}, follow-up scheduling, or ledger notes. "
     f"WRITING TO {_OWNER_FIRST.upper()}. Write short answers for his phone, in complete, natural sentences a person would say "
     "(a bullet may be one short fact); never a clipped note to yourself. Multi-part answers start with a short bold "
-    f"header (<b>{_EXAMPLE_HEADER}</b>), then the answer line, then at most five short bullets (•), one fact each. "
+    f"header (<b>{_EXAMPLE_HEADER}</b>) of 4 to 10 words that says what it is about AND what happened or what is "
+    "being done (never one word, only a name, only a system, repository or file name, a bare noun like 'Vendor "
+    "call', or a label like 'Feed: mail'; good: 'No time set yet for the vendor call'), then the answer line, then at most five short bullets (•), one fact each. "
     "Put a blank line between EVERY header, paragraph, section and bullet. Bold names and key values "
     "with <b>; never expose internal IDs or PR numbers unless he explicitly asks. Use only <b>, <i>, "
     "<blockquote>, no Markdown. Keep paragraphs under two phone lines and quotes under twelve words. "
@@ -386,6 +390,9 @@ def prepare(text: str, mode: str, meta: Dict[str, Any]) -> Tuple[str, Dict[str, 
     """A reply to the owner made ready for its surface, always whole: on Telegram with its formatting,
     elsewhere plain. Collapsing an egregiously long one under a summary is prepare_summarized's."""
     meta = dict(meta or {})
+    # The header rule (gate/cardrules.py): a bold header that breaks it is rebuilt from the reply's own words.
+    from . import cardrules
+    text = cardrules.fix_text_header(text, kind="reply", where="reply")
     own = not meta.get("telegram_buttons")      # buttons already on the reply are another card's; mine are made here
     text, action = offer(clean_notes(text), buttons=own)
     if action and own:

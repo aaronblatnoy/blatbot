@@ -107,7 +107,7 @@ SEARCH_URL = os.getenv("GATE_SEARCH_URL") or "http://127.0.0.1:8888/search"
 VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__telegram_send": {"description": hosttools.TELEGRAM_SEND_DESCRIPTION, "schema": hosttools.TELEGRAM_SEND_SCHEMA},
     "mcp__host__telegram_set_group_photo": {"description": _tgphoto.DESCRIPTION, "schema": _tgphoto.SCHEMA},
-    "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.", "schema": hosttools.REQUEST_ACCESS_SCHEMA},
+    "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.\n" + hosttools.ACCESS_RULES, "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
     _waitfor.TOOL: {"description": _waitfor.DESCRIPTION, "schema": _waitfor.SCHEMA},

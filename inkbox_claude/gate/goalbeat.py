@@ -56,7 +56,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-from . import goalplan, goals, ownertext
+from . import cardrules, goalplan, goals, ownertext
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -1061,6 +1061,10 @@ async def ask_blocked(manager: Any, now: Optional[float] = None) -> Dict[str, An
                 "task": " ".join(str(data.get("task") or "").split())[:2000],
                 "why": ownertext.one_line(data.get("why") or f"the next step of {g['title']}", 300),
                 "refs": [f"goal {g['id']}"]}
+        # The card's plan, from what the beat knows (no model call added): the step itself on this goal, and how
+        # it ends for him.
+        item["plan"] = [cardrules.step(f"Take the next step on the goal {g['title']}: {item['task']}"),
+                        cardrules.step("Send you the result here; nothing is sent, posted or changed without your yes")]
         sent = await suggestions.offer(manager, item, origin=f"goal-{g['id']}")
         for rid in sent:
             goals.link(store, g["id"], rid, "suggestion")

@@ -2369,24 +2369,50 @@ def card_problems(shown: str, markup: Any = None) -> List[str]:
 
 def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
                     ) -> Tuple[str, Optional[list], str, List[str]]:
-    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS): the action named as
-    the headline; one or two sentences of what would be done (naming who asked and what); one ↩ line of what
-    prompted it, with who and when; then Yes, No, Edit, More. More unfolds what it rests on (sender, time and
-    content, as the step was given them) in place, and Hide folds it. On iMessage the same parts as one text.
-    Checked against the card contract before it goes out (card_problems): a part said twice goes, an id goes, a
-    headline that names nothing is rebuilt; the card still goes out, logged."""
-    from . import cardtemplates
+    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS). With a plan (the
+    owner, 2026-12-16: "i need more specificity as to what it's planning to do"): the action named as the headline,
+    one ↩ line of what prompted it with who and when, then the plan as numbered lines, one step per line; nothing
+    else (no would_do sentence, no caption, no closing line). An offer kept from before plans existed shows its
+    would_do sentence under the headline as it always did. Then Yes, No, Edit, More. More unfolds what it rests on
+    (sender, time and content, as the step was given them) and what Yes runs, in place, and Hide folds it. On
+    iMessage the same parts as one text. Checked against the card contract before it goes out (card_problems): a
+    part said twice goes, an id goes, a headline that names nothing is rebuilt; the card still goes out, logged.
+    Too long for one card: steps are dropped from the end, never cut."""
+    from . import cardrules, cardtemplates
     head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
-    head = no_ids(cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get()))
-    words = no_ids(ownertext.one_line(str(offer.get("would_do") or "")))
+    head = no_ids(cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get(),
+                                        body=str(offer.get("would_do") or "")))
+    plan = [no_ids(ownertext.one_line(str(x))) for x in (offer.get("plan") or []) if str(x).strip()]
+    words = "" if plan else no_ids(ownertext.one_line(str(offer.get("would_do") or "")))
     if _norm(words) == _norm(head):
         words = ""
-    edits = [no_ids(ownertext.one_line(str(e), 300)) for e in (offer.get("edits") or []) if str(e).strip()]
+    edits = [] if plan else [no_ids(ownertext.one_line(str(e), 300)) for e in (offer.get("edits") or [])
+                             if str(e).strip()]
     sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
     trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
     if _norm(trig.lstrip(cardtemplates.TRIGGER_MARK + " ")) in (_norm(words), _norm(head)):
         trig = ""
     can_run = bool(" ".join(str(offer.get("task") or "").split())) and offer.get("needs") != "words"
+    if plan:
+        fixed = len(head) + len(trig) + 16
+        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed))
+        if where != "telegram":
+            return "\n\n".join(p for p in (head, trig, steps) if p), None, "", []
+        body = [_b(head)] + ([ownertext.TRIGGER + _i(trig)] if trig else []) + [steps]
+        rest = "\n\n".join(body)
+        unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
+        top = [_b(head)] + (unfolded or ([ownertext.TRIGGER + _i(trig)] if trig else [])) + [steps]
+        task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
+        if task:
+            top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what Yes runs, as Edit would change it
+        full = "\n\n".join(top)
+        if _norm(full) == _norm(rest):
+            full = ""
+        markup = suggestion_buttons(rid, can_run=can_run, more=bool(full))
+        problems = card_problems(rest, markup)
+        if problems and not _READ_ONLY.get():
+            logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
+        return rest, markup, full, []
     if where != "telegram":
         parts = [head] + [p for p in (words, *(f"✏️ {e}" for e in edits), trig) if p]
         return "\n\n".join(parts), None, "", []
@@ -2732,6 +2758,16 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         from . import cardtemplates
         go = [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(rid)}:yes"}]]
         return start_card_text(req), (go if where == "telegram" else None), "", []
+    access = (getattr(req, "status", None) or {}).get("access_request") or {} if req is not None else {}
+    if access.get("header") and access.get("plan"):
+        # An access ask the run filled in (hosttools.request_access): built only from its fields.
+        rest, full = access_card(access, req=req, where=where)
+        if where != "telegram":
+            return rest, None, "", []
+        opens = bool(full) and _norm(full) != _norm(rest)
+        markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if opens else "",
+                                                     decide=True, verb=action_verb(req, rest, held=False), edit=edit)
+        return rest, (markup or None), (full if opens else ""), []
     rest, full = fold(body)
     held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
     drafted = bool(req is not None and getattr(req, "state", "") == "drafted"
@@ -2800,6 +2836,53 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     return shown, (markup or None), more, follow
 
 
+WRITE_SHORT = 600      # past this many characters a write's exact words fold behind More (whole there, never cut)
+
+
+def access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram") -> Tuple[str, str]:
+    """(the card at rest, the card opened for More or "") of an access ask the run filled in, built only from its
+    fields in a fixed order: the header, the source line, the numbered plan, the write exactly as it will go out
+    (who or where it goes, the subject, the exact words, the attachments), then what access is asked for by its
+    label. No other sentence. Long words of a write are whole behind More."""
+    from . import cardrules, cardtemplates
+    from .scopes import ASK, LABELS
+    head = no_ids(cardtemplates.checked(ownertext.one_line(str(ask.get("header") or "")), req=req, kind="access",
+                                        log=not _READ_ONLY.get(), body=" ".join(ask.get("plan") or [])))
+    source = no_ids(ownertext.one_line(str(ask.get("source") or "")))
+    steps = cardrules.numbered([no_ids(ownertext.one_line(str(x))) for x in (ask.get("plan") or [])],
+                               room=CARD_ROOM // 2)
+    names = list(ask.get("uncovered") or ask.get("scopes") or [])
+    labels = ", ".join(ASK.get(n) or LABELS.get(n, n) for n in names).replace("\u2014", ":")
+    access = f"{ICONS['access']} {labels}" if labels else ""
+    w = ask.get("write") if isinstance(ask.get("write"), dict) else None
+    lines: List[str] = []
+    content = ""
+    if w:
+        to = ownertext.one_line(str(w.get("target") or ""))
+        lines.append(f"To: {to}" if to else "")
+        if str(w.get("subject") or "").strip():
+            lines.append(f"Subject: {ownertext.one_line(str(w['subject']))}")
+        content = str(w.get("content") or "").strip()
+        lines = [x for x in lines if x]
+    files = [ownertext.one_line(str(a)) for a in ((w or {}).get("attachments") or []) if str(a).strip()]
+    clip = ("📎 " + ", ".join(files)) if files else ""
+    if where != "telegram":
+        write = "\n".join(lines + ([plain_quote(content)] if content else []) + ([clip] if clip else []))
+        return "\n\n".join(p for p in (head, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "", steps,
+                                         write, access) if p), ""
+    trig = (ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
+
+    def write_part(whole: bool) -> str:
+        if not w:
+            return ""
+        shown = lines + ([_q(content, expandable=len(content) > WRITE_SHORT)] if content and
+                         (whole or len(content) <= WRITE_SHORT) else [])
+        return "\n".join(shown + ([clip] if clip else []))
+    rest = "\n\n".join(p for p in (_b(head), trig, steps, write_part(False), access) if p)
+    full = "\n\n".join(p for p in (_b(head), trig, steps, write_part(True), access) if p)
+    return rest, (full if full != rest else "")
+
+
 def _saved_text_kind(req: Any) -> bool:
     """Whether this ask holds a call that lets a role use a saved text (or takes that back)."""
     from . import savedtexts
@@ -2811,12 +2894,17 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
     """Several offers that came up together, as one card: every offer's task named in the headline, each
     offer's sentence on its own line, one ↩ line of why, then a Yes button per offer (named by its task) and
     one No for all of them. `open_ids`: only those offers keep a button (after a Yes on one of them)."""
-    from . import cardtemplates, replystyle
+    from . import cardrules, cardtemplates, replystyle
     titles = [ownertext.one_line(o.get("title") or "", 90) or offer_title(SimpleNamespace(
         status={}, summary=f"Suggestion: {o.get('text') or ''}")) for o in offers]
-    head = cardtemplates.checked(" · ".join(t for t in titles if t), req=req, kind="suggestion",
-                                 log=not _READ_ONLY.get())
-    lines = [ownertext.one_line(o.get("text") or "", 600) for o in offers]
+    # Each offer's title is held to the header rule on its own (the joined headline names them all).
+    titles = [cardtemplates.checked(t, req=req, kind="suggestion", log=not _READ_ONLY.get(),
+                                    body=str(o.get("text") or "")) for t, o in zip(titles, offers)]
+    head = " · ".join(t for t in titles if t)
+    # Each offer's plan, numbered, under its title; an offer kept from before plans: its sentence.
+    lines = [(f"{t}\n" + cardrules.numbered([no_ids(ownertext.one_line(str(x))) for x in o["plan"]]))
+             if o.get("plan") else ownertext.one_line(o.get("text") or "", 600) for o, t in zip(offers, titles)]
+    planned = any(o.get("plan") for o in offers)
     whys: List[str] = []
     for o in offers:
         why = ownertext.one_line(o.get("why") or "", 200)
@@ -2826,14 +2914,17 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
     every = [f for o in offers for f in (o.get("sources") or []) if isinstance(f, dict)]
     if every:
         why = offer_trigger(every).lstrip(cardtemplates.TRIGGER_MARK).strip() or why
+    listed = ("\n\n".join(line for line in lines if line) if planned else
+              "\n".join(f"• {line}" for line in lines if line))
     if where != "telegram":
-        parts = [head, "\n".join(f"• {line}" for line in lines if line)]
-        if why:
+        parts = [head] + ([f"{cardtemplates.TRIGGER_MARK} {why}"] if why and planned else []) + [listed]
+        if why and not planned:
             parts.append(f"{cardtemplates.TRIGGER_MARK} {why}")
         return "\n\n".join(p for p in parts if p), None, "", []
-    body = [_b(head), "\n".join(f"• {line}" for line in lines if line)]
-    if why:
-        body.append(ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}"))
+    trig_line = ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}") if why else ""
+    body = [_b(head)] + ([trig_line] if trig_line and planned else []) + [listed]
+    if trig_line and not planned:
+        body.append(trig_line)
     rows = [[{"text": f"{cardtemplates.verb('suggestion')}: {replystyle.short_label(t)}",
               "callback_data": f"ask:{int(rid)}:o{i}"}]
             for i, (o, t) in enumerate(zip(offers, titles))

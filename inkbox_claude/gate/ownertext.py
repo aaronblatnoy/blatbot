@@ -578,6 +578,12 @@ def compose(kind: str, headline: str, *, facts: Sequence[Tuple[str, object]] = (
     handle   the reply line, e.g. reply_handle(472); always the last line.
     """
     head = one_line(headline).rstrip(".:")
+    # The header rule (gate/cardrules.py): a header that is one word, a bare name or noun, a system name or a label
+    # is rebuilt from the body (or the kind of text it heads), logged, never sent as it is and never dropped.
+    from . import cardrules
+    fixed = cardrules.fixed_header(head, clean(body), kind=kind, where=f"{kind or 'text'} compose")
+    body = cardrules.without_said(fixed, clean(body))         # a header that already says the body's opening: once
+    head = fixed
     blocks = [head]
     fact_lines = []
     for label, value in facts:

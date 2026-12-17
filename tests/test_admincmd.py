@@ -314,9 +314,9 @@ def test_a_role_hold_for_memory_or_sending_waits_for_a_yes(tmp_path):
     robin(m, "let the interns role remember everything")
     ask = last_text(sent)
     handle = str(m.store.pending()[-1].id)
-    assert ask.startswith("Needs your yes\n\n")
+    # The header rule (gate/cardrules.py): the header is the question itself, said once.
+    assert ask.startswith("Let the interns role remember everything?\n\nThat widens access")
     assert not re.search(r"(?m)^#\d+ yes", ask)
-    assert "\n\nLet the interns role remember everything? That widens access" in ask
     assert role_scopes(m.store, "interns") == [], "nothing changes before his yes"
     robin(m, "let the interns role remember everything")
     assert last_text(sent) == ask and str(m.store.pending()[-1].id) == handle, "the same ask is the same hold"
@@ -335,7 +335,7 @@ def test_a_no_leaves_the_role_alone(tmp_path):
     m.store.set_role("interns", [], "")
     robin(m, "delete the interns role")
     handle = str(m.store.pending()[-1].id)
-    assert last_text(sent) == 'Needs your yes\n\nDelete the interns role? Nobody holds it.'
+    assert last_text(sent) == 'Delete the interns role?\n\nNobody holds it.'
     assert not re.search(r"(?m)^#\d+ yes", last_text(sent))
     robin(m, f"#{handle} no")
     assert any(r["name"] == "interns" for r in m.store.roles())
@@ -442,14 +442,15 @@ def test_merge_and_remove_a_person_wait_for_a_yes(tmp_path):
     robin(m, "add Jordan Lee to people")
     robin(m, "add Jordan L to people")
     robin(m, "merge Jordan L into Jordan Lee")
-    assert "\n\nMerge Jordan L into Jordan Lee? Every contact of Jordan L moves to Jordan Lee" in last_text(sent)
+    # The header rule (gate/cardrules.py): the question is the header, then what it does.
+    assert last_text(sent).startswith("Merge Jordan L into Jordan Lee?\n\nEvery contact of Jordan L moves to Jordan Lee")
     handle = str(m.store.pending()[-1].id)
     assert len(m.store.list_people()) >= 3, "nothing merged yet"
     robin(m, f"#{handle} yes")
     assert last_text(sent) == "Jordan L is merged into Jordan Lee."
     assert not any(p["display"] == "Jordan L" for p in m.store.list_people())
     robin(m, "remove Jordan Lee from people")
-    assert "\n\nRemove Jordan Lee from People?" in last_text(sent)
+    assert last_text(sent).startswith("Remove Jordan Lee from People?")
     handle = str(m.store.pending()[-1].id)
     robin(m, f"#{handle} yes")
     assert last_text(sent) == "Jordan Lee is no longer in People."
@@ -551,7 +552,7 @@ def test_pause_resume_and_run_a_schedule_by_name_and_stop_waits_for_a_yes(tmp_pa
     robin(m, "resume the Cobalt HQ digest schedule")
     assert m.store.get_schedule(schedule.id).state == "active"
     robin(m, "stop the Cobalt HQ digest schedule")
-    assert "\n\nEnd the Cobalt HQ digest schedule for good?" in last_text(sent)
+    assert last_text(sent).startswith("End the Cobalt HQ digest schedule for good?")
     assert m.store.get_schedule(schedule.id).state == "active", "stop waits for his yes"
     handle = str(m.store.pending()[-1].id)
     robin(m, f"#{handle} yes")

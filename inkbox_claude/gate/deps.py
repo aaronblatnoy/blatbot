@@ -797,12 +797,15 @@ async def _offer_held(manager: Any, lk: Dict[str, Any]) -> str:
     waiter = lk["waiter"]
     what = name_of(store, waiter)
     held_by = name_of(store, lk["target"])
-    from . import suggestions
+    from . import cardrules, suggestions
     offer = {"kind": "deadline", "title": f"Held up: {what}"[:90],
              "text": f"It waits on {held_by}, which did not go through. Nothing runs until that is settled.",
              "task": (f"{what} waits on {held_by}, which did not go through. Look at both and show {_OWNER_FIRST} "
                       "what it would take to go on; send nothing and change nothing."),
-             "why": f"waiting on {held_by}", "refs": [f"wait:{lk['id']}"], "from_items": []}
+             "why": f"waiting on {held_by}", "refs": [f"wait:{lk['id']}"], "from_items": [],
+             # The card's plan from what the wait holds (no model call).
+             "plan": [cardrules.step(f"Look at {what} and at {held_by}, which did not go through"),
+                      "Show you what it would take to go on; nothing is sent or changed"]}
     try:
         sent = await suggestions.offer(manager, offer, origin="wait")
     except Exception as exc:  # noqa: BLE001

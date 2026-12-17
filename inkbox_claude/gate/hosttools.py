@@ -43,9 +43,29 @@ SET_FOLLOWUP_SCHEMA = {"type": "object", "required": ["note"], "properties": {
 CANCEL_FOLLOWUP_DESCRIPTION = "CANCEL a pending follow-up timer on this task by its id."
 CANCEL_FOLLOWUP_SCHEMA = {"type": "object", "required": ["id"], "properties": {
     "id": {"type": "integer", "description": "follow-up id returned by set_followup"}}}
-REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["access", "why"], "properties": {
+WRITE_ACTIONS = ("send", "post", "merge", "delete", "pay", "other")
+# The access ask's inputs, all filled by the run (the owner, 2026-12-16: "let the runner fill these. the request perm
+# tool should have these as structured inputs"). The card is built only from them (askcard.access_card); the header
+# and the plan are held to the one rule for every card (gate/cardrules.py).
+REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["header", "source", "plan", "access", "why"], "properties": {
+    "header": {"type": "string", "description": "The card's first line: what this is about and what is being asked, "
+                                                "4 to 10 words"},
+    "source": {"type": "string", "description": "What prompted this work, with who, where and when, in one line"},
+    "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
+             "description": "2 to 5 steps: what is already done and what happens once he approves, each starting "
+                            "with a verb and naming the concrete thing, each at most 110 characters"},
     "access": {"type": "array", "items": {"type": "string"}, "description": "Exact scope names needed"},
-    "why": {"type": "string", "description": "One sentence saying why the task needs this access"}}}
+    "why": {"type": "string", "description": "One sentence saying why the task cannot finish without this access"},
+    "write": {"type": "object", "description": "Required when the access sends, posts, merges, deletes or pays; "
+                                              "omit it otherwise",
+              "required": ["action", "target", "content"], "properties": {
+                  "action": {"type": "string", "enum": list(WRITE_ACTIONS)},
+                  "target": {"type": "string", "description": "Who or where it goes, by name"},
+                  "subject": {"type": "string", "description": "The subject, when there is one"},
+                  "content": {"type": "string", "description": "The exact words or exact change that will go out, "
+                                                               "complete, never a summary"},
+                  "attachments": {"type": "array", "items": {"type": "string"},
+                                  "description": "File names attached (may be empty)"}}}}}
 
 
 def owner_asked_request(manager: Any, request: Any) -> bool:
@@ -74,12 +94,115 @@ def access_choices(request: Any, owner_asked: bool = False) -> Dict[str, str]:
             and not (name.startswith("vault:") and "vault_read" in (request.scopes or []))}
 
 
+ACCESS_RULES = (
+    "Fill every input yourself, once, with everything in it; a card is built from exactly these inputs and nothing "
+    "else.\n"
+    "header: the card's first line. Say what this is about AND what is being asked or what happened, 4 to 10 words. "
+    "Never one word, only a person's or company's name, only a system, repository or file name, a bare noun with "
+    "no verb, or a label. Good: 'Send Dana Lee the signed vendor contract'. Bad: 'Vendor contract'.\n"
+    "source: what prompted this work, with who, where and when, in one line. Good: 'Email from Dana Lee, today "
+    "4:55 PM'. Bad: 'mail feed'.\n"
+    "plan: 2 to 5 steps, in order, each at most 110 characters, each starting with a verb and naming the concrete "
+    "thing (what was read and where, what was made, who it is for, where it goes): first what is already done, "
+    "then what happens once he approves; the last step says how it ends. No step repeats the header, is a vague "
+    "verb with no object, or is a question. Good: ['Read Dana Lee\'s email of today in your work mailbox', "
+    "'Attached the signed contract from the Vendors folder', 'Send the reply below to Dana Lee once you allow "
+    "it']. Bad: ['Handle the request', 'Send it?'].\n"
+    "access: the exact names from the list below. Good: ['email_send']. Bad: ['email'].\n"
+    "why: one sentence on why the task cannot finish without it. Good: 'Dana asked for the contract by email "
+    "and this run cannot send email.' Bad: 'Needed.'\n"
+    "write: required when the access sends, posts, merges, deletes or pays; omit it for read-only access. action "
+    "(send | post | merge | delete | pay | other), target (who or where, by name), subject (when there is one), "
+    "content (the exact words or the exact change that will go out, complete, never a summary) and attachments "
+    "(file names, may be empty). Good: {'action': 'send', 'target': 'Dana Lee', 'subject': 'Signed contract', "
+    "'content': 'Hi Dana, the signed contract is attached. Best, Sam', 'attachments': ['contract-signed.pdf']}. "
+    "Bad: {'action': 'send', 'target': 'Dana', 'content': 'a short reply with the contract'}.\n"
+    "What is approved is exactly the write shown and nothing more. Ask once with everything filled in; after "
+    "asking, stop and say you are waiting; never try another route to the same data.")
+
+
 def access_description(request: Any, owner_asked: bool = False) -> str:
     choices = access_choices(request, owner_asked)
     listed = "; ".join(f"{name}: {label}" for name, label in choices.items())
-    return ("When this task needs a system you were not given, ask here with the exact names and one "
-            "sentence saying why, then stop and say you are waiting; never try another route to the same data. "
-            f"You can ask for: {listed or 'nothing further'}.")
+    return ("When this task needs a system you were not given, ask here, then stop and say you are waiting.\n"
+            + ACCESS_RULES + f"\nYou can ask for: {listed or 'nothing further'}.")
+
+
+ACCESS_FORM_TRIES = "access_form_tries"     # request status: failed tries at the access ask's inputs (not asks)
+
+
+def is_write_access(names: List[str]) -> bool:
+    """Whether any asked scope writes (sends, posts, merges, deletes, pays): scopes.yaml marks it read: false."""
+    from .scopes import SCOPES
+    return any(not (SCOPES.get(n) or {}).get("read", True) for n in names)
+
+
+def access_form_problems(args: Dict[str, Any], names: List[str]) -> List[str]:
+    """What breaks the access ask's inputs, each naming the input and the rule ([] when they hold)."""
+    from . import cardrules
+    out: List[str] = []
+    header = args.get("header")
+    if not isinstance(header, str) or not header.strip():
+        out.append("header is missing: give the card's first line, 4 to 10 words")
+    else:
+        why = cardrules.header_problem(header)
+        if why:
+            out.append(f"header is {why}: say what this is about and what is being asked, 4 to 10 words")
+    source = args.get("source")
+    if not isinstance(source, str) or len(source.split()) < 2:
+        out.append("source is missing: say what prompted this work, with who, where and when, in one line")
+    elif "\n" in source.strip():
+        out.append("source must be one line")
+    out.extend(cardrules.plan_problems(args.get("plan"), title=header if isinstance(header, str) else ""))
+    write = args.get("write")
+    if is_write_access(names):
+        if not isinstance(write, dict):
+            out.append("write is missing: this access sends, posts, merges, deletes or pays, so give action, target, "
+                       "subject, content (the exact words) and attachments")
+        else:
+            if str(write.get("action") or "") not in WRITE_ACTIONS:
+                out.append("write.action must be one of " + " | ".join(WRITE_ACTIONS))
+            if not str(write.get("target") or "").strip():
+                out.append("write.target is missing: who or where it goes, by name")
+            if not str(write.get("content") or "").strip():
+                out.append("write.content is missing: the exact words or the exact change that will go out, complete")
+            att = write.get("attachments", [])
+            if not isinstance(att, list) or any(not isinstance(a, str) for a in att):
+                out.append("write.attachments must be a list of file names (may be empty)")
+    elif write is not None and not isinstance(write, dict):
+        out.append("write must be an object, or omitted for read-only access")
+    return out
+
+
+def access_form(args: Dict[str, Any], names: List[str], request: Any, choices: Dict[str, str],
+                problems: List[str]) -> Dict[str, Any]:
+    """The card's fields: the run's inputs when they hold; after two failed tries, each input that broke its rule is
+    made by code from the request's own summary and words (cardrules), the ones that passed are kept."""
+    from . import cardrules, ownertext, wording
+    broke = {p.split(" ", 1)[0].split("[", 1)[0].split(".", 1)[0] for p in problems}
+    labels = ", ".join(choices.get(n, n) for n in names)
+    summary = wording.work_name(str(getattr(request, "summary", "") or ""), 8)
+    header = str(args.get("header") or "")
+    if "header" in broke:
+        header = cardrules.rebuild_header(header or summary, "", summary=summary,
+                                          outcome=f"needs access to {labels}", kind="ask")
+    source = ownertext.one_line(str(args.get("source") or ""))
+    if "source" in broke:
+        who = ownertext.one_line(getattr(request, "sender_name", "") or "") or "someone"
+        source = f"Request from {who}: {summary}"
+    plan = args.get("plan")
+    if "plan" in broke:
+        plan = [cardrules.step(f"Work on {summary} for {getattr(request, 'sender_name', '') or 'the request'}"),
+                cardrules.step(f"Use {labels} once you allow it, and nothing more")]
+    write = args.get("write") if isinstance(args.get("write"), dict) else None
+    if "write" in broke:
+        write = None
+    out = {"header": header, "source": source, "plan": cardrules.clean_plan(plan or [])}
+    if write:
+        out["write"] = {"action": str(write.get("action") or "other"), "target": str(write.get("target") or ""),
+                        "subject": str(write.get("subject") or ""), "content": str(write.get("content") or ""),
+                        "attachments": [str(a) for a in (write.get("attachments") or []) if isinstance(a, str)]}
+    return out
 
 
 NO_SUCH_ACCESS = ("No such access exists here, and asking again will not create it. Do not ask for access again. "
@@ -151,7 +274,21 @@ def request_access(args: Dict[str, Any], manager: Any, request: Any) -> str:
                     return "Access granted: " + ", ".join(choices[n] for n in names) + ". Continue."
             except Exception as exc:
                 logger.warning("[gate] covered access check failed: %s", exc)
-        ask = {"scopes": names, "why": why, "asked_at": time.time()}
+        # The card's inputs, checked before any card is made. A failed try goes back to the run naming each input
+        # and the rule it broke, and does not count as an ask; after two failed tries the card is built by code.
+        problems = access_form_problems(args, names)
+        if problems:
+            tries = int(status.get(ACCESS_FORM_TRIES) or 0) + 1
+            status[ACCESS_FORM_TRIES] = tries
+            manager.store.set_state(request.id, fresh.state, status=status)
+            request.status = status
+            if tries < 2:
+                return ("Not asked yet; call request_access again with these fixed: " + "; ".join(problems) + ".")
+            logger.warning("[gate] #%s access ask inputs broke the rules twice (%s); the card is built by code",
+                           request.id, "; ".join(problems))
+        form = access_form(args, names, fresh, choices, problems)
+        ask = {"scopes": names, "why": why, "asked_at": time.time(), **form}
+        status.pop(ACCESS_FORM_TRIES, None)
         status["access_request"] = ask
         status["access_ask_count"] = int(status.get("access_ask_count") or 0) + 1
         manager.store.set_state(request.id, "running", status=status)

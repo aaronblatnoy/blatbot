@@ -32,7 +32,10 @@ WORK = {"rests_on": [f"mail:{KEY}"], "from": "Dana Reyes", "asked": "Two more pr
         "thing": "request", "kind": "work", "title": "Pull the prospect batches for Dana",
         "would_do": "Dana asked for two more prospect batches split by sector; I will pull them for you to check.",
         "task": "Pull two more batches of prospects split by sector, healthcare first, and send them to me.",
-        "why_now": "Dana asked today", "needs": "yes", "deadline": "", "more": ""}
+        "why_now": "Dana asked today", "needs": "yes", "deadline": "", "more": "",
+        "plan": ["Read Dana Reyes's email about the next prospect batches in your work mailbox",
+                 "Pull two batches of 20 prospects each from the CRM, split by sector, healthcare first",
+                 "Put them in one sheet and send it to you here; nothing goes to Dana without your yes"]}
 
 
 @pytest.fixture(autouse=True)
@@ -135,9 +138,8 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     assert (target, mode) == (TG, "telegram")
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
-    assert lines[1] == WORK["would_do"]
-    assert lines[2].startswith("↩ Dana Reyes · email")
-    assert len(lines) == 3
+    assert lines[1].startswith("↩ Dana Reyes · email")
+    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
     assert _buttons(meta) == ["Yes", "No", "Edit", "More"]
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []
     opened = telegram.visible(meta["card_more"])
@@ -174,7 +176,8 @@ async def test_nothing_offered_for_a_direct_ask_is_the_plain_card(tmp_path, monk
     _, text, _, meta = _one_card(channel)
     shown = telegram.visible(text)
     assert shown.split("\n")[0] == "Draft the reply to Dana Reyes"
-    assert "Dana Reyes asked: Could you pull two more batches of prospects" in shown
+    assert "1. Read Dana Reyes's email \"Next prospect batches\" again for exactly what it asks" in shown
+    assert "2. Draft the reply to Dana Reyes about the prospect batches" in shown
     assert _buttons(meta) == ["Yes", "No", "Edit", "More"]
     row = sg.get(m.store, out["sent"][0])
     assert row["kind"] == "reply" and "prospect batches" in row["task"]
@@ -187,7 +190,7 @@ async def test_a_direct_ask_with_no_step_to_take_has_no_yes(tmp_path, monkeypatc
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     assert _buttons(meta) == ["No", "Edit", "More"]
-    assert telegram.visible(text).split("\n")[0] == "Answer Dana Reyes"
+    assert telegram.visible(text).split("\n")[0] == "Answer Dana Reyes about their email"
 
 
 @pytest.mark.asyncio

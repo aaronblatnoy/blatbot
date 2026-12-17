@@ -31,7 +31,7 @@ def test_a_reply_is_folded_only_when_egregiously_long_and_then_as_a_summary():
     assert full == "" and rest.count('•') == 10
     # Egregiously long: still nothing is cut, only summarized. On its own it goes out
     # whole with no More; it is collapsed only under a summary of all of it (prepare_summarized, below).
-    long = ('<b>Migration</b>\nThe migration finished and every table matches. Two checks were slow. '
+    long = ('<b>The database migration finished on time</b>\nThe migration finished and every table matches. Two checks were slow. '
             + ' '.join(f'Detail sentence number {i} about the run.' for i in range(12)) + '\n'
             + '\n'.join(f'• Table {i}: rows match, indexes rebuilt, checks green' for i in range(20)))
     rest, full = replystyle.shape(long)
@@ -43,7 +43,7 @@ def test_a_reply_is_folded_only_when_egregiously_long_and_then_as_a_summary():
     assert replystyle.foldable(rest) and not replystyle.foldable(para)
 
 
-_LONG_REPLY = ('<b>Migration</b>\nThe migration finished and every table matches. Two checks were slow. '
+_LONG_REPLY = ('<b>The database migration finished on time</b>\nThe migration finished and every table matches. Two checks were slow. '
                + ' '.join(f'Detail sentence number {i} about the run.' for i in range(12)) + '\n'
                + '\n'.join(f'• Table {i}: rows match, indexes rebuilt, checks green' for i in range(20)))
 
@@ -53,7 +53,7 @@ def test_the_folded_view_is_a_summary_of_the_whole_reply_not_its_opening():
     summary = "Every table migrated and matches; only two checks ran slow, and indexes are rebuilt."
     model = AsyncMock(return_value=summary)
     text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
-    assert replystyle.plain(text) == 'Migration\n\n' + summary          # header kept, then the summary
+    assert replystyle.plain(text) == 'The database migration finished on time\n\n' + summary          # header kept, then the summary
     assert meta['reply_rest'] == text and 'Detail sentence number' not in text
     assert replystyle.plain(meta['reply_full']).count('• Table') == 20   # the whole reply is still behind More
     assert meta['telegram_buttons'][-1] == [{'text': 'More', 'callback_data': replystyle.MORE_DATA}]
@@ -98,14 +98,14 @@ def test_a_summary_that_barely_shortens_the_reply_is_not_used():
     assert replystyle.plain(text).count('• Step') == 15 and not meta.get('reply_full') and not meta.get('telegram_buttons')
     # The same summary on a reply it shortens a great deal is used.
     text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
-    assert replystyle.plain(text) == 'Migration\n\n' + summary
+    assert replystyle.plain(text) == 'The database migration finished on time\n\n' + summary
     assert len(replystyle.plain(text)) <= replystyle.SUMMARY_MAX_SHARE * len(replystyle.plain(meta['reply_full']))
 
 
 @pytest.mark.parametrize('reply', [
     'One paragraph. ' * 120,
     '\n'.join(f'• Item {i}: ' + 'word ' * 30 for i in range(40)),
-    '<b>Header</b>\n' + 'A sentence that is fairly long and has no natural place to stop it early, ' * 40,
+    '<b>This long reply is never cut short</b>\n' + 'A sentence that is fairly long and has no natural place to stop it early, ' * 40,
     '<blockquote>' + 'Quoted words that go on. ' * 80 + '</blockquote>\nThen the answer.',
 ])
 @pytest.mark.parametrize('mode', ['telegram', 'imessage'])
@@ -132,7 +132,7 @@ def test_the_second_summary_is_used_when_it_fixes_the_first():
     good = "Every table migrated and matches; two checks ran slow."
     model = AsyncMock(side_effect=["All 20 tables migrated and match.", good])
     text, meta = asyncio.run(replystyle.prepare_summarized(_LONG_REPLY, 'telegram', {}, model=model))
-    assert replystyle.plain(text) == 'Migration\n\n' + good and model.await_count == 2
+    assert replystyle.plain(text) == 'The database migration finished on time\n\n' + good and model.await_count == 2
 
 
 @pytest.mark.parametrize('blob_summary', [
@@ -178,16 +178,16 @@ def test_a_long_reply_goes_whole_where_there_is_no_more_button():
 
 
 def test_spacing_entities_and_nonblank_cap():
-    source = '<b>Donors tab</b>\nReady.\n' + '\n'.join(f'• Item {i}' for i in range(8))
+    source = '<b>The Donors tab is ready for review</b>\nReady.\n' + '\n'.join(f'• Item {i}' for i in range(8))
     text, full = replystyle.shape(source)
     assert '\n\n' in text and '\nReady.\n\n' in text
     # Ten short lines are not egregiously long: header, answer and all eight bullets, no More.
     assert len([s for s in text.splitlines() if s.strip()]) == 10 and text.count('•') == 8
     assert full == ""
     plain, entities = replystyle.entities(text)
-    assert plain.startswith('Donors tab\n\nReady.')
-    assert entities[0] == {'type': 'bold', 'offset': 0, 'length': 10}
-    assert replystyle.prepare(source, 'sms', {})[0].startswith('Donors tab\n\nReady.')
+    assert plain.startswith('The Donors tab is ready for review\n\nReady.')
+    assert entities[0] == {'type': 'bold', 'offset': 0, 'length': len('The Donors tab is ready for review')}
+    assert replystyle.prepare(source, 'sms', {})[0].startswith('The Donors tab is ready for review\n\nReady.')
 
 
 @pytest.mark.parametrize('ending', ["Say the word and I'll start the MVP slice?", "Want me to start it?", "Say the word and I'll start it."])

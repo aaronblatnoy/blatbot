@@ -138,7 +138,7 @@ def test_the_notice_states_the_record_once_and_never_again(tmp_path):
                         met_in=ROOM, note="Robin's Lakeside senior advisor.")
     assert asyncio.run(m.flush_people_notices()) == 1
     assert _owner_texts(sent) == [told(
-        "Added to People",
+        "Added Desmond Pruitt to People",
         "Desmond Pruitt is in People: Telegram @stanrab, met in Lantern Crew Chat. "
         "Note: Robin's Lakeside senior advisor.")]
     # Indexed again, flushed again, after a restart: nothing more.
@@ -156,7 +156,7 @@ def test_only_handle_is_the_id_so_the_id_is_said(tmp_path):
                         met_in="Robin & Desmond, Blatbot")
     asyncio.run(m.flush_people_notices())
     assert _owner_texts(sent) == [told(
-        "Added to People",
+        "Added Desmond Pruitt to People",
         "Desmond Pruitt is in People: Telegram id 8805550117, met in Lantern Crew Chat "
         "and in Robin & Desmond, Blatbot.")]
     for text in _owner_texts(sent):
@@ -171,7 +171,7 @@ def test_a_later_handle_is_one_text_naming_only_what_is_new(tmp_path):
                                                            ("phone", "+1 555 010 0042")], met_in=ROOM)
     asyncio.run(m.flush_people_notices())
     asyncio.run(m.flush_people_notices())
-    assert _owner_texts(sent)[1:] == [told("People updated",
+    assert _owner_texts(sent)[1:] == [told("Updated Desmond Pruitt in People",
                                            "Desmond Pruitt in People now also has phone +1 555 010 0042.")]
 
 
@@ -182,7 +182,7 @@ def test_several_people_at_once_are_one_text(tmp_path):
                                                    ("telegram_username", "@leekim")], met_in="Board")
     assert asyncio.run(m.flush_people_notices()) == 2
     assert len(sent) == 1
-    assert sent[0][1] == told("Added to People",
+    assert sent[0][1] == told("Added Dana Reyes and Lee Kim to People",
                               "Dana Reyes is in People: Telegram id 5550100011, met in Board.",
                               "Lee Kim is in People: Telegram @leekim, met in Board.")
 
@@ -198,7 +198,7 @@ def test_a_record_made_by_hand_is_told_only_what_indexing_added(tmp_path):
     assert sent == []           # touched, nothing new
     m.index_person_seen(display="", handles=[("email", "bruno@example.com"), ("phone", "+15550100077")])
     asyncio.run(m.flush_people_notices())
-    assert _owner_texts(sent) == [told("People updated", "Bruno Fairley in People now also has phone +15550100077.")]
+    assert _owner_texts(sent) == [told("Updated Bruno Fairley in People", "Bruno Fairley in People now also has phone +15550100077.")]
 
 
 def test_an_email_from_someone_new_indexes_them(tmp_path):
@@ -210,7 +210,7 @@ def test_an_email_from_someone_new_indexes_them(tmp_path):
     assert people[0]["role"] == "general" and people[0]["scopes"] == []
     sent.clear()
     asyncio.run(m.flush_people_notices())
-    assert _owner_texts(sent) == [told("Added to People", "Cand Idate is in People: email cand@hvc.example.edu, met over email.")]
+    assert _owner_texts(sent) == [told("Added Cand Idate to People", "Cand Idate is in People: email cand@hvc.example.edu, met over email.")]
 
 
 def test_mail_from_a_mailbox_nobody_writes_from_is_not_indexed(tmp_path):

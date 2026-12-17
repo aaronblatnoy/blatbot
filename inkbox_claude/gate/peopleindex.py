@@ -219,7 +219,12 @@ def notice_text(lines: List[str]) -> str:
     """The one text about People records, in the house format (ownertext.py): one
     line per person, as bullets when there is more than one."""
     from . import ownertext
-    head = "Added to People" if all(" is in People" in ln for ln in lines) else "People updated"
+    added = all(" is in People" in ln for ln in lines)
+    # The header names who and what happened (the header rule, gate/cardrules.py): "Added Dana Reyes to People".
+    names = [re.split(r" (?:is )?in People", ln, 1)[0].split(" (was ")[0] for ln in lines]
+    who = (names[0] if len(names) == 1 else f"{names[0]} and {names[1]}" if len(names) == 2
+           else f"{len(names)} people")
+    head = f"Added {who} to People" if added else f"Updated {who} in People"
     body = lines[0] if len(lines) == 1 else ownertext.bullets(lines)
     return ownertext.compose("people", head, body=body,
                              tail="Nothing needed from you.")

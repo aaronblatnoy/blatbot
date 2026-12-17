@@ -3,7 +3,7 @@ runs it as his own request, "#id no" dismisses it for good."""
 
 from __future__ import annotations
 
-from tests.suggest_shape import shaped
+from tests.suggest_shape import plan_for, shaped
 
 import asyncio
 import json
@@ -174,7 +174,7 @@ def test_yes_runs_it_as_his_own_request(tmp_path):
         assert await sg.handle_reply(m, session, f"#{sid} yes") is True
         await asyncio.sleep(0)
         req = m.store.get_request(sid)
-        assert req.state == "approved" and req.scopes and req.prompt == IDEA["task"]
+        assert req.state == "approved" and req.scopes and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA))
         assert ran and ran[0].id == sid
         assert sg.get(m.store, sid)["status"] == "accepted"
         # Not a suggestion id: left for the ordinary commands.

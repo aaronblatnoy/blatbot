@@ -187,7 +187,7 @@ def test_a_failed_model_call_gives_the_safe_default(tmp_path, monkeypatch):
     _run(m, [MAIL, NEWS], model)
     assert len(model.calls) == 2                  # one repair attempt, then the safe default
     cards = _cards(channel)
-    assert len(cards) == 1 and "Dana Reyes asked" in telegram.visible(cards[0][1])
+    assert len(cards) == 1 and "Dana Reyes's email" in telegram.visible(cards[0][1])
     rec = _recorded(m)
     assert rec[sg.item_key("mail", MAIL)]["outcome"] == "card"
     assert rec[sg.item_key("mail", NEWS)]["outcome"] == "nothing"
@@ -234,7 +234,9 @@ def test_the_daily_sweep_still_offers_through_its_own_path(tmp_path, monkeypatch
                                             "thing": "event", "kind": "prep", "title": "Prep for the vendor call",
                                             "would_do": "Your vendor call is in 3h; I will pull the notes.",
                                             "task": "Pull the vendor notes into one page and send them to me.",
-                                            "why_now": "in 3h", "needs": "yes", "deadline": "", "more": ""}],
+                                            "why_now": "in 3h", "needs": "yes", "deadline": "", "more": "",
+                                            "plan": ["Read the vendor call notes in the shared Vendors folder",
+                                                     "Send you a one-page summary of them here"]}],
                            "quiet_reason": ""})
     out = asyncio.run(sg.run_pass(m, "sweep-test", model=model, ahead=ahead))
     assert out["outcome"] == "sent" and len(_cards(channel)) == 1

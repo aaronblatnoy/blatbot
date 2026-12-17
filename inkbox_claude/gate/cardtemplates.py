@@ -607,14 +607,24 @@ _LOGGED: set = set()       # (request, headline) already logged: one line per ca
 
 
 def checked(headline: str, *, req: Any = None, call: Optional[Dict[str, Any]] = None, kind: str = "",
-            log: bool = True) -> str:
+            log: bool = True, body: str = "") -> str:
     """The headline that goes out: `headline` itself, or, when it is only a verb, only a filler or has an
     empty slot (problem()), the generic pattern for the held call (or for the request, when nothing is
-    held). The case is logged with the request so it can be fixed where it came from; the ask is never
+    held). Then the header rule (cardrules.header_problem: what it is about and what happened or is being
+    done, 4 to 10 words; a code template's verb-led action headline may be shorter, a suggestion's title may
+    not): a headline that breaks it is rebuilt from what the card says (`body`), else the request's summary
+    and outcome. The case is logged with the request so it can be fixed where it came from; the ask is never
     held back for it."""
+    from . import cardrules
+    short_ok = kind != "suggestion"
     why = problem(headline)
     if not why:
-        return headline
+        if not cardrules.header_problem(headline, short_ok=short_ok):
+            return headline
+        return cardrules.fixed_header(
+            headline, body, summary=re.sub(r"^(?:Suggestion|Goal proposal):\s*", "", str(getattr(req, "summary", "") or "")),
+            outcome=str(((getattr(req, "status", None) or {}).get("outcome") or "")) if req is not None else "",
+            kind="card", where=f"#{getattr(req, 'id', '?')} {kind or 'card'}", short_ok=short_ok)
     call = call or {}
     tool = str(call.get("tool") or "")
     edited = " ✏️" if "✏️" in str(headline or "") else ""
@@ -625,6 +635,9 @@ def checked(headline: str, *, req: Any = None, call: Optional[Dict[str, Any]] = 
         fixed = request_headline(req)
     if problem(fixed):
         fixed = request_headline(req)
+    if problem(fixed) or cardrules.header_problem(fixed, short_ok=short_ok):
+        fixed = cardrules.rebuild_header(fixed or headline, body, summary=str(getattr(req, "summary", "") or ""),
+                                         kind="card", short_ok=short_ok)
     if log and (getattr(req, "id", None), str(headline or "")) not in _LOGGED:
         _LOGGED.add((getattr(req, "id", None), str(headline or "")))
         if len(_LOGGED) > 512:

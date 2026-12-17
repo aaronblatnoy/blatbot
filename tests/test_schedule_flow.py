@@ -193,7 +193,8 @@ async def test_full_flow_propose_approve_fire_complete_notice(tmp_path):
     run = m.store.last_schedule_run(schedule.id)
     assert run["outcome"] == "complete"
     notice = sent[-1][1]
-    assert notice.startswith(f"{schedule.title}\n\nTotal went from $4,027.39 to $4,922.45.")
+    # The header rule (gate/cardrules.py): "<name>: <result>" is past 10 words here, so the result is the header.
+    assert notice.startswith("Total went from $4,027.39 to $4,922.45\n\n")
     assert "Next check" in notice
 
 

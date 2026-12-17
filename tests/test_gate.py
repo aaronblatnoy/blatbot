@@ -1710,7 +1710,10 @@ def test_request_access_is_saved_and_bounded(tmp_path):
                                  scopes=["host_read"], prompt="check", state="running",
                                  task_id=m.store.create_task("check")["id"])
     assert "Valid names:" in hosttools.request_access({"access": ["not_a_scope"], "why": "Need it."}, m, req)
-    assert "Asked." in hosttools.request_access({"access": ["web"], "why": "Need public facts."}, m, req)
+    # The card's inputs, filled by the run (hosttools.REQUEST_ACCESS_SCHEMA since 2026-12-16).
+    form = {"header": "Read public pages to check the vendor facts", "source": "Email from a made-up vendor, today",
+            "plan": ["Read the vendor's email in the work mailbox", "Check its facts on public web pages once allowed"]}
+    assert "Asked." in hosttools.request_access({**form, "access": ["web"], "why": "Need public facts."}, m, req)
     saved = m.store.get_request(req.id)
     assert saved.status["access_request"]["scopes"] == ["web"]
     assert saved.status["access_ask_count"] == 1

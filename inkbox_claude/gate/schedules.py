@@ -242,6 +242,18 @@ def _title_for_sentence(title: str) -> str:
     return (title or "").rstrip(".!?:;,")
 
 
+def _result_header(title: str, result: str) -> str:
+    """A schedule's result notice header: the schedule's name and what it found ("Price watch: the price dropped to
+    $9"), when that fits the header rule (gate/cardrules.py); else the name alone, which the rule then rebuilds from
+    the result."""
+    from . import cardrules
+    first = re.split(r"(?<=[.!?])\s+", " ".join(str(result or "").split()))[0].rstrip(".!")
+    if not first:
+        return title
+    head = f"{title}: {first}"
+    return head if not cardrules.header_problem(head) else title
+
+
 def _ot():
     """ownertext, imported late (it is a leaf module, but schedules is imported early)."""
     from . import ownertext
@@ -1380,7 +1392,8 @@ class ScheduleService:
             facts = []
             if schedule.cadence_kind != "once" and next_run is not None:
                 facts.append(("Next check", _shown(next_run, schedule.timezone)))
-            return ownertext.compose("timer", title, body=_sentence(result_line or self._shown_text(run)),
+            body = _sentence(result_line or self._shown_text(run))
+            return ownertext.compose("timer", _result_header(title, body), body=body,
                                      tail="\n".join(f"{k}: {v}" for k, v in facts))
         if outcome == "incomplete" and not run.get("denied"):
             return ownertext.compose("failed", f"{title} could not finish",
@@ -1424,4 +1437,4 @@ class ScheduleService:
             if schedule.consecutive_failures == 2:
                 tail += "\nOne more miss and I will pause it."
             return ownertext.compose("failed", f"{title} could not finish", body=_sentence(reason), tail=tail)
-        return ownertext.compose("timer", title, body=_sentence(result_line))
+        return ownertext.compose("timer", _result_header(title, _sentence(result_line)), body=_sentence(result_line))

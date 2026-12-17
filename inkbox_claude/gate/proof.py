@@ -14,7 +14,8 @@ RULE = (
     "Use send_proof with the live/local URL (headless Playwright only, never a visible browser), or "
     "with screenshot/video paths you captured. For motion or an interaction/flow include a short "
     "recording, with clicks/fills demonstrating the result; send_proof converts it to MP4. Inspect the "
-    "screenshot first. Caption: a short bold header and one line. Do not claim completion until proof "
+    "screenshot first. Caption: a bold header of 4 to 10 words saying what changed and what happened (never one "
+    "word, a bare name, a repository name or a label like 'Build proof'), then one line. Do not claim completion until proof "
     "is attached. For a backend-only change, capture a meaningful API/test surface if available; "
     "otherwise explain in the completion why there is no meaningful visible surface. Never invent a URL."
 )
@@ -200,9 +201,15 @@ async def send(args, manager, request, log=None):
             return "This change has motion or a flow. Include a short video."
         dest = outcomes.resolve(manager, request, "requester", None)
         caption_lines = [line.strip() for line in str(args.get("caption") or "").splitlines() if line.strip()]
-        header = caption_lines[0] if caption_lines and re.fullmatch(r"<b>[^<>]{1,60}</b>", caption_lines[0]) else "<b>Build proof</b>"
-        description = (caption_lines[1] if header != "<b>Build proof</b>" and len(caption_lines) > 1 else
-                       caption_lines[-1] if caption_lines and caption_lines[-1] != header else "The result is shown here.")
+        given = caption_lines[0] if caption_lines and re.fullmatch(r"<b>[^<>]{1,60}</b>", caption_lines[0]) else ""
+        description = (caption_lines[1] if given and len(caption_lines) > 1 else
+                       caption_lines[-1] if caption_lines and caption_lines[-1] != given else "The result is shown here.")
+        # The header rule (gate/cardrules.py): the run's header when it says what changed and what happened, else
+        # one made from the caption's line and the change it proves (never "Build proof").
+        from . import cardrules
+        header = "<b>" + cardrules.fixed_header(given[3:-4] if given else "", description,
+                                                summary=build_name(request, manager.store),
+                                                kind="proof", where=f"#{request.id} proof") + "</b>"
         caption = header + "\n\n" + replystyle.plain(description)      # whole: nothing he reads is cut
         result = await manager.send(dest["target"], caption, dest["mode"], {
             **dest["meta"], "generated_images": evidence["images"], "generated_videos": evidence["videos"],

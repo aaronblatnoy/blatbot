@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from tests.suggest_shape import shaped
+from tests.suggest_shape import plan_for, shaped
 
 from inkbox_claude import telegram
 from inkbox_claude.gate import askcard, cardtemplates, goals, lookahead, notify, ownerroute, settings
@@ -84,9 +84,9 @@ async def test_a_suggestion_is_a_card_on_his_telegram_chat(tmp_path, monkeypatch
     shown = telegram.visible(text)
     lines = [line for line in shown.split("\n") if line.strip()]
     assert lines[0] == "Prep for your 2pm with Dana"       # the task, named, is the headline
-    assert lines[1] == IDEA["text"]                         # what would be done
-    assert lines[2] == "↩ the 2pm with Dana on your calendar"   # why
-    assert len(lines) == 3
+    assert lines[1] == "↩ the 2pm with Dana on your calendar"   # why
+    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(plan_for(IDEA))]   # the plan, numbered
+    assert IDEA["text"] not in shown
     # The fixed row: Yes, No, Edit, More (More unfolds what it rests on and what Yes would run).
     assert _buttons(meta) == [("Yes", f"ask:{sid}:yes"), ("No", f"ask:{sid}:no"), ("Edit", f"ask:{sid}:edit"),
                               ("More", f"ask:{sid}:more")]
@@ -114,7 +114,7 @@ async def test_yes_on_the_card_runs_it_as_his_own_request(tmp_path, monkeypatch)
     await asyncio.sleep(0)
     assert res["result"] == "approved", res
     req = m.store.get_request(sid)
-    assert req.state == "approved" and req.prompt == IDEA["task"] and req.scopes
+    assert req.state == "approved" and req.prompt == sg.run_prompt(IDEA["task"], plan_for(IDEA)) and req.scopes
     assert ran == [sid] and sg.get(m.store, sid)["status"] == "accepted"
     assert said == ["Started"]
 
@@ -142,8 +142,9 @@ async def test_imessage_only_when_telegram_cannot_reach_him(tmp_path, monkeypatc
     assert out["outcome"] == "sent"
     assert [(t, mode) for t, _, mode, _ in channel.sent] == [(IM, "imessage")]
     text = channel.sent[0][1]
-    # The same parts, as one text: the task, what would be done, why. No buttons, no "#id" line.
-    assert text.split("\n\n") == ["Prep for your 2pm with Dana", IDEA["text"], "↩ the 2pm with Dana on your calendar"]
+    # The same parts, as one text: the task, why, the plan. No buttons, no "#id" line.
+    assert text.split("\n\n") == ["Prep for your 2pm with Dana", "↩ the 2pm with Dana on your calendar",
+                                   "\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan_for(IDEA)))]
     assert "telegram_buttons" not in channel.sent[0][3]
 
 

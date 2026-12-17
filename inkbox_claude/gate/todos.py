@@ -1120,7 +1120,7 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
         return "off"
     data = e.get("item") or {}
     src, item = str(data.get("source") or ""), data.get("item")
-    from . import suggestions
+    from . import cardrules, suggestions
     direct = bool(data.get("direct"))
     if src and isinstance(item, dict) and not direct and _not_wanted(store, src, item):
         _claim(store, int(e["id"]), "not wanted")
@@ -1136,6 +1136,11 @@ async def forward(manager: Any, todo_id: int, *, now: Optional[float] = None) ->
              "task": (f"Prepare what this needs from {_OWNER_FIRST} and show it to him; send nothing and change "
                       f"nothing: {e['title']}" + (f" (from {who} on {src})" if who else f" (from {src})" if src else "")),
              "why": (f"{who} on {src}" if who and src else src or "a to-do of yours"), "refs": [f"todo:{e['id']}"],
+             # The card's plan from what the to-do holds (no model call): the item read, what is made, how it ends.
+             "plan": [cardrules.step(f"Read the to-do \"{e['title']}\"" + (f" from {who}" if who else "") +
+                                     (f" on {src}" if src else "")),
+                      cardrules.step(f"Prepare what it needs from you: {needs}"),
+                      "Show it to you here; nothing is sent or changed without your yes"],
              "from_items": [{"source": src, "item": item}] if src and isinstance(item, dict) else []}
     _CARDING[id(store)] = int(e["id"])
     try:

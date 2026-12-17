@@ -353,7 +353,7 @@ async def test_complete_notice_with_no_result_line_uses_first_sentence_of_final_
                                  "final_status": "Checked the page. Nothing else to add.",
                                  "finished_at": time.time(), "denied": [], "held": False})
     text = manager.notices[-1][1]
-    assert "Checked the page." in text
+    assert "Checked the page" in text      # the result is in the header (gate/cardrules.py), said once
     assert "Nothing else to add" not in text
 
 
