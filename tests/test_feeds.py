@@ -210,31 +210,21 @@ def test_code_skips_old_and_superseded_failures(monkeypatch):
     assert [i['key'] for i in result] == ['ci:app:4:1']
 
 
-def test_handler_read_only_quiet(setup, monkeypatch):
-    monkeypatch.setenv('GATE_PREPARE', '0')  # The legacy notification path remains available.
+def test_the_handler_starts_no_run_to_decide_whether_to_tell(setup, monkeypatch):
+    # The heads-up run is gone: a feed event is decided by the one decision on arriving items (gate/arrive.py),
+    # and a run starts only for work it prepares. An empty batch asks nothing and runs nothing.
     _, store, _, _ = setup
     manager = object.__new__(GateSessionManager)
     manager.store = store
     manager.execute = AsyncMock(return_value='')
+    manager.send_to_approver = AsyncMock()
+    model = AsyncMock(return_value='{"items": []}')
+    monkeypatch.setattr('inkbox_claude.gate.prepare.ask_model', model)
     event = {'chat_id': 'untrusted', 'meta_json': json.dumps({'source': 'mail', 'items': []})}
     asyncio.run(manager.handle_feed_event(event))
-    req = manager.execute.call_args.args[0]
-    from inkbox_claude.gate.scopes import READ_SCOPES, tools_for
-    assert req.chat_id == OWNER_THREAD and set(req.scopes) <= set(READ_SCOPES)
-    assert req.status['feed_source'] == 'mail'
-    assert manager.execute.call_args.kwargs == {'notify': False}
-    tools = feeds.allowed_tools(tools_for(req.scopes))
-    assert 'mcp__host__send_message' in tools
-    assert not any(x in tools for x in ['Bash', 'mcp__host__request_access', 'mcp__host__ask_owner',
-                                        'mcp__marlow-drive__manage_event', 'mcp__host__set_followup'])
-    # A real manager execution with a quiet executor result never sends fallback prose.
-    manager.get = lambda chat: SimpleNamespace(typing_stop=lambda: None)
-    manager.vault_attachment_for = lambda *a, **kw: ''
-    manager._run_executor = AsyncMock(return_value={'ok': True, 'outcome': 'quiet', 'summary': 'Do not send'})
-    manager.send_to_approver = AsyncMock()
-    asyncio.run(manager._execute(req, notify=False))
+    manager.execute.assert_not_called()
     manager.send_to_approver.assert_not_called()
-    assert store.get_request(req.id).state == 'done'
+    model.assert_not_called()
 
 
 def test_schema_and_default_settings():

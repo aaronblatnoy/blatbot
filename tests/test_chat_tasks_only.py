@@ -4,9 +4,9 @@ people, messages and chat ids."""
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 from inkbox_claude.gate import prepare
+from tests.arrive_shape import rows_model
 
 CAPS = {'assignment': False, 'file_worker': True, 'devwork': True, 'agent': True, 'repo_agent': True,
         'discussion': False}
@@ -63,7 +63,7 @@ def test_triage_carries_doable_and_drops_chat_replies(monkeypatch):
     raw = json.dumps({'items': [
         {'key': '-1001:1', 'verdict': 'act', 'kind': 'agent', 'task': 'Add MDs.', 'work': True, 'doable': True},
         {'key': '-1001:2', 'verdict': 'act', 'kind': 'reply', 'task': 'Reply yes.', 'work': True, 'doable': True}]})
-    monkeypatch.setattr(prepare, 'ask_model', AsyncMock(return_value=raw))
+    monkeypatch.setattr(prepare, 'ask_model', rows_model(raw))
     monkeypatch.setattr(prepare, 'avoided', lambda store: set())
     monkeypatch.setattr(prepare, 'work_capabilities', lambda systems=None: CAPS)
     monkeypatch.setattr('inkbox_claude.gate.goalbeat.triage_goals', lambda store: [])

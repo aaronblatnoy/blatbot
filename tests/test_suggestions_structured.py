@@ -1,9 +1,10 @@
-"""Suggestions in one declared structure, received as one card (gate/suggestions.py, askcard.suggestion_card).
+"""Offers in one declared structure, received as one card (gate/suggestions.py, askcard.suggestion_card).
 
-The step is given each arriving item as facts (who sent it and who they are to the owner, when, its subject, what
-it says, whether it asks him directly, any deadline, the triage's reading), must answer in the declared structure
-(one repair attempt, then nothing), and every offer goes out as one card with a fixed layout and the fixed row
-Yes, No, Edit, More. An item in which a person asks the owner for something directly always reaches him, once.
+The one decision on arriving items (gate/arrive.py) is given each item as facts (who sent it and who they are to the
+owner, when, its subject, what it says, whether it asks him directly, any deadline), must answer in the declared
+structure (one repair attempt, then the safe default), and every offer goes out as one card with a fixed layout and
+the fixed row Yes, No, Edit, More. An item in which a person asks the owner for something directly always reaches
+him, once.
 A real manager on a throwaway store, a recording channel and a stub model. Fictional names only."""
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ import logging
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, lookahead, notify, notwanted, ownerroute, settings, todos
+from inkbox_claude.gate import arrive, askcard, lookahead, notify, notwanted, ownerroute, settings, todos
 from inkbox_claude.gate import suggestions as sg
+from tests.arrive_shape import Model, answer, decision, prompt_body
 from tests.suggest_shape import shaped
 from tests.test_owner_channel import OWNER_TG, TG, build
 
@@ -24,8 +26,6 @@ MAIL = {"key": KEY, "title": "Next prospect batches", "when": "Wed, 16 Dec 2026 
         "detail": "Dana Reyes <dana@example.org>"}
 BODY = ("Could you pull two more batches of prospects for next week, split by sector? "
         "Healthcare first if you can. Thanks.")
-DEMOTED = {"key": KEY, "verdict": "tell", "kind": "reply", "task": "Reply to Dana about the prospect batches",
-           "action": "Pull two more prospect batches split by sector", "demoted": True}
 NEWS = {"key": "work-mail-server:m-77", "title": "Weekly digest", "when": "Wed, 16 Dec 2026 16:40:00 -0500",
         "detail": "Digest <digest@example.org>"}
 WORK = {"rests_on": [f"mail:{KEY}"], "from": "Dana Reyes", "asked": "Two more prospect batches, split by sector.",
@@ -58,20 +58,21 @@ def _manager(tmp_path, monkeypatch, *, known=True):
     return m, channel
 
 
-def _model(offers, calls=None, quiet="nothing here"):
-    async def call(system, prompt):
-        if calls is not None:
-            calls.append((system, prompt))
-        return json.dumps({"suggestions": offers, "quiet_reason": quiet})
-    return call
-
-
 async def _body(source, item):
     return BODY if item.get("key") == KEY else ""
 
 
-def _entry(item=MAIL, verdict=DEMOTED, source="mail"):
-    return {"source": source, "item": dict(item), "verdict": dict(verdict) if verdict else None}
+async def _arrive(m, items, rows, *, model=None, calls=None):
+    """Items arriving together, decided by the one decision (stub model answering `rows`)."""
+    model = model or Model(answer(rows))
+    out = await arrive.handle(m, "mail", [dict(i) for i in items], model=model, content=_body)
+    if calls is not None:
+        calls.extend(model.calls)
+    return {"outcome": "sent" if out["cards"] else "quiet", "sent": out["cards"], "outcomes": out["outcomes"]}
+
+
+def _asks(offer=WORK, **kw):
+    return [decision(KEY, "card", offer=offer, direct=True, todo="owner", **kw)]
 
 
 def _buttons(meta):
@@ -79,11 +80,7 @@ def _buttons(meta):
 
 
 def _facts(prompt):
-    out = []
-    for line in prompt.splitlines():
-        if line.startswith("{") and '"asks_owner_directly"' in line:
-            out.append(json.loads(line))
-    return out
+    return [i["facts"] for i in prompt_body(prompt)["items"]]
 
 
 def _taps(monkeypatch):
@@ -125,14 +122,15 @@ def _one_card(channel):
 async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_one_fixed_card(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     calls = []
-    out = await sg.on_items(m, [_entry()], model=_model([WORK], calls), content=_body)
+    out = await _arrive(m, [MAIL], _asks(), calls=calls)
     assert out["outcome"] == "sent", out
+    assert len(calls) == 1
     facts = _facts(calls[0][1])
     assert len(facts) == 1
     f = facts[0]
     assert f["from"] == "Dana Reyes" and f["who_they_are"] == "runs the partner desk at the client firm"
     assert "two more batches of prospects" in f["says"] and f["asks_owner_directly"] is True
-    assert f["subject"] == "Next prospect batches" and f["when"] and "split by sector" in f["reading"]
+    assert f["subject"] == "Next prospect batches" and f["when"]
     target, text, mode, meta = _one_card(channel)
     assert (target, mode) == (TG, "telegram")
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
@@ -151,7 +149,7 @@ async def test_a_muted_reply_kind_does_not_mute_a_direct_ask(tmp_path, monkeypat
     m, channel = _manager(tmp_path, monkeypatch)
     _mute_replies(m)
     as_reply = {**WORK, "kind": "reply", "title": "Draft the reply to Dana"}
-    out = await sg.on_items(m, [_entry()], model=_model([as_reply]), content=_body)
+    out = await _arrive(m, [MAIL], _asks(as_reply))
     assert out["outcome"] == "sent"
     assert _buttons(_one_card(channel)[3]) == ["Yes", "No", "Edit", "More"]
 
@@ -161,7 +159,7 @@ async def test_a_not_wanted_family_does_not_hold_back_a_direct_ask(tmp_path, mon
     m, channel = _manager(tmp_path, monkeypatch)
     notwanted.mark(m.store, source="mail", item={**MAIL, "key": "work-mail-server:m-1"}, origin="suggestion dismissed")
     assert notwanted.holds(m.store, "mail", dict(MAIL)) is not None          # its family is marked
-    out = await sg.on_items(m, [_entry()], model=_model([WORK]), content=_body)
+    out = await _arrive(m, [MAIL], _asks())
     assert out["outcome"] == "sent"
     _one_card(channel)
 
@@ -169,22 +167,23 @@ async def test_a_not_wanted_family_does_not_hold_back_a_direct_ask(tmp_path, mon
 @pytest.mark.asyncio
 async def test_nothing_offered_for_a_direct_ask_is_the_plain_card(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    out = await sg.on_items(m, [_entry()], model=_model([]), content=_body)
+    # A direct ask the decision left without a card (here even called nothing) is still one card: the plain one.
+    out = await _arrive(m, [MAIL], [decision(KEY, "nothing", direct=True, kind="reply",
+                                             task="Reply to Dana about the prospect batches")])
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     shown = telegram.visible(text)
-    assert shown.split("\n")[0] == "Pull two more prospect batches split by sector"
+    assert shown.split("\n")[0] == "Draft the reply to Dana Reyes"
     assert "Dana Reyes asked: Could you pull two more batches of prospects" in shown
     assert _buttons(meta) == ["Yes", "No", "Edit", "More"]
     row = sg.get(m.store, out["sent"][0])
-    assert row["kind"] == "work" and "split by sector" in row["task"]
+    assert row["kind"] == "reply" and "prospect batches" in row["task"]
 
 
 @pytest.mark.asyncio
 async def test_a_direct_ask_with_no_step_to_take_has_no_yes(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    bare = {**DEMOTED, "action": "", "task": ""}
-    out = await sg.on_items(m, [_entry(verdict=bare)], model=_model([]), content=_body)
+    out = await _arrive(m, [MAIL], [decision(KEY, "nothing", direct=True)])
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     assert _buttons(meta) == ["No", "Edit", "More"]
@@ -197,9 +196,9 @@ async def test_a_direct_ask_and_its_to_do_are_one_card(tmp_path, monkeypatch):
     monkeypatch.setattr(todos, "enabled", lambda: True)
     monkeypatch.setattr(todos, "forwarding", lambda: True)
     monkeypatch.setattr(todos, "place", lambda conf, **kw: ("Work", "source"))
-    out = await sg.on_items(m, [_entry()], model=_model([]), content=_body)
-    entry = await todos.on_item(m, "mail", dict(MAIL), kind="reply", forward_after=0, direct=True)
-    assert entry and entry["card_request_id"] == out["sent"][0]
+    out = await _arrive(m, [MAIL], _asks())
+    entry = todos.get(m.store, sg.arrivals(m.store)[0]["todo_id"])
+    assert entry and out["sent"][0] in (entry["card_request_id"], entry["request_id"])
     assert await todos.forward(m, entry["id"]) == "own card"
     _one_card(channel)
 
@@ -211,8 +210,9 @@ async def test_a_to_do_for_a_direct_ask_is_never_screened(tmp_path, monkeypatch)
     monkeypatch.setattr(todos, "enabled", lambda: True)
     monkeypatch.setattr(todos, "forwarding", lambda: True)
     monkeypatch.setattr(todos, "place", lambda conf, **kw: ("Work", "source"))
-    entry = await todos.on_item(m, "mail", dict(MAIL), kind="reply", forward_after=0, direct=True)
-    assert todos.get(m.store, entry["id"])["forwarded"] == "card"
+    await _arrive(m, [MAIL], _asks({**WORK, "kind": "reply", "title": "Draft the reply to Dana"}))
+    entry = todos.get(m.store, sg.arrivals(m.store)[0]["todo_id"])
+    assert entry and await todos.forward(m, entry["id"]) in ("own card", "already")
     _one_card(channel)
 
 
@@ -222,7 +222,7 @@ async def test_a_to_do_for_a_direct_ask_is_never_screened(tmp_path, monkeypatch)
 async def test_more_unfolds_the_source_and_hide_folds_it(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     said, edited = _taps(monkeypatch)
-    out = await sg.on_items(m, [_entry()], model=_model([WORK]), content=_body)
+    out = await _arrive(m, [MAIL], _asks())
     sid = out["sent"][0]
     res = await askcard.tap(m, _tap(sid, "more"))
     assert res["result"] == "opened", res
@@ -244,7 +244,7 @@ async def test_edit_changes_the_task_before_yes_runs_it(tmp_path, monkeypatch):
         ran.append(req.prompt)
         return ""
     m.execute = fake_execute
-    out = await sg.on_items(m, [_entry()], model=_model([WORK]), content=_body)
+    out = await _arrive(m, [MAIL], _asks())
     sid = out["sent"][0]
     res = await askcard.tap(m, _tap(sid, "edit"))
     assert res["result"] == "editing" and edited[-1][0] == "Changes?"
@@ -269,24 +269,22 @@ async def test_edit_changes_the_task_before_yes_runs_it(tmp_path, monkeypatch):
 async def test_an_answer_that_breaks_the_schema_gets_one_repair_then_nothing(tmp_path, monkeypatch, caplog):
     m, channel = _manager(tmp_path, monkeypatch)
     calls = []
-    broken = {**WORK, "rests_on": NEWS["key"], "surprise": "x"}            # wrong type, unknown field
+    broken = {**decision(NEWS["key"], "card"), "offer": {**WORK, "rests_on": NEWS["key"]}, "surprise": "x"}
     caplog.set_level(logging.INFO)
-    out = await sg.on_items(m, [_entry(NEWS, None)], model=_model([broken], calls), content=_body)
+    out = await _arrive(m, [NEWS], [], model=Model(json.dumps({"items": [broken]})), calls=calls)
     assert out["outcome"] == "quiet" and channel.sent == []
     assert len(calls) == 2 and "BROKE THE SCHEMA" in calls[1][1] and "surprise" in calls[1][1]
-    assert any("broke the schema twice" in r.getMessage() for r in caplog.records)
+    assert any("safe default" in r.getMessage() for r in caplog.records)
+    assert sg.arrivals(m.store)[0]["outcome"] == "nothing"
 
 
 @pytest.mark.asyncio
 async def test_a_repaired_answer_is_used(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    answers = [json.dumps({"suggestions": [{**WORK, "kind": "chores"}], "quiet_reason": ""}),
-               json.dumps({"suggestions": [WORK], "quiet_reason": ""})]
-
-    async def model(system, prompt):
-        return answers.pop(0)
-    out = await sg.on_items(m, [_entry()], model=model, content=_body)
-    assert out["outcome"] == "sent" and answers == []
+    model = Model(answer([decision(KEY, "card", offer=WORK)]).replace('"kind": "work"', '"kind": "chores"'),
+                  answer(_asks()))
+    out = await _arrive(m, [MAIL], [], model=model)
+    assert out["outcome"] == "sent" and len(model.calls) == 2
 
 
 def test_the_schema_refuses_unknown_fields_wrong_types_and_values():
@@ -308,8 +306,7 @@ async def test_a_non_direct_item_with_a_muted_kind_stays_silent(tmp_path, monkey
     reply = {**shaped({"kind": "reply", "title": "Draft a reply to the digest", "text": "I can draft a reply.",
                        "task": "Draft a reply to the digest and show it to me.", "why": "the digest"}),
              "rests_on": [f"mail:{NEWS['key']}"]}
-    out = await sg.on_items(m, [_entry(NEWS, {"key": NEWS["key"], "verdict": "tell", "kind": "other", "task": ""})],
-                            model=_model([reply]), content=_body)
+    out = await _arrive(m, [NEWS], [decision(NEWS["key"], "card", offer=reply)])
     assert out["outcome"] == "quiet" and channel.sent == []
 
 
@@ -321,10 +318,12 @@ async def test_the_per_burst_cap_and_once_per_item_still_hold(tmp_path, monkeypa
                       f"{['alpha', 'beta', 'gamma', 'delta', 'epsilon'][i]} came in; I will summarize it.",
                       "task": f"Summarize topic {i} and send it to me.", "why": "it came in",
                       "refs": [f"mail:work-mail-server:n-{i}"]}) for i in range(5)]
-    out = await sg.on_items(m, [_entry(it, None) for it in items], model=_model(offers), content=_body)
+    rows = [decision(it["key"], "card", offer=o) for it, o in zip(items, offers)]
+    out = await _arrive(m, items, rows)
     assert out["outcome"] == "sent" and len(out["sent"]) == sg.MAX_PER_EVENT
-    again = await sg.on_items(m, [_entry(it, None) for it in items], model=_model(offers), content=_body)
-    assert again["outcome"] == "quiet" and again["note"] == "every item was looked at before"
+    model = Model(answer(rows))
+    again = await _arrive(m, items, rows, model=model)
+    assert again["outcome"] == "quiet" and model.calls == []          # every item was decided before
     assert len([c for c in channel.sent if c[3].get("ask_request_id")]) == 1
 
 
@@ -333,7 +332,7 @@ async def test_a_group_chat_never_receives_a_suggestion(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     post = {**WORK, "title": "Post the batches in the group chat",
             "would_do": "I will post the batches in the group chat.", "task": "Post the batches in the group chat."}
-    out = await sg.on_items(m, [_entry()], model=_model([post]), content=_body)
+    out = await _arrive(m, [MAIL], _asks(post))
     assert out["outcome"] == "sent"                       # the direct ask still arrives, as the plain card
     assert {t for t, _, _, _ in channel.sent} == {TG}
     assert "group chat" not in telegram.visible(_one_card(channel)[1])
@@ -345,7 +344,9 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     second = {**WORK, "kind": "prep", "thing": "event", "title": "Prep the sector review with Dana",
               "would_do": "Your sector review with Dana is tomorrow; I will pull a one-page prep.",
               "task": "Make me a one-page prep for the sector review with Dana and send it to me."}
-    out = await sg.on_items(m, [_entry()], model=_model([WORK, second]), content=_body)
+    review = {"key": "work-mail-server:m-42", "title": "Sector review tomorrow", "detail": "Dana Reyes <dana@example.org>"}
+    out = await _arrive(m, [MAIL, review], _asks() + [decision(review["key"], "card", offer={
+        **second, "rests_on": [review["key"]]})])
     assert out["outcome"] == "sent" and len(out["sent"]) == 2
     _, text, _, meta = _one_card(channel)
     labels = _buttons(meta)

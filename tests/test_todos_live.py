@@ -84,30 +84,26 @@ def test_an_event_judged_as_nothing_makes_no_entry(live, tmp_path, monkeypatch):
     todos._LIVE_STORES.add(m.store)
     items = [{"key": "example-mail:n-1", "subject": "Garden newsletter", "detail": "Lee Park <lee@example.org>"},
              {"key": "example-mail:n-2", "subject": "Receipt", "detail": "Shop <shop@example.org>"}]
-    verdicts = [{"key": "example-mail:n-1", "verdict": "tell", "kind": "other", "task": ""},
-                {"key": "example-mail:n-2", "verdict": "skip", "kind": "other", "task": ""}]
-
-    async def go():
-        todos.consider(m, "mail", items, verdicts)
-        await asyncio.sleep(0.05)
-    asyncio.run(go())
+    from inkbox_claude.gate import arrive
+    from tests.arrive_shape import Model, answer, decision
+    model = Model(answer([decision("example-mail:n-1", "info", why="a newsletter"),
+                          decision("example-mail:n-2", "nothing", why="a receipt")]))
+    asyncio.run(arrive.handle(m, "mail", items, model=model))
     assert todos.entries(m.store, None) == []
 
 
-def test_work_triage_could_not_prepare_is_his_entry_at_once_and_only_once(tmp_path, monkeypatch, live):
+def test_work_the_decision_names_as_his_is_his_entry_at_once_and_only_once(tmp_path, monkeypatch, live):
+    from inkbox_claude.gate import arrive
+    from tests.arrive_shape import Model, answer, decision
     from tests.test_owner_channel import build
-    monkeypatch.setenv("TODO_FORWARD", "0")
     m, channel = build(tmp_path, monkeypatch, path="feed.db")
     item = {"key": "example-mail:q-1", "subject": "Quarterly report figures", "detail": "Sam Rivera <sam@example.org>"}
-    verdict = [{"key": "example-mail:q-1", "verdict": "tell", "kind": "reply", "task": "", "demoted": True}]
-
-    async def go():
-        todos.consider(m, "mail", [item], verdict)
-        todos.consider(m, "mail", [item], verdict)               # a replay of the same batch
-        await asyncio.sleep(0.05)
-    asyncio.run(go())
+    model = Model(answer([decision("example-mail:q-1", "info", todo="owner", why="the figures are due")]))
+    asyncio.run(arrive.handle(m, "mail", [dict(item)], model=model))
+    asyncio.run(arrive.handle(m, "mail", [dict(item)], model=model))       # a replay of the same batch
     (e,) = todos.entries(m.store, None)
     assert (e["workstream"], e["path"], e["state"], e["source"]) == ("Work", "owner", "waiting", "feed")
+    assert len(model.calls) == 1
 
 
 def test_finishing_the_work_closes_the_entry(live):

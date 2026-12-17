@@ -21,7 +21,8 @@ Where entries come from (`plan`, code only, no model):
 * a goal's unfinished steps, each depending on the steps before it (gate/goalplan.py);
 * coursework items not yet submitted (gate/schoolwork.py's school_items);
 * proofs he commented on or disapproved (gate/proofreview.py) until a new proof answers them;
-* items a watched source brings that ask him something directly or carry a deadline (`consider`);
+* items a watched source brings that the one decision on arriving items (gate/arrive.py) says are something to
+  do (`log_arrival`): the record of that decision, pointing at the one card it made; no judgment here;
 * lines he adds himself, in his own chat or on the console.
 
 Which workstream: the instance's private file (private/todos.yaml) names the owner's to-do workstreams and,
@@ -71,7 +72,6 @@ UNSORTED_NAME = "Unsorted"
 LOOKBACK_S = 14 * 86400            # requests and tasks looked at by a sync
 LAPSE_S = 7 * 86400                # a to-do that did not get done closes as lapsed after this (it stays in the log)
 SYNC_EVERY_S = 300.0                # the safety net; entries change as their sources do (touch)
-CONSIDER_DELAY_S = 45.0            # after the suggestion pass on the same items (suggestions.BURST_S) has settled
 SOURCES = ("task", "request", "goal", "school", "proof", "feed", "owner")
 
 SCHEMA = """
@@ -1028,61 +1028,23 @@ _NEEDS = {"reply": "it needs your reply", "email": "it needs your reply", "rsvp"
           "submit": "it needs you to hand it in"}
 
 
-def consider(manager: Any, source: str, items: List[Dict[str, Any]], verdicts: Optional[List[Dict[str, Any]]] = None) -> None:
-    """The feed triage's own verdicts on items a watched source just brought (called from the feed handler in
-    the event inbox, right after triage). The log adds no judgment of its own: an item triage judged as work
-    ("act") that it then could not prepare (it named no task, or its kind is one he waved off) is his to-do,
-    logged at once; an item it prepared is already its ask (logged as that ask is made), "tell" is news and
-    "skip" is nothing, so neither makes an entry. Never raises, never blocks the inbox."""
-    try:
-        if not enabled() or not items or not verdicts:
-            return
-        by_key_ = {str(v.get("key")): v for v in verdicts if isinstance(v, dict)}
-        loop_ = asyncio.get_running_loop()
-        for it in items:
-            v = by_key_.get(str((it or {}).get("key")))
-            if isinstance(it, dict) and v and v.get("demoted"):
-                from . import suggestions
-                loop_.create_task(on_item(manager, str(source), dict(it), kind=str(v.get("kind") or ""),
-                                          direct=suggestions.direct_from_verdict(str(source), v)))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[todos] could not take items from %s: %s", source, exc)
-
-
-def _own_card(store: Any, source: str, item: Dict[str, Any], ref: str) -> Optional[int]:
-    """The card this item already has: the suggestion made from it, else the prepared ask for it."""
-    for sql, params in (("SELECT suggestion_id AS rid FROM suggestion_items WHERE key = ?", (ref[:500],)),
-                        ("SELECT request_id AS rid FROM prepared_actions WHERE source = ? AND item_key = ? "
-                         "ORDER BY created_at DESC LIMIT 1", (source, str(item.get("key") or "")))):
-        try:
-            rows = _rows(store, sql, params)
-        except Exception:  # noqa: BLE001 - a table that does not exist yet holds no card
-            try:
-                store._db.rollback()
-            except Exception:
-                pass
-            continue
-        if rows and rows[0].get("rid"):
-            return int(rows[0]["rid"])
-    return None
-
-
 def _who(item: Dict[str, Any]) -> str:
     raw = " ".join(str(item.get(k) or "") for k in ("detail", "from", "sender", "who")).strip()
     name = re.sub(r"<[^>]*>", "", raw).strip().strip('"')
     return _clean_title(name, 60) if name and "@" not in name else ""
 
 
-async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str = "", now: Optional[float] = None,
-                  forward_after: Optional[float] = None, direct: bool = False) -> Optional[Dict[str, Any]]:
-    """One arriving item the triage judged as his work: logged at once, once, in the workstream its source or
-    words place it in; his path. Its card waits until the suggestion pass on the same items has settled
-    (`forward_after`, CONSIDER_DELAY_S), so an item that pass offered is that one card, never two."""
-    store = manager.store
+def log_arrival(store: Any, source: str, item: Dict[str, Any], *, kind: str = "", direct: bool = False,
+                path: str = "owner", card_request_id: Optional[int] = None, now: Optional[float] = None,
+                ref: str = "") -> Optional[Dict[str, Any]]:
+    """An arriving item the one decision on arriving items (gate/arrive.py) said is something to do: logged at
+    once, once, in the workstream its source or words place it in, on the path the decision named, pointing at
+    the card that same decision made (`card_request_id`; None when it made none). This makes no judgment of its
+    own and never sends a card: an entry made here is never forwarded (its card, if any, is the decision's)."""
     if not enabled() or not isinstance(item, dict) or not ensure(store):
         return None
     from . import prepare, suggestions
-    ref = suggestions.item_key(source, item)
+    ref = ref or suggestions.item_key(source, item)
     key = f"feed:{ref}"[:500]
     found = by_key(store, key)
     if found:
@@ -1093,21 +1055,25 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str 
     ws, how = place(config(), source=source, title=f"{title} {item.get('gist') or ''}")
     if ws is None:
         return None
-    own = _own_card(store, source, item, ref)
+    own = int(card_request_id) if card_request_id else None
     if own is not None:
         same = _rows(store, "SELECT * FROM todos WHERE request_id = ? OR card_request_id = ? ORDER BY id", (own, own))
         if same:
-            return _decode(same[0])         # the suggestion or prepared ask it became is already this one entry
+            return _decode(same[0])         # the card it became is already this one entry
     now = time.time() if now is None else now
     keep = {k: item[k] for k in ("key", "title", "subject", "detail", "from", "gist", "thread", "when", "due")
             if k in item and isinstance(item[k], (str, int, float))}
+    path = path if path in PATHS else "owner"
     row = {"source": "feed", "source_key": key, "task_id": None, "request_id": own, "goal_id": None,
-           "title": title, "workstream": ws, "placed_by": how, "path": "owner", "state": "waiting",
+           "title": title, "workstream": ws, "placed_by": how, "path": path,
+           "state": "waiting" if path == "owner" else "todo",
            "origin_json": json.dumps({"kind": "source", "source": source, "surface": "", "who": _who(item)}),
            "depends_json": "[]",
            "item_json": json.dumps({"source": source, "item": keep, "kind": kind, "needs": _NEEDS.get(kind, "it needs you"),
                                     "direct": bool(direct)}),
-           "due_at": _when(item), "card_request_id": own, "forwarded": "own card" if own else "",
+           "due_at": _when(item), "card_request_id": own,
+           # Never forwarded: its one card is the decision's (or the decision made none).
+           "forwarded": "own card" if own else "decided: no card",
            "created_at": now, "updated_at": now, "closed_at": None, "closed_by": ""}
     try:
         tid = _insert(store, row)
@@ -1118,35 +1084,7 @@ async def on_item(manager: Any, source: str, item: Dict[str, Any], *, kind: str 
             pass
         return by_key(store, key)
     _publish(store, [tid], [], [])
-    if own is None:
-        delay = CONSIDER_DELAY_S if forward_after is None else forward_after
-        if delay > 0:
-            asyncio.get_running_loop().create_task(_forward_later(manager, tid, source, item, ref, delay))
-        else:
-            await forward(manager, tid, now=now)
     return get(store, tid)
-
-
-LOOKING_WAIT_S = 10.0
-LOOKING_ROUNDS = 18                # up to three more minutes while the suggestion pass still looks at the same item
-
-
-async def _forward_later(manager: Any, todo_id: int, source: str, item: Dict[str, Any], ref: str, delay: float) -> None:
-    await asyncio.sleep(delay)
-    try:
-        from . import suggestions
-        for _ in range(LOOKING_ROUNDS):
-            # The suggestion pass on this same item is still running: its card is this entry's one card.
-            if not suggestions.looking_at(ref) or _own_card(manager.store, source, item, ref) is not None:
-                break
-            await asyncio.sleep(LOOKING_WAIT_S)
-        own = _own_card(manager.store, source, item, ref)
-        if own is not None:                 # the suggestion pass offered it meanwhile: that is its one card
-            _set(manager.store, int(todo_id), card_request_id=int(own), request_id=int(own), forwarded="own card")
-            return
-        await forward(manager, int(todo_id))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[todos] #%s was not forwarded: %s", todo_id, exc)
 
 
 def _not_wanted(store: Any, source: str, item: Dict[str, Any]) -> bool:
