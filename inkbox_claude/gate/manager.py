@@ -62,6 +62,12 @@ CHAT_CONTEXT_TIMEOUT_S = float(os.getenv("BLATBOT_CHAT_CONTEXT_TIMEOUT_S") or 30
 _MISSING = object()
 _OUTBOX_HELD = object()
 
+# A message to the owner that Telegram could not take because it could not be reached is tried again there
+# after these waits (4 tries over about 20 s, longer when Telegram says "retry after"), then goes on iMessage.
+TELEGRAM_RETRY_WAITS = (2.0, 6.0, 12.0)
+TELEGRAM_RETRY_AFTER_MAX = 30.0
+TELEGRAM_UNREACHABLE_LINE = "On iMessage because Telegram could not be reached."
+
 # How many later messages' worth of re-answering one turn does before its answer goes out anyway.
 LATER_MESSAGE_FOLDS_MAX = 3
 
@@ -4134,6 +4140,10 @@ class GateSessionManager:
         self._outbox_wake = asyncio.Event()
         self._outbox_waiters: Dict[int, asyncio.Future] = {}
         self._outbox_retry_policy: Dict[int, bool] = {}
+        # Cards that went to iMessage because Telegram could not be reached, by outbox row: sent on Telegram too
+        # once a send there works again (_resend_cards_on_telegram). The wait between Telegram tries (tests swap it).
+        self._telegram_resend: Dict[int, Dict[str, Any]] = {}
+        self._outbox_sleep = asyncio.sleep
         self._outbox_payloads: Dict[int, Dict[str, Any]] = {}
         self._outbox_target_tasks: Dict[str, asyncio.Task] = {}
         self._outbox_dirty_targets: set[str] = set()
@@ -4555,9 +4565,49 @@ class GateSessionManager:
                     except Exception as exc:
                         logger.warning("[gate] outbox could not record duplicate: %s", exc)
                     return
-            result = await self.send_fn(row["target"], row["text"], row["mode"],
-                                        json.loads(row["meta_json"] or "{}"))
+            meta = json.loads(row["meta_json"] or "{}")
+            try:
+                result = await self.send_fn(row["target"], row["text"], row["mode"], meta)
+            except Exception as first:
+                if not (row["mode"] == "telegram" and isinstance(meta.get("_fallback"), dict)
+                        and self._telegram_unreachable(first)):
+                    raise
+                # A message to the owner that Telegram could not take because it could not be reached (a
+                # connection error, a timeout, a 5xx, a "retry after"): tried again on Telegram, where a card's
+                # buttons work, before it moves to iMessage (2026-12-17: one ConnectError moved a card there).
+                exc, result = first, None
+                for wait in TELEGRAM_RETRY_WAITS:
+                    hinted = self._telegram_retry_after(exc)
+                    wait = min(TELEGRAM_RETRY_AFTER_MAX, max(wait, hinted)) if hinted else wait
+                    logger.warning("[gate] Telegram could not be reached for a message to the owner (%s); trying "
+                                   "again in %.0f s", type(exc).__name__, wait)
+                    await self._outbox_sleep(wait)
+                    try:
+                        result = await self.send_fn(row["target"], row["text"], row["mode"], meta)
+                        break
+                    except Exception as again:  # noqa: BLE001 - the next try, or the fallback below
+                        exc = again
+                        if not self._telegram_unreachable(again):
+                            break
+                if result is None:
+                    try:
+                        self.store.set_outbox_state(row_id, "failed", error=str(exc))
+                    except Exception as store_exc:
+                        logger.warning("[gate] outbox could not record send failure: %s", store_exc)
+                    unreachable = self._telegram_unreachable(exc)
+                    done = await self._outbox_fallback(
+                        [row], exc, note=TELEGRAM_UNREACHABLE_LINE if unreachable else "")
+                    if done is not None:
+                        if unreachable and (meta.get("card_for") or meta.get("ask_request_id")):
+                            # Its buttons exist only on Telegram: the card goes there too, once, as soon as a
+                            # send to Telegram works again (_resend_cards_on_telegram).
+                            self._telegram_resend[int(row_id)] = dict(row)
+                        return done
+                    exc._outbox_settled = True      # recorded as failed, its fallback tried: nothing more here
+                    raise exc
         except Exception as exc:
+            if getattr(exc, "_outbox_settled", False):
+                raise
             attempts = int(row["attempts"])
             transient = retry_on_failure and self._outbox_transient(exc) and attempts < 4
             delay = OUTBOX_BACKOFF[min(attempts - 1, 2)] if transient else 0
@@ -4579,9 +4629,64 @@ class GateSessionManager:
                 self.store.set_outbox_state(row_id, "sent", provider_message_id=str(provider_id) if provider_id else None)
             except Exception as exc:
                 logger.warning("[gate] outbox could not record sent message: %s", exc)
+            if row["mode"] == "telegram" and self._telegram_resend:
+                asyncio.create_task(self._resend_cards_on_telegram())
             return result
 
-    async def _outbox_fallback(self, rows: List[Dict[str, Any]], exc: Exception) -> Any:
+    @staticmethod
+    def _telegram_unreachable(exc: BaseException) -> bool:
+        """A failure that trying again can fix: Telegram could not be reached (a connection error, a timeout), it
+        failed on its side (5xx), or it asked to wait ("retry after", 429). A refusal (the chat blocked the bot, a
+        bad request) is not one."""
+        import httpx
+        if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, TimeoutError, ConnectionError)):
+            return True
+        response = getattr(exc, "response", None)
+        status = (getattr(exc, "status", None) or getattr(exc, "status_code", None)
+                  or getattr(response, "status_code", None))
+        try:
+            status = int(status)
+        except (TypeError, ValueError):
+            found = re.search(r"\((\d{3})\)|\b([45]\d\d)\b", str(exc))
+            status = int(found.group(1) or found.group(2)) if found else None
+        if status is not None:
+            return status == 429 or status >= 500
+        if GateSessionManager._telegram_retry_after(exc):
+            return True
+        return "connect" in type(exc).__name__.lower() or "timeout" in type(exc).__name__.lower()
+
+    @staticmethod
+    def _telegram_retry_after(exc: BaseException) -> float:
+        """Seconds Telegram asked to wait before trying again (its "retry after N"), else 0."""
+        hinted = getattr(exc, "retry_after", None)
+        if hinted is None:
+            found = re.search(r"retry[ _]after\D{0,3}(\d+(?:\.\d+)?)", str(exc), re.I)
+            hinted = found.group(1) if found else None
+        try:
+            return max(0.0, float(hinted)) if hinted is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    async def _resend_cards_on_telegram(self) -> None:
+        """Cards that went to iMessage because Telegram could not be reached, sent on Telegram too now that it
+        can be, once each, so their buttons exist. Marked as already delivered: never sent on iMessage again, and
+        an ask that was answered meanwhile is not sent at all (a decision is taken once in any case)."""
+        rows, self._telegram_resend = dict(self._telegram_resend), {}
+        for row_id, row in sorted(rows.items()):
+            try:
+                meta = {k: v for k, v in json.loads(row.get("meta_json") or "{}").items() if k != "_fallback"}
+                rid = int(meta.get("ask_request_id") or 0)
+                req = self.store.get_request(rid) if rid else None
+                if rid and (req is None or req.state != "pending"):
+                    continue
+                meta["_delivered_on"] = "imessage"
+                await self.send(row["target"], row["text"], "telegram", meta, kind=str(row.get("kind") or "approval"),
+                                hold_exempt=True)
+                logger.info("[gate] outbox #%s re-sent on Telegram after the iMessage fallback", row_id)
+            except Exception:  # noqa: BLE001 - it was delivered on iMessage already
+                logger.warning("[gate] could not re-send outbox #%s on Telegram", row_id, exc_info=True)
+
+    async def _outbox_fallback(self, rows: List[Dict[str, Any]], exc: Exception, *, note: str = "") -> Any:
         """A message to the owner that Telegram refused for good goes out once on his iMessage
         chat instead (send_to_approver put the iMessage form on the row as `_fallback`). Its
         own row is written as "sending" so the dispatcher never sends it a second time, and it
@@ -4599,6 +4704,8 @@ class GateSessionManager:
             return None
         first = plans[0][1]
         text = "\n\n".join(str(fb["text"]) for _, fb in plans)
+        if note:
+            text += "\n\n" + note
         meta = dict(first.get("meta") or {})
         try:
             new_id = self.store.add_outbox(OWNER_THREAD, str(first["target"]), str(first.get("mode") or "imessage"),

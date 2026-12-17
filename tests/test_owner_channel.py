@@ -274,22 +274,22 @@ async def test_a_message_telegram_refuses_goes_once_on_imessage(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_a_passing_telegram_outage_is_retried_there_not_sent_twice(tmp_path, monkeypatch):
+    # 2026-12-17: tried again on Telegram within about 20 seconds (manager.TELEGRAM_RETRY_WAITS), never moved to
+    # iMessage by one failure; before, it was queued for a later retry and his caller saw the error.
     m, channel = build(tmp_path, monkeypatch)
     channel.refuse[TG] = TimeoutError("timed out")
-    with pytest.raises(TimeoutError):
-        await m.send_to_approver("A feed notice.", kind="proactive")
-    assert channel.sent == []                          # not on iMessage: Telegram may still take it
-    row = m.store.recent_outbox(time.time() - 60)[0]
-    assert row["target"] == TG and row["status"] == "queued"
-    del channel.refuse[TG]
-    m.store.set_outbox_state(row["id"], "queued", not_before=0)
-    m._outbox_wake.set()
+    waits = []
 
-    async def delivered():
-        while m.store.get_outbox(row["id"])["status"] != "sent":
-            await asyncio.sleep(0.01)
-    await asyncio.wait_for(delivered(), 2)
-    assert where(channel) == [(TG, "telegram")]
+    async def outage_passes(seconds):
+        waits.append(seconds)
+        channel.refuse.pop(TG, None)
+    m._outbox_sleep = outage_passes
+    await m.send_to_approver("A feed notice.", kind="proactive")
+    assert where(channel) == [(TG, "telegram")]       # once, on Telegram; nothing on iMessage
+    assert waits == [gm.TELEGRAM_RETRY_WAITS[0]]
+    with m.store._lock:
+        rows = [dict(r) for r in m.store._db.execute("SELECT target,status FROM outbox ORDER BY id")]
+    assert rows == [{"target": TG, "status": "sent"}]
     await m.close_all()
 
 
