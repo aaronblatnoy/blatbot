@@ -881,6 +881,100 @@ _DIRECT_KINDS = ("reply", "email", "agent", "rsvp")
 _ASKS_YOU = re.compile(r"\b(?:can|could|would|will) you\b|\bplease (?:send|share|pull|put|make|prepare|review|check|"
                        r"confirm|get|let me know)\b|\blet me know\b|\bwhen you (?:get|have) a (?:chance|moment|sec)\b",
                        re.I)
+# Plain request forms the pattern above misses (the owner, 2026-12-17, after a colleague's short email asking him to
+# rate something was dropped: "if an email is addressed to me, and has a task it should nearly always be a suggested.
+# or if an email asks something specific of me"). Read in code, no model call, at the start of a sentence (after a
+# greeting and his name). Conservative on the other side: "sign up", "check out", "rate us", "update on", "review of"
+# and a form followed by a colon (a heading) are not requests, and mass mail is never asking (`reads_as_mass`).
+_REQUEST_FORMS = (r"please|kindly|pls|take a look|have a look|send me|send over|share|review(?!\s+of\b)|"
+                  r"rate(?!\s+(?:us|your experience)\b)|confirm|approve|sign(?!\s+(?:up|in|out)\b)|fill (?:in|out)|"
+                  r"update(?!\s+(?:on|from|for)\b)|check(?!\s+(?:out|in)\b)|weigh in|thoughts\s*\?|need you to|"
+                  r"need your|can i get|could i get|would you|will you|are you able|when can you|do you have|"
+                  r"let me know|lmk")
+_REQUEST_START = re.compile(rf"^(?:{_REQUEST_FORMS})(?!\w)(?!\s*:)", re.I)
+_LEAD_IN = re.compile(r"^(?:(?:hi|hey|hello|dear|morning|good (?:morning|afternoon|evening)|also|and|so|just|ok(?:ay)?)"
+                      r"(?!\w)[\s,.!:;-]*)+", re.I)
+_SENTENCES = re.compile(r"(?<=[.!?])\s+|\s*\n+\s*|\s+[-–—]\s+")
+_YOU = re.compile(r"\byou(?:r|rs|rself)?\b", re.I)
+# A short subject that names a thing for him to act on (with a body addressed to him by name).
+_ACT_THINGS = re.compile(r"\b(?:feedback|reviews?|ratings?|rate|rankings?|rank|scores?|scorecards?|approvals?|"
+                         r"sign-?off|signatures?|input|thoughts|comments|edits|decision|votes?|survey|questionnaire|"
+                         r"forms?|rsvp|availability|requests?|to-?dos?|action items?)\b", re.I)
+SHORT_SUBJECT_WORDS = 4
+OPENING_CHARS = 400
+
+# Mass mail: lists, automatic notices, pitches (stated to Jev as hints too, gate/arrive.py hints_for).
+_BULK_WORDS = re.compile(r"\bunsubscribe\b|\bnewsletter\b|view (?:it |this email )?in (?:your |a )?browser|"
+                         r"manage (?:your )?(?:email )?preferences|\bwebinar\b|\bdigest\b|\bthis week in\b|"
+                         r"\d+% off\b|\bpromo(?:tion)?\b|\bflash sale\b|\bmailing list\b", re.I)
+_NOTICE_WORDS = re.compile(r"\breceipt\b|\byour order\b|\border (?:confirm|#)|\bhas shipped\b|\bout for delivery\b|"
+                           r"\bverification code\b|\bpassword reset\b|\bsign-?in (?:attempt|alert)\b|\bsecurity alert\b|"
+                           r"\bstatement is (?:ready|available)\b|\bpayment (?:received|confirmation)\b|"
+                           r"\bautomatically (?:generated|sent)\b|\bdo not reply\b", re.I)
+_PITCH_WORDS = re.compile(r"\bquick call\b|\b1?5 minutes\b|\bdemo\b|\bwould you be open\b|"
+                          r"\bi'?d love to (?:show|connect|chat|hop)\b|\bpartnership opportunit|\bour (?:platform|solution)\b|"
+                          r"\bbook a (?:call|meeting|time)\b|\bfree trial\b", re.I)
+
+
+def _named(text: str, owner: str) -> bool:
+    name = str(owner or "").strip()
+    return bool(name) and bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text or "", re.I))
+
+
+def addressed_to(says: str, owner: str) -> bool:
+    """Whether the opening of what an item says is addressed to him by name (a greeting, then his name; or his name
+    first)."""
+    name = str(owner or "").strip()
+    if not name:
+        return False
+    return bool(re.match(rf"^\W*(?:(?:hi|hey|hello|dear|morning|good (?:morning|afternoon|evening))\W+)?"
+                         rf"{re.escape(name)}(?!\w)", (says or "").strip()[:60], re.I))
+
+
+def _sentence_starts(text: str, owner: str) -> List[Tuple[str, str]]:
+    """Each sentence, as written and with its greeting and his name taken off the front."""
+    out = []
+    name = re.escape(str(owner or "").strip()) if str(owner or "").strip() else None
+    for raw in _SENTENCES.split(text or ""):
+        s = raw = raw.strip(" \t\"'([")
+        for _ in range(2):
+            s = _LEAD_IN.sub("", s)
+            if name:
+                s = re.sub(rf"^{name}(?!\w)[\s,.!:;-]*", "", s, flags=re.I)
+        if s:
+            out.append((raw, s))
+    return out
+
+
+def asks_owner(subject: str, says: str, owner: str) -> bool:
+    """Whether an item asks him for something, read in code from its subject and the opening of what it says: the
+    long-standing forms (_ASKS_YOU), a sentence in the opening that is a question to him (it ends in a question mark
+    and says "you" or his name), a sentence that starts with a plain request (_REQUEST_FORMS), or a short subject
+    that is itself a request or names a thing to act on when the opening is addressed to him by name. Mass mail is
+    judged by the caller (`reads_as_mass`)."""
+    subject, says = str(subject or ""), str(says or "")
+    if _ASKS_YOU.search(f"{subject} {says}"):
+        return True
+    opening = says[:OPENING_CHARS]
+    for raw, s in _sentence_starts(opening, owner):
+        if _REQUEST_START.match(s):
+            return True
+        if s.rstrip().endswith("?") and (_YOU.search(s) or _named(raw, owner)):
+            return True
+    words = subject.split()
+    if 0 < len(words) <= SHORT_SUBJECT_WORDS and addressed_to(says, owner):
+        plain = re.sub(r"^(?:re|fwd?|fw)\s*:\s*", "", subject.strip(), flags=re.I)
+        if _REQUEST_START.match(plain) or _ACT_THINGS.search(plain):
+            return True
+    return False
+
+
+def reads_as_mass(text: str, known: bool = False) -> bool:
+    """Mail sent to a list, an automatic notice, or (from someone he does not know) a sales pitch."""
+    text = str(text or "")
+    return bool(_BULK_WORDS.search(text) or _NOTICE_WORDS.search(text) or (not known and _PITCH_WORDS.search(text)))
+
+
 _DUE_RE = re.compile(r"\b(?:by|before|until|due(?: on| by)?)\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|"
                      r"tonight|eod|end of (?:the )?(?:day|week|month)|\d{1,2}(?::\d{2})?\s?(?:am|pm)|"
                      r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.? \d{1,2})\b", re.I)
@@ -1050,19 +1144,62 @@ def item_facts(store: Any, source: str, item: Dict[str, Any], *, ref: str, verdi
         if verdict.get("action"):
             bits.append(f"the work it names: {verdict['action']}")
         reading = ownertext.one_line("; ".join(b for b in bits if b), 400)
+    when = str(item.get("when") or item.get("due") or "")
+    meeting: Dict[str, Any] = {}
+    note = _meeting_note(store, source, item)
+    if note:
+        # A meeting note: what the decision needs to find his action items in it, from the stored note.
+        subject = subject or ownertext.one_line(ownertext.scrub(str(note.get("title") or "")), 200)
+        if not when and note.get("held_at"):
+            from .meetingnotes import _when
+            when = _when(float(note["held_at"]))
+        summary = str(note.get("summary") or "").strip() or str(note.get("private_notes") or "").strip()
+        if summary:
+            says = ownertext.one_line(ownertext.scrub(summary), FACT_SAYS_MAX)
+        meeting["attendees"] = _attendees(note.get("attendees"))
     if verdict is not None:
         direct = direct_from_verdict(source, verdict)
+    elif note:
+        direct = False                   # a meeting note is routed by its own rule (gate/arrive.py route_item)
     else:
         from . import peopleindex
         addr = _sender_address(item)
-        direct = bool(_ASKS_YOU.search(f"{subject} {says}")) and not (addr and peopleindex.is_automated_email(addr))
+        direct = (asks_owner(subject, says, _OWNER_FIRST) and not (addr and peopleindex.is_automated_email(addr))
+                  and not reads_as_mass(f"{subject} {says}", known=bool(known)))
     due = _DUE_RE.search(f"{subject} {says}")
     return {"key": ref, "source": source, "from": known.get("name") or prepare.item_who(item, source),
             "who_they_are": known.get("note") or known.get("role") or "",
-            "when": str(item.get("when") or item.get("due") or ""), "subject": subject, "says": says,
+            "when": when, "subject": subject, "says": says,
             "asks_owner_directly": bool(direct), "deadline": due.group(0) if due else str(item.get("due") or ""),
-            "reading": reading, "same_organization": same_organization(source, item),
+            "reading": reading, "same_organization": same_organization(source, item), **meeting,
             **({"memory_facts": int(memory_facts)} if memory_facts is not None else {})}
+
+
+ATTENDEES_MAX = 20
+
+
+def _attendees(raw: Any) -> List[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except Exception:  # noqa: BLE001
+            raw = [raw]
+    names = [ownertext.one_line(ownertext.scrub(str(x)), 80) for x in (raw or []) if str(x or "").strip()]
+    return [n for n in names if n][:ATTENDEES_MAX]
+
+
+def _meeting_note(store: Any, source: str, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The stored note (meeting_notes) a `meetings` item is about; None for any other item, or when the note is not
+    stored (a note matching the patient-data rule never is)."""
+    from . import meetingnotes
+    if source != meetingnotes.SOURCE:
+        return None
+    try:
+        nid = meetingnotes.note_id_of(item)
+        return meetingnotes.get(store, nid) if nid else None
+    except Exception as exc:  # noqa: BLE001 - the facts hold what the item carries
+        logger.info("[suggestions] the stored meeting note could not be read (%s)", type(exc).__name__)
+        return None
 
 
 def _mail_account(server: str) -> str:

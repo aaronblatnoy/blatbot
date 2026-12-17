@@ -240,8 +240,9 @@ def _default(e: Dict[str, Any], why: str) -> Dict[str, Any]:
 # stated to Jev as context, built here by code from the facts alone (`hints_for`); his guidance is the question's
 # weighting. Nothing is ever ignored because the judgment failed: an error, a timeout, an answer that is not a
 # probability, no key, facts it may not be sent (patient information, `_withheld`), or the step switched off
-# (ARRIVE_JEV) all give suggested, by "default". An item whose facts already show a person asking him directly
-# (asks_owner_directly, the signal that has always guaranteed such an item a card) is never ignored either.
+# (ARRIVE_JEV) all give suggested, by "default". Nor is an item a floor holds for (FLOORS: addressed to him by name by
+# someone he knows or someone in his own organization, or a person asking him directly), whatever Jev says: it is
+# suggested by "floor", Jev's p kept beside it. A meeting note is suggested by "rule", Jev not asked.
 # Every route keeps the hints given, Jev's p, the bar in force and the route, in the item's recorded decision, so a
 # later step can compare them with what he did with the item.
 
@@ -255,16 +256,10 @@ _ASKS_SOMETHING = re.compile(r"\?|\b(?:send|share|review|check|look (?:at|over)|
 _TASK_WORDS = re.compile(r"\b(?:please|need(?:s|ed)? (?:you|your|to)|action required|to-?do|deadline|due|submit|"
                          r"review|sign|approve|send (?:me|over|us|it)|fill (?:out|in)|complete|prepare|follow up|"
                          r"can you|could you)\b", re.I)
-_BULK_WORDS = re.compile(r"\bunsubscribe\b|\bnewsletter\b|view (?:it |this email )?in (?:your |a )?browser|"
-                         r"manage (?:your )?(?:email )?preferences|\bwebinar\b|\bdigest\b|\bthis week in\b|"
-                         r"\d+% off\b|\bpromo(?:tion)?\b|\bflash sale\b|\bmailing list\b", re.I)
-_NOTICE_WORDS = re.compile(r"\breceipt\b|\byour order\b|\border (?:confirm|#)|\bhas shipped\b|\bout for delivery\b|"
-                           r"\bverification code\b|\bpassword reset\b|\bsign-?in (?:attempt|alert)\b|\bsecurity alert\b|"
-                           r"\bstatement is (?:ready|available)\b|\bpayment (?:received|confirmation)\b|"
-                           r"\bautomatically (?:generated|sent)\b|\bdo not reply\b", re.I)
-_PITCH_WORDS = re.compile(r"\bquick call\b|\b1?5 minutes\b|\bdemo\b|\bwould you be open\b|"
-                          r"\bi'?d love to (?:show|connect|chat|hop)\b|\bpartnership opportunit|\bour (?:platform|solution)\b|"
-                          r"\bbook a (?:call|meeting|time)\b|\bfree trial\b", re.I)
+# Mass mail (lists, automatic notices, pitches) reads the same here as where the item's facts are built.
+_BULK_WORDS = suggestions._BULK_WORDS
+_NOTICE_WORDS = suggestions._NOTICE_WORDS
+_PITCH_WORDS = suggestions._PITCH_WORDS
 
 # The question, and his guidance as its weighting.
 OFFER_QUESTION = {
@@ -306,6 +301,24 @@ def _automated_sender(name: str) -> bool:
     return bool(local) and bool(_AUTOMATED_LOCAL_RE.match(local))
 
 
+def _mass(facts: Dict[str, Any]) -> Tuple[bool, bool, bool]:
+    """(broadcast, automatic notice, sales pitch), from the facts alone."""
+    text = f"{facts.get('subject') or ''} {facts.get('says') or ''}"
+    known = str(facts.get("who_they_are") or "").strip()
+    return (_automated_sender(str(facts.get("from") or "")) or bool(_BULK_WORDS.search(text)),
+            bool(_NOTICE_WORDS.search(text)), not known and bool(_PITCH_WORDS.search(text)))
+
+
+def _asks_directly(facts: Dict[str, Any]) -> bool:
+    """Whether a person asks him for something directly: the fact as built (asks_owner_directly), or the same reading
+    made again here from the subject and opening (suggestions.asks_owner), so an event written before that reading was
+    widened is read the same way. Never for mass mail."""
+    if any(_mass(facts)):
+        return False
+    return bool(facts.get("asks_owner_directly")) or suggestions.asks_owner(
+        str(facts.get("subject") or ""), str(facts.get("says") or ""), _OWNER_FIRST)
+
+
 def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """(the hints' names, the sentences stated to Jev), built from an item's facts alone: who it is from and who
     they are to him, its subject, the opening of what it says, its deadline, and whether it asks him directly. Each
@@ -325,19 +338,20 @@ def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         names.append(name)
         lines.append(line)
 
-    opening = says.strip()[:60]
     named = _owner_named(text)
-    if (chat and named) or re.match(rf"^\W*(?:(?:hi|hey|hello|dear|morning|good (?:morning|afternoon|evening))\W+)?"
-                                    rf"{re.escape(str(_OWNER_FIRST or ''))}(?!\w)", opening, re.I):
+    if (chat and named) or suggestions.addressed_to(says, _OWNER_FIRST):
         hint("addressed_to_owner", "It is addressed to him by name.")
     task = bool(str(facts.get("deadline") or "").strip()) or bool(_TASK_WORDS.search(text))
     if task:
         hint("has_task", "It holds a task or a deadline" + (f" ({facts['deadline']})." if facts.get("deadline") else "."))
-    if facts.get("asks_owner_directly"):
-        hint("asks_specific", "It asks something specific of him directly.")
-    elif named and _ASKS_SOMETHING.search(says):
-        # A chat line (or mail) that names him and asks for something: the same hint, from the facts at hand.
-        hint("asks_specific", "It names him and asks for something.")
+    broadcast, notice, pitch = _mass(facts)
+    if not (broadcast or notice or pitch):
+        # Never stated for mass mail (a newsletter's "let us know what you think" asks him nothing).
+        if _asks_directly(facts):
+            hint("asks_specific", "It asks something specific of him directly.")
+        elif named and _ASKS_SOMETHING.search(says):
+            # A chat line (or mail) that names him and asks for something: the same hint, from the facts at hand.
+            hint("asks_specific", "It names him and asks for something.")
     # Who the sender is to him: the people records, else the memory graph's count of facts on them (memory_facts,
     # absent when it was not looked up or could not be: then nothing is said either way from the graph).
     count = facts.get("memory_facts")
@@ -350,11 +364,11 @@ def hints_for(facts: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         hint("same_organization", "The sender is in his own organization.")
     if not known and count is not None and count < UNKNOWN_FACTS_UNDER and facts.get("same_organization") is not True:
         hint("unknown_sender", "The sender is new to him.")
-    if _automated_sender(who) or _BULK_WORDS.search(text):
+    if broadcast:
         hint("broadcast", "It reads as mail sent to a list: a newsletter, a digest, a promotion or an automatic sender.")
-    if _NOTICE_WORDS.search(text):
+    if notice:
         hint("automatic_notice", "It reads as an automatic notice (a receipt, an order or delivery update, an alert, a code).")
-    if not known and _PITCH_WORDS.search(text):
+    if pitch:
         hint("sales_pitch", "It reads as a sales pitch from someone he does not know.")
     if chat and not {"addressed_to_owner", "has_task", "asks_specific"} & set(names):
         hint("chat_remark", "A chat message that does not name him or ask him for anything.")
@@ -416,15 +430,32 @@ def _bar() -> float:
     try:
         return float(_settings.get("ARRIVE_SUGGEST_BAR"))
     except Exception:  # noqa: BLE001
-        return 0.5
+        return 0.3
+
+
+MEETING_SOURCE = "meetings"      # = meetingnotes.SOURCE: his own Granola notes and notes shared to him as a link
+
+# The floors: an item they hold for is never ignored, whatever Jev says (Jev is still asked; its p is kept beside the
+# floor for later tuning). The owner, 2026-12-17, after a colleague's short email to him was dropped at 0.42: "if an
+# email is addressed to me, and has a task it should nearly always be a suggested". Checked in this order.
+FLOORS = (
+    ("known_sender_to_owner", lambda names, facts: "addressed_to_owner" in names and "known_sender" in names,
+     "it is addressed to him by someone he knows"),
+    ("same_organization_to_owner", lambda names, facts: "addressed_to_owner" in names and "same_organization" in names,
+     "it is addressed to him by someone in his own organization"),
+    ("asks_owner_directly", lambda names, facts: bool(facts.get("asks_owner_directly")) or _asks_directly(facts),
+     "a person asks him directly"),
+)
 
 
 async def route_item(facts: Optional[Dict[str, Any]], *,
-                jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None
-                ) -> Dict[str, Any]:
+                jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None,
+                source: str = "") -> Dict[str, Any]:
     """Ignore or suggested, for one arriving item, from its facts: {"route", "p" (Jev's probability that he
-    should be offered work on it; None when Jev was not asked), "why", "by" ("jev" | "default"), "hints" (their
-    names), "hint_lines" (what Jev was told), "bar" (the bar in force)}. Never raises; never ignores on a failure."""
+    should be offered work on it; None when Jev was not asked), "why", "by" ("jev" | "floor" | "rule" | "default"),
+    "floor" (when a floor held: its name), "hints" (their names), "hint_lines" (what Jev was told), "bar" (the bar in
+    force)}. A meeting note (source `meetings`) is suggested by rule, Jev not asked. Never raises; never ignores on a
+    failure."""
     facts = facts if isinstance(facts, dict) else {}
     names, lines = hints_for(facts) if facts else ([], [])
     bar = _bar()
@@ -432,6 +463,10 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
                            "hint_lines": lines, "bar": bar}
     if "memory_facts" in facts:
         out["memory_facts"] = facts["memory_facts"]
+    if str(facts.get("source") or source) == MEETING_SOURCE:
+        # The owner, 2026-12-17: "granolas should be signals for blatbot". A meeting note always goes on to the
+        # decision, which reads it for his action items.
+        return {**out, "by": "rule", "why": "a meeting note"}
     if not _settings.get("ARRIVE_JEV"):
         return {**out, "why": "the Jev step is off"}
     if not facts:
@@ -450,18 +485,19 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
     shown = ", ".join(names) or "no hints"
     if p >= bar:
         return {**out, "route": "suggested", "p": p, "by": "jev", "why": f"Jev {p:.2f} at or over {bar:.2f} ({shown})"}
-    if facts.get("asks_owner_directly"):
-        return {**out, "route": "suggested", "p": p, "by": "jev", "floor": "asks_owner_directly",
-                "why": f"Jev {p:.2f} under {bar:.2f}, but a person asks him directly ({shown})"}
+    for name, holds, said in FLOORS:
+        if holds(names, facts):
+            return {**out, "route": "suggested", "p": p, "by": "floor", "floor": name,
+                    "why": f"Jev {p:.2f} under {bar:.2f}, but {said} ({shown})"}
     return {**out, "route": "ignore", "p": p, "by": "jev", "why": f"Jev {p:.2f} under {bar:.2f} ({shown})"}
 
 
 async def routes(items: List[Dict[str, Any]], facts: Optional[Dict[str, Dict[str, Any]]], *,
-                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None
-                 ) -> Dict[str, Dict[str, Any]]:
+                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None,
+                 source: str = "") -> Dict[str, Dict[str, Any]]:
     """Each item's route, keyed by the item's key, the calls made concurrently."""
     keys = [str(it.get("key")) for it in items]
-    got = await asyncio.gather(*[route_item((facts or {}).get(k), jev=jev) for k in keys])
+    got = await asyncio.gather(*[route_item((facts or {}).get(k), jev=jev, source=source) for k in keys])
     return dict(zip(keys, got))
 
 
@@ -493,7 +529,7 @@ async def route_preview(store: Any, source: str, items: List[Dict[str, Any]], *,
                 logger.info("[arrive] preview: content could not be read (%s)", type(exc).__name__)
         built[key] = suggestions.item_facts(store, source, it, ref=suggestions.item_key(source, it), content=body,
                                             memory_facts=counts.get(key))
-    got = await routes(items, built, jev=jev)
+    got = await routes(items, built, jev=jev, source=source)
     return [{"source": source, "key": str(it.get("key")), "facts": built[str(it.get("key"))],
              **got[str(it.get("key"))]} for it in items]
 
@@ -710,7 +746,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     refs = {str(it.get("key")): ref for it, ref in fresh}
     # Ignore or suggested, per item, before the decision (its calls concurrent). An ignored item never reaches the
     # decision's model: it is recorded as nothing, as a "nothing" decision is, with the judgment kept beside it.
-    routed = await routes(items, facts, jev=jev)
+    routed = await routes(items, facts, jev=jev, source=source)
     for it in items:
         key = str(it.get("key"))
         r = routed[key]
