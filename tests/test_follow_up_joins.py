@@ -384,6 +384,34 @@ def test_rule2_his_skip_closes_someone_elses_waiting_ask(setup):
     asyncio.run(go())
 
 
+def test_rule2_an_unclear_message_of_his_never_approves_the_waiting_ask(setup):
+    # His message is read as being about the waiting ask, but not as a clear go or skip: nothing is approved by
+    # default. The ask keeps waiting on its card, with its buttons, and nothing runs for it.
+    t = setup
+    m = t.m
+
+    async def go():
+        a = await ask_and_wait(t)
+        edits_before = len(t.edits)
+        m.task_picker.belongs_to(a.id)                      # no owner_answer in the verdict
+        await owner_says(m, "lol what is he even asking")
+        assert m.store.get_request(a.id).state == "pending"
+        assert (m.store.get_request(a.id).status or {}).get("owner_deferral")
+        assert all(a.id != getattr(r, "id", None) for r in m.executor.ran)
+        assert all("Approved." not in e["text"] for e in t.edits[edits_before:])
+    asyncio.run(go())
+
+
+def test_his_go_ahead_needs_to_be_clear_and_his_skip_only_likely():
+    from inkbox_claude.gate import taskpick
+    extras = taskpick.TaskPicker._steer_extras
+    assert "owner_answer" not in extras({"owner_answer": {"choice": "go", "confidence": 0.7}}, {})
+    assert extras({"owner_answer": {"choice": "go", "confidence": 0.85}}, {})["owner_answer"] == "go"
+    assert extras({"owner_answer": {"choice": "skip", "confidence": 0.65}}, {})["owner_answer"] == "skip"
+    assert "owner_answer" not in extras({"owner_answer": {"choice": "skip", "confidence": 0.3}}, {})
+    assert "owner_answer" not in extras({"owner_answer": {"choice": "maybe", "confidence": 0.99}}, {})
+
+
 def test_rule2_his_message_steers_someone_elses_running_request(setup):
     t = setup
     m = t.m

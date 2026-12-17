@@ -61,6 +61,9 @@ def why_failed(exc: BaseException) -> str:
 NEW = "new_task"
 NO_TASK = "no_task"
 STEER_PARALLEL = "parallel"
+# How sure the reading must be before the owner's own message counts as his go-ahead for someone else's
+# waiting ask. Below it his message is not an answer; the ask waits for his tap or clearer words.
+OWNER_GO_MIN = 0.8
 SETTLES_NONE = "none"
 LEDGER_FLAT_SCORE_MAX = 40
 
@@ -1497,9 +1500,12 @@ class TaskPicker:
                 and float(settles.get("confidence") or 0.0) >= floor):
             out["settles_id"] = int(pick[1:])
         said = answers.get("owner_answer") or {}
-        if str(said.get("choice") or "") in ("go", "skip"):
-            out["owner_answer"] = str(said["choice"])
-            out["owner_answer_confidence"] = float(said.get("confidence") or 0.0)
+        choice, sure = str(said.get("choice") or ""), float(said.get("confidence") or 0.0)
+        # His go-ahead starts someone else's work, so it needs to be clear; anything less is no answer at all
+        # and the ask keeps waiting on its card.
+        if (choice == "skip" and sure >= floor) or (choice == "go" and sure >= max(floor, OWNER_GO_MIN)):
+            out["owner_answer"] = choice
+            out["owner_answer_confidence"] = sure
         return out
 
     @staticmethod

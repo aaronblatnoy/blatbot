@@ -2868,7 +2868,14 @@ class GateSession:
         if rel == "others_running":
             return await self._steer_into_run(target, body, body, by_owner=True)
         if rel == "others_waiting":
-            return await self.m.owner_answers_waiting(self, target, body, str(verdict.get("owner_answer") or "go"))
+            answer = str(verdict.get("owner_answer") or "")
+            if answer not in ("go", "skip"):
+                # About that ask, but not clearly a yes or a no: never taken as his go-ahead. The ask keeps
+                # waiting on its card and his message goes on as any other message of his.
+                logger.info("[gate %s] his message is about #%s but is not a clear go or skip; it stays waiting",
+                            self.chat_id, target.id)
+                return False
+            return await self.m.owner_answers_waiting(self, target, body, answer)
         return await self.m.propose_owner_task_change(self, target, body)
 
     async def _role_ask_in_context(self, body: str, *, force: bool = False) -> str:
@@ -6525,7 +6532,10 @@ class GateSessionManager:
         "go" runs it with his words added as his instruction, "skip" closes it. The card shows which and loses its
         buttons (ownerdeferral.decide); he is not asked again. False when it was already answered."""
         words = (ownertext.split_group_tag(body)[2] or body or "").strip()
-        go = str(answer or "go").strip().lower() != "skip"
+        answer = str(answer or "").strip().lower()
+        if answer not in ("go", "skip"):
+            return False        # only a clear answer decides it; nothing is approved by default
+        go = answer == "go"
         out = await self.decide_request(req.id, "yes" if go else "no", actor=_OWNER_FIRST, source=session.mode,
                                         note=words if go else "")
         logger.info("[gate %s] his message answered #%s: %s (%s)", session.chat_id, req.id,
