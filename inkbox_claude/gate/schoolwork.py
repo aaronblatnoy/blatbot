@@ -35,6 +35,35 @@ attempts and no time limit):
 6. Once. Each quiz has one row in school_items; every step claims it first, so a restart or the
    next poll never repeats one. A preparation that died with the process is picked up again later.
 
+Assignments (the owner, 2026-12-17: "for assignments the obvious action is to do the assignment and to ask me
+to submit", and the work product goes with the card). SCHOOL_ASSIGNMENTS, on by default:
+
+1. An assignment that enters the feed's due-soon window (feeds.DUE_SOON) and is not handed in gets its row,
+   claimed (WATCH -> PREPARING) before anything starts. One that is group work, an exam, in person or in class
+   (never_reason), or that the code's capability check rules out (cannot_prepare), is left to the 36-hour
+   notice with one line saying why.
+2. The submissions are read by code first (an assignment already handed in is dropped silently), then ONE
+   prepared run is started (prepare.prompt_for, the assignment workflow): it reads the directions, the rubric
+   and the attached files with read tools, has the finished file made by the file worker (start_work), and
+   holds exactly one write, the submission of that file to that assignment. The owner's own rules for school
+   work come from the instance's private values (assignment_rules).
+3. One ready card (gate/readycard.py): "<assignment> for <course> is ready to submit", the course and due time,
+   the numbered plan (the page count read from the file itself), the file attached, then Submit, Edit, Skip.
+4. Submit is carried out by code from the stored call (perform_assignment), after checking the deadline has
+   not passed and the file is byte for byte the one the card showed; the submission is read back and the card
+   says "Submitted to <course>." or that it could not be confirmed. Never retried. Edit revises the file
+   (workactions.revise_work) and the card comes again; Skip submits nothing.
+
+Exams (SCHOOL_EXAM_PLANS, on by default): an item named like an exam is never opened or attempted. Within
+SCHOOL_EXAM_PLAN_DAYS of it (the coursework feed reads exams that far ahead), one prepared run gathers what the
+course site gives with read tools and makes ONE study-plan file (study_plan_rules from the private values
+apply), delivered as a result card with the file attached and no buttons. Once per exam, again only when its
+date changes.
+
+Coursework items that are an assignment, a quiz or an exam and not handed in are always passed on as
+suggested (is_coursework_source, routed_by_rule; gate/arrive.py), and the decision leaves the ones this routine
+handles to it (handles).
+
 Off when the bot has no LMS connection (a team ledger instance) or SCHOOL_ROUTINE is off.
 """
 from __future__ import annotations
@@ -56,16 +85,19 @@ logger = logging.getLogger(__name__)
 
 SERVER = "brightspace"
 SUBMIT_TOOL = "mcp__host__submit_quiz"
+ASSIGNMENT_SUBMIT = "bs_submit_assignment"       # the connection's own submission tool (prepare.work_capabilities)
+SUBMISSIONS_TOOL = f"mcp__{SERVER}__bs_my_submissions"
 SOURCE = "coursework"
+ASSIGNMENT, PLAN = "assignment", "plan"            # what a prepared school run makes (its prepare "schoolwork")
 SHOT_DIR = Path(os.path.expanduser("~")) / "blatbot" / "media" / "school"
 DRIVER = Path(__file__).with_name("quizpage.py")
 DRIVE_TIMEOUT_S = 240
 STALE_S = 20 * 60          # a preparation this old with no progress died with its process
 MAX_TRIES = 3
 
-# States of a school_items row.
-WATCH, PREPARING, CHECKING, CARDED, SUBMITTED, DONE, LEFT, FAILED = (
-    "watch", "preparing", "checking", "carded", "submitted", "done", "left", "failed")
+# States of a school_items row. PLANNED: an exam whose study plan went out (it stays on his list until it passes).
+WATCH, PREPARING, CHECKING, CARDED, SUBMITTED, DONE, LEFT, FAILED, PLANNED = (
+    "watch", "preparing", "checking", "carded", "submitted", "done", "left", "failed", "planned")
 # States in which the 36-hour notice stays quiet: a card is coming or came, or there is nothing to do.
 OWNED = frozenset({PREPARING, CHECKING, CARDED, SUBMITTED, DONE})
 
@@ -127,9 +159,117 @@ def never_reason(item: Dict[str, Any]) -> str:
     return ""
 
 
+# An exam by name (a subset of NEVER: never opened or attempted, but it gets a study plan). A "final paper" or a
+# "midterm project" is work to hand in, not an exam.
+EXAM_NAME = re.compile(r"\b(exam|exams|examination|midterm|mid-term|midterms|final|finals)\b", re.I)
+NOT_EXAM = re.compile(r"\b(paper|project|essay|report|presentation|memo|proposal|portfolio|reflection|draft|"
+                      r"submission|write-?up)\b", re.I)
+EXAM_SOURCES = ("exam", "exams", "exam_event")
+
+
+def is_exam(item: Dict[str, Any]) -> bool:
+    if str(item.get("source") or item.get("item_type") or "").lower() in EXAM_SOURCES:
+        return True
+    text = " ".join(str(item.get(k) or "") for k in ("title", "name"))
+    return bool(EXAM_NAME.search(text)) and not NOT_EXAM.search(text)
+
+
+def kind_of(item: Dict[str, Any]) -> str:
+    """"exam", "quiz", "assignment", or "" for anything else on the coursework feed (a notice, a grade)."""
+    if is_exam(item):
+        return "exam"
+    if is_quiz(item):
+        return "quiz"
+    if is_assignment(item):
+        return "assignment"
+    return ""
+
+
+def is_coursework_source(source: Any) -> bool:
+    """Whether a feed source is coursework (the learning system's due items, notices and grades). The one place
+    that says so, beside meetingnotes.is_note_source for meeting notes."""
+    return str(source or "") == SOURCE
+
+
+def handed_in(item: Dict[str, Any]) -> bool:
+    """The item itself records a submission, a completion or an exemption."""
+    from .feeds import _submitted
+    return _submitted(item)
+
+
+def routed_by_rule(source: Any, item: Any) -> bool:
+    """An assignment, a quiz or an exam on the coursework feed that is not handed in: always passed on as
+    suggested, the judgment model not asked (gate/arrive.py route_item)."""
+    return is_coursework_source(source) and isinstance(item, dict) and bool(kind_of(item)) and not handed_in(item)
+
+
 def handles(item: Dict[str, Any]) -> bool:
-    """Whether this routine, not the feed's triage, decides what happens to the item."""
-    return enabled() and is_quiz(item) and not never_reason(item)
+    """Whether this routine, not the feed's triage, decides what happens to the item: a quiz it may take, an exam
+    it makes a study plan for, an assignment it does first."""
+    if not enabled():
+        return False
+    if is_exam(item) and settings.get("SCHOOL_EXAM_PLANS"):
+        return True
+    if is_quiz(item) and not never_reason(item):
+        return True
+    return is_assignment(item) and bool(settings.get("SCHOOL_ASSIGNMENTS")) and not never_reason(item)
+
+
+def is_lms_submission(tool: Any) -> bool:
+    """A held call that submits work to the learning system (an assignment's file, or a quiz)."""
+    tool = str(tool or "")
+    return tool == SUBMIT_TOOL or tool == f"mcp__{SERVER}__{ASSIGNMENT_SUBMIT}"
+
+
+def assignment_rules() -> List[str]:
+    """The owner's own rules for doing his assignments: plain sentences from the instance's private values."""
+    from inkbox_claude.instance import private
+    return _sentences(private("schoolwork", "assignment_rules", []))
+
+
+def study_plan_rules() -> List[str]:
+    """The owner's own rules for his study plans, from the instance's private values."""
+    from inkbox_claude.instance import private
+    return _sentences(private("schoolwork", "study_plan_rules", []))
+
+
+def _sentences(value: Any) -> List[str]:
+    items = value if isinstance(value, list) else [value] if isinstance(value, str) else []
+    return [" ".join(str(v).split()) for v in items if str(v or "").strip()][:20]
+
+
+def _rules_block(title: str, rules: List[str]) -> str:
+    return ("\n" + title + " (his own rules; follow each):\n" + "\n".join(f"- {r}" for r in rules)) if rules else ""
+
+
+def assignment_text() -> str:
+    """What a prepared assignment run is told beside the assignment workflow (prepare.prompt_for)."""
+    return ("\nThe card he gets is made from your state_why: its plan is 2 to 4 steps saying what you did, each "
+            "naming the concrete thing: the directions and rubric you read, how each part of the rubric is covered "
+            "(name the parts), and the file you made; its options are [\"submit\"]. Never state a page count: it is "
+            "read from the file. If you stop without the held submission, end your final message with one line "
+            "\"Not prepared: <the reason in a few words>\" (for example group work, no directions on the site, "
+            "it needs him in person)." + _rules_block("How he wants his assignments done", assignment_rules()))
+
+
+def plan_text(item: Dict[str, Any]) -> str:
+    """The instructions of a study-plan run for an exam (prepare.prompt_for, school="plan")."""
+    from . import askcard
+    when = askcard.when_text(due_at(item)) or str(item.get("due_date") or item.get("when") or "")
+    today = (askcard.when_text(time.time()) or "").rsplit(" ", 2)[0]     # "Tue 12/8"
+    return (
+        "\nThis item is an exam" + (f" ({when})" if when else "") + ". Never open, start or attempt it, and never "
+        "open its quiz or exam page. Do not use start_work for anything but the plan below. Using read tools only, "
+        "gather what the course site gives: what the exam covers and when, the syllabus and the content topics, "
+        "the announcements about it, and the course's past assignments and quizzes with his results and feedback "
+        "where they can be read. Then call start_work ONCE with a complete brief for ONE study-plan file (a PDF): "
+        "a day-by-day schedule from today" + (f" ({today})" if today else "") + " to the exam; the topics grouped "
+        "by the kinds of problems the exam asks; for each group what to practise and from which named course "
+        "material (the lecture, chapter, problem set or quiz by its name on the site); and what he got wrong "
+        "before, from his results. Give start_work the facts you read, not instructions to read them again. Make "
+        "no write: when the file is back, call deliver_result with a plan of 2 to 4 steps saying what the plan was "
+        "built from and a result of one or two sentences, then end with nothing_to_send."
+        + _rules_block("How he wants his study plans", study_plan_rules()))
 
 
 def ident(item: Dict[str, Any]) -> str:
@@ -223,6 +363,9 @@ def owned(store: Any, item: Dict[str, Any]) -> bool:
         r = row(store, ident(item))
         if r and r["state"] in OWNED:
             return True
+        if r and r["state"] in (LEFT, FAILED):
+            # Not prepared, whatever an earlier prepared run's record says: the notice tells him, with why.
+            return False
         if is_assignment(item):
             # Being prepared by the assignment worker, on a card, approved, already submitted, or rejected
             # by him: no notice on top of it.
@@ -235,9 +378,18 @@ def owned(store: Any, item: Dict[str, Any]) -> bool:
     return False
 
 
+def left_line(store: Any, item: Dict[str, Any]) -> str:
+    """The one line the 36-hour notice adds when this routine left the item to it, saying why ("" when it did
+    not): "Not started by me: ..." for a quiz, "Not prepared by me: ..." for an assignment."""
+    why = left_reason(store, item)
+    if not why:
+        return ""
+    return ("Not prepared by me: " if is_assignment(item) else "Not started by me: ") + why
+
+
 def left_reason(store: Any, item: Dict[str, Any]) -> str:
-    """Why the routine left a quiz to the 36-hour notice ("" when it did not)."""
-    if not is_quiz(item):
+    """Why the routine left a quiz or an assignment to the 36-hour notice ("" when it did not)."""
+    if not (is_quiz(item) or is_assignment(item)):
         return ""
     try:
         r = row(store, ident(item))
@@ -245,7 +397,9 @@ def left_reason(store: Any, item: Dict[str, Any]) -> str:
         return ""
     if not r or r["state"] not in (LEFT, FAILED, WATCH):
         return ""
-    reason = str((r.get("detail") or {}).get("reason") or "")
+    reason = str((r.get("detail") or {}).get("reason") or "").rstrip(".")
+    if r["state"] == FAILED and is_assignment(item):
+        return (reason[:1].upper() + reason[1:] + ".") if reason else "The work could not be prepared."
     if r["state"] == FAILED:
         return "I could not prepare it" + (f" ({reason})" if reason else "") + "."
     if r["state"] == WATCH:
@@ -576,14 +730,18 @@ def _spawn(key: str, coro: Any) -> None:
 
 
 async def on_poll(manager: Any, source: str, items: List[Dict[str, Any]], now: Optional[float] = None) -> int:
-    """Hand each quiz on the coursework feed to its next step. Returns how many steps started."""
-    if source != SOURCE or manager is None or not enabled():
+    """Hand each quiz, assignment and exam on the coursework feed to its next step. Returns how many steps
+    started."""
+    if not is_coursework_source(source) or manager is None or not enabled():
         return 0
     from .feeds import DUE_SOON, DUE_TELL_S
     now = time.time() if now is None else now
     store = manager.store
     started = 0
     for it in items:
+        if is_exam(it) and str(it.get("course_id") or "").strip():
+            # Its study plan (the exam itself is never opened); a quiz-shaped exam is also left to the notice below.
+            started += _exam_step(manager, it, now)
         if is_assignment(it) and str(it.get("course_id") or "").strip() and assignment_id(it):
             started += _assignment_step(manager, it, now)
             continue
@@ -626,8 +784,59 @@ async def on_poll(manager: Any, source: str, items: List[Dict[str, Any]], now: O
 
 
 def _assignment_step(manager: Any, item: Dict[str, Any], now: float) -> int:
-    """An assignment due within a day and a half with no card: is it already submitted? A submitted one
-    is dropped silently; otherwise the 36-hour notice tells him (once)."""
+    """One assignment's next step (see the module docstring): done first when it enters the feed's due-soon
+    window, else (or when it could not be prepared) the 36-hour notice, after a check that it is not already
+    submitted. Every step claims the row first."""
+    if not settings.get("SCHOOL_ASSIGNMENTS"):
+        return _notice_step(manager, item, now)
+    from .feeds import DUE_SOON, DUE_TELL_S
+    store = manager.store
+    due = due_at(item)
+    if not due or due <= now or due - now > DUE_SOON:
+        return 0
+    key = ident(item)
+    if key in _TASKS:
+        return 0
+    r = _seen(store, key, due, now, item)
+    state, detail = r["state"], r.get("detail") or {}
+    if state == WATCH:
+        if handed_in(item):
+            mark(store, key, DONE, reason="already submitted")
+            return 0
+        if _adopt(store, key, item):
+            return 0            # a submission prepared before this row existed: that request is its card
+        why = cannot_prepare(item)
+        if not why:
+            if not claim(store, key, (WATCH,), PREPARING, now):
+                return 0
+            _spawn(key, prepare_assignment(manager, item))
+            return 1
+        mark(store, key, LEFT, reason=why, never=bool(never_reason(item)))
+        state, detail = LEFT, {**detail, "reason": why}
+    elif state == PREPARING and not r.get("request_id") and \
+            claim(store, key, (PREPARING,), PREPARING, now, older_than=now - STALE_S):
+        # Its step died with the process before its prepared run was made: once more, a bounded number of times.
+        if int(detail.get("tries") or 0) >= MAX_TRIES:
+            mark(store, key, FAILED, reason="the preparation kept failing")
+            state, detail = FAILED, {**detail, "reason": "the preparation kept failing"}
+        else:
+            _spawn(key, prepare_assignment(manager, item))
+            return 1
+    elif state in (PREPARING, CARDED) and r.get("request_id"):
+        _settle_ended(store, key, int(r["request_id"]))
+        r = row(store, key) or r
+        state, detail = r["state"], r.get("detail") or {}
+    if state in (LEFT, FAILED) and due - now <= DUE_TELL_S and not detail.get("rechecked") and \
+            claim(store, key, (LEFT, FAILED), CHECKING, now):
+        # Before the 36-hour notice tells him about it: is it already submitted?
+        _spawn(key, submissions_check(manager, item, back_to=state))
+        return 1
+    return 0
+
+
+def _notice_step(manager: Any, item: Dict[str, Any], now: float) -> int:
+    """With assignments not done first: one due within a day and a half with no card is checked for a submission;
+    a submitted one is dropped silently, otherwise the 36-hour notice tells him (once)."""
     from .feeds import DUE_TELL_S
     due = due_at(item)
     if not due or due <= now or due - now > DUE_TELL_S or owned(manager.store, item):
@@ -640,6 +849,65 @@ def _assignment_step(manager: Any, item: Dict[str, Any], now: float) -> int:
         return 0
     _spawn(key, submissions_check(manager, item))
     return 1
+
+
+def capabilities() -> Dict[str, Any]:
+    """What the connections here allow (prepare.work_capabilities); replaced in tests."""
+    from . import prepare
+    return prepare.work_capabilities()
+
+
+def cannot_prepare(item: Dict[str, Any]) -> str:
+    """Why code will not do this assignment first ("" when it may): work it is never given, or tools it lacks."""
+    if never_reason(item):
+        return "it is group work, an exam, or needs you in person or in class"
+    try:
+        caps = capabilities()
+    except Exception as exc:  # noqa: BLE001 - no capability read: not prepared, and he is told
+        logger.info("[school] capabilities could not be read (%s)", type(exc).__name__)
+        caps = {}
+    if not caps.get("assignment"):
+        return "the learning system's assignment tools are not connected here"
+    if not caps.get("file_worker"):
+        return "the file worker that makes the finished file is not available"
+    return ""
+
+
+_ENDED = ("done", "failed", "rejected", "expired", "lapsed", "cancelled", "canceled", "stopped", "drafted")
+
+
+def _settle_ended(store: Any, key: str, rid: int) -> None:
+    """A row still preparing (or on a card) whose prepared run ended without a word from it (a hook that did not
+    run): settled from what the request shows, so the notice is never silenced by a dead row."""
+    req = store.get_request(rid)
+    if req is None or req.state not in _ENDED:
+        return
+    with store._lock:
+        hit = store._db.execute("SELECT outcome FROM prepared_actions WHERE request_id=?", (rid,)).fetchone()
+    outcome = str(hit["outcome"]) if hit else ""
+    if req.state == "done" and is_lms_submission(((req.status or {}).get("confirm") or {}).get("tool")):
+        mark(store, key, SUBMITTED)
+    elif outcome in ("declined", "taken", "drafted"):
+        mark(store, key, CARDED)        # he decided on its card: the notice stays quiet
+    elif req.state in ("expired", "lapsed") or outcome == "lapsed":
+        mark(store, key, CARDED)
+    else:
+        mark(store, key, FAILED, reason="the preparation ended without a card")
+
+
+def _adopt(store: Any, key: str, item: Dict[str, Any]) -> bool:
+    """A submission prepared for this assignment before its row existed (the arriving-item path, or a restart
+    between the request and the row): the row follows that request instead of starting another."""
+    with store._lock:
+        hit = store._db.execute("SELECT request_id FROM prepared_actions WHERE source=? AND item_key=?",
+                                (SOURCE, assignment_key(item))).fetchone()
+    if not hit:
+        return False
+    rid = int(hit["request_id"])
+    req = store.get_request(rid)
+    mark(store, key, CARDED if req is not None and req.state == "pending" else PREPARING, request_id=rid)
+    _settle_ended(store, key, rid)
+    return True
 
 
 def submitted_in(text: str) -> Optional[bool]:
@@ -655,23 +923,301 @@ def submitted_in(text: str) -> Optional[bool]:
     return any(e.get("submissions") for e in entities if isinstance(e, dict))
 
 
-async def submissions_check(manager: Any, item: Dict[str, Any]) -> None:
-    key = ident(item)
-    store = manager.store
-    seen: Optional[bool] = None
+async def submissions_on_site(item: Dict[str, Any]) -> Optional[bool]:
+    """Whether the course site has a submission on record for this assignment (None when it cannot be read)."""
     try:
         from .feeds import call
-        seen = submitted_in(await call("mcp__brightspace__bs_my_submissions",
+        return submitted_in(await call(SUBMISSIONS_TOOL,
                                        {"course": str(item["course_id"]), "assignment": assignment_id(item)}))
-    except Exception as exc:  # noqa: BLE001 - unreadable: he is told, as before
+    except Exception as exc:  # noqa: BLE001 - unreadable: None
         logger.info("[school] submissions could not be read (%s)", type(exc).__name__)
+        return None
+
+
+async def submissions_check(manager: Any, item: Dict[str, Any], back_to: str = WATCH) -> None:
+    key = ident(item)
+    store = manager.store
+    seen = await submissions_on_site(item)
     if seen:
         mark(store, key, DONE, rechecked=True, reason="already submitted")
         logger.info("[school] an assignment due soon is already submitted; nothing to tell")
         return
-    mark(store, key, WATCH, rechecked=True)
+    mark(store, key, back_to, rechecked=True)
     from . import feeds
     await feeds.tell_due_soon(manager, SOURCE, [item], time.time())
+
+
+# ---------------------------------------------------------------------------------------------
+# an assignment done first, and an exam's study plan: one prepared run each, its card a ready card
+# ---------------------------------------------------------------------------------------------
+
+async def prepare_assignment(manager: Any, item: Dict[str, Any]) -> None:
+    """Step 2 for one assignment (the module docstring). Every exit leaves the row settled or with its run."""
+    key = ident(item)
+    store = manager.store
+    r = row(store, key) or {"detail": {}}
+    mark(store, key, PREPARING, tries=int((r.get("detail") or {}).get("tries") or 0) + 1)
+    try:
+        if await submissions_on_site(item):
+            mark(store, key, DONE, reason="already submitted")
+            logger.info("[school] an assignment in the window is already submitted; dropped")
+            return
+        title = " ".join(str(item.get("title") or item.get("name") or "the assignment").split())
+        await _start_prepared(manager, item, key=key, school=ASSIGNMENT, kind="submit",
+                              task=f"Complete the assignment {title} and prepare its submission.")
+    except Exception as exc:  # noqa: BLE001 - one assignment's failure never reaches the feed loop
+        logger.warning("[school] preparing an assignment failed: %s", type(exc).__name__)
+        mark(store, key, FAILED, reason=f"the preparation failed ({type(exc).__name__})")
+    await _tell_if_unprepared(manager, item)
+
+
+async def _tell_if_unprepared(manager: Any, item: Dict[str, Any]) -> None:
+    """No card is coming and it is due within a day and a half: the notice goes now (once), with why."""
+    from .feeds import DUE_TELL_S
+    key = ident(item)
+    r = row(manager.store, key) or {}
+    if r.get("state") in (LEFT, FAILED) and due_at(item) - time.time() <= DUE_TELL_S:
+        mark(manager.store, key, r["state"], rechecked=True)
+        from . import feeds
+        await feeds.tell_due_soon(manager, SOURCE, [item], time.time())
+
+
+async def _start_prepared(manager: Any, item: Dict[str, Any], *, key: str, school: str, kind: str, task: str,
+                          item_key: str = "") -> Any:
+    """One prepared run for a school item, done first: its card is a ready card (gate/readycard.py), its prepare
+    carries which school work it is (`schoolwork`). Returns the request, or None when none was made (the row says
+    why, or follows the request already made for it)."""
+    from . import prepare as prep, readycard, suggestions
+    store = manager.store
+    rows = suggestions._rows(store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1", ("Prepared actions",))
+    task_id = rows[0]["id"] if rows else store.create_task("Prepared actions", [])["id"]
+    extra: Dict[str, Any] = {
+        readycard.MARK: {"ref": suggestions.item_key(SOURCE, item), "offer": None, "direct": False,
+                         "origin": {"kind": "school", "source": SOURCE}},
+        "schoolwork": {"key": key, "kind": school, "due_at": due_at(item)}}
+    if school == PLAN:
+        extra["result_only"] = True
+    req, result = store.create_prepared_request(
+        source=SOURCE, item=item, task=task, kind=kind,
+        prompt=prep.prompt_for(SOURCE, item, task, kind=kind, ready=True, school=school),
+        scopes=prep.scopes_for(SOURCE, item), task_id=task_id, limit=10 ** 6, item_key=item_key,
+        prepare_extra=extra)
+    if req is None:
+        if result == "duplicate" and school == ASSIGNMENT and _adopt(store, key, item):
+            return None
+        mark(store, key, FAILED, reason="its prepared run could not be made" + (f" ({result})" if result else ""))
+        return None
+    mark(store, key, PREPARING, request_id=req.id)
+    logger.info("[school] #%s: %s prepared first", req.id, "an assignment" if school == ASSIGNMENT else "a study plan")
+    await manager.execute(req, notify=False)
+    return req
+
+
+def exam_key(item: Dict[str, Any]) -> str:
+    return "exam:" + json.dumps([str(item.get("course_id") or ""),
+                                 str(item.get("item_id") or item.get("id") or item.get("title") or item.get("name") or "")],
+                                separators=(",", ":"))
+
+
+def plan_days() -> float:
+    try:
+        return max(1.0, float(settings.get("SCHOOL_EXAM_PLAN_DAYS") or 10))
+    except (TypeError, ValueError):
+        return 10.0
+
+
+def _exam_step(manager: Any, item: Dict[str, Any], now: float) -> int:
+    """An exam within SCHOOL_EXAM_PLAN_DAYS: its study plan, once; again only when its date changes."""
+    if not settings.get("SCHOOL_EXAM_PLANS"):
+        return 0
+    due = due_at(item)
+    if not due or due <= now or due - now > plan_days() * 86400:
+        return 0
+    store = manager.store
+    key = exam_key(item)
+    if key in _TASKS:
+        return 0
+    r = _seen(store, key, due, now, item)
+    state, detail = r["state"], r.get("detail") or {}
+    planned_for = detail.get("plan_due")
+    moved = planned_for is not None and abs(float(planned_for) - due) >= 60
+    if state == WATCH:
+        frm: tuple = (WATCH,)
+    elif state in (PLANNED, FAILED, LEFT) and moved:
+        frm = (state,)              # its date changed: a new plan for the new date
+    elif state == PREPARING and not r.get("request_id") and int(detail.get("tries") or 0) < MAX_TRIES:
+        if not claim(store, key, (PREPARING,), PREPARING, now, older_than=now - STALE_S):
+            return 0
+        _spawn(key, plan_exam(manager, item))
+        return 1
+    else:
+        return 0
+    if not claim(store, key, frm, PREPARING, now):
+        return 0
+    _spawn(key, plan_exam(manager, item))
+    return 1
+
+
+async def plan_exam(manager: Any, item: Dict[str, Any]) -> None:
+    key = exam_key(item)
+    store = manager.store
+    due = due_at(item)
+    r = row(store, key) or {"detail": {}}
+    mark(store, key, PREPARING, tries=int((r.get("detail") or {}).get("tries") or 0) + 1, plan_due=due)
+    try:
+        if not (capabilities() or {}).get("file_worker"):
+            mark(store, key, LEFT, reason="the file worker that makes the plan is not available")
+            return
+        title = " ".join(str(item.get("title") or item.get("name") or "the exam").split())
+        await _start_prepared(manager, item, key=key, school=PLAN, kind="other",
+                              task=f"Make a study plan for {title}.",
+                              item_key="exam-plan:" + json.dumps([key, int(due)], separators=(",", ":")))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[school] a study plan could not be started: %s", type(exc).__name__)
+        mark(store, key, FAILED, reason=f"the plan could not be started ({type(exc).__name__})")
+
+
+# -- what became of a school run (called by prepare.finish, readycard.deliver_result and fallback_offer) --------
+
+def school_of(req: Any) -> Dict[str, Any]:
+    """The school work a prepared request does ({key, kind, due_at}), or {}."""
+    return dict((((getattr(req, "status", None) or {}).get("prepare") or {}).get("schoolwork")) or {})
+
+
+def carded(store: Any, req: Any, files: List[str]) -> None:
+    """Its ready card went out: the 36-hour notice stays quiet, and the row points at the card."""
+    s = school_of(req)
+    if s.get("key") and s.get("kind") == ASSIGNMENT:
+        mark(store, str(s["key"]), CARDED, request_id=int(req.id), files=[os.path.basename(f) for f in files])
+
+
+def delivered(store: Any, req: Any) -> None:
+    """A study plan went out on its result card."""
+    s = school_of(req)
+    if s.get("key") and s.get("kind") == PLAN:
+        mark(store, str(s["key"]), PLANNED, request_id=int(req.id), plan_due=s.get("due_at"))
+
+
+_ALREADY = re.compile(r"\balready (?:been )?(?:submitted|handed in|turned in)\b", re.I)
+_NOT_PREPARED = re.compile(r"Not prepared:\s*([^\n]+)", re.I)
+
+
+def stated_reason(req: Any) -> str:
+    """The reason the run gave for not preparing the work ("Not prepared: ..."), or ""."""
+    from . import ownertext
+    status = getattr(req, "status", None) or {}
+    text = "\n".join(str(status.get(k) or "") for k in ("raw", "summary", "error"))
+    found = _NOT_PREPARED.findall(text)
+    return ownertext.one_line(found[-1].strip().rstrip("."), 160) if found else ""
+
+
+async def unprepared(manager: Any, req: Any, why: str) -> None:
+    """Its work could not be prepared (the run failed, ended without the write, its file was missing): the row says
+    why, and an assignment due within a day and a half is told now (the notice, with that line)."""
+    s = school_of(req)
+    key = str(s.get("key") or "")
+    if not key:
+        return
+    store = manager.store
+    reason = stated_reason(req) or str(why or "the work could not be prepared")
+    if s.get("kind") == PLAN:
+        mark(store, key, FAILED, reason=reason, request_id=int(req.id))
+        logger.info("[school] #%s: the study plan could not be made (%s)", req.id, reason)
+        return
+    if _ALREADY.search(reason):
+        mark(store, key, DONE, reason="already submitted", request_id=int(req.id))
+        return
+    mark(store, key, FAILED, reason=reason, request_id=int(req.id), rechecked=False)
+    item = (((getattr(req, "status", None) or {}).get("prepare") or {}).get("item")) or {}
+    if item:
+        await _tell_if_unprepared(manager, item)
+
+
+# -- the files on the card -------------------------------------------------------------------------------------
+
+def file_digests(paths: List[str]) -> Dict[str, str]:
+    """{path: sha256} of each file, "" for one that cannot be read."""
+    import hashlib
+    out: Dict[str, str] = {}
+    for p in paths:
+        try:
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            out[str(p)] = h.hexdigest()
+        except OSError:
+            out[str(p)] = ""
+    return out
+
+
+def page_count(path: str) -> Optional[int]:
+    """How many pages the file itself has: a PDF's pages, a Word document's saved page count, a deck's slides.
+    None when it cannot be read that way."""
+    import zipfile
+    p = str(path)
+    low = p.lower()
+    try:
+        if low.endswith(".pdf"):
+            from pypdf import PdfReader
+            return len(PdfReader(p).pages)
+        if low.endswith(".docx"):
+            with zipfile.ZipFile(p) as z:
+                xml = z.read("docProps/app.xml").decode("utf-8", "replace")
+            m = re.search(r"<Pages>(\d+)</Pages>", xml)
+            return int(m.group(1)) if m else None
+        if low.endswith(".pptx"):
+            with zipfile.ZipFile(p) as z:
+                return len([n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]) or None
+    except Exception as exc:  # noqa: BLE001 - an unreadable file has no page count
+        logger.info("[school] pages of a file could not be read (%s)", type(exc).__name__)
+    return None
+
+
+# -- Submit on the ready card: by code, once ---------------------------------------------------------------------
+
+def is_assignment_submission(req: Any, confirm: Dict[str, Any]) -> bool:
+    return (str((confirm or {}).get("tool") or "").rsplit("__", 1)[-1] == ASSIGNMENT_SUBMIT
+            and is_coursework_source((getattr(req, "status", None) or {}).get("feed_source")))
+
+
+def submission_files(args: Dict[str, Any]) -> List[str]:
+    """The local files a held submission sends."""
+    out: List[str] = []
+    for k in ("file_paths", "files", "file_path", "attachments", "attachment_paths", "paths", "path"):
+        v = args.get(k)
+        for e in v if isinstance(v, list) else [v] if v else []:
+            e = e.get("path") if isinstance(e, dict) else e
+            if isinstance(e, str) and e.startswith("/") and e not in out:
+                out.append(e)
+    return out
+
+
+async def perform_assignment(manager: Any, req: Any, args: Dict[str, Any], perform: Any) -> Dict[str, Any]:
+    """Submit on an assignment's card, after his tap (manager.perform_confirmed has claimed it, so it runs once).
+    The stored call is made exactly as held, by code, after checking that the deadline has not passed and that each
+    file is byte for byte the one the card showed. Then the submission is read back. Never retried."""
+    from . import askcard
+    school = (req.status or {}).get("school") or {}
+    deadline = float(school.get("due_at") or 0)
+    if deadline and time.time() >= deadline:
+        return {"ok": False, "error": f"the deadline ({askcard.when_text(deadline)}) had passed, so nothing was "
+                "submitted", "school_state": "past due, not submitted"}
+    shown = dict(school.get("files") or {})
+    now_files = file_digests(submission_files(args))
+    if not now_files or not shown or now_files != shown or not all(now_files.values()):
+        return {"ok": False, "error": "the file is not the one the card showed, so nothing was submitted",
+                "school_state": "not submitted"}
+    tool = str(((req.status or {}).get("confirm") or {}).get("tool") or "")
+    status = dict(await perform(tool, args) or {})
+    if not status.get("ok"):
+        return status
+    p = (req.status or {}).get("prepare") or {}
+    status["confirmed"] = await submissions_on_site(p.get("item") or {}) if p.get("item") else None
+    key = str(school.get("key") or "")
+    if key:
+        mark(manager.store, key, SUBMITTED, request_id=int(req.id), confirmed=status["confirmed"])
+    return status
 
 
 async def recheck(manager: Any, item: Dict[str, Any], back_to: str) -> None:
@@ -935,7 +1481,15 @@ async def after_assignment(manager: Any, req: Any, status: Dict[str, Any], ok: b
         if key:
             _seen(manager.store, key, due_at(item), time.time(), item)
             mark(manager.store, key, SUBMITTED, files=files)
-        await manager.card_outcome(req.id, "Submitted.")
+        course = " ".join(str(item.get("course_name") or item.get("detail") or "").split())
+        # Read back after the submit (perform_assignment): on record, or said plainly that it could not be confirmed.
+        confirmed = status.get("confirmed") if "confirmed" in status else (True if rows else None)
+        if confirmed:
+            outcome = f"Submitted to {course}." if course else "Submitted."
+        else:
+            outcome = ("Submitted, but the course site does not show it yet, so it could not be confirmed. It was "
+                       "not submitted again.")
+        await manager.card_outcome(req.id, outcome)
         await manager.send_to_approver(line, kind="reply", images=images, exact=True)
         return
     said = str(status.get("error") or status.get("summary") or "it did not go through")

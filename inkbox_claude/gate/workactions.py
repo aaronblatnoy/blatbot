@@ -314,9 +314,16 @@ async def run_prepared(manager: Any, req: Any) -> None:
         p["work"]["continued"] = True
         manager.store.set_state(req.id, "approved", status=saved)
         fresh = manager.store.get_request(req.id)
-        continuation = (fresh.prompt + "\n\nThe work is done. Make the one write that finishes the task with these files.\n"
-                        f"Original task: {p['task']}\nProduced files (absolute paths):\n" +
-                        "\n".join(result.files) + "\nDo not call start_work again. End with nothing_to_send after the held write.")
+        if p.get("result_only"):
+            # Work for him alone (an exam's study plan, gate/schoolwork.py): no write; its result card carries the files.
+            continuation = (fresh.prompt + "\n\nThe work is done. Make no write: call deliver_result with header, "
+                            "source, plan and a short result saying what the file holds; the files go with that "
+                            f"card.\nOriginal task: {p['task']}\nProduced files (absolute paths):\n" +
+                            "\n".join(result.files) + "\nDo not call start_work again. End with nothing_to_send.")
+        else:
+            continuation = (fresh.prompt + "\n\nThe work is done. Make the one write that finishes the task with these files.\n"
+                            f"Original task: {p['task']}\nProduced files (absolute paths):\n" +
+                            "\n".join(result.files) + "\nDo not call start_work again. End with nothing_to_send after the held write.")
         await manager.execute(fresh, notify=False, continuation=continuation, resume_session="")
     except asyncio.CancelledError:
         raise

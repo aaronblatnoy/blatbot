@@ -379,11 +379,12 @@ def safeguard(source: str, item: dict, row: dict, capabilities: dict) -> None:
                 or NEEDS_HIM_RE.search(item_words(item, source) + " " + str(row.get("task") or ""))):
             row.update(verdict="skip")
             return
-    if source == "coursework":
-        from . import schoolwork
+    from . import schoolwork
+    if schoolwork.is_coursework_source(source):
         if schoolwork.handles(item):
-            # A quiz is the school routine's: it checks, prepares and puts it on its one card.
-            row.update(verdict="skip")
+            # A quiz, an assignment done first, an exam's study plan: the school routine's. It checks, prepares and
+            # puts it on its one card (gate/schoolwork.py); this reading neither prepares it nor offers it again.
+            row.update(verdict="skip", school=True)
             return
         kind = coursework_type(item)
         try:
@@ -501,7 +502,8 @@ READY_LINE = (
     "last one the write itself, e.g. [\"Read Dana Lee's email of today in your work mailbox\", \"Checked how "
     "vendors are stored in the tracker\", \"Wrote the reply below with a one-page scope attached\"]) and "
     "options: the ways this write may leave for him to choose from, from send, draft, post, merge, open_pr, save, "
-    "create (an email reply: [\"send\", \"draft\"]). Nothing you hold goes out until he taps one. When the work "
+    "create, submit (an email reply: [\"send\", \"draft\"]; a submission to the learning system: [\"submit\"]). "
+    "Nothing you hold goes out until he taps one. When the work "
     "is for him alone and nothing goes out to anyone (a write-up, a lookup, a prep), make no write: call "
     "deliver_result with header, source, plan and the result, then end with nothing_to_send. Never message him "
     "while you work.")
@@ -524,7 +526,9 @@ def followup_text(followup: dict) -> str:
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "", learned: list | None = None, check_note: str = "", update: str = "",
                action: str = "", action_repo: bool = False, followup: dict | None = None,
-               ready: bool = False) -> str:
+               ready: bool = False, school: str = "") -> str:
+    """The prepared run's instructions. `school`: the school work it does (schoolwork.ASSIGNMENT, an assignment done
+    first; schoolwork.PLAN, an exam's study plan), "" for anything else."""
     if source == GOAL_SOURCE:
         from .goalbeat import prompt_text
         return prompt_text(item, task, previous, note) + WHY_LINE
@@ -582,7 +586,11 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "Never hold a chat reply that says he will do it, agrees it should be done or tells them to "
             "do it. If on reading the chat it is only conversation, or he already handled it, end with "
             "nothing_to_send.")
-    if source == "coursework" and coursework_type(item) == "assignment":
+    from . import schoolwork
+    coursework = schoolwork.is_coursework_source(source)
+    if coursework and school == schoolwork.PLAN:
+        text += schoolwork.plan_text(item)
+    elif coursework and (school == schoolwork.ASSIGNMENT or coursework_type(item) == "assignment"):
         text += (
             "\nAssignment workflow: FIRST call bs_my_submissions for this exact course and assignment. "
             "If any submission already exists, stop with nothing_to_send; never resubmit. "
@@ -599,12 +607,13 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
             "this: end with nothing_to_send. Right before the held bs_submit_assignment, call state_why "
             "with exactly two short plain sentences: what the file is, and how it answers the instructions "
             "and rubric. They are the summary on the card next to the file.")
+        text += schoolwork.assignment_text()
         from .workactions import download_roots
         roots = download_roots()
         if roots:
             text += ("\nDownloaded assignment filenames are inside these local directories. "
                      "Pass their absolute paths to start_work: " + json.dumps(roots))
-    elif source == "coursework" and coursework_type(item) == "discussion":
+    elif coursework and coursework_type(item) == "discussion":
         text += (
             "\nRead the discussion instructions and existing posts, draft the required post directly, "
             "and make the held bs_post_discussion call. Do not use start_work for a discussion.")
@@ -765,7 +774,8 @@ def _reprepare(manager: Any, req: Any, status: dict, *, update: str = "", check_
     prompt = prompt_for(source, p["item"], p["task"], p.get("previous"), p.get("change", ""),
                         kind=p["kind"], learned=notes, check_note=check_note, update=update,
                         action=p.get("action") or "", action_repo=bool(p.get("action_repo")),
-                        followup=p.get("followup"), ready=bool(p.get("arrive")))
+                        followup=p.get("followup"), ready=bool(p.get("arrive")),
+                        school=str((p.get("schoolwork") or {}).get("kind") or ""))
     manager.store.revise_prompt(req.id, prompt)
     manager.store.set_state(req.id, "approved", status=status)
     learning.attach(manager.store, req.id, notes)
@@ -1001,18 +1011,36 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             saved["confirm"] = confirm_for(held, p["item"])
             if p.get(readycard.MARK) and isinstance(held.get(readycard.READY), dict):
                 p[readycard.READY] = held[readycard.READY]     # kept for the card that comes again after an edit
-            if source == "coursework" and str(held.get("tool") or "").endswith("__bs_submit_assignment"):
-                # A school card lives until the assignment's deadline (schoolwork.lapsed).
+            from . import schoolwork
+            fresh.status = saved
+            if p.get(readycard.MARK):
+                # A ready card that promises a file is never sent without it (gate/readycard.py).
+                missing = readycard.missing_files(fresh, saved["confirm"])
+                if missing:
+                    import logging
+                    logging.getLogger(__name__).warning("[prepare] #%s its file is missing, empty or unreadable (%s)",
+                                                        req.id, ", ".join(missing))
+                    manager.store.set_state(req.id, "done", status=saved)
+                    record(manager.store, req.id, "dropped")
+                    manager.store.set_thread(req.chat_id, "idle")
+                    await readycard.fallback_offer(manager, fresh, "its file was missing, empty or unreadable")
+                    return
+            if schoolwork.is_assignment_submission(fresh, held):
+                # A school card lives until the assignment's deadline (schoolwork.lapsed); Submit checks the file is
+                # byte for byte the one the card showed (schoolwork.perform_assignment).
                 from .feeds import due_epoch
                 due = due_epoch(p["item"].get("due_date") or p["item"].get("when"))
                 if due:
-                    saved["school"] = {"due_at": due, "key": p["item"].get("key")}
+                    saved["school"] = {"due_at": due, "key": schoolwork.ident(p["item"]),
+                                       "files": schoolwork.file_digests(
+                                           schoolwork.submission_files(held.get("args") or {}))}
             req.status = saved
             record(manager.store, req.id, "pending")
             if p.get("more") and not p.get("family"):
                 await ask_family(manager, req, saved)
             else:
                 await manager.ask_confirmation(req, saved)
+            schoolwork.carded(manager.store, req, schoolwork.submission_files(held.get("args") or {}))
     elif work and not status.get("ok"):
         from .workactions import failed
         await failed(manager, fresh, "could not prepare the finishing action")

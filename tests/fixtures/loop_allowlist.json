@@ -127,8 +127,8 @@
       "count": 1
     },
     "inkbox_claude/gate/arrive.py::decide -> <definition>": {
-      "body": "d8edba9423c2c873682ad6125e5194975b3c534037c724d4fbb40db6daff7eea",
-      "count": 1
+      "count": 1,
+      "body": "6e581c1b64ad965700668f980c310994a84a4d5702c1e69ea87ce2fc0f939047"
     },
     "inkbox_claude/gate/brainoverrides.py::decide -> <definition>": {
       "body": "601cc5d0cf89e6854592b7865b44c44b4affb4ea77938dfefa156e8e63ac0174",
@@ -211,8 +211,8 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "6c0c9a8173776dc298c82ea8417ad041063b264af60221ca360f29f5a3c21128",
-      "count": 1
+      "count": 1,
+      "body": "239d24c1c49027e581777fd8c1cdc750e70cf0d8bde15aceaf9bf9244847dbce"
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
       "body": "1bae44a5808d7e3433eaa3e38d799fe6838b6b023207e35d2d5f7d65b4bce83d",

@@ -168,6 +168,18 @@ KNOBS: List[Dict[str, Any]] = [
      "help": "A quiz on the coursework feed with unlimited attempts and no time limit is answered and saved "
              "(not submitted) when it comes due, and put on one card. Approve submits it and the result "
              "comes back as a screenshot. Exams, proctored and timed quizzes are never started."},
+    {"name": "SCHOOL_ASSIGNMENTS", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "School: assignments done first",
+     "help": "An assignment due within the coursework feed's window and not handed in is done first: its "
+             "directions, rubric and files are read, the finished file is made, and one card holds it with "
+             "Submit, Edit and Skip. Nothing is submitted before the tap."},
+    {"name": "SCHOOL_EXAM_PLANS", "kind": "bool", "default": True, "group": "Speaking",
+     "label": "School: a study plan for each exam",
+     "help": "An exam coming up gets one study-plan file, built from what the course site shows, on one "
+             "card. The exam itself is never opened."},
+    {"name": "SCHOOL_EXAM_PLAN_DAYS", "kind": "number", "default": 10, "min": 1, "max": 30, "step": 1,
+     "group": "Speaking", "label": "Days before an exam its study plan is made",
+     "help": "How far ahead an exam is picked up for its study plan. Other coursework keeps its own window."},
     {"name": "SCHOOL_MODEL", "kind": "choice", "default": "opus", "choices": ["opus", "sonnet"],
      "group": "Speaking", "label": "Model that answers quizzes",
      "help": "The model that works out quiz answers (twice, with a third pass where they disagree)."},
@@ -403,6 +415,9 @@ PLAIN: Dict[str, Dict[str, Any]] = {
                      "aliases": ["asks channel", "asks", "approvals"]},
     "PREPARE_CHECK": {"short": "Draft checks", "aliases": ["prepare check"]},
     "SCHOOL_ROUTINE": {"short": "School quiz routine", "aliases": ["quiz routine", "quizzes"]},
+    "SCHOOL_ASSIGNMENTS": {"short": "School assignments", "aliases": ["assignments done first", "homework"]},
+    "SCHOOL_EXAM_PLANS": {"short": "Exam study plans", "aliases": ["study plans", "exam plans"]},
+    "SCHOOL_EXAM_PLAN_DAYS": {"short": "Study plan lead days", "aliases": ["exam plan days", "study plan days"]},
     "SCHOOL_MODEL": {**_MODELS, "aliases": ["quiz model", "school model"]},
     "MEETING_LINKS": {"aliases": ["join links"]},
     "GATE_GOALS": {"short": "Goals", "aliases": ["goal work"]},

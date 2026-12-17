@@ -467,12 +467,13 @@ FLOORS = (
 
 async def route_item(facts: Optional[Dict[str, Any]], *,
                 jev: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[float]]] = None,
-                source: str = "") -> Dict[str, Any]:
+                source: str = "", item: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ignore or suggested, for one arriving item, from its facts: {"route", "p" (Jev's probability that he
     should be offered work on it; None when Jev was not asked), "why", "by" ("jev" | "floor" | "rule" | "default"),
     "floor" (when a floor held: its name), "hints" (their names), "hint_lines" (what Jev was told), "bar" (the bar in
-    force)}. A meeting note (source `meetings`) is suggested by rule, Jev not asked. Never raises; never ignores on a
-    failure."""
+    force)}. A meeting note (source `meetings`) is suggested by rule, Jev not asked; so is coursework that is an
+    assignment, a quiz or an exam and not handed in (`item`, the item itself: schoolwork.routed_by_rule). Never
+    raises; never ignores on a failure."""
     facts = facts if isinstance(facts, dict) else {}
     names, lines = hints_for(facts) if facts else ([], [])
     bar = _bar()
@@ -489,6 +490,10 @@ async def route_item(facts: Optional[Dict[str, Any]], *,
         # The owner, 2026-12-17: "granolas should be signals for blatbot". A meeting note always goes on to the
         # decision, which reads it for his action items.
         return {**out, "by": "rule", "why": "a meeting note"}
+    from . import schoolwork
+    if schoolwork.routed_by_rule(str(facts.get("source") or source), item):
+        # The owner, 2026-12-17: the learning system is "another thing we need to be looking at for suggested".
+        return {**out, "by": "rule", "why": "coursework"}
     if not _settings.get("ARRIVE_JEV"):
         return {**out, "why": "the Jev step is off"}
     if not facts:
@@ -519,7 +524,8 @@ async def routes(items: List[Dict[str, Any]], facts: Optional[Dict[str, Dict[str
                  source: str = "") -> Dict[str, Dict[str, Any]]:
     """Each item's route, keyed by the item's key, the calls made concurrently."""
     keys = [str(it.get("key")) for it in items]
-    got = await asyncio.gather(*[route_item((facts or {}).get(k), jev=jev, source=source) for k in keys])
+    got = await asyncio.gather(*[route_item((facts or {}).get(k), jev=jev, source=source, item=it)
+                                 for k, it in zip(keys, items)])
     return dict(zip(keys, got))
 
 
@@ -642,7 +648,14 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
                 if d.get(k) not in (None, "")}} for d in decisions]
     for d, row in zip(decisions, prepare.rows_from(manager, source, items, rows, context)):
         d["verdict"] = row
+        if row.get("school") and not d.get("direct_ask"):
+            # Coursework the school routine does itself (an assignment done first, an exam's study plan, a quiz): its
+            # one card comes from there, never a second from here (gate/schoolwork.py).
+            d.update({"outcome": "nothing", "prepare": False, "offer": None, "why": SCHOOL_WHY})
     return decisions
+
+
+SCHOOL_WHY = "coursework: the school routine does it and its card comes from there"
 
 
 def read_work_first(manager: Any, source: str, decisions: List[Dict[str, Any]]) -> None:
