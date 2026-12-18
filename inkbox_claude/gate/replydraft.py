@@ -335,21 +335,92 @@ def is_send_tool(tool: str) -> bool:
         "inkbox_send_email", "send_email", "reply_email", "send_mail", "reply_to_email")
 
 
-def mailbox_writes(source: str, item: Dict[str, Any]) -> Dict[str, bool]:
-    """Which writes the item's own mailbox really allows a prepared run ({"send", "draft"}): a tool of that mailbox's
-    connection in a scope the run is given. A mailbox this cannot name (a deal-team application's) counts as allowing
-    both: the run's own hold decides there."""
+def _mailbox_own_tools(source: str, item: Dict[str, Any]) -> Optional[List[str]]:
+    """The tools of the item's own mailbox connection in the scopes a prepared run is given (the registry,
+    scopes.SCOPES), sorted; None for a mailbox this cannot name (not a mail source, no server, none of its tools)."""
     from . import prepare
     from .scopes import SCOPES
     server = _server_of(source, item)
     if source not in prepare.MAIL_SOURCES or not server:
-        return {"send": True, "draft": True}
+        return None
     tools = {t for s in prepare.scopes_for(source, item) for t in (SCOPES.get(s) or {}).get("tools", [])}
-    mine = [t for t in tools if str(t).startswith(f"mcp__{server}__")]
+    mine = sorted(str(t) for t in tools if str(t).startswith(f"mcp__{server}__"))
+    return mine or None
+
+
+def mailbox_writes(source: str, item: Dict[str, Any]) -> Dict[str, bool]:
+    """Which writes the item's own mailbox really allows a prepared run ({"send", "draft"}): a tool of that mailbox's
+    connection in a scope the run is given. A mailbox this cannot name (a deal-team application's) counts as allowing
+    both: the run's own hold decides there."""
+    mine = _mailbox_own_tools(source, item)
     if not mine:
         return {"send": True, "draft": True}
     from . import askcard
     return {"send": any(is_send_tool(t) for t in mine), "draft": any(askcard.mail_draft(t) for t in mine)}
+
+
+# The mail tools whose arguments code knows exactly (the same keys a draft of a send keeps, referent._DRAFT_KEYS): a
+# reply code builds from a response goes out only through one of these.
+CODE_SEND_TOOLS = ("send_gmail_message",)
+CODE_DRAFT_TOOLS = ("draft_gmail_message",)
+
+
+def mailbox_tools(source: str, item: Dict[str, Any]) -> Dict[str, str]:
+    """The item's own mailbox's send tool and draft-save tool ({"send", "draft"}, "" for one it does not carry): a
+    tool of that mailbox's connection in a scope a prepared run is given, of a shape code can build a reply for. A
+    mailbox this cannot name has neither here."""
+    mine = _mailbox_own_tools(source, item) or []
+    send = next((t for t in mine if t.rsplit("__", 1)[-1] in CODE_SEND_TOOLS and is_send_tool(t)), "")
+    from . import askcard
+    draft = next((t for t in mine if t.rsplit("__", 1)[-1] in CODE_DRAFT_TOOLS and askcard.mail_draft(t)), "")
+    return {"send": send, "draft": draft}
+
+
+def has_blank(resp: Optional[Dict[str, Any]]) -> bool:
+    """A response that still has a blank in square brackets: it is never sent or saved as it is."""
+    return bool(_BLANK.search(str((resp or {}).get("body") or "")))
+
+
+def _addressed(value: Any, known: List[List[str]]) -> Optional[List[str]]:
+    """Each person as "Name <address>" (or the address alone), a name alone given its address from the people the
+    original email names (`known`, [[name, address], ...]); None when any of them has no address."""
+    from email.utils import getaddresses
+    out: List[str] = []
+    for entry in _people(value) or []:
+        pairs = [(n, a) for n, a in getaddresses([entry]) if "@" in a]
+        if not pairs:
+            match = [a for n, a in known if n and a and "@" in a and " ".join(n.split()).casefold() ==
+                     " ".join(entry.split()).casefold()]
+            if len(set(m.lower() for m in match)) != 1:
+                return None
+            pairs = [(entry, match[0])]
+        for name, addr in pairs:
+            out.append(f"{' '.join(name.split())} <{addr.strip()}>" if name.strip() else addr.strip())
+    return out
+
+
+def call_args(resp: Dict[str, Any], *, account: str, thread: str = "",
+              known: Optional[List[List[str]]] = None) -> Optional[Dict[str, Any]]:
+    """The response as the arguments of its mailbox's send (or draft) tool, made by code: exactly its To, Cc, Subject
+    and body, from `account` (the account the email arrived on), in the email's thread. The signature and reply
+    headers every mail call gets are added where every call is carried out (signature.apply). None when it cannot go
+    out as it is: no account, no subject, a blank still in it, or a person with no address."""
+    if not valid(resp) or has_blank(resp) or not str(account or "").strip():
+        return None
+    resp = clean(resp)
+    if not resp["subject"].strip():
+        return None
+    to = _addressed(resp["to"], list(known or []))
+    cc = _addressed(resp["cc"], list(known or []))
+    if not to or cc is None:
+        return None
+    args: Dict[str, Any] = {"user_google_email": str(account).strip(), "to": ", ".join(to),
+                            "subject": resp["subject"], "body": resp["body"]}
+    if cc:
+        args["cc"] = ", ".join(cc)
+    if str(thread or "").strip():
+        args["thread_id"] = str(thread).strip()
+    return args
 
 
 NOT_ALLOWED = "This mailbox allows no {what} from here"
