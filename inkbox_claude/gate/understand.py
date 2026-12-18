@@ -873,8 +873,9 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         # His message before this one here got no words back: this one is never met with silence (the owner,
         # 2026-12-18, "why is it ghosting me?"). The reply is sent as it is; with none, the decision is asked once
         # more; with none again, one plain line. Nothing is started.
-        reply = await _owed_reply(session, body, call, record, reply)
-        d["reply"] = reply
+        owed = await _owed_reply(session, body, call, record, reply)
+        if owed != reply:
+            d["reply"] = reply = owed   # the decision's own reply keeps its lines; another one replaces it
     elif wants == "nothing" and reply and not is_reaction_reply(reply):
         # A reaction or thanks gets a few words at most: an offer or a question is not said. A reply that opens
         # with a few words is cut to them, not dropped: a message read as needing nothing that was really "are
