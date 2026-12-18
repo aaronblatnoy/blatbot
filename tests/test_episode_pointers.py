@@ -28,6 +28,7 @@ def clean(monkeypatch, tmp_path):
     monkeypatch.setattr("inkbox_claude.instance.OWNER_NAME", "Sam Owner")
     monkeypatch.setenv("ASSISTANT_NAME", "Blatbot")
     monkeypatch.delenv("MEMORY_POINTERS", raising=False)
+    monkeypatch.delenv("MEMORY_POINTER_KINDS", raising=False)
     for v in ("MEMORY_GRAPH_URL", "MEMORY_GRAPH_CONTAINER", "GRAPHITI_URL"):
         monkeypatch.delenv(v, raising=False)
     pointers.clear_cache()
@@ -73,6 +74,7 @@ def graph(monkeypatch):
     g = Graph()
     monkeypatch.setenv("GRAPHITI_URL", "http://graph.invalid")
     monkeypatch.setenv(pointers.CONFIRM_ENV, "0")
+    monkeypatch.setenv(pointers.KINDS_ENV, "all")       # every kind; the default list has its own tests
     monkeypatch.setattr(graphmem, "_post", g.post)
     monkeypatch.setattr(graphmem, "_get", g.get)
     return g
@@ -223,7 +225,7 @@ class TelegramReader:
 
 
 def _pointer_row(payload, uuid=UUID):
-    m = pointers.wire(payload, True)["messages"][0]
+    m = pointers.wire(payload, True, pointers.ALL_KINDS)["messages"][0]
     return {"id": uuid, "name": m["name"], "content": m["pointer"], "holder": m["holder"], "at": m["timestamp"]}
 
 
@@ -320,7 +322,7 @@ def test_a_stored_message_opens_from_its_row_and_says_so_when_the_row_is_gone(mo
     mid = store.add_message("im-ann", "inbound", "The garden room holds 40.", "imessage")
     ep = graphmem.episode("im-ann", "inbound", "The garden room holds 40.", "imessage", created_at=DAY, message_id=mid,
                           speaker="Ann")
-    m = pointers.wire(ep, True)["messages"][0]
+    m = pointers.wire(ep, True, pointers.ALL_KINDS)["messages"][0]
     row = {"id": UUID, "name": m["name"], "content": m["pointer"], "holder": m["holder"], "at": m["timestamp"]}
     monkeypatch.setenv("MEMORY_GRAPH_URL", "http://neo4j.invalid:7474")
     monkeypatch.setattr(memgraph, "episodes_by_names", lambda names: [row] if row["name"] in names else [])
@@ -345,7 +347,8 @@ def test_a_stored_message_opens_from_its_row_and_says_so_when_the_row_is_gone(mo
 def test_a_meeting_note_or_kept_text_whose_row_is_gone_says_so(monkeypatch, tmp_path):
     store, _, _ = _people_store(tmp_path)
     m = pointers.wire({"group_id": "blatbot", "messages": [{"name": "text-41", "content": "Door code\n1234",
-                                                              "timestamp": "2026-12-01T14:00:00Z"}]}, True)["messages"][0]
+                                                              "timestamp": "2026-12-01T14:00:00Z"}]}, True,
+                       pointers.ALL_KINDS)["messages"][0]
     row = {"id": UUID, "name": "text-41", "content": m["pointer"], "holder": m["holder"], "at": m["timestamp"]}
     monkeypatch.setenv("MEMORY_GRAPH_URL", "http://neo4j.invalid:7474")
     monkeypatch.setattr(memgraph, "episodes_by_names", lambda names: [row] if "text-41" in names else [])
@@ -376,6 +379,7 @@ def test_a_finished_runs_line_points_to_the_run_and_opens_with_its_whole_result(
     recorded = []
     monkeypatch.setattr(graphmem, "record", lambda *a, **k: recorded.append(a[2]) or True)
     note = f"Task #77 done: find the venues\nResult:\n{result}"
+    pointers.on()                                   # the graph writer's thread has heard from the service
     mid = store.add_message("owner", "system", note)
     kept = E.message_row(store, mid)["text"]
     assert recorded == [note]                                   # the graph learns from the whole line once
@@ -477,3 +481,134 @@ def test_the_preview_never_writes(monkeypatch):
         pointers._graph_read("MATCH (e) SET e.content = ''", {})
     with pytest.raises(ValueError):
         pointers._graph_read("CREATE (e:Episodic)", {})
+
+
+# ---- one switch per kind -------------------------------------------------------------------------------------------------
+def test_the_default_list_is_the_kinds_whose_words_stay_in_a_gateway_table(graph, monkeypatch):
+    monkeypatch.delenv(pointers.KINDS_ENV)
+    assert pointers.kinds() == ("message", "run", "text", "granola")
+    tg, _ = _tg_payload()
+    asked = []
+    real = graph.post
+    graph.post = lambda path, payload, timeout: asked.append(path) or real(path, payload, timeout)
+    monkeypatch.setattr(graphmem, "_post", graph.post)
+    assert graphmem.write_now(tg) is True
+    assert asked == ["/messages"] and graph.posted == [tg]          # telegram not listed: exactly as today
+    text = {"group_id": "blatbot", "messages": [{"name": "text-6", "content": "Door code\n1234",
+                                                  "timestamp": "2026-12-01T14:00:00Z"}]}
+    assert graphmem.write_now(text) is True
+    assert "pointer" in graph.posted[-1]["messages"][0] and "/episodes/status" in asked
+
+
+def test_a_kind_not_listed_behaves_exactly_as_today(graph, monkeypatch, tmp_path):
+    monkeypatch.setenv(pointers.KINDS_ENV, "mail, telegram")
+    monkeypatch.setattr(graphmem, "_ensure_worker", lambda: None)
+    while not graphmem._queue.empty():
+        graphmem._queue.get_nowait()
+    graphmem.record("tg:-77", "inbound", "I vote for the hall.", "telegram", created_at=DAY, message_id=12)
+    item = graphmem._queue.get_nowait()
+    graphmem._send(item, pointers.on() and any(pointers.listed(m) for m in item["messages"]))
+    assert graph.posted == [item] and graph.posted[0]["messages"][0]["name"] == "msg-12"
+    # A finished run's line is kept whole unless "run" is listed.
+    store = _run_world(tmp_path, "Three venues fit: " + "the hall. " * 80)
+    note = "Task #77 done: find the venues\nResult:\n" + "Three venues fit: " + "the hall. " * 80
+    monkeypatch.setattr(graphmem, "record", lambda *a, **k: True)
+    assert E.message_row(store, store.add_message("owner", "system", note))["text"] == note
+    monkeypatch.setenv(pointers.KINDS_ENV, "run")
+    assert pointers.run_of(E.message_row(store, store.add_message("owner", "system", note))["text"]) == 77
+    assert pointers.kinds() == ("run",) and pointers.kind_of("gmail-x-1") == "mail" and pointers.kind_of("x") == ""
+
+
+def test_whatsapp_days_are_written_as_today_unless_whatsapp_is_listed(graph, monkeypatch):
+    import asyncio
+    monkeypatch.delenv(pointers.KINDS_ENV)
+    convs = [{"id": "aaaa1111bbbb2222cccc3333dddd4444", "is_group": True, "group_name": "Club", "latest_at": DAY + 10}]
+    reader = WaReader(convs, {"aaaa1111bbbb2222cccc3333dddd4444": [_wa_row(1, DAY, "hi all")]})
+    posted = []
+    asyncio.run(whatsappledger.sweep(reader, whatsappledger.load_state(), chats={convs[0]["id"]: "wa:club"},
+                                     post=lambda p: posted.append(p) or True))
+    assert len(posted) == 1
+
+
+# ---- nothing on the path that answers a chat message waits ---------------------------------------------------------------
+def test_keeping_a_text_inside_a_turn_never_waits_for_the_graph(graph, monkeypatch, tmp_path):
+    import time
+    monkeypatch.setenv(pointers.CONFIRM_ENV, "30")
+    assert pointers.on()                               # the last answer is known (the writer's thread keeps it fresh)
+    graph.on_post = "queued"                           # the episode never shows up while the turn runs
+    store, _, _ = _people_store(tmp_path)
+    marked = []
+    monkeypatch.setattr(store, "save_text", lambda title, text: {"id": 9, "title": title, "text": text, "created_at": DAY})
+    monkeypatch.setattr(store, "mark_text_in_graph", lambda tid: marked.append(tid), raising=False)
+    t0 = time.monotonic()
+    row = savedtexts.save(store, "Door code", "1234")
+    assert time.monotonic() - t0 < 2.0 and row["graph"] is None and marked == []
+    graph.queued.clear()
+    graph.present.add("text-9")
+    deadline = time.monotonic() + 10
+    while not marked and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marked == [9]                               # marked once its episode exists, off the turn's path
+
+
+def test_a_run_line_never_asks_the_graph_service_on_the_answer_path(graph, monkeypatch, tmp_path):
+    calls = []
+    real = graph.get
+    monkeypatch.setattr(graphmem, "_get", lambda path, timeout: calls.append(path) or real(path, timeout))
+    store = _run_world(tmp_path, "x" * 900)
+    monkeypatch.setattr(graphmem, "record", lambda *a, **k: True)
+    note = "Task #77 done: find the venues\nResult:\n" + "x" * 900
+    assert E.message_row(store, store.add_message("owner", "system", note))["text"] == note   # unknown yet: as today
+    assert calls == []
+    pointers.on()                                      # the writer's thread asks; from then on the answer is known
+    assert pointers.run_of(E.message_row(store, store.add_message("owner", "system", note))["text"]) == 77
+    assert calls == ["/healthcheck"]
+
+
+# ---- finding by words asks the sources, for a search only -----------------------------------------------------------------
+def test_a_word_search_asks_mail_and_telegram_and_a_list_never_does(graph, monkeypatch, tmp_path):
+    (tmp_path / "account-ledger.json").write_text(json.dumps({"chats": {"-900": {"title": "Example Team"}},
+                                                             "access": {"-900": {"team": "cobalt", "members": [501]}}}))
+    brainaccess.clear_cache()
+    monkeypatch.setattr(brainaccess, "TEAMS", ("cobalt",))
+    monkeypatch.setenv("MAIL_LEDGER_ACCOUNTS", "mailbox_one=sam@example.org")
+    store, _, _ = _people_store(tmp_path)
+    payload, run = _tg_payload()
+    tg_row = _pointer_row(payload)
+    mail_payload = mailledger.episode("mailbox_one", "sam@example.org", {
+        "id": "m1", "date": "Mon, 1 Dec 2026 09:00:00 -0500", "from": "Dana Example <dana@example.org>",
+        "to": "Sam Owner <sam@example.org>", "cc": "", "subject": "Venue", "body": "The hall is ours.", "attachments": []})
+    mail_row = _pointer_row(mail_payload, uuid="1b6c5f0e-1111-4222-8333-944455556666")
+    rows = {r["name"]: r for r in (tg_row, mail_row)}
+    monkeypatch.setenv("MEMORY_GRAPH_URL", "http://neo4j.invalid:7474")
+    monkeypatch.setattr(memgraph, "ledger_episodes", lambda **kw: [])
+    monkeypatch.setattr(memgraph, "episodes_by_names", lambda names: [rows[n] for n in names if n in rows])
+    monkeypatch.setattr(memgraph, "episode_names", lambda prefix: [n for n in rows if n.startswith(prefix)])
+    asked = []
+
+    class Tg(TelegramReader):
+        async def search(self, chats, query, limit):
+            asked.append(("telegram", chats, query))
+            return {"-900": [7]}
+
+    async def mail_search(tool, args):
+        asked.append(("mail", tool, args["query"]))
+        return "Found 1 messages:\n1. Message ID: m1\n"
+
+    pointers.set_reader("telegram", Tg(run))
+    pointers.set_reader("mail_search", mail_search)
+    found = {e["id"] for e in E.find(store, q="booked hall")["episodes"]}
+    assert {f"g-{UUID}", "g-1b6c5f0e-1111-4222-8333-944455556666"} <= found
+    assert [a[0] for a in asked] == ["mail", "telegram"] and asked[0][2] == "booked hall"
+    asked.clear()
+    E.find(store)                                       # a list without words never asks a source
+    assert asked == []
+    # The same rule decides: a team member reads the team chat's episode, never the owner's mail.
+    member = ["blatbot_tg_501", "team:cobalt", "tgmember:501"]
+    assert {e["id"] for e in E.find(store, q="booked hall", groups=member)["episodes"]} == {f"g-{UUID}"}
+    # Only a kind kept as pointers is asked; WhatsApp is never asked (its history has no word search).
+    asked.clear()
+    monkeypatch.setenv(pointers.KINDS_ENV, "message,whatsapp")
+    E.find(store, q="booked hall")
+    assert asked == []
+    assert "whatsapp" not in pointers.SEARCHABLE and "whatsapp" not in pointers.DEFAULT_KINDS

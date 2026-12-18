@@ -161,7 +161,16 @@ def save(store: Any, title: str, text: str, *, note_graph: bool = True) -> Dict[
     row = store.save_text(title, text)
     row["graph"] = False
     if note_graph and (not row.get("unchanged") or not row.get("graph_at")):
-        row["graph"] = write_to_graph(store, row)
+        from . import pointers
+        if pointers.kind_on("text", cached=True):
+            # Kept as a pointer, the write waits until the episode is really in the graph (up to a minute). This runs
+            # inside a turn that answers him, so the write and its wait go to a thread of their own; the text is kept
+            # already, and it is marked written once its episode exists.
+            import threading
+            threading.Thread(target=write_to_graph, args=(store, dict(row)), name="kept-text-graph", daemon=True).start()
+            row["graph"] = None
+        else:
+            row["graph"] = write_to_graph(store, row)
     return row
 
 

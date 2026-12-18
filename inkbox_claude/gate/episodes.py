@@ -968,6 +968,26 @@ def find(store: Any, *, q: str = "", person: str = "", chat: str = "", since: An
                     out.append(ep)
         except Exception as exc:  # noqa: BLE001 - the ledgers are extra; the messages still list
             logger.info("[episodes] ledger episodes unavailable: %s", type(exc).__name__)
+    if q and ledgers and (groups is None or groups) and (not chat or ledger_prefix):
+        # A word search also asks the sources of the episodes whose words live there (gate/pointers.py: mail, Telegram),
+        # under the same rule; a list without words never does.
+        try:
+            from . import pointers
+            names = pointers.search_sources(" ".join(x for x in (q, p if p and not _is_owner_name(p) else "") if x),
+                                            chat=ledger_prefix[len("tgacct-"):-1] if chat else "")
+            have = {e["id"] for e in out}
+            for row in (_graph().episodes_by_names(names) if names and graph_ready() else []):
+                ep = from_graph(row, store)
+                if not ep or ep["id"] in have:
+                    continue
+                if (lo is not None and ep["at"] < lo) or (hi is not None and ep["at"] >= hi) or \
+                        (b_ts is not None and ep["at"] >= b_ts):
+                    continue
+                if groups is None or allowed(ep, groups):
+                    out.append(ep)
+                    have.add(ep["id"])
+        except Exception as exc:  # noqa: BLE001 - the sources are extra; the rest still lists
+            logger.info("[episodes] source search unavailable: %s", type(exc).__name__)
     if (groups is None or groups) and not chat:
         # Meeting notes, found by their words and by who attended, placed by when the meeting was: the owner's,
         # and for anyone else those shared in a chat they may read.

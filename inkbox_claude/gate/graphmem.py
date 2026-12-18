@@ -483,18 +483,27 @@ def _names(payload: Dict[str, Any]) -> List[str]:
     return [str(m.get("name") or "") for m in payload.get("messages") or []]
 
 
-def _send(payload: Dict[str, Any], pointing: bool) -> Optional[Dict[str, Any]]:
-    """Post one body. pointing: as pointers, leaving out the messages the graph already holds or has queued; the body
-    sent (None when nothing was left to send). Raises on failure."""
+def _send(payload: Dict[str, Any], pointing: bool) -> List[str]:
+    """Post one body; the names of its pointer episodes (the ones to wait for). pointing False: the body exactly as built,
+    as always. True: a message of a kind not kept as a pointer (MEMORY_POINTER_KINDS) still goes exactly as built; the
+    others go as pointers, leaving out the ones the graph already holds or has queued. Raises on failure."""
     from . import pointers
-    body = pointers.wire(payload, pointing)
-    if pointing:
-        st = status(_names(body))
-        body = dict(body, messages=[m for m in body.get("messages") or [] if st.get(str(m.get("name") or "")) == "missing"])
-        if not body["messages"]:
-            return None
-    _post("/messages", body, WRITE_TIMEOUT)
-    return body
+    if not pointing:
+        _post("/messages", payload, WRITE_TIMEOUT)
+        return []
+    msgs = list(payload.get("messages") or [])
+    as_before = [m for m in msgs if not pointers.listed(m)]
+    if as_before:
+        _post("/messages", dict(payload, messages=as_before), WRITE_TIMEOUT)
+    body = pointers.wire(dict(payload, messages=[m for m in msgs if pointers.listed(m)]), True)
+    names = _names(body)
+    if not names:
+        return []
+    st = status(names)
+    todo = [m for m in body["messages"] if st.get(str(m.get("name") or "")) == "missing"]
+    if todo:
+        _post("/messages", dict(body, messages=todo), WRITE_TIMEOUT)
+    return names
 
 
 def wait_present(names: List[str], seconds: float, every: float = 2.0) -> bool:
@@ -519,7 +528,7 @@ def _drain() -> None:
     while True:
         item = _queue.get()
         try:
-            _send(item, pointers.on())
+            _send(item, pointers.on() and any(pointers.listed(m) for m in item.get("messages") or []))
         except Exception as exc:  # noqa: BLE001 - memory must never take the gate down
             _log_error("write", exc)
         finally:
@@ -603,15 +612,14 @@ def write_now(payload: Dict[str, Any]) -> bool:
     if _team_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
         return False
     from . import pointers
-    pointing = pointers.on()
+    pointing = pointers.on() and any(pointers.listed(m) for m in payload.get("messages") or [])
     try:
-        sent = _send(payload, pointing)
+        names = _send(payload, pointing)
     except Exception as exc:  # noqa: BLE001
         _log_error("write", exc)
         return False
-    if not pointing:
+    if not names:
         return True
-    names = _names(sent if sent is not None else pointers.wire(payload, True))
     return wait_present(names, pointers.confirm_s())
 
 

@@ -90,6 +90,7 @@ MAX_EPISODES_PER_CHAT = 10      # per sweep
 MAX_EPISODES_PER_SWEEP = 30
 TZ = "America/New_York"
 SUBPROCESS_TIMEOUT = 180.0
+SEARCH_TIMEOUT = 30.0           # a word search is someone waiting on a page or a run: never the sweep's long budget
 
 
 def enabled() -> bool:
@@ -506,6 +507,13 @@ class Reader:
     async def read(self, chat: Any, after: int, limit: int) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
+    async def search(self, chats: List[Any], query: str, limit: int = 20) -> Dict[str, Any]:
+        """{chat: [message ids]} of the messages Telegram's own search finds for these words in each chat (None for a
+        chat it could not search)."""
+        data = await self._transport()._run(_SEARCH_SCRIPT, {"chats": list(chats), "query": query, "limit": limit},
+                                            timeout=SEARCH_TIMEOUT)
+        return dict(data.get("found") or {})
+
     async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
         # Fakes and alternative readers can page using the ordinary ascending reader.
         messages = []
@@ -516,6 +524,28 @@ class Reader:
             if len(page) < limit:
                 return messages
             after = max(int(m['id']) for m in page)
+
+
+# A word search in the owner's own chats (Telegram's own message search, per chat), for a word search over the brain's
+# Telegram episodes whose words live in Telegram (gate/pointers.py). Read-only like the rest: it lists message ids.
+_SEARCH_SCRIPT = r"""
+import sys, json, asyncio
+import server
+
+async def main():
+    args = json.loads(sys.argv[1])
+    c = await server.client()
+    out = {}
+    for chat in args.get("chats") or []:
+        try:
+            ent = await server._entity(c, chat)
+            out[str(chat)] = [m.id async for m in c.iter_messages(ent, search=args["query"], limit=int(args.get("limit") or 20))]
+        except Exception:
+            out[str(chat)] = None
+    print(json.dumps({"found": out}))
+
+asyncio.run(main())
+"""
 
 
 class SubprocessReader(Reader):
@@ -543,6 +573,13 @@ class SubprocessReader(Reader):
         return await self._transport()._run(_RECENT_SCRIPT, {
             "since": since, "skip": list(skip), "exclude": exclude, "bots": [int(b) for b in bots],
             "limit": limit, "per_chat": per_chat}, timeout=SUBPROCESS_TIMEOUT)
+
+    async def search(self, chats: List[Any], query: str, limit: int = 20) -> Dict[str, Any]:
+        """{chat: [message ids]} of the messages Telegram's own search finds for these words in each chat (None for a
+        chat it could not search)."""
+        data = await self._transport()._run(_SEARCH_SCRIPT, {"chats": list(chats), "query": query, "limit": limit},
+                                            timeout=SEARCH_TIMEOUT)
+        return dict(data.get("found") or {})
 
     async def live(self, chat: Any, after: int, limit: int, since: float = 0) -> List[Dict[str, Any]]:
         data = await self._transport()._run(_READ_SCRIPT,

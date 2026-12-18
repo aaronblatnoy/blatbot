@@ -2621,7 +2621,8 @@ class Store:
             # A finished run's line keeps its outcome, its summary and a pointer to the run; the whole result stays in
             # the run's own record (gate/pointers.py). The graph still learns from the whole line once.
             from . import pointers
-            if pointers.RUN_NOTE.match(text) and pointers.on():
+            # Only the last known answer about the graph service (cached): this is on the path that answers him.
+            if pointers.RUN_NOTE.match(text) and pointers.kind_on("run", cached=True):
                 stored = pointers.run_note(text)
         with self._lock:
             route = self._db.execute("SELECT meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()

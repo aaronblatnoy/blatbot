@@ -338,7 +338,7 @@ async def sweep(reader: Reader, state: Dict[str, Any], *, store: Any = None,
     graphmem.brainaccess.clear_cache()
     budget = MAX_EPISODES_PER_SWEEP
     from .gate import pointers
-    pointing = pointers.on()
+    pointing = pointers.kind_on("whatsapp")
     for conv in convs:
         if budget <= 0:
             break

@@ -32,7 +32,13 @@ episode whose words the graph held. When the holder no longer has it, the episod
 and what was learned from it. Old episodes (no holder) keep their words in the graph and read exactly as before.
 
   MEMORY_POINTERS           the switch, on unless set to 0 / off / false / no.
-  MEMORY_POINTER_CONFIRM_S  how long a blocking write waits for its episode to appear in the graph (default 60).
+  MEMORY_POINTER_KINDS      which kinds are kept as pointers, comma-separated (default: the kinds whose words stay in a
+                            gateway table: message, run, text, granola). The others, read from an outside system:
+                            mail, telegram, whatsapp; and dream, claude. A kind not listed is written and read exactly
+                            as before this change. "run" is a finished run's line in its chat (run_note).
+  MEMORY_POINTER_CONFIRM_S  how long a blocking write waits for its episode to appear in the graph (default 60). Nothing
+                            on the path that answers a chat message waits on it (savedtexts.save hands the write to a
+                            thread of its own; store.add_message only reads the last known answer, on(cached=True)).
 
 `python -m inkbox_claude.gate.pointers pointer-preview` counts, read-only, what a later change to the existing
 episodes would do: per kind, how many would become pointers, how many of a sample are readable at their holder now, the
@@ -57,6 +63,9 @@ from zoneinfo import ZoneInfo
 logger = logging.getLogger(__name__)
 
 SWITCH = "MEMORY_POINTERS"
+KINDS_ENV = "MEMORY_POINTER_KINDS"
+ALL_KINDS = ("message", "run", "text", "granola", "dream", "mail", "telegram", "whatsapp", "claude")
+DEFAULT_KINDS = ("message", "run", "text", "granola")     # words kept in a gateway table: these go first
 CONFIRM_ENV = "MEMORY_POINTER_CONFIRM_S"
 DEFAULT_CONFIRM_S = 60.0
 READY_TTL_S = 300.0           # how long one answer of the graph service about its part is trusted
@@ -104,16 +113,17 @@ _ready: Dict[str, Any] = {"at": -1e9, "value": False}
 _ready_lock = threading.Lock()
 
 
-def wrapper_ready(refresh: bool = False) -> bool:
+def wrapper_ready(refresh: bool = False, cached: bool = False) -> bool:
     """Whether the graph service has been given its part (its /healthcheck says `pointers`). The last real answer is
     kept: a failed check (the service down, a timeout) leaves it as it was, so an outage never flips how episodes are
-    written; before any answer it is False, which is exactly today's behaviour."""
+    written; before any answer it is False, which is exactly today's behaviour. cached: the last answer only, never a
+    call (a caller on the path that answers a chat message; the graph writer's own thread keeps the answer fresh)."""
     from . import graphmem
     if graphmem.backend() != "graphiti" or not graphmem.base_url():
         return False
     now = time.monotonic()
     with _ready_lock:
-        if not refresh and now - _ready["at"] < READY_TTL_S:
+        if cached or (not refresh and now - _ready["at"] < READY_TTL_S):
             return bool(_ready["value"])
     try:
         res = graphmem._get("/healthcheck", 5.0) or {}
@@ -128,9 +138,35 @@ def wrapper_ready(refresh: bool = False) -> bool:
     return value
 
 
-def on() -> bool:
-    """Episodes are written as pointers: the switch is on and the graph service has its part."""
-    return switch_on() and wrapper_ready()
+def on(cached: bool = False) -> bool:
+    """Episodes may be written as pointers: the switch is on and the graph service has its part. Which kinds: kind_on."""
+    return switch_on() and wrapper_ready(cached=cached)
+
+
+def kinds() -> Tuple[str, ...]:
+    """The kinds kept as pointers (MEMORY_POINTER_KINDS; unset: DEFAULT_KINDS). Unknown words are left out."""
+    raw = os.getenv(KINDS_ENV)
+    if raw is None:
+        return DEFAULT_KINDS
+    listed = [w.strip().lower() for w in raw.replace(";", ",").split(",") if w.strip()]
+    if "all" in listed:
+        return ALL_KINDS
+    return tuple(k for k in ALL_KINDS if k in listed)
+
+
+def kind_on(kind: str, cached: bool = False) -> bool:
+    """This kind is kept as a pointer now: listed, and on()."""
+    return kind in kinds() and on(cached=cached)
+
+
+_PREFIX_KIND = (("msg-", "message"), ("tgacct-", "telegram"), ("gmail-", "mail"), ("wa-", "whatsapp"),
+                ("granola-", "granola"), ("text-", "text"), ("dream-", "dream"), ("claude-", "claude"))
+
+
+def kind_of(name: Any) -> str:
+    """The kind an episode name is (a key of MEMORY_POINTER_KINDS), or ""."""
+    n = str(name or "")
+    return next((k for p, k in _PREFIX_KIND if n.startswith(p)), "")
 
 
 def confirm_s() -> float:
@@ -237,19 +273,25 @@ def describe(msg: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]], str]:
     return name, None, ""
 
 
-def wire(payload: Dict[str, Any], pointing: bool) -> Dict[str, Any]:
+def listed(msg: Dict[str, Any], listed_kinds: Optional[Tuple[str, ...]] = None) -> bool:
+    """Whether this message's kind is one kept as a pointer (MEMORY_POINTER_KINDS)."""
+    return kind_of(msg.get("name")) in (kinds() if listed_kinds is None else listed_kinds)
+
+
+def wire(payload: Dict[str, Any], pointing: bool, listed_kinds: Optional[Tuple[str, ...]] = None) -> Dict[str, Any]:
     """The body sent to POST /messages. pointing False: the payload exactly as built (today's body). True: each message
-    with a holder gets its unique name, `holder` (JSON text) and `pointer` (its line); the words still go in `content`,
-    since the graph learns from them once."""
+    of a listed kind (MEMORY_POINTER_KINDS) with a holder gets its unique name, `holder` (JSON text) and `pointer` (its
+    line); the words still go in `content`, since the graph learns from them once. Any other message goes as built."""
     if not pointing:
         return payload
     out = dict(payload)
     msgs = []
     for msg in payload.get("messages") or []:
         msg = dict(msg)
-        name, holder, line = describe(msg)
-        if holder is not None and line.strip():
-            msg.update(name=name, holder=json.dumps(holder, sort_keys=True), pointer=line.strip()[:POINTER_CHARS])
+        if listed(msg, listed_kinds):
+            name, holder, line = describe(msg)
+            if holder is not None and line.strip():
+                msg.update(name=name, holder=json.dumps(holder, sort_keys=True), pointer=line.strip()[:POINTER_CHARS])
         msgs.append(msg)
     out["messages"] = msgs
     return out
@@ -408,6 +450,74 @@ def open_content(name: str, holder: Dict[str, Any], pointer: str, store: Any = N
             while len(_cache) > OPEN_CACHE_MAX:
                 _cache.popitem(last=False)
     return got
+
+
+# ---- finding by words: the source is asked, for a search only ---------------------------------------------------------
+# A pointer episode keeps only its line, so a word search over the graph finds it only by words of its line. For a word
+# search (never a list), each outside kind kept as pointers is also asked through the connection that already reads it:
+#   mail       the mailbox's own search (Gmail search: every word of the mail, sender, subject), each ledger mailbox;
+#   telegram   Telegram's own message search, in each chat the account ledger writes (the same read-only reader);
+#   whatsapp   no word search: the line's history at Inkbox lists by conversation and date only. Not asked; this is why
+#              whatsapp is not in DEFAULT_KINDS.
+SEARCHABLE = ("mail", "telegram")
+SEARCH_LIMIT = 20
+
+
+def _mail_search(q: str) -> List[str]:
+    from .. import mailledger
+    from . import originals
+    call = _readers.get("mail_search") or _readers.get("mail") or originals._feed_call
+    names: List[str] = []
+    for server, account in mailledger.accounts():
+        try:
+            raw = _run(lambda: call(f"mcp__{server}__search_gmail_messages",
+                                    {"user_google_email": account, "query": q, "page_size": SEARCH_LIMIT}))
+            ids, _ = mailledger.search_page(str(raw or ""))
+        except Exception as exc:  # noqa: BLE001 - one mailbox not answering leaves the others
+            logger.info("[pointers] a mailbox could not be searched: %s", type(exc).__name__)
+            continue
+        key = mailledger.account_key(server, account)
+        names += [f"gmail-{key}-{mid}" for mid in ids]
+    return names
+
+
+def _telegram_search(q: str, chat: str = "") -> List[str]:
+    from .. import accountledger
+    from ..console import memgraph
+    chats = [chat] if chat else sorted(str(c) for c in (accountledger.load_state().get("chats") or {}))
+    if not chats:
+        return []
+    reader = _readers.get("telegram") or accountledger.SubprocessReader()
+    ids = {str(k): v for k, v in (_run(lambda: reader.search([int(c) if re.fullmatch(r"-?\d+", c) else c for c in chats],
+                                                             q, SEARCH_LIMIT)) or {}).items()}
+    names: List[str] = []
+    for c, found in ids.items():
+        if not found:
+            continue
+        for name in memgraph.episode_names(f"tgacct-{c}-"):
+            m = _TG_NAME.fullmatch(name)
+            if m and any(int(m.group(2)) <= int(i) <= int(m.group(3)) for i in found):
+                names.append(name)
+    return names
+
+
+def search_sources(q: str, *, chat: str = "", mail: bool = True) -> List[str]:
+    """The graph episode names the sources' own word searches find for `q`: mail and Telegram, each only when it is a
+    kind kept as pointers. chat: only that Telegram chat (its id), and no mail. Never raises; a source that cannot be
+    asked adds nothing. The caller decides who may read each (episodes.allowed)."""
+    q = " ".join(str(q or "").split())[:200]
+    if not q:
+        return []
+    names: List[str] = []
+    for kind, ask in (("mail", lambda: [] if chat or not mail else _mail_search(q)),
+                      ("telegram", lambda: _telegram_search(q, chat))):
+        if not kind_on(kind):
+            continue
+        try:
+            names += ask()
+        except Exception as exc:  # noqa: BLE001
+            logger.info("[pointers] %s could not be searched: %s", kind, type(exc).__name__)
+    return list(dict.fromkeys(names))
 
 
 def missing_words(kind: str, state: str) -> str:
