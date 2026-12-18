@@ -328,7 +328,8 @@ def test_non_send_confirmation_phrases_exact_change(manager):
     req2, _ = make_request(manager, key='example-mail:message-two', source='calendar', kind='rsvp')
     asyncio.run(park(manager, req2, tool='mcp__example__share_folder', args={'folder': 'f-1'}))
     text = telegram.visible(manager.send_to_approver.call_args.args[0])
-    assert text.split('\n\n')[1].startswith('Share folder on Example\nfolder: f-1\nThen: ')
+    # Since 2026-12-18: the thing it acts on by name in the sentence, never "name: value" lines of every argument.
+    assert text.split('\n\n')[1].startswith('Share f-1 on Example\nThen: ')
     assert 'I would accept the planning invite.' not in text
     manager._phrase_confirmation.assert_not_awaited()
 

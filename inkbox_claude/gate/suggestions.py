@@ -1892,8 +1892,13 @@ async def with_attachments(manager: Any, item: Dict[str, Any]) -> None:
 
 
 def card_files(item: Dict[str, Any]) -> List[str]:
+    """The files that go with an offer's card. A planned offer's card quotes its original: an original it shows
+    whole is not sent as a file as well (an email's always is)."""
     from . import originals
-    return originals.files(item.get("attachments") or [])
+    atts = [a for a in item.get("attachments") or [] if isinstance(a, dict)]
+    if item.get("plan"):
+        atts = [a for a in atts if a.get("kind") != "original" or originals.unless_whole(a)]
+    return originals.files(atts)
 
 
 def original_prompt(item: Dict[str, Any]) -> str:

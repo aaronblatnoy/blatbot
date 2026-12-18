@@ -126,12 +126,14 @@ def title_of(tool: str) -> str:
     return " ".join(x for x in (action, obj, f"on {place}" if place else "") if x)
 
 
-def value_text(value: Any) -> str:
+def value_text(value: Any, whole: bool = False) -> str:
     from . import cardrules, ownertext
     if isinstance(value, (dict, list)):
         text = cardrules.plain_value(value)
     else:
         text = cardrules.unescape(str(value))
+    if whole:
+        return text.strip()
     text = ownertext.one_line(text)
     return cardrules.shorten(text, VALUE_MAX)[0]
 
@@ -188,11 +190,143 @@ def _followup(tool: str, args: Dict[str, Any], store: Any) -> Dict[str, Any]:
     return {"kind": "followup", "action": action[:1].lower() + action[1:], "lines": lines, "button": action}
 
 
+# -- what a call with no describer of its own will do ------------------------------------------------------------
+#
+# The owner, 2026-12-18, about a card that printed a held deploy's inputs ("Tag or uuid: <four identifiers>",
+# "Wait: True", "Timeout seconds: 600"): "no uuids ever"; earlier, of a card that only listed a tool's inputs, "not
+# actually clear on what it's gonna do." So a call no hand-written describer knows is said as: one sentence (the
+# tool's verb and thing in plain words, on the system's label from the registry: "Redeploy 4 applications on
+# Coolify"), the things it acts on by name, one per line (up to cardids.LIST_MAX, then "and N more"), and only the
+# inputs that change what happens to his things and read as plain words. Mechanical inputs (waits, timeouts,
+# retries, page sizes, formats, flags, booleans, cursors) and identifiers are never shown.
+
+_MECHANICAL_RE = re.compile(
+    r"^(?:wait(?:_for)?(?:_\w+)?|\w*timeout\w*|retries|retry|max_retries|attempts|backoff\w*|page|page_size|per_page|"
+    r"limit|offset|\w*cursor|\w*_?format|verbose|verbosity|debug|quiet|pretty|raw|poll\w*|interval|async|"
+    r"stream|follow|wait_seconds|sleep\w*|include_\w+|exclude_\w+|expand|tail|lines)$", re.I)
+_TARGET_KEYS = ("name", "title", "app", "application", "service", "project", "repo", "repository", "record", "target",
+                "resource", "server", "database", "environment", "branch")
+# A verb that reads differently on things that already exist: deploying an application that runs is a redeploy.
+_AGAIN = {"Deploy": "Redeploy"}
+# A noun's short form on a button ("Redeploy 4 apps").
+_SHORT = {"application": "app", "repository": "repo", "database": "db"}
+COMMAND_TOOLS = ("bash", "shell", "exec", "run_command", "execute_command", "terminal")
+
+
+def _verb(tool: str, args: Dict[str, Any]) -> Tuple[str, str]:
+    """(the verb a call performs, the rest of its name in words): its own action argument when that is a verb
+    ("restart"), else its tool name's verb."""
+    from . import cardtemplates
+    verb, obj = cardtemplates.action_and_object(tool)
+    action = str((args or {}).get("action") or "").strip().lower()
+    if action in cardtemplates.VERBS:
+        return cardtemplates.VERBS[action], obj
+    return verb, obj
+
+
+def mechanical(key: str, value: Any) -> bool:
+    """An input that only says how the call runs (a wait, a timeout, a page size, a flag), never what it does."""
+    return isinstance(value, bool) or bool(_MECHANICAL_RE.match(str(key or "")))
+
+
+def is_command(tool: str) -> bool:
+    short = str(tool or "").rsplit("__", 1)[-1].lower()
+    return short in COMMAND_TOOLS or short.endswith(("_bash", "_shell", "_exec"))
+
+
+def call_said(tool: str, args: Optional[Dict[str, Any]], req: Any = None, *, whole: bool = False) -> Dict[str, Any]:
+    """What a call with no describer of its own will do, said by code: {"sentence", "things" (names, one per
+    line), "inputs" (the plain inputs that change what happens), "button" (two or three words), "count", "noun"}.
+    `whole`: every name and every input whole (what More shows), never shortened."""
+    from . import cardids, cardtemplates
+    args = dict(args or {})
+    names = cardids.names_for(req)
+    verb, obj = _verb(tool, args)
+    system = cardtemplates.connection_title(tool)
+    found: List[str] = []
+    missing = 0
+    kinds: List[str] = []
+    id_key = ""
+    used: set = {"action"} if str(args.get("action") or "").strip().lower() in cardtemplates.VERBS else set()
+    obj_noun = cardids.singular(obj.split()[-1]) if obj.split() else ""
+    # The things it acts on: an identifier argument that names no other kind of thing ("uuid", "tag_or_uuid") or
+    # names the tool's own thing ("application_uuid" on restart_application), else its first identifier argument;
+    # and a plain name under a target argument ("record": "Harbor Freight"). Any other identifier argument is an
+    # input (shown by its name when it resolves, never as the identifier).
+    related: Dict[str, List[str]] = {}
+    held_ids = {k: cardids.resolve(v, names, k) for k, v in args.items()
+                if k not in _HIDDEN_ARGS and v not in (None, "", [], {}) and not isinstance(v, (bool, dict))}
+    held_ids = {k: r for k, r in held_ids.items() if r[0] or r[1]}
+    named = [k for k, v in args.items() if k not in held_ids and k not in _HIDDEN_ARGS and
+             (k in _TARGET_KEYS or (obj_noun and cardids.singular(k) == obj_noun)) and isinstance(v, str)
+             and v.strip() and len(v) <= 80 and not cardids.opaque(v)]
+    targets = [k for k in held_ids if cardids.key_kind(k) in ("", obj_noun) or k in _TARGET_KEYS]
+    if not targets and not named and held_ids:
+        targets = [next(iter(held_ids))]
+    for k, (got, miss, kind) in held_ids.items():
+        used.add(k)
+        if k in targets:
+            found += got
+            missing += miss
+            kinds.append(kind)
+            id_key = id_key or k
+        elif got:
+            related[k] = got
+    for k in named:
+        found.append(" ".join(str(args[k]).split()))
+        used.add(k)
+    total = len(found) + missing
+    noun = cardids.noun_for(id_key, kinds, tool, req) if total else ""
+    if missing or id_key:
+        verb = _AGAIN.get(verb, verb)
+    if total >= 2:
+        sentence = f"{verb} {total} {cardids.plural(noun)}"
+    elif total == 1:
+        sentence = f"{verb} {found[0]}" if found else f"{verb} {cardids.counted(1, noun)}"
+    else:
+        sentence = title_of(tool)
+    if system and f" {system.casefold()}" not in f" {sentence.casefold()}":
+        sentence += f" on {system}"
+    things: List[str] = []
+    if total >= 2 and found:
+        things = list(found) if whole else found[:cardids.LIST_MAX]
+        rest = total - len(things)
+        if rest:
+            things.append(f"and {rest} more")
+    inputs: List[str] = [f"{cardids.key_kind(k).capitalize() or k.capitalize()}: {', '.join(got)}"
+                         for k, got in related.items()]
+    for k, v in args.items():
+        if k in used or k in _HIDDEN_ARGS or v in (None, "", [], {}) or mechanical(k, v) or cardids.id_key(k):
+            continue
+        if not isinstance(v, (dict, list)) and cardids.opaque(v, k):
+            continue
+        text = value_text(v, whole)
+        if text and not cardids.find(text):
+            inputs.append(f"{k.replace('_', ' ').capitalize()}: {text}")
+    short = _SHORT.get(noun, noun)
+    if is_command(tool):
+        button = "Run"
+    elif total >= 2:
+        button = f"{verb} {total} {cardids.plural(short)}"
+    elif total == 1:
+        button = f"{verb} {found[0]}" if found and len(found[0]) <= 24 and len(found[0].split()) <= 2 else \
+            f"{verb} {short}"
+    else:
+        words = [w for w in obj.split() if w not in ("a", "an", "the")][:2]
+        button = " ".join([verb] + words)
+    return {"sentence": sentence, "things": things, "inputs": inputs, "button": button, "count": total, "noun": noun}
+
+
+def plain_lines(tool: str, args: Optional[Dict[str, Any]], req: Any = None) -> List[str]:
+    d = call_said(tool, args, req)
+    return [d["sentence"]] + d["things"] + d["inputs"]
+
+
 # -- the card -----------------------------------------------------------------------------------------------------
 
-def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None) -> Dict[str, Any]:
+def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: Any = None) -> Dict[str, Any]:
     """{"kind": "script" | "followup" | "tool", "action" (the header's action), "lines" (the body), "button"}.
-    `store` lets an own follow-up be said by what it is."""
+    `store` lets an own follow-up be said by what it is; `req` lets identifiers be named (gate/cardids.py)."""
     args = args or {}
     if is_script(tool, args):
         return {"kind": "script", "action": "run 1 cloud script", "lines": script_lines(args),
@@ -201,14 +335,18 @@ def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None) -> Di
     if tool in hosttools.OWN_FOLLOWUP_TOOLS:
         return _followup(tool, args, store)
     from . import cardtemplates
-    title = title_of(tool)
     verb, obj = cardtemplates.action_and_object(tool)
+    d = call_said(tool, args, req)
     action = " ".join(x for x in (verb.lower(), obj) if x)
     if hosttools.own_tool(tool):
         named = own_action(tool.rsplit("__", 1)[-1])
-        return {"kind": "tool", "action": named[:1].lower() + named[1:], "lines": [named] + arg_lines(args),
-                "button": named}
-    return {"kind": "tool", "action": action, "lines": [title] + arg_lines(args), "button": ""}
+        return {"kind": "tool", "action": named[:1].lower() + named[1:],
+                "lines": [named] + d["things"] + d["inputs"], "button": named}
+    if d["count"]:
+        action = d["sentence"].split(" on ", 1)[0]
+        action = action[:1].lower() + action[1:]
+    return {"kind": "tool", "action": action, "lines": [d["sentence"]] + d["things"] + d["inputs"],
+            "button": d["button"]}
 
 
 _PAST_RE = re.compile(r"^(?:\w+ed|read|wrote|made|found|got|sent|built|ran|took|saw|checked|looked)\b", re.I)
@@ -240,7 +378,7 @@ def task_title(req: Any) -> str:
 def header(req: Any, tool: str, args: Optional[Dict[str, Any]], store: Any = None) -> str:
     """"<task title>: <the action asked>", held to the header rule (cardrules)."""
     from . import cardrules
-    d = describe(tool, args, store)
+    d = describe(tool, args, store, req)
     room = cardrules.HEADER_MAX_WORDS - len(d["action"].split())
     title = " ".join(cardrules._fit_words(task_title(req).split(), max(2, room)))
     made = f"{title}: {d['action']}" if title else d["action"][:1].upper() + d["action"][1:]
@@ -250,7 +388,7 @@ def header(req: Any, tool: str, args: Optional[Dict[str, Any]], store: Any = Non
 def body(req: Any, tool: str, args: Optional[Dict[str, Any]], why: str = "", store: Any = None) -> str:
     """The card's list (one item per line), then Then:, then at most one why line."""
     from . import askcard, ownertext
-    d = describe(tool, args, store)
+    d = describe(tool, args, store, req)
     lines = list(d["lines"])
     then = then_line(req)
     if then:
@@ -259,27 +397,31 @@ def body(req: Any, tool: str, args: Optional[Dict[str, Any]], why: str = "", sto
     first = re.sub(r"\s*Nothing has happened yet\.?\s*$", "", first).strip()
     if first:
         lines.append(f"Why: {first}")
-    return "\n".join(lines)
+    from . import cardids
+    return cardids.guard("\n".join(lines), req, tool=tool, args=args, where="held call")
 
 
-def whole_text(tool: str, args: Optional[Dict[str, Any]]) -> str:
-    """What More shows: the whole script, or every argument whole (an own follow-up: nothing more than its card)."""
+def whole_text(tool: str, args: Optional[Dict[str, Any]], req: Any = None) -> str:
+    """What More shows: the whole script; an own follow-up: nothing more than its card; for any other call what it
+    does with every name and every plain input whole (never its raw inputs: those stay on the request's record and
+    the console)."""
     args = args or {}
     if is_script(tool, args):
         return str(args.get("code") or "").strip()
     from . import hosttools
     if tool in hosttools.OWN_FOLLOWUP_TOOLS:
         return ""
-    return "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)}"
-                     for k, v in args.items() if k not in _HIDDEN_ARGS)
+    d = call_said(tool, args, req, whole=True)
+    return "\n".join([d["sentence"]] + d["things"] + d["inputs"])
 
 
 def files(req: Any, tool: str, args: Optional[Dict[str, Any]]) -> List[str]:
-    """The whole script or arguments as an attached file when too long to open on the card."""
+    """The whole script, or what the call does with its inputs whole, as an attached file when too long to open on
+    the card."""
     from . import originals
-    text = whole_text(tool, args)
+    text = whole_text(tool, args, req)
     if len(text) <= WHOLE_INLINE_MAX:
         return []
-    name = "Script" if is_script(tool, args) else "Arguments"
+    name = "Script" if is_script(tool, args) else "What it will do"
     return originals.files([{"kind": "script", "name": name, "title": "", "text": text}],
                            f"held-{int(getattr(req, 'id', 0) or 0)}")

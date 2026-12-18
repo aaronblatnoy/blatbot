@@ -43,6 +43,7 @@ from . import pages
 from . import schedrun
 from . import wording
 from . import closingline
+from . import cardids
 from . import steplimit
 from . import secretsend
 from . import googleaccounts
@@ -348,7 +349,8 @@ EXECUTOR_SYSTEM = (
     f"emojis, no em dashes (write a comma, a colon or a full stop instead). A message to {_OWNER_FIRST} follows the "
     "rule below instead.\n"
     + _replystyle.RULE +
-    "Finish with a short plain-text status of what you did (ids, times) or what failed and why, "
+    "Finish with a short plain-text status of what you did (names, times) or what failed and why; do not show "
+    "internal identifiers (ids, uuids, keys) unless the person asked for that identifier, "
     "and make the very last line exactly STATUS: OK or STATUS: FAILED."
 )
 
@@ -1644,6 +1646,7 @@ class Executor:
                                     page_urls.extend(pages.urls_in(block.content))
                                 if not block.is_error:
                                     workactions.note_download(req, name, block.content, self.manager)
+                                    cardids.note_result(req, name, block.content, self.manager)
                                     for path in workactions.read_dirs(req):
                                         if path not in run_output_dirs:
                                             run_output_dirs.append(path)

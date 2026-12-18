@@ -313,14 +313,14 @@ Link: https://notes.example.com/n-4
 
 1. Read the Harbor weekly note and its next steps
 2. Build the buyer list from the Harbor deal notes
-3. Keep it as a file and show it to you here
-
-📎 Meeting note"""
+3. Keep it as a file and show it to you here"""
 
 
 def test_golden_meeting_note_task_card():
-    rest, markup, _full, _ = askcard.suggestion_card(meeting_offer(), 44, "telegram")
+    offer = meeting_offer()
+    rest, markup, _full, _ = askcard.suggestion_card(offer, 44, "telegram")
     assert shown(rest) == MEETING
+    assert sg.card_files(offer) == []          # the card's quote shows the note whole (2026-12-18)
     # Its writes are save and send: only the soft one is offered before the list exists.
     assert labels(markup) == [["Save", "Edit", "Skip", "More"]]
 
@@ -358,7 +358,6 @@ Write a two-page memo recommending a price for the new plan. Use the case data; 
 2. Wrote the memo from the case data
 3. Made Memo 3 - Pricing.pdf
 
-📎 Assignment
 📎 Memo 3 - Pricing.pdf"""
 
 
@@ -367,8 +366,8 @@ def test_golden_assignment_card(tmp_path):
     rest, markup, _full, _ = readycard.render(req, 60, "telegram")
     assert shown(rest) == ASSIGNMENT
     assert labels(markup) == [["Submit", "Edit", "Skip"]]
-    assert [os.path.basename(p) for p in readycard.attachments(req, confirm)] == [
-        "Assignment - Memo 3.txt", "Memo 3 - Pricing.pdf"]
+    # The card's quote shows the directions whole, so they are not attached as well (2026-12-18).
+    assert [os.path.basename(p) for p in readycard.attachments(req, confirm)] == ["Memo 3 - Pricing.pdf"]
 
 
 RESULT = """Prep for your call with Dana Lee is ready
