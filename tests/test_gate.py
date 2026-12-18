@@ -156,7 +156,10 @@ def test_robin_yes_runs_exact_prompt_and_reports(tmp_path):
     assert m.executor.ran == [rid]
     assert m.store.get_request(rid).state == "done"
     assert any(x[1].startswith("Done") and f"#{rid}" not in x[1] for x in sent if x[2] == "imessage")
-    assert not [x for x in sent if x[2] == "email"]  # nothing to the sender from the executor
+    # Nothing from the run itself; the request came from her direct message, so its end is told in one plain line
+    # (gate/dmfloor.py).
+    from inkbox_claude.gate import wording
+    assert [x[1] for x in sent if x[2] == "email"] == [wording.dm_floor_line("done")]
 
 
 def test_robin_no_rejects_and_router_may_reply(tmp_path):

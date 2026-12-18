@@ -433,7 +433,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.handle_inbound -> self._handle_inbound": {
-      "body": "45dd2333398e4f56cf8419b53bd1c2bcf70ff4064dd6ac8eb9702fde7a0055e1",
+      "body": "59b832bdc3edd11aef5583cc60eec3f46a1fe9bddb76e80d2de07618a9c76842",
       "count": 1
     },
     "inkbox_claude/gate/ownerdelivery.py::tap -> session.handle_inbound": {

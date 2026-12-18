@@ -515,7 +515,7 @@ async def test_pending_approval_still_wins_bare_yes(manager, tmp_path):
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("yes", mode="imessage", meta=approver_meta())
     row = m.store._db.execute("SELECT state FROM requests WHERE id=?", (pend.id,)).fetchone()
-    assert row["state"] == "approved"
+    assert row["state"] in ("approved", "running", "done")     # approved, and its run may already have ended
 
 
 # ---------------------------------------------------------------------------

@@ -401,10 +401,31 @@ def success_message(result: str) -> str:
 
 
 def still_here_line() -> str:
-    """Said when he wrote twice in a row in his private chat and neither reading of the second had words for him
-    (gate/understand.py): one plain line, the instance's own (private/wording.yaml, `still_here`) or this one."""
-    line = " ".join(str(_private("wording", "still_here", "I'm here.") or "").split())
-    return line or "I'm here."
+    """Said when neither reading of a direct message of his had words for him (gate/understand.py): one plain line,
+    the instance's own (private/wording.yaml, `still_here`) or this one."""
+    line = " ".join(str(_private("wording", "still_here", "Got it, I'm here.") or "").split())
+    return line or "Got it, I'm here."
+
+
+# What the floor under every direct message says when nothing else was said (gate/dmfloor.py), by what happened:
+# the message was taken in and is still being worked on or waits on the owner; the turn ended with no words and
+# nothing in hand; a request from it ended done, failed, stopped, declined or timed out. The instance's own lines
+# (private/wording.yaml, `dm_floor`: a mapping of these keys) replace any of them.
+DM_FLOOR_LINES = {
+    "taken": "Got it. I'll come back to you on this.",
+    "nothing": "Got your message.",
+    "done": "Done. There was nothing more to report on that.",
+    "failed": "I couldn't get that done.",
+    "stopped": "That was stopped before it finished.",
+    "declined": "I can't help with that one.",
+    "expired": "That ran out of time before it could be done.",
+}
+
+
+def dm_floor_line(kind: str) -> str:
+    own = _private("wording", "dm_floor", {}) or {}
+    line = " ".join(str((own.get(kind) if isinstance(own, dict) else "") or DM_FLOOR_LINES.get(kind) or "").split())
+    return line or DM_FLOOR_LINES["nothing"]
 
 
 def still_working_message() -> str:

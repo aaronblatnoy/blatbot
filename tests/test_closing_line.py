@@ -413,7 +413,10 @@ def test_live_path_a_held_working_note_delivers_nothing_and_is_written_down(monk
     m.executor.quota_state = lambda: {"state": "ok"}
     with caplog.at_level(logging.WARNING):
         out = _drive_live(m, sent, status)
-    assert out == []
+    # The working note is never delivered; the direct message still ends with words (gate/dmfloor.py): one plain
+    # line that it is done.
+    from inkbox_claude.gate import wording
+    assert DEFECT not in " ".join(out) and set(out) <= {wording.dm_floor_line("done")}
     assert any("[closingline]" in r.getMessage() and DEFECT in r.getMessage() for r in caplog.records)
     rows = [r for r in m.store.history(m.get("robin").record_id, limit=20) if r.get("kind") == "system"]
     assert any(DEFECT in r["text"] and "Not delivered" in r["text"] for r in rows)

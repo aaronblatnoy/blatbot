@@ -5,9 +5,10 @@ a loud greeting) and heard nothing: each was read as needing nothing, as thanks 
 
 * the record the decision reads says how many times he has written here since the assistant last said anything to
   him (convrecord.unanswered), and the guide says a message that expects words is an answer, however short;
-* under the decision, a floor in code: when his last message here got no words back, this one is answered: the
-  decision's reply as it is, else one more reading told words are owed, else one plain line from the instance's
-  wording. Never in a group, and nothing is ever started by it.
+* under the decision, a floor in code: a direct message always gets words back (the owner: "any dm to the
+  assistant on any channel needs a response"): a "nothing" with a reply is said (a few words), with none the
+  decision is asked once more, and with none again one plain line from the instance's wording is said. Never in a
+  group, and nothing is ever started by it. (The floor under every other path is tests/test_dm_floor.py.)
 
 The model is never called: understand.ask_model is replaced by fixed answers. Every name and message is invented.
 No network.
@@ -97,12 +98,8 @@ def test_each_of_the_four_with_the_decision_it_got_now_gets_an_answer(env, model
     his, reply = INCIDENT[i]
     answers(model, decision(wants="nothing", reply=reply))
     said = say(env, his)
-    if i == 0:
-        # Nothing was owed yet: the reading as a reaction stands, cut to its opening words (never silence).
-        assert said == [understand.few_words(reply)] and said[0]
-    else:
-        # His last message got no words back: the reply is sent as it is.
-        assert flat(said) == [reply]
+    # Read as a reaction it is still answered, with the reply's opening words: never silence.
+    assert said == [understand.few_words(reply)] and said[0]
     assert len(model["calls"]) == 1
     assert nothing_started(env)
 
@@ -128,17 +125,16 @@ def test_four_in_a_row_through_the_step_none_is_silent(env, model):
 
 # --- a real thanks still gets a few words or nothing --------------------------------------------------------
 
-def test_a_thanks_after_an_answer_gets_a_few_words_or_nothing(env, model):
+def test_a_thanks_after_an_answer_gets_a_few_words(env, model):
     send_plain(env)
     answers(model, decision(wants="nothing", reply="You're welcome! Want me to send it to the team too?"))
     assert say(env, "thanks") == ["You're welcome!"]
     answers(model, decision(wants="nothing", reply="Glad it works."))
     assert say(env, "perfect, thank you") == ["Glad it works."]
-    # The thanks right after an answer that needs nothing: silence is fine, and nothing is asked again.
-    answers(model, decision(wants="nothing", reply=""))
-    calls = len(model["calls"])
-    assert say(env, "great") == []
-    assert len(model["calls"]) == calls + 1
+    # No words at all for a thanks: asked once more, its few words are said (no offer, no question).
+    answers(model, decision(wants="nothing", reply=""),
+            decision(wants="nothing", reply="Anytime. Want me to send it on too?"))
+    assert say(env, "great") == ["Anytime."]
     assert nothing_started(env)
 
 
@@ -181,7 +177,7 @@ def test_a_tapback_and_a_tap_on_a_card_are_not_messages_waiting_for_words():
 
 def test_with_no_reply_the_decision_is_asked_once_more_and_its_reply_is_sent(env, model):
     send_plain(env)
-    unanswered_before(env, ["Tilly?"])
+    unanswered_before(env, ["Tilly?"])            # the count is in the record; the floor does not need it
     answers(model, decision(wants="nothing", reply=""),
             decision(wants="answer", reply="I'm here. Nothing is running right now."))
     assert say(env, "helooo????") == ["I'm here. Nothing is running right now."]
@@ -194,7 +190,6 @@ def test_with_no_reply_the_decision_is_asked_once_more_and_its_reply_is_sent(env
 
 def test_when_both_readings_have_no_words_the_plain_line_is_sent(env, model):
     send_plain(env)
-    unanswered_before(env, ["Tilly?", "helooo????"])
     answers(model, decision(wants="nothing", reply=""))
     line = wording.still_here_line()
     assert line
@@ -205,7 +200,6 @@ def test_when_both_readings_have_no_words_the_plain_line_is_sent(env, model):
 
 def test_a_second_reading_that_asks_for_work_starts_nothing(env, model):
     send_plain(env)
-    unanswered_before(env, ["Tilly?"])
     answers(model, decision(wants="nothing", reply=""),
             decision(wants="work", name="Check the shop orders", reply="", reads=["web"]))
     assert say(env, "hello?") == [wording.still_here_line()]
@@ -214,7 +208,6 @@ def test_a_second_reading_that_asks_for_work_starts_nothing(env, model):
 
 def test_a_promise_to_look_is_not_the_owed_words(env, model):
     send_plain(env)
-    unanswered_before(env, ["Tilly?"])
     answers(model, decision(wants="nothing", reply="Let me check what is running and get back to you."),
             decision(wants="answer", reply="I'm here."))
     assert say(env, "hello?") == ["I'm here."]
@@ -226,16 +219,13 @@ def test_the_plain_line_is_the_instances_own_wording(monkeypatch):
                         if (module, key) == ("wording", "still_here") else default)
     assert wording.still_here_line() == "Right here."
     monkeypatch.setattr(wording, "_private", lambda module, key, default="": default)
-    assert wording.still_here_line() == "I'm here."
+    assert wording.still_here_line() == "Got it, I'm here."
 
 
 # --- groups --------------------------------------------------------------------------------------------------
 
-def test_in_a_group_nothing_is_owed_and_the_step_does_not_read_it():
-    record = SimpleNamespace(unanswered=3)
+def test_in_a_group_the_floor_does_not_apply_and_the_step_does_not_read_it():
     group = SimpleNamespace(in_group=lambda: True, is_approver=lambda: True, mode="telegram")
     private = SimpleNamespace(in_group=lambda: False, is_approver=lambda: True, mode="telegram")
-    assert not understand.words_owed(group, record)
-    assert understand.words_owed(private, record)
-    assert not understand.words_owed(private, SimpleNamespace(unanswered=0))
+    assert not understand.direct(group) and understand.direct(private)
     assert not understand.eligible(group)            # the group rules keep the assistant quiet there, as before

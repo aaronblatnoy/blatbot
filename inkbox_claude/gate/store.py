@@ -2320,6 +2320,20 @@ class Store:
                     "ORDER BY sent_at DESC, id DESC LIMIT ?", (float(since), str(chat_id), int(limit))).fetchall()
             return [dict(row) for row in rows]
 
+    def outbox_to_since(self, chats: List[str], since: float) -> List[Dict[str, Any]]:
+        """Every send to these chats (by its chat or its target) made since `since` and not failed,
+        oldest first (gate/dmfloor.py: was anything said to the person who wrote)."""
+        ids = [str(c) for c in dict.fromkeys(chats or []) if c]
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id,chat_id,target,mode,meta_json,kind,status,created_at FROM outbox "
+                f"WHERE created_at>=? AND status NOT IN ('failed','abandoned') "
+                f"AND (chat_id IN ({marks}) OR target IN ({marks})) ORDER BY id", (float(since), *ids, *ids)).fetchall()
+        return [dict(r) for r in rows]
+
     def sent_outbox_by_provider_id(self, provider_message_id: str) -> Optional[Dict[str, Any]]:
         """The sent row a channel knows by this id (the message an incoming reply points at), any age."""
         if not str(provider_message_id or "").strip():
@@ -5572,6 +5586,27 @@ class Store:
                 "ORDER BY m.id", (chat_id, req.id, req.inbound_id or 0)).fetchall()
         return [{"id": int(r["id"]), "text": r["text"]} for r in rows
                 if not unhandled_only or not json.loads(r["context_json"] or "{}").get("added_to")]
+
+    def outbound_since(self, chats: List[str], since: float) -> List[Dict[str, Any]]:
+        """The outbound messages written down in these chats' records since `since`, oldest first, with their
+        role and the inbound they answer (gate/dmfloor.py: a send that never went through the outbox is still
+        written down here)."""
+        ids = [str(c) for c in dict.fromkeys(chats or []) if c]
+        if not ids:
+            return []
+        marks = ",".join("?" for _ in ids)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id,chat_id,role,reply_to,created_at FROM messages WHERE kind='outbound' AND created_at>=? "
+                f"AND chat_id IN ({marks}) ORDER BY id", (float(since), *ids)).fetchall()
+        return [dict(r) for r in rows]
+
+    def runs_of_message(self, message_id: int) -> List[int]:
+        """The requests an inbound message was handed to as an addition (run_messages), oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT request_id FROM run_messages WHERE message_id=? ORDER BY request_id",
+                                    (int(message_id or 0),)).fetchall()
+        return [int(r["request_id"]) for r in rows]
 
     def steered_into_run(self, req: Request) -> List[str]:
         """The words of every message this run accepted as an addition (handed to it while it

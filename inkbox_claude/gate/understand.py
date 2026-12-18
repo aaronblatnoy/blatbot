@@ -120,7 +120,8 @@ How to read:
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
    - "nothing": only a message that expects no words back: thanks, a reaction, an acknowledgement, banter that
-     ends the exchange. Never when the record says he has written since you last said anything to him here.
+     ends the exchange. Never when the record says he has written since you last said anything to him here. This
+     is a direct chat, so even "nothing" gets a "reply" of a few words, never an offer or a question.
    - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
      a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
@@ -869,14 +870,7 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         if not verdict.name:
             return ""
         d.pop("assumed", None)          # its words were written for a reply, not as what a run assumed
-    if wants == "nothing" and words_owed(session, record):
-        # His message before this one here got no words back: this one is never met with silence (the owner,
-        # 2026-12-18, "why is it ghosting me?"). The reply is sent as it is; with none, the decision is asked once
-        # more; with none again, one plain line. Nothing is started.
-        owed = await _owed_reply(session, body, call, record, reply)
-        if owed != reply:
-            d["reply"] = reply = owed   # the decision's own reply keeps its lines; another one replaces it
-    elif wants == "nothing" and reply and not is_reaction_reply(reply):
+    if wants == "nothing" and reply and not is_reaction_reply(reply):
         # A reaction or thanks gets a few words at most: an offer or a question is not said. A reply that opens
         # with a few words is cut to them, not dropped: a message read as needing nothing that was really "are
         # you there?" then still hears "I'm here." (the owner, 2026-12-18: four messages in a row got silence).
@@ -885,6 +879,11 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
                     "cut to its opening words" if short else "not sent")
         reply = short
         d["reply"] = short              # what is sent below is the decision's reply: the cut one
+    if wants == "nothing" and not reply and direct(session):
+        # A direct message always ends with words back (the owner, 2026-12-18: "any dm to the assistant on any
+        # channel needs a response"): with nothing to say, the decision is asked once more; with nothing again,
+        # one plain line. Nothing is started.
+        d["reply"] = reply = await _owed_reply(session, body, call, record)
     if wants in ("answer", "information", "nothing"):
         if reply:
             hold = getattr(session, "hold_answer_for_later_messages", None)
@@ -1166,37 +1165,34 @@ def few_words(text: str) -> str:
     return first if first != t and is_reaction_reply(first) else ""
 
 
-# The line added to the second reading when his last message here got no words back and the first reading had none.
-OWED_NOTE = ("He wrote to you here before this message and got no answer. This message expects words back: give a "
-             "short answer in \"reply\". Never silence.")
+# The line added to the second reading when a direct message's first reading had no words for him.
+OWED_NOTE = ("This is a direct message: it always gets a response. Give a short one in \"reply\" (a few words "
+             "are enough for thanks or an acknowledgement). Never silence.")
 
 
-def words_owed(session: Any, record: Any) -> bool:
-    """His message before this one in this private chat got no words back (the record counts his messages since
-    the assistant last said anything here): this one must hear something. Never in a group."""
+def direct(session: Any) -> bool:
+    """A one-to-one conversation (never a group): a message there always gets words back."""
     try:
-        if session.in_group():
-            return False
+        return not session.in_group()
     except Exception:  # noqa: BLE001 - unknown is a group: stay quiet as the group rules say
         return False
-    return int(getattr(record, "unanswered", 0) or 0) >= 1
 
 
-async def _owed_reply(session: Any, body: str, call: Call, record: Any, reply: str) -> str:
-    """The words for a message that must not go unanswered (words_owed): the decision's reply as it is; else the
-    reply of one more reading told that words are owed (OWED_NOTE); else the instance's plain line. Never empty,
-    never a promise to look (no work is started here)."""
+async def _owed_reply(session: Any, body: str, call: Call, record: Any) -> str:
+    """The words for a direct message the first reading had none for: the reply of one more reading told a
+    response is required (OWED_NOTE; a "nothing" reply is still held to a few words); else the instance's plain
+    line. Never empty, never a promise to look (no work is started here)."""
     from . import wording
-    if reply and not promises_to_look(reply):
-        logger.info("[understand] his last message here got no answer: the reply is sent as it is")
-        return reply
     again = await decide(session, body, record, note=OWED_NOTE, facts=call.facts_list)
     call.usd = round(call.usd + again.usd, 6)
-    second = " ".join(str((again.decision or {}).get("reply") or "").split())
+    d2 = again.decision or {}
+    second = " ".join(str(d2.get("reply") or "").split())
+    if str(d2.get("wants") or "") not in ("answer", "information"):
+        second = few_words(second)
     if second and not promises_to_look(second):
-        logger.info("[understand] his last message here got no answer: the second reading's reply is sent")
+        logger.info("[understand] the first reading had no words for a direct message: the second reading's reply")
         return second
-    logger.info("[understand] his last message here got no answer and neither reading had words: the plain line")
+    logger.info("[understand] neither reading had words for a direct message: the plain line")
     return wording.still_here_line()
 
 
