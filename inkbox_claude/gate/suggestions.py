@@ -2123,6 +2123,14 @@ async def edit(manager: Any, sid: int, words: str) -> Dict[str, Any]:
     if row["status"] != "pending":
         store.set_state(req.id, req.state, status=status)
         return {"ok": False, "error": "That suggestion was already answered"}
+    if needs_response(req):
+        # An older email offer: its response first (then his words change it, _redraft).
+        store.set_state(req.id, req.state, status=status)
+        if not await ensure_response(manager, int(sid)):
+            return {"ok": False, "error": "the reply could not be drafted"}
+        req = store.get_request(int(sid)) or req
+        status = dict(req.status or {})
+        status.pop("card_edit_at", None)
     offer = dict(status.get(OFFER_KEY) or {})
     task = " ".join(str(row.get("task") or "").split())
     about = "; ".join(x for x in (offer.get("from"), offer.get("asked")) if x)
@@ -2168,6 +2176,90 @@ async def _redraft(offer: Dict[str, Any], words: str, sid: int) -> None:
         at = 1 if kept and kept[0].get("kind") == "original" else 0
         kept[at:at] = originals.stored([draft], originals.ref_folder(f"offer-{sid}-edit-{int(time.time())}"))
     offer["attachments"] = kept
+
+
+NO_RESPONSE = "response_failed"      # request status: an older email offer whose response could not be written
+
+
+def needs_response(req: Any) -> bool:
+    """An offer about an email stored without its response (made before every email offer carried one)."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    offer = status.get(OFFER_KEY)
+    if not status.get("suggestion_id") or not isinstance(offer, dict):
+        return False
+    return replydraft.offer_rests_on_email({**offer, "from_items": status.get("from_items") or []}) and \
+        not replydraft.valid(offer.get("response"))
+
+
+async def ensure_response(manager: Any, sid: int) -> bool:
+    """Before an offer's card is laid out again (More, Edit, a reminder, the console): an offer about an email stored
+    without its response (made before the rule) first gets one, from ONE direct draft of the email it rests on (held to
+    the same check), kept on the request with its draft attached; then the card is laid out with it. False when that
+    call gives nothing that holds: one short notice says the reply could not be drafted (once), and no card is made."""
+    store = manager.store
+    req = store.get_request(int(sid))
+    if not needs_response(req):
+        return True
+    status = dict(req.status or {})
+    if status.get(NO_RESPONSE):
+        return False                  # already tried and told: never a second call or a second notice
+    offer = dict(status[OFFER_KEY])
+    atts = [dict(a) for a in (offer.get("attachments") or []) if isinstance(a, dict)]
+    orig = next((a for a in atts if a.get("kind") == "original"), None)
+    facts = next((f for f in (offer.get("sources") or []) if isinstance(f, dict)), {})
+    got = await replydraft.direct(replydraft.email_of_original(orig, facts), where=f"offer #{sid}")
+    if got is None:
+        status[NO_RESPONSE] = time.time()
+        store.put_status(int(sid), NO_RESPONSE, status[NO_RESPONSE])
+        who = ownertext.one_line(str(offer.get("from") or facts.get("from") or "the sender"), 80)
+        what = ownertext.one_line(str(facts.get("subject") or offer.get("title") or "the email"), 80)
+        logger.warning("[suggest] #%s an older email offer: its response could not be drafted", sid)
+        try:
+            from . import askcard
+            await manager.send_to_approver(askcard._b(f"Reply to {who} about {what} could not be drafted"),
+                                           kind="proactive", channel="telegram")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[suggest] #%s the notice could not be sent: %s", sid, type(exc).__name__)
+        return False
+    offer["response"] = got
+    to = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
+    from . import originals
+    mail = replydraft.as_message(got, frm=to if isinstance(to, list) and len(to) == 1 else None)
+    draft = originals.draft(got["body"], name="Draft reply", email=mail)
+    kept = [a for a in atts if a.get("kind") != "draft"]
+    if draft:
+        at = 1 if kept and kept[0].get("kind") == "original" else 0
+        kept[at:at] = originals.stored([draft], originals.ref_folder(f"offer-{sid}-response"))
+    offer["attachments"] = kept
+    store.put_status(int(sid), OFFER_KEY, offer)
+    try:
+        prompt = f"{req.prompt or ''}{response_prompt({**offer, 'from_items': status.get('from_items') or []})}"
+        from .store import sha256
+        _write(store, "UPDATE requests SET prompt=?, prompt_sha256=? WHERE id=?", (prompt, sha256(prompt), int(sid)))
+    except Exception as exc:  # noqa: BLE001 - the card still has its response
+        logger.debug("[suggest] #%s prompt not updated: %s", sid, exc)
+    logger.info("[suggest] #%s an older email offer got its response before its card was laid out again", sid)
+    return True
+
+
+async def reissue(manager: Any, sid: int) -> bool:
+    """The card of an offer that just got its response goes out again, laid out with it and its draft attached (the
+    older card is settled as replaced)."""
+    req = manager.store.get_request(int(sid))
+    if req is None:
+        return False
+    offer = (req.status or {}).get(OFFER_KEY) or {}
+    files = originals_files(offer)
+    # An answer to his own tap: never dropped as a repeat of the card it replaces (whose row was laid out again).
+    await manager.send_to_approver(message_for(int(sid), str(offer.get("text") or offer.get("would_do") or "")),
+                                   kind="approval", ask=int(sid), channel="telegram",
+                                   **({"files": files} if files else {}))
+    return True
+
+
+def originals_files(offer: Dict[str, Any]) -> List[str]:
+    from . import originals
+    return originals.files([a for a in (offer.get("attachments") or []) if isinstance(a, dict)])
 
 
 def response_prompt(item: Dict[str, Any]) -> str:

@@ -23,7 +23,7 @@ from inkbox_claude.gate import (arrive, askcard, emailcard, hosttools, originals
 from inkbox_claude.gate import scopes as scopes_mod
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import _manager, _recorded, _world  # noqa: F401
-from tests.test_prepare import check
+from tests.test_prepare import check, manager  # noqa: F401
 
 SERVER = "work-mail-server"
 KEY = f"{SERVER}:m-90"
@@ -99,7 +99,7 @@ def prepared_request(m):
     return m.store.get_request(rows[0]["request_id"])
 
 
-def cards(channel):
+def sent_cards(channel):
     return [c for c in channel.sent if c[3].get("ask_request_id")]
 
 
@@ -140,7 +140,7 @@ def test_the_incident_a_reads_only_mailbox_still_gives_one_card_with_the_draft(t
                                              "result": RUN_REPLY["body"], "reply": RUN_REPLY}, req)
     assert problems == [] and m.store.note_prepared_result(req.id, got)
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
-    sent = cards(channel)
+    sent = sent_cards(channel)
     assert len(sent) == 1                                 # one card
     text = telegram.visible(sent[0][1])
     order = [text.index(x) for x in ("Reply to Dana Reyes about the harbor survey is ready",
@@ -184,7 +184,7 @@ def test_the_same_decision_on_a_mailbox_that_can_draft_and_send_holds_the_send(t
     monkeypatch.setattr(prepare, "check", lambda *a, **k: _ok())
     monkeypatch.setattr(askcard, "offers_draft", lambda req: True)
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
-    sent = cards(channel)
+    sent = sent_cards(channel)
     assert len(sent) == 1
     assert labels(sent[0]) == ["Send", "Draft", "Edit", "Skip"]
     text = telegram.visible(sent[0][1])
@@ -220,7 +220,7 @@ def test_over_the_reply_limit_the_card_carries_the_draft_made_from_the_email_alo
     m, channel = _manager(tmp_path, monkeypatch)
     run(m, Model(answer([incident_decision()])))
     m.execute.assert_not_called()                         # no run past the replies' budget
-    sent = cards(channel)
+    sent = sent_cards(channel)
     assert len(sent) == 1
     text = telegram.visible(sent[0][1])
     assert RESPONSE["body"].split("\n\n")[1] in text and "The records were not checked" in text
@@ -263,7 +263,7 @@ def test_needs_his_words_is_drafted_with_one_blank_and_the_card_names_it(tmp_pat
     assert "ONE blank in square brackets" in req.prompt
     m.store.set_state(req.id, "running")
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": False, "error": "timed out"}))
-    text = telegram.visible(cards(channel)[0][1])
+    text = telegram.visible(sent_cards(channel)[0][1])
     assert "[the date you can send the records]" in text
     assert "Left blank: the date you can send the records" in text
 
@@ -276,7 +276,7 @@ def test_a_failed_or_empty_preparation_gives_the_draft_with_the_records_not_chec
     req = prepared_request(m)
     m.store.set_state(req.id, "running")
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), ending))
-    sent = cards(channel)
+    sent = sent_cards(channel)
     assert len(sent) == 1
     text = telegram.visible(sent[0][1])
     assert "Maya Ortiz led the harbor survey project last spring" in text
@@ -297,7 +297,7 @@ def test_an_email_answer_without_a_response_is_asked_once_more_then_drafted_dire
     assert len(model.calls) == 3                          # the answer, the one repair, the one direct draft
     assert "lacks 'response'" in model.calls[1][1]
     assert "no tools and no records" in model.calls[2][0]
-    text = telegram.visible(cards(channel)[0][1])
+    text = telegram.visible(sent_cards(channel)[0][1])
     assert "To: Dana Reyes" in text and "Maya Ortiz led the harbor survey project last spring" in text
 
 
@@ -306,7 +306,7 @@ def test_both_drafts_failing_gives_a_notice_and_never_a_draftless_card(tmp_path,
     bare = answer([incident_decision(offer={**OFFER, "response": None})])
     model = Model(bare, bare, "not a response")
     run(m, model)
-    assert cards(channel) == []                           # no email card without its response
+    assert sent_cards(channel) == []                           # no email card without its response
     assert len(channel.sent) == 1
     assert "could not be drafted" in telegram.visible(channel.sent[0][1])
     m.execute.assert_not_called()
@@ -329,7 +329,7 @@ def test_an_email_asking_for_work_no_agent_can_do_gets_a_reply_and_says_the_work
     assert "The work this email asks for is not done here" in req.prompt
     m.store.set_state(req.id, "running")
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
-    text = telegram.visible(cards(channel)[0][1])
+    text = telegram.visible(sent_cards(channel)[0][1])
     assert "I will look into the harbor dashboard" in text
     assert "The work it asks for was not done: no agent here can do it" in text
 
@@ -341,7 +341,7 @@ def test_a_card_that_is_not_about_an_email_is_unchanged(tmp_path, monkeypatch):
              "task": "Find why the checks failed and fix them.", "refs": [f"code:{item['key']}"], "response": None}
     run(m, Model(answer([decision(item["key"], "card", prepare=True, kind="fix", task="Fix the checks",
                                   offer=offer, direct=True)])), items=[item])
-    for c in cards(channel):
+    for c in sent_cards(channel):
         text = telegram.visible(c[1])
         assert "Draft reply" not in text and "To:" not in text
     assert sg.validate({"suggestions": [sg_offer(offer)], "quiet_reason": ""}) == []   # no response needed
@@ -394,7 +394,7 @@ def test_the_offer_card_shows_the_response_in_its_body(tmp_path, monkeypatch):
     monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     settings.invalidate()
     run(m, Model(answer([incident_decision(prepare=False)])))
-    sent = cards(channel)
+    sent = sent_cards(channel)
     assert len(sent) == 1
     text = telegram.visible(sent[0][1])
     assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
@@ -418,7 +418,7 @@ def test_a_long_original_is_cut_first_and_the_response_stays_whole(tmp_path, mon
     monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
     settings.invalidate()
     run(m, Model(answer([incident_decision(prepare=False)])))
-    text = telegram.visible(cards(channel)[0][1])
+    text = telegram.visible(sent_cards(channel)[0][1])
     assert RESPONSE["body"].split("\n\n")[1] in text                 # the response whole
     assert emailcard.CUT_LINE in text                                 # the original cut, whole in its file
     assert telegram._u16(text) <= askcard.CARD_ROOM
@@ -464,3 +464,138 @@ def test_no_entry_point_renders_an_email_card_without_a_response(tmp_path, monke
     bare = sg.normalize({**OFFER, "response": None})
     bare.update({"from_items": [{"source": "mail", "item": dict(MAIL)}]})
     assert asyncio.run(sg._deliver(m, "test-slot", [bare])) == [] and channel.sent == []
+
+
+# ---------------------------------------------------------------------------------------------
+# a card he already has keeps working: an older email offer gets its response before it is laid out again
+# ---------------------------------------------------------------------------------------------
+
+def _old_offer(tmp_path, monkeypatch):
+    """An offer about an email as one sent before every email offer carried its response: no response, no draft."""
+    from tests.test_owner_channel import OWNER_TG
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
+    settings.invalidate()
+    run(m, Model(answer([incident_decision(prepare=False)])))
+    rid = sent_cards(channel)[0][3]["ask_request_id"]
+    req = m.store.get_request(rid)
+    offer = dict(req.status[sg.OFFER_KEY])
+    offer.pop("response", None)
+    offer["attachments"] = [a for a in offer["attachments"] if a.get("kind") != "draft"]
+    m.store.put_status(rid, sg.OFFER_KEY, offer)
+    assert sg.needs_response(m.store.get_request(rid))
+    tapped = []
+
+    async def answer_tap(cid, text=""):
+        tapped.append(text)
+
+    async def edit_message(chat_id, message_id, text, buttons=None, **kw):
+        tapped.append(text)
+    monkeypatch.setattr(telegram, "answer_tap", answer_tap)
+    monkeypatch.setattr(telegram, "edit_message", edit_message)
+    tap = {"id": f"cb-{rid}-more", "from_id": OWNER_TG, "is_bot": False, "chat_id": OWNER_TG,
+           "chat_type": "private", "message_id": "101", "text": "", "data": f"ask:{rid}:more"}
+    return m, channel, rid, tap
+
+
+def test_more_on_an_older_email_offer_writes_its_response_and_the_card_comes_again(tmp_path, monkeypatch):
+    m, channel, rid, tap = _old_offer(tmp_path, monkeypatch)
+
+    async def direct(system, prompt):
+        assert "no tools and no records" in system and "Quick one for our records" in prompt
+        return json.dumps({"response": RESPONSE})
+    monkeypatch.setattr(prepare, "ask_model", direct)
+    out = asyncio.run(_tap_and_settle(m, tap))
+    assert out["result"] == "reissued"
+    sent = sent_cards(channel)
+    assert len(sent) == 2 and sent[-1][3]["ask_request_id"] == rid          # the card again, on the same ask
+    text = telegram.visible(sent[-1][1])
+    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert RESPONSE["body"].split("\n\n")[1] in text and "📎 Draft reply" in text
+    assert any(p.endswith("Draft reply.txt") for p in sent[-1][3].get("generated_files") or [])
+    stored = m.store.get_request(rid).status[sg.OFFER_KEY]
+    assert stored["response"] == RESPONSE and not sg.needs_response(m.store.get_request(rid))
+    assert "Start from it" in m.store.get_request(rid).prompt
+
+
+async def _tap_and_settle(m, tap):
+    out = await askcard.tap(m, tap)
+    for _ in range(20):
+        await asyncio.sleep(0.01)          # the card goes out through the outbox
+    return out
+
+
+def test_an_older_email_offer_whose_direct_draft_fails_gets_the_notice_never_silence(tmp_path, monkeypatch):
+    m, channel, rid, tap = _old_offer(tmp_path, monkeypatch)
+    before = len(channel.sent)
+    out = asyncio.run(askcard.tap(m, tap))                # the model is not there in tests: the call fails
+    assert out["result"] == "not drafted"
+    new = channel.sent[before:]
+    assert len(new) == 1 and not new[0][3].get("ask_request_id")
+    assert "Reply to Dana Reyes about Did Maya Ortiz lead the harbor survey? could not be drafted" in \
+        telegram.visible(new[0][1])
+    # Once: a second tap tries nothing again and sends no second notice.
+    asyncio.run(askcard.tap(m, tap))
+    assert len(channel.sent) == before + 1
+
+
+def test_a_resend_or_the_console_of_an_older_email_offer_writes_its_response_first(tmp_path, monkeypatch):
+    m, channel, rid, _ = _old_offer(tmp_path, monkeypatch)
+    monkeypatch.setattr(prepare, "ask_model", lambda s, p: _json_response())
+    view = asyncio.run(askcard.card_view(m, m.store.get_request(rid)))
+    assert "error" not in view
+    assert m.store.get_request(rid).status[sg.OFFER_KEY]["response"] == RESPONSE
+    # And a re-send (a reminder, his Edit's new card) is laid out with it.
+    asyncio.run(m.send_to_approver("x", kind="proactive", ask=rid, topic="suggestions", channel="telegram"))
+    assert RESPONSE["body"].split("\n\n")[1] in telegram.visible(sent_cards(channel)[-1][1])
+
+
+async def _json_response():
+    return json.dumps({"response": RESPONSE})
+
+
+# ---------------------------------------------------------------------------------------------
+# the Send press covers exactly the email the card shows
+# ---------------------------------------------------------------------------------------------
+
+def test_the_send_press_covers_exactly_the_email_the_ready_card_shows(held_reply, monkeypatch, tmp_path):
+    from inkbox_claude.gate import sendpress
+    from tests import test_ready_card as RC
+    scope = tmp_path / "vendor-rating-scope.pdf"
+    scope.write_bytes(b"%PDF-1.4 a one-page scope")
+    monkeypatch.setitem(RC.HELD, "attachments", [str(scope)])
+    m = held_reply
+    req, _ = RC.ready_request(m)
+    c = req.status["confirm"]
+    shown_call, d = readycard.call_of(req, c)
+    shown = readycard.draft_email(req, shown_call, d, askcard.email_body(d.get("content")))
+    on_card = replydraft.from_message(shown)                               # the email laid out on the card
+    held = readycard.card_response(req, c)
+
+    def addresses(people):
+        from email.utils import getaddresses
+        return sorted(a.lower() for _, a in getaddresses(list(people or [])))
+    # The same people (the card names them where it knows them), the same Subject and the same words.
+    assert addresses(on_card["to"]) == addresses(held["to"]) and addresses(on_card["cc"]) == addresses(held["cc"])
+    assert (on_card["subject"], on_card["body"]) == (held["subject"], held["body"])
+    text = telegram.visible(askcard.render_card("", req.id, "telegram", req=req, manager=m)[0])
+    assert on_card["body"].split("\n\n")[1] in text
+    pid = sendpress.record(m.store, req, surface=sendpress.TELEGRAM_CARD)
+    press = sendpress.presses(m.store, req.id)[0]
+    assert pid and press["fingerprint"] == sendpress.fingerprint(c["tool"], c["args"])
+    pressed_call = json.loads(press["call_json"])
+    pressed_args = pressed_call.get("args") if isinstance(pressed_call, dict) and "args" in pressed_call \
+        else pressed_call
+    pressed_mail = replydraft.from_message(emailcard.from_call(pressed_args))
+    assert pressed_mail["body"].strip().startswith(on_card["body"].strip())     # his signature may follow it
+    assert addresses(pressed_mail["to"]) == addresses(on_card["to"]) and pressed_mail["subject"] == on_card["subject"]
+    assert sendpress.pressed(m.store, req.id, c["tool"], c["args"])
+    # Edit changes the response: the new held email is another call, and the earlier press does not match it.
+    edited = {**c["args"], "body": "Hi Dana,\n\nShorter now, with the scope attached.\n\nBest,\nSam"}
+    assert not sendpress.pressed(m.store, req.id, c["tool"], edited)
+    assert sendpress.guard(m, m.store.get_request(req.id), c["tool"], edited, by="test") == sendpress.REFUSED
+
+
+from tests.test_draft_button import held_reply  # noqa: E402,F401
+from tests.test_referent import owner  # noqa: E402,F401
+from tests.test_askcard import cards  # noqa: E402,F401

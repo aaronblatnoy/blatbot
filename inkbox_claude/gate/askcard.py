@@ -3546,6 +3546,16 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("A newer card replaced this one. Nothing was done.")
         await _edit_tapped(t, "Replaced by a newer card. Nothing was done.")
         return {"result": "stale"}
+    if choice in ("more", "less") and (req.status or {}).get("suggestion_id"):
+        from . import suggestions as _sg
+        if _sg.needs_response(req):
+            # An offer about an email from before every email offer carried its response: the response is written
+            # first and the card comes again with it in its body and its draft attached; else the notice says so.
+            await say("")
+            if await _sg.ensure_response(manager, rid):
+                await _sg.reissue(manager, rid)
+                return {"result": "reissued"}
+            return {"result": "not drafted"}
     if choice in ("more", "less"):
         full = str(meta.get("card_more") or "")
         # Opened: the whole card, the trigger in full included. An older card whose trigger was an
@@ -4204,7 +4214,15 @@ async def _card_source(manager: Any, req: Any) -> Dict[str, Any]:
 
 async def card_view(manager: Any, req: Any) -> Dict[str, Any]:
     """One waiting ask as the card he gets on Telegram, as data (the console's Approvals page and the
-    Overview's waiting block draw it). Every string is the card's own, whole; no model is called."""
+    Overview's waiting block draw it). Every string is the card's own, whole; no model is called (but once for an
+    older email offer stored without its response: its one direct draft)."""
+    if (getattr(req, "status", None) or {}).get("suggestion_id"):
+        from . import suggestions as _sg
+        if _sg.needs_response(req):
+            # An older email offer: its response is written once before it is shown (or the notice says it could not).
+            if not await _sg.ensure_response(manager, int(req.id)):
+                return {"error": "the reply could not be drafted"}
+            req = manager.store.get_request(int(req.id)) or req
     t1, t2 = _NO_NEW_SUMMARIES.set(True), _READ_ONLY.set(True)
     try:
         return await _card_view(manager, req)

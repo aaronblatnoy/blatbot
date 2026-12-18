@@ -5292,6 +5292,13 @@ class GateSessionManager:
             # with its verb, Skip and Edit (and More for the rest), on iMessage as one whole text.
             from . import askcard
             req = self.store.get_request(int(ask))
+            if req is not None and (req.status or {}).get("suggestion_id"):
+                from . import suggestions as _sg
+                if _sg.needs_response(req):
+                    # An older email offer laid out again (a reminder, a re-send): its response first, or the notice.
+                    if not await _sg.ensure_response(self, int(ask)):
+                        return
+                    req = self.store.get_request(int(ask)) or req
             held_call = ((req.status or {}).get("confirm") or {}) if req is not None else {}
             held = bool(held_call.get("tool"))
             from . import alwaysrules

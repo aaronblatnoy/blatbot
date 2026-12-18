@@ -6,7 +6,7 @@
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
       "count": 3,
-      "body": "706bb35947b92b0e6960e1c40541174795dfafdb2ae7c32eb8cf98855527555b"
+      "body": "f997fe40f0c938413c6731aafa1f5ce8351492ee39a0827ff98cfd8a14630f21"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
