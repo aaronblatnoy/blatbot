@@ -103,8 +103,8 @@ How to read:
      Never promise to look into something in a reply: if it needs looking into, it is work.
      A message that expects you to say something is also "answer", however short it is: asking whether you are
      there, awake or working, calling your name, a greeting that opens a conversation, a repeated "hello?", a "?"
-     on its own after a message of his that got no answer. Its reply is one short line that answers, and may add
-     one line of what is open for him when something is.
+     on its own after a message of his that got no answer. Its reply is one short line that answers and nothing
+     more: no list of what is open, no status he did not ask for, no offer.
    - "work": he wants something done, looked up, drafted, built, fixed, merged or deployed. Start it with sensible
      defaults. Ask first only when no reasonable reading exists and a wrong guess would waste real work.
      Only when his words make it wait until something else finishes ("after", "once", "when ... is done", "as soon
