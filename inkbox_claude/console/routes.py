@@ -932,7 +932,9 @@ async def get_memory_episodes(request: web.Request) -> web.StreamResponse:
 
 async def get_memory_episode(request: web.Request) -> web.StreamResponse:
     import asyncio
+    from ..gate import mempointer
     from . import brain
+    mempointer.register_loop(asyncio.get_running_loop())   # an episode's original is read through the gateway's connections
     found = await asyncio.to_thread(brain.episode, _manager(request).store, request.query.get("ref", ""), dict(request.query))
     if found is None:
         return _json({"error": "no such episode"}, status=404)

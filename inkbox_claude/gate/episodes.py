@@ -32,6 +32,17 @@ kinds are written today, and each is read back from where its words are kept who
                                holds a role it is shared with now (brainaccess.text_readable, the one rule for it and
                                for every fact learned from it); a broad memory grant never opens one.
 
+  claude-<session>-<a>-<b>     what the owner did in one day of a coding session (claudeledger.py): the facts kept from
+                               it. Owner only. Ref "g-<episode uuid>", kind "session".
+
+Since the owner's rule of 2026-12-18 (gate/mempointer.py), an episode whose original lives in another system keeps a
+pointer to it, not a copy. Such an episode reads here from its original: once the memory rule below has admitted the
+reader, open_pointer() opens it through that system's own reader (a stored message row, the mailbox, the owner's chat
+account, the stored meeting note), in the same shape the episode used to store, so it reads exactly as before. An
+original that is gone or cannot be reached is said in one line, and the pointer's gist is shown in its place. Each such
+episode carries `pointer` (its system, title, time, link, who and gist: no identifier) and `original` ("opened" or
+"gone", with `original_why`). A list shows the pointer's title and gist; only an opened episode reads its original.
+
 The bot's own chatter (acks, approval asks, phrasing hints; graphmem.is_chatter) never became an episode
 and is never listed. `system` rows (the gateway's own bookkeeping: "Approved request ...") are episodes
 the graph learned from; they are shown only when a fact leads to one, never in a list.
@@ -65,7 +76,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import brainaccess, brainoverrides, graphmem
+from . import brainaccess, brainoverrides, graphmem, mempointer
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +141,8 @@ def parse_ref(ref: Any) -> Tuple[str, str]:
     m = _NOTE_REF.fullmatch(r) or re.fullmatch(r"granola-([A-Za-z0-9_-]{4,80})", r)
     if m:
         return "note", m.group(1)
-    if re.fullmatch(r"(?:tgacct-[-\d]+-\d+-\d+|wa-[0-9a-f]{12}-\d+-\d+|gmail-[0-9a-f]{16}-[^\s]{1,200})", r):
+    if re.fullmatch(r"(?:tgacct-[-\d]+-\d+-\d+|wa-[0-9a-f]{12}-\d+-\d+|gmail-[0-9a-f]{16}-[^\s]{1,200}"
+                    r"|claude-[0-9a-f-]{36}-\d+-\d+)", r):
         return "name", r
     return "", ""
 
@@ -615,12 +627,24 @@ def _mail_name(value: str) -> str:
 
 
 def from_graph(row: Dict[str, Any], store: Any = None) -> Optional[Dict[str, Any]]:
-    """One ledger episode (a Telegram transcript or an email) as an episode, or None for another kind."""
+    """One ledger episode (a Telegram transcript, an email, a coding session day) as an episode, or None for another
+    kind. One that keeps a pointer (gate/mempointer.py) reads as its pointer until open_pointer() opens it."""
     from . import cleantext
     name = str(row.get("name") or "")
+    pointer = mempointer.parse(row.get("content"))
+    if pointer is not None:
+        return from_pointer(row, pointer)
     content = unmark(row.get("content"))
     at = _ts(row.get("at"))
     withheld = phi(content)
+    if name.startswith("claude-"):
+        head, _, rest = re.sub(r"^Claude Code session: ", "", content).partition("\n")
+        return {"id": graph_ref(row.get("id")), "graph": name, "kind": "session",
+                "who": {"name": _owner(), "role": "owner"},
+                "where": {"label": "Claude Code", "channel": "", "chat": "", "group": False}, "place": "",
+                "at": at, "subject": WITHHELD if withheld else head, "text": WITHHELD if withheld else rest.strip(),
+                "line": WITHHELD if withheld else first_line(rest.replace("- ", "", 1)), "withheld": withheld,
+                "_chat": ""}
     if name.startswith("tgacct-"):
         where, day, lines = _transcript(content)
         group = where.startswith("group chat ")
@@ -678,6 +702,67 @@ def from_graph(row: Dict[str, Any], store: Any = None) -> Optional[Dict[str, Any
                 "text": WITHHELD if withheld else body, "line": WITHHELD if withheld else (fields.get("subject") or first_line(body)),
                 "withheld": withheld, "mail_files": [] if withheld else files, "_chat": ""}
     return None
+
+
+_POINTER_KIND = {"tgacct": "telegram", "wa": "whatsapp", "gmail": "mail", "claude": "session"}
+
+
+def from_pointer(row: Dict[str, Any], p: "mempointer.Pointer") -> Optional[Dict[str, Any]]:
+    """An episode that keeps a pointer, before its original is opened: who, where and when from the pointer, its
+    title and its gist as the words. None for a kind the graph rows do not carry here (a stored message, a meeting
+    note: those are read from the gateway's own tables)."""
+    name = str(row.get("name") or "")
+    kind = _POINTER_KIND.get(mempointer.kind_of(name))
+    if kind is None:
+        return None
+    gist = p.gist or p.title
+    withheld = phi(" ".join([p.title, p.gist, *p.who]))
+    group = p.title.startswith("group chat ")
+    label = (p.title[len("group chat "):] if group else p.title[len("direct chat with "):]
+             if p.title.startswith("direct chat with ") else (p.connection if kind == "mail" else "") or p.label)
+    who_name = p.who[0] if p.who else (p.label or "Someone")
+    if kind == "mail":
+        who_name = _mail_name(who_name)
+    own = _is_owner_name(who_name) or kind == "session"
+    chat = ""
+    if kind == "telegram":
+        chat = f"tg:{p.ids.get('chat', '')}"
+    elif kind == "whatsapp":
+        chat = brainaccess.ledger_chat(name) or ""
+    m = re.fullmatch(r"(tgacct-[-\d]+-|wa-[0-9a-f]{12}-)\d+-\d+", name)
+    return {"id": graph_ref(row.get("id")), "graph": name, "kind": kind,
+            "who": {"name": _owner() if own else who_name, "role": "owner" if own else "person"},
+            "where": {"label": label or p.label, "channel": {"telegram": "telegram", "whatsapp": "whatsapp",
+                                                             "mail": "email"}.get(kind, ""),
+                      "chat": chat_ref(chat) if chat else "", "group": group},
+            "place": place_name(label, {"name": who_name}, group) if kind in ("telegram", "whatsapp") else "",
+            "at": _ts(p.at) or _ts(row.get("at")), "subject": WITHHELD if withheld else p.title,
+            "text": WITHHELD if withheld else gist,
+            "line": WITHHELD if withheld else ((p.title or first_line(gist)) if kind in ("mail", "session")
+                                               else (first_line(gist) or p.title)),
+            "withheld": withheld, "link": "" if withheld else p.link,
+            "pointer": {} if withheld else mempointer.public(p), "original": "",
+            "messages": [], "mail_files": [], "_chat": chat, "_prefix": m.group(1) if m else "",
+            "_pointer": p, "_graph_row": dict(row)}
+
+
+def open_pointer(ep: Dict[str, Any], store: Any = None) -> Dict[str, Any]:
+    """An episode that keeps a pointer, with its original opened through that system's own reader, read as it always
+    was; or, when the original is gone or cannot be reached, its gist with `original` "gone" and why. Call it only for
+    a reader the memory rule has admitted. Anything else comes back unchanged."""
+    p = ep.get("_pointer")
+    if p is None or ep.get("original") == "opened":
+        return ep
+    text, why = mempointer.open_original(p, store)
+    if text:
+        row = dict(ep.get("_graph_row") or {}, content=text)
+        opened = from_graph(row, store) if not mempointer.is_pointer(text) else None
+        if opened is not None:
+            opened.update(pointer=ep.get("pointer") or {}, original="opened", link=opened.get("link") or ep.get("link", ""),
+                          _pointer=p)
+            return opened
+    out = dict(ep, original="gone", original_why=why or "it could not be read")
+    return out
 
 
 def ledger_rows(*, words_q: str = "", since: Optional[float] = None, until: Optional[float] = None,
@@ -985,17 +1070,36 @@ def by_meaning(store: Any, q: str, *, groups: Any = None, limit: int = 20) -> Li
     return [ep for ep in (get(store, n, groups=groups) for n in seen[: limit * 2]) if ep][:limit]
 
 
-def of_fact(store: Any, fact_id: str, *, groups: Any = None) -> List[Dict[str, Any]]:
-    """The episodes one fact (a graph edge) was learned from, newest first; system rows included."""
-    if not graph_ready():
+def fact_episode_names(fact_id: str) -> List[str]:
+    """The names of the episodes one fact was learned from: the graph store's own links when the console can read
+    them, else the memory service's (graphmem.fact_episodes). [] when neither answers."""
+    fid = str(fact_id or "")[:80]
+    try:
+        if graph_ready():
+            return _graph().fact_episode_names(fid)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[episodes] fact episodes unavailable from the graph store: %s", type(exc).__name__)
+    try:
+        return graphmem.fact_episodes(fid)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[episodes] fact episodes unavailable: %s", type(exc).__name__)
         return []
-    names = _graph().fact_episode_names(str(fact_id or "")[:80])
-    eps = [ep for ep in (get(store, n, groups=groups, include_system=True) for n in names) if ep]
+
+
+def of_fact(store: Any, fact_id: str, *, groups: Any = None, open_original: bool = False) -> List[Dict[str, Any]]:
+    """The episodes one fact (a graph edge) was learned from, newest first; system rows included. open_original:
+    each one that keeps a pointer is opened from its original (the memory tool's fact=...)."""
+    names = fact_episode_names(fact_id)
+    eps = [ep for ep in (get(store, n, groups=groups, include_system=True, open_original=open_original)
+                         for n in names) if ep]
     return sorted(eps, key=lambda e: e["at"], reverse=True)
 
 
-def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True) -> Optional[Dict[str, Any]]:
-    """One episode by its handle or its graph name, or None (unknown, or not this reader's to read)."""
+def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True,
+        open_original: bool = True) -> Optional[Dict[str, Any]]:
+    """One episode by its handle or its graph name, or None (unknown, or not this reader's to read). An episode that
+    keeps a pointer is opened from its original (open_pointer) once the reader is admitted; open_original=False
+    leaves it as its pointer."""
     kind, value = parse_ref(ref)
     ep: Optional[Dict[str, Any]] = None
     if kind == "msg":
@@ -1018,6 +1122,9 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
             ep = from_graph(rows[0], store)
     if ep is None or (groups is not None and not allowed(ep, groups)):
         return None
+    if open_original and ep.get("_pointer") is not None:
+        # Admitted by the memory rule above: now, and only now, its original is opened (gate/mempointer.py).
+        ep = open_pointer(ep, store)
     if ep.get("kind") == "message" and store is not None:
         from . import sentbrain
         sent = sentbrain.public_info(store, int(ep["graph"].split("-", 1)[1]))
@@ -1376,8 +1483,31 @@ def public_file(row: Dict[str, Any]) -> Dict[str, Any]:
 RUN_PAGE_CHARS = 20000
 
 
+def source_line(ep: Dict[str, Any]) -> str:
+    """Where an episode that keeps a pointer lives, as one line: its system, title, time and link; "" for any other."""
+    p = ep.get("_pointer")
+    if p is None:
+        return ""
+    line = "source: " + (p.label if ep.get("withheld") else mempointer.label(p, link=True))
+    if ep.get("original") == "gone":
+        line += (f"\nThe original could not be opened ({ep.get('original_why') or 'it could not be read'}); "
+                 "what memory kept of it is shown instead.")
+    return line
+
+
 def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str, Any]]] = None) -> str:
-    """One episode as a run reads it: who, where, when, then the words whole (a very long one in pages)."""
+    """One episode as a run reads it: who, where, when, then the words whole (a very long one in pages). An episode
+    that keeps a pointer says where its original lives, and, when the original could not be opened, says so in one
+    line before its gist."""
+    src = source_line(ep)
+    out = _render(ep, offset=offset, files=files)
+    if not src:
+        return out
+    head, sep, rest = out.partition("\n")
+    return head + "\n" + src + (sep + rest if sep else "")
+
+
+def _render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str, Any]]] = None) -> str:
     where = ep["where"]["label"]
     if ep.get("kind") == "text":
         head = (f"episode {ep['id']} | a text {_owner()} (the owner) asked to keep word for word: \"{ep.get('subject') or ''}\""

@@ -1252,12 +1252,12 @@ def _apply_add(change_id: int, op: Dict[str, Any]) -> Dict[str, Any]:
     if graphmem.backend() != "graphiti" or not graphmem.enabled():
         raise RuntimeError("this memory cannot take a new fact from here")
     name = f"dream-{change_id}"
-    payload = {"group_id": graphmem.SHARED_GROUP, "messages": [{
+    payload = {"group_id": graphmem.SHARED_GROUP, "messages": [graphmem.mempointer.attach({
         "content": a["fact"], "role_type": "user",
         "role": f"{os.getenv('OWNER_NAME') or 'The owner'} (as corrected)",
         "timestamp": datetime.fromtimestamp(float(a.get("said_at") or time.time()), tz=timezone.utc).isoformat(),
         "name": name,
-        "source_description": f"{os.getenv('ASSISTANT_NAME') or instance.ASSISTANT} dream correction"}]}
+        "source_description": f"{os.getenv('ASSISTANT_NAME') or instance.ASSISTANT} dream correction"}, "dream")]}
     if not graphmem.write_now(payload):
         raise RuntimeError("the graph did not take the fact")
     return {"episode": name}

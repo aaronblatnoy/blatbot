@@ -503,12 +503,26 @@ def episode_body(ep: Dict[str, Any], owner: str, kept: List[Dict[str, str]]) -> 
 
 
 def payload(ep: Dict[str, Any], body: str, group: str, owner: str, label: str) -> Dict[str, Any]:
-    return {"group_id": group, "messages": [{
+    msg = {
         "content": body, "role_type": "user", "role": "Claude Code session",
         "timestamp": datetime.fromtimestamp(float(ep.get("at") or time.time()), tz=timezone.utc).isoformat(),
         "name": ep["name"],
         "source_description": f"{owner}'s Claude Code session on his Mac, {ep.get('day')}; {label}",
-    }]}
+    }
+    # The graph learns from the kept facts; the episode keeps a pointer to the session file lines they came from
+    # (gate/mempointer.py). Stdlib-only on the Mac: the pointer is built only where the gateway runs.
+    try:
+        from . import mempointer
+    except ImportError:  # pragma: no cover - the Mac half never builds payloads
+        return {"group_id": group, "messages": [msg]}
+    m = re.fullmatch(r"claude-([0-9a-f-]{36})-(\d+)-(\d+)", str(ep["name"]))
+    facts = [ln[2:] for ln in body.split("\n") if ln.startswith("- ")]
+    pointer = mempointer.build(
+        "sessions", connection="Mac", ids={"session": m.group(1), "first": m.group(2), "last": m.group(3)} if m else {},
+        at=float(ep.get("at") or time.time()), who=[owner],
+        title=f"{' '.join(str(ep.get('project') or 'home folder').split())[:120]}, {str(ep.get('day') or '')[:10]}",
+        gist=mempointer.gist_of(" ".join(facts)))
+    return {"group_id": group, "messages": [mempointer.attach(msg, "claude", pointer)]}
 
 
 def ingest(lines: Iterable[str], post: Any = None, extract_fn: Any = None, judge_fn: Any = None,

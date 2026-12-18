@@ -92,6 +92,9 @@ Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids 
 Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail-' AND e.name > $after "
               "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
 Q_EP_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH $prefix RETURN e.name AS name"
+# Every episode in name order after a name, whole (gate/memconvert.py: the dry run of keeping pointers).
+Q_EP_PAGE = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name > $after WITH e ORDER BY e.name ASC LIMIT $limit "
+             + _EP_FIELDS)
 # One reader's view (console/brainperm.py): facts with the names of the episodes they were learned from, which is what
 # the gate's read rule (graphmem.readable_by) needs. Read-only like the rest.
 _WITH_EPS = ("OPTIONAL MATCH (e:Episodic) WHERE e.uuid IN r.episodes "
@@ -107,7 +110,7 @@ Q_NODE_EDGES = ("MATCH (n:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(:Ent
 Q_NEWEST = ("MATCH (s:Entity {group_id: $g})-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.dream_retired IS NULL "
             "WITH r, s, t ORDER BY r.created_at DESC SKIP $skip LIMIT $limit " + _WITH_EPS)
 Q_FACTS_BY_IDS = ("MATCH (s:Entity)-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.uuid IN $ids " + _WITH_EPS)
-ALL_QUERIES = (Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
+ALL_QUERIES = (Q_EP_PAGE, Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
                Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS,
                Q_EDGES_AMONG, Q_NODE_EDGES, Q_NEWEST, Q_FACTS_BY_IDS)
 
@@ -406,6 +409,11 @@ def ledger_episodes(*, words: List[str], since: str = "", until: str = "", befor
 def episode_names(prefix: str) -> List[str]:
     """The names of every episode whose name starts with this (for the back-fill: which stored messages the graph holds)."""
     return [str(r["name"]) for r in _run(Q_EP_NAMES, {"g": group(), "prefix": str(prefix)[:40]})]
+
+
+def episode_page(after: str = "", limit: int = 200) -> List[Dict[str, Any]]:
+    """Episodes whole (id, name, content, descr, at) in name order after `after`. Read-only."""
+    return _run(Q_EP_PAGE, {"g": group(), "after": str(after or "")[:240], "limit": max(1, min(500, int(limit)))})
 
 
 def ledger_after(*, prefix: str, after: str, limit: int = 3) -> List[Dict[str, Any]]:
