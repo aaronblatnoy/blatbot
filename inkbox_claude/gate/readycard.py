@@ -580,27 +580,62 @@ def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: 
 
 # -- a result with no outgoing write ----------------------------------------------------------------------------
 
-def result_text(req: Any, result: Dict[str, Any]) -> str:
+# Markup a run may copy into its result's words (a source's HTML). A card shows words, never tags.
+_RESULT_TAG_RE = re.compile(r"</?(?:b|strong|i|em|u|s|code|pre|p|span|div|a|ul|ol|li|h[1-6])(?:\s[^<>]*)?/?>", re.I)
+RESULT_FILE = "Full result"
+
+
+def result_words(result: Dict[str, Any]) -> str:
+    """The result's own words, whole, as plain text: tags the run copied in are taken out, line breaks kept."""
+    from . import askcard, cardrules
+    body = askcard._verbatim(cardrules.plain_value(result.get("result") or "")).strip()
+    body = re.sub(r"<br\s*/?>", "\n", body, flags=re.I)
+    return _RESULT_TAG_RE.sub("", body).strip()
+
+
+def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] = None) -> str:
     """A result for him alone (a write-up, a lookup, a study plan): its header, source and what was done, then the
-    result and the files that go with it. No button: there is nothing to approve."""
-    import os
-    from . import askcard, cardrules, cardtemplates
+    result and the files that go with it. No button: there is nothing to approve.
+
+    The result's words go on the card whole when the card then fits one message. A result too long for that (a
+    two-part write-up ran to 6,500 characters and the channel refused the card whole) is shown up to the end of
+    the last paragraph that fits, and the whole of it is attached as a file; its path is added to `whole`."""
+    from .. import telegram
+    from . import askcard, cardrules, cardtemplates, emailcard
     from . import originals
     f = fields(req, {READY: result})
-    body = askcard._verbatim(cardrules.plain_value(result.get("result") or "")).strip()
+    body = result_words(result)
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
-    clips = "\n".join(originals.lines(result_attachments(req)))
-    _ = os
-    return "\n\n".join(x for x in (askcard._b(askcard.no_ids(f["header"])), askcard._i(trig) if trig else "",
-                                     askcard.original_part(original_of(req), "telegram"),
-                                     body, steps, clips) if x)
+    head = askcard._b(askcard.no_ids(f["header"]))
+    quote = askcard.original_part(original_of(req), "telegram")
+
+    def laid(words: str, extra: List[str]) -> str:
+        clips = "\n".join(originals.lines(result_attachments(req, extra)))
+        return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, steps, clips) if x)
+
+    def size(text: str) -> int:
+        return telegram._u16(telegram.visible(text))
+
+    text = laid(body, [])
+    if size(text) <= askcard.CARD_ROOM:
+        return text
+    path = words_file(req, body, RESULT_FILE)
+    extra = [path] if path else []
+    room = askcard.CARD_ROOM - size(laid("", extra)) - 8
+    shown = emailcard._cut_at_paragraph(body, max(200, room))
+    if shown != body:
+        shown = shown.rstrip() + "\n\n…"
+    if whole is not None:
+        whole.extend(extra)
+    return laid(shown, extra)
 
 
-def result_attachments(req: Any) -> List[Dict[str, Any]]:
-    """A result card's attachments: the original, then each file the work made."""
+def result_attachments(req: Any, extra: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """A result card's attachments: the original, then each file the work made, then the result's whole words
+    when they were too long for the card (`extra`)."""
     from . import originals
-    return originals.built(original_of(req), None, result_files(req))
+    return originals.built(original_of(req), None, result_files(req) + [p for p in (extra or []) if p])
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
@@ -623,8 +658,10 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
         return True
     try:
         from . import originals
-        sent_files = originals.files(result_attachments(shown), f"r{int(req.id)}")
-        await send_files(manager, result_text(shown, result), sent_files, kind="proactive", exact=True,
+        whole: List[str] = []
+        card_text = result_text(shown, result, whole=whole)
+        sent_files = originals.files(result_attachments(shown, whole), f"r{int(req.id)}")
+        await send_files(manager, card_text, sent_files, kind="proactive", exact=True,
                          extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}),
                                      "ready_result": int(req.id)})
     except Exception as exc:  # noqa: BLE001
