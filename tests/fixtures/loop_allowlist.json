@@ -45,7 +45,7 @@
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
-      "body": "8f23f42bb48a922ded887e1d8219e570a42d45b0a4e2c83649e9ce015e1a23a2",
+      "body": "63a1ef8b366752c91af62d1525bf411c0b37f189bf474c9ab464fdb89934a0b2",
       "count": 2
     },
     "inkbox_claude/gate/proofreview.py::_show -> .telegram.edit_buttons": {
@@ -199,7 +199,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
-      "body": "f01d9804bb5751a88e11ac999a898810bc121a9b460ef8e28a79f1b2e0ae9287",
+      "body": "a430c52587cfc0f617f4de063fae16c072bd5bfab31c4e4774b53271d4ff4b39",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
@@ -215,7 +215,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
-      "body": "1bae44a5808d7e3433eaa3e38d799fe6838b6b023207e35d2d5f7d65b4bce83d",
+      "body": "c858d837609137f859cb7a51d74206a92e5ff03598dee06f0585d3ee910ef817",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_followup_phrase -> <definition>": {
@@ -283,7 +283,7 @@
       "count": 1
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide -> <definition>": {
-      "body": "ba88ad439dd45b6a1ad6fc8347c50010d7524973042c2c467deb470ab61bc7a7",
+      "body": "aaa0f612cb3586810b381e335545bf910599a103b75cf667643ab52f85ec03fa",
       "count": 1
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide_proposal -> <definition>": {
@@ -591,7 +591,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
-      "body": "f01d9804bb5751a88e11ac999a898810bc121a9b460ef8e28a79f1b2e0ae9287",
+      "body": "a430c52587cfc0f617f4de063fae16c072bd5bfab31c4e4774b53271d4ff4b39",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {

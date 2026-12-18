@@ -16,7 +16,8 @@ async def tap(manager, tap):
             or tap.get("chat_type") != "private" or str(tap.get("chat_id")) != owner):
         await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
         return {"result": "refused"}
-    match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|stop|keep|model)", tap.get("data", ""))
+    match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|edit|stop|keep|model)",
+                         tap.get("data", ""))
     row = manager.store.outbox_by_provider_id(f"tg:{owner}:{tap['message_id']}")
     try:
         meta = json.loads((row or {}).get("meta_json") or "{}")
@@ -40,7 +41,8 @@ async def tap(manager, tap):
         _used = f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}" + (":" + _rid if _kind == "control" else "")
         if manager.store.settings().get(_used):
             # Taken already (by this very button, or one of its siblings): nothing more to do, and nothing to offer.
-            return await dead("Already handled.", "already", _gone(_kind, _rid, data))
+            return await dead("Already answered." if _kind == "whichs" else "Already handled.", "already",
+                              _gone(_kind, _rid, data))
     if not match or not any(b.get("callback_data") == data for r in meta.get("telegram_buttons", []) for b in r):
         return await dead("This action is no longer available.", "unknown", lambda b: b.get("callback_data") == data)
     kind, rid, action = match.groups()
@@ -74,10 +76,17 @@ async def tap(manager, tap):
             manager.store.set_setting(used, "1")
             done = codework.retry(manager, req)
     elif kind == "whichs":
+        # A schedule's question (its own card, or a "which one?" choice): the same as his typed yes or no on it.
         if req.state != "proposed":
-            return await dead("Already handled.", "already", _gone(kind, rid, data))
+            return await dead("Already answered.", "already", _gone(kind, rid, data))
+        if action == "edit":
+            # Edit: one short line asks what to change; his next words there change it (schedules.ask_edit). The
+            # question keeps its buttons until then.
+            asked = await manager.schedules.ask_edit(req.id)
+            await telegram.answer_tap(tap["id"], "Editing" if asked else "No longer available.")
+            return {"result": "editing" if asked else "stale"}
         manager.store.set_setting(used, "1")
-        await manager.schedules.decide(req.id, action == "yes")
+        await manager.schedules.decide(req.id, action == "yes", tapped=bool(meta.get("ask_schedule_id")))
         done = True
     elif kind == "follow" and action in ("keep", "stop"):
         # Keep going / Stop here on a run that stopped early (gate/steplimit.py).

@@ -973,7 +973,14 @@ class GateSession:
         if not rows:
             return ""
         rows = sorted(rows, key=lambda s: s.state == "ended")
-        return "\n".join(f"{s.title}: {s.state}" for s in rows)
+        # Edit was tapped on one's question: this message is what to change in it (schedules.ask_edit).
+        service = getattr(self.m, "schedules", None)
+        editing = (service.editing() if service is not None and hasattr(service, "editing")
+                   and not self.in_group() else None)
+        editing_id = editing.id if editing is not None and editing.chat_id == self.record_id else None
+        return "\n".join(f"{s.title}: {s.state}" + (
+            f' (he tapped Edit on it: this message is what to change in it, schedule_command "change" '
+            f'with target "{s.title}")' if s.id == editing_id else "") for s in rows)
 
     async def decide(self, *, body: str, message: str, prior: List[Dict[str, Any]], mode: str,
                      memory: str, found: str,
@@ -3273,6 +3280,22 @@ class GateSession:
                 out.request = None
                 out.schedule = None
                 return await self.send_to_sender(f"Only {_OWNER_FIRST} can create or change a schedule.", role="answer")
+            pending_edit = getattr(self.m.schedules, "editing", None)
+            editing = pending_edit() if pending_edit is not None and not self.in_group() else None
+            if editing is not None and editing.chat_id == self.record_id:
+                # His words after Edit on a waiting question, read as a whole new schedule: they change that one
+                # (the edit path; its question comes again), never a second proposal beside it.
+                from . import schedcmd
+                changes = {"cadence_kind": out.schedule.cadence_kind, "cadence": out.schedule.cadence,
+                           "title": out.schedule.title}
+                if out.schedule.until:
+                    changes["until"] = out.schedule.until
+                if editing.scopes and (out.schedule.prompt or "").strip() not in ("", editing.prompt):
+                    changes["prompt_addition"] = out.schedule.prompt
+                out.request = None
+                out.schedule = None
+                reply = await schedcmd._handle_change(self.m, editing, changes)
+                return await self.send_to_sender(chatreply.finish(reply), role="answer") if reply else True
             if task is None:
                 task = self.m.store.create_task(out.schedule.title)
                 self._ensure_inbound_on_task(task, body)
@@ -3280,8 +3303,11 @@ class GateSession:
             # named, scopes his own words name by synonym, scopes the prompt names
             # its own tools by, and the router's suggestion -- never Jev.
             said = schedprop.strip_group_tag(message)
+            # A plain reminder to himself ("remind me on the 20th to follow up with Sam"): the thing is his to do, so
+            # it only messages him, whatever it mentions, and starts at once (schedules.self_serve).
+            reminder = "" if self.in_group() else schedprop.reminder_task(body)
             try:
-                scopes = schedprop.capabilities_for(
+                scopes = [] if reminder else schedprop.capabilities_for(
                     out.schedule.prompt, [], out.schedule.scopes, said)
                 # Set up in a group: its runs post in that group, which needs no scope.
                 scopes = schedprop.group_scopes(scopes, said, out.schedule.prompt, self.reply_meta)
@@ -3289,7 +3315,9 @@ class GateSession:
                 out.request = None
                 out.schedule = None
                 return await self.send_to_sender(schedprop.friendly_error(exc), role="answer")
-            if not scopes:
+            if reminder:
+                out.schedule.prompt = schedprop.reminder_prompt(reminder, body)
+            elif not scopes:
                 # Nothing named it, nothing in his words matched a synonym or
                 # label, the prompt names no tool literally, and the router
                 # suggested no scope the work needs: a proposal with no
@@ -3325,7 +3353,8 @@ class GateSession:
                     cadence_kind=out.schedule.cadence_kind, cadence=out.schedule.cadence,
                     timezone=out.schedule.timezone, report_every_time=out.schedule.report_every_time,
                     until=until_epoch, scopes=scopes, start_now=out.schedule.start_now,
-                    auto_start=starts_unasked(out.schedule.cadence_kind, scopes) and not stop_when,
+                    auto_start=starts_unasked(out.schedule.cadence_kind, scopes,
+                                              reminder=bool(reminder)) and not stop_when,
                     start_at=start_at, stop_when=stop_when or None,
                     origin_mode=self.mode,
                     origin_chat_id=json.dumps({"chat_id": self.chat_id, "meta": self.reply_meta or {}}),
@@ -5553,7 +5582,8 @@ class GateSessionManager:
         self.task_note(origin, "done", "The held message was answered.", state="open")
 
     async def send_schedule_notice(self, schedule: Any, text: str, *, kind: str = "schedule",
-                                   ask: Optional[int] = None) -> int:
+                                   ask: Optional[int] = None,
+                                   buttons: Optional[List[List[Dict[str, str]]]] = None) -> int:
         """Every schedule notice and proposal (schedules.py's only way to speak)
         goes through here: send the same way an ordinary owner reply on that channel
         is sent (the real chat_id and reply meta captured at proposal time, packed into
@@ -5588,6 +5618,10 @@ class GateSessionManager:
         if ask:
             stamp["ask_request_id"] = int(ask)
         meta = {**meta, **stamp}
+        if buttons and mode == "telegram" and meta.get("conversation_kind") != "group":
+            # A question's buttons (schedules._ask): only where a tap counts, his own chat with the bot. Elsewhere
+            # the same words go without them, and his typed yes, no or edit answers it as before.
+            meta["telegram_buttons"] = buttons
         sent = False
         if target and mode and mode != "console":
             try:
@@ -7938,15 +7972,28 @@ class GateSessionManager:
         if not pointed and await ownerdeferral.resolve_owner_words(self, session, schedprop.strip_group_tag(text)):
             return True
         own_word = schedprop.strip_group_tag(text).strip().lower().rstrip(".!")
-        if own_word in (_YES | _NO) and not pointed:
+        if not pointed:
+            # The newest ask in this chat is a schedule's question: his yes or no, or a button's label typed ("set
+            # up", "skip", "edit"), answers it as the button does. A late one on a question already answered
+            # changes nothing and says so.
             row = next(iter(self._chat_asks(session)), None)
             try:
                 sid = int(json.loads((row or {}).get("meta_json") or "{}").get("ask_schedule_id") or 0)
             except (ValueError, TypeError):
                 sid = 0
             proposal = self.store.get_schedule(sid) if sid else None
+            said = ("yes" if own_word in _YES else "no") if own_word in (_YES | _NO) else ""
             if proposal is not None and proposal.state == "proposed":
-                await self.schedules.decide(sid, own_word in _YES)
+                said = said or schedprop.typed_answer(text, proposal, change=self.schedules._is_change(proposal))
+                if said == "edit":
+                    await self.schedules.ask_edit(sid)
+                    return True
+                if said:
+                    await self.schedules.decide(sid, said == "yes")
+                    return True
+            elif (proposal is not None and said
+                  and time.time() - float((row or {}).get("sent_at") or 0) <= 15 * 60):
+                await session.send_to_sender("Already answered.", role="answer")
                 return True
         # The question this chat asked takes precedence even over a held draft elsewhere.
         answer = wording.yes_or_no(schedprop.strip_group_tag(text))

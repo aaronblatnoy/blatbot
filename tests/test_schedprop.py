@@ -236,7 +236,8 @@ def test_format_proposal_with_no_capabilities_never_reads_it_will_dot(monkeypatc
     schedule = _schedule(scopes=[])
     text = schedprop.format_proposal(schedule)
     assert "It will ." not in text
-    assert "It will: not be able to use any tools" in text
+    # Nothing beyond messaging him: a reminder, said as what it does.
+    assert "It will: remind you here" in text
 
 
 def test_format_proposal_every_time_reporting(monkeypatch):

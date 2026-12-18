@@ -491,9 +491,14 @@ async def test_change_capabilities_needs_his_yes(env):
     store, manager, task_id = env
     schedule = await _active(manager, task_id)
     session = FakeSession()
+    manager.notices.clear()
     reply = await schedcmd.handle(manager, session, _command(
         "change", target="Team total watch", scopes=["contacts"]))
-    assert reply.startswith("Change Team total watch?") and "Reply" not in reply
+    # The question goes out once, as the change it is (with its buttons where there are buttons), never a second
+    # copy as the reply.
+    assert reply == ""
+    assert [t for _, t in manager.notices] and manager.notices[-1][1].startswith("Change Team total watch?")
+    assert "Reply" not in manager.notices[-1][1]
     # The change is pending his yes, not live yet: it needs a fresh decide()
     # to go back to active (same as any other edited-while-active proposal).
     updated = store.get_schedule(schedule.id)
@@ -506,11 +511,13 @@ async def test_change_while_proposal_open_revises_and_resends_it(env):
     store, manager, task_id = env
     schedule = await _propose(manager, task_id)
     session = FakeSession()
+    manager.notices.clear()
     reply = await schedcmd.handle(manager, session, _command(
         "change", target="Team total watch", cadence_kind="every", cadence={"minutes": 120}))
-    # The proposal itself is resent (title + "starting"/"Reply yes"), not an
-    # "applied" announcement, since it never started running.
-    assert reply.startswith('Set up "Team total watch"?') and "starting" in reply
+    # The proposal itself is asked again (title + "starting"), not an "applied" announcement, since it never
+    # started running; it goes out once, as the question, never a second copy as the reply.
+    assert reply == ""
+    assert manager.notices[-1][1].startswith('Set up "Team total watch"?') and "starting" in manager.notices[-1][1]
     updated = store.get_schedule(schedule.id)
     assert updated.state == "proposed"
     assert updated.cadence_kind == "every"
