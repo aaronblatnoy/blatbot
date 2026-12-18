@@ -83,8 +83,10 @@ def test_the_same_mail_without_a_key_is_decided_as_before():
 
 
 def test_a_message_to_the_owner_himself_is_not_this_check():
-    args = {"to": OWNER, "body": f"your key {KEY}"}
-    assert decide("mcp__mail__send_gmail_message", args)[0] == "allow"
+    args = {"to": OWNER, "text": f"your key {KEY}"}
+    assert decide("mcp__chat__send_message", args)[0] == "allow"
+    # From one of his own mailboxes even to himself it is an email: it waits for his press of Send, as a send.
+    assert decide("mcp__mail__send_gmail_message", {"to": OWNER, "body": f"your key {KEY}"})[::2] == ("defer", "send")
 
 
 def test_a_refusal_still_refuses_it():

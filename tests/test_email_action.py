@@ -11,6 +11,7 @@ import pytest
 from inkbox_claude.gate import askcard, prepare, suggestions
 from tests.arrive_shape import rows_model
 from tests.test_prepare import check, manager  # noqa: F401
+from tests.test_prepare import pressed_send  # noqa: E402
 
 REPLY = 'mcp__example-mail__send_email'
 AGENT = 'mcp__host__start_agent'
@@ -122,7 +123,7 @@ def test_the_reply_and_the_action_are_decided_alone(manager, monkeypatch):
     async def go():
         assert (await manager.decide_request(action.id, 'no'))['ok']       # skip the action
         assert manager.store.get_request(reply.id).state == 'pending'      # the reply is untouched
-        assert (await manager.decide_request(reply.id, 'yes'))['ok']       # send the reply alone
+        assert (await manager.decide_request(reply.id, 'yes', source=pressed_send(manager, reply)))['ok']       # send the reply alone
         await settle()
     asyncio.run(go())
     manager.caller.perform.assert_awaited_once_with(REPLY, REPLY_ARGS)
@@ -136,7 +137,7 @@ def test_starting_the_action_alone_leaves_the_reply_waiting(manager, monkeypatch
     perform = agent_did(monkeypatch, {'ok': False, 'error': 'checks failed'})
 
     async def go():
-        assert (await manager.decide_request(action.id, 'yes'))['ok']
+        assert (await manager.decide_request(action.id, 'yes', source=pressed_send(manager, action)))['ok']
         await settle()
     asyncio.run(go())
     perform.assert_awaited_once()
@@ -218,10 +219,10 @@ def test_the_finished_action_prepares_one_follow_up_on_the_same_thread(manager, 
     agent_did(monkeypatch, {'ok': True, 'summary': RESULT + ' (tmux blatbot-dev-7)', 'files': []})
 
     async def go():
-        assert (await manager.decide_request(reply.id, 'yes'))['ok']        # the reply went out
+        assert (await manager.decide_request(reply.id, 'yes', source=pressed_send(manager, reply)))['ok']        # the reply went out
         await settle()
         manager.execute.reset_mock()
-        assert (await manager.decide_request(action.id, 'yes'))['ok']       # he started the action
+        assert (await manager.decide_request(action.id, 'yes', source=pressed_send(manager, action)))['ok']       # he started the action
         await settle()
     asyncio.run(go())
     rows = prepared(manager)
@@ -269,7 +270,7 @@ def test_an_email_whose_one_card_was_the_action_also_gets_its_follow_up(manager,
 
     async def go():
         manager.execute.reset_mock()
-        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
         await settle()
     asyncio.run(go())
     rows = prepared(manager)
@@ -301,7 +302,7 @@ def test_a_failed_stopped_or_skipped_action_prepares_no_follow_up(manager, monke
         monkeypatch.setattr('inkbox_claude.gate.runguard.is_cancelled', lambda rid=None: rid == action.id)
 
     async def go():
-        assert (await manager.decide_request(action.id, 'no' if how == 'skipped' else 'yes'))['ok']
+        assert (await manager.decide_request(action.id, 'no' if how == 'skipped' else 'yes', source=pressed_send(manager, action)))['ok']
         await settle()
     asyncio.run(go())
     assert len(prepared(manager)) == 2
@@ -325,7 +326,7 @@ def test_a_reply_still_waiting_becomes_the_follow_up(manager, monkeypatch):
     agent_did(monkeypatch, {'ok': True, 'summary': RESULT})
 
     async def go():
-        assert (await manager.decide_request(action.id, 'yes'))['ok']
+        assert (await manager.decide_request(action.id, 'yes', source=pressed_send(manager, action)))['ok']
         await settle()
     asyncio.run(go())
     assert len(prepared(manager)) == 2                                   # no second reply ask

@@ -45,6 +45,7 @@ from . import runguard
 from . import ownerroute as _ownerroute
 from . import stalebuttons
 from . import draftcopy
+from . import sendpress
 from . import closingline
 
 # What a run paused on a mail draft call is told when the gateway made that draft at once
@@ -4564,7 +4565,8 @@ class GateSessionManager:
             from . import approvedcall
             if (origin is not None and not origin.schedule_id
                     and not self._answers_owner_in_place(origin, target, chat_id)
-                    and not approvedcall.pass_send(self.store, origin)):
+                    and not approvedcall.pass_send(self.store, origin)
+                    and not sendpress.passes_hold(self.store, origin.id, mode)):
                 await self.hold_message(origin, target, text, mode, meta, chat_id=chat_id, kind=kind)
                 return HELD_FOR_OWNER
         result = None
@@ -5272,6 +5274,15 @@ class GateSessionManager:
             card = not _askcard.wants_words(concerns)
         where = ownerroute.pick(self, ask=bool(ask), channel=channel, unprompted=unprompted,
                                 req=concerns, card=card)
+        on_telegram_too = False
+        if ask and where != "telegram" and channel != "telegram" and "telegram" in ownerroute.targets(self) and \
+                sendpress.held_email(self, self.store.get_request(int(ask))):
+            # An email's card on a channel with no buttons: its Telegram card, with the Send button, goes too, and
+            # this one says where the button is (gate/sendpress.py).
+            await self.send_to_approver(text, kind=kind, ask=ask, exact=exact, files=files, channel="telegram",
+                                        quiet=quiet, unprompted=unprompted, topic=topic, images=images,
+                                        extra_meta=extra_meta)
+            on_telegram_too = True
         plain_text = text           # the iMessage form, for a fallback
         follow: List[str] = []      # the rest of an email too long for one Telegram card, sent right under it
         if buttons and not ask and where == "telegram":
@@ -5395,6 +5406,8 @@ class GateSessionManager:
             return
         target, meta = chats["imessage"]
         extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
+        if on_telegram_too:
+            text = text.rstrip() + "\n\n" + sendpress.SEND_ON_TELEGRAM
         await self.send(target, text, "imessage", {**meta, **extra}, kind=kind, hold_exempt=True)
 
     def _asking_message(self, rid: int) -> str:
@@ -6365,6 +6378,8 @@ class GateSessionManager:
             c = status.get("confirm") or {}
             if not c.get("tool") or req.schedule_id or c.get("secret_masked"):
                 return None     # a call that carried a key, token or password always asks (gate/secretsend.py)
+            if sendpress.is_email_call(str(c["tool"]), c.get("args") or {}, self, req):
+                return None     # an email goes only on his press of Send on its card, never under a rule
             if any(status.get(k) for k in ("suggestion_id", "owner_deferral", "confirm_start", "held_message",
                                            "admin_hold", "access_request", "school", "ask", "goal_ask")):
                 return None
@@ -7157,13 +7172,23 @@ class GateSessionManager:
                 except Exception as exc:
                     status = {"ok": False, "error": f"the submission failed ({type(exc).__name__})"}
             elif c["tool"] == outcomes.SEND_TOOL:
-                said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
+                # Carried out here, not by an engine: an email only on an unused press of Send for exactly this call.
+                refused = sendpress.guard(self, req, c["tool"], c.get("args") or {}, by="confirmed send")
+                if refused:
+                    said = refused
+                else:
+                    said = await outcomes.send_message(c["args"], self, req, **({"confirmed": True} if prepared else {}))
                 sent = said.startswith(("Sent to", "Queued for"))
                 status = {"ok": sent, "summary": said, "raw": said, "tool_calls": [c["tool"]],
                           **({} if sent else {"error": said})}
             else:
                 caller = self.jev_agent or self.caller
-                status = await caller.perform(c["tool"], c["args"])
+                # The engine carries out the one call with no request of its own: its press is on this request's.
+                token = sendpress.carrying(req)
+                try:
+                    status = await caller.perform(c["tool"], c["args"])
+                finally:
+                    sendpress.carried_done(token)
         ok = bool(status.get("ok"))
         if ok and c:
             # Sent: the copy saved in his drafts with the card goes to Trash (never changes the outcome).
@@ -7345,6 +7370,10 @@ class GateSessionManager:
         if req.state not in ("pending",):
             # Someone already answered this one. Say so rather than acting again.
             return {"ok": False, "error": self.already_text(req), "state": req.state}
+        if (decision or "").strip().lower() in _YES | {"send", "always"} and sendpress.needs_press(self, req, source):
+            # An email goes only on his press of Send on its own card: a typed go-ahead, a rule, a carried yes or any
+            # other yes sends nothing and puts the card in front of him again (gate/sendpress.py).
+            return await sendpress.reshow(self, req)
         self._cancel_auto_followups(req.id, ["remind"])
         if "prepare" in (req.status or {}):
             from . import prepare

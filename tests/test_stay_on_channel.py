@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from inkbox_claude.gate import sendpress
+
 from inkbox_claude.gate import ownerroute, runguard, settings
 from inkbox_claude.gate.manager import OWNER_THREAD
 from inkbox_claude.gate.router import RouterOutput, RouterRequest
@@ -257,12 +259,17 @@ async def test_an_approval_card_keeps_to_asks_channel_unless_it_is_start(tmp_pat
     req = held(m, the_request(m))
     channel.sent.clear()
     await m.send_to_approver("email → Dana Reyes\n\nSee you at 3.", kind="approval", ask=req.id)
-    ((mode, text),) = asks(channel, req.id)
-    assert mode == expect
+    sent = asks(channel, req.id)
     meta = channel.sent[-1][3]
     if expect == "imessage":
+        # An email's card on iMessage, which has no buttons: its Telegram card with the Send button goes too, and
+        # the iMessage card says where the button is (gate/sendpress.py).
+        assert [mode for mode, _ in sent] == ["telegram", "imessage"]
         assert "telegram_buttons" not in meta               # the iMessage card form
+        assert sent[-1][1].rstrip().endswith(sendpress.SEND_ON_TELEGRAM)
     else:
+        ((mode, text),) = sent
+        assert mode == expect
         assert meta.get("telegram_buttons")
     await m.close_all()
 

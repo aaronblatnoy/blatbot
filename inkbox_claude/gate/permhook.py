@@ -295,11 +295,50 @@ def decide(req: Any, name: str, args: Dict[str, Any], allowed: Iterable[str], *,
     passed back unchanged, for the caller to judge as for any request."""
     kwargs = dict(from_owner=from_owner, protected=protected, manager=manager, confirm_sends=confirm_sends,
                   owner_handle=owner_handle, read_dirs=read_dirs)
+    if name not in HARNESS_TOOLS and email_send(req, name, args, manager, owner_handle, protected):
+        # An email goes out only after his press of Send on its own card (gate/sendpress.py): held here before any
+        # other rule (a setting, a carried yes, an always rule, his own task, a goal, an approved proof) could let it
+        # run. A refusal still refuses; prepared work keeps its own hold on the call (its card holds it).
+        if (getattr(req, "status", None) or {}).get("goal_event"):
+            from . import goalwork
+            ordinary = goalwork.decide(req, name, args, lambda: _ordinary(req, name, args, allowed, **kwargs),
+                                       manager=manager, owner_handle=owner_handle, protected=protected)
+        else:
+            ordinary = _ordinary(req, name, args, allowed, **kwargs)
+        return email_hold(req, name, args, ordinary, recipients_of(args or {}))
     if name not in HARNESS_TOOLS and (getattr(req, "status", None) or {}).get("goal_event"):
         from . import goalwork
         return goalwork.decide(req, name, args, lambda: _ordinary(req, name, args, allowed, **kwargs),
                                manager=manager, owner_handle=owner_handle, protected=protected)
     return approved_call(req, name, args, manager, _ordinary(req, name, args, allowed, **kwargs))
+
+
+def email_send(req: Any, name: str, args: Dict[str, Any], manager: Any, owner_handle: Any, protected: Any) -> bool:
+    """Whether this call sends an email (callclass.is_email_send), with who counts as the owner for recipients."""
+    def owner_only(recips: list) -> bool:
+        return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
+    try:
+        return callclass.is_email_send(name, args or {}, owner_only=owner_only, manager=manager, req=req)
+    except Exception:  # noqa: BLE001 - unsure whether it sends: by its name alone
+        return callclass.email_send_tool(name)
+
+
+def email_hold(req: Any, name: str, args: Dict[str, Any], ordinary: tuple[str, str, str],
+               recips: list) -> tuple[str, str, str]:
+    """An email send's decision: never allowed. What the other rules refuse stays refused (prepared work's own hold
+    is a refusal that keeps the call for its card); everything else waits for his press of Send ("defer", "send")."""
+    from . import sendpress
+    decision, reason, kind = ordinary
+    if decision == "deny":
+        return decision, reason, kind
+    status = getattr(req, "status", None) or {}
+    if "prepare" in status or status.get("feed_source"):
+        # Work with no card of its own to hold a call on (never reached: prepared work holds every write).
+        return "deny", sendpress.REFUSED, "send"
+    if decision == "defer":
+        return "defer", reason, "send"          # already held (a key in it is shown masked): asked as a send
+    who = ", ".join(recips) or "(no recipient in the call)"
+    return "defer", f"Ask {_OWNER_FIRST} before sending this email to {who}. {sendpress.BUTTON_ONLY}", "send"
 
 
 def approved_call(req: Any, name: str, args: Dict[str, Any], manager: Any,
@@ -776,6 +815,10 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
         # its own declaration (hosttools.OWN_READ_ONLY_TOOLS), is never held, for anyone, in any chat.
         if name in hosttools.OWN_READ_ONLY_TOOLS:
             return "allow", "", ""
+        if name in hosttools.OWN_BOOKKEEPING_TOOLS:
+            # Its own follow-up timers: never held, never a card. Which follow-ups a request may change is the
+            # tool's own check (hosttools.cancel_followup: another task's only on his own request; refused, not asked).
+            return "allow", "", ""
         return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
                             owner_handle=owner_handle)
     mine = owner_task(req, manager, from_owner)
@@ -786,6 +829,12 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
             and reads_never_ask(req, name, manager, from_owner)):
         # Held only because its server marks the tool destructive, and its own name and arguments read: the
         # owner's own request (in a group too) or a read inside the requester's roles runs (reads never ask).
+        return "allow", "", ""
+    if verdict.held and verdict.kind == "marked" and callclass.is_draft_save(name, args) \
+            and owner_own(req, manager, from_owner):
+        # Saving an email draft sends nothing and deleting the draft undoes it: in a task he started himself a
+        # server's destructive mark never holds it (2026-12-18: "[it] should have drafting permissions"). In
+        # proactive work, schedules, follow-ups, goals and anyone else's request it stays held for his Draft tap.
         return "allow", "", ""
     refused = set((getattr(req, "status", None) or {}).get("refused_tools") or [])
     if name in refused and not verdict.read:

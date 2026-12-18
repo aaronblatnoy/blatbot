@@ -411,8 +411,14 @@ class ToolBox:
         return self._schemas.get(name, {"description": "", "schema": {}})
 
     async def call(self, name: str, args: Dict[str, Any], google_retry: bool = True) -> Any:
-        from . import artifactguard
+        from . import artifactguard, sendpress
         req = self._request
+        # Every call this engine carries out, in a run or after his yes (perform): an email only on an unused press of
+        # Send for exactly this call on its request, used up here (gate/sendpress.py). With no request, none.
+        refused = sendpress.guard(self._manager, req if req is not None else sendpress.carried(), name, args or {},
+                                  by="jev")
+        if refused:
+            raise RuntimeError(refused)
         cwd = getattr(getattr(self._manager, "executor", None), "cwd", "")
         artifactguard.bind(req, cwd)
         why = artifactguard.refusal(req, self._manager, name, args)
@@ -1254,8 +1260,11 @@ class JevAgent:
                         # The gateway delivers the answer; a send to the requester would duplicate it.
                         logger.info("jev agent: refusing %s to the requester; finishing with findings", choice)
                         break
-                    if is_outbound_message(choice, args) and (choice == hosttools.IMESSAGE_SEND_TOOL
-                                                              or _holds_send(req, args, self.protected)):
+                    from . import sendpress as _sendpress
+                    if (is_outbound_message(choice, args) and (choice == hosttools.IMESSAGE_SEND_TOOL
+                                                               or _holds_send(req, args, self.protected))) \
+                            or _sendpress.is_email_call(choice, args, self.manager, req):
+                        # An email always waits for his press of Send on its card, whatever the send settings.
                         # Words to anyone but the owner are shown to him exactly, and wait for his yes.
                         who = ", ".join(recipients_of(args)) or "(no recipient named in the call)"
                         st = self._status(False, "confirmation required", steps, judge, prose, started)
@@ -1804,6 +1813,9 @@ def is_destructive(name: str, args: Dict[str, Any]) -> bool:
     if short == "mac_files_write":
         # Nothing it does is lost: delete moves to the Trash, a write over a file moves the old one there
         # first, and a move or copy never replaces anything (macctl.py). The owner's own ask runs it at once.
+        return False
+    if name in hosttools.OWN_BOOKKEEPING_TOOLS:
+        # Cancelling one of its own follow-up timers is its own bookkeeping, never a delete held for his yes.
         return False
     if _DESTRUCTIVE_RE.search(short):
         return True

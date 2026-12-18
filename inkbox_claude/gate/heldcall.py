@@ -141,18 +141,73 @@ def arg_lines(args: Dict[str, Any]) -> List[str]:
             if k not in _HIDDEN_ARGS and v not in (None, "", [], {})]
 
 
+# -- the assistant's own tools -------------------------------------------------------------------------------------
+# The owner, 2026-12-18, about the card for a held cancel of the assistant's own follow-up (its header "...: cancel
+# followup", its list "Cancel followup on the server" and "id: 134", its buttons Delete / Edit / Skip / More):
+# "wtf." and "why are my only options delete edit skip hide". An own tool is named by its own verb and object in plain
+# words, and a follow-up by what it is: its note and when it is due.
+
+_PLAIN_WORDS = {"followup": "follow-up", "followups": "follow-ups", "imessage": "iMessage", "sms": "text",
+                "pr": "pull request", "prs": "pull requests"}
+_OWN_NAME_WORDS = {"inkbox", "host"}
+
+
+def own_action(short: str) -> str:
+    """An own tool's verb and object in plain words, as a button ("Cancel follow-up")."""
+    from . import cardtemplates
+    verb, obj = cardtemplates.action_and_object(f"mcp__host__{short}")
+    words = [_PLAIN_WORDS.get(w.lower(), w) for w in str(obj or "").split() if w.lower() not in _OWN_NAME_WORDS]
+    made = " ".join([verb] + words).strip()
+    return made[:1].upper() + made[1:] if made else ""
+
+
+def _followup(tool: str, args: Dict[str, Any], store: Any) -> Dict[str, Any]:
+    """A follow-up the assistant set itself: its note and when it is due, never its id or "on the server"."""
+    from . import hosttools, ownertext
+    short = tool.rsplit("__", 1)[-1]
+    row: Dict[str, Any] = {}
+    if short == "set_followup":
+        row = {"note": args.get("note")}
+        try:
+            row["due_at"] = hosttools._followup_due(args)
+        except Exception:  # noqa: BLE001 - a time it would refuse: shown as given
+            row["when"] = args.get("when") or (f"in {args.get('in_minutes')} minutes" if args.get("in_minutes") else "")
+    elif store is not None and hasattr(store, "get_followup"):
+        try:
+            row = dict(store.get_followup(int(args.get("id"))) or {})
+        except Exception:  # noqa: BLE001
+            row = {}
+    lines = []
+    note = ownertext.one_line(str(row.get("note") or "")).strip()
+    lines.append(f"Follow-up: {note}" if note else "Follow-up: no longer pending")
+    if row.get("due_at"):
+        lines.append("Due: " + hosttools.followup_time(float(row["due_at"])))
+    elif row.get("when"):
+        lines.append(f"Due: {row['when']}")
+    action = own_action(short)
+    return {"kind": "followup", "action": action[:1].lower() + action[1:], "lines": lines, "button": action}
+
+
 # -- the card -----------------------------------------------------------------------------------------------------
 
-def describe(tool: str, args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """{"kind": "script" | "tool", "action" (the header's action), "lines" (the body), "button"}."""
+def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None) -> Dict[str, Any]:
+    """{"kind": "script" | "followup" | "tool", "action" (the header's action), "lines" (the body), "button"}.
+    `store` lets an own follow-up be said by what it is."""
     args = args or {}
     if is_script(tool, args):
         return {"kind": "script", "action": "run 1 cloud script", "lines": script_lines(args),
                 "button": SCRIPT_ACTION}
+    from . import hosttools
+    if tool in hosttools.OWN_FOLLOWUP_TOOLS:
+        return _followup(tool, args, store)
     from . import cardtemplates
     title = title_of(tool)
     verb, obj = cardtemplates.action_and_object(tool)
     action = " ".join(x for x in (verb.lower(), obj) if x)
+    if hosttools.own_tool(tool):
+        named = own_action(tool.rsplit("__", 1)[-1])
+        return {"kind": "tool", "action": named[:1].lower() + named[1:], "lines": [named] + arg_lines(args),
+                "button": named}
     return {"kind": "tool", "action": action, "lines": [title] + arg_lines(args), "button": ""}
 
 
@@ -182,20 +237,20 @@ def task_title(req: Any) -> str:
     return wording.work_name(summary, 8) if summary.strip() else ""
 
 
-def header(req: Any, tool: str, args: Optional[Dict[str, Any]]) -> str:
+def header(req: Any, tool: str, args: Optional[Dict[str, Any]], store: Any = None) -> str:
     """"<task title>: <the action asked>", held to the header rule (cardrules)."""
     from . import cardrules
-    d = describe(tool, args)
+    d = describe(tool, args, store)
     room = cardrules.HEADER_MAX_WORDS - len(d["action"].split())
     title = " ".join(cardrules._fit_words(task_title(req).split(), max(2, room)))
     made = f"{title}: {d['action']}" if title else d["action"][:1].upper() + d["action"][1:]
     return cardrules.fixed_header(made, summary=title, outcome=d["action"], kind="held", where="held call")
 
 
-def body(req: Any, tool: str, args: Optional[Dict[str, Any]], why: str = "") -> str:
+def body(req: Any, tool: str, args: Optional[Dict[str, Any]], why: str = "", store: Any = None) -> str:
     """The card's list (one item per line), then Then:, then at most one why line."""
     from . import askcard, ownertext
-    d = describe(tool, args)
+    d = describe(tool, args, store)
     lines = list(d["lines"])
     then = then_line(req)
     if then:
@@ -208,10 +263,13 @@ def body(req: Any, tool: str, args: Optional[Dict[str, Any]], why: str = "") -> 
 
 
 def whole_text(tool: str, args: Optional[Dict[str, Any]]) -> str:
-    """What More shows: the whole script, or every argument whole."""
+    """What More shows: the whole script, or every argument whole (an own follow-up: nothing more than its card)."""
     args = args or {}
     if is_script(tool, args):
         return str(args.get("code") or "").strip()
+    from . import hosttools
+    if tool in hosttools.OWN_FOLLOWUP_TOOLS:
+        return ""
     return "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, indent=1)}"
                      for k, v in args.items() if k not in _HIDDEN_ARGS)
 

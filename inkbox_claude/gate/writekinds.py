@@ -48,8 +48,18 @@ TAPS = "card_taps"                 # request status: every tap on any card, with
 DATA_PREFIX = "w_"                 # callback data of a second action button: ask:<id>:w_<kind>
 
 
+# The assistant's own tools (mcp__host__, mcp__inkbox__) are named on a button by their own verb and object in plain
+# words ("Cancel follow-up"), never by a write kind a word in their name happens to match ("Delete" for a cancel):
+# their kind is OWN_PREFIX + the tool's short name, and its label is said by the describer (heldcall.own_action).
+OWN_PREFIX = "own:"
+
+
 def label(kind: str) -> str:
-    return LABELS.get(str(kind or ""), "")
+    kind = str(kind or "")
+    if kind.startswith(OWN_PREFIX):
+        from . import heldcall
+        return heldcall.own_action(kind[len(OWN_PREFIX):])
+    return LABELS.get(kind, "")
 
 
 def is_soft(kind: str) -> bool:
@@ -126,6 +136,11 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     own = readycard.option_of_call(tool, args, kind)
     if own:
         return own
+    from . import hosttools
+    if hosttools.own_tool(tool) and (_DELETE_RE.search(short) or _PAY_RE.search(short)):
+        # One of the assistant's own tools whose name only shares a word with a delete or a payment ("cancel" in
+        # cancel_followup): its own verb and object ("Cancel follow-up"), never "Delete".
+        return OWN_PREFIX + short
     if short == "manage_event" and str(args.get("action") or "").lower() in ("delete", "cancel"):
         return "delete"
     if _DELETE_RE.search(short):

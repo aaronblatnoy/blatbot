@@ -14,6 +14,7 @@ from inkbox_claude import telegram
 from inkbox_claude.gate import askcard, ownertext, permhook, prepare, settings
 from inkbox_claude.gate.manager import GateSessionManager
 from tests.test_prepare import ARGS, WRITE, check, make_request, manager, park  # noqa: F401
+from tests.test_prepare import pressed_send  # noqa: E402
 
 OWNER_TG = '700100'
 STRANGER_TG = '700999'
@@ -371,9 +372,16 @@ def test_tap_on_a_card_replaced_by_a_revision_does_nothing(cards):
     cards.caller.perform.assert_not_awaited()
 
 
-def test_typed_yes_also_settles_the_card(cards):
+def test_typed_yes_on_an_email_sends_nothing_and_a_press_settles_the_card(cards):
+    # An email goes out only on his press of Send on its card (gate/sendpress.py): a typed yes leaves the card as
+    # it is, sends nothing and shows the card again; his press then settles it as before.
     req, body = parked_card(cards)
-    asyncio.run(cards.decide_request(req.id, 'yes', actor='Robin', source='imessage'))
+    asks = cards.send_to_approver.await_count
+    out = asyncio.run(cards.decide_request(req.id, 'yes', actor='Robin', source='imessage'))
+    assert not out['ok'] and cards.store.get_request(req.id).state == 'pending'
+    assert not cards.calls['edits'] and cards.send_to_approver.await_count == asks + 1
+    cards.caller.perform.assert_not_awaited()
+    asyncio.run(cards.decide_request(req.id, 'yes', actor='Robin', source=pressed_send(cards, req)))
     assert cards.calls['edits'] and cards.calls['edits'][0][2].endswith('Approved.')
 
 

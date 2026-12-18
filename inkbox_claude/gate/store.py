@@ -1358,6 +1358,17 @@ class Store:
                 except Exception:
                     pass
                 logging.getLogger(__name__).warning("[gate] wait storage unavailable: %s", exc)
+            # Presses of Send on an email's card (gate/sendpress.py): with no table, no email goes out.
+            try:
+                from . import sendpress as _sendpress
+                self._db.executescript(_sendpress.SCHEMA_PG if self._is_pg else _sendpress.SCHEMA)
+                self._db.commit()
+            except Exception as exc:
+                try:
+                    self._db.rollback()
+                except Exception:
+                    pass
+                logging.getLogger(__name__).warning("[gate] send press storage unavailable: %s", exc)
             n_tasks = self._db.execute("SELECT COUNT(*) AS n FROM tasks").fetchone()["n"]
             n_fts = self._db.execute("SELECT COUNT(*) AS n FROM task_fts").fetchone()["n"]
         if n_fts < n_tasks:
@@ -5059,6 +5070,86 @@ class Store:
         if changed:
             self.notify_change("request", int(rid))
         return changed
+
+    # -- presses of Send on an email's card (gate/sendpress.py) ------------------------------------------------
+
+    def record_send_press(self, request_id: int, *, surface: str, button: str, tool: str, fingerprint: str,
+                          call_json: str) -> int:
+        """The owner pressed a button on a card: kept with the exact call the card showed. `surface` is required and
+        only a button surface is accepted (a typed answer, a rule or any other path cannot write a press)."""
+        from .sendpress import BUTTON_SURFACES
+        if surface not in BUTTON_SURFACES:
+            raise ValueError(f"a press is written only by a button, not by {surface!r}")
+        if not str(button or "").strip() or not str(fingerprint or "").strip():
+            raise ValueError("a press needs its button and the call it was for")
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO send_presses(request_id,button,surface,pressed_at,tool,fingerprint,call_json) "
+                "VALUES(?,?,?,?,?,?,?)" + (" RETURNING id" if self._is_pg else ""),
+                (int(request_id), str(button), str(surface), time.time(), str(tool or ""), str(fingerprint),
+                 str(call_json or "")))
+            pid = int(cur.fetchone()["id"]) if self._is_pg else int(cur.lastrowid)
+            self._db.commit()
+        return pid
+
+    def open_send_press(self, request_id: int, fingerprint: str, *, max_age_s: float) -> Optional[Dict[str, Any]]:
+        """The oldest unused press for exactly this call on this request, younger than max_age_s, or None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM send_presses WHERE request_id=? AND fingerprint=? AND used_at IS NULL "
+                "AND pressed_at>=? ORDER BY id LIMIT 1",
+                (int(request_id), str(fingerprint), time.time() - float(max_age_s))).fetchone()
+        return dict(row) if row else None
+
+    def use_send_press(self, request_id: int, fingerprint: str, *, by: str,
+                       max_age_s: float) -> Optional[Dict[str, Any]]:
+        """Find and use up one unused, fresh press for exactly this call, in one transaction: one press, one send."""
+        at = time.time()
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute(
+                    "SELECT * FROM send_presses WHERE request_id=? AND fingerprint=? AND used_at IS NULL "
+                    "AND pressed_at>=? ORDER BY id LIMIT 1",
+                    (int(request_id), str(fingerprint), at - float(max_age_s))).fetchone()
+                if not row:
+                    self._db.rollback()
+                    return None
+                cur = self._db.execute("UPDATE send_presses SET used_at=?, used_by=? WHERE id=? AND used_at IS NULL",
+                                       (at, str(by or ""), int(row["id"])))
+                if cur.rowcount != 1:
+                    self._db.rollback()
+                    return None
+                self._db.commit()
+            except Exception:
+                try:
+                    self._db.rollback()
+                except Exception:
+                    pass
+                raise
+        return {**dict(row), "used_at": at, "used_by": str(by or "")}
+
+    def pass_send_press(self, request_id: int, *, within_s: float) -> bool:
+        """A press used in the last within_s lets its one message past the gateway's own hold, once."""
+        at = time.time()
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id FROM send_presses WHERE request_id=? AND used_at IS NOT NULL AND used_at>=? "
+                "AND passed_at IS NULL ORDER BY used_at DESC LIMIT 1", (int(request_id), at - float(within_s))).fetchone()
+            if not row:
+                return False
+            cur = self._db.execute("UPDATE send_presses SET passed_at=? WHERE id=? AND passed_at IS NULL",
+                                   (at, int(row["id"])))
+            self._db.commit()
+            return cur.rowcount == 1
+
+    def send_presses(self, request_id: int) -> List[Dict[str, Any]]:
+        """Every press on a request, oldest first. Kept, never deleted."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM send_presses WHERE request_id=? ORDER BY id",
+                                    (int(request_id),)).fetchall()
+        return [dict(r) for r in rows]
 
     def claim_for_draft(self, rid: int) -> bool:
         """"Put it in my drafts" claims a pending held email before the draft is made, so a yes

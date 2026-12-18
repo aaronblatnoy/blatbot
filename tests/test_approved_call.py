@@ -16,7 +16,10 @@ from inkbox_claude.gate import approvedcall, permhook, proofreview, settings
 from test_proof_review import OWNER, env, press, the_item  # noqa: F401
 from test_proof_review_inbox import blatbot_task, queued, reach, requests_on, send  # noqa: F401
 
-TOOL = "mcp__testmail__send_email"
+# A message on a chat connection: an email is never released by an Approve on a proof (only by his press of Send on
+# its own card, gate/sendpress.py; test_an_approve_never_releases_an_email below).
+TOOL = "mcp__testchat__send_message"
+EMAIL_TOOL = "mcp__testmail__send_email"
 ARGS = {"to": ["buyer@example.test"], "subject": "Checkout follow-up", "body": "Hello,\n\nthe page is live.",
         "send_at": "2026-12-15T08:00:00-05:00"}
 ACTION = "send the drafted follow-up"
@@ -61,7 +64,7 @@ def test_approve_lets_the_declared_send_through_with_no_second_card(env, queued)
     used = env.m.store.get_request(req.id).status["approved_call"]
     assert used["used_at"] and used["send_pass"] is True
     shown = api._request_model(env.m.store.get_request(req.id))["approved_by"]
-    assert shown["proof"] == the_item(env)["id"] and shown["tool"] == "send_email" and shown["used_at"]
+    assert shown["proof"] == the_item(env)["id"] and shown["tool"] == "send_message" and shown["used_at"]
     assert shown["to"] == ["buyer@example.test"]
 
 
@@ -127,6 +130,20 @@ def test_the_yes_is_used_once_and_never_by_a_second_run(env, queued):
                                         state="approved", task_id=task_id)
     env.m.store.set_state(second.id, "running", status={})
     assert decide(env, second)[0] == "defer"               # a second run never has it
+
+
+def test_an_approve_never_releases_an_email(env, queued):
+    task, req = blatbot_task(env)
+    send(env, on_approve={"action": ACTION, "call": {"tool": EMAIL_TOOL, "args": ARGS}},
+         **{"from": {"request_id": req.id}})
+    assert press(env, "Approve") == "approved"
+    from unittest.mock import AsyncMock
+    env.m.execute = AsyncMock()
+    assert reach(env, queued[0]) == "done"
+    new = requests_on(env, task)[-1]
+    env.m.store.set_state(new.id, "running", status=env.m.store.get_request(new.id).status)
+    decision, _reason, kind = decide(env, env.m.store.get_request(new.id), name=EMAIL_TOOL)
+    assert (decision, kind) == ("defer", "send")
 
 
 def test_the_yes_ends_with_its_request(env, queued):

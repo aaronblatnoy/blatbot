@@ -47,6 +47,8 @@ from . import steplimit
 from . import secretsend
 from . import googleaccounts
 from . import permhook
+from . import callclass
+from . import sendpress
 from . import groupask
 from . import workactions
 from .. import imagememory
@@ -1004,6 +1006,10 @@ class Executor:
             # them through the hook so they can be held and shown to him first.
             from .jevagent import is_outbound_message as _out
             allowed = [t for t in allowed if not _out(t, {}) and t not in hosttools.OWN_CHANGES_ASKED_WITH_SENDS]
+        if not native_defer:
+            # An email is never pre-approved, whatever the send settings: every one goes through the check below,
+            # which lets it run only on his press of Send (gate/sendpress.py).
+            allowed = [t for t in allowed if not callclass.email_send_tool(t)]
 
         def _allowed(tool_name: str, input_data: Any) -> PermissionResultAllow:
             # A Google connection's call goes out with its one account, whatever was passed (gate/googleaccounts.py).
@@ -1058,6 +1064,21 @@ class Executor:
                         f"Call request_access with access [\"{scope}\"] and one sentence saying why. "
                         "Then stop and say you are waiting. Do not try another route to the same data."))
                 return PermissionResultDeny(message=f"{tool_name} is outside this task's scope; do not retry it.")
+            if sendpress.is_email_call(tool_name, input_data or {}, self.manager, req):
+                # An email: only on an unused press of Send for exactly this call (used up here); otherwise it is
+                # held and shown on its card, whatever the send settings, the schedule or who asked.
+                if not sendpress.guard(self.manager, req, tool_name, input_data or {}, by="claude run"):
+                    from .jevagent import recipients_of as _recips0
+                    runguard.record_sent(f"{tool_name.split('__')[-1]} to "
+                                         f"{', '.join(_recips0(input_data or {})) or 'unknown'}", req.id)
+                    return _allowed(tool_name, input_data)
+                from .jevagent import recipients_of as _recips0
+                who = ", ".join(_recips0(input_data or {})) or "(no recipient in the call)"
+                held_send = {"tool": tool_name, "args": dict(input_data or {}), "to": who}
+                return PermissionResultDeny(message=(
+                    f"Held: this email to {who} goes out only when {_OWNER_FIRST} presses Send on its card. Do not "
+                    "try another tool or another route to send it. Put the whole email in your final status, exactly "
+                    "as you would send it: every recipient, every cc, the subject, and the full text, then stop."))
             if tool_name == "mcp__host__claude_session_send" and not owner_asked:
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=f"Only {_OWNER_FIRST}, as the verified commander, can pass messages into his Claude Code sessions.")
@@ -1193,6 +1214,12 @@ class Executor:
                     decision = "allow" if decision_record.get("allow") else "deny"
                     reason = "" if decision == "allow" else (decision_record.get("reason") or
                         f"{_OWNER_FIRST} said no to this. Finish with what you have, or say plainly what could not be done.")
+                    if decision == "allow":
+                        # The held call carried out after his yes: an email only on an unused press of Send for
+                        # exactly this call, used up here (gate/sendpress.py).
+                        refused = sendpress.guard(self.manager, req, name, args, by="claude run")
+                        if refused:
+                            decision, reason = "deny", refused
                     if decision == "deny":
                         denied_steps.append({"tool": name, "args": dict(args), "ok": False,
                                              "denied": f"{_OWNER_FIRST} refused"})
@@ -1210,6 +1237,12 @@ class Executor:
                     from . import carry
                     if not await carry.confirm(self.manager, req, name, args):
                         decision, reason, kind = "defer", carry.HOLD_REASON, "destructive"
+                if decision == "allow" and sendpress.is_email_call(name, args, self.manager, req):
+                    # Every call carried out: an email runs only on an unused press of Send for exactly this call
+                    # (the permission step never allows one; this holds if a future rule ever did).
+                    refused = sendpress.guard(self.manager, req, name, args, by="claude run")
+                    if refused:
+                        decision, reason, kind = "defer", sendpress.HOLD_REASON, "send"
                 if decision == "defer" and native_holds:
                     # One held step at a time: a second call held in the same turn would become a
                     # second card that replaces the first.

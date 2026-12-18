@@ -447,9 +447,19 @@ def cancel_followup(args: Dict[str, Any], manager: Any, request: Any) -> str:
                 or not request.scopes or not getattr(manager.store, "followups_available", True)):
             return "Follow-up timers are unavailable for this run."
         task_id = manager.store.task_id_for_request(request.id)
-        row = manager.store.cancel_followup(int(args.get("id")), task_id)
+        fid = int(args.get("id"))
+        # The request's own task's follow-ups, for anyone; any of them on the owner's own request (one of his
+        # requests cancelling the timer an earlier one of his set). Anyone else's request touching another task's
+        # follow-up is refused, never asked.
+        from .permhook import owner_own
+        mine = owner_own(request, manager, False)
+        row = manager.store.cancel_followup(fid, None if mine else task_id)
         if row is None:
+            other = manager.store.get_followup(fid) if not mine and hasattr(manager.store, "get_followup") else None
+            if other is not None and other.get("status") == "pending":
+                return "Refused: that follow-up belongs to another task. Leave it as it is."
             return "No pending follow-up with that id on this task."
+        task_id = int(row.get("task_id") or task_id or 0) or task_id
         manager.store.task_event(task_id, "note", f"Follow-up #{row['id']} cancelled: {row['note']}",
                                  chat_id=request.chat_id, request_id=request.id)
         return f"Follow-up #{row['id']} cancelled."
@@ -1973,6 +1983,11 @@ OWN_READ_ONLY_TOOLS = frozenset({
     "mcp__inkbox__inkbox_get_imessage_conversation", "mcp__inkbox__inkbox_list_imessage_conversations",
     "mcp__inkbox__inkbox_get_whatsapp_conversation", "mcp__inkbox__inkbox_list_whatsapp_conversations",
 })
+# The assistant's own bookkeeping: setting, changing or cancelling its own follow-up timers. Never held for anyone's
+# yes and never a card (permhook.decide_step, jevagent.is_destructive); which follow-ups a request may touch is the
+# tools' own check (cancel_followup: another task's only on the owner's own request, refused otherwise).
+OWN_FOLLOWUP_TOOLS = frozenset({"mcp__host__set_followup", "mcp__host__cancel_followup"})
+OWN_BOOKKEEPING_TOOLS = OWN_FOLLOWUP_TOOLS
 # Tools that deliver a message to someone: the only own tools jevagent.is_outbound_message calls a send.
 OWN_SEND_TOOLS = frozenset({
     "mcp__host__send_message", "mcp__host__telegram_send", "mcp__host__imessage_send", "mcp__host__react_message",
