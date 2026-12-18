@@ -125,12 +125,27 @@ ROLE_KEY = "role:"          # one per role the reader holds now (a group chat: e
                             # text shared with that role reads by it (text_readable)
 CACHE_S = 60.0
 
-_MSG = re.compile(r"msg-(\d{1,11})")
+# A stored message's episode: msg-<row id>, or (written since episodes point to their words, gate/pointers.py)
+# msg-<row id>-<8 hex>, the hex naming the chat, kind and words, so two writes of one row never share a name.
+_MSG = re.compile(r"msg-(\d{1,11})(?:-[0-9a-f]{8})?")
 _TG = re.compile(r"tgacct-(-?\d+)-\d+-\d+")
 _MAIL = re.compile(r"gmail-([0-9a-f]{16})-.+")
 _WA = re.compile(r"wa-([0-9a-f]{12})-\d+-\d+")
 _NOTE = re.compile(r"granola-([A-Za-z0-9_-]{4,80})")
 _TEXT = re.compile(r"text-(\d{1,12})")
+
+
+def msg_id(name: Any) -> Optional[int]:
+    """The stored message row a msg- episode name points to (either form), or None."""
+    m = _MSG.fullmatch(str(name or ""))
+    return int(m.group(1)) if m else None
+
+
+def episode_key(name: Any) -> str:
+    """The name an episode is known by for the owner's overrides and the row it reads from: msg-<id> for either form
+    of a message episode, the name itself for every other kind."""
+    mid = msg_id(name)
+    return f"msg-{mid}" if mid is not None else str(name or "")
 
 
 def known(team: Any) -> bool:

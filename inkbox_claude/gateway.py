@@ -1039,6 +1039,10 @@ class InkboxGateway:
         await self._catch_up_a2a_tasks()
         if telegram.poll_enabled():
             self._tg_poller = asyncio.create_task(self._telegram_poll(), name="telegram-poll")
+        from .gate import pointers as _pointers
+        # An episode whose words live elsewhere is read from there on this loop (gate/pointers.py), so a read from a
+        # console or tool thread shares the readers' locks; the WhatsApp history is read with this identity.
+        _pointers.bind(asyncio.get_running_loop(), lambda: self._identity)
         from . import accountledger as _acct
         if _acct.enabled():
             # The owner's own Telegram chats with the team, into this instance's memory graph.

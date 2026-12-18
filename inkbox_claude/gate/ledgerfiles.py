@@ -384,7 +384,7 @@ def _narrow(idx: Dict[str, Any], manager: Any, chat: str, episode: str) -> Dict[
     store = getattr(manager, "store", None)
     if episode:
         from . import episodes
-        ep = episodes.get(store, episode) if store is not None else None
+        ep = episodes.get(store, episode, opened=False) if store is not None else None
         keep = {f["stored_name"] for f in episodes.files_of(ep, idx)} if ep else set()
         idx = {k: v for k, v in idx.items() if k in keep}
     if chat:

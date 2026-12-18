@@ -442,8 +442,8 @@ def _own_prefix() -> str:
 
 
 def _msg_id(name: str) -> Optional[int]:
-    m = re.fullmatch(r"msg-(\d{1,11})", str(name or ""))
-    return int(m.group(1)) if m else None
+    from .brainaccess import msg_id
+    return msg_id(name)
 
 
 def _messages(store: Any, ids: List[int]) -> Dict[int, Dict[str, Any]]:

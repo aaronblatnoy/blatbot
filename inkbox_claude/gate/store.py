@@ -2616,6 +2616,13 @@ class Store:
         # A pasted key (a connection's API key, a token) is never kept in history or memory.
         from ..logredact import mask_credentials
         text = mask_credentials(text)
+        stored = text
+        if kind == "system" and graphmem.enabled():
+            # A finished run's line keeps its outcome, its summary and a pointer to the run; the whole result stays in
+            # the run's own record (gate/pointers.py). The graph still learns from the whole line once.
+            from . import pointers
+            if pointers.RUN_NOTE.match(text) and pointers.on():
+                stored = pointers.run_note(text)
         with self._lock:
             route = self._db.execute("SELECT meta_json FROM threads WHERE chat_id=?", (chat_id,)).fetchone()
             meta = json.loads(route['meta_json'] or '{}') if route else {}
@@ -2626,7 +2633,7 @@ class Store:
             cur = self._db.execute(
                 "INSERT INTO messages(chat_id,kind,mode,text,created_at,reply_to,role,schedule_id,context_json) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
-                (chat_id, kind, mode, text, time.time(), reply_to, role, schedule_id, json.dumps(context)),
+                (chat_id, kind, mode, stored, time.time(), reply_to, role, schedule_id, json.dumps(context)),
             )
             self._db.commit()
             message_id = int(cur.lastrowid)

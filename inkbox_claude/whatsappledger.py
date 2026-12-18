@@ -337,6 +337,8 @@ async def sweep(reader: Reader, state: Dict[str, Any], *, store: Any = None,
     state["access"] = access
     graphmem.brainaccess.clear_cache()
     budget = MAX_EPISODES_PER_SWEEP
+    from .gate import pointers
+    pointing = pointers.on()
     for conv in convs:
         if budget <= 0:
             break
@@ -360,6 +362,14 @@ async def sweep(reader: Reader, state: Dict[str, Any], *, store: Any = None,
             continue
         counts["chats"] += 1
         title, chat_id = access[key]["title"], access[key]["chat"]
+        if chat_id and pointing:
+            # Episodes point to their words (gate/pointers.py): this chat's messages are stored row by row, each its own
+            # episode (whatsapp.py), so a day's transcript of them would be a second copy. Passed over, cursor moved.
+            last_at = max(r["at"] for r in rows)
+            prev = set(cur.get("ids") or []) if float(cur.get("at") or 0) == last_at else set()
+            state["cursors"][conv["id"]] = {"at": last_at, "ids": sorted(prev | {r["id"] for r in rows if r["at"] == last_at})}
+            counts["skipped"] = counts.get("skipped", 0) + len(rows)
+            continue
         if conv.get("is_group"):
             for r in rows:
                 if r.get("direction") == "inbound":

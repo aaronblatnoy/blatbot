@@ -118,9 +118,12 @@ def parse_ref(ref: Any) -> Tuple[str, str]:
     anything else. Graph episode names (msg-12, tgacct-..., gmail-..., text-3) are taken too, so a run can pass what a
     fact named."""
     r = str(ref or "").strip()
-    m = _MSG_REF.fullmatch(r) or re.fullmatch(r"msg-(\d{1,11})", r)
+    m = _MSG_REF.fullmatch(r)
     if m:
         return "msg", m.group(1)
+    if brainaccess.msg_id(r) is not None:
+        # Either form of a message's graph name (msg-12, msg-12-<hex>): the row it reads from.
+        return ("msg", str(brainaccess.msg_id(r))) if r == brainaccess.episode_key(r) else ("msgname", r)
     m = _TEXT_REF.fullmatch(r) or re.fullmatch(r"text-(\d{1,12})", r)
     if m:
         return "text", m.group(1)
@@ -614,8 +617,48 @@ def _mail_name(value: str) -> str:
     return m.group(1).strip() if m else v
 
 
-def from_graph(row: Dict[str, Any], store: Any = None) -> Optional[Dict[str, Any]]:
-    """One ledger episode (a Telegram transcript or an email) as an episode, or None for another kind."""
+def from_graph(row: Dict[str, Any], store: Any = None, opened: bool = False) -> Optional[Dict[str, Any]]:
+    """One ledger episode (a Telegram transcript, a WhatsApp day or an email) as an episode, or None for another kind.
+
+    A pointer episode (gate/pointers.py: the graph keeps a line and where its words live) shows its line in a list; opened
+    (one episode read whole), its words are read at its holder and it reads exactly as one whose words the graph kept.
+    When the holder no longer has it, it says so in plain words, with its line. An episode written before (no holder)
+    reads from its own words, as always."""
+    from . import pointers
+    holder = pointers.holder_of(row)
+    if holder is None:
+        return _from_graph_words(row, store)
+    name = str(row.get("name") or "")
+    line = unmark(row.get("content"))
+    if opened:
+        state, words_ = pointers.open_content(name, holder, line, store)
+        if state == pointers.OK:
+            ep = _from_graph_words(dict(row, content=words_), store)
+            if ep is not None:
+                ep["_line"] = line
+            return ep
+    else:
+        state = ""
+    ep = _from_graph_words(dict(row, content=line), store)
+    if ep is None:
+        return None
+    rest = [ln.strip() for ln in line.split("\n")[1:] if ln.strip()]
+    if ep.get("kind") in ("telegram", "whatsapp"):
+        ep["messages"] = []
+        summary = rest[0] if rest else ""
+    else:
+        summary = ""
+    if not ep.get("withheld"):
+        ep["line"] = ep.get("subject") or summary or ep.get("line") or first_line(line)
+        ep["text"] = (pointers.missing_words(str(holder.get("kind") or ""), state) + "\n\n" + line) if opened else line
+    if opened:
+        ep["gone"] = state == pointers.GONE
+        ep["unread"] = state == pointers.UNAVAILABLE
+    ep["_line"] = line
+    return ep
+
+
+def _from_graph_words(row: Dict[str, Any], store: Any = None) -> Optional[Dict[str, Any]]:
     from . import cleantext
     name = str(row.get("name") or "")
     content = unmark(row.get("content"))
@@ -982,7 +1025,7 @@ def by_meaning(store: Any, q: str, *, groups: Any = None, limit: int = 20) -> Li
             for name in _graph().fact_episode_names(str(f.get("uuid") or "")):
                 if name not in seen:
                     seen.append(name)
-    return [ep for ep in (get(store, n, groups=groups) for n in seen[: limit * 2]) if ep][:limit]
+    return [ep for ep in (get(store, n, groups=groups, opened=False) for n in seen[: limit * 2]) if ep][:limit]
 
 
 def of_fact(store: Any, fact_id: str, *, groups: Any = None) -> List[Dict[str, Any]]:
@@ -990,40 +1033,119 @@ def of_fact(store: Any, fact_id: str, *, groups: Any = None) -> List[Dict[str, A
     if not graph_ready():
         return []
     names = _graph().fact_episode_names(str(fact_id or "")[:80])
-    eps = [ep for ep in (get(store, n, groups=groups, include_system=True) for n in names) if ep]
+    eps = [ep for ep in (get(store, n, groups=groups, include_system=True, opened=False) for n in names) if ep]
     return sorted(eps, key=lambda e: e["at"], reverse=True)
 
 
-def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True) -> Optional[Dict[str, Any]]:
-    """One episode by its handle or its graph name, or None (unknown, or not this reader's to read)."""
+def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True,
+        opened: bool = True) -> Optional[Dict[str, Any]]:
+    """One episode by its handle or its graph name, or None (unknown, or not this reader's to read). opened (the default:
+    one episode read whole): a pointer episode's words are read at its holder; False (a list of them): its line only."""
     kind, value = parse_ref(ref)
     ep: Optional[Dict[str, Any]] = None
-    if kind == "msg":
-        row = message_row(store, int(value)) if store is not None else None
-        if row and (include_system or row.get("kind") != "system") and not _chatter(row):
-            ep = from_message(row, Names(store))
+    if kind in ("msg", "msgname"):
+        mid = brainaccess.msg_id(value) if kind == "msgname" else int(value)
+        row = message_row(store, int(mid)) if store is not None and mid is not None else None
+        pointer = _message_pointer(value) if kind == "msgname" else None
+        if pointer is not None and row is not None and str(row.get("chat_id") or "") != str(pointer["holder"].get("chat") or ""):
+            row = None          # the row of that id now holds another chat's message: this one is no longer kept
+        if row is None and pointer is not None:
+            ep = _gone_message(pointer, int(mid), opened)
+        elif row and (include_system or row.get("kind") != "system") and not _chatter(row):
+            ep = from_message(_with_run_result(store, row) if opened else row, Names(store))
     elif kind == "note":
         from . import meetingnotes
         row = meetingnotes.get(store, value) if store is not None else None
         if row:
             ep = from_note(row, _note_shares(store, value) if groups is None else None)
+        else:
+            ep = _gone_kept("meeting", f"granola-{value}", note_ref(value), opened)
     elif kind == "text":
         row = store.get_text(int(value)) if _texts_on(store) else None
         if row:
             ep = from_text(row, _text_shares(store, value) if groups is None else None)
+        else:
+            ep = _gone_kept("text", text_name(value), text_ref(value), opened)
     elif kind in ("graph", "name") and graph_ready():
         mg = _graph()
         rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
         if rows:
-            ep = from_graph(rows[0], store)
+            ep = from_graph(rows[0], store, opened=opened)
     if ep is None or (groups is not None and not allowed(ep, groups)):
         return None
-    if ep.get("kind") == "message" and store is not None:
+    if ep.get("kind") == "message" and store is not None and not ep.get("gone"):
         from . import sentbrain
         sent = sentbrain.public_info(store, int(ep["graph"].split("-", 1)[1]))
         if sent:
             ep["sent"] = sent
+    if opened and (ep.get("gone") or ep.get("unread")) and not ep.get("withheld"):
+        # What was learned from it stays readable: shown with its line (render, and the console's own facts list).
+        ep["learned"] = [f.get("fact") for f in facts_of(ep, 12) if f.get("fact")]
     return ep
+
+
+def _message_pointer(name: str) -> Optional[Dict[str, Any]]:
+    """The graph's pointer episode of this name: its row, its holder and its line; None for one that keeps its words."""
+    from . import pointers
+    if not graph_ready():
+        return None
+    try:
+        rows = _graph().episodes_by_names([name])
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[episodes] a message's pointer could not be read: %s", type(exc).__name__)
+        return None
+    holder = pointers.holder_of(rows[0]) if rows else None
+    return {"row": rows[0], "holder": holder, "line": unmark(rows[0].get("content"))} if holder else None
+
+
+def _gone_message(pointer: Dict[str, Any], message_id: int, opened: bool) -> Dict[str, Any]:
+    """A stored message that is no longer kept: its line, in plain words, and what was learned from it."""
+    from . import pointers
+    holder, line, row = pointer["holder"], pointer["line"], pointer["row"]
+    role = str(holder.get("role") or "")
+    who = {"name": _assistant(), "role": "bot"} if role in ("assistant", "system") else {"name": UNKNOWN, "role": "person"}
+    group = " group chat " in f" {line} "
+    text = (pointers.missing_words("message", pointers.GONE) + "\n\n" + line) if opened else line
+    return {"id": msg_ref(message_id), "graph": f"msg-{int(message_id)}", "kind": "message", "who": who,
+            "where": {"label": "Group" if group else _assistant(), "channel": "", "chat": chat_ref(holder.get("chat")),
+                      "group": group},
+            "place": "", "at": _ts(row.get("at")), "text": WITHHELD if phi(line) else text,
+            "line": WITHHELD if phi(line) else first_line(line), "withheld": phi(line), "gone": True,
+            "_chat": str(holder.get("chat") or ""), "_graph_id": str(row.get("id") or ""), "_line": line}
+
+
+def _gone_kept(kind: str, name: str, ref: str, opened: bool) -> Optional[Dict[str, Any]]:
+    """A meeting note or a kept text whose row is no longer kept, when the graph keeps its pointer: its line, in plain
+    words. None when the graph has no pointer for it (an unknown handle stays unknown)."""
+    from . import pointers
+    pointer = _message_pointer(name)
+    if pointer is None:
+        return None
+    line = pointer["line"]
+    words_ = (pointers.missing_words("granola" if kind == "meeting" else "text", pointers.GONE) + "\n\n" + line) \
+        if opened else line
+    withheld = phi(line)
+    return {"id": ref, "graph": name, "kind": kind, "who": {"name": _owner(), "role": "owner"},
+            "where": {"label": "Granola" if kind == "meeting" else _assistant(), "channel": "granola" if kind == "meeting" else "",
+                      "chat": "", "group": False},
+            "place": "", "at": _ts(pointer["row"].get("at")), "subject": WITHHELD if withheld else first_line(line),
+            "text": WITHHELD if withheld else words_, "line": WITHHELD if withheld else first_line(line),
+            "withheld": withheld, "gone": True, "shared": [], "_chat": "", "_graph_id": str(pointer["row"].get("id") or ""),
+            "_line": line}
+
+
+def _with_run_result(store: Any, row: Dict[str, Any]) -> Dict[str, Any]:
+    """A finished run's line in its chat opens with the run's whole result, read from the run's own record, so it reads
+    as it always did (gate/pointers.run_note). Any other row, or a run whose result is no longer kept, as it is."""
+    from . import pointers
+    text = str(row.get("text") or "")
+    rid = pointers.run_of(text) if row.get("kind") == "system" else None
+    if rid is None or store is None:
+        return row
+    result = pointers.run_result(store, rid)
+    if not result.strip():
+        return row
+    return dict(row, text=text.split("\n", 1)[0] + "\nResult:\n" + result)
 
 
 def conversation(store: Any, ep: Dict[str, Any], n: int = 3, *, groups: Any = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -1058,7 +1180,21 @@ def facts_of(ep: Dict[str, Any], limit: int = 40) -> List[Dict[str, Any]]:
         return []
     try:
         mg = _graph()
-        uuid = ep["id"][2:] if ep["id"].startswith("g-") else ""
+        uuid = ep["id"][2:] if ep["id"].startswith("g-") else str(ep.get("_graph_id") or "")
+        of_msg = getattr(mg, "message_episodes", None)
+        if not uuid and ep.get("kind") == "message" and callable(of_msg):
+            # Since episodes point to their words, each write of a stored message has its own name (msg-<id>-<hex>):
+            # what each taught, after what the old-form episode taught (read as before: the first of that name).
+            rows = of_msg(int(ep["graph"].split("-", 1)[1]))
+            named = [r for r in rows if str(r.get("name") or "") != ep["graph"]]
+            if named:
+                old = [r for r in rows if str(r.get("name") or "") == ep["graph"]][:1]
+                out: List[Dict[str, Any]] = []
+                for row in old + named:
+                    for f in mg.episode_facts(str(row["id"]), limit):
+                        if f.get("id") not in {x.get("id") for x in out}:
+                            out.append(f)
+                return out[:limit]
         if not uuid:
             rows = mg.episodes_by_names([ep["graph"]])
             uuid = str(rows[0]["id"]) if rows else ""
@@ -1386,6 +1522,8 @@ def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str
         if roles:
             head += "\nShared with the role" + ("s " if len(roles) > 1 else " ") + ", ".join(roles)
         body = ep.get("text") or ""
+        if ep.get("gone"):
+            return head + "\n" + body + "".join(f"\n- {f}" for f in ep.get("learned") or [])
         page = body[offset:offset + RUN_PAGE_CHARS]
         tail = ""
         if offset + len(page) < len(body):
@@ -1413,7 +1551,8 @@ def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str
                     f"{len(body) - offset - len(page)} more characters)")
         elif offset:
             tail = "\n(end of this episode)"
-        return head + "\n" + page + tail
+        learned = "".join(f"\n- {f}" for f in ep.get("learned") or [])
+        return head + "\n" + page + tail + (("\nWhat was learned from it:" + learned) if learned else "")
     head = (f"episode {ep['id']} | {ep['who']['name']}"
             + (" (the owner)" if ep["who"]["role"] == "owner" else f" ({_assistant()}, you)" if ep["who"]["role"] == "bot" else "")
             + f" | {('group chat ' + where) if ep['where'].get('group') else where} on {channel_word(ep['where']['channel']) or ep['where']['channel'] or 'unknown channel'}"
@@ -1436,6 +1575,8 @@ def render(ep: Dict[str, Any], *, offset: int = 0, files: Optional[List[Dict[str
     elif offset:
         tail = "\n(end of this episode)"
     out = head + "\n" + (page if page.strip() else "(no words: only a file came with it)") + tail
+    if ep.get("learned"):
+        out += "\nWhat was learned from it:\n" + "\n".join(f"- {f}" for f in ep["learned"])
     if ep.get("sent"):
         out += "\n" + sent_line(ep["sent"])
     if files:

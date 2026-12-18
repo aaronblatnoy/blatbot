@@ -96,7 +96,7 @@ def _message_readable(store: Any, value: str, readers: List[Dict[str, Any]]) -> 
     for r in rows:
         if value not in str(r["text"] or ""):
             continue
-        ep = episodes.get(store, episodes.msg_ref(int(r["id"])))
+        ep = episodes.get(store, episodes.msg_ref(int(r["id"])), opened=False)
         if ep and all(episodes.allowed(ep, rd.get("groups")) for rd in readers):
             return True
     return False

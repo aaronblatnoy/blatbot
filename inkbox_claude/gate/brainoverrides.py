@@ -78,6 +78,11 @@ def _connect() -> sqlite3.Connection:
 
 
 def target(kind: str, ref: str) -> str:
+    """An override's key. A message's episode is keyed by its row (msg-<id>) whichever form its name has, so an
+    override set on the episode also covers the facts learned from it (gate/brainaccess.episode_key)."""
+    if kind == "episode":
+        from .brainaccess import episode_key
+        ref = episode_key(ref)
     return f"{kind}:{ref}"
 
 

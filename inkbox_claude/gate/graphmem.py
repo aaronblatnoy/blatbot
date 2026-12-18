@@ -463,11 +463,63 @@ def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Opti
     }]}
 
 
+# ---- the one funnel: every episode reaches the graph through _send --------------------------------------------------
+# With episodes as pointers (gate/pointers.py: the switch on and the graph service given its part), each message carries
+# its holder and its line, a stored message gets a name that never repeats, a name the graph already holds (or is about
+# to) is not posted again, and a blocking write counts as done only once its episode is in the graph. Otherwise the body
+# goes out exactly as before.
+
+def status(names: List[str], timeout: float = 10.0) -> Dict[str, str]:
+    """{name: "present" | "queued" | "missing"} from the graph service (its POST /episodes/status). Raises on failure."""
+    names = [str(n) for n in dict.fromkeys(names) if n]
+    if not names:
+        return {}
+    res = _post("/episodes/status", {"group_id": SHARED_GROUP, "names": names}, timeout) or {}
+    present, queued = set(res.get("present") or []), set(res.get("queued") or [])
+    return {n: "present" if n in present else "queued" if n in queued else "missing" for n in names}
+
+
+def _names(payload: Dict[str, Any]) -> List[str]:
+    return [str(m.get("name") or "") for m in payload.get("messages") or []]
+
+
+def _send(payload: Dict[str, Any], pointing: bool) -> Optional[Dict[str, Any]]:
+    """Post one body. pointing: as pointers, leaving out the messages the graph already holds or has queued; the body
+    sent (None when nothing was left to send). Raises on failure."""
+    from . import pointers
+    body = pointers.wire(payload, pointing)
+    if pointing:
+        st = status(_names(body))
+        body = dict(body, messages=[m for m in body.get("messages") or [] if st.get(str(m.get("name") or "")) == "missing"])
+        if not body["messages"]:
+            return None
+    _post("/messages", body, WRITE_TIMEOUT)
+    return body
+
+
+def wait_present(names: List[str], seconds: float, every: float = 2.0) -> bool:
+    """True once every name is in the graph; False when the time is up, or when one was dropped by the service (it
+    failed it), which a later write then posts again."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        try:
+            st = status(names)
+        except Exception as exc:  # noqa: BLE001
+            _log_error("write check", exc)
+            return False
+        if st and all(v == "present" for v in st.values()):
+            return True
+        if any(v == "missing" for v in st.values()) or time.monotonic() >= deadline:
+            return False
+        time.sleep(min(every, max(0.05, deadline - time.monotonic())))
+
+
 def _drain() -> None:
+    from . import pointers
     while True:
         item = _queue.get()
         try:
-            _post("/messages", item, WRITE_TIMEOUT)
+            _send(item, pointers.on())
         except Exception as exc:  # noqa: BLE001 - memory must never take the gate down
             _log_error("write", exc)
         finally:
@@ -541,17 +593,26 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
 
 
 def write_now(payload: Dict[str, Any]) -> bool:
-    """Post one prepared episode body to this instance's own graph and say whether it was
-    accepted (accountledger.py moves its cursor only on True). Blocking; never raises. Refuses
-    in team brain mode: nothing written here may ever reach the team brain."""
+    """Post one prepared episode body to this instance's own graph and say whether it is done (the ledgers move their
+    cursors, and kept texts and meeting notes are marked written, only on True). Blocking; never raises. Refuses in
+    team brain mode: nothing written here may ever reach the team brain.
+
+    With episodes as pointers (gate/pointers.py), done means the episode is in the graph: a name it already holds is
+    not posted again, and a new one is waited for (MEMORY_POINTER_CONFIRM_S); one still queued there when the wait ends
+    is False now and True on a later call, without a second post. Otherwise done means the service accepted it."""
     if _team_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
         return False
+    from . import pointers
+    pointing = pointers.on()
     try:
-        _post("/messages", payload, WRITE_TIMEOUT)
-        return True
+        sent = _send(payload, pointing)
     except Exception as exc:  # noqa: BLE001
         _log_error("write", exc)
         return False
+    if not pointing:
+        return True
+    names = _names(sent if sent is not None else pointers.wire(payload, True))
+    return wait_present(names, pointers.confirm_s())
 
 
 _retired_lookup: Optional[Callable[[], Any]] = None
@@ -668,9 +729,9 @@ def fact_label(fact: Dict[str, Any]) -> Dict[str, Any]:
     seen: List[str] = []
     owner = not names
     for n in names:
-        m = re.fullmatch(r"msg-(\d{1,11})", n)
+        mid = brainaccess.msg_id(n)
         try:
-            kind, team, detail = brainaccess.classify(n, chats.get(int(m.group(1))) if m else None)
+            kind, team, detail = brainaccess.classify(n, chats.get(mid) if mid is not None else None)
         except Exception:  # noqa: BLE001
             owner = True
             continue
@@ -843,10 +904,11 @@ def message_ids(facts: List[Dict[str, Any]]) -> List[int]:
     out: List[int] = []
     for f in facts:
         for name in f.get("episodes") or []:
-            m = re.fullmatch(r"msg-(\d+)", str(name))
-            # Ids written without a message id are millisecond timestamps, not row ids.
-            if m and len(m.group(1)) < 12 and int(m.group(1)) not in out:
-                out.append(int(m.group(1)))
+            # Either form (msg-<id>, msg-<id>-<hex>); ids written without a message id are millisecond
+            # timestamps, not row ids, and are longer than brainaccess.msg_id takes.
+            mid = brainaccess.msg_id(name)
+            if mid is not None and mid not in out:
+                out.append(mid)
     return out
 
 

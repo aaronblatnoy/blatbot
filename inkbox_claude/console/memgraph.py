@@ -67,8 +67,9 @@ Q_EPISODES = ("MATCH (e:Episodic) WHERE e.uuid IN $ids "
 Q_ONE = "MATCH (n:Entity {uuid: $id, group_id: $g}) RETURN n.uuid AS id, n.name AS name"
 # Episodes whole (gate/episodes.py): the ledgers' transcripts and emails live only here, and a fact's
 # episodes and an episode's facts are found through the graph's own links.
+# `holder` is where a pointer episode's words live (gate/pointers.py); null on an episode that keeps its own words.
 _EP_FIELDS = ("RETURN e.uuid AS id, e.name AS name, e.content AS content, e.source_description AS descr, "
-              "toString(e.valid_at) AS at")
+              "toString(e.valid_at) AS at, e.holder AS holder")
 _LEDGER = "(e.name STARTS WITH 'tgacct-' OR e.name STARTS WITH 'gmail-')"
 Q_EP_BY_IDS = "MATCH (e:Episodic {group_id: $g}) WHERE e.uuid IN $ids " + _EP_FIELDS
 Q_EP_BY_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name IN $names " + _EP_FIELDS
@@ -92,6 +93,9 @@ Q_FACT_TEXTS = "MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids 
 Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail-' AND e.name > $after "
               "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
 Q_EP_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH $prefix RETURN e.name AS name"
+# Every episode of one stored message: msg-<id>, and msg-<id>-<hex> (each write of it since episodes point to their words).
+Q_EP_OF_MSG = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name = $exact OR e.name STARTS WITH $prefix "
+               "WITH e ORDER BY toString(e.valid_at) ASC " + _EP_FIELDS)
 # One reader's view (console/brainperm.py): facts with the names of the episodes they were learned from, which is what
 # the gate's read rule (graphmem.readable_by) needs. Read-only like the rest.
 _WITH_EPS = ("OPTIONAL MATCH (e:Episodic) WHERE e.uuid IN r.episodes "
@@ -109,7 +113,7 @@ Q_NEWEST = ("MATCH (s:Entity {group_id: $g})-[r:RELATES_TO {group_id: $g}]->(t:E
 Q_FACTS_BY_IDS = ("MATCH (s:Entity)-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.uuid IN $ids " + _WITH_EPS)
 ALL_QUERIES = (Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
                Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS,
-               Q_EDGES_AMONG, Q_NODE_EDGES, Q_NEWEST, Q_FACTS_BY_IDS)
+               Q_EDGES_AMONG, Q_NODE_EDGES, Q_NEWEST, Q_FACTS_BY_IDS, Q_EP_OF_MSG)
 
 # ---- who a node is: the relations that say so, then the shape of its name --------------------------------
 _PERSON_OUT = ("WORKS_AT", "WORKS_FOR", "HAS_ROLE", "HAS_POSITION", "INTERVIEWED_BY", "SENT_EMAIL",
@@ -393,6 +397,12 @@ def episodes_by_ids(ids: List[str]) -> List[Dict[str, Any]]:
 def episodes_by_names(names: List[str]) -> List[Dict[str, Any]]:
     names = [str(n)[:240] for n in names if n][:200]
     return _run(Q_EP_BY_NAMES, {"g": group(), "names": names}) if names else []
+
+
+def message_episodes(message_id: int) -> List[Dict[str, Any]]:
+    """The graph's episodes of one stored message (either name form), oldest first."""
+    mid = int(message_id)
+    return _run(Q_EP_OF_MSG, {"g": group(), "exact": f"msg-{mid}", "prefix": f"msg-{mid}-"})
 
 
 def ledger_episodes(*, words: List[str], since: str = "", until: str = "", before: str = "", prefix: str = "",
