@@ -862,9 +862,14 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
             return ""
         d.pop("assumed", None)          # its words were written for a reply, not as what a run assumed
     if wants == "nothing" and reply and not is_reaction_reply(reply):
-        # A reaction or thanks gets a few words at most: a longer line, an offer or a question is not said.
-        logger.info("[understand] a reply to a reaction was too much and is not sent")
-        reply = ""
+        # A reaction or thanks gets a few words at most: an offer or a question is not said. A reply that opens
+        # with a few words is cut to them, not dropped: a message read as needing nothing that was really "are
+        # you there?" then still hears "I'm here." (the owner, 2026-12-18: four messages in a row got silence).
+        short = few_words(reply)
+        logger.info("[understand] a reply to a reaction was too much and is %s",
+                    "cut to its opening words" if short else "not sent")
+        reply = short
+        d["reply"] = short              # what is sent below is the decision's reply: the cut one
     if wants in ("answer", "information", "nothing"):
         if reply:
             hold = getattr(session, "hold_answer_for_later_messages", None)
@@ -1130,6 +1135,20 @@ def is_reaction_reply(text: str) -> bool:
     """A reply fit for a reaction or thanks: a few words, asking nothing."""
     t = " ".join(str(text or "").split())
     return bool(t) and len(t.split()) <= REACTION_REPLY_WORDS and "?" not in t
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def few_words(text: str) -> str:
+    """What a reaction or thanks is told: the reply itself when it is already a few words asking nothing, else its
+    opening sentence when that is one, else nothing. A reply that opens with a few words is cut to them, never
+    dropped whole: the offer or question after them is what is not said."""
+    t = " ".join(str(text or "").split())
+    if is_reaction_reply(t):
+        return t
+    first = _SENTENCE_END.split(t, 1)[0].strip()
+    return first if first != t and is_reaction_reply(first) else ""
 
 
 def promises_to_look(text: str) -> bool:
