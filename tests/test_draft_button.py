@@ -85,9 +85,9 @@ def test_a_held_reply_has_send_draft_skip_edit_at_rest_and_opened(held_reply, mo
     assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
     assert all(len(row) <= askcard.ROW_MAX == 4 for row in markup)
     assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
-    # With Always allow: the same first row, the rest on the second in the same order.
+    # Asked to offer Always allow: never on an email (each one is his press of Send, gate/sendpress.py).
     _, markup, _, _ = askcard.render_card(text, req.id, 'telegram', always=True, req=req, manager=m)
-    assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip'], ['Always allow', 'More']]
+    assert rows_of(markup) == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
     # Opened with More, and folded again: the same Draft button.
     out = tap(m, req, 'more', text)
     assert out['result'] == 'opened' and BODY in telegram.visible(m.calls['edits'][-1][2])

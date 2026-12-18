@@ -4,8 +4,7 @@
   "buttons": [
    "Send",
    "Edit",
-   "Skip",
-   "Always allow"
+   "Skip"
   ]
  },
  "email": {
@@ -13,8 +12,7 @@
   "buttons": [
    "Send",
    "Edit",
-   "Skip",
-   "Always allow"
+   "Skip"
   ]
  },
  "email draft": {

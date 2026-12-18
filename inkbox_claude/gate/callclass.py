@@ -887,3 +887,127 @@ def registry_read_tools() -> frozenset:
 
 def describe_kind(kind: str) -> str:
     return HELD_KINDS.get(kind, "")
+
+
+# ---------------------------------------------------------------------------------------------
+# an email send (the owner, 2026-12-18: "dont send without my approval ever", "like i have to hit the button",
+# "and this needs to be like enforced in code")
+# ---------------------------------------------------------------------------------------------
+# An email send runs only after the owner pressed Send on the card that shows that exact email (gate/sendpress.py).
+# Which calls are one is decided here, from the call itself:
+#
+# - the mail send tools the registry names (EMAIL_SEND_TOOLS), on any connection;
+# - by rule, any other tool whose short name holds a send verb (SEND_VERBS) and a mail word (MAIL_WORDS), unless the
+#   name says it drafts, previews or stages (NOT_SENT_WORDS) or ends in a read word ("email_send_status");
+# - a mail tool (a mail word in its name) whose `action` argument is a send verb ("mail_action", action "reply");
+# - the assistant's own mailbox (OWN_MAILBOX_SENDS, and send_message to an email address) when anyone it reaches is not
+#   the owner himself. From any of the owner's own mailboxes there is no exception: every send is one.
+# Saving a draft is never a send.
+
+EMAIL_SEND_TOOLS = frozenset({"send_gmail_message", "reply_gmail_message", "forward_gmail_message",
+                              "crm_send_email", "queue_party_email", "apollo_emailer_messages_send_now",
+                              "send_email", "send_mail", "reply_email", "forward_email"})
+SEND_VERBS = frozenset({"send", "reply", "forward", "resend"})
+MAIL_WORDS = frozenset({"mail", "mails", "email", "emails", "gmail", "emailer", "outlook"})
+NOT_SENT_WORDS = frozenset({"draft", "drafts", "preview", "stage", "staged", "template", "templates"})
+OWN_MAILBOX_SENDS = frozenset({"mcp__inkbox__inkbox_send_email"})
+ASSISTANT_SEND_TOOL = "mcp__host__send_message"      # the same name as gate/outcomes.py SEND_TOOL
+_OWNER_TO_WORDS = frozenset({"owner", "me", "myself", "him"})
+
+
+_DRAFT_WORDS = frozenset({"draft", "drafts"})
+_DRAFT_SAVE_VERBS = frozenset({"draft", "create", "update", "save", "add", "write", "modify", "edit"})
+_DRAFT_GONE_WORDS = frozenset({"delete", "remove", "trash", "discard", "destroy", "purge", "clear"})
+DRAFT_SAVE_TOOLS = frozenset({"draft_gmail_message", "crm_create_email_draft", "crm_update_email_draft"})
+
+
+def _sends(toks: List[str]) -> bool:
+    """A name (or an action) whose verb sends: of mail, or of a saved draft ("send_draft", "send_gmail_draft")."""
+    words = set(toks)
+    if _verb(toks) not in SEND_VERBS or not words & (MAIL_WORDS | _DRAFT_WORDS):
+        return False
+    return not (toks[-1] in READ_VERBS and toks[-1] not in SEND_VERBS)
+
+
+def _mail_tool_sends(short: str) -> bool:
+    return short in EMAIL_SEND_TOOLS or _sends(tokens(short))
+
+
+def email_send_tool(tool: str) -> bool:
+    """Whether this tool can put an email in front of someone, by its name alone (an action tool and the assistant's
+    own send tools count: what one call does is is_email_send's)."""
+    tool = str(tool or "")
+    if tool in OWN_MAILBOX_SENDS or tool == ASSISTANT_SEND_TOOL:
+        return True
+    if tool.startswith(("mcp__host__", "mcp__inkbox__")):
+        return False
+    short = short_name(tool)
+    if _mail_tool_sends(short):
+        return True
+    words = set(tokens(short))
+    return bool(words & MAIL_WORDS) and "action" in words
+
+
+def is_email_send(tool: str, args: Optional[Dict[str, Any]] = None, *,
+                  owner_only: Optional[Callable[[List[str]], bool]] = None,
+                  manager: Any = None, req: Any = None) -> bool:
+    """Whether this call sends an email. `owner_only(recipients)` says whether every recipient is the owner himself
+    (only the assistant's own mailbox looks at it); `manager` and `req` let send_message's "to" be resolved."""
+    tool = str(tool or "")
+    args = dict(args or {})
+    if tool in OWN_MAILBOX_SENDS:
+        from .jevagent import recipients_of
+        recips = recipients_of(args)
+        return not (recips and owner_only is not None and owner_only(recips))
+    if tool == ASSISTANT_SEND_TOOL:
+        return _assistant_emails_someone(args, manager, req)
+    if tool.startswith(("mcp__host__", "mcp__inkbox__")):
+        return False
+    short = short_name(tool)
+    if _mail_tool_sends(short):
+        return True
+    words = set(tokens(short))
+    if not words & (MAIL_WORDS | _DRAFT_WORDS) or words & (NOT_SENT_WORDS - _DRAFT_WORDS):
+        return False
+    action = tokens(str(args.get("action") or args.get("operation") or ""))
+    return bool(action) and _verb(action) in SEND_VERBS
+
+
+def is_draft_save(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this call only saves an email draft (creates or updates one): it sends nothing and deleting the draft
+    undoes it. The draft tool of any Google connection, and by rule any mail tool whose short name or `action`
+    argument is a draft save. A call that sends a draft, or deletes one, is not."""
+    tool = str(tool or "")
+    args = dict(args or {})
+    if tool.startswith(("mcp__host__", "mcp__inkbox__")) or is_email_send(tool, args):
+        return False
+    short = short_name(tool)
+    toks = tokens(short)
+    words = set(toks)
+    if words & _DRAFT_GONE_WORDS:
+        return False
+    if short in DRAFT_SAVE_TOOLS:
+        return True
+    action = tokens(str(args.get("action") or args.get("operation") or ""))
+    if action:
+        if not words & (MAIL_WORDS | _DRAFT_WORDS) or set(action) & (_DRAFT_GONE_WORDS | SEND_VERBS):
+            return False
+        return bool(set(action) & _DRAFT_WORDS) and (_verb(action) in _DRAFT_SAVE_VERBS or action == ["draft"])
+    return bool(words & _DRAFT_WORDS and words & MAIL_WORDS) and _verb(toks) in _DRAFT_SAVE_VERBS
+
+
+def _assistant_emails_someone(args: Dict[str, Any], manager: Any, req: Any) -> bool:
+    """send_message to an email address of anyone but the owner. Resolved as the tool resolves it when the manager
+    is there; else from the call alone (an email surface, or an address in "to"), any doubt a send."""
+    to = " ".join(str(args.get("to") or "").split())
+    surface = str(args.get("surface") or "").strip().lower()
+    if manager is not None:
+        try:
+            from . import outcomes
+            dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
+        except Exception:  # noqa: BLE001 - it cannot go anywhere: nothing to send
+            return surface == "email" or "@" in to
+        return dest.get("mode") == "email" and not dest.get("owner")
+    if to.lower() in _OWNER_TO_WORDS:
+        return False
+    return surface == "email" or "@" in to

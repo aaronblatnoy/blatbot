@@ -330,7 +330,9 @@ def test_someone_outside_the_role_gets_nothing_and_a_key_to_them_is_held_masked(
 def _decide_send(m, to, body):
     req = SimpleNamespace(id=9, status={}, schedule_id=None, chat_id="owner", scopes=["email_send"], mode="telegram",
                           sender="telegram:1", prompt="", original_message="", summary="")
-    name = "mcp__inkbox__inkbox_send_email"
+    # A text, not an email: every email waits for his press of Send whatever it carries (gate/sendpress.py), and this
+    # checks only what a key in a message changes.
+    name = "mcp__inkbox__inkbox_send_sms"
     return permhook.decide(req, name, {"to": to, "subject": "Door", "body": body}, [name], from_owner=True,
                            protected=[OWNER], manager=m, confirm_sends=False, owner_handle=owner_handle)
 

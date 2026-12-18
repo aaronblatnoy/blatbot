@@ -12,6 +12,7 @@ from inkbox_claude.gate import learned, outcomes, permhook, prepare, settings, s
 from inkbox_claude.gate.store import Store
 
 from test_prepare import ARGS, ITEM, WRITE, check, make_request, manager, park  # noqa: F401
+from tests.test_prepare import pressed_send  # noqa: E402
 
 
 def asks(*notes):
@@ -46,7 +47,7 @@ def edit_and_approve(manager, monkeypatch, ask, note='Shorter, and no sign-off.'
         await park(manager, req)
         assert (await manager.decide_request(req.id, 'edit', note=note, actor=who or 'robin'))['ok']
         await settle_tasks()
-        assert (await manager.decide_request(req.id, 'yes', actor=who or 'robin'))['ok']
+        assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req), actor=who or 'robin'))['ok']
         await settle_tasks()
     asyncio.run(run())
     return req
@@ -97,7 +98,7 @@ def test_an_unchanged_yes_strengthens_the_notes_the_draft_used(manager, monkeypa
     monkeypatch.setattr(prepare, 'ask_model', AsyncMock(side_effect=AssertionError('no model call on a plain yes')))
     async def run():
         await park(manager, req)
-        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
         await settle_tasks()
     asyncio.run(run())
     after = learned.get_note(manager.store, n['id'])
@@ -184,7 +185,7 @@ def test_a_held_send_he_asked_for_also_teaches(manager, monkeypatch):
     manager.perform_confirmed = AsyncMock()
     async def run():
         assert (await manager.decide_request(req.id, 'edit', note='Two sentences only.'))['ok']
-        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
         await settle_tasks()
     asyncio.run(run())
     assert ask.calls[0][1]['his_change'] == ['Two sentences only.'] and ask.calls[0][1]['source'] == 'owner'

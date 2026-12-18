@@ -242,7 +242,8 @@ def test_the_yes_is_gone_when_the_request_finishes(mgr):
 
 def test_a_run_that_pauses_on_another_card_keeps_the_yes(mgr):
     req = approved(mgr)
-    hold(mgr, req, "mcp__google__send_gmail_message", {"to": "dana@example.test", "body": "x"}, call_id="c2")
+    # Another card of the run (a chat message; an email's card is answered only by his press of Send).
+    hold(mgr, req, "mcp__chat__send_message", {"to": "dana@example.test", "text": "x"}, call_id="c2")
     assert answer(mgr, req, "yes")["ok"]
     assert hook(mgr, req, PW + "browser_click", SEND_LINK) == "allow"
 
