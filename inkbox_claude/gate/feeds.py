@@ -259,11 +259,26 @@ def accounts(calendar: bool = False) -> list[tuple[str, str]]:
             if system in systems and f'mcp__{s}__{required}' in tools]
 
 
+# The mail provider's own categories a watched mailbox can leave out (FEED_MAIL_SKIP names which). Only
+# promotions and social are left out unless he says otherwise: updates and forums hold real mail (an
+# application's status, a partner's check-in, list mail from people), and what to do with each email is
+# decided when it arrives, not by the search.
+MAIL_CATEGORIES = ('promotions', 'social', 'updates', 'forums')
+
+
+def mail_query() -> str:
+    """The search a watched mailbox is read with: the inbox's last three days, not his own mail, minus the
+    categories FEED_MAIL_SKIP names. Read or unread does not matter here."""
+    named = re.split(r'[,\s]+', str(settings.get('FEED_MAIL_SKIP') or '').lower())
+    skip = [c for c in MAIL_CATEGORIES if c in named]
+    return ' '.join(['in:inbox newer_than:3d -from:me'] + [f'-category:{c}' for c in skip])
+
+
 async def _mail(account_list: list[tuple[str, str]]) -> list[dict]:
     out = []
     for server, account in account_list:
         text = await call(f'mcp__{server}__search_gmail_messages', {
-            'user_google_email': account, 'query': lookahead.MAIL_QUERY.replace('is:unread ', ''),
+            'user_google_email': account, 'query': mail_query(),
             'page_size': 100, 'include_headers': True})
         if text.strip().lower().startswith('no messages') or re.search(r'found 0 messages', text, re.I):
             continue

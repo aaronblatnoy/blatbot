@@ -145,7 +145,7 @@ def test_mail_all_accounts_stable_keys(monkeypatch):
     items = asyncio.run(feeds.mail(100))
     assert len(items) == 6 and len({x['key'] for x in items}) == 6
     assert len(calls) == 3
-    assert all('-from:me' in a['query'] and '-category:updates' in a['query'] for _, a in calls)
+    assert all('-from:me' in a['query'] and '-category:promotions' in a['query'] for _, a in calls)
     assert not any('body' in i for i in items)
 
 
@@ -343,8 +343,10 @@ def test_cobalt_mail_registry_account_and_query(monkeypatch):
     tool, args = calls[0]
     assert tool in feeds.READ_TOOLS
     assert args['user_google_email'] == 'owner@cobalt.example'
-    for exclusion in ('-from:me', '-category:promotions', '-category:social', '-category:updates', '-category:forums'):
+    for exclusion in ('-from:me', '-category:promotions', '-category:social'):
         assert exclusion in args['query']
+    # Updates and forums hold real mail (an application's status, a partner's check-in): read by default.
+    assert '-category:updates' not in args['query'] and '-category:forums' not in args['query']
     assert 'is:unread' not in args['query']
     monkeypatch.setattr(scopes, 'SCOPES', {})
     assert feeds.registry() == []
@@ -381,3 +383,24 @@ def test_coursework_due_item_returns_when_work_window_opens(monkeypatch):
     assert week_out == still_out
     assert close != week_out and close == closer
     assert feeds.due_epoch('not a date') == 0.0
+
+
+# --- which of the provider's categories a watched mailbox leaves out ---------------------------------------
+# The miss: two watched mailboxes were read, but the search left out the "updates" and "forums" categories,
+# which hid an application-status email and a partner's check-in. What to do with an email is decided when
+# it arrives, not by the search.
+
+def test_the_watched_mail_search_leaves_out_only_promotions_and_social_by_default(monkeypatch):
+    monkeypatch.delenv('FEED_MAIL_SKIP', raising=False)
+    assert feeds.mail_query() == 'in:inbox newer_than:3d -from:me -category:promotions -category:social'
+
+
+def test_the_skipped_mail_kinds_are_a_setting(monkeypatch):
+    monkeypatch.setenv('FEED_MAIL_SKIP', 'Promotions, social, UPDATES forums, nonsense')
+    assert feeds.mail_query() == ('in:inbox newer_than:3d -from:me -category:promotions -category:social '
+                                  '-category:updates -category:forums')
+    monkeypatch.setenv('FEED_MAIL_SKIP', 'none')
+    assert feeds.mail_query() == 'in:inbox newer_than:3d -from:me'
+    # A blank value is the default, as with every setting.
+    monkeypatch.setenv('FEED_MAIL_SKIP', '')
+    assert feeds.mail_query() == 'in:inbox newer_than:3d -from:me -category:promotions -category:social'
