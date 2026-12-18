@@ -292,8 +292,9 @@ def fit_card(text: str, limit: int = CARD_FIT) -> str:
     if not whole or _u16(visible(out)) > limit - 3:
         return cut_words(visible(text), limit)
     room = limit - _u16(visible(out)) - 2
-    if rest and room >= _MIN_QUOTE * 3:
-        # The paragraph that did not fit is itself long: its opening, as plain words, rather than none of it.
+    if rest and room >= limit // 2:
+        # More than half the card would stay empty because one paragraph is larger than the room: its
+        # opening, as plain words, rather than none of it. Otherwise the cut is at a paragraph end.
         return out + "\n\n" + cut_words(visible(rest), room)
     return out + "\n\n…"
 
