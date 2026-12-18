@@ -395,7 +395,7 @@ def test_send_carries_out_exactly_the_stored_write_and_says_so(held_reply):
     assert out['result'] == 'approved' and out['option'] == 'send'
     m.caller.perform.assert_awaited_once_with(SEND, HELD)       # exactly the held call, from the stored write
     assert m.store.get_request(req.id).state == 'done'
-    assert m.calls['answers'][-1] == 'Sent to Dana Lee.'
+    assert m.calls['answers'][-1] == 'Sent to Dana Lee from your Example email.'   # the recipient and the mailbox
     assert _taps(m, req) == ['send']
 
 

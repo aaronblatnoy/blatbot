@@ -28,8 +28,10 @@ request carries the `arrive` mark (MARK). For such a request:
 * work about an email never falls out into an offer without its reply: its card shows the original and the response
   both laid out as emails (askcard.email_card_parts refuses one without a response), and when no held write can carry
   the reply (its mailbox allows no draft or send, the run failed or held nothing usable, its write failed the check, or
-  it was never run) its one card is the draft card (DRAFT_CARD): the reply, no write to tap, Edit and Skip, and one
-  line per note (the write the mailbox does not allow, records not checked, the blank, work not done) (gate/replydraft.py).
+  it was never run) its one card is the draft card (DRAFT_CARD): the reply, one line per note (the write the mailbox
+  does not allow, records not checked, the blank, work not done) (gate/replydraft.py), and as its buttons the writes
+  that mailbox allows (Send, Draft) carried out from the call code built from that reply (draft_card_call), then Edit
+  and Skip. A reply that still has a blank offers no Send and no Draft.
 """
 from __future__ import annotations
 
@@ -141,10 +143,11 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
     """The options his card offers, in the vocabulary's order: the run's declared options that this held call can
     be carried out as (the call itself, or Draft when an exact draft of it can be saved). Code never adds one the
     run did not declare; when the run declared none (or none of its options fit the call), the card offers what
-    the call itself can do, so a held write is never left without its approval."""
-    if draft_only(req):
-        return []                       # no held write: only what Edit and Skip do (draft_card)
+    the call itself can do, so a held write is never left without its approval. A draft card offers the writes its
+    mailbox allows for the call code built from its reply (draft_card_options)."""
     c = confirm if confirm is not None else _confirm(req)
+    if draft_card(req):
+        return draft_card_options(req, c)
     own = option_of_call(str(c.get("tool") or ""), c.get("args") or {}, str(c.get("kind") or ""))
     can = {own} - {""}
     if can_draft(req):
@@ -579,9 +582,77 @@ def email_item(req: Any) -> bool:
     return replydraft.about_email(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
 
 
+def draft_card(req: Any) -> bool:
+    """An email's draft card (DRAFT_CARD): its reply drafted when no prepared run held a write for it. Its one held
+    call, when there is one, is the call code built from that reply (draft_card_call)."""
+    return marked(req) and isinstance(prepared(req).get(DRAFT_CARD), dict)
+
+
 def draft_only(req: Any) -> bool:
-    """An email's card that carries its drafted reply and no held write (DRAFT_CARD): Edit and Skip only."""
-    return marked(req) and isinstance(prepared(req).get(DRAFT_CARD), dict) and not _confirm(req).get("tool")
+    """A draft card that holds no write at all (its mailbox allows neither, or the reply still has a blank): Edit and
+    Skip only."""
+    return draft_card(req) and not _confirm(req).get("tool")
+
+
+# -- a draft card's held call: built by code from its reply ----------------------------------------------------
+#
+# The owner, 2026-12-18: "whenever it suggests i respond to an email, i want the response to already be drafted and
+# attached in the message like a respond with", and of sending: "dont send without my approval ever", "like i have to
+# hit the button", "and this needs to be like enforced in code". So a draft card whose mailbox can send or save a draft
+# offers those writes: the call is built here, by code, from the reply the card shows (never by a model), and stored as
+# the request's held call (the confirm a prepared run's held send is stored as). From there the one existing path
+# carries it out: Send records his press for exactly that call (askcard._tap, sendpress.record) and the call runs only
+# on that unused press (sendpress.guard at every carrying out); Draft saves it through referent.make_draft. Rendering
+# the card carries out nothing.
+
+def draft_card_call(req: Any, resp: Dict[str, Any], tools: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """The held call of a draft card, made by code from its reply: the mailbox's own send tool (else its draft tool)
+    with exactly the reply's To, Cc, Subject and body, from the account the email arrived on, in the email's thread
+    (replydraft.call_args). None when the mailbox allows neither, the account is not known, the reply still has a
+    blank, or a person on it has no address: then nothing a tap could carry out is held."""
+    from . import prepare, replydraft
+    tool = str((tools or {}).get("send") or (tools or {}).get("draft") or "")
+    if not tool or not replydraft.valid(resp) or replydraft.has_blank(resp):
+        return None
+    item = prepared(req).get("item") or {}
+    try:
+        server, account = prepare.account_for(item)
+    except Exception:  # noqa: BLE001 - no account known: nothing is held rather than a guessed sender
+        server, account = "", ""
+    if not account or not server or not tool.startswith(f"mcp__{server}__"):
+        return None
+    orig = (original_of(req) or {}).get("email") or {}
+    known = [list(p) for k in ("from", "to", "cc") for p in (orig.get(k) or []) if isinstance(p, (list, tuple))]
+    args = replydraft.call_args(resp, account=account, thread=str(item.get("thread") or ""), known=known)
+    if args is None:
+        return None
+    return {"tool": tool, "args": args}
+
+
+def draft_card_options(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
+    """A draft card's writes, in the vocabulary's order: Send when its held call is the mailbox's own send, Draft
+    when the mailbox carries its draft-save tool and the held call is that draft or an exact draft of it can be saved
+    there. None for a draft card that holds no call, or whose reply still has a blank."""
+    from . import referent, replydraft
+    c = confirm if confirm is not None else _confirm(req)
+    tool, args = str(c.get("tool") or ""), c.get("args") or {}
+    dc = prepared(req).get(DRAFT_CARD) or {}
+    tools = dc.get("tools") if isinstance(dc.get("tools"), dict) else {}
+    resp = dc.get("response")
+    if not tool or not replydraft.valid(resp) or replydraft.has_blank(resp):
+        return []
+    if draft_card_call(req, resp, tools) != {"tool": tool, "args": dict(args)}:
+        # Only the call code built from the reply the card shows is ever offered as its write.
+        logger.warning("[ready] #%s its held call is not the one built from its reply: no write offered",
+                       getattr(req, "id", 0))
+        return []
+    out = []
+    if tool == tools.get("send") and replydraft.is_send_tool(tool):
+        out.append("send")
+    draft_tool = str(tools.get("draft") or "")
+    if draft_tool and (tool == draft_tool or (can_draft(req) and referent.draft_call(tool, args)[0] == draft_tool)):
+        out.append("draft")
+    return out
 
 
 def _account(req: Any) -> Any:
@@ -617,7 +688,7 @@ def keep_held_response(p: Dict[str, Any], held: Optional[Dict[str, Any]]) -> Non
 def card_response(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The response an email's card shows: its draft card's, the held email's, else the one kept on the request."""
     from . import replydraft
-    if draft_only(req):
+    if draft_card(req):
         got = (prepared(req).get(DRAFT_CARD) or {}).get("response")
         return replydraft.clean(got) if replydraft.valid(got) else None
     c = confirm if confirm is not None else _confirm(req)
@@ -629,8 +700,9 @@ def card_response(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Optiona
 
 def call_of(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None
             ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
-    """(the call the card shows, its description): the held call, or for a draft card its reply as an email that no
-    button sends (no tool: nothing can carry it out)."""
+    """(the call the card shows, its description): the held call (for a draft card, the one code built from its
+    reply), or for a draft card that holds none its reply as an email that no button sends (no tool: nothing can
+    carry it out)."""
     from . import askcard
     if draft_only(req) and not (confirm or {}).get("tool"):
         dc = prepared(req).get(DRAFT_CARD) or {}
@@ -652,7 +724,7 @@ def call_of(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = N
 def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
     """The one-line notes of an email's card: a draft card's own; on a held write, its blank and work not done here."""
     from . import replydraft
-    if draft_only(req):
+    if draft_card(req):
         return [str(n) for n in (prepared(req).get(DRAFT_CARD) or {}).get("notes") or [] if str(n).strip()]
     if not email_item(req):
         return []
@@ -682,8 +754,8 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
         return rest + "\n\n" + DRAFTED_LINE, None, "", []
     more = askcard.more_label(rest) if full else ""
     opts = options_for(req, c, more=bool(more))
-    # A draft card holds no write: no verb, only Edit and Skip (and More).
-    verb = "" if opts or draft_only(req) else askcard.action_verb(req, rest, held=True)
+    # A draft card's buttons are only the writes its mailbox allows (draft_card_options): never a verb of its own.
+    verb = "" if opts or draft_card(req) else askcard.action_verb(req, rest, held=True)
     return rest, buttons(rid, opts, verb=verb, more=more), full, []
 
 
@@ -1058,11 +1130,13 @@ DRAFT_PLAN = ("Read {who}'s email", "Drafted the reply below from the email alon
 
 async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: str, checked: bool,
                           ready: Optional[Dict[str, Any]] = None) -> Optional[int]:
-    """The draft card: the request waits on him holding no write (no confirm: nothing a tap could carry out), its
-    reply kept on it (DRAFT_CARD, and the item's response so far), and its one card goes out with the original and the
-    reply attached: header, source line, the original and the reply laid out as emails, what was done, its one-line
-    notes (the write its mailbox does not allow, records not checked, the blank, work not done), the attachments,
-    then Edit and Skip."""
+    """The draft card: the request waits on him, its reply kept on it (DRAFT_CARD, and the item's response so far),
+    and its one card goes out with the original and the reply attached: header, source line, the original and the
+    reply laid out as emails, what was done, its one-line notes (the write its mailbox does not allow, records not
+    checked, the blank, work not done), the attachments, then the writes its mailbox allows (Send, Draft), Edit and
+    Skip. The one write it holds is the call code built from the reply (draft_card_call), stored as the request's held
+    call; with none (the mailbox allows neither, or the reply still has a blank) it holds nothing a tap could carry
+    out."""
     from . import prepare, replydraft
     from .store import THREAD_AWAITING_OWNER
     from .workactions import send_files
@@ -1079,13 +1153,25 @@ async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: 
     if not fields_.get("plan"):
         fields_["plan"] = [DRAFT_PLAN[0].format(who=_who(fresh)), DRAFT_PLAN[1] if not checked else
                            "Wrote the reply below"]
+    card_fields = {k: v for k, v in fields_.items() if k in ("header", "source", "plan")}
+    tools = replydraft.mailbox_tools(source, item)
     p[DRAFT_CARD] = {"response": resp, "notes": notes, "why": ownertext.one_line(why, 200), "checked": bool(checked),
-                     "ready": {k: v for k, v in fields_.items() if k in ("header", "source", "plan")}}
+                     "ready": card_fields, "tools": tools}
     replydraft.keep(p, resp)
     for stale in ("held", "more", RESULT):
         p.pop(stale, None)
     status["prepare"] = p
     status.pop("confirm", None)
+    shaped = None
+    try:
+        fresh.status = status
+        shaped = draft_card_call(fresh, resp, tools)
+    except Exception as exc:  # noqa: BLE001 - no held call: the card offers Edit and Skip, as with no write
+        logger.warning("[ready] #%s its reply could not be made a call (%s)", fresh.id, type(exc).__name__)
+    if shaped is not None:
+        # The reply as its mailbox's call, held exactly as a prepared run's held write is (prepare.confirm_for): what
+        # Send or Draft carries out, and nothing else.
+        status["confirm"] = {**prepare.confirm_for(shaped, item), READY: dict(card_fields)}
     manager.store.set_state(int(fresh.id), "pending", status=status)
     manager.store.set_thread(fresh.chat_id, THREAD_AWAITING_OWNER)
     shown = manager.store.get_request(int(fresh.id)) or fresh
@@ -1103,9 +1189,12 @@ async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: 
         _record_item(manager.store, p, "failed", f"its draft card could not be sent ({why})", None)
         return None
     prepare.record(manager.store, int(fresh.id), "pending")
-    logger.info("[ready] #%s the draft card went out (%s)%s", fresh.id, ownertext.one_line(why, 160),
-                "" if checked else "; the records were not checked")
-    _record_item(manager.store, p, "card", f"its reply, drafted, on a card with no write ({why})", int(fresh.id))
+    offered = draft_card_options(shown)
+    logger.info("[ready] #%s the draft card went out (%s)%s; its writes: %s", fresh.id, ownertext.one_line(why, 160),
+                "" if checked else "; the records were not checked", ", ".join(offered) or "none")
+    _record_item(manager.store, p, "card", (f"its reply, drafted, on a card offering {' and '.join(offered)} ({why})"
+                                            if offered else f"its reply, drafted, on a card with no write ({why})"),
+                 int(fresh.id))
     return int(fresh.id)
 
 
@@ -1228,7 +1317,11 @@ def done_line(req: Any) -> str:
         except Exception:  # noqa: BLE001
             pass
     option = perform_option(req)
-    return {"send": f"Sent to {who}." if who else "Sent.", "post": "Posted.", "merge": "Merged.",
+    # An email names the mailbox it went out from too ("Sent to Dana Lee from your Work email.").
+    from . import referent
+    box = referent.mailbox_name(d) if (d or {}).get("kind") == "email" else ""
+    sent = (f"Sent to {who}" if who else "Sent") + (f" from your {box} email." if box else ".")
+    return {"send": sent, "post": "Posted.", "merge": "Merged.",
             "open_pr": "Opened the PR.", "save": "Saved.", "create": "Created.",
             "submit": "Submitted."}.get(option, "Done.")
 

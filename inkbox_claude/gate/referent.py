@@ -430,14 +430,19 @@ async def verify(conn: Any, draft_tool: str, args: Dict[str, Any]) -> Dict[str, 
     return {"ok": False, "checked": True, "diffs": first_diffs or ["I could not read it back"]}
 
 
+def mailbox_name(d: Optional[Dict[str, Any]]) -> str:
+    """The name of the mailbox an email card's call goes out from ("Example"), from its description's "from your
+    Example email" field; "" when it names none."""
+    return next((f[len("from your "):-len(" email")] for f in (d or {}).get("fields") or []
+                 if str(f).startswith("from your ") and str(f).endswith(" email")), "")
+
+
 def where_words(req: Any, info: Dict[str, Any]) -> str:
     """"your work email drafts, the reply on “Re: X”, to a@example.org and 2 others in cc"."""
     from . import askcard
     args = info.get("args") or held(req).get("args") or {}
     tool = info.get("tool") or held(req).get("tool") or ""
-    d = askcard.describe(req, tool, args) or {}
-    account = next((f[len("from your "):-len(" email")] for f in d.get("fields") or []
-                    if f.startswith("from your ") and f.endswith(" email")), "")
+    account = mailbox_name(askcard.describe(req, tool, args))
     place = f"your {account} email drafts" if account else "your email drafts"
     subject = ownertext.one_line(args.get("subject") or "", 120)
     what = (f"the reply on “{subject}”" if args.get("thread_id") and subject else
