@@ -141,6 +141,8 @@ def _excluded(tool: str, args: Dict[str, Any]) -> bool:
     if not tool or tool in (codework.MERGE_TOOL, codework.CHANGE_TOOL, workactions.START_AGENT,
                             workactions.START_WORK, schoolwork.SUBMIT_TOOL, "mcp__host__request_access"):
         return True
+    if callclass.is_email_send(tool, args):
+        return True                     # an email goes only on his press of Send on its card (gate/sendpress.py)
     short = callclass.short_name(tool)
     server = callclass.server_of(tool)
     toks = set(callclass.tokens(short))
@@ -174,8 +176,8 @@ def send_target(tool: str, args: Optional[Dict[str, Any]], req: Any = None,
     except Exception:
         return None
     channel = str((d or {}).get("kind") or "")
-    if channel not in SEND_KINDS or (d or {}).get("draft"):
-        return None
+    if channel not in SEND_KINDS or (d or {}).get("draft") or channel == "email":
+        return None                     # no rule ever covers an email: each one is his press of Send on its card
     store = getattr(manager, "store", None) if manager is not None else None
     via = callclass.server_of(tool) or tool
     if tool == outcomes.SEND_TOOL:
@@ -290,6 +292,8 @@ def _never_step(tool: str, args: Dict[str, Any]) -> bool:
 def _tool_rule_kind(tool: str, verdict: callclass.Verdict, args: Optional[Dict[str, Any]] = None) -> str:
     if not tool or tool.startswith(("mcp__host__", "mcp__inkbox__")):
         return ""
+    if callclass.is_email_send(tool, args or {}):
+        return ""                       # never remembered: every email is his press of Send on its own card
     if verdict.cls == callclass.STEP and verdict.kind in STEP_KINDS:
         return "" if _never_step(tool, args or {}) else verdict.kind
     if verdict.cls == callclass.READ:

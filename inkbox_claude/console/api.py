@@ -1038,8 +1038,15 @@ async def decide_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any
             raise ValidationError("an answer needs a note or the number of an answer on the card")
         result = await askcard.console_decide(manager, request_id, decision, note, answer=answer)
     else:
-        from ..gate import askcard
+        from ..gate import askcard, sendpress
         started = time.time()
+        req = manager.store.get_request(request_id) if decision == "yes" else None
+        shown = str(payload.get("card_hash") or "")
+        if (req is not None and req.state == "pending" and sendpress.held_email(manager, req)
+                and (not shown or shown == askcard.card_hash(req))):
+            # His press of the console's own Send button on this ask's card, behind his sign-in: kept with the
+            # exact call the card shows (gate/sendpress.py). The console shows only the ask's current card.
+            sendpress.record(manager.store, req, surface=sendpress.CONSOLE)
         result = await manager.decide_request(
             request_id, decision, actor=_OWNER_FIRST.lower(), source="console", note=note
         )

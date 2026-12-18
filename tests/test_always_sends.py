@@ -2,13 +2,14 @@
 sends to certain people and for reads that write nothing, easy to change, and never for pull requests or
 merges.
 
-* Always allow is offered on a card holding a message to named people (an email to its recipients, a
-  text, a chat message), never on a reply-all whose recipients the mail tool fills in, a merge, a
-  deploy, a pull request, a code change, an agent start, a delete, an access request, spending or an
+* Always allow is offered on a card holding a message to named people (a text, a chat message), never
+  on an email (2026-12-18: every email goes out only on his press of Send on its own card, gate/sendpress.py),
+  a merge, a deploy, a pull request, a code change, an agent start, a delete, an access request, spending or an
   account setting.
-* His tap makes a rule named in plain words ("emails to Dana Lee"); the next message of that kind to
-  that exact set (or a subset) goes out with no card and one notice: the whole message laid out as its
-  card, marked as sent under the rule, with one button that removes the rule.
+* His tap makes a rule named in plain words ("texts to Dana Lee"); the next message of that kind to
+  that exact set goes out with no card and one notice: the whole message laid out as its
+  card, marked as sent under the rule, with one button that removes the rule. A rule row for emails,
+  even one written before that day, covers nothing.
 * One more recipient, another person, another kind of message, the person inside a group chat (and
   the reverse) and a request from anyone else are asked as before; so is a send whose prepared-write
   check fails.
@@ -46,6 +47,8 @@ SAM = 'Sam Ortiz <sam.ortiz@example.com>'
 KIM = 'kim.park@example.com'
 BODY = 'Hi Dana,\n\nThe walkthrough is Thursday at ten. I will bring the floor plan.\n\nThanks'
 EMAIL = {'user_google_email': 'owner@example.org', 'to': DANA, 'subject': 'Venue walkthrough', 'body': BODY}
+DANA_PHONE = '+15555550123'
+MSG = {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': BODY}
 ITEM = {'key': 'example-google:msg-walk', 'title': 'Venue walkthrough', 'detail': DANA,
         'gist': 'When is the walkthrough?'}
 GROUP = '-1009876543210'
@@ -80,7 +83,7 @@ async def _park(m, req, tool, args):
     await settle_tasks()
 
 
-def held(m, tool=SEND, args=None, *, source='cobalt_mail', item=None, n=1):
+def held(m, tool=TEXT, args=None, *, source='cobalt_mail', item=None, n=1):
     """Prepared work holding `tool` with `args`: what he gets (a card or a notice) is the newest
     send_to_approver call. Returns the request as it is now."""
     item = dict(item or ITEM)
@@ -92,7 +95,7 @@ def held(m, tool=SEND, args=None, *, source='cobalt_mail', item=None, n=1):
         prompt=prepare.prompt_for(source, item, 'Answer them.'), scopes=prepare.standing_scopes(),
         task_id=tid, limit=100)
     assert req is not None, reason
-    asyncio.run(_park(m, req, tool, dict(args or EMAIL)))
+    asyncio.run(_park(m, req, tool, dict(args or MSG)))
     return m.store.get_request(req.id)
 
 
@@ -129,7 +132,6 @@ def owner(cards, monkeypatch):
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('tool,args', [
-    (SEND, {'to': [DANA, SAM], 'cc': KIM, 'subject': 'Plan', 'body': 'Hi all'}),
     (TEXT, {'chat': '+15555550123', 'name': 'Dana Lee', 'text': 'On my way'}),
     (TG, {'chat': '@dana_lee_example', 'text': 'On my way'}),
     (TG, {'chat': GROUP, 'text': 'Shipping Friday'}),
@@ -142,6 +144,9 @@ def test_always_allow_is_offered_on_a_message_to_named_people(tool, args):
 
 
 EXCLUDED = [
+    ('an email to named people', SEND, {'to': [DANA, SAM], 'cc': KIM, 'subject': 'Plan', 'body': 'Hi all'}),
+    ('an email on another mail connection', OTHER_MAIL, {'to': DANA, 'body': 'Hi'}),
+    ('an email from the assistant', 'mcp__inkbox__inkbox_send_email', {'to': DANA, 'subject': 'Hi', 'body': 'Hi'}),
     ('reply all, no recipients on the call', REPLY, {'thread_id': 'thread-walk', 'body': 'Thanks all'}),
     ('reply all, flagged', SEND, {'to': DANA, 'reply_all': True, 'body': 'Thanks all'}),
     ('a recipient that is only a name', SEND, {'to': 'Dana Lee', 'body': 'Hi'}),
@@ -177,7 +182,7 @@ def test_no_always_allow_button_on_a_merge_card_or_a_reply_all_card(owner):
     for tool, args in [(codework.MERGE_TOOL, {'repo': 'example/app', 'pr': 'https://github.com/example/app/pull/4'}),
                        (REPLY, {'thread_id': 'thread-walk', 'body': 'Thanks all'})]:
         assert not alwaysrules.offer(tool, args)
-    # The email to named people: the card he gets carries the button, after Edit as before.
+    # A text to a named person: the card he gets carries the button, after Edit as before.
     req = held(owner)
     _text, kw = last(owner)
     assert req.state == 'pending' and owner.performed == []
@@ -189,29 +194,29 @@ def test_no_always_allow_button_on_a_merge_card_or_a_reply_all_card(owner):
 # (2) his tap makes the rule; the next send to that set goes with one notice
 # ---------------------------------------------------------------------------------------------
 
-def test_his_tap_makes_a_rule_and_the_next_email_goes_with_one_notice(owner):
+def test_his_tap_makes_a_rule_and_the_next_text_goes_with_one_notice(owner):
     first = held(owner, n=1)
     out = tap_always(owner, first)
     assert out['result'] == 'approved'
-    assert owner.calls['answers'][-1] == 'Always allowed: emails to Dana Lee'
-    assert owner.performed == [(SEND, EMAIL)]                    # this one went, as his yes sends it
+    assert owner.calls['answers'][-1] == 'Always allowed: texts to Dana Lee'
+    assert owner.performed == [(TEXT, MSG)]                      # this one went, as his yes sends it
     rules = alwaysrules.rules(owner.store)
-    assert [r['label'] for r in rules] == ['emails to Dana Lee']
-    assert rules[0]['what'] == 'send' and rules[0]['to'] == ['Dana Lee'] and rules[0]['message'] == 'email'
-    assert 'target' not in rules[0] and 'dana.lee@example.com' not in json.dumps(rules)
+    assert [r['label'] for r in rules] == ['texts to Dana Lee']
+    assert rules[0]['what'] == 'send' and rules[0]['to'] == ['Dana Lee'] and rules[0]['message'] == 'text'
+    assert 'target' not in rules[0] and DANA_PHONE not in json.dumps(rules)
 
     cards_before = owner.send_to_approver.await_count
-    nxt = dict(EMAIL, subject='Venue walkthrough, the floor plan', body='Hi Dana,\n\nThe floor plan is attached.\n\nThanks')
+    nxt = dict(MSG, text='Hi Dana,\n\nThe floor plan is attached.\n\nThanks')
     second = held(owner, args=nxt, n=2)
-    assert owner.performed[-1] == (SEND, nxt)                     # sent, no card waited for
+    assert owner.performed[-1] == (TEXT, nxt)                     # sent, no card waited for
     assert second.state != 'pending'
     assert owner.send_to_approver.await_count == cards_before + 1  # exactly one message: the notice
     text, kw = last(owner)
     seen = telegram.visible(text)
     assert 'Hi Dana,\n\nThe floor plan is attached.\n\nThanks' in seen       # the whole message
-    assert seen.rstrip().endswith('Sent · always allowed: emails to Dana Lee')
+    assert seen.rstrip().endswith('Sent · always allowed: texts to Dana Lee')
     assert labels_of(kw.get('buttons')) == ['Stop always allowing']
-    for raw in ('dana.lee@example.com', 'owner@example.org', 'mcp__', str(rules[0]['id']) + ':'):
+    for raw in ('owner@example.org', 'mcp__', str(rules[0]['id']) + ':'):
         assert raw not in seen
     # Laid out as its card: the card he would have had is the notice without its mark.
     card = askcard.render_card(held_card_text(owner, second), second.id, 'telegram', req=second, manager=owner)[0]
@@ -220,12 +225,12 @@ def test_his_tap_makes_a_rule_and_the_next_email_goes_with_one_notice(owner):
 
 def test_on_imessage_the_notice_is_the_whole_message_with_no_button(owner, monkeypatch):
     monkeypatch.setattr(ownerroute, 'telegram_ready', lambda m: False)
-    alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
+    alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     req = held(owner, n=8)
-    assert owner.performed == [(SEND, EMAIL)] and req.state != 'pending'
+    assert owner.performed == [(TEXT, MSG)] and req.state != 'pending'
     assert owner.send_to_approver.await_count == 1
     text, kw = last(owner)
-    assert BODY in text and text.endswith('Sent · always allowed: emails to Dana Lee')
+    assert BODY in text and text.endswith('Sent · always allowed: texts to Dana Lee')
     assert not kw.get('buttons')
 
 
@@ -234,7 +239,7 @@ def test_a_send_under_a_rule_that_fails_is_still_said(owner):
         owner.performed.append((tool, dict(args)))
         return {'ok': False, 'summary': 'Error: mailbox refused the message'}
     owner.caller.perform = perform
-    alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
+    alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     held(owner, n=9)
     said = [c.args[0] for c in owner.send_to_approver.call_args_list]
     assert any('Sent · always allowed' in telegram.visible(s) for s in said)
@@ -245,16 +250,20 @@ def held_card_text(m, req):
     return asyncio.run(prepare.ask_text(m, req, req.status['confirm']))
 
 
-def test_a_subset_of_the_set_is_covered_and_a_long_email_goes_whole(owner):
+def test_no_rule_covers_an_email_and_a_long_text_goes_whole(owner):
     store = owner.store
-    row = alwaysrules.add(store, SEND, {'to': [DANA, SAM], 'cc': KIM, 'body': 'x'})
-    assert row['label'] == 'emails to Dana Lee, Sam Ortiz and kim.park@example.com'
-    assert alwaysrules.covering_send(store, SEND, {'to': SAM, 'body': 'y'})
-    assert alwaysrules.covering_send(store, SEND, {'to': DANA, 'bcc': KIM, 'body': 'y'})
+    assert alwaysrules.add(store, SEND, {'to': [DANA, SAM], 'cc': KIM, 'body': 'x'}) is None
+    forged = {'id': 7, 'tool': SEND, 'kind': 'send', 'channel': 'email', 'via': 'example-google',
+              'target': ['dana.lee@example.com', 'sam.ortiz@example.com'], 'names': ['Dana Lee', 'Sam Ortiz']}
+    alwaysrules._save(store, [forged])           # a rule for emails written before 2026-12-18
+    assert alwaysrules.covering_send(store, SEND, {'to': SAM, 'body': 'y'}) is None
+    assert alwaysrules.covering_send(store, SEND, {'to': DANA, 'body': 'y'}) is None
+    alwaysrules._save(store, [])
+    alwaysrules.add(store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     long_body = '\n\n'.join(f'Paragraph {i}: ' + 'the venue plan, the floor plan and the caterer. ' * 12
                             for i in range(12))
-    req = held(owner, args=dict(EMAIL, body=long_body), n=3)
-    assert owner.performed[-1][1]['body'] == long_body
+    req = held(owner, args=dict(MSG, text=long_body), n=3)
+    assert owner.performed[-1][1]['text'] == long_body
     pieces = [c.args[0] for c in owner.send_to_approver.call_args_list[-4:]]
     together = '\n'.join(telegram.visible(p) for p in pieces)
     for i in range(12):
@@ -284,16 +293,15 @@ def test_a_text_and_a_chat_message_rule_name_the_person_and_the_group():
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('why,tool,args', [
-    ('one more recipient', SEND, {'to': [DANA, KIM], 'body': 'Hi'}),
-    ('one more in cc', SEND, {'to': DANA, 'cc': KIM, 'body': 'Hi'}),
-    ('a different person', SEND, {'to': SAM, 'body': 'Hi'}),
-    ('another mail connection', OTHER_MAIL, {'to': DANA, 'body': 'Hi'}),
-    ('another kind of message', TEXT, {'chat': 'dana.lee@example.com', 'text': 'Hi'}),
+    ('one more recipient', TEXT, {'chat': [DANA_PHONE, '+15555550188'], 'text': 'Hi'}),
+    ('a different person', TEXT, {'chat': '+15555550188', 'text': 'Hi'}),
+    ('another kind of message', WHATSAPP, {'to': DANA_PHONE, 'text': 'Hi'}),
+    ('an email to them', SEND, {'to': DANA, 'body': 'Hi'}),
     ('reply all from the thread', REPLY, {'thread_id': 'thread-walk', 'body': 'Hi'}),
 ])
 def test_anything_but_that_set_is_not_covered(why, tool, args):
     store = FakeStore()
-    assert alwaysrules.add(store, SEND, {'to': DANA, 'body': 'x'})
+    assert alwaysrules.add(store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     assert alwaysrules.covering_send(store, tool, args) is None
 
 
@@ -318,21 +326,23 @@ def test_a_person_rule_never_covers_their_group_and_the_reverse():
 
 
 def test_with_a_rule_another_set_is_still_a_card(owner):
-    alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
-    req = held(owner, args=dict(EMAIL, cc=KIM), n=4)
+    alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
+    req = held(owner, args=dict(MSG, chat='+15555550188'), n=4)
     assert req.state == 'pending' and owner.performed == []
     text, kw = last(owner)
     assert 'Sent · always allowed' not in telegram.visible(text)
 
 
 def test_a_request_from_someone_else_gets_nothing_from_a_rule(owner, monkeypatch):
-    alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
-    someone = SimpleNamespace(id=41, status={'confirm': {'tool': SEND, 'args': EMAIL, 'kind': 'send'}},
+    alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
+    someone = SimpleNamespace(id=41, status={'confirm': {'tool': TEXT, 'args': MSG, 'kind': 'send'}},
                               schedule_id=None, chat_id='tg:700555', summary='', prompt='')
     monkeypatch.setattr(owner, '_own_task', lambda r: False)
     assert owner._send_rule(someone, someone.status) is None
     monkeypatch.setattr(owner, '_own_task', lambda r: True)
-    assert owner._send_rule(someone, someone.status)['label'] == 'emails to Dana Lee'
+    assert owner._send_rule(someone, someone.status)['label'] == 'texts to Dana Lee'
+    emailed = SimpleNamespace(**{**vars(someone), 'status': {'confirm': {'tool': SEND, 'args': EMAIL, 'kind': 'send'}}})
+    assert owner._send_rule(emailed, emailed.status) is None        # an email is never sent under a rule
     scheduled = SimpleNamespace(**{**vars(someone), 'schedule_id': 3})
     assert owner._send_rule(scheduled, someone.status) is None
 
@@ -349,7 +359,7 @@ def _verdict(completes, why):
 
 @pytest.mark.parametrize('completes,why', [(False, 'it promises the work for later'), (None, '')])
 def test_a_send_whose_check_does_not_pass_is_not_sent_under_the_rule(owner, monkeypatch, completes, why):
-    alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'})
+    alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     monkeypatch.setenv('PREPARE_CHECK', '1')
     from inkbox_claude.gate import settings
     settings.invalidate()
@@ -377,6 +387,7 @@ def test_a_send_whose_check_does_not_pass_is_not_sent_under_the_rule(owner, monk
 # ---------------------------------------------------------------------------------------------
 
 FORGED = [
+    ('an email', SEND, {'to': DANA, 'body': 'Hi'}),
     ('merge', codework.MERGE_TOOL, {'repo': 'example/app', 'pr': 'https://github.com/example/app/pull/4'}),
     ('merge a pull request', 'mcp__gh__merge_pull_request', {'pull_number': 4}),
     ('deploy', 'mcp__vercel-cobalt__vercel_deploy', {'project': 'site'}),
@@ -443,7 +454,7 @@ def _chat_remove(m, words):
 
 @pytest.mark.parametrize('how', ['button', 'console', 'words'])
 def test_each_way_of_removing_a_rule_makes_the_next_send_asked(owner, how):
-    row = alwaysrules.add(owner.store, SEND, {'to': DANA, 'body': 'x'}, req=None)
+    row = alwaysrules.add(owner.store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'}, req=None)
     sent = held(owner, n=6)
     assert sent.state != 'pending' and owner.performed               # under the rule
     if how == 'button':
@@ -452,14 +463,14 @@ def test_each_way_of_removing_a_rule_makes_the_next_send_asked(owner, how):
         assert asyncio.run(alwaysrules.tap(owner, stranger))['result'] == 'refused'
         assert alwaysrules.rules(owner.store)
         out = _notice_tap(owner, row['id'])
-        assert out['result'] == 'removed' and owner.calls['answers'][-1] == 'Asking again for: emails to Dana Lee'
+        assert out['result'] == 'removed' and owner.calls['answers'][-1] == 'Asking again for: texts to Dana Lee'
         assert _notice_tap(owner, row['id'])['result'] == 'already'
     elif how == 'console':
         out = _console_remove(owner, row['id'])
-        assert out['removed']['label'] == 'emails to Dana Lee' and out['rules'] == []
-        assert 'dana.lee@example.com' not in json.dumps(out)
+        assert out['removed']['label'] == 'texts to Dana Lee' and out['rules'] == []
+        assert DANA_PHONE not in json.dumps(out)
     else:
-        assert _chat_remove(owner, 'stop always allowing emails to Dana') == 'Asking again for: emails to Dana Lee.'
+        assert _chat_remove(owner, 'stop always allowing texts to Dana') == 'Asking again for: texts to Dana Lee.'
     assert alwaysrules.rules(owner.store) == []
     before = len(owner.performed)
     again = held(owner, n=7)
@@ -469,11 +480,11 @@ def test_each_way_of_removing_a_rule_makes_the_next_send_asked(owner, how):
 def test_the_list_names_every_rule_in_plain_words():
     store = FakeStore()
     alwaysrules.add(store, 'mcp__docs__modify_doc_text', {})
-    alwaysrules.add(store, SEND, {'to': DANA, 'body': 'x'})
+    alwaysrules.add(store, TEXT, {'chat': DANA_PHONE, 'name': 'Dana Lee', 'text': 'x'})
     alwaysrules.add(store, 'mcp__x__frobnicate_widget', {})
     text = alwaysrules.list_text(store)
-    assert 'emails to Dana Lee' in text and 'Frobnicate widget' in text.replace('frobnicate', 'Frobnicate')
-    assert 'dana.lee@example.com' not in text
+    assert 'texts to Dana Lee' in text and 'Frobnicate widget' in text.replace('frobnicate', 'Frobnicate')
+    assert DANA_PHONE not in text
 
 
 # ---------------------------------------------------------------------------------------------

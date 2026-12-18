@@ -8,6 +8,7 @@ import pytest
 
 from inkbox_claude.gate import askcard, prepare
 from tests.test_prepare import ARGS, WRITE, check, make_request, manager  # noqa: F401
+from tests.test_prepare import pressed_send  # noqa: E402
 
 INVITE = 'mcp__example-google__manage_event'
 INVITE_ARGS = {'action': 'create', 'summary': 'Round 2', 'attendees': ['casey@example.org'],
@@ -103,7 +104,7 @@ def test_rejecting_the_needed_card_withdraws_the_one_that_needs_it(manager):
     assert outcome == 'withdrawn'
     said = [c.args[0] for c in manager.send_to_approver.call_args_list]
     assert any(f'withdrawn: it needed #{first.id}, which you rejected' in t for t in said)
-    assert not asyncio.run(manager.decide_request(invite.id, 'yes'))['ok']
+    assert not asyncio.run(manager.decide_request(invite.id, 'yes', source=pressed_send(manager, invite)))['ok']
     manager.caller.perform.assert_not_awaited()
 
 
@@ -113,7 +114,7 @@ def test_rejecting_one_card_leaves_an_independent_sibling_open(manager):
     assert manager.store.get_request(invite.id).state == 'pending'
 
     async def yes():
-        assert (await manager.decide_request(invite.id, 'yes'))['ok']
+        assert (await manager.decide_request(invite.id, 'yes', source=pressed_send(manager, invite)))['ok']
         await asyncio.sleep(0)
         await asyncio.sleep(0)
     asyncio.run(yes())
@@ -124,15 +125,15 @@ def test_a_dependent_approved_first_waits_then_each_runs_once(manager):
     parent, (first, invite) = finish_family(manager)
 
     async def run():
-        assert (await manager.decide_request(invite.id, 'yes'))['ok']
+        assert (await manager.decide_request(invite.id, 'yes', source=pressed_send(manager, invite)))['ok']
         for _ in range(5):
             await asyncio.sleep(0)
         assert manager.caller.perform.await_count == 0          # waits for the email
         assert manager.store.get_request(invite.id).state == 'approved'
-        assert (await manager.decide_request(first.id, 'yes'))['ok']
+        assert (await manager.decide_request(first.id, 'yes', source=pressed_send(manager, first)))['ok']
         for _ in range(20):
             await asyncio.sleep(0)
-        assert not (await manager.decide_request(invite.id, 'yes'))['ok']   # once per card
+        assert not (await manager.decide_request(invite.id, 'yes', source=pressed_send(manager, invite)))['ok']   # once per card
     asyncio.run(run())
     calls = [c.args for c in manager.caller.perform.await_args_list]
     assert calls == [(WRITE, ARGS), (INVITE, INVITE_ARGS)]

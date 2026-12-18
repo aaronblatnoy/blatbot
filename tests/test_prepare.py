@@ -69,6 +69,13 @@ def make_request(m, key=None, source='mail', kind='reply', limit=100):
     return req, reason
 
 
+def pressed_send(m, req):
+    """His press of Send on the card (what askcard._tap writes before its yes): an email goes only on one."""
+    from inkbox_claude.gate import sendpress
+    sendpress.record(m.store, m.store.get_request(req.id), surface=sendpress.TELEGRAM_CARD)
+    return 'telegram card'
+
+
 def check(m, req, name, args=None, allowed=None):
     return permhook.decide(req, name, args or {}, allowed or {name}, from_owner=True,
                            protected=[], manager=m, confirm_sends=True, owner_handle=lambda *a: False)
@@ -348,7 +355,9 @@ def test_yes_performs_exact_mcp_call_once_including_concurrent_yes(manager):
     req, _ = make_request(manager)
     async def run():
         parked = await park(manager, req)
-        results = await asyncio.gather(manager.decide_request(req.id, 'yes'), manager.decide_request(req.id, 'yes'))
+        tap = pressed_send(manager, req)
+        results = await asyncio.gather(manager.decide_request(req.id, 'yes', source=tap),
+                                       manager.decide_request(req.id, 'yes', source=tap))
         await asyncio.sleep(0)
         await manager.perform_confirmed(parked)  # duplicate executor delivery cannot repeat it
         assert sum(r['ok'] for r in results) == 1
@@ -367,7 +376,7 @@ def test_yes_host_send_uses_confirmed_route_once(manager, monkeypatch):
     monkeypatch.setattr(outcomes, 'resolve', lambda *a: dest)
     async def run():
         await park(manager, req, outcomes.SEND_TOOL, args)
-        assert (await manager.decide_request(req.id, 'yes'))['ok']
+        assert (await manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
         await asyncio.sleep(0)
     asyncio.run(run())
     manager.send.assert_awaited_once()
@@ -648,7 +657,13 @@ def test_tapbacks_and_console_use_the_same_prepared_decision(manager):
     req, _ = make_request(manager)
     async def run():
         await park(manager, req)
+        # A tapback is not a press of Send: an email's card comes again and nothing is sent (gate/sendpress.py).
         assert await manager._answer_pointed({'request': req.id}, 'yes')
+        await asyncio.sleep(0)
+        manager.caller.perform.assert_not_called()
+        assert manager.store.get_request(req.id).state == 'pending'
+        # The console's Send button is a press: it sends, once.
+        assert (await api.decide_request(manager, {'id': req.id, 'decision': 'yes'}))['ok']
         await asyncio.sleep(0)
         assert not (await api.decide_request(manager, {'id': req.id, 'decision': 'yes'}))['ok']
     asyncio.run(run())
@@ -659,7 +674,7 @@ def test_prepared_expiry_checked_on_yes_without_waiting_for_sweep(manager):
     req, _ = make_request(manager)
     asyncio.run(park(manager, req))
     suggestions._write(manager.store, 'UPDATE requests SET updated_at=? WHERE id=?', (time.time() - 25 * 3600, req.id))
-    assert not asyncio.run(manager.decide_request(req.id, 'yes'))['ok']
+    assert not asyncio.run(manager.decide_request(req.id, 'yes', source=pressed_send(manager, req)))['ok']
     assert manager.store.get_request(req.id).state == 'expired'
     assert prepare.health(manager.store) == {'lapsed': 1}
     manager.caller.perform.assert_not_called()

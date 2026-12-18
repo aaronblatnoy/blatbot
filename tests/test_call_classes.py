@@ -207,8 +207,11 @@ def test_owner_task_steps_run_and_held_class_waits():
         assert decide(tool, args)[0] == "defer", tool
 
 
-def test_owner_send_to_himself_runs():
-    assert decide("mcp__mail__send_gmail_message", {"to": OWNER})[0] == "allow"
+def test_owner_send_to_himself_from_his_own_mailbox_still_waits_for_send():
+    # 2026-12-18: from any of his own mailboxes every send waits for his press of Send (gate/sendpress.py).
+    assert decide("mcp__mail__send_gmail_message", {"to": OWNER})[::2] == ("defer", "send")
+    # A message to him alone on any other channel still runs.
+    assert decide("mcp__chat__send_message", {"to": OWNER, "text": "Done"})[0] == "allow"
 
 
 def test_held_class_waits_even_without_send_confirmation_setting():

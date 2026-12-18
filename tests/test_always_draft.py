@@ -29,6 +29,7 @@ from inkbox_claude.gate import askcard, codework, draftcopy, referent
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
 from tests.test_prepare import check, make_request, manager, park  # noqa: F401
 from tests.test_referent import FakeMail, owner, owner_session, run, said  # noqa: F401
+from tests.test_prepare import pressed_send  # noqa: E402
 
 SEND = 'mcp__example-google__send_gmail_message'
 DRAFT = 'mcp__example-google__draft_gmail_message'
@@ -224,7 +225,7 @@ def test_a_server_that_is_not_his_gets_no_draft(saving, caplog):
 
 def _yes(m, req):
     async def go():
-        out = await m.decide_request(req.id, 'yes', actor='owner', source='telegram card')
+        out = await m.decide_request(req.id, 'yes', actor='owner', source=pressed_send(m, req))
         await settle_tasks()
         return out
     return asyncio.run(go())
@@ -558,7 +559,7 @@ def _paused_send(tmp_path, then):
         held = m.store.get_request(req.id)
         assert held.state == 'pending' and held.status['draft_copy']['verified']
         assert m.mail_drafts.made == [(DRAFT, HELD)]
-        assert (await m.decide_request(req.id, 'yes', actor='owner'))['ok']
+        assert (await m.decide_request(req.id, 'yes', actor='owner', source=pressed_send(m, req)))['ok']
         await settle_tasks()
     asyncio.run(flow())
     assert m.executor.ran == [req.id, req.id]

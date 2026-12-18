@@ -1836,7 +1836,8 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
         # does with the result; the run's own why is at most one line under it. No model call.
         from . import heldcall
         d = {"kind": HELD_CALL, "who": _system(tool) + " · " + tool.rsplit("__", 1)[-1].replace("_", " "),
-             "fields": [], "content": heldcall.body(req, tool, args, str(confirm.get("why") or ""))}
+             "fields": [], "content": heldcall.body(req, tool, args, str(confirm.get("why") or ""),
+                                                    store=getattr(manager, "store", None))}
     elif d is None:
         short = tool.rsplit("__", 1)[-1]
         phrase = ""
@@ -1910,7 +1911,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if listed:
         # The task the call belongs to and the action asked; the trigger stays the source line.
         from . import heldcall
-        head = heldcall.header(req, tool, args)
+        head = heldcall.header(req, tool, args, store=getattr(manager, "store", None))
     else:
         head = headline(req, rest, confirm, manager=manager)
     detail = _norm(head.partition(" — ")[2])
@@ -2946,6 +2947,10 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
     card opened under the headline, no reply line (a tapback or an inline reply answers it)."""
     from .. import telegram
     body = _HANDLE_RE.sub("", str(text or "").rstrip()).rstrip()
+    if always and req is not None:
+        from . import sendpress
+        if sendpress.held_email(manager, req):
+            always = False      # an email is never always allowed: each one is his press of Send on its card
     if answer:
         # A question to him: the question is the card's words, its answers are its buttons. When what
         # started the ask leans on the conversation before it, the kept context sentence is its trigger
@@ -3581,6 +3586,14 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     if named:
         from . import readycard as _rc
         choice = "draft" if named == "draft" and _rc.marked(req) else "yes"
+    if (choice == "yes" and named in ("", "send") and req.state == "pending"
+            and meta.get("card_hash") == card_hash(req)):
+        # His press of Send on this, the newest card of the ask, showing exactly its held call (checked above: his
+        # account, his own chat, this message, not stale): kept with that call. Only this press lets that email go
+        # out (gate/sendpress.py); nothing else writes one.
+        from . import sendpress
+        if sendpress.held_email(manager, req):
+            sendpress.record(manager.store, req, surface=sendpress.TELEGRAM_CARD)
     from . import writekinds
     writekinds.record_tap(manager.store, rid, tap_write(req, choice, named), choice=choice)
     if choice == "edit" and (req.status or {}).get("suggestion_id"):

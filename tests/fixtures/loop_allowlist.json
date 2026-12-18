@@ -6,7 +6,7 @@
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
       "count": 3,
-      "body": "091ba2b399d0e80a0a39930bcf38ba7dbef3ad9f0140286eb4cf2a4872de70e7"
+      "body": "706bb35947b92b0e6960e1c40541174795dfafdb2ae7c32eb8cf98855527555b"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "57a939aa880abbd992b5b670606bea62c541ca2398fcd1423789ad428f108861",
+      "body": "dc9b0167e2c7dbe6e5ea1042685cfd6bd05fe551091f3a26093038087c95fabc",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
@@ -107,7 +107,7 @@
       "count": 1
     },
     "inkbox_claude/console/api.py::decide_request -> <definition>": {
-      "body": "b339dccad075658ab6b2b10cf36c1dfe860426eeb870131e3e84224d73e7ebaa",
+      "body": "c2c8c3caa61e5ad98fb9e86cbf429d896c7eb393c9fdfbf77428e7b101191571",
       "count": 1
     },
     "inkbox_claude/gate/accesscmd.py::match -> <definition>": {
@@ -211,7 +211,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "11d4d4fd8c0ddcb18e9aa2de758a998b48ee0f0114ba60580d4d48a09ed09114",
+      "body": "8ef7757b12e958f5bf3955ee4b7a9ee20dd7727eac3730887e192333f3b26d41",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
@@ -231,11 +231,11 @@
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide -> <definition>": {
-      "body": "ad09049d55a90db639493dc7cbfee1fff6289660a33ef34e69eca2e8062c8cf2",
+      "body": "083168e17eb1071aaf6b6049f2193077363a751806451540522ee0fd227a288c",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_step -> <definition>": {
-      "body": "d5b3c9d1e6fe446b3db70112636df12a1c99241d5d81695b21fe52c56d47bdc1",
+      "body": "5565a3603b25f5b0a0e16d8f89c9c0cb60cefd5f6da06863419735c045b34bd8",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_unjudged -> <definition>": {
