@@ -51,8 +51,12 @@ def test_a_reaction_gets_a_few_words_or_nothing_never_an_offer(env, model):
     send_plain(env)
     model["answer"] = decision(wants="nothing", reply="Glad it works.")
     assert say(env, "clean") == ["Glad it works."]
+    # The offer is not said; the few words before it are.
     model["answer"] = decision(wants="nothing",
                                reply="Got it. Anything else you want me to push or reschedule tonight?")
+    assert say(env, "clean") == ["Got it."]
+    # A reply that is an offer or a question from its first word says nothing.
+    model["answer"] = decision(wants="nothing", reply="Anything else you want me to push or reschedule tonight?")
     assert say(env, "clean") == []
     model["answer"] = decision(wants="nothing", reply="")
     assert say(env, "clean") == []
@@ -63,6 +67,36 @@ def test_a_longer_answer_is_still_sent_whole():
     assert understand.is_reaction_reply("Nice, glad it landed.")
     assert not understand.is_reaction_reply("Want me to send it to the team too?")
     assert not understand.is_reaction_reply("Glad that went out, the next one is due on Friday at noon as planned.")
+
+
+# The owner wrote four times in a row ("are you alive?", the assistant's name, "hello?", a greeting). Each was read as
+# needing nothing, each reply opened with a few words and went on, and each was dropped whole: silence four times.
+UNANSWERED = [
+    ("you alive?", "Yep, I'm here. What do you need?", "Yep, I'm here."),
+    ("hello?", "I'm here and up. Nothing is running right now. The reply to **Dana** is still unsent.",
+     "I'm here and up."),
+    ("helooo????", "I'm here, sorry for the silence. Nothing is running right now. Where things stand:\n- one",
+     "I'm here, sorry for the silence."),
+    ("HI!!!", "Hi, I'm here. Sorry I missed your earlier messages. What do you need?", "Hi, I'm here."),
+]
+
+
+@pytest.mark.parametrize("his,reply,said", UNANSWERED)
+def test_a_message_read_as_needing_nothing_still_hears_the_opening_words(env, model, his, reply, said):
+    send_plain(env)
+    model["answer"] = decision(wants="nothing", reply=reply)
+    assert say(env, his) == [said]
+    assert env.m.store.recent_requests() == [] and env.m.executor.ran == []
+
+
+def test_few_words_cuts_to_the_opening_sentence_or_says_nothing():
+    assert understand.few_words("Glad it works.") == "Glad it works."
+    assert understand.few_words("You're welcome! Want me to send it to the team too?") == "You're welcome!"
+    assert understand.few_words("Done. I'll check the calendar next and report back by noon.") == "Done."
+    # No short opening: an opening question, or one long sentence.
+    assert understand.few_words("Want me to send it to the team too? Happy to.") == ""
+    assert understand.few_words("Glad that went out, the next one is due on Friday at noon as planned.") == ""
+    assert understand.few_words("") == "" and understand.few_words(None) == ""
 
 
 # --- his words after a Comment tap ---------------------------------------------------------------------------
