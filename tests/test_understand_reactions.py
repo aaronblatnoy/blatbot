@@ -17,7 +17,7 @@ import re
 
 import pytest
 
-from inkbox_claude.gate import understand
+from inkbox_claude.gate import understand, wording
 
 from test_proof_review import OWNER, env, owner_meta, press, send_plain, the_item  # noqa: F401  (env is a fixture)
 from test_understand import decision
@@ -55,11 +55,15 @@ def test_a_reaction_gets_a_few_words_or_nothing_never_an_offer(env, model):
     model["answer"] = decision(wants="nothing",
                                reply="Got it. Anything else you want me to push or reschedule tonight?")
     assert say(env, "clean") == ["Got it."]
-    # A reply that is an offer or a question from its first word says nothing.
+    # A reply that is an offer or a question from its first word is not said; a direct message still gets a
+    # response (test_understand_owed_words.py): the reading is asked once more, and with nothing usable again he
+    # hears the plain line.
+    calls = len(model["calls"])
     model["answer"] = decision(wants="nothing", reply="Anything else you want me to push or reschedule tonight?")
-    assert say(env, "clean") == []
+    assert say(env, "clean") == [wording.still_here_line()]
+    assert len(model["calls"]) == calls + 2
     model["answer"] = decision(wants="nothing", reply="")
-    assert say(env, "clean") == []
+    assert say(env, "clean") == [wording.still_here_line()]
     assert env.m.store.recent_requests() == [] and env.m.executor.ran == []
 
 

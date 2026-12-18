@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -1648,9 +1649,15 @@ class GateSession:
         # (ownerroute.pick). Cleared again when the turn ends, so it never leaks into the next.
         from . import ownerroute
         token = ownerroute.begin_turn(None)
+        arrived = time.time()
         try:
-            await self._handle_inbound(text, mode, meta, raise_errors=raise_errors, arrived_at=time.time())
+            await self._handle_inbound(text, mode, meta, raise_errors=raise_errors, arrived_at=arrived)
         finally:
+            # Where every inbound turn ends: a direct message from a person never ends with nothing said to
+            # them (gate/dmfloor.py; the owner, 2026-12-18, "any dm to the assistant on any channel needs a
+            # response").
+            from . import dmfloor
+            await dmfloor.after_inbound(self.m, self, text, arrived)
             ownerroute.end_turn(token)
 
     async def _handle_inbound(self, text: str, mode: str, meta: Dict[str, Any],
@@ -3718,6 +3725,9 @@ class GateSession:
         else:
             self.typing_stop()
             meta = {**(self.reply_meta or {}), **(extra_meta or {})} if extra_meta else self.reply_meta
+            if role == "ack":
+                # Kept on the send: an acknowledgement is not the end of a request (gate/dmfloor.py).
+                meta = {**(meta or {}), "_role": "ack"}
             target, mode = self.chat_id, self.mode
             from . import ownerroute
             moved = ownerroute.session_redirect(self.m, self, extra_meta)
@@ -4211,6 +4221,9 @@ class GateSessionManager:
         self._run_tasks: Dict[int, asyncio.Task] = {}
         self._run_sessions: Dict[int, GateSession] = {}
         self._stop_asked: set = set()
+        # A request from a direct message that ends outside a run is checked for words to its sender (dmfloor).
+        from . import dmfloor
+        dmfloor.attach(self)
         # request id -> when a message was last steered into it (the steer judgment's gap).
         self._last_steer_at: Dict[int, float] = {}
         runguard.reset()
@@ -9333,6 +9346,14 @@ class GateSessionManager:
                 session = self._run_sessions.pop(req.id, None)
                 if session is not None:
                     session.typing_stop()
+                # Where every run ends: a request from a direct message ends with words to its sender
+                # (gate/dmfloor.py). A run stopped or broken on its way out is checked on a task of its own.
+                from . import dmfloor
+                floor = dmfloor.after_request(self, req.id, session=session)
+                if sys.exc_info()[0] is not None:
+                    dmfloor.fresh_task(floor)
+                else:
+                    await floor
 
     async def stop_request(self, req: Request, *, by: str = _OWNER_FIRST.lower()) -> str:
         """The owner said stop. Mark it cancelled first (every later send or write for it is
