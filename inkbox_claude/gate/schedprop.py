@@ -677,9 +677,11 @@ def format_proposal(schedule: Any) -> str:
     else:
         hears = ("every time it runs" if schedule.report_every_time
                  else "only when something changed or it could not finish")
-    return ownertext.compose(
+    from . import cardids
+    return cardids.guard(ownertext.compose(
         "ask", f'Set up "{schedule.title}"?',
-        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)])
+        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)]),
+        where="schedule card")
 
 
 def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
@@ -699,4 +701,5 @@ def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
         facts = [("When", when_text(schedule)), ("It will", _will_text(schedule))]
     if not facts:
         return ""
-    return ownertext.compose("ask", f"Change {schedule.title}?", facts=facts)
+    from . import cardids
+    return cardids.guard(ownertext.compose("ask", f"Change {schedule.title}?", facts=facts), where="schedule card")

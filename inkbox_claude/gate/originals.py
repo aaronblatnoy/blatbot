@@ -525,6 +525,25 @@ def opening(att: Optional[Dict[str, Any]]) -> Tuple[str, str]:
     return str(att.get("head") or ""), shown
 
 
+def shown_whole(att: Optional[Dict[str, Any]]) -> bool:
+    """Whether a card's quote of this original (opening) is the whole of it: then it is not attached as well. An
+    email's original is always attached (the owner's rule), and so is one that could not be read."""
+    if not att or att.get("kind") != "original" or att.get("missing"):
+        return False
+    if att.get("of") == "email" or isinstance(att.get("email"), dict):
+        return False
+    text = str(att.get("text") or _read_file(att) or "").strip()
+    if not text:
+        return False
+    _head_, shown = opening(att)
+    return " ".join(shown.split()) == " ".join(text.split())
+
+
+def unless_whole(att: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The original to attach to a card that quotes it: None when the quote already shows all of it."""
+    return None if shown_whole(att) else att
+
+
 def _read_file(att: Dict[str, Any]) -> str:
     try:
         return Path(str(att.get("path") or "")).read_text(encoding="utf-8")[:ORIGINAL_MAX] if att.get("path") else ""

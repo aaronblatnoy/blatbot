@@ -549,6 +549,13 @@ VOICE = (f"Write in {_OWNER_FIRST}'s voice, short and plain, no emojis or em das
          "unless the thread is clearly informal.")
 
 
+# A fix done first (gate/readycard.py): its card says what was found and what the button will do, from these fields.
+FIX_LINE = (
+    "\nThis is a fix. In that same state_why also give found (what you found: the cause in one or two plain sentences, "
+    "or exactly \"Cause not found\" when you could not find it) and will_do (one plain sentence saying what the held "
+    "call will do). Name every application, service or record by its name, never by an id or uuid.")
+
+
 def followup_text(followup: dict) -> str:
     """The prompt part for a follow-up email: the finished action's result is the new information."""
     files = [str(f) for f in followup.get("files") or [] if f]
@@ -676,6 +683,8 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         text += deal_reply_line(item)
     if ready:
         text += READY_LINE
+        if kind == "fix":
+            text += FIX_LINE
     if ready and source in MAIL_SOURCES:
         # A reply to an arriving email: from the response drafted so far, held to the writes its mailbox allows
         # (gate/replydraft.py).
@@ -956,6 +965,9 @@ def item_words(item: dict, source: str = "") -> str:
                                                          if item.get(k))), 280)
 
 
+NO_ONE = "An update"      # item_who for an item no person sent (a system's report)
+
+
 def item_who(item: dict, source: str = "") -> str:
     chat_sender = ""
     if source in CHAT_SOURCES and item.get("messages"):
@@ -973,7 +985,7 @@ def item_who(item: dict, source: str = "") -> str:
         name = parsed
     elif address and "@" in address:
         name = address.split("@", 1)[0].replace(".", " ").title()
-    return ownertext.one_line(ownertext.scrub(name), 80) or "An update"
+    return ownertext.one_line(ownertext.scrub(name), 80) or NO_ONE
 
 
 def attachment_names(args: dict) -> list[str]:

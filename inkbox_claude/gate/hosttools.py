@@ -115,10 +115,36 @@ def ready_inputs(args: Dict[str, Any], request: Any) -> tuple:
     options = args.get("options")
     if not isinstance(options, list) or not options or any(o not in readycard.OPTIONS for o in options):
         problems.append("options must list the ways this write may leave, from " + ", ".join(readycard.OPTIONS))
+    fix = readycard.is_fix(request)
+    if fix:
+        problems.extend(fix_problems(args))
     if problems:
         return None, problems
-    return {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
-            "plan": cardrules.clean_plan(args["plan"]), "options": list(dict.fromkeys(options))}, []
+    out = {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
+           "plan": cardrules.clean_plan(args["plan"]), "options": list(dict.fromkeys(options))}
+    if fix:
+        out["found"] = " ".join(str(args["found"]).split())
+        out["will_do"] = " ".join(str(args.get("will_do") or "").split())
+    return out, []
+
+
+def fix_problems(args: Dict[str, Any]) -> List[str]:
+    """What breaks a prepared fix's hand-back: its finding (the cause in one or two sentences, or "Cause not found")
+    and what the held call will do, each in plain words with no identifier (gate/cardids.py)."""
+    from . import cardids
+    out: List[str] = []
+    found = " ".join(str(args.get("found") or "").split())
+    if not found:
+        out.append("found is missing: say what you found, the cause in one or two sentences, or \"Cause not found\"")
+    elif len(re.findall(r"[.!?](?:\s|$)", found)) > 2 or len(found) > 400:
+        out.append("found must be one or two sentences")
+    will = " ".join(str(args.get("will_do") or "").split())
+    if not will:
+        out.append("will_do is missing: say in one sentence what the held call will do")
+    for name, text in (("found", found), ("will_do", will)):
+        if text and cardids.has_ids(text):
+            out.append(f"{name} shows an internal identifier: name the things by their names")
+    return out
 
 
 def result_inputs(args: Dict[str, Any], request: Any) -> tuple:

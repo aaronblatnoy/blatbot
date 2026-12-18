@@ -596,6 +596,58 @@ def test_the_send_press_covers_exactly_the_email_the_ready_card_shows(held_reply
     assert sendpress.guard(m, m.store.get_request(req.id), c["tool"], edited, by="test") == sendpress.REFUSED
 
 
+# ---------------------------------------------------------------------------------------------
+# no identifier on an email card, and its original and draft are always attached (gate/cardids.py, 2026-12-18)
+# ---------------------------------------------------------------------------------------------
+
+def _email_ready_card(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    run(m, Model(answer([incident_decision()])))
+    req = prepared_request(m)
+    m.store.set_state(req.id, "running")
+    got, problems = hosttools.result_inputs({"header": "Reply to Dana Reyes about the harbor survey is ready",
+                                             "source": "Dana Reyes · email · 10:05 AM",
+                                             "plan": ["Read Dana Reyes's email of today in your work mailbox",
+                                                      "Checked the harbor survey project file on the shared drive",
+                                                      "Wrote the reply below confirming Maya led it"],
+                                             "result": RUN_REPLY["body"], "reply": RUN_REPLY}, req)
+    assert problems == [] and m.store.note_prepared_result(req.id, got)
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
+    sent = sent_cards(channel)
+    assert len(sent) == 1
+    return m, m.store.get_request(req.id), sent[0]
+
+
+def test_a_short_emails_original_and_its_draft_are_always_attached(tmp_path, monkeypatch):
+    # The original email is short enough to show whole on the card; an email's original is attached all the same.
+    m, req, card = _email_ready_card(tmp_path, monkeypatch)
+    text = telegram.visible(card[1])
+    assert EMAIL_BODY.split("\n\n")[1] in text                 # shown whole
+    assert "📎 Original email" in text and "📎 Draft reply" in text
+    names = [p.rsplit("/", 1)[-1] for p in card[3].get("generated_files") or []]
+    assert len(names) == 2 and names[0].startswith("Original email") and "Draft reply" in names[1]
+
+
+def test_the_guard_leaves_an_email_cards_addresses_subject_and_bodies_alone_and_takes_out_a_message_id(
+        tmp_path, monkeypatch):
+    from inkbox_claude.gate import cardids
+    m, req, card = _email_ready_card(tmp_path, monkeypatch)
+    text = card[1]
+    shown = telegram.visible(text)
+    assert cardids.find(shown) == []
+    assert cardids.guard(text, req) == text                     # nothing on it changes
+    for kept in ("dana@example.org", "Subject: Re: Did Maya Ortiz lead the harbor survey?",
+                 EMAIL_BODY.split("\n\n")[1], RUN_REPLY["body"].split("\n\n")[1]):
+        assert kept in shown
+    # A message id or thread id shown anywhere on it is still an identifier, and goes; the rest stays as it is.
+    leaked = text.replace("Dana Reyes · email · 10:05 AM",
+                          "Dana Reyes · email · 10:05 AM · 18c4f2a9e7b3d1f0a6c5e2b8 · thread_id: 1917")
+    fixed = telegram.visible(cardids.guard(leaked, req))
+    assert "18c4f2a9e7b3d1f0a6c5e2b8" not in fixed and "1917" not in fixed
+    assert "dana@example.org" in fixed and EMAIL_BODY.split("\n\n")[1] in fixed
+    assert "Subject: Re: Did Maya Ortiz lead the harbor survey?" in fixed
+
+
 from tests.test_draft_button import held_reply  # noqa: E402,F401
 from tests.test_referent import owner  # noqa: E402,F401
 from tests.test_askcard import cards  # noqa: E402,F401

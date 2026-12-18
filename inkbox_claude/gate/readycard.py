@@ -189,17 +189,59 @@ def _who(req: Any) -> str:
     return prepare.item_who(p.get("item") or {}, str(_status(req).get("feed_source") or ""))
 
 
+def _no_person(req: Any) -> bool:
+    """An item from a system, not from a person, on a feed source with no word of its own (a hosting system's
+    report): prepare.item_who found no one."""
+    from . import askcard, prepare
+    source = str(_status(req).get("feed_source") or "")
+    return not askcard._surface_of(source) and \
+        prepare.item_who(prepared(req).get("item") or {}, source) == prepare.NO_ONE
+
+
 def _surface(req: Any) -> str:
     from . import askcard
     return askcard._surface_of(str(_status(req).get("feed_source") or "")) or "message"
 
 
+def system_label(source: str) -> str:
+    """The label of the system a feed source reads, from the registry ("Coolify"), else the source's own title."""
+    from . import cardtemplates, feedspecs
+    spec = feedspecs.by_name().get(str(source or ""))
+    if spec is not None:
+        return cardtemplates.connection_title(f"mcp__{spec.server}__{spec.tool}") or str(spec.title or "")
+    return " ".join(w.capitalize() for w in re.split(r"[-_]", str(source or "")) if w)
+
+
+def item_words(req: Any) -> str:
+    """The item's own kind and state in words ("application stopped"), "" when it says neither."""
+    from . import cardids
+    kind, state = cardids.item_kind(prepared(req).get("item") or {})
+    return " ".join(x for x in (kind, state) if x)
+
+
 def code_source(req: Any) -> str:
-    """The source line made by code: who, on what, when ("Dana Lee · email · 12:05 PM")."""
+    """The source line made by code: who, on what, when ("Dana Lee · email · 12:05 PM"). An item from a system on a
+    source with no word of its own: the system's label and the item's own kind in words ("Coolify · application
+    stopped"), never "An update · message"."""
     from . import askcard
     item = prepared(req).get("item") or {}
     when = askcard.short_when(item.get("when")) if item.get("when") else ""
+    if _no_person(req):
+        label = system_label(str(_status(req).get("feed_source") or ""))
+        return " · ".join(x for x in (label, item_words(req), when) if x)
     return " · ".join(x for x in (_who(req), _surface(req), when) if x)
+
+
+def read_step(req: Any) -> str:
+    """The plan's first step made by code: "Read Dana Lee's email"; for a system's item, what the system
+    reported about it ("Read what Coolify reported about ledger-api")."""
+    from . import cardids
+    if _no_person(req):
+        label = system_label(str(_status(req).get("feed_source") or ""))
+        title = ownertext.one_line(str((prepared(req).get("item") or {}).get("title") or ""), 60)
+        about = f" about {title}" if title and not cardids.opaque(title) else ""
+        return f"Read what {label} reported{about}" if label else f"Read the report{about}"
+    return f"Read {_who(req)}'s {_surface(req)}"
 
 
 def _write_word(req: Any, d: Optional[Dict[str, Any]]) -> str:
@@ -222,15 +264,41 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
     header = ownertext.one_line(str(got.get("header") or ""))
     if not header or cardrules.header_problem(header):
         title = ownertext.one_line(str(offer.get("title") or ""))
-        made = f"{title} is ready" if title else f"Your {word} to {_who(req)} is ready"
+        made = f"{title} is ready" if title else (f"Your {word} to {_who(req)} is ready" if not _no_person(req) else
+                                                    f"Your {word} for {system_label(str(_status(req).get('feed_source') or ''))} is ready")
         header = cardrules.fixed_header(made, summary=title or str(p.get("task") or ""), outcome="is ready",
                                         kind="ready", where="ready card")
     source = ownertext.one_line(str(got.get("source") or "")) or code_source(req)
     plan = got.get("plan")
     if not isinstance(plan, list) or cardrules.plan_problems(plan, title=header):
-        plan = [cardrules.step(f"Read {_who(req)}'s {_surface(req)}"),
-                cardrules.step(f"Wrote the {word} shown above")]
-    return {"header": header, "source": source, "plan": cardrules.clean_plan(plan)}
+        plan = [cardrules.step(read_step(req)), cardrules.step(f"Wrote the {word} shown above")]
+    out = {"header": header, "source": source, "plan": cardrules.clean_plan(plan)}
+    if is_fix(req):
+        out.update(found=fix_found(got), will_do=ownertext.one_line(str(got.get("will_do") or "")))
+    return out
+
+
+# -- a prepared fix: what was found and what the button will do --------------------------------------------------
+#
+# The owner, 2026-12-18, about a fix's card that showed a deploy's raw inputs and "1. Read An update's message 2. Wrote
+# the change shown above": "no uuids ever". A prepared fix (prepare kind "fix") hands back what it found and what it
+# will do as fields of its state_why (hosttools.ready_inputs checks them); its card shows, in this order: the header,
+# the source line, the item, Found (the cause in one or two sentences), Will do (what the held call does, said by
+# code from the call: heldcall.call_said), the buttons. No plan lines.
+
+CAUSE_NOT_FOUND = "Cause not found"
+FOUND, WILL_DO = "Found", "Will do"
+
+
+def is_fix(req: Any) -> bool:
+    return str(prepared(req).get("kind") or "") == "fix"
+
+
+def fix_found(got: Dict[str, Any]) -> str:
+    """The fix's finding in one or two sentences, or "Cause not found" when it gave none."""
+    from . import askcard
+    found = ownertext.one_line(str((got or {}).get("found") or ""))
+    return askcard.whole_sentences(found, 320) if found else CAUSE_NOT_FOUND
 
 
 _PAGES_RE = re.compile(r"\b\d+(?:\s*(?:-|to)\s*\d+)?\s*-?\s*pages?\b", re.I)
@@ -285,7 +353,6 @@ def school_fields(req: Any, got: Dict[str, Any], confirm: Optional[Dict[str, Any
 _HIDDEN_ARGS = {"user_google_email", "thread_id", "in_reply_to", "references", "message_id", "reply_to_message_id",
                 "attachments", "attachment_paths", "files", "file_paths", "confirm"}
 _WORDS_ARGS = ("body", "content", "text", "message", "description", "brief", "summary")
-_ID_RE = re.compile(r"^-?\d{6,}$|^[0-9a-f]{16,}$", re.I)
 
 
 def _write_lines(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]]) -> Tuple[List[str], str, str]:
@@ -317,13 +384,13 @@ def _write_lines(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]])
             lines.append(f"Subject: {ownertext.one_line(subject)}")
         content = askcard.email_body(d.get("content")) if kind == "email" else str(d.get("content") or "")
     else:
-        # A call no card layout knows: its own fields, each on its line, and its longest words as the write.
-        shown = {k: v for k, v in args.items() if k not in _HIDDEN_ARGS and isinstance(v, (str, int, float))
-                 and str(v).strip()}
-        long_key = next((k for k in _WORDS_ARGS if isinstance(shown.get(k), str) and shown[k].strip()), "")
-        content = str(shown.pop(long_key, "")) if long_key else ""
-        lines.extend(f"{k.replace('_', ' ').capitalize()}: {ownertext.one_line(str(v), 160)}"
-                     for k, v in shown.items() if len(str(v)) <= 160 and not _ID_RE.match(str(v)))
+        # A call no card layout knows: what it will do in plain words, the things it acts on by name, the inputs that
+        # change what happens (heldcall.call_said), and its longest words as the write. Never its raw inputs.
+        from . import heldcall
+        long_key = next((k for k in _WORDS_ARGS if isinstance(args.get(k), str) and args[k].strip()), "")
+        content = str(args.get(long_key) or "") if long_key else ""
+        rest = {k: v for k, v in args.items() if k != long_key}
+        lines.extend(heldcall.plain_lines(str(confirm.get("tool") or ""), rest, req))
     content = askcard._unmark(content).strip()
     import os
     files = list(dict.fromkeys(prepare.attachment_names(args) +
@@ -346,6 +413,7 @@ def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content
     orig = original_of(req)
     if orig is None and originals.about_email(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {}):
         orig = originals.missing("email", "it was not read when the work started")
+    orig = originals.unless_whole(orig)       # the card's quote already shows it whole: not attached again
     word = "Draft reply" if prepared(req).get("kind") in ("reply", "") and str(_status(req).get("feed_source") or "") \
         else "Draft"
     mail = None
@@ -404,6 +472,31 @@ def _subject_in(header: str, subject: str) -> bool:
 
 def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "telegram",
          manager: Any = None) -> Tuple[str, str]:
+    """(the card at rest, the card opened for More or "") of a ready write (laid_out), with no identifier left on
+    either (cardids.guard, the last step of every card renderer)."""
+    from . import cardids
+    rest, full = laid_out(req, confirm, where, manager)
+    c, _d = call_of(req, confirm, manager)
+    tool, args = str(c.get("tool") or ""), c.get("args") or {}
+    return (cardids.guard(rest, req, tool=tool, args=args, where="ready card"),
+            cardids.guard(full, req, tool=tool, args=args, where="ready card") if full else "")
+
+
+def fix_parts(f: Dict[str, Any], lines: List[str], content: str, where: str) -> Tuple[str, str]:
+    """A prepared fix's Found and Will do (what the held call does, said by code; the run's own words only when
+    code has nothing to say)."""
+    from . import askcard
+    found = f"{FOUND}: {f.get('found') or CAUSE_NOT_FOUND}"
+    will = list(lines) or ([str(f.get("will_do"))] if f.get("will_do") else [])
+    if content and not lines:
+        will.append(askcard.draft_part(content, where))
+    if not will:
+        return found, ""
+    return found, "\n".join([f"{WILL_DO}: {will[0]}"] + will[1:])
+
+
+def laid_out(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "telegram",
+             manager: Any = None) -> Tuple[str, str]:
     """(the card at rest, the card opened for More or "") of a ready write, built only from its fields, the held
     call and the attachments code built, in the one order every card keeps: the header, the source line, the
     original's opening in an expandable quote, the write exactly as it will go out (who it is to, then its words as
@@ -452,6 +545,14 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
                                        steps, notes, clips) if x)
         return rest, (full if full != rest else "")
     quote = askcard.original_part(original_of(req), where)
+    if is_fix(req):
+        found, will = fix_parts(f, lines, content, where)
+        if where != "telegram":
+            return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
+                                             quote, found, will, clips) if x), ""
+        trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
+        note = askcard._i(changed) if changed else ""
+        return "\n\n".join(x for x in (askcard._b(head), note, trig, quote, found, will, clips) if x), ""
     if where != "telegram":
         write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))
         return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
@@ -738,9 +839,11 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
     def size(text: str) -> int:
         return telegram._u16(telegram.visible(text))
 
+    from . import cardids
+    body = cardids.guard(body, req, where="result card")
     text = laid(body, [])
     if size(text) <= askcard.CARD_ROOM:
-        return text
+        return cardids.guard(text, req, where="result card")
     path = words_file(req, body, RESULT_FILE)
     extra = [path] if path else []
     room = askcard.CARD_ROOM - size(laid("", extra)) - 8
@@ -749,14 +852,15 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
         shown = shown.rstrip() + "\n\n…"
     if whole is not None:
         whole.extend(extra)
-    return laid(shown, extra)
+    return cardids.guard(laid(shown, extra), req, where="result card")
 
 
 def result_attachments(req: Any, extra: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """A result card's attachments: the original, then each file the work made, then the result's whole words
     when they were too long for the card (`extra`)."""
     from . import originals
-    return originals.built(original_of(req), None, result_files(req) + [p for p in (extra or []) if p])
+    return originals.built(originals.unless_whole(original_of(req)), None,
+                           result_files(req) + [p for p in (extra or []) if p])
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:

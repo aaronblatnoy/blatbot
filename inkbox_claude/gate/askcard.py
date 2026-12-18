@@ -83,7 +83,13 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
                             "110 characters; the last one is the write below"},
     "options": {"type": "array", "items": {"type": "string", "enum": ["send", "draft", "post", "merge", "open_pr",
                                                                     "save", "create"]},
-                "description": "The ways this write may leave, for him to choose from (an email reply: send, draft)"}}}
+                "description": "The ways this write may leave, for him to choose from (an email reply: send, draft)"},
+    # A prepared fix's hand-back (gate/readycard.py, a fix's card): what was found and what the held call will do.
+    "found": {"type": "string", "description": (
+        "A fix only: what you found, the cause in one or two plain sentences naming the things by name (never an id); "
+        "\"Cause not found\" when you could not find it")},
+    "will_do": {"type": "string", "description": (
+        "A fix only: what the held call will do, in one plain sentence naming the things by name (never an id)")}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3]|w_[a-z_]{2,12})$")
@@ -1923,7 +1929,7 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     if listed:
         # More: the whole script, or every argument whole.
         from . import heldcall
-        whole = heldcall.whole_text(tool, args)
+        whole = heldcall.whole_text(tool, args, req)
         if whole:
             full += "\n\n" + _q(whole, expandable=True)
     if extra_why:
@@ -1953,6 +1959,10 @@ async def held_card(manager: Any, req: Any, confirm: Dict[str, Any], *, extra_wh
     elif carried:
         rest = at_rest(omit=True)              # the headline carries the whole message, exactly
     rest = with_headline(head, rest)
+    # No identifier on either layout (gate/cardids.py), the last step of every card renderer.
+    from . import cardids
+    rest = cardids.guard(rest, req, tool=tool, args=args, where="held card")
+    full = cardids.guard(full, req, tool=tool, args=args, where="held card")
     # Both layouts, always: where the card is laid out (render_card), More is offered only when the
     # opened card shows more than the card at rest.
     return rest + "\n" + ownertext.CARD_FULL + "\n" + full
@@ -2092,8 +2102,11 @@ def action_verb(req: Any = None, text: str = "", *, held: bool = False) -> str:
         return heldcall.SCRIPT_ACTION          # what the yes does: run the script shown on the card
     if tool:
         # The write the held call performs names its button (gate/writekinds.py); a call the table has no kind for
-        # keeps its template's verb, never Yes, Approve or Allow.
-        return writekinds.button_label(writekinds.of_call(tool, args, str(call.get("kind") or "")), own)
+        # keeps its template's verb when a hand-written template knows it, and is otherwise named by its own verb and
+        # thing ("Redeploy 4 apps"), never Yes, Approve, Allow or a bare Run.
+        generic = not cardtemplates.described_kind(d, args, tool)     # no hand-written template knows the call
+        return writekinds.button_label(writekinds.of_call(tool, args, str(call.get("kind") or "")), own,
+                                       tool=tool if generic else "", args=args, req=req)
     access = status.get("access_request") or {}
     if kind == "access" and isinstance(access.get("write"), dict):
         # Access that ends in a write: the write it performs, never Allow (read-only access keeps Allow).
@@ -2304,7 +2317,7 @@ def offer_title(req: Any) -> str:
     return wording.work_name(summary, 8) if summary.strip() else ""
 
 
-def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str, Optional[list], str, List[str]]:
+def _offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str, Optional[list], str, List[str]]:
     """An offer as it goes out (the "suggestion" template): its task as the headline, the one sentence
     of what would be done, one ↩ line of what prompted it, and Yes / No. On a channel with no buttons,
     the same parts as one text (a tapback or an inline reply answers it)."""
@@ -2532,7 +2545,7 @@ def _att_text(att: Optional[Dict[str, Any]]) -> str:
     return originals.text_of(att)
 
 
-def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
+def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
                     ) -> Tuple[str, Optional[list], str, List[str]]:
     """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS) and the attachments
     code built for it (gate/originals.py), in one fixed order with the same marks as every card: the header (the
@@ -2579,6 +2592,9 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
         notes = "\n".join(_i(n) if where == "telegram" else n
                           for n in replydraft.notes_for(replydraft.from_message(mail) if mail else None))
     if plan or email:
+        # The original's quote is on this card: an original it shows whole is not attached as well (an email's always
+        # is, and so is its draft reply).
+        clips = "\n".join(originals.lines([a for a in atts if a is not orig or originals.unless_whole(a)]))
         fixed = len(head) + len(trig) + 16
         # An offer kept from before plans existed shows its would_do sentence where the plan goes.
         steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM)) if plan else words
@@ -2931,6 +2947,19 @@ def start_card_text(req: Any) -> str:
 def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: bool = False,
                 answer: bool = False, options: Any = None, req: Any = None,
                 manager: Any = None, more_follow: Optional[List[str]] = None) -> Tuple[str, Optional[list], str, List[str]]:
+    """Every ask laid out for delivery (_render_card), then the one last guard of every card: no identifier on its
+    text, its opened card, the messages under it or its buttons (gate/cardids.py)."""
+    out = guarded(_render_card(text, rid, where, edit=edit, always=always, answer=answer, options=options, req=req,
+                               manager=manager, more_follow=more_follow), req, "card")
+    if more_follow:
+        from . import cardids
+        more_follow[:] = [cardids.guard(x, req, where="card") if isinstance(x, str) else x for x in more_follow]
+    return out
+
+
+def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: bool = False,
+                 answer: bool = False, options: Any = None, req: Any = None,
+                 manager: Any = None, more_follow: Optional[List[str]] = None) -> Tuple[str, Optional[list], str, List[str]]:
     """(the ask as it goes out on `where`, its buttons, the card opened for More or "", the
     messages that go right under it: the rest of an email or message too long for one Telegram
     card). `more_follow` (a list) gets the messages that go only when he taps More: the rest of
@@ -3093,7 +3122,7 @@ def _person_access(req: Any) -> bool:
 WRITE_SHORT = 600      # past this many characters a write's exact words fold behind More (whole there, never cut)
 
 
-def access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram") -> Tuple[str, str]:
+def _access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram") -> Tuple[str, str]:
     """(the card at rest, the card opened for More or "") of an access ask the run filled in, built only from its
     fields in a fixed order: the header, the source line, the numbered plan, the write exactly as it will go out
     (who or where it goes, the subject, the exact words, the attachments), then what access is asked for by its
@@ -3155,7 +3184,7 @@ def _saved_text_kind(req: Any) -> bool:
     return str(((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool") or "") == savedtexts.SHARE_TOOL
 
 
-def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,
+def _offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,
                 open_ids: Optional[set] = None) -> Tuple[str, Optional[list], str, List[str]]:
     """Several offers that came up together, as one card: every offer's task named in the headline, each
     offer's sentence on its own line, one ↩ line of why, then a Yes button per offer (named by its task) and
@@ -3215,6 +3244,50 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
         last.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
     markup = rows + [last] if rows or open_ids is None else []
     return "\n\n".join(body), (markup or None), full, []
+
+
+# -- the guard: no identifier on any card (gate/cardids.py) --------------------------------------------------------
+
+def guarded(out: Any, req: Any = None, where: str = "card") -> Any:
+    """A renderer's result with no identifier left in its text or its buttons: (text, ...) tuples, plain text."""
+    from . import cardids
+    if isinstance(out, str):
+        return cardids.guard(out, req, where=where)
+    if not isinstance(out, tuple):
+        return out
+    fixed = []
+    for i, part in enumerate(out):
+        if isinstance(part, str):
+            fixed.append(cardids.guard(part, req, where=where))
+        elif isinstance(part, list) and part and all(isinstance(r, list) for r in part):
+            fixed.append(cardids.guard_markup(part, req))
+        elif isinstance(part, list) and i == len(out) - 1:
+            fixed.append([cardids.guard(x, req, where=where) if isinstance(x, str) else x for x in part])
+        else:
+            fixed.append(part)
+    return tuple(fixed)
+
+
+def offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str, Optional[list], str, List[str]]:
+    """An offer as it goes out (_offer_card), with no identifier on it."""
+    return guarded(_offer_card(text, rid, where, req=req), req, "offer card")
+
+
+def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
+                    ) -> Tuple[str, Optional[list], str, List[str]]:
+    """A suggestion's card (_suggestion_card), with no identifier on it."""
+    return guarded(_suggestion_card(offer, rid, where, req=req), req, "offer card")
+
+
+def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,
+                open_ids: Optional[set] = None) -> Tuple[str, Optional[list], str, List[str]]:
+    """Several offers as one card (_offers_card), with no identifier on it."""
+    return guarded(_offers_card(offers, rid, where, req=req, open_ids=open_ids), req, "offer card")
+
+
+def access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram") -> Tuple[str, str]:
+    """An access ask's card (_access_card), with no identifier on it."""
+    return guarded(_access_card(ask, req=req, where=where), req, "access card")
 
 
 def cardtemplates_kind(req: Any) -> str:

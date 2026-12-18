@@ -129,7 +129,7 @@
  "web step": {
   "telegram": "Click Send Reset Link\n\nI would click Send Reset Link on the tracker sign-in page.\n\n↩ reset my tracker password · Fri 12/12 5:40 PM",
   "buttons": [
-   "Run",
+   "Click Send Reset Link",
    "Edit",
    "Skip"
   ]
@@ -137,16 +137,16 @@
  "page console read": {
   "telegram": "Read the console of the open page\n\nI would check the browser console error messages to see why the logos do not move.\n\n↩ why do the logos not move on the club site? · Fri 12/12 5:40 PM",
   "buttons": [
-   "Run",
+   "Read console",
    "Edit",
    "Skip",
    "Always allow"
   ]
  },
  "other tool": {
-  "telegram": "Mark the harbor deal won: update deal\n\nUpdate deal on Example Crm\nname: Harbor renewal\nstage: won\nThen: Mark the harbor deal won\n\n↩ You · Fri 12/12 5:40 PM",
+  "telegram": "Mark the harbor deal won: update Harbor renewal\n\nUpdate Harbor renewal on Example Crm\nStage: won\nThen: Mark the harbor deal won\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
-   "Update",
+   "Update Harbor renewal",
    "Edit",
    "Skip",
    "Always allow",
@@ -156,7 +156,7 @@
  "other tool, one-word name": {
   "telegram": "Restart the tracker: restart\n\nRestart on Example Deploy\nThen: Restart the tracker\n\n↩ You · Fri 12/12 5:40 PM",
   "buttons": [
-   "Run",
+   "Restart",
    "Edit",
    "Skip",
    "More"

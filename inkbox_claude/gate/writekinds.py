@@ -158,13 +158,42 @@ def access_write(write: Any) -> str:
     return action if action in WRITES else ""
 
 
-def button_label(kind: str, fallback: str = "") -> str:
-    """The label of a card's action button: the write's own label; else the card's own verb, never a banned word."""
+def button_label(kind: str, fallback: str = "", *, tool: str = "", args: Optional[Dict[str, Any]] = None,
+                 req: Any = None) -> str:
+    """The label of a card's action button: the write's own label from the table; else, for a held call (`tool`)
+    the table has no kind for, the call's own verb and thing in two or three words ("Redeploy 4 apps", "Restart
+    ledger-api", "Create event": heldcall.call_said; a browser step: its step and what it acts on); "Run" only for a
+    held command; else the card's own verb, never a banned word."""
     got = label(kind)
     if got:
         return got
+    if tool:
+        from . import heldcall
+        if heldcall.is_command(tool):
+            return "Run"
+        said = call_label(tool, args, req)
+        if said and said.split()[0] not in BANNED:
+            return said
     fallback = str(fallback or "").strip()
     return fallback if fallback and fallback not in BANNED else "Run"
+
+
+def call_label(tool: str, args: Optional[Dict[str, Any]] = None, req: Any = None) -> str:
+    """A held call's button when the table has no write kind for it: its verb and the thing, two or three words."""
+    from . import cardtemplates, heldcall
+    if cardtemplates.is_web(tool):
+        slots = cardtemplates.web_slots(tool, args or {})
+        if cardtemplates.web_kind(tool) == "page read":
+            words = [w for w in str(slots.get("read") or "").split() if w.lower() not in ("a", "an", "the")]
+            return " ".join(words[:3])
+        step, thing = str(slots.get("step") or ""), str(slots.get("thing") or "")
+        thing = re.sub(r"^(?:the|a|an)\s+", "", thing, flags=re.I)
+        return f"{step} {thing}".strip() if thing and len(thing.split()) <= 3 and len(thing) <= 24 else step
+    try:
+        return heldcall.describe(tool, args, None, req)["button"]
+    except Exception:  # noqa: BLE001 - the card's own verb stands in
+        logger.debug("[cards] no label for %s", tool, exc_info=True)
+        return ""
 
 
 # -- the tap ----------------------------------------------------------------------------------------------------

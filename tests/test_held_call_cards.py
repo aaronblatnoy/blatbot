@@ -88,19 +88,21 @@ def test_an_operation_chosen_while_it_runs_counts_as_a_change():
                      "Reads:", "S3: list buckets"]
 
 
-def test_a_generic_tool_shows_its_title_and_its_arguments():
+def test_a_generic_tool_says_what_it_does_and_only_its_plain_inputs():
+    # Since 2026-12-18 ("no uuids ever"): the call's verb and thing on its system, then the inputs that change what
+    # happens, never "name: value" lines of every argument (gate/heldcall.call_said).
     req, confirm = held_request(tool="mcp__example-crm__crm_update_record",
                                 args={"record": "Harbor Freight", "fields": {"stage": "Diligence", "owner": "Dana Lee"},
-                                      "note": "x" * 400})
+                                      "note": "x" * 400, "wait": True, "timeout_seconds": 60})
     shown, labels, _ = card(req, confirm)
     lines = shown.split("\n")
-    assert lines[0] == "Hosting plan for the data room: update record"
-    assert "Update record on Example Crm" in lines
-    assert "record: Harbor Freight" in lines and "fields: Diligence\n" not in shown
-    assert any(ln.startswith("fields: Diligence") for ln in lines)
-    note = next(ln for ln in lines if ln.startswith("note: "))
+    assert lines[0] == "Hosting plan for the data room: update Harbor Freight"
+    assert "Update Harbor Freight on Example Crm" in lines
+    assert any(ln.startswith("Fields: Diligence") for ln in lines)
+    note = next(ln for ln in lines if ln.startswith("Note: "))
     assert len(note) < 140 and note.endswith("…")
-    assert "{" not in shown and labels[0] not in ("Yes", "Approve", "Allow")
+    assert "{" not in shown and "Wait" not in shown and "Timeout" not in shown and "record:" not in shown
+    assert labels[0] == "Update Harbor Freight"
 
 
 def test_no_held_call_card_is_a_bare_model_sentence():

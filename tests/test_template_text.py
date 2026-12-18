@@ -122,8 +122,9 @@ def test_failed_probe_is_throttled_and_survives_restart(tmp_path, monkeypatch):
     assert m.executor.quota_state()['state'] == 'exhausted'
 
 
-@pytest.mark.parametrize('tool,verb', [('send_email','Send'), ('build_app','Build'), ('create_event','Create'),
-                                      ('post_update','Post'), ('start_agent','Run'), ('delete_email','Delete'),
+# A call the write table has no kind for is named by its own verb and thing, never a bare Run (2026-12-18).
+@pytest.mark.parametrize('tool,verb', [('send_email','Send'), ('build_app','Build app'), ('create_event','Create'),
+                                      ('post_update','Post'), ('start_agent','Start agent'), ('delete_email','Delete'),
                                       ('post_message','Post'), ('update_event','Update')])
 def test_card_verbs(tool, verb):
     req = SimpleNamespace(status={'confirm': {'tool': tool, 'args': {}}}, summary='Work')

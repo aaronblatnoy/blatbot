@@ -109,7 +109,7 @@ def test_the_verb_is_fixed_by_the_kind_not_by_words_in_the_tool_name():
     assert verb("mcp__example-google__manage_event", {"action": "update", "summary": "Team lunch"}) == "Update"
     assert verb("mcp__example-google__manage_event", {"action": "delete", "summary": "Team lunch"}) == "Delete"
     # A read whose name holds "messages" is not a send; an agent launch is a build.
-    assert verb("mcp__playwright__browser_console_messages") == "Run"
+    assert verb("mcp__playwright__browser_console_messages") == "Read console"      # named by what it does
     assert verb("mcp__host__start_agent", {"brief": "Fix the cart total."}) == "Start"
     # A held message, an access ask, a deferral and a start keep their kind's verb.
     assert askcard.action_verb(SimpleNamespace(summary="", status={"held_message": {"label": "Sam Rivera"}})) == "Send"
@@ -166,7 +166,7 @@ def test_render_card_rebuilds_a_bare_headline_on_every_surface(caplog, monkeypat
     from inkbox_claude import telegram
     assert telegram.visible(tg).split("\n", 1)[0] == "Send note on Example Notes"
     assert "Send note on Example Notes" in im and "I would send the club note." in im
-    assert [b["text"] for row in markup for b in row][:2] == ["Send", "Edit"]
+    assert [b["text"] for row in markup for b in row][:2] == ["Send note", "Edit"]
     assert caplog.text.count("#43") == 1                       # logged once for the request, not per surface
 
 
@@ -178,7 +178,7 @@ def test_a_page_console_read_is_headed_by_what_it_reads(tmp_path, monkeypatch):
     got = cardcases.page_console(tmp_path, monkeypatch)
     head = got["telegram"].split("\n", 1)[0]
     assert head == "Read the console of the open page"
-    assert got["buttons"][0] == "Run"                       # a read is never a Send
+    assert got["buttons"][0] == "Read console"              # a read is never a Send, and never a bare Run
     assert "I would check the browser console error messages" in got["telegram"]      # the run's own sentence
     assert cardtemplates.web_headline("mcp__playwright__browser_console_messages",
                                       {"url": "https://club.example.org/home"}) == \
