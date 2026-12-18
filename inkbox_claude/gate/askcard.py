@@ -2732,15 +2732,20 @@ def opened(head: str, card: str, *, dedupe: bool = True) -> str:
 
 
 def buttons(rid: int, always: bool = False, *, more: str = "", decide: bool = True, verb: str = "Run", edit: bool = False,
-            draft: bool = False, no: str = "") -> list:
+            draft: bool = False, no: str = "", person: bool = False) -> list:
     """The card's buttons, one row: the write the action performs (gate/writekinds.py), Edit, Skip (Always allow
     when offered), then More when part of the card is folded ("Hide" folds it again). An ask that needs his words
     (decide=False) has no action or Skip. An email card that can be put in his drafts as held (draft=True,
     offers_draft) has Draft right after the write (Send / Draft / Edit / Skip), and its buttons go ROW_MAX to a row,
-    the rest on the next row in the same order."""
+    the rest on the next row in the same order. A card that asks him about someone else's access (person=True,
+    gate/ownaccess.py) is the action for this one time, Always allow, then Skip."""
     from .cardtemplates import ALWAYS, DRAFT, EDIT, HIDE, SKIP
     row = []
-    if decide:
+    if decide and person:
+        row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"},
+               {"text": ALWAYS, "callback_data": f"ask:{int(rid)}:always"},
+               {"text": SKIP, "callback_data": f"ask:{int(rid)}:no"}]
+    elif decide:
         row = [{"text": verb, "callback_data": f"ask:{int(rid)}:yes"}]
         if draft and verb != DRAFT:
             # The owner's rule (2026-12-12): Draft is an option for emails.
@@ -2942,7 +2947,8 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
             return rest, None, "", []
         opens = bool(full) and _norm(full) != _norm(rest)
         markup = option_rows(rid, options) + buttons(rid, always, more=more_label(rest) if opens else "",
-                                                     decide=True, verb=action_verb(req, rest, held=False), edit=edit)
+                                                     decide=True, verb=action_verb(req, rest, held=False), edit=edit,
+                                                     person=_person_access(req))
         return rest, (markup or None), (full if opens else ""), []
     rest, full = fold(body)
     held = ownertext.CARD_FULL in body or telegram.is_card(body)      # held_card's own two layouts
@@ -3008,8 +3014,20 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         always, edit, no = False, False, cardtemplates.NO
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
                                                  decide=True, verb=action_verb(req, shown, held=held), edit=edit,
-                                                 draft=offers_draft(req), no=no)
+                                                 draft=offers_draft(req), no=no, person=_person_access(req))
     return shown, (markup or None), more, follow
+
+
+def _person_access(req: Any) -> bool:
+    """Whether this card asks him about someone else's access and so carries Always allow (gate/ownaccess.py)."""
+    if req is None:
+        return False
+    from . import ownaccess
+    try:
+        return ownaccess.offer(req) is not None
+    except Exception:  # noqa: BLE001 - a card is never held back for its Always allow
+        logger.debug("[cards] #%s Always allow not worked out", getattr(req, "id", "?"), exc_info=True)
+        return False
 
 
 WRITE_SHORT = 600      # past this many characters a write's exact words fold behind More (whole there, never cut)
@@ -3567,6 +3585,17 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": "already"}
     started = time.time()
     remembered = None
+    if choice == "always" and _person_access(req):
+        # Someone else's access: the card's action once, and that access saved for them (gate/ownaccess.py).
+        from . import ownaccess
+        out = await ownaccess.always(manager, rid, source="telegram card")
+        line = str(out.get("line") or out.get("error") or "")
+        await say(ownertext.one_line(line, 180))
+        if not out.get("ok") or float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
+            await _edit_tapped(t, line)
+            if out.get("ok"):
+                _mark_settled(manager, rid)
+        return {"result": "approved" if out.get("ok") else "already", "line": line}
     if choice == "always":
         from . import alwaysrules
         held = (req.status or {}).get("confirm") or {}
@@ -4283,6 +4312,13 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
         fresh = manager.store.get_request(int(rid)) or req
         return {"ok": False, "state": fresh.state, "line": "",
                 "error": str(out.get("error") or out.get("reply") or manager.already_text(fresh))}
+    if choice == "always" and _person_access(req):
+        # Someone else's access: the card's action once, and that access saved for them (gate/ownaccess.py).
+        from . import ownaccess
+        out = await ownaccess.always(manager, int(rid), source="console")
+        if out.get("ok"):
+            await settled(out["line"])
+        return out
     if choice == "always":
         held = (req.status or {}).get("confirm") or {}
         if req.state != "pending":

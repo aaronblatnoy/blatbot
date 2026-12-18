@@ -168,6 +168,7 @@
   "telegram": "Access for Sam Rivera — look up and manage the Lakeside calendar\n\nBlatbot also needs to look up and manage the Lakeside calendar. To see the meeting times.\n\nLet Blatbot look up and manage the Lakeside calendar for this?\n\n↩ Sam Rivera: when is our next club meeting? · Fri 12/12 5:40 PM",
   "buttons": [
    "Allow",
+   "Always allow",
    "Skip"
   ]
  },

@@ -47,6 +47,10 @@ TRIGGER_MARK = "↩"
 SKIP, EDIT, DRAFT, ALWAYS, MORE, HIDE = "Skip", "Edit", "Draft", "Always allow", "More", "Hide"
 HELD_BUTTONS = ("{verb}", DRAFT, EDIT, SKIP, ALWAYS, MORE)     # Draft only on an email, Always allow when offered
 QUESTION_BUTTONS = ("{answers}", EDIT, MORE)
+# A card that asks him about someone else's access (a request nothing of which is inside their access, or a running
+# request's access ask): the action for this one time, Always allow (that, and the access saved for that person:
+# gate/ownaccess.py), then Skip. Always allow is left off when nothing it asks about may be saved for anyone else.
+PERSON_ACCESS_BUTTONS = ("{verb}", ALWAYS, SKIP)
 # A question about the owner's own request posted in the group he asked in (gate/groupask.py): the question
 # alone, as a reply to his message (the reply is its trigger, so no headline or trigger line), and its
 # answers as buttons; no Edit or More, which belong to his own chat.
@@ -179,7 +183,8 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
                         "Access for {person}", "Access to {scopes}: {why}", "Access to {scopes}"),
              {"person": "who the access is for", "scopes": "what it reaches, in words",
               "why": "the run's reason"}, "Allow",
-             words="what it also needs and why, then the question"),
+             words="what it also needs and why, then the question", buttons=PERSON_ACCESS_BUTTONS,
+             note="for the owner's own request: Allow / Skip"),
     Template("question", ("{question}",), {"question": "the run's question to you, in its own words"}, "",
              words="the question is the headline", buttons=QUESTION_BUTTONS),
     Template("deferral", ("Answer {person} — {request}{revised}", "Answer {person} in {place}{revised}",
@@ -193,7 +198,9 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("request", ("Answer {person}{revised} — {request}", "Answer {person}{revised}", "{request}{revised}"),
              {"person": "who asked, when it is not you (empty for your own request)",
               "request": "the request's name", "revised": "\", revised\" after your edit"}, "Run",
-             words="what I would do, then your change after an edit"),
+             words="what I would do, then your change after an edit; for someone else's request nothing of which "
+                   "is inside their access, the one line of what is outside it",
+             note="someone else's request nothing of which is inside their access: PERSON_ACCESS_BUTTONS"),
     Template("permission", ("Answer {person}{revised} — {request}", "Answer {person}{revised}", "{request}{revised}"),
              {"person": "who asked, when it is not you", "request": "the request's name",
               "revised": "\", revised\" after your edit"}, "Allow"),
