@@ -507,3 +507,67 @@ def test_an_unanswered_ready_card_lapses_as_before(manager, monkeypatch):
     assert sg._rows(manager.store, 'SELECT outcome FROM prepared_actions WHERE request_id=?',
                     (req.id,))[0]['outcome'] == 'lapsed'
     manager.caller.perform.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------------------------
+# a result card always fits one message
+# ---------------------------------------------------------------------------------------------
+# The miss: work done first for a meeting note produced a two-part write-up of about 5,500 characters. The
+# result card carried all of it, came to 6,500 characters, the channel refused the whole message ("message is
+# too long") and the card went out on the fallback channel as one block, with tags from a source showing.
+
+def _long_result():
+    paragraphs = [f"Part {n}. " + "This paragraph explains one point of the write-up in plain words. " * 6
+                  for n in range(1, 16)]
+    paragraphs[9] = "Transfers up to <b>EUR 100,000</b> need no filing.<br>After <i>Oct 1</i> the rule changes."
+    return "\n\n".join(paragraphs)
+
+
+def test_a_long_result_is_cut_at_a_paragraph_and_attached_whole(manager, monkeypatch, tmp_path):
+    from inkbox_claude.gate import askcard, hosttools, readycard
+    monkeypatch.setenv('BLATBOT_GENERATED_DIR', str(tmp_path))
+    words = _long_result()
+    assert len(words) > 5000
+    req, _ = ready_request(manager, tool='', ready=None, finish=False)
+    result = {'header': 'Summary and filing research for the supplier deal are ready',
+              'source': 'Your meeting note · 11:11 PM',
+              'plan': ['Read the full meeting note', 'Wrote the summary', 'Researched the filing rules'],
+              'result': words}
+    got, problems = hosttools.result_inputs(result, req)
+    assert problems == [] and manager.store.note_prepared_result(req.id, got)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
+    assert manager.send_to_approver.await_count == 1
+    sent = manager.send_to_approver.call_args.args[0]
+    text = telegram.visible(sent)
+    # one message: under the channel's cap, with room left for a line under it
+    assert telegram._u16(text) <= askcard.CARD_ROOM
+    assert telegram.chunks(sent) == [sent.strip()]
+    # header first, the opening of the result, then what was done and the files
+    assert text.split('\n')[0] == result['header']
+    assert 'Part 1. This paragraph' in text and 'Part 15.' not in text
+    assert text.index('Part 1.') < text.index('…') < text.index('1. Read the full meeting note')
+    assert readycard.RESULT_FILE in text.split('1. Read the full meeting note')[1]
+    # cut at a paragraph end: the last shown paragraph is whole
+    shown = text.split('Part 1.', 1)[1].split('…')[0].rstrip()
+    assert shown.endswith('in plain words.')
+    # the whole result is in the attached file, as words (no tags)
+    path = readycard.words_dir() / str(req.id) / f'{readycard.RESULT_FILE} (full text).txt'
+    whole = path.read_text()
+    assert 'Part 15.' in whole and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
+    assert 'need no filing.\nAfter Oct 1 the rule changes.' in whole
+
+
+def test_a_short_result_is_still_shown_whole_with_no_extra_file(manager, monkeypatch, tmp_path):
+    from inkbox_claude.gate import hosttools, readycard
+    monkeypatch.setenv('BLATBOT_GENERATED_DIR', str(tmp_path))
+    req, _ = ready_request(manager, tool='', ready=None, finish=False)
+    result = {'header': 'Prep for your call with Dana Lee is ready', 'source': 'Dana Lee · email · 12:05 PM',
+              'plan': ['Read your last five emails with Dana Lee', 'Wrote a one-page prep with three questions'],
+              'result': 'Dana runs <b>vendor</b> reviews. Ask about the rating scale.'}
+    got, problems = hosttools.result_inputs(result, req)
+    assert problems == [] and manager.store.note_prepared_result(req.id, got)
+    asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
+    text = telegram.visible(manager.send_to_approver.call_args.args[0])
+    assert 'Dana runs vendor reviews. Ask about the rating scale.' in text and '<b>' not in text
+    assert '…' not in text and readycard.RESULT_FILE not in text
+    assert not (readycard.words_dir() / str(req.id)).exists()

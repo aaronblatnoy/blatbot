@@ -254,6 +254,51 @@ def fit(text: str, limit: int = MAX_LENGTH) -> str:
     return before + QUOTE_START + quote + QUOTE_END + after
 
 
+CARD_FIT = MAX_LENGTH - 96      # one card message, with a margin; a card over Telegram's cap is refused whole
+
+
+def fit_card(text: str, limit: int = CARD_FIT) -> str:
+    """A card that fits one message. A card is built to fit (askcard.py, readycard.py); one that still came out
+    too long is never sent as it is, because Telegram refuses the whole message and nothing reaches him there.
+    Its quoted blocks are cut first, longest first (what they quote is whole in the card's file), then its last
+    paragraphs are left off at a paragraph end, with "…" as its last line. A cut never falls inside a marked
+    span; if the marks cannot be kept whole the words go out plain, cut to fit."""
+    text = str(text or "")
+    over = _u16(visible(text)) - limit
+    if over <= 0:
+        return text
+    while over > 0:
+        quotes = [m for m in _QUOTE_RE.finditer(text) if _u16(m.group(1)) > _MIN_QUOTE]
+        if not quotes:
+            break
+        m = max(quotes, key=lambda q: _u16(q.group(1)))
+        cut = cut_words(m.group(1), max(_MIN_QUOTE, _u16(m.group(1)) - over - 2))
+        if _u16(cut) >= _u16(m.group(1)):
+            break
+        text = text[:m.start(1)] + cut + text[m.end(1):]
+        over = _u16(visible(text)) - limit
+    if over <= 0:
+        return text
+    kept: list = []
+    rest = ""
+    for para in text.split("\n\n"):
+        if kept and _u16(visible("\n\n".join(kept + [para]))) > limit - 3:
+            rest = para
+            break
+        kept.append(para)
+    out = "\n\n".join(kept)
+    pairs = (BOLD, ITALIC, BLOCK, (QUOTE_START, QUOTE_END))
+    whole = all(out.count(a) == out.count(b) for a, b in pairs)
+    if not whole or _u16(visible(out)) > limit - 3:
+        return cut_words(visible(text), limit)
+    room = limit - _u16(visible(out)) - 2
+    if rest and room >= limit // 2:
+        # More than half the card would stay empty because one paragraph is larger than the room: its
+        # opening, as plain words, rather than none of it. Otherwise the cut is at a paragraph end.
+        return out + "\n\n" + cut_words(visible(rest), room)
+    return out + "\n\n…"
+
+
 def render(text: str) -> Tuple[str, list]:
     """(plain text, entities) for a text with a quoted block: the block becomes an expandable quote
     entity (UTF-16 offsets). File names outside it keep their "code" entities."""
@@ -276,7 +321,10 @@ def chunks(text: str, markdown: bool = False) -> list:
     quoted block is fitted to one message first (its quote cut or left out). An ask card is built
     to fit one message and is never cut (askcard.py)."""
     if is_card(text):
-        return [str(text).strip()] if str(text or "").strip() else []
+        fitted = fit_card(str(text).strip())
+        if is_card(fitted) or not fitted.strip():
+            return [fitted] if fitted.strip() else []
+        text = fitted                   # its marks could not be kept whole: plain words, cut to fit
     text = fit((text or "").strip())
     if _QUOTE_RE.search(text):
         return [text]
@@ -365,6 +413,8 @@ async def edit_message(chat_id: str, message_id: str, text: str, buttons: Option
     answered); with them they are replaced (a card opened or folded by its Details button). A
     quoted block in it stays an expandable quote, cut further if the outcome line needs the room.
     An ask card is edited as HTML (its outcome line appended to it is escaped like the rest)."""
+    if is_card(text):
+        text = fit_card(text)
     if is_card(text):
         payload = {"chat_id": str(chat_id), "message_id": int(message_id), "text": to_html(text),
                    "parse_mode": "HTML", "disable_web_page_preview": True,
