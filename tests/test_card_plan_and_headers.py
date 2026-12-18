@@ -25,7 +25,10 @@ OFFER = {"rests_on": ["mail:m-1"], "from": "Sam Ortiz", "asked": "The Q3 vendor 
          "kind": "work", "title": "Pull the Q3 vendor list for Sam Ortiz",
          "would_do": "Sam asked for the Q3 vendor list; I will pull it and draft the reply.",
          "task": "Pull the Q3 vendor list from the Vendors sheet and draft the reply to Sam with it attached.",
-         "why_now": "Sam asked today", "needs": "yes", "deadline": "", "more": "", "plan": PLAN}
+         "why_now": "Sam asked today", "needs": "yes", "deadline": "", "more": "", "plan": PLAN,
+         # An offer about an email carries its suggested response (gate/replydraft.py).
+         "response": {"to": ["Sam Ortiz <sam@example.org>"], "cc": [], "subject": "Re: Q3 vendors",
+                      "body": "Hi Sam,\n\nHere is the Q3 vendor list from the Vendors sheet, attached.\n\nBest,\nRobin"}}
 SOURCE = {"key": "m-1", "source": "work-mail", "from": "Sam Ortiz", "when": "Tue, 15 Dec 2026 09:10:00 -0500",
           "subject": "Q3 vendors", "says": "Could you send me the Q3 vendor list?"}
 
@@ -87,7 +90,9 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
     lines = [ln for ln in telegram.visible(rest).split("\n") if ln.strip()]
     assert lines[0] == OFFER["title"]
     assert lines[1].startswith("↩ Sam Ortiz · ")
-    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
+    # The response laid out as an email (gate/replydraft.py), then the numbered plan.
+    assert lines[2] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
+    assert lines[-len(PLAN):] == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
     assert OFFER["would_do"] not in telegram.visible(rest)
     assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip", "More"]
     assert askcard.card_problems(rest, markup) == []
@@ -98,7 +103,8 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
 def test_the_card_on_imessage_has_the_same_parts_in_order():
     text, markup, _, _ = _card(OFFER, where="imessage")
     parts = text.split("\n\n")
-    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("1. ") and markup is None
+    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("To: ") and markup is None
+    assert text.index("To: Sam Ortiz") < text.index("1. " + PLAN[0])
 
 
 def test_a_long_plan_is_trimmed_by_whole_steps():
@@ -120,7 +126,8 @@ def test_an_offer_from_before_plans_keeps_its_sentence():
 def _plain(verdict):
     facts = {"from": "Sam Ortiz", "says": "Could you send me the Q3 vendor list? Thanks.", "subject": "Q3 vendors",
              "source": "work-mail-server"}
-    return sg.plain_offer({"facts": facts, "verdict": verdict, "ref": "mail:m-1", "source": "mail", "item": {}})
+    return sg.plain_offer({"facts": facts, "verdict": verdict, "ref": "mail:m-1", "source": "mail", "item": {},
+                           "response": OFFER["response"]})
 
 
 @pytest.mark.parametrize("verdict", [{"action": "Pull the Q3 vendor list from the Vendors sheet"},

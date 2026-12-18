@@ -71,13 +71,20 @@ REQUEST_ACCESS_SCHEMA = {"type": "object", "required": ["header", "source", "pla
 DELIVER_RESULT_DESCRIPTION = (
     f"DELIVER A RESULT to {_OWNER_FIRST} when the work done first for an item that arrived on its own is for him "
     "alone and nothing goes out to anyone (a write-up, a lookup, a prep). He gets it as one card: header, source, "
-    "what you did, then the result. Make no write for it. Then end with nothing_to_send.")
+    "what you did, then the result. Make no write for it. Then end with nothing_to_send. A reply to an email whose "
+    "mailbox allows no draft or send from here is delivered here too: give `reply` (to, cc, subject, body) exactly as "
+    "it would go out, and its body as the result.")
 DELIVER_RESULT_SCHEMA = {"type": "object", "required": ["header", "source", "plan", "result"], "properties": {
     "header": {"type": "string", "description": "What is ready, 4 to 10 words"},
     "source": {"type": "string", "description": "What prompted it: who, which channel, when, in one line"},
     "plan": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5,
              "description": "2 to 5 steps saying what you did, each starting with a verb, at most 110 characters"},
-    "result": {"type": "string", "description": "The result itself, complete, plain text"}}}
+    "result": {"type": "string", "description": "The result itself, complete, plain text"},
+    "reply": {"type": "object", "description": "Only for a reply its mailbox allows no draft or send of: the reply "
+                                               "exactly as it would go out",
+              "properties": {"to": {"type": "array", "items": {"type": "string"}},
+                             "cc": {"type": "array", "items": {"type": "string"}},
+                             "subject": {"type": "string"}, "body": {"type": "string"}}}}}
 
 
 def _card_field_problems(args: Dict[str, Any]) -> List[str]:
@@ -119,13 +126,23 @@ def result_inputs(args: Dict[str, Any], request: Any) -> tuple:
     from . import readycard, cardrules
     if not readycard.marked(request):
         return None, []
+    from . import replydraft
     problems = _card_field_problems(args)
-    if not str(args.get("result") or "").strip():
+    reply = args.get("reply")
+    if reply is not None:
+        # A reply its mailbox allows no draft or send of: held to the one check of a suggested response.
+        problems.extend(replydraft.problems(reply, name="reply"))
+    result = str(args.get("result") or "").strip() or (str(reply.get("body") or "").strip()
+                                                         if isinstance(reply, dict) else "")
+    if not result:
         problems.append("result is missing: give the result itself, complete")
     if problems:
         return None, problems
-    return {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
-            "plan": cardrules.clean_plan(args["plan"]), "result": str(args["result"]).strip()[:6000]}, []
+    out = {"header": " ".join(str(args["header"]).split()), "source": " ".join(str(args["source"]).split()),
+           "plan": cardrules.clean_plan(args["plan"]), "result": result[:6000]}
+    if reply is not None:
+        out["reply"] = replydraft.clean(reply)
+    return out, []
 
 
 def owner_asked_request(manager: Any, request: Any) -> bool:

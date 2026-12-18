@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import instance, telegram
-from inkbox_claude.gate import (arrive, askcard, feeds, prepare, readycard, schoolwork, settings,
+from inkbox_claude.gate import (arrive, askcard, feeds, prepare, readycard, replydraft, schoolwork, settings,
                                 suggestions as sg)
 from tests import test_ready_card as RC
 from tests.test_arrive import _world  # noqa: F401
@@ -593,11 +593,14 @@ def test_a_reply_card_whose_attachment_is_gone_goes_down_the_could_not_prepare_p
     monkeypatch.setenv('GATE_SUGGESTIONS', '1')
     settings.invalidate()
     req, _ = RC.ready_request(manager)
-    assert not [c for c in manager.send_to_approver.call_args_list if c.kwargs.get('ask') == req.id]
-    rows = sg._rows(manager.store, 'SELECT id FROM suggestions')
-    assert len(rows) == 1                                           # the offer, saying it could not be prepared
-    offer = manager.store.get_request(rows[0]['id']).status[sg.OFFER_KEY]
-    assert offer['plan'][0] == readycard.COULD_NOT_PREPARE
+    # Work about an email: the could-not-prepare path is the draft card (gate/replydraft.py), never an offer without
+    # its reply. It holds no write, carries the reply kept with the decision, and never the file that is gone.
+    cards = [c for c in manager.send_to_approver.call_args_list if c.kwargs.get('ask') == req.id]
+    assert len(cards) == 1 and sg._rows(manager.store, 'SELECT id FROM suggestions') == []
+    text = telegram.visible(cards[0].args[0])
+    assert replydraft.NOT_CHECKED in text and 'vendor-rating-scope.pdf' not in ' '.join(cards[0].kwargs['files'])
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending' and 'confirm' not in fresh.status
     settings.invalidate()
 
 

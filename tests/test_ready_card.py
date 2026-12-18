@@ -14,7 +14,7 @@ import pytest
 
 from inkbox_claude import telegram
 from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, mailquote, outcomes, prepare, readycard,
-                                settings, suggestions as sg)
+                                replydraft, settings, suggestions as sg)
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import KEY, MAIL, WORK, _body, _cards, _manager, _recorded, _run, _world  # noqa: F401
 from tests.test_askcard import OWNER_TG, cards, deliver_card, tap_of  # noqa: F401
@@ -42,7 +42,9 @@ OFFER = sg.structured({'title': 'Reply to Dana Lee about the vendor rating',
                        'why': 'Dana asked today', 'refs': [f"mail:{ITEM['key']}"],
                        'plan': ["Read Dana Lee's email of today",
                                 'Write a one-page scope and the reply; you approve before it sends'],
-                       'needs': 'yes', 'kind': 'reply'})
+                       'needs': 'yes', 'kind': 'reply',
+                       'response': {'to': ['Dana Lee <dana@example.com>'], 'cc': [], 'subject': 'Re: Vendor rating',
+                                    'body': BODY}})
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +63,8 @@ def _work_first(_world, monkeypatch, tmp_path):
 def ready_request(m, *, key=ITEM['key'], tool=SEND, args=None, ready=READY, offer=OFFER, finish=True):
     """A prepared ask made first for an arriving email (the mark), its card's fields declared with state_why,
     its write held by the hook, and the run finished: (the request, the card's text)."""
-    item = {**ITEM, 'key': key}
+    # The response drafted with the decision, kept on the item (gate/replydraft.py): every email card shows one.
+    item = {**ITEM, 'key': key, replydraft.ITEM_KEY: dict(OFFER['response'])}
     rows = sg._rows(m.store, 'SELECT id FROM tasks WHERE title=?', ('Prepared actions',))
     tid = rows[0]['id'] if rows else m.store.create_task('Prepared actions', [])['id']
     req, _ = m.store.create_prepared_request(
@@ -113,12 +116,19 @@ def test_an_item_the_model_would_only_offer_is_worked_first_and_no_card_goes_out
 
 
 def test_needs_words_gives_the_offer_card(tmp_path, monkeypatch):
+    # A reply to an email is worked first even when it needs his words (its draft leaves one blank,
+    # tests/test_reply_draft.py); work that is not a reply and needs his words still gives the offer card.
     m, channel = _manager(tmp_path, monkeypatch)
-    _run(m, [MAIL], Model(answer([decision(KEY, 'card', offer={**WORK, 'needs': 'words'}, direct=True)])))
+    chat = {'key': 'tg-team:-1001:56', 'title': 'Rosa Vance: can you pull the vendor list for me?'}
+    offer = {**WORK, 'needs': 'words', 'rests_on': [f"telegram:{chat['key']}"], 'from': 'Rosa Vance',
+             'response': None}
+    _run(m, [chat], Model(answer([decision(chat['key'], 'card', offer=offer, direct=True, work=True, doable=True,
+                                           kind='agent', task='Pull the vendor list')])), source='telegram')
     assert sg._rows(m.store, 'SELECT request_id FROM prepared_actions') == []
     m.execute.assert_not_called()
     assert len(_cards(channel)) == 1
-    assert _recorded(m)[sg.item_key('mail', MAIL)]['outcome'] == 'card'
+    rec = _recorded(m)[sg.item_key('telegram', chat)]
+    assert rec['outcome'] == 'card' and rec['decision']['not_prepared_first'] == 'its offer needs his words'
 
 
 def test_work_the_assistant_cannot_do_gives_the_offer_card(tmp_path, monkeypatch):
@@ -134,14 +144,21 @@ def test_work_the_assistant_cannot_do_gives_the_offer_card(tmp_path, monkeypatch
     assert len(_cards(channel)) == 1
 
 
-def test_over_the_hourly_limit_gives_the_offer_card(tmp_path, monkeypatch):
+def test_over_the_hourly_limit_a_reply_still_carries_its_draft(tmp_path, monkeypatch):
+    # A reply to an email has its own budget (PREPARE_REPLIES_PER_HOUR): the feeds' limit never stops it, and past its
+    # own the card still carries the reply drafted with the decision (tests/test_reply_draft.py).
     m, channel = _manager(tmp_path, monkeypatch)
     monkeypatch.setenv('PREPARE_PER_HOUR', '0')
     settings.invalidate()
     _run(m, [MAIL], Model(answer([decision(KEY, 'card', offer=WORK, direct=True)])))
-    m.execute.assert_not_called()
-    assert len(_cards(channel)) == 1
-    assert _recorded(m)[sg.item_key('mail', MAIL)]['outcome'] == 'card'
+    m.execute.assert_awaited_once()
+    m2, channel2 = _manager(tmp_path / 'two', monkeypatch)
+    monkeypatch.setenv('PREPARE_REPLIES_PER_HOUR', '0')
+    settings.invalidate()
+    _run(m2, [MAIL], Model(answer([decision(KEY, 'card', offer=WORK, direct=True)])))
+    m2.execute.assert_not_called()
+    assert len(_cards(channel2)) == 1
+    assert _recorded(m2)[sg.item_key('mail', MAIL)]['outcome'] == 'card'
 
 
 def test_with_the_setting_off_the_old_offer_card_comes_back(tmp_path, monkeypatch):
@@ -313,24 +330,25 @@ def test_a_result_with_no_outgoing_write_is_one_card_with_no_buttons(manager):
 # ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('ending', [{'ok': False, 'error': 'timed out'}, {'ok': True}])
-def test_a_failed_or_empty_preparation_gives_the_offer_card_with_one_line(manager, monkeypatch, ending):
+def test_a_failed_or_empty_preparation_gives_the_draft_card_with_one_line(manager, monkeypatch, ending):
+    # Work about an email that could not be prepared never falls back to an offer without its reply: its one card is
+    # the draft card, its draft the response kept with the decision, saying the records were not checked.
     monkeypatch.setenv('GATE_SUGGESTIONS', '1')
     settings.invalidate()
     req, _ = ready_request(manager, tool='', ready=None, finish=False)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), ending))
-    assert manager.send_to_approver.await_count == 1             # one card: the offer
-    rows = sg._rows(manager.store, 'SELECT id, text FROM suggestions')
-    assert len(rows) == 1
-    card = manager.store.get_request(rows[0]['id'])
-    plan = card.status[sg.OFFER_KEY]['plan']
-    assert plan[0] == readycard.COULD_NOT_PREPARE and 'timed out' not in ' '.join(plan)
-    assert manager.store.get_request(req.id).status['prepare']['arrive']['fallback'] == card.id
+    assert manager.send_to_approver.await_count == 1             # one card: the draft card
+    assert sg._rows(manager.store, 'SELECT id, text FROM suggestions') == []
+    text = telegram.visible(manager.send_to_approver.call_args.args[0])
+    assert 'one row with a status column' in text and replydraft.NOT_CHECKED in text and 'timed out' not in text
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending' and fresh.status['prepare']['arrive']['fallback'] == req.id
     # Once: the same ending again sends nothing more.
     asyncio.run(readycard.fallback_offer(manager, req, 'again'))
     assert manager.send_to_approver.await_count == 1
 
 
-def test_a_write_that_fails_the_check_twice_gives_the_offer_card(manager, monkeypatch):
+def test_a_write_that_fails_the_check_twice_gives_the_draft_card(manager, monkeypatch):
     monkeypatch.setenv('GATE_SUGGESTIONS', '1')
     settings.invalidate()
     monkeypatch.setattr(prepare, 'check', AsyncMock(return_value={'ok': False, 'why': 'it only promises'}))
@@ -343,8 +361,9 @@ def test_a_write_that_fails_the_check_twice_gives_the_offer_card(manager, monkey
     fresh.status['prepare']['held'] = {'tool': SEND, 'args': HELD}
     manager.store.set_state(req.id, 'running', status=fresh.status)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
-    assert manager.send_to_approver.await_count == 1
-    assert len(sg._rows(manager.store, 'SELECT id FROM suggestions')) == 1
+    assert manager.send_to_approver.await_count == 1             # the draft card, with the reply kept before
+    assert sg._rows(manager.store, 'SELECT id FROM suggestions') == []
+    assert replydraft.NOT_CHECKED in telegram.visible(manager.send_to_approver.call_args.args[0])
     manager.caller.perform.assert_not_awaited()
 
 

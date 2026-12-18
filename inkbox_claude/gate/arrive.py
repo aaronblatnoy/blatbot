@@ -35,7 +35,17 @@ card the decision gives is prepared first, whatever its prepare flag says, unles
 code's own checks say the assistant cannot do the work (`read_work_first`), or the hourly limit is reached; those
 give the offer card as before. Nothing is sent when the work starts. The one card he gets is the finished write
 with the ways it can leave as its buttons, and an offer, saying the work could not be prepared, when it cannot be
-(gate/readycard.py).
+(gate/readycard.py). Whenever a card that would be prepared first is not, one line says why
+(`[arrive] <ref>: not prepared first: <reason>`) and the reason is kept on the item's record.
+
+An email (the owner, 2026-12-18: "the suggested response HAS to be in the suggestion body"): every offer about an
+email carries its complete response, checked in code (gate/replydraft.py); an answer without one broke the structure
+(asked once more, then ONE direct tool-less draft). A reply suggestion never falls out into an offer without its
+draft: it is prepared first even when it needs his words (one blank in square brackets) or the feeds' hourly limit is
+reached (replies have their own budget, PREPARE_REPLIES_PER_HOUR); past that budget, or when the checks in code drop
+its WORK, its one card is the draft card (the response drafted with the decision, no write, Edit and Skip); a mailbox
+that allows no draft or send gets its run's reply on that same card, with one line saying which write it does not
+allow.
 
 Safe default (the call failed twice, or its answer broke the structure twice): an item whose facts show a person
 asking him directly gets the plain direct-ask card (suggestions.plain_offer); every other item is recorded as
@@ -54,7 +64,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from . import notify, ownertext, prepare, suggestions
+from . import notify, ownertext, prepare, replydraft, suggestions
 from . import settings as _settings
 
 logger = logging.getLogger(__name__)
@@ -140,13 +150,14 @@ BLOCK_IN_HAND = "already in hand (being prepared, waiting on him, or offered: ne
 
 # -- the structure -------------------------------------------------------------------------------------------
 
-def _offer_errors(i: int, offer: Any) -> List[str]:
-    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""})
+def _offer_errors(i: int, offer: Any, email: bool = False) -> List[str]:
+    errs = suggestions.validate({"suggestions": [offer], "quiet_reason": ""}, email=email)
     return [f"items[{i}].offer: " + e.replace("suggestions[0]", "offer") for e in errs]
 
 
-def validate_item(i: int, row: Any) -> List[str]:
-    """What breaks the declared structure in one item's decision ([] when it holds)."""
+def validate_item(i: int, row: Any, email: bool = False) -> List[str]:
+    """What breaks the declared structure in one item's decision ([] when it holds). `email`: the item is an email,
+    so its offer carries the complete suggested response (gate/replydraft.py)."""
     if not isinstance(row, dict):
         return [f"items[{i}] must be an object"]
     errors = [f"items[{i}] has unknown field {k!r}" for k in row if k not in ITEM_FIELDS]
@@ -164,7 +175,7 @@ def validate_item(i: int, row: Any) -> List[str]:
                 errors.append(f"items[{i}].{k} must be a goal id or null")
         elif t == "offer or null":
             if v is not None:
-                errors.extend(_offer_errors(i, v))
+                errors.extend(_offer_errors(i, v, email))
         elif not isinstance(v, str):
             errors.append(f"items[{i}].{k} must be a string")
         elif spec.get("enum") and v.strip().lower() not in spec["enum"]:
@@ -176,9 +187,10 @@ def validate_item(i: int, row: Any) -> List[str]:
     return errors
 
 
-def parse_answer(raw: str, keys: List[str]) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+def parse_answer(raw: str, keys: List[str], emails: Any = ()) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     """({key: decision} for every item whose decision holds the structure, what broke it). A row that breaks it
-    costs only that row; a key left out is an error too."""
+    costs only that row; a key left out is an error too. `emails`: the keys of items that are emails (their offers
+    carry the suggested response)."""
     m = re.search(r"\{.*\}", (raw or "").strip(), re.S)
     if not m:
         return {}, ["no JSON object in the answer"]
@@ -191,8 +203,8 @@ def parse_answer(raw: str, keys: List[str]) -> Tuple[Dict[str, Dict[str, Any]], 
     errors = [f"unknown field {k!r}" for k in data if k != "items"]
     good: Dict[str, Dict[str, Any]] = {}
     for i, row in enumerate(data["items"]):
-        errs = validate_item(i, row)
         key = str(row.get("key")) if isinstance(row, dict) else ""
+        errs = validate_item(i, row, email=key in set(emails or ()))
         if key and key not in keys:
             errs.append(f"items[{i}].key {key!r} is not one of the supplied keys")
         if errs:
@@ -620,7 +632,7 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
                 body = await asyncio.wait_for(read(source, it), suggestions.CONTENT_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 - the decision still reads what the item carries
                 logger.info("[arrive] %s: its content could not be read (%s)", source, type(exc).__name__)
-        entries.append({"item": it, "ref": ref,
+        entries.append({"item": it, "ref": ref, "body": body,
                         "facts": suggestions.item_facts(store, source, it, ref=ref, content=body)})
     context = prepare.triage_context(manager, source, items)
     try:
@@ -631,12 +643,13 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
     prompt = prompt_for(source, entries, context, blocks, now)
     ask = model or prepare.ask_model
     keys = [str(it.get("key")) for it in items]
+    emails = {str(e["item"].get("key")) for e in entries if replydraft.about_email(source, e["item"], e["facts"])}
     raw = await _ask(ask, SYSTEM, prompt)
-    good, errors = parse_answer(raw, keys)
+    good, errors = parse_answer(raw, keys, emails)
     if errors:
         logger.info("[arrive] %s: the answer broke the structure, asking once more: %s", source, "; ".join(errors[:6]))
         raw = await _ask(ask, SYSTEM, prompt + REPAIR_NOTE.format(errors="; ".join(errors[:8])))
-        again, errors = parse_answer(raw, keys)
+        again, errors = parse_answer(raw, keys, emails)
         good = {**good, **again}
         if errors:
             logger.warning("[arrive] %s: no valid decision for %d item(s) after one repair (%s); the safe default "
@@ -652,6 +665,18 @@ async def decide(manager: Any, source: str, items: List[Dict[str, Any]], *,
             d.update({"outcome": "nothing", "prepare": False, "todo": "none", "direct_ask": False, "offer": None,
                       "why": NOTE_NOTHING_WHY})
         decisions.append({**d, "key": key, "ref": e["ref"], "item": e["item"], "facts": e["facts"]})
+    # The suggested response of every card about an email (gate/replydraft.py): the decision's own, held to the check;
+    # where the decision fell back to the safe default, ONE direct tool-less draft from the email, held to the same.
+    bodies = {str(e["item"].get("key")): e.get("body") or "" for e in entries}
+    for d in decisions:
+        if d["key"] not in emails or (d["outcome"] != "card" and not d.get("direct_ask")):
+            continue
+        offer = d.get("offer") if isinstance(d.get("offer"), dict) else {}
+        if replydraft.valid(offer.get(replydraft.FIELD)):
+            d["response"] = replydraft.clean(offer[replydraft.FIELD])
+            continue
+        d["response"] = await replydraft.direct(replydraft.email_of_facts(d["facts"], bodies.get(d["key"], "")),
+                                                ask=ask, where=d["ref"])
     # The prepare reading, held to what code knows (capabilities, provider facts, waved-off kinds).
     rows = [{"key": d["key"], "verdict": ("act" if d["outcome"] == "card" and d["prepare"] else
                                            "tell" if d["outcome"] in ("card", "info") else "skip"),
@@ -673,7 +698,12 @@ def read_work_first(manager: Any, source: str, decisions: List[Dict[str, Any]]) 
     """Work first (ARRIVE_WORK_FIRST): a card the reading would only offer is read again as work prepared first, held
     to the same checks in code as every reading (capabilities, provider facts, the kinds he waved off): its row goes
     on the decision as "work_first", or None when those checks drop it (it stays an offer). Code only."""
-    want = [d for d in decisions if d["outcome"] == "card" and d["verdict"]["verdict"] != "act" and wants_work_first(d)]
+    for d in decisions:
+        if d["outcome"] == "card" and d["verdict"]["verdict"] != "act" and work_first_on() and not wants_work_first(
+                d, source):
+            d["not_first"] = "its offer needs his words"
+    want = [d for d in decisions if d["outcome"] == "card" and d["verdict"]["verdict"] != "act"
+            and wants_work_first(d, source)]
     if not want:
         return
     items = [d["item"] for d in want]
@@ -681,6 +711,9 @@ def read_work_first(manager: Any, source: str, decisions: List[Dict[str, Any]]) 
     again = prepare.rows_from(manager, source, items, [work_first_row(source, d) for d in want], context)
     for d, row in zip(want, again):
         d["work_first"] = row if row["verdict"] == "act" else None
+        if d["work_first"] is None:
+            d["not_first"] = str(row.get("not_act") or d["verdict"].get("not_act") or
+                                 "the checks in code did not keep it as work")
 
 
 # What an offer's kind of action is as prepared work (prepare.KINDS), when the decision named no kind itself.
@@ -692,10 +725,13 @@ def work_first_on() -> bool:
     return bool(_settings.get("ARRIVE_WORK_FIRST")) and bool(_settings.get("GATE_PREPARE"))
 
 
-def wants_work_first(d: Dict[str, Any]) -> bool:
-    """A card is worked first unless work first is off or its offer says it cannot start without his words."""
+def wants_work_first(d: Dict[str, Any], source: str = "") -> bool:
+    """A card is worked first unless work first is off or its offer says it cannot start without his words. A reply
+    to an email is worked first even then: what needs his words is one blank in its draft (gate/replydraft.py)."""
     offer = d.get("offer") if isinstance(d.get("offer"), dict) else {}
-    return work_first_on() and str(offer.get("needs") or "yes").lower() != "words"
+    if not work_first_on():
+        return False
+    return str(offer.get("needs") or "yes").lower() != "words" or replydraft.is_reply(source, d)
 
 
 def work_first_row(source: str, d: Dict[str, Any]) -> Dict[str, Any]:
@@ -734,11 +770,16 @@ def _direct(source: str, d: Dict[str, Any]) -> bool:
 def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The decision's offer in the card structure (suggestions.structured), resting on its item; the plain
     direct-ask card when a direct ask came without a usable one. None: no card can be made."""
-    e = {"source": source, "item": d["item"], "ref": d["ref"], "facts": d["facts"], "verdict": d["verdict"]}
+    e = {"source": source, "item": d["item"], "ref": d["ref"], "facts": d["facts"], "verdict": d["verdict"],
+         **({"response": d["response"]} if d.get("response") else {})}
     raw = d.get("offer")
     if isinstance(raw, dict):
+        if d.get("response") and not replydraft.valid(raw.get(replydraft.FIELD)):
+            raw = {**raw, replydraft.FIELD: d["response"]}
         try:
-            one = suggestions.structured({**raw, "refs": raw.get("rests_on") or [d["ref"]]})
+            one = suggestions.structured({**raw, "refs": raw.get("rests_on") or [d["ref"]],
+                                          "from_items": [{"source": source, "item": d["item"]}],
+                                          "sources": [d["facts"]]})
             one.update({"from_items": [{"source": source, "item": d["item"]}], "sources": [d["facts"]],
                         "covers": [d["ref"]]})
             if d.get("direct"):
@@ -747,7 +788,11 @@ def offer_of(source: str, d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         except ValueError as exc:
             logger.info("[arrive] %s: its offer broke the structure (%s)", d["ref"], exc)
     if d.get("direct"):
-        return suggestions.fit_offer(source, d["item"], d["facts"], suggestions.plain_offer(e))
+        try:
+            return suggestions.fit_offer(source, d["item"], d["facts"], suggestions.plain_offer(e))
+        except ValueError as exc:
+            # An email's plain card needs its response; without one there is no card (gate/replydraft.py).
+            logger.info("[arrive] %s: no plain card could be made (%s)", d["ref"], exc)
     return None
 
 
@@ -782,7 +827,8 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
         if d.get("direct"):
             # A direct ask whose offer would speak in a group chat still reaches him, as the plain card.
             plain = suggestions.plain_offer({"source": source, "item": d["item"], "ref": d["ref"],
-                                             "facts": d["facts"], "verdict": d["verdict"]})
+                                             "facts": d["facts"], "verdict": d["verdict"],
+                                             **({"response": d["response"]} if d.get("response") else {})})
             if not suggestions.posts_to_group(f"{plain['text']} {plain['task']}", suggestions._group_titles(store)):
                 kept.append({**c, "offer": plain, "prepared": False})      # the plain card, never work done first
                 continue
@@ -814,6 +860,12 @@ def record(store: Any, ref: str, source: str, outcome: str, why: str, d: Optiona
     if d is not None:
         keep["verdict"] = d.get("verdict")
         keep["default"] = bool(d.get("default"))
+        if d.get("not_first"):
+            # Why a card that would be prepared first was not (the console shows it; the log said it once).
+            keep["not_prepared_first"] = d["not_first"]
+            why = f"{why} (not prepared first: {d['not_first']})"
+        if isinstance(d.get("response"), dict):
+            keep["response"] = d["response"]
         if isinstance(d.get("route"), dict):
             # The ignore-or-suggested judgment beside the decision: the hints given, Jev's p, the bar, the route.
             keep["route"] = {k: d["route"].get(k) for k in ("route", "p", "bar", "hints", "memory_facts", "by", "why", "floor")
@@ -828,6 +880,28 @@ def record(store: Any, ref: str, source: str, outcome: str, why: str, d: Optiona
         logger.warning("[arrive] %s: its outcome could not be recorded (%s)", ref, exc)
     logger.info("[arrive] %s: %s (%s)%s", ref, outcome, ownertext.one_line(why, 160),
                 f" card #{card}" if card else "")
+
+
+def not_first(d: Dict[str, Any], why: str) -> None:
+    """A card that would be prepared first was not: the reason, said once in the log and kept on the item's record."""
+    if d.get("_logged_not_first"):
+        return
+    d["_logged_not_first"] = True
+    d["not_first"] = why
+    logger.info("[arrive] %s: not prepared first: %s", d["ref"], ownertext.one_line(why, 200))
+
+
+def mark_of(d: Dict[str, Any], origin: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The mark of work done first for an arriving item (gate/readycard.py): its record key, the offer that goes out
+    if the work cannot be done, its response so far and work the email asks for that is not done here."""
+    v = d.get("verdict") or {}
+    out = {"ref": d["ref"], "offer": d.get("first_offer"), "direct": bool(d.get("direct")),
+           "origin": dict(origin or {})}
+    if isinstance(d.get("response"), dict):
+        out["response"] = d["response"]
+    if v.get("action_dropped"):
+        out["work_not_done"] = str(v.get("action_why") or "it cannot be done from here")
+    return out
 
 
 def _info_line(d: Dict[str, Any]) -> str:
@@ -924,6 +998,13 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
                 d["prepared_first"] = True
                 cards_in.append({"decision": d, "offer": None if chosen else d["first_offer"], "prepared": True})
                 continue
+            if replydraft.is_reply(source, d):
+                # A reply suggestion never falls out into an offer without its draft: the checks in code dropped the
+                # WORK, not the reply. Its card is the draft card, from the response drafted with the decision.
+                d["draft_only"] = d.get("not_first") or "the checks in code did not keep it as work"
+                d["first_offer"] = offer_of(source, d)
+                cards_in.append({"decision": d, "offer": None, "prepared": True})
+                continue
             cards_in.append({"decision": d, "offer": offer_of(source, d)})
             continue
         prepared = d["verdict"]["verdict"] == "act" and bool(_settings.get("GATE_PREPARE"))
@@ -948,8 +1029,7 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             v["verdict"] = "tell"           # an offer (it needs his words): never prepared first
         if first and d.get("prepared_first") and v["verdict"] == "act":
             # The mark of work done first, and the offer that goes out if it cannot be done (gate/readycard.py).
-            extras[d["key"]] = {"arrive": {"ref": d["ref"], "offer": d.get("first_offer"), "direct": bool(d["direct"]),
-                                           "origin": dict(origin or {})}}
+            extras[d["key"]] = {"arrive": mark_of(d, origin)}
         verdicts.append(v)
     results: Dict[str, Tuple[str, Any]] = {}
     try:
@@ -960,9 +1040,13 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
     offers: List[Dict[str, Any]] = []
     owners: List[Dict[str, Any]] = []
     infos: List[Dict[str, Any]] = []
+    from . import readycard
     for d in decisions:
         what, rid = results.get(d["key"], ("", None))
+        card_first = first and d["outcome"] == "card"
         if id(d) in screened:
+            if card_first:
+                not_first(d, f"screened out: {screened[id(d)]}")
             done(d, "screened", screened[id(d)])
         elif what in ("prepared", "folded"):
             done(d, "prepared", d.get("why") or what, card=rid)
@@ -972,10 +1056,34 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             # The reading rules, held in code, drop it (a chat's banter, coursework already handed in).
             done(d, "nothing", d.get("why") or "nothing for him")
         elif d["outcome"] == "card":
+            reply = first and replydraft.is_reply(source, d)
+            if what == "overflow":
+                d["not_first"] = (f"the hourly limit on prepared replies ({replydraft.reply_limit()} an hour, "
+                                  "PREPARE_REPLIES_PER_HOUR) was reached" if reply and d["verdict"].get("kind") ==
+                                  "reply" else f"the hourly limit on prepared work ({_settings.get('PREPARE_PER_HOUR')} "
+                                  "an hour, PREPARE_PER_HOUR) was reached")
+            if card_first:
+                not_first(d, d.get("not_first") or "it was not prepared")
+            if reply and (d.get("draft_only") or what == "overflow"):
+                # The one card still carries the reply: the draft card, its draft the response drafted with the
+                # decision from the email alone (the records were not checked), with no write (gate/readycard.py).
+                card = await readycard.draft_card_for_item(manager, source, d, why=d.get("not_first") or "",
+                                                           mark=mark_of(d, origin))
+                if card:
+                    done(d, "card", "its reply, drafted from the email alone, on a card with no write", card=card)
+                    out["cards"].append(card)
+                else:
+                    await readycard.not_drafted_notice(manager, source, d, origin=origin)
+                    done(d, "failed", "the reply could not be drafted")
+                continue
             offer = next((c["offer"] for c in kept if c["decision"] is d), None) or d.get("first_offer")
             if offer is None and d["verdict"]["verdict"] in ("act", "tell"):
                 offer = offer_of(source, d)     # it was to be prepared, and could not be: its offer instead
-            if offer is None:
+            if offer is None and replydraft.about_email(source, d["item"], d["facts"]):
+                # A card about an email is never made without its response: there was none that held.
+                await readycard.not_drafted_notice(manager, source, d, origin=origin)
+                done(d, "failed", "a card about an email with no response that holds")
+            elif offer is None:
                 done(d, "nothing", "a card was decided but no card could be made from it")
             elif not d["direct"] and not suggestions.enabled():
                 done(d, "kept", "an offer, kept on the console: suggestions are off")
@@ -989,9 +1097,9 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
 
     if offers:
         slot = "arrive-" + datetime.fromtimestamp(now, suggestions.TZ).strftime("%Y-%m-%dT%H:%M:%S")
-        sent = []
+        sent: List[Any] = []
         try:
-            sent = await suggestions._deliver(manager, slot, offers, together=True, origin=origin)
+            sent = await suggestions._deliver(manager, slot, offers, together=True, origin=origin, aligned=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[arrive] %s: the card could not be sent (%s)", source, exc)
         for i, d in enumerate(owners):

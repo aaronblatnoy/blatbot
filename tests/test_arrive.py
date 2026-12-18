@@ -176,20 +176,25 @@ def test_a_batch_is_one_call_and_at_most_the_cap_on_one_card(tmp_path, monkeypat
     _run(m, items, model)
     assert len(model.calls) == 1
     cards = _cards(channel)
-    assert len(cards) == 1
-    rid = cards[0][3]["ask_request_id"]
-    assert len(sg.bundle_of(m.store, rid)) == arrive.MAX_CARDS
+    # Offers about emails each go out on a card of their own, with the response in its body (gate/replydraft.py).
+    assert len(cards) == arrive.MAX_CARDS
+    assert all(sg.bundle_of(m.store, c[3]["ask_request_id"]) == [] for c in cards)
     outcomes = [r["outcome"] for r in _recorded(m).values()]
     assert sorted(outcomes) == ["card"] * arrive.MAX_CARDS + ["screened"] * (5 - arrive.MAX_CARDS)
 
 
 def test_a_failed_model_call_gives_the_safe_default(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
-    model = Model(RuntimeError("down"), "not json at all")
+    reply = {"to": ["Dana Reyes <dana@example.org>"], "cc": [], "subject": "Re: Next prospect batches",
+             "body": "Hi Dana,\n\nThanks, I will pull the two batches split by sector, healthcare first.\n\nBest,\nSam"}
+    model = Model(RuntimeError("down"), "not json at all", json.dumps({"response": reply}))
     _run(m, [MAIL, NEWS], model)
-    assert len(model.calls) == 2                  # one repair attempt, then the safe default
+    # One repair attempt, then the safe default: for the email asking him, the plain card with its response from
+    # the one direct draft (gate/replydraft.py).
+    assert len(model.calls) == 3
     cards = _cards(channel)
     assert len(cards) == 1 and "Read the email from Dana Reyes" in telegram.visible(cards[0][1])
+    assert "I will pull the two batches split by sector" in telegram.visible(cards[0][1])
     rec = _recorded(m)
     assert rec[sg.item_key("mail", MAIL)]["outcome"] == "card"
     assert rec[sg.item_key("mail", NEWS)]["outcome"] == "nothing"

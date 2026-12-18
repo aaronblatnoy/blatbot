@@ -106,11 +106,14 @@ def test_one_toolless_decision_and_untrusted_data(manager, monkeypatch):
     '{"items":[{"key":"alien","verdict":"act","kind":"reply","task":"Do it"}]}',
     json.dumps({'items': [{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': ''}]})])
 def test_an_invalid_decision_gives_the_safe_default_and_starts_no_run(manager, monkeypatch, raw):
-    model = AsyncMock(return_value=raw)
+    reply = {'to': ['Dana Whitfield <dana@example.org>'], 'cc': [], 'subject': 'Re: Review the outline',
+             'body': 'Hi Dana,\n\nYes, I will review the outline today.\n\nBest,\nRobin'}
+    model = AsyncMock(side_effect=[raw, raw, json.dumps({'response': reply})])
     monkeypatch.setattr(prepare, 'ask_model', model)
     manager.execute = AsyncMock()
     asyncio.run(manager.handle_feed_event({'meta_json': json.dumps({'source': 'mail', 'items': [ITEM]})}))
-    assert model.await_count == 2                        # one repair attempt, then the safe default
+    # One repair attempt, then the safe default; for an email, its response from the one direct draft.
+    assert model.await_count == 3
     manager.execute.assert_not_called()                  # no heads-up run, nothing prepared
     assert not suggestions._rows(manager.store, 'SELECT * FROM prepared_actions')
     rec, = suggestions.arrivals(manager.store)
@@ -152,6 +155,7 @@ def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
 
 def test_feed_split_overflow_and_permanent_dedup(manager, monkeypatch):
     monkeypatch.setenv('PREPARE_PER_HOUR', '1')
+    monkeypatch.setenv('PREPARE_REPLIES_PER_HOUR', '1')      # replies to emails have their own budget
     for name in ('NOTIFY_ALL', 'NOTIFY_FEEDS'):          # the defaults: news is kept, not texted
         monkeypatch.delenv(name, raising=False)
     settings.invalidate()

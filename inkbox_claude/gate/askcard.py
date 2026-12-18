@@ -2482,6 +2482,38 @@ def email_room(*others: str, shares: int = 1) -> int:
     return max(400, (CARD_ROOM - used) // max(1, shares))
 
 
+RESPONSE_FIRST_ROOM = 600      # what the original keeps at least, beside a response that fits whole
+
+
+def email_card_parts(orig: Optional[Dict[str, Any]], mail: Optional[Dict[str, Any]], where: str, *others: str,
+                     ref: str = "", what: str = "email card") -> Tuple[str, str]:
+    """THE one way the email part of an offer card or a ready card is laid out: (the original laid out as an email,
+    the response laid out as an email directly under it). It refuses a card with no valid response
+    (replydraft.MissingResponse, logged: no card is made). When the card would not fit one message the original is cut
+    first, at a paragraph end (it is whole in its file); the response is shown whole unless it alone is too long, then
+    it is cut at a paragraph end too (whole in its file). `others`: the card's other parts, for the room left."""
+    from .. import telegram
+    from . import replydraft
+    resp = replydraft.from_message(mail) if isinstance(mail, dict) else None
+    replydraft.require(resp, what, ref)
+
+    def size(text: str) -> int:
+        return telegram._u16(telegram.visible(text))
+    room = max(800, CARD_ROOM - sum(size(o) for o in others if o) - 160)
+    has_orig = bool(orig) and not (orig or {}).get("missing")
+    keep = RESPONSE_FIRST_ROOM if has_orig else 0
+    block = email_draft_part(mail, where)
+    if size(block) + keep > room:
+        block = email_draft_part(mail, where, limit=max(400, room - keep))
+    quote = ""
+    if has_orig:
+        left = room - size(block)
+        quote = original_part(orig, where)
+        if size(quote) > left:
+            quote = original_part(orig, where, limit=max(360, left))
+    return quote, block
+
+
 def draft_part(text: str, where: str, *, whole: bool = False) -> str:
     """The draft on a card as normal text, shortened at a sentence or word end with an ellipsis (whole behind More
     and in its attachment)."""
@@ -2531,9 +2563,24 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
     orig = next((a for a in atts if a.get("kind") == "original"), None)
     draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
     clips = "\n".join(originals.lines(atts))
-    if plan:
+    from . import replydraft
+    email = replydraft.offer_rests_on_email(offer)
+    mail = None
+    notes = ""
+    if email:
+        # An offer about an email carries its response in its body, laid out as an email under the original
+        # (gate/replydraft.py); email_card_parts refuses a card without one.
+        mail = draft_att.get("email") if draft_att and isinstance(draft_att.get("email"), dict) else None
+        if mail is None and replydraft.valid(offer.get(replydraft.FIELD)):
+            frm = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
+            mail = replydraft.as_message(replydraft.clean(offer[replydraft.FIELD]),
+                                         frm=frm if isinstance(frm, list) and len(frm) == 1 else None)
+        notes = "\n".join(_i(n) if where == "telegram" else n
+                          for n in replydraft.notes_for(replydraft.from_message(mail) if mail else None))
+    if plan or email:
         fixed = len(head) + len(trig) + 16
-        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM))
+        # An offer kept from before plans existed shows its would_do sentence where the plan goes.
+        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM)) if plan else words
         draft_full = str((draft_att or {}).get("email", {}).get("body") or "") if isinstance(
             (draft_att or {}).get("email"), dict) else _att_text(draft_att)
         emails = int(bool(orig and isinstance(orig.get("email"), dict))) + int(bool(draft_att and
@@ -2541,28 +2588,34 @@ def suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = N
         room = email_room(head, trig, steps, clips, shares=max(1, emails))
 
         def parts_for(w: str) -> Tuple[str, str]:
+            if email:
+                return email_card_parts(orig, mail, w, head, trig, steps, clips, notes,
+                                        ref=",".join(str(r) for r in offer.get("rests_on") or [])[:200],
+                                        what="offer card")
             q = original_part(orig, w, limit=room)
             if draft_att and isinstance(draft_att.get("email"), dict):
                 return q, email_draft_part(draft_att["email"], w, limit=room)
             return q, draft_part(draft_full, w)
         if where != "telegram":
             q, dr = parts_for(where)
-            parts = (head, trig, q, dr, steps, clips)
+            parts = (head, trig, q, dr, steps, notes, clips)
             return "\n\n".join(_derawed(p) for p in parts if p), None, "", []
         quote, draft_ = parts_for(where)
         trig_ = (ownertext.TRIGGER + _i(trig)) if trig else ""
-        rest = "\n\n".join(p for p in (_b(head), trig_, quote, draft_, steps, clips) if p)
+        rest = "\n\n".join(p for p in (_b(head), trig_, quote, draft_, steps, notes, clips) if p)
         task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
         if orig is not None and not orig.get("missing"):
             # What it rests on is on the card already (the original's quote, its file): More adds what the action
             # runs, and the whole draft.
             whole_draft = draft_part(draft_full, where, whole=True)
             email_draft = draft_att is not None and isinstance(draft_att.get("email"), dict)
+            if email and mail is not None:
+                draft_ = email_draft_part(mail, where)           # opened: the response whole
             top = [_b(head), trig_, quote, _q(whole_draft, expandable=True) if whole_draft and whole_draft != draft_
-                   and not email_draft else draft_, steps, clips]
+                   and not email_draft and not email else draft_, steps, notes, clips]
         else:
             unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
-            top = [_b(head)] + (unfolded or [trig_]) + [steps, clips]
+            top = [_b(head)] + (unfolded or [trig_]) + ([draft_] if email else []) + [steps, notes, clips]
         if task:
             top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
         full = "\n\n".join(p for p in top if p)
@@ -2929,7 +2982,9 @@ def render_card(text: str, rid: int, where: str, *, edit: bool = True, always: b
         from . import cardtemplates
         go = [[{"text": cardtemplates.verb("start"), "callback_data": f"ask:{int(rid)}:yes"}]]
         return start_card_text(req), (go if where == "telegram" else None), "", []
-    if req is not None and ((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool"):
+    from . import readycard as _ready
+    if req is not None and (((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool")
+                            or _ready.draft_only(req)):
         from . import readycard
         if readycard.marked(req):
             # Work done first for an arriving item: the finished write, built only from its fields and the held
@@ -3099,8 +3154,11 @@ def offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any 
                 open_ids: Optional[set] = None) -> Tuple[str, Optional[list], str, List[str]]:
     """Several offers that came up together, as one card: every offer's task named in the headline, each
     offer's sentence on its own line, one ↩ line of why, then a Yes button per offer (named by its task) and
-    one No for all of them. `open_ids`: only those offers keep a button (after a Yes on one of them)."""
-    from . import cardrules, cardtemplates, replystyle
+    one No for all of them. `open_ids`: only those offers keep a button (after a Yes on one of them). An offer
+    about an email is never on it: its response is in its own card's body (suggestions._deliver sends it alone)."""
+    from . import cardrules, cardtemplates, replydraft, replystyle
+    if any(replydraft.offer_rests_on_email(o) for o in offers):
+        replydraft.require(None, "offers card", ",".join(str(o.get("id") or "") for o in offers))
     titles = [ownertext.one_line(o.get("title") or "", 90) or offer_title(SimpleNamespace(
         status={}, summary=f"Suggestion: {o.get('text') or ''}")) for o in offers]
     # Each offer's title is held to the header rule on its own (the joined headline names them all).

@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import (arrive, askcard, cardrules, originals, prepare, readycard, suggestions as sg,
-                                writekinds)
+from inkbox_claude.gate import (arrive, askcard, cardrules, originals, prepare, readycard, replydraft,
+                                suggestions as sg, writekinds)
 
 EMAIL = ("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz <sam@example.com>\nDate: Tue, 8 Dec 2026 12:05:00 -0500\n"
          "Subject: Re: Vendor rating\n\nHi Sam,\n\nCould we rate vendors in the tracker? A one-page scope would help "
@@ -77,8 +77,13 @@ def deal_reader(to: str = "lee@example.com"):
 # the goldens
 # ---------------------------------------------------------------------------------------------
 
+RESPONSE = {"to": ["Dana Lee <dana@example.com>"], "cc": [], "subject": "Re: Vendor rating", "body": REPLY}
+
+
 def email_offer():
     orig = dana_original()
+    # The response is in the offer (gate/replydraft.py) and attached as the draft reply, as with_attachments builds it.
+    draft = originals.draft(REPLY, email=replydraft.as_message(RESPONSE, frm=[["Sam Ortiz", "sam@example.com"]]))
     offer = sg.structured({
         "title": "Reply to Dana Lee about Vendor rating", "text": "Dana asked for a scope.",
         "task": "Draft a reply to Dana Lee with a one-page scope; send nothing.", "why": "Dana asked",
@@ -86,7 +91,7 @@ def email_offer():
         "plan": ["Read the email from Dana Lee", "Draft the reply to Dana Lee with a one-page scope",
                  "Show you the draft here; nothing is sent without your yes"],
         "sources": [{"source": "mail", "from": "Dana Lee", "when": WHEN, "subject": "Re: Vendor rating"}],
-        "attachments": originals.stored([orig], "golden-offer")})
+        "response": RESPONSE, "attachments": originals.stored([orig, draft], "golden-offer")})
     return sg.offer_record(offer)
 
 
@@ -107,11 +112,23 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+From: Sam Ortiz <sam@example.com>
+To: Dana Lee <dana@example.com>
+Subject: Re: Vendor rating
+
+Hi Dana,
+
+Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
+
+Best,
+Sam
+
 1. Read the email from Dana Lee
 2. Draft the reply to Dana Lee with a one-page scope
 3. Show you the draft here; nothing is sent without your yes
 
-📎 Original email"""
+📎 Original email
+📎 Draft reply"""
 
 
 def test_golden_email_offer_card():
@@ -135,7 +152,7 @@ def ready_request(*, original=True):
                                   "Wrote the reply with a one-page scope"],
                          "options": ["send", "draft"]}}
     prepared = {"item": {"key": "example-google:m-1", "title": "Re: Vendor rating",
-                         "detail": "Dana Lee <dana@example.com>", "when": WHEN},
+                         "detail": "Dana Lee <dana@example.com>", "when": WHEN, replydraft.ITEM_KEY: RESPONSE},
                 "kind": "reply", "task": "Reply to Dana", "arrive": {"ref": "mail:x", "offer": {}}}
     if original:
         prepared["original"] = orig
@@ -371,6 +388,17 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+From: Sam Ortiz <sam@example.com>
+To: Dana Lee <dana@example.com>
+Subject: Re: Vendor rating
+
+Hi Dana,
+
+Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
+
+Best,
+Sam
+
 Dana runs vendor reviews. Ask about the rating scale, the owners and the due date.
 
 1. Read your last five emails with Dana Lee
@@ -530,7 +558,9 @@ def test_reply_headers():
 def test_the_plain_card_never_puts_a_subject_where_a_person_belongs():
     facts = {"source": "deal_tasks", "from": "Fw: Q3 numbers", "subject": "Fw: Q3 numbers",
              "says": '{"draft": "Hi Priya"}', "asks_owner_directly": True}
-    e = {"source": "deal_tasks", "item": {**DEAL_ITEM}, "ref": "deal_tasks:t-9", "facts": facts, "verdict": {}}
+    e = {"source": "deal_tasks", "item": {**DEAL_ITEM}, "ref": "deal_tasks:t-9", "facts": facts, "verdict": {},
+         "response": {"to": ["Priya Shah"], "cc": [], "subject": "Re: Q3 numbers",
+                      "body": "Hi Priya,\n\nThanks, we will check the revenue line by Thursday.\n\nBest,\nSam"}}
     offer = sg.plain_offer(e)
     assert offer["title"] == "Reply on Q3 numbers"
     assert offer["writes"] == ["send"] and offer["needs"] == "yes"

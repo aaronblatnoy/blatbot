@@ -141,6 +141,8 @@ def test_replay_a_card_for_an_arriving_email_shows_the_whole_email_not_a_one_lin
         "plan": ["Read the email from Nora Vance", "Draft the reply confirming the hall for the 9th",
                  "Show you the draft here; nothing is sent without your yes"],
         "sources": [{"source": "mail", "from": "Nora Vance", "when": "2026-12-09T22:37:00+00:00"}],
+        "response": {"to": ["Nora Vance <nora@example.com>"], "cc": [], "subject": "Re: Venue for the offsite",
+                     "body": "Hi Nora,\n\nYes, the hall works for the 9th. Thanks for holding it.\n\nBest,\nSam"},
         "attachments": originals.stored([att], "replay")})
     rest, markup, _full, _ = askcard.suggestion_card(sg.offer_record(offer), 70, "telegram")
     text = telegram.visible(rest)

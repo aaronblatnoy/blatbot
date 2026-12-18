@@ -1,0 +1,466 @@
+"""A suggestion about an email always carries its drafted response (gate/replydraft.py, gate/arrive.py,
+gate/readycard.py, gate/suggestions.py, gate/askcard.py).
+
+The owner: "when suggesting an email, i also want the draft attached", "whenever it suggests i respond to an email, i
+want the response to already be drafted and attached in the message", and "when suggesting anything to do with an
+email, the suggested response HAS to be in the suggestion body. that needs to be enforced via structured output."
+
+The incident these tests rebuild with made-up people and mailboxes: an email from a known sender asked him to confirm a
+fact; the one decision said card, prepare true, kind reply; work first was on; yet he got a plain offer with no draft,
+and the log said nothing about why. Nothing here sends anything or saves any draft."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from inkbox_claude import telegram
+from inkbox_claude.gate import (arrive, askcard, emailcard, hosttools, originals, prepare, readycard, replydraft,
+                                settings, suggestions as sg)
+from inkbox_claude.gate import scopes as scopes_mod
+from tests.arrive_shape import Model, answer, decision
+from tests.test_arrive import _manager, _recorded, _world  # noqa: F401
+from tests.test_prepare import check
+
+SERVER = "work-mail-server"
+KEY = f"{SERVER}:m-90"
+REF = f"mail:{KEY}"
+SEND = f"mcp__{SERVER}__send_gmail_message"
+DRAFT = f"mcp__{SERVER}__draft_gmail_message"
+READS = [f"mcp__{SERVER}__search_gmail_messages", f"mcp__{SERVER}__get_gmail_message_content",
+         f"mcp__{SERVER}__get_gmail_thread_content"]
+MAIL = {"key": KEY, "title": "Did Maya Ortiz lead the harbor survey?", "when": "Thu, 17 Dec 2026 10:05:00 -0500",
+        "detail": "Dana Reyes <dana@example.org>", "thread": "thread-harbor-1"}
+EMAIL_BODY = ("Hi Sam,\n\nQuick one for our records: did Maya Ortiz lead the harbor survey project last spring? "
+              "Could you confirm when you get a chance?\n\nThanks,\nDana")
+TASK = ("Check the records on whether Maya Ortiz led the harbor survey, then draft a reply to Dana Reyes "
+        "confirming it.")
+RESPONSE = {"to": ["Dana Reyes <dana@example.org>"], "cc": [], "subject": "Re: Did Maya Ortiz lead the harbor survey?",
+            "body": "Hi Dana,\n\nYes, Maya Ortiz led the harbor survey project last spring, from scoping to the final "
+                    "report.\n\nBest,\nSam"}
+OFFER = {"rests_on": [REF], "from": "Dana Reyes", "asked": "Whether Maya Ortiz led the harbor survey.",
+         "thing": "request", "kind": "reply", "title": "Reply to Dana Reyes about the harbor survey",
+         "would_do": "Dana asked whether Maya led the harbor survey; I will check the records and draft the reply.",
+         "plan": ["Read Dana Reyes's email of today in your work mailbox",
+                  "Search the shared drive for the harbor survey records",
+                  "Draft the reply to Dana; you approve before it sends"],
+         "task": TASK, "why_now": "Dana asked today", "needs": "yes", "deadline": "", "more": "", "response": RESPONSE}
+RUN_REPLY = {"to": ["Dana Reyes <dana@example.org>"], "cc": [], "subject": "Re: Did Maya Ortiz lead the harbor survey?",
+             "body": "Hi Dana,\n\nYes. Maya Ortiz led the harbor survey from March to June; the project file names her "
+                     "as lead on the final report.\n\nBest,\nSam"}
+
+
+def incident_decision(**over):
+    d = decision(KEY, "card", prepare=True, kind="reply", task=TASK, offer=dict(OFFER), todo="owner", direct=True,
+                 why="Dana asks him to confirm a fact")
+    d.update(over)
+    return d
+
+
+@pytest.fixture(autouse=True)
+def _work_first(_world, monkeypatch, tmp_path):
+    """Work first at its default (on); the original email as code reads it; the mailbox's scopes reads only."""
+    monkeypatch.delenv("ARRIVE_WORK_FIRST", raising=False)
+    monkeypatch.delenv("PREPARE_REPLIES_PER_HOUR", raising=False)
+    monkeypatch.setenv("BLATBOT_GENERATED_DIR", str(tmp_path / "generated"))
+    monkeypatch.setenv("BLATBOT_ORIGINALS_DIR", str(tmp_path / "originals"))
+
+    async def read(source, item, **kw):
+        msg = originals.email_of({"from": "Dana Reyes <dana@example.org>", "to": "Sam Lee <sam@example.org>",
+                                  "date": "Thu, 17 Dec 2026 10:05:00 -0500", "subject": MAIL["title"],
+                                  "body": EMAIL_BODY})
+        return originals.email_original(msg, [], title=MAIL["title"], when=MAIL["when"])
+    monkeypatch.setattr(originals, "read", read)
+    mailbox(monkeypatch, READS)
+    settings.invalidate()
+
+
+def mailbox(monkeypatch, tools):
+    """The item's mailbox with exactly these tools in the scopes a prepared run is given."""
+    monkeypatch.setitem(scopes_mod.SCOPES, "test_work_mail", {"tools": list(tools)})
+    monkeypatch.setattr(prepare, "scopes_for", lambda source, item: ["test_work_mail"])
+
+
+def run(m, model, items=(MAIL,)):
+    return asyncio.run(arrive.handle(m, "mail", [dict(i) for i in items], model=model,
+                                     content=lambda *a: _body(), origin={"kind": "timer", "timer_id": 7}))
+
+
+async def _body():
+    return EMAIL_BODY
+
+
+def prepared_request(m):
+    rows = sg._rows(m.store, "SELECT request_id FROM prepared_actions")
+    assert len(rows) == 1
+    return m.store.get_request(rows[0]["request_id"])
+
+
+def cards(channel):
+    return [c for c in channel.sent if c[3].get("ask_request_id")]
+
+
+def labels(card):
+    return [b["text"] for row in card[3].get("telegram_buttons") or [] for b in row]
+
+
+def nothing_left(m):
+    """Nothing was sent to anyone and no draft was saved: every message went to him, no write was performed."""
+    caller = getattr(m, "caller", None)
+    perform = getattr(caller, "perform", None)
+    assert perform is None or not getattr(perform, "await_count", 0)
+
+
+# ---------------------------------------------------------------------------------------------
+# the incident, as a regression
+# ---------------------------------------------------------------------------------------------
+
+def test_the_incident_a_reads_only_mailbox_still_gives_one_card_with_the_draft(tmp_path, monkeypatch, caplog):
+    m, channel = _manager(tmp_path, monkeypatch)
+    caplog.set_level(logging.INFO)
+    run(m, Model(answer([incident_decision()])))
+    req = prepared_request(m)
+    m.execute.assert_awaited_once()                      # worked first: the run reads the records
+    assert channel.sent == []                            # and nothing is sent while it works
+    assert "allows no draft or send from here" in req.prompt and "suggested_response" in req.prompt
+    assert req.status["prepare"]["item"][replydraft.ITEM_KEY] == RESPONSE    # stored before the run
+    # The cause, as it was: that mailbox's scopes carry no send and no draft tool, so a held reply is refused.
+    m.store.set_state(req.id, "running")
+    verdict, why, _ = check(m, req, SEND, {"to": "dana@example.org", "body": "x"}, allowed=set(READS))
+    assert verdict == "deny" and "outside this prepared task's scope" in why
+    # The run delivers its reply instead (deliver_result with reply), then ends.
+    got, problems = hosttools.result_inputs({"header": "Reply to Dana Reyes about the harbor survey is ready",
+                                             "source": "Dana Reyes · email · 10:05 AM",
+                                             "plan": ["Read Dana Reyes's email of today in your work mailbox",
+                                                      "Checked the harbor survey project file on the shared drive",
+                                                      "Wrote the reply below confirming Maya led it"],
+                                             "result": RUN_REPLY["body"], "reply": RUN_REPLY}, req)
+    assert problems == [] and m.store.note_prepared_result(req.id, got)
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
+    sent = cards(channel)
+    assert len(sent) == 1                                 # one card
+    text = telegram.visible(sent[0][1])
+    order = [text.index(x) for x in ("Reply to Dana Reyes about the harbor survey is ready",
+                                      "↩ Dana Reyes · email · 10:05 AM",
+                                      "From: Dana Reyes <dana@example.org>",       # the original, as an email
+                                      "Quick one for our records",
+                                      "To: Dana Reyes <dana@example.org>",         # the draft, as an email
+                                      "Subject: Re: Did Maya Ortiz lead",
+                                      "the project file names her",
+                                      "1. Read Dana Reyes's email",
+                                      "This mailbox allows no draft or send from here",
+                                      "📎 Original email", "📎 Draft reply")]
+    assert order == sorted(order)
+    assert labels(sent[0]) == ["Edit", "Skip"]            # no Send, no Draft: neither can be carried out there
+    assert len(sent[0][3].get("generated_files") or []) == 2     # the original and the draft go with the card
+    fresh = m.store.get_request(req.id)
+    assert fresh.state == "pending" and "confirm" not in fresh.status       # nothing a tap could send
+    assert fresh.status["prepare"]["item"][replydraft.ITEM_KEY] == RUN_REPLY    # the run's reply replaced it
+    assert asyncio.run(m.decide_request(req.id, "yes", actor="Sam"))["ok"] is False   # a yes carries out nothing
+    assert any(f"[arrive] {REF}: prepared first, with no held write: This mailbox allows no draft or send"
+               in r.getMessage() for r in caplog.records)
+    assert len(telegram.visible(sent[0][1])) <= askcard.CARD_ROOM
+    nothing_left(m)
+
+
+def test_the_same_decision_on_a_mailbox_that_can_draft_and_send_holds_the_send(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    mailbox(monkeypatch, READS + [SEND, DRAFT])
+    run(m, Model(answer([incident_decision()])))
+    req = prepared_request(m)
+    assert "allows no" not in req.prompt
+    m.store.set_state(req.id, "running")
+    assert m.store.note_prepared_why(req.id, "Dana asked today.", ready={
+        "header": "Reply to Dana Reyes about the harbor survey is ready", "source": "Dana Reyes · email · 10:05 AM",
+        "plan": ["Read Dana Reyes's email of today in your work mailbox",
+                 "Checked the harbor survey project file on the shared drive", "Wrote the reply below"],
+        "options": ["send", "draft"]})
+    args = {"user_google_email": "sam@example.org", "to": "dana@example.org", "thread_id": "thread-harbor-1",
+            "subject": RUN_REPLY["subject"], "body": RUN_REPLY["body"]}
+    assert check(m, req, SEND, args, allowed=set(READS + [SEND, DRAFT]))[0] == "deny"     # held, not sent
+    monkeypatch.setattr(prepare, "check", lambda *a, **k: _ok())
+    monkeypatch.setattr(askcard, "offers_draft", lambda req: True)
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
+    sent = cards(channel)
+    assert len(sent) == 1
+    assert labels(sent[0]) == ["Send", "Draft", "Edit", "Skip"]
+    text = telegram.visible(sent[0][1])
+    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert "allows no" not in text
+    assert m.store.get_request(req.id).status["prepare"]["item"][replydraft.ITEM_KEY]["body"] == RUN_REPLY["body"]
+    nothing_left(m)
+
+
+async def _ok():
+    return {"ok": True, "why": "it answers"}
+
+
+# ---------------------------------------------------------------------------------------------
+# the hourly limits
+# ---------------------------------------------------------------------------------------------
+
+def test_over_the_general_hourly_limit_a_reply_is_still_prepared(tmp_path, monkeypatch):
+    monkeypatch.setenv("PREPARE_PER_HOUR", "0")
+    settings.invalidate()
+    m, channel = _manager(tmp_path, monkeypatch)
+    run(m, Model(answer([incident_decision()])))
+    m.execute.assert_awaited_once()
+    assert _recorded(m)[REF]["outcome"] == "prepared"
+    spec = next(k for k in settings.KNOBS if k["name"] == "PREPARE_REPLIES_PER_HOUR")
+    assert spec["default"] == 30 and spec["kind"] == "number"
+
+
+def test_over_the_reply_limit_the_card_carries_the_draft_made_from_the_email_alone(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("PREPARE_REPLIES_PER_HOUR", "0")
+    settings.invalidate()
+    caplog.set_level(logging.INFO)
+    m, channel = _manager(tmp_path, monkeypatch)
+    run(m, Model(answer([incident_decision()])))
+    m.execute.assert_not_called()                         # no run past the replies' budget
+    sent = cards(channel)
+    assert len(sent) == 1
+    text = telegram.visible(sent[0][1])
+    assert RESPONSE["body"].split("\n\n")[1] in text and "The records were not checked" in text
+    assert labels(sent[0]) == ["Edit", "Skip"]
+    rec = _recorded(m)[REF]
+    assert rec["outcome"] == "card" and "PREPARE_REPLIES_PER_HOUR" in rec["decision"]["not_prepared_first"]
+    assert any(f"[arrive] {REF}: not prepared first: the hourly limit on prepared replies" in r.getMessage()
+               for r in caplog.records)
+    nothing_left(m)
+
+
+def test_a_non_reply_over_the_general_limit_is_logged_with_its_reason(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("PREPARE_PER_HOUR", "0")
+    settings.invalidate()
+    caplog.set_level(logging.INFO)
+    m, channel = _manager(tmp_path, monkeypatch)
+    item = {"key": "tg-team:-1001:77", "title": "Rosa Vance: fix the export on the tracker please"}
+    run(m, Model(answer([decision(item["key"], "card", prepare=True, kind="email", task="Email the team the fix",
+                                  offer={"kind": "work", "title": "Email the team about the export fix",
+                                         "text": "I will email the team.", "task": "Email the team the fix",
+                                         "refs": [f"telegram:{item['key']}"], "response": None},
+                                  direct=True, work=True, doable=True)])), items=[item])
+    assert any("not prepared first:" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------------------------
+# needs his words; a failed run; both failing
+# ---------------------------------------------------------------------------------------------
+
+BLANK_RESPONSE = {**RESPONSE, "body": "Hi Dana,\n\nHappy to help with the harbor survey records. I can have them to you "
+                                      "by [the date you can send the records].\n\nBest,\nSam"}
+
+
+def test_needs_his_words_is_drafted_with_one_blank_and_the_card_names_it(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    run(m, Model(answer([incident_decision(offer={**OFFER, "needs": "words", "response": BLANK_RESPONSE},
+                                           prepare=False)])))
+    req = prepared_request(m)
+    m.execute.assert_awaited_once()                       # a reply is worked first even when it needs his words
+    assert "ONE blank in square brackets" in req.prompt
+    m.store.set_state(req.id, "running")
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": False, "error": "timed out"}))
+    text = telegram.visible(cards(channel)[0][1])
+    assert "[the date you can send the records]" in text
+    assert "Left blank: the date you can send the records" in text
+
+
+@pytest.mark.parametrize("ending", [{"ok": False, "error": "timed out"}, {"ok": True}])
+def test_a_failed_or_empty_preparation_gives_the_draft_with_the_records_not_checked(tmp_path, monkeypatch, ending):
+    m, channel = _manager(tmp_path, monkeypatch)
+    mailbox(monkeypatch, READS + [SEND, DRAFT])
+    run(m, Model(answer([incident_decision()])))
+    req = prepared_request(m)
+    m.store.set_state(req.id, "running")
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), ending))
+    sent = cards(channel)
+    assert len(sent) == 1
+    text = telegram.visible(sent[0][1])
+    assert "Maya Ortiz led the harbor survey project last spring" in text
+    assert "The records were not checked: drafted from the email alone" in text
+    assert "allows no" not in text and labels(sent[0]) == ["Edit", "Skip"]
+    assert "timed out" not in text
+    nothing_left(m)
+
+
+def test_an_email_answer_without_a_response_is_asked_once_more_then_drafted_directly(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
+    settings.invalidate()
+    bare = answer([incident_decision(offer={**OFFER, "response": None}, prepare=False)])
+    direct = json.dumps({"response": RESPONSE})
+    model = Model(bare, bare, direct)
+    run(m, model)
+    assert len(model.calls) == 3                          # the answer, the one repair, the one direct draft
+    assert "lacks 'response'" in model.calls[1][1]
+    assert "no tools and no records" in model.calls[2][0]
+    text = telegram.visible(cards(channel)[0][1])
+    assert "To: Dana Reyes" in text and "Maya Ortiz led the harbor survey project last spring" in text
+
+
+def test_both_drafts_failing_gives_a_notice_and_never_a_draftless_card(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    bare = answer([incident_decision(offer={**OFFER, "response": None})])
+    model = Model(bare, bare, "not a response")
+    run(m, model)
+    assert cards(channel) == []                           # no email card without its response
+    assert len(channel.sent) == 1
+    assert "could not be drafted" in telegram.visible(channel.sent[0][1])
+    m.execute.assert_not_called()
+    assert _recorded(m)[REF]["outcome"] == "failed"
+
+
+# ---------------------------------------------------------------------------------------------
+# work an agent cannot do; a card that is not a reply
+# ---------------------------------------------------------------------------------------------
+
+def test_an_email_asking_for_work_no_agent_can_do_gets_a_reply_and_says_the_work_was_not_done(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    resp = {**RESPONSE, "body": "Hi Dana,\n\nThanks for sending this over. I will look into the harbor dashboard and "
+                                "come back to you this week.\n\nBest,\nSam"}
+    run(m, Model(answer([incident_decision(action="Build the harbor dashboard in the survey repo", action_repo=True,
+                                           offer={**OFFER, "response": resp})])))
+    req = prepared_request(m)
+    item = req.status["prepare"]["item"]
+    assert item[replydraft.WORK_KEY] == "no agent here can do it"
+    assert "The work this email asks for is not done here" in req.prompt
+    m.store.set_state(req.id, "running")
+    asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
+    text = telegram.visible(cards(channel)[0][1])
+    assert "I will look into the harbor dashboard" in text
+    assert "The work it asks for was not done: no agent here can do it" in text
+
+
+def test_a_card_that_is_not_about_an_email_is_unchanged(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    item = {"key": "ci:acme/tracker:991:1", "title": "Checks failed on main"}
+    offer = {"kind": "fix", "title": "Fix the failing checks on the tracker", "text": "I will look at the failure.",
+             "task": "Find why the checks failed and fix them.", "refs": [f"code:{item['key']}"], "response": None}
+    run(m, Model(answer([decision(item["key"], "card", prepare=True, kind="fix", task="Fix the checks",
+                                  offer=offer, direct=True)])), items=[item])
+    for c in cards(channel):
+        text = telegram.visible(c[1])
+        assert "Draft reply" not in text and "To:" not in text
+    assert sg.validate({"suggestions": [sg_offer(offer)], "quiet_reason": ""}) == []   # no response needed
+    nothing_left(m)
+
+
+def sg_offer(idea):
+    from tests.suggest_shape import shaped
+    return shaped(idea)
+
+
+# ---------------------------------------------------------------------------------------------
+# the structure and its check
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("body,broken", [
+    (RESPONSE["body"], ""),
+    ("Hi Dana, TODO confirm the dates and the rest of the details here.", "placeholder"),
+    ("Hi Dana, I can do <insert date> for the review if that works for you.", "placeholder"),
+    ("Hi Dana, lorem ipsum dolor sit amet, consectetur adipiscing elit sed do.", "placeholder"),
+    ("Yes.", "too short"),
+    ("I would reply that Maya led the harbor survey and thank her for asking.", "describes the reply"),
+    ("Hi Dana, it is [the date] at [the place] with [the people] next week.", "blanks"),
+    ("Hi Dana, I can send them over by [the date you can send them] this week.", ""),
+])
+def test_the_response_check(body, broken):
+    errs = replydraft.problems({**RESPONSE, "body": body})
+    assert (not errs) if not broken else any(broken in e for e in errs)
+    assert replydraft.problems({**RESPONSE, "to": []})
+
+
+def test_the_schema_and_the_validation_require_the_response_on_email_items_only():
+    assert "response" in arrive.SYSTEM and "REQUIRED when the offer rests on an email" in arrive.SYSTEM
+    assert "response" in sg.SYSTEM
+    row = incident_decision(offer={**OFFER, "response": None})
+    good, errors = arrive.parse_answer(json.dumps({"items": [row]}), [KEY], {KEY})
+    assert good == {} and any("lacks 'response'" in e for e in errors)
+    good, errors = arrive.parse_answer(json.dumps({"items": [row]}), [KEY], set())
+    assert errors == [] and KEY in good                                # not an email: no response needed
+    placeholder = incident_decision(offer={**OFFER, "response": {**RESPONSE, "body": "TODO write the reply here please"}})
+    assert arrive.parse_answer(json.dumps({"items": [placeholder]}), [KEY], {KEY})[1]
+
+
+# ---------------------------------------------------------------------------------------------
+# the cards: the response in the body, and no email card without one
+# ---------------------------------------------------------------------------------------------
+
+def test_the_offer_card_shows_the_response_in_its_body(tmp_path, monkeypatch):
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
+    settings.invalidate()
+    run(m, Model(answer([incident_decision(prepare=False)])))
+    sent = cards(channel)
+    assert len(sent) == 1
+    text = telegram.visible(sent[0][1])
+    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert RESPONSE["body"].split("\n\n")[1] in text and "📎 Draft reply" in text
+    req = m.store.get_request(sent[0][3]["ask_request_id"])
+    assert req.status[sg.OFFER_KEY]["response"] == RESPONSE                 # stored on the request
+    assert "Start from it" in req.prompt                                      # the run after Yes starts from it
+    assert len(text) <= askcard.CARD_ROOM
+
+
+def test_a_long_original_is_cut_first_and_the_response_stays_whole(tmp_path, monkeypatch):
+    long_email = "Hi Sam,\n\n" + "\n\n".join(("The harbor survey notes ran long this year. " * 8).strip()
+                                               for _ in range(14)) + "\n\nThanks,\nDana"
+
+    async def read(source, item, **kw):
+        msg = originals.email_of({"from": "Dana Reyes <dana@example.org>", "to": "Sam Lee <sam@example.org>",
+                                  "subject": MAIL["title"], "body": long_email})
+        return originals.email_original(msg, [], title=MAIL["title"], when=MAIL["when"])
+    monkeypatch.setattr(originals, "read", read)
+    m, channel = _manager(tmp_path, monkeypatch)
+    monkeypatch.setenv("ARRIVE_WORK_FIRST", "0")
+    settings.invalidate()
+    run(m, Model(answer([incident_decision(prepare=False)])))
+    text = telegram.visible(cards(channel)[0][1])
+    assert RESPONSE["body"].split("\n\n")[1] in text                 # the response whole
+    assert emailcard.CUT_LINE in text                                 # the original cut, whole in its file
+    assert telegram._u16(text) <= askcard.CARD_ROOM
+
+
+def _email_req(status, state="pending", rid=41):
+    return SimpleNamespace(id=rid, state=state, summary="Reply to Dana", chat_id="owner", prompt="p", status=status)
+
+
+def test_no_entry_point_renders_an_email_card_without_a_response(tmp_path, monkeypatch):
+    offer = sg.normalize({**OFFER, "response": None})
+    offer.update({"sources": [{"source": "mail", "from": "Dana Reyes", "subject": MAIL["title"]}], "attachments": []})
+    offer_req = _email_req({"suggestion_id": 41, sg.OFFER_KEY: offer})
+    with pytest.raises(replydraft.MissingResponse):
+        askcard.suggestion_card(offer, 41, "telegram", req=offer_req)
+    with pytest.raises(replydraft.MissingResponse):
+        askcard.offer_card("x", 41, "telegram", req=offer_req)
+    with pytest.raises(replydraft.MissingResponse):
+        askcard.render_card("x", 41, "telegram", req=offer_req)
+    with pytest.raises(replydraft.MissingResponse):
+        askcard.render_card("x", 41, "imessage", req=offer_req)
+    with pytest.raises(replydraft.MissingResponse):
+        askcard.offers_card([dict(offer, id=41), dict(offer, id=42)], 41, "telegram", req=offer_req)
+    with pytest.raises(ValueError, match="lacks 'response'"):
+        sg.structured({**OFFER, "refs": [REF], "response": None})
+    # A ready card about an email whose held write is not the email, with no response kept.
+    ready_status = {"feed_source": "mail", "confirm": {"tool": "mcp__host__start_agent", "args": {"brief": "x"},
+                                                       "prepared": True},
+                    "prepare": {"item": dict(MAIL), "task": TASK, "kind": "agent",
+                                readycard.MARK: {"ref": REF, "offer": {}}}}
+    ready_req = _email_req(ready_status, rid=43)
+    for call in (lambda: readycard.card(ready_req), lambda: readycard.text(ready_req),
+                 lambda: readycard.render(ready_req, 43, "telegram"),
+                 lambda: askcard.render_card("x", 43, "telegram", req=ready_req),
+                 lambda: readycard.result_text(ready_req, {"header": "Prep is ready", "source": "Dana · email",
+                                                           "plan": ["Read it", "Wrote it"], "result": "x"})):
+        with pytest.raises(replydraft.MissingResponse):
+            call()
+    with pytest.raises(replydraft.MissingResponse):
+        asyncio.run(prepare.ask_text(None, ready_req, ready_status["confirm"]))
+    # And the sender: an email offer with no response is never delivered.
+    m, channel = _manager(tmp_path, monkeypatch)
+    bare = sg.normalize({**OFFER, "response": None})
+    bare.update({"from_items": [{"source": "mail", "item": dict(MAIL)}]})
+    assert asyncio.run(sg._deliver(m, "test-slot", [bare])) == [] and channel.sent == []
