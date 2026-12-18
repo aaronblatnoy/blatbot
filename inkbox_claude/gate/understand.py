@@ -101,6 +101,10 @@ How to read:
      mailbox) is "work": read the system now with the reads it needs, even when an earlier answer is in the record.
      "What should I work on", "what is on my plate", "what do I have coming up", "anything new" are always work.
      Never promise to look into something in a reply: if it needs looking into, it is work.
+     A message that expects you to say something is also "answer", however short it is: asking whether you are
+     there, awake or working, calling your name, a greeting that opens a conversation, a repeated "hello?", a "?"
+     on its own after a message of his that got no answer. Its reply is one short line that answers, and may add
+     one line of what is open for him when something is.
    - "work": he wants something done, looked up, drafted, built, fixed, merged or deployed. Start it with sensible
      defaults. Ask first only when no reasonable reading exists and a wrong guess would waste real work.
      Only when his words make it wait until something else finishes ("after", "once", "when ... is done", "as soon
@@ -115,7 +119,8 @@ How to read:
    - "stop_running": he wants running work stopped.
    - "setting": he wants a setting of the assistant, a schedule, or who may do what changed or shown.
    - "information": he tells you something to keep in mind; nothing to do.
-   - "nothing": thanks, banter, an acknowledgement.
+   - "nothing": only a message that expects no words back: thanks, a reaction, an acknowledgement, banter that
+     ends the exchange. Never when the record says he has written since you last said anything to him here.
    - "forward": send the message he replies to (or a file sent in this chat that he points at) on, as it is, to
      a chat or person he names; fill "forward". This, not "work", whenever that is all he asks.
 4. Reads never need his permission. Writes, sends, deletes and merges are asked at the moment they happen by the
@@ -309,14 +314,15 @@ def system_prompt() -> str:
     return f"{SYSTEM}\n\n{static_context()}"
 
 
-def prompt(record: Any, facts: List[Dict[str, Any]]) -> str:
-    """What changes with every message: what the memory recalled, and the record."""
+def prompt(record: Any, facts: List[Dict[str, Any]], note: str = "") -> str:
+    """What changes with every message: what the memory recalled, and the record. `note`: one more line, put
+    last (the second reading when words are owed, OWED_NOTE)."""
     from . import graphmem
     memory = graphmem.render(facts) if facts else "(nothing recalled)"
     return (f"=== LONG-TERM MEMORY: facts about the people and things in this conversation (background; the "
             f"conversation wins over an old fact) ===\n{memory}\n\n"
             f"{record.render()}\n\n"
-            "Decide what his new message means. One JSON object.")
+            "Decide what his new message means. One JSON object." + (f"\n{note}" if note else ""))
 
 
 # ---- the call -----------------------------------------------------------------------------------------------
@@ -389,8 +395,10 @@ async def ask_model(system: str, user: Any, model: str, images: Optional[List[st
     return "\n".join(parts).strip(), usd
 
 
-async def decide(session: Any, body: str, record: Any) -> Call:
-    """The decision for one message: the memory lookup, then one call. Never raises."""
+async def decide(session: Any, body: str, record: Any, *, note: str = "",
+                 facts: Optional[List[Dict[str, Any]]] = None) -> Call:
+    """The decision for one message: the memory lookup, then one call. Never raises. `note` and `facts`: a second
+    reading of the same message (_owed_reply): the facts the first one recalled, with one line added."""
     started = time.monotonic()
     out = Call(model=str(_settings.get(MODEL_KNOB) or "sonnet"))
     try:
@@ -400,13 +408,13 @@ async def decide(session: Any, body: str, record: Any) -> Call:
 
         async def fill() -> None:
             try:
-                facts = await brain(session, record, body)
+                got = list(facts) if facts is not None else await brain(session, record, body)
             except Exception:  # noqa: BLE001 - no memory: the record still decides
                 logger.debug("[understand] memory lookup failed", exc_info=True)
-                facts = []
-            out.facts, out.facts_list = len(facts), facts
+                got = []
+            out.facts, out.facts_list = len(got), got
             if not text.done():
-                text.set_result(prompt(record, facts))
+                text.set_result(prompt(record, got, note))
         filler = asyncio.ensure_future(fill())
         timeout = float(_settings.get(TIMEOUT_KNOB) or 45)
         from . import replyfiles
@@ -861,7 +869,13 @@ async def act(session: Any, body: str, call: Call, verdict: Verdict, record: Any
         if not verdict.name:
             return ""
         d.pop("assumed", None)          # its words were written for a reply, not as what a run assumed
-    if wants == "nothing" and reply and not is_reaction_reply(reply):
+    if wants == "nothing" and words_owed(session, record):
+        # His message before this one here got no words back: this one is never met with silence (the owner,
+        # 2026-12-18, "why is it ghosting me?"). The reply is sent as it is; with none, the decision is asked once
+        # more; with none again, one plain line. Nothing is started.
+        reply = await _owed_reply(session, body, call, record, reply)
+        d["reply"] = reply
+    elif wants == "nothing" and reply and not is_reaction_reply(reply):
         # A reaction or thanks gets a few words at most: an offer or a question is not said. A reply that opens
         # with a few words is cut to them, not dropped: a message read as needing nothing that was really "are
         # you there?" then still hears "I'm here." (the owner, 2026-12-18: four messages in a row got silence).
@@ -1149,6 +1163,40 @@ def few_words(text: str) -> str:
         return t
     first = _SENTENCE_END.split(t, 1)[0].strip()
     return first if first != t and is_reaction_reply(first) else ""
+
+
+# The line added to the second reading when his last message here got no words back and the first reading had none.
+OWED_NOTE = ("He wrote to you here before this message and got no answer. This message expects words back: give a "
+             "short answer in \"reply\". Never silence.")
+
+
+def words_owed(session: Any, record: Any) -> bool:
+    """His message before this one in this private chat got no words back (the record counts his messages since
+    the assistant last said anything here): this one must hear something. Never in a group."""
+    try:
+        if session.in_group():
+            return False
+    except Exception:  # noqa: BLE001 - unknown is a group: stay quiet as the group rules say
+        return False
+    return int(getattr(record, "unanswered", 0) or 0) >= 1
+
+
+async def _owed_reply(session: Any, body: str, call: Call, record: Any, reply: str) -> str:
+    """The words for a message that must not go unanswered (words_owed): the decision's reply as it is; else the
+    reply of one more reading told that words are owed (OWED_NOTE); else the instance's plain line. Never empty,
+    never a promise to look (no work is started here)."""
+    from . import wording
+    if reply and not promises_to_look(reply):
+        logger.info("[understand] his last message here got no answer: the reply is sent as it is")
+        return reply
+    again = await decide(session, body, record, note=OWED_NOTE, facts=call.facts_list)
+    call.usd = round(call.usd + again.usd, 6)
+    second = " ".join(str((again.decision or {}).get("reply") or "").split())
+    if second and not promises_to_look(second):
+        logger.info("[understand] his last message here got no answer: the second reading's reply is sent")
+        return second
+    logger.info("[understand] his last message here got no answer and neither reading had words: the plain line")
+    return wording.still_here_line()
 
 
 def promises_to_look(text: str) -> bool:

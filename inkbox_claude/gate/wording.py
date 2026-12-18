@@ -400,6 +400,13 @@ def success_message(result: str) -> str:
     return f"Done. {text}"
 
 
+def still_here_line() -> str:
+    """Said when he wrote twice in a row in his private chat and neither reading of the second had words for him
+    (gate/understand.py): one plain line, the instance's own (private/wording.yaml, `still_here`) or this one."""
+    line = " ".join(str(_private("wording", "still_here", "I'm here.") or "").split())
+    return line or "I'm here."
+
+
 def still_working_message() -> str:
     """Said (never texted) when a run is taking longer than the live-call budget:
     the real answer still follows by text once the run actually finishes."""
