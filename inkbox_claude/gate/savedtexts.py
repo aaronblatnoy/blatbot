@@ -110,12 +110,13 @@ def graph_payload(row: Dict[str, Any]) -> Dict[str, Any]:
     title = " ".join(str(row.get("title") or "").split())
     at = datetime.fromtimestamp(float(row.get("created_at") or time.time()), tz=timezone.utc).isoformat()
     owner = (os.getenv("OWNER_NAME") or "").strip() or "the owner"
-    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+    # Kept whole: a text kept word for word exists only here (gate/mempointer.py KINDS).
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [graphmem.mempointer.attach({
         "name": f"text-{int(row['id'])}", "content": f"{title}\n{mask_credentials(str(row.get('text') or ''))}",
         "timestamp": at, "role_type": "user", "role": owner,
         "source_description": f"A text {owner} asked to keep word for word; "
                               + brainaccess.label_text("owner and the roles it is shared with"),
-    }]}
+    }, "text")]}
 
 
 def _graph_on() -> bool:

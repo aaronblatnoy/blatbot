@@ -110,6 +110,16 @@ def main(argv: list[str] | None = None) -> int:
     remove_p = inst_sub.add_parser("remove", help="stop an instance and delete its unit, folder and database")
     remove_p.add_argument("slug")
     remove_p.add_argument("--yes", action="store_true", help="confirm the deletion")
+    mem_p = sub.add_parser("memory", help="long-term memory: what keeping pointers would change (dry run), and the step")
+    mem_p.add_argument("memory_command", choices=["pointers"])
+    mem_p.add_argument("--apply", action="store_true", help="make the change, in resumable batches, backup first")
+    mem_p.add_argument("--batch", type=int, default=100, help="episodes per batch with --apply")
+    mem_p.add_argument("--max-batches", type=int, default=0, help="stop after this many batches (0 = all)")
+    mem_p.add_argument("--backup", default="", help="--apply: the backup file the replaced words are appended to")
+    mem_p.add_argument("--state", default="", help="--apply: where the place reached is kept (resumable)")
+    mem_p.add_argument("--undo", default="", help="put back every episode a backup file holds")
+    mem_p.add_argument("--db", default="", help="the gate store (default $GATE_PG_URL or $GATE_DB_PATH)")
+    mem_p.add_argument("--json", action="store_true", help="the dry run's report as JSON")
     sub.add_parser("doctor", help="check configuration and dependencies")
     sub.add_parser("whoami", help="show the bridged Inkbox identity")
 
@@ -120,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "connections":
         from .connections_cli import run as connections_run
         return connections_run(args)
+    if args.command == "memory":
+        from .gate import memconvert
+        return memconvert.cli(args)
     if args.command == "instance":
         from . import instances
         return instances.cli(args)

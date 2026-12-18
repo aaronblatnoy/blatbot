@@ -239,12 +239,30 @@ def episode(server: str, account: str, msg: dict) -> dict | None:
     team = team_for(server, account)
     content = '\n'.join(f'{k.title()}: {v}' for k, v in fields.items())
     content += '\nAttachments: ' + ', '.join(attachments) + '\n\n' + body
-    return {'group_id': graphmem.SHARED_GROUP, 'messages': [{
+    # The graph learns from the whole mail; the episode keeps a pointer to it in the mailbox (gate/mempointer.py).
+    pointer = graphmem.mempointer.build(
+        'mail', connection=server, account=account_key(server, account), ids={'message': mid},
+        link=mail_link(account, mid), at=at, who=[fields['from']] if fields['from'] else [], title=fields['subject'],
+        gist=graphmem.mempointer.gist_of(body, title=fields['subject']))
+    return {'group_id': graphmem.SHARED_GROUP, 'messages': [graphmem.mempointer.attach({
         'name': f'gmail-{account_key(server, account)}-{mid}', 'content': content,
         'timestamp': at.astimezone(timezone.utc).isoformat(), 'role_type': 'user',
         'role': 'Owner mail', 'source_description': 'Owner mail account; ' + graphmem.brainaccess.label_text(
             f'team:{team}' if team else 'owner'),
-    }]}
+    }, 'gmail', pointer)]}
+
+
+# The mailbox's own web view of one message: the connection's tools are a Google mailbox's, so its messages open there.
+MAIL_LINK = str(private('mailledger', 'link', 'https://mail.google.com/mail/u/{account}/#all/{message}') or '')
+
+
+def mail_link(account: str, message_id: str) -> str:
+    if not MAIL_LINK or not re.fullmatch(r'[0-9A-Za-z_-]{1,200}', str(message_id or '')):
+        return ''
+    try:
+        return MAIL_LINK.format(account=str(account or '').strip(), message=message_id)
+    except (KeyError, IndexError, ValueError):
+        return ''
 
 
 # --- who the owner corresponds with --------------------------------------------------------

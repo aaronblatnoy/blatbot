@@ -310,7 +310,7 @@ def _target(store: Any, payload: Dict[str, Any]) -> tuple:
             raise _validation("unknown fact")
         return kind, ref
     if kind == "episode":
-        ep = E.get(store, ref)
+        ep = E.get(store, ref, open_original=False)
         name = str((ep or {}).get("graph") or "")
         if not name:
             raise _validation("unknown episode")
@@ -352,7 +352,7 @@ def _rule_of(store: Any, kind: str, payload: Dict[str, Any], ref: str) -> tuple:
         fact = {"uuid": ref, "group_id": graphmem.SHARED_GROUP, "episodes": names}
         return (brainreaders.who_reads_facts(store, [fact], overrides=False).get(ref) or _nobody(),
                 graphmem.fact_label(fact).get("teams") or [])
-    ep = E.get(store, str(payload.get("id") or "").strip()[:300])
+    ep = E.get(store, str(payload.get("id") or "").strip()[:300], open_original=False)
     if not ep:
         raise RuntimeError("unknown episode")
     return brainreaders.who_reads_episode(store, ep, overrides=False), brainreaders.episode_label(ep).get("teams") or []
@@ -444,7 +444,7 @@ def changes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
         if kind == "fact":
             about = facts.get(ref, "")
         elif kind == "episode":
-            ep = E.get(store, ref)
+            ep = E.get(store, ref, open_original=False)
             about = (ep or {}).get("line") or ""
         elif kind == "person":
             about = _phone_name(store, (store.get_person(ref) or {}).get("display") or "")

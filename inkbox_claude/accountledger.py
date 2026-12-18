@@ -305,13 +305,25 @@ def episode(chat: Dict[str, Any], run: List[Dict[str, Any]], label: str = "") ->
     where = f"direct chat with {title}" if chat.get("kind") == "dm" else f"group chat {title}"
     day = _local(run[0]["at"]).strftime("%Y-%m-%d")
     body = f"Telegram {where}, {day} (times US Eastern):\n" + "\n".join(lines)
-    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+    # The graph learns from the whole transcript; the episode keeps a pointer to the messages on the account.
+    pointer = graphmem.mempointer.build(
+        "telegram", ids={"chat": chat["id"], "first": run[0]["id"], "last": run[-1]["id"]},
+        link=message_link(chat["id"], run[0]["id"]), at=float(run[0]["at"]),
+        who=[str(m.get("sender_name") or "") for m in run if str(m.get("text") or m.get("media") or "").strip()],
+        title=where, gist=graphmem.mempointer.gist_of(lines[0].split(": ", 1)[-1]))
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [graphmem.mempointer.attach({
         "content": body, "role_type": "user", "role": f"Telegram {where}",
         "timestamp": datetime.fromtimestamp(float(run[0]["at"]), tz=timezone.utc).isoformat(),
         "name": f"tgacct-{chat['id']}-{run[0]['id']}-{run[-1]['id']}",
         "source_description": f"{OWNER_FIRST}'s own Telegram account, {where}, {day}; "
                               + graphmem.brainaccess.label_text(label or f"team:{TEAM}, members of this chat"),
-    }]}
+    }, "tgacct", pointer)]}
+
+
+def message_link(chat: Any, message_id: Any) -> str:
+    """A message's own link in a group with a public-style id (-100...); "" for a direct chat, which has none."""
+    c = str(chat or "")
+    return f"https://t.me/c/{c[4:]}/{int(message_id)}" if re.fullmatch(r"-100\d+", c) and str(message_id).isdigit() else ""
 
 
 # --- the reader (the owner's account, read-only) -----------------------------------------------

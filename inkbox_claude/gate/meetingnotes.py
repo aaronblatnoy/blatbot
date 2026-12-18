@@ -338,14 +338,32 @@ def upsert(store: Any, note: Dict[str, Any], now: float) -> str:
 def graph_payload(row: Dict[str, Any], shared: bool = False) -> Dict[str, Any]:
     """shared: the note was shared as a link in a chat (sharednotes.py), so its readers are also the readers of
     those chats (brainaccess.note_readable); the label says so."""
-    from . import brainaccess, graphmem
+    from . import brainaccess, graphmem, mempointer
     note = dict(row, transcript=None, context="")
     at = datetime.fromtimestamp(float(row.get("held_at") or time.time()), tz=timezone.utc).isoformat()
-    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+    # The graph learns from the whole note; the episode keeps a pointer to it (the meeting_notes row, the service).
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [mempointer.attach({
         "name": f"granola-{row['note_id']}", "content": body(note), "timestamp": at, "role_type": "user",
         "role": "Meeting notes", "source_description": "Granola meeting notes; " + brainaccess.label_text(
             "owner and the readers of the chats it was shared in" if shared else "owner"),
-    }]}
+    }, "granola", pointer_of(row))]}
+
+
+def pointer_of(row: Dict[str, Any]) -> Any:
+    """Where one stored note lives (gate/mempointer.py): its id, link, when it was held, who attended, its title and
+    the first sentences of its summary."""
+    from . import mempointer
+    attendees = row.get("attendees") or []
+    if isinstance(attendees, str):
+        try:
+            attendees = json.loads(attendees or "[]")
+        except ValueError:
+            attendees = []
+    title = " ".join(str(row.get("title") or "").split())
+    return mempointer.build(
+        "meetings", ids={"note": row["note_id"]}, link=str(row.get("url") or ""), at=float(row.get("held_at") or 0) or None,
+        who=list(attendees), title=title,
+        gist=mempointer.gist_of(row.get("summary") or row.get("private_notes") or "", title=title))
 
 
 def _graph_on() -> bool:

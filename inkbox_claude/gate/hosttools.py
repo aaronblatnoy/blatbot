@@ -1228,6 +1228,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _memory_episodes(args: Dict[str, Any]) -> Dict[str, Any]:
         from . import brainreads
         with brainreads.reading("episodes", getattr(request, "id", None)):
+            from . import mempointer
+            mempointer.register_loop(asyncio.get_running_loop())   # a pointer's reader runs its call on this loop
             text = await asyncio.to_thread(memory_episodes, args, memory_groups, getattr(manager, "store", None))
         return {"content": [{"type": "text", "text": text}]}
 
@@ -1747,7 +1749,8 @@ MEMORY_SEARCH_DESCRIPTION = (
     "and when. Use it to look back past the recent conversation, to find who someone is or what happened "
     "before. Facts carry the date they became true and, if they stopped being true, when. Read-only. Not "
     f"{_OWNER_FIRST}'s own written notes (that is the vault), and not a live system: check the system itself for "
-    "current state. " + KEPT_TEXTS_MEMORY_NOTE
+    "current state. Each fact says where it was learned (the system, its title, when, its link) and the episode that "
+    "opens the original with memory_episodes; cite that source when you use the fact. " + KEPT_TEXTS_MEMORY_NOTE
 )
 MEMORY_SEARCH_SCHEMA = {"type": "object", "required": ["query"], "properties": {
     "query": {"type": "string", "description": "what to look for, in plain words: a name, a topic, a question"},
@@ -1774,7 +1777,7 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
         n = 15
     facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups,
                             as_of=str(args.get("as_of") or "")[:40])
-    text = graphmem.render(facts)
+    text = graphmem.render(facts, sources=True)
     from . import memtopics
     subjects = memtopics.subjects_in(groups) if groups is not None else []
     if subjects and not any(memtopics.subject_fact(str(f.get("fact") or ""), s) for f in facts for s in subjects):
@@ -1799,7 +1802,10 @@ MEMORY_EPISODES_DESCRIPTION = (
     "whole, with who said it, in which chat and on which channel, and when. Find them by words, by meaning, by "
     "person (what that person said), by chat, and by date; or open one episode with the episodes just before and "
     "after it in its conversation. Use it when someone asks what exactly someone said or wrote, to quote it, or to "
-    "read a conversation back; memory_search gives the facts, this gives the words. Files that came with an "
+    "read a conversation back; memory_search gives the facts, this gives the words. Memory keeps a pointer to "
+    "anything that lives in another system (a mailbox, a chat account, a meeting note): opening one (episode=..., or "
+    "fact=<fact id> for the episodes a fact was learned from) reads the original from that system; when the original "
+    "is gone it says so and shows what memory kept of it. Files that came with an "
     "episode are named with their stored_name, for read_stored_file and post_stored_file. Read-only; each "
     "person only reaches the conversations they may read."
 )
@@ -1812,6 +1818,7 @@ MEMORY_EPISODES_SCHEMA = {"type": "object", "properties": {
     "until": {"type": "string", "description": "only on or before this day, YYYY-MM-DD"},
     "episode": {"type": "string", "description": "open one episode whole by the id this tool printed (m-123, g-..., n-... for a meeting note "
                                                  "or t-... for a text kept word for word), or by an episode name a fact carries (msg-123, text-4)"},
+    "fact": {"type": "string", "description": "open the episodes one fact was learned from, each read from its original (a fact id)"},
     "around": {"type": "integer", "description": "with episode: how many episodes before and after it to include (default 3, up to 10)"},
     "offset": {"type": "integer", "description": "with episode: where to continue a very long one (the tool says when)"},
     "limit": {"type": "integer", "description": "how many episodes at most (default 6, up to 20)"},
@@ -1838,7 +1845,16 @@ def memory_episodes(args: Dict[str, Any], groups: Optional[List[str]] = [], stor
         except (TypeError, ValueError):
             return default
     ref = str(args.get("episode") or "").strip()
+    fact = str(args.get("fact") or "").strip()
     try:
+        if fact and not ref:
+            # The episodes a fact was learned from, each one this reader may read, read from its original.
+            found = [e for e in E.of_fact(store, fact, groups=groups, open_original=True) if shown(e)]
+            if not found:
+                return f"No episode of fact {fact!r} that this request may read."
+            idx = E._index()
+            return (f"{len(found)} episode(s) fact {fact!r} was learned from, newest first:\n\n"
+                    + "\n\n".join(E.render(e, files=E.files_of(e, idx)) for e in found))
         if ref:
             ep = E.get(store, ref, groups=groups)
             if ep is None or not shown(ep):
