@@ -267,7 +267,10 @@ def test_a_message_that_got_a_reply_or_a_reaction_or_a_group_is_left_alone(owner
     assert owner.sent == []
 
 
-def test_the_understanding_step_choosing_nothing_is_a_decision_and_stays_silent(owner, model):
+def test_the_understanding_step_choosing_nothing_still_answers_a_direct_message(owner, model):
+    # A direct message always gets words back (gate/dmfloor.py): a "nothing" with no words is read once more and,
+    # with none again, he hears the instance's plain line, once (the net below says nothing more).
+    from inkbox_claude.gate import wording
     model["answer"] = decision(wants="nothing", reply="")
     say(owner, "ok thanks")
-    assert owner.sent == []
+    assert [t for _, t, *_ in owner.sent] == [wording.still_here_line()]

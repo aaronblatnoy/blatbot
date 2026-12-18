@@ -93,6 +93,7 @@ class Record:
     inbox: List[Dict[str, Any]] = field(default_factory=list)
     sent_views: Tuple[str, str, str] = ("", "", "")   # sentcontext's views of the same read, for the run's prompt
     sources: Dict[str, int] = field(default_factory=dict)
+    unanswered: int = 0       # his messages here since the assistant last said anything here (unanswered())
 
     def files_of(self, ref: Any) -> List[Dict[str, Any]]:
         """The files of the item a reference names (S12, M34, E5), from the conversation: a reference with no
@@ -121,7 +122,8 @@ class Record:
                          "===\n" + self.replied_text)
         what = ("HIS NEW MESSAGE" if (self.event or {}).get("kind", "message") == "message"
                 else f"THE NEW EVENT ({self.event.get('kind')})")
-        parts.append(f"=== {what} (on {self.surface}, the one to understand) ===\n{self.message.strip()}")
+        parts.append(f"=== {what} (on {self.surface}, the one to understand) ===\n{self.message.strip()}"
+                     + (f"\n{unanswered_line(self.unanswered)}" if self.unanswered else ""))
         parts.append(self._render_state())
         back = self._render_background(background_budget)
         if back:
@@ -251,6 +253,23 @@ def _one_line(item: Item, now: float) -> str:
     if len(words) > LINE_CHARS:
         words = words[: LINE_CHARS - 1].rstrip() + "…"
     return f"{_stamp(item, now)} {words}"
+
+
+def unanswered(here: List[Item]) -> int:
+    """How many of his messages in the conversation came after the last thing the assistant said there (the message
+    being read not counted): 0 when the last word was the assistant's or he has written nothing."""
+    n = 0
+    for item in reversed(here):
+        if item.who == "you":
+            break
+        if item.who == "he" and item.kind == "message":
+            n += 1
+    return n
+
+
+def unanswered_line(n: int) -> str:
+    times = "once" if n == 1 else f"{n} times"
+    return f"He has written {times} since you last said anything to him here."
 
 
 def his_words(stored: str) -> Tuple[str, str]:
@@ -417,7 +436,9 @@ def _inbox_item(rec: Record, e: Dict[str, Any], mode: str, index: Optional[Dict[
     other = ownertext.SURFACE.get(str(e.get("mode") or ""), str(e.get("mode") or ""))
     lines = [f"(a reply to {pointer})"] if pointer else []
     files = _message_files(str(e.get("body") or ""), e.get("meta_json"), index) if here else []
-    item = Item(at=at, ref=ref, who="he", kind="message", text=words, here=here,
+    # A tapback is his, but not words that wait for an answer (unanswered()).
+    said = "reaction" if _meta(e.get("meta_json")).get("reaction") else "message"
+    item = Item(at=at, ref=ref, who="he", kind=said, text=words, here=here,
                 where="" if here else f"on his {other} chat with you", lines=lines, files=files)
     (rec.here if here else rec.background).append(item)
 
@@ -585,6 +606,7 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
     said = [i for i in rec.here if i.who in ("you", "he")]
     last = said[-1].ref if said and said[-1].who == "you" else ""
     rec.proof_questions = [q for q in rec.proof_questions if q["ref"] == last]
+    rec.unanswered = unanswered(rec.here)
 
     chats = _owner_chats(session)
     _open_asks(rec, store, chats, here_targets, open_rids)

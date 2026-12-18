@@ -8,3 +8,7 @@ tool_system_names:
   lakeside-linkedin: Lakeside's LinkedIn
   analytics-admin: Lakeside's Google Analytics
   coolify-orbit: the Orbit Coolify instance
+# Said when neither reading of a direct message of his had words for him (gate/understand.py).
+still_here: "I'm here, reading."
+# The floor's lines under every direct message (gate/dmfloor.py); a key left out keeps the neutral line.
+dm_floor: {}
