@@ -35,7 +35,11 @@ WORK = {"rests_on": [f"mail:{KEY}"], "from": "Dana Reyes", "asked": "Two more pr
         "why_now": "Dana asked today", "needs": "yes", "deadline": "", "more": "",
         "plan": ["Read Dana Reyes's email about the next prospect batches in your work mailbox",
                  "Pull two batches of 20 prospects each from the CRM, split by sector, healthcare first",
-                 "Put them in one sheet and send it to you here; nothing goes to Dana without your yes"]}
+                 "Put them in one sheet and send it to you here; nothing goes to Dana without your yes"],
+        # An offer about an email carries its suggested response (gate/replydraft.py).
+        "response": {"to": ["Dana Reyes <dana@example.org>"], "cc": [], "subject": "Re: Next prospect batches",
+                     "body": "Hi Dana,\n\nThanks. I will pull the two batches split by sector, healthcare first, "
+                             "and send them over.\n\nBest,\nSam"}}
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +73,8 @@ async def _body(source, item):
 
 async def _arrive(m, items, rows, *, model=None, calls=None):
     """Items arriving together, decided by the one decision (stub model answering `rows`)."""
-    model = model or Model(answer(rows))
+    # The decision, then (when a card about an email has no response that holds) the one direct draft.
+    model = model or Model(answer(rows), json.dumps({"response": WORK["response"]}))
     out = await arrive.handle(m, "mail", [dict(i) for i in items], model=model, content=_body)
     if calls is not None:
         calls.extend(model.calls)
@@ -141,8 +146,12 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
-    # The plan, then the attachment line (no mailbox is reachable here, so the original says it could not be read).
-    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])] + ["📎 Original email could not be read"]
+    # The response laid out as an email, the plan, then the attachment lines (no mailbox is reachable here, so the
+    # original says it could not be read; the response is attached as the draft reply).
+    plan_at = lines.index("1. " + WORK["plan"][0])
+    assert lines[2:5] == ["To: Dana Reyes <dana@example.org>", "Subject: Re: Next prospect batches", "Hi Dana,"]
+    assert lines[plan_at:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])] + [
+        "📎 Original email could not be read", "📎 Draft reply"]
     # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip, More.
     assert _buttons(meta) == ["Save", "Edit", "Skip", "More"]
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []
@@ -341,7 +350,8 @@ async def test_the_per_burst_cap_and_once_per_item_still_hold(tmp_path, monkeypa
     model = Model(answer(rows))
     again = await _arrive(m, items, rows, model=model)
     assert again["outcome"] == "quiet" and model.calls == []          # every item was decided before
-    assert len([c for c in channel.sent if c[3].get("ask_request_id")]) == 1
+    # Offers about emails each go out on a card of their own, with the response in its body.
+    assert len([c for c in channel.sent if c[3].get("ask_request_id")]) == sg.MAX_PER_EVENT
 
 
 @pytest.mark.asyncio
@@ -365,9 +375,8 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     out = await _arrive(m, [MAIL, review], _asks() + [decision(review["key"], "card", offer={
         **second, "rests_on": [review["key"]]})])
     assert out["outcome"] == "sent" and len(out["sent"]) == 2
-    _, text, _, meta = _one_card(channel)
-    labels = _buttons(meta)
-    # Each offer's own soft write names its button (both end in a file for him: Save).
-    assert [x.split(": ")[0] for x in labels[:2]] == ["Save", "Save"]
-    assert labels[2:] == ["Skip", "More"]
-    assert "Healthcare first" in telegram.visible(meta["card_more"])
+    # Two offers about emails: each on a card of its own (its response in the body), each with its own soft write.
+    cards = [c for c in channel.sent if c[3].get("ask_request_id")]
+    assert len(cards) == 2
+    assert [_buttons(c[3])[0] for c in cards] == ["Save", "Save"]
+    assert "Healthcare first" in telegram.visible(cards[0][3]["card_more"])

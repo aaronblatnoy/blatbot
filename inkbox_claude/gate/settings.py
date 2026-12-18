@@ -166,6 +166,10 @@ KNOBS: List[Dict[str, Any]] = [
     {"name": "PREPARE_PER_HOUR", "kind": "number", "default": 6, "min": 0, "max": 100,
      "step": 1, "group": "Speaking", "label": "Prepared actions per rolling hour",
      "help": "Extra actionable items become read-only updates."},
+    {"name": "PREPARE_REPLIES_PER_HOUR", "kind": "number", "default": 30, "min": 0, "max": 200,
+     "step": 1, "group": "Speaking", "label": "Prepared email replies per rolling hour",
+     "help": "Replies to arriving emails are prepared on their own budget, never the one above. Past it, the card "
+             "carries a reply drafted from the email alone."},
     {"name": "PREPARE_TIMEOUT_S", "kind": "number", "default": 900, "min": 120, "max": 3600,
      "step": 30, "group": "Speaking", "label": "Seconds a prepared action may take to draft",
      "help": "Drafting runs in the background; past this it stops and nothing is asked."},
@@ -417,6 +421,7 @@ PLAIN: Dict[str, Dict[str, Any]] = {
     "GATE_PREPARE": {"short": "Prepared actions", "aliases": ["prepare"]},
     "ARRIVE_JEV": {"short": "Jev sorting of arriving items", "aliases": ["arrive jev", "jev sorting"]},
     "ARRIVE_WORK_FIRST": {"short": "Work first on arriving items", "aliases": ["work first"]},
+    "PREPARE_REPLIES_PER_HOUR": {"short": "Prepared replies per hour", "aliases": ["reply budget"]},
     "ARRIVE_SUGGEST_BAR": {"short": "Jev bar for arriving items", "aliases": ["suggest bar"]},
     "ARRIVE_KNOWN_FACTS": {"short": "Facts that make a sender known", "aliases": ["known facts"]},
     "GATE_DRAFT_ON_HOLD": {"short": "Drafts of held emails", "aliases": ["draft on hold", "auto drafts"]},

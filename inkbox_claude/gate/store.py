@@ -4797,14 +4797,22 @@ class Store:
                                 limit: int, item_key: str = "",
                                 prepare_extra: Optional[Dict[str, Any]] = None,
                                 sender: str = "", sender_name: str = "",
-                                status_extra: Optional[Dict[str, Any]] = None) -> Tuple[Optional[Request], str]:
+                                status_extra: Optional[Dict[str, Any]] = None,
+                                reply_limit: Optional[int] = None) -> Tuple[Optional[Request], str]:
         """Reserve the item forever and the rolling-hour budget with its request, atomically.
         item_key reserves another key than the item's own (a follow-up of the same email);
         prepare_extra is kept on the request's prepare status beside item, task and kind.
         sender/sender_name say whose work it is (a goal's: "goal:<id>"; the owner by default) and
-        status_extra is kept beside feed_source and prepare (a goal's "origin")."""
+        status_extra is kept beside feed_source and prepare (a goal's "origin").
+        A reply to an email (kind reply from a mail source) never counts against the feeds' budget (`limit`);
+        with `reply_limit` it is held to the replies' own budget instead (PREPARE_REPLIES_PER_HOUR)."""
         from .manager import OWNER_THREAD
+        from .prepare import MAIL_SOURCES
         now = time.time()
+        mail = tuple(MAIL_SOURCES)
+        marks = ",".join("?" for _ in mail)
+        reply_rows = f"(kind='reply' AND source IN ({marks}))"
+        is_reply = kind == "reply" and source in mail
         item_key = item_key or item["key"]
         assignment_id = item.get("assignment_id") or None
         if assignment_id is None and str(item.get("source") or "").lower() in (
@@ -4826,10 +4834,24 @@ class Store:
                     self._db.commit()
                     return None, "duplicate"
                 # Goal checks have their own hourly budget and never use the feeds' (goalbeat.py).
-                count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
-                                         + ("source='goal'" if source == "goal" else "source<>'goal'"),
-                                         (now - 3600,)).fetchone()[0]
-                if count >= max(0, limit):
+                if source == "goal":
+                    count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
+                                             "source='goal'", (now - 3600,)).fetchone()[0]
+                    budget = limit
+                elif is_reply and reply_limit is not None:
+                    count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
+                                             + reply_rows, (now - 3600, *mail)).fetchone()[0]
+                    budget = reply_limit
+                elif is_reply:
+                    # A reply made outside the replies' budget (a follow-up of his own approved action): every row.
+                    count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
+                                             "source<>'goal'", (now - 3600,)).fetchone()[0]
+                    budget = limit
+                else:
+                    count = self._db.execute("SELECT COUNT(*) FROM prepared_actions WHERE created_at>? AND "
+                                             f"source<>'goal' AND NOT {reply_rows}", (now - 3600, *mail)).fetchone()[0]
+                    budget = limit
+                if count >= max(0, budget):
                     self._db.commit()
                     return None, "overflow"
                 if not self._db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():

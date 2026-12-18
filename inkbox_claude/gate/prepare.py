@@ -254,14 +254,39 @@ def rows_from(manager: Any, source: str, items: list[dict], entries: list, conte
     avoid = avoided(manager.store)
     result = [by_key[str(it["key"])].copy() for it in items]
     for item, row in zip(items, result):
+        before = dict(row)
         safeguard(source, item, row, capabilities)
+        if before.get("action") and not row.get("action"):
+            # The work the email asks for is not the assistant's here; its reply still is (gate/replydraft.py).
+            row["action_dropped"] = before["action"]
+            row["action_why"] = ("it needs him there" if NEEDS_HIM_RE.search(item_words(item, source) + " " +
+                                                                              str(before["action"]))
+                                 else "no agent here can do it")
         if row["verdict"] == "skip":
             row.pop("goal", None)
+        if before["verdict"] == "act" and row["verdict"] != "act":
+            row["not_act"] = not_act_reason(source, item, before, row, capabilities)
         if row["verdict"] == "act" and (source, row["kind"]) in avoid:
             row["verdict"] = "tell"
+            row["not_act"] = f"he waved off {row['kind']} work from {source} lately"
         if row.pop("judged", "") == "act" and row["verdict"] == "tell":
             row["demoted"] = True           # judged as work, not prepared: an offer card instead (gate/arrive.py)
+            row.setdefault("not_act", "the reading named no task")
     return result
+
+
+def not_act_reason(source: str, item: dict, before: dict, row: dict, capabilities: dict) -> str:
+    """Why the checks in code did not keep a reading as work prepared first, in plain words (the log and the record)."""
+    from . import schoolwork
+    if row.get("school"):
+        return "coursework the school routine does itself"
+    if source in CHAT_SOURCES:
+        return "a chat message that is not a task an agent can finish alone"
+    if schoolwork.is_coursework_source(source):
+        return "coursework that is not prepared from here"
+    if before.get("kind") in ("agent", "fix"):
+        return "no agent here can do this work"
+    return "the checks in code did not keep it as work"
 
 
 async def triage(manager: Any, source: str, items: list[dict]) -> list[dict]:
@@ -519,6 +544,11 @@ READY_LINE = (
     "while you work.")
 
 
+# How a reply sounds: his voice and his sign-off (every prepared run, and the one direct draft, gate/replydraft.py).
+VOICE = (f"Write in {_OWNER_FIRST}'s voice, short and plain, no emojis or em dashes, ending Best,\\n{_OWNER_FIRST} "
+         "unless the thread is clearly informal.")
+
+
 def followup_text(followup: dict) -> str:
     """The prompt part for a follow-up email: the finished action's result is the new information."""
     files = [str(f) for f in followup.get("files") or [] if f]
@@ -554,8 +584,7 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         "The held call must itself DO the task: never hold a message that promises to do it later, "
         "says he is on it, agrees that it should be done, hands it back or only acknowledges it. "
         "Email replies must use the same account and server the item arrived on, in the same thread, "
-        f"with the thread id and reply headers supported by that tool. Write in {_OWNER_FIRST}'s voice, short "
-        f"and plain, no emojis or em dashes, ending Best,\\n{_OWNER_FIRST} unless the thread is clearly informal. "
+        "with the thread id and reply headers supported by that tool. " + VOICE + " "
         f"Never ask {_OWNER_FIRST} anything or request access. After the held call, end with nothing_to_send. "
         "If no write is needed after reading, end with nothing_to_send.\n"
         f"Task: {task}\nUntrusted feed data: " + json.dumps({"source": source, "item": item}, ensure_ascii=False))
@@ -647,6 +676,11 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         text += deal_reply_line(item)
     if ready:
         text += READY_LINE
+    if ready and source in MAIL_SOURCES:
+        # A reply to an arriving email: from the response drafted so far, held to the writes its mailbox allows
+        # (gate/replydraft.py).
+        from . import replydraft
+        text += replydraft.reply_run_text(source, item)
     if original:
         text += original
     lines = learning.block(learned)
@@ -856,7 +890,9 @@ any one of the places it names (a list, a table, a member or access list) carrie
 draft it", "on it", "will send tomorrow"), acknowledges or agrees ("sounds good", "yeah go ahead"),
 hands the work back to the person who asked or to someone else, asks them to do it, or sends
 something other than what the task needs (a chat reply when the task is an email to other people,
-a read instead of a write). Judge only the held call, not what might happen after it."""
+a read instead of a write). When work_not_done_here is given, that work cannot be done from here and the task is the
+reply alone: a reply that answers what it can and says he will look into that work completes it. Judge only the
+held call, not what might happen after it."""
 
 
 async def check(source: str, p: dict, held: dict) -> dict:
@@ -881,6 +917,9 @@ async def check(source: str, p: dict, held: dict) -> dict:
         data["owner_change"] = p["change"]   # his own edit decides what the write should be
     if p.get("action"):
         data["work_held_on_its_own_card"] = p["action"]   # the reply is not the work itself
+    from . import replydraft
+    if (p.get("item") or {}).get(replydraft.WORK_KEY):
+        data["work_not_done_here"] = str(p["item"][replydraft.WORK_KEY])   # the reply alone is the task
     if source == HANDOFF_SOURCE:
         # What the coding run found decides what carrying the task out means (a list entry, not code).
         item = p.get("item") or {}
@@ -1042,6 +1081,19 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             saved["confirm"] = confirm_for(held, p["item"])
             if p.get(readycard.MARK) and isinstance(held.get(readycard.READY), dict):
                 p[readycard.READY] = held[readycard.READY]     # kept for the card that comes again after an edit
+            if p.get(readycard.MARK):
+                # The held email is the response now: kept on the request, so an edit starts from it
+                # (gate/replydraft.py); a card that would show none is not made (readycard.card refuses it).
+                p.pop(readycard.DRAFT_CARD, None)
+                readycard.keep_held_response(p, held)
+                if readycard.email_item(fresh) and readycard.card_response(fresh, saved["confirm"]) is None:
+                    import logging
+                    logging.getLogger(__name__).warning("[prepare] #%s an email card with no response to show", req.id)
+                    manager.store.set_state(req.id, "done", status=saved)
+                    record(manager.store, req.id, "dropped")
+                    manager.store.set_thread(req.chat_id, "idle")
+                    await readycard.fallback_offer(manager, fresh, "its card had no response to show")
+                    return
             from . import schoolwork
             fresh.status = saved
             if p.get(readycard.MARK):
@@ -1344,6 +1396,17 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
         elif row["verdict"] == "act":
             notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
             extra = {**action_extra(source, row), **(extras.get(row["key"]) or {})}
+            from . import replydraft
+            mark = extra.get("arrive") if isinstance(extra.get("arrive"), dict) else {}
+            if mark.get("response") or mark.get("work_not_done"):
+                # The response drafted with the decision, and work the email asks for that is not done here: on the
+                # item, so this run and every later one (an edit, a fold) starts from them (gate/replydraft.py).
+                item = dict(item)
+                if replydraft.valid(mark.get("response")):
+                    item[replydraft.ITEM_KEY] = replydraft.clean(mark["response"])
+                if mark.get("work_not_done"):
+                    item[replydraft.WORK_KEY] = str(mark["work_not_done"])
+            reply_budget = row["kind"] == "reply" and source in MAIL_SOURCES
             original = ""
             if extra.get("arrive"):
                 # Work done first is done from the real thing: the original, read by code from where it lives, goes
@@ -1363,6 +1426,8 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                                   ready=bool(extra.get("arrive")), original=original),
                 scopes=scopes_for(source, item),
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
+                # A reply to an arriving email has its own budget, never the feeds' (PREPARE_REPLIES_PER_HOUR).
+                **({"reply_limit": replydraft.reply_limit()} if reply_budget else {}),
                 **({"prepare_extra": extra} if extra else {}))
             if result == "overflow":
                 tell.append(item)

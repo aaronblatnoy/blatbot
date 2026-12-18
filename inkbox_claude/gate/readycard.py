@@ -24,7 +24,12 @@ request carries the `arrive` mark (MARK). For such a request:
   existing draft path for Draft); the card then says what was done (done_line); every tap is recorded with
   the option chosen (record_tap);
 * an email card older than STALE_AFTER_S is checked against its thread before it is sent (thread_change);
-* when the work cannot be prepared, the offer it would have been goes out instead, saying so (fallback_offer).
+* when the work cannot be prepared, the offer it would have been goes out instead, saying so (fallback_offer);
+* work about an email never falls out into an offer without its reply: its card shows the original and the response
+  both laid out as emails (askcard.email_card_parts refuses one without a response), and when no held write can carry
+  the reply (its mailbox allows no draft or send, the run failed or held nothing usable, its write failed the check, or
+  it was never run) its one card is the draft card (DRAFT_CARD): the reply, no write to tap, Edit and Skip, and one
+  line per note (the write the mailbox does not allow, records not checked, the blank, work not done) (gate/replydraft.py).
 """
 from __future__ import annotations
 
@@ -41,6 +46,7 @@ MARK = "arrive"                 # prepare status: this work came from an arrivin
 READY = "ready"                 # the card's declared fields (on a held call, and the last ones on the prepare)
 RESULT = "result"               # prepare status: a result for him with no outgoing write (deliver_result)
 TAPS = "ready_taps"             # request status: every tap on a ready card, with the option chosen
+DRAFT_CARD = "draft_card"       # prepare status: an email's card that carries its drafted reply and no held write
 STALE_AFTER_S = 3600            # an email card older than this is checked against its thread before it goes
 MAX_BUTTONS = 5
 
@@ -136,6 +142,8 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
     be carried out as (the call itself, or Draft when an exact draft of it can be saved). Code never adds one the
     run did not declare; when the run declared none (or none of its options fit the call), the card offers what
     the call itself can do, so a held write is never left without its approval."""
+    if draft_only(req):
+        return []                       # no held write: only what Edit and Skip do (draft_card)
     c = confirm if confirm is not None else _confirm(req)
     own = option_of_call(str(c.get("tool") or ""), c.get("args") or {}, str(c.get("kind") or ""))
     can = {own} - {""}
@@ -342,10 +350,15 @@ def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content
         else "Draft"
     mail = None
     try:
-        from . import askcard
-        c = confirm if confirm is not None else _confirm(req)
-        d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, about=c.get("about"))
+        c, d = call_of(req, confirm)
         mail = draft_email(req, c, d, content)
+        if mail is None and email_item(req):
+            # A write that is not the email, for an email: the response is the draft that goes with it.
+            from . import replydraft
+            resp = card_response(req, c)
+            if resp:
+                mail = replydraft.as_message(resp, frm=_account(req))
+                content = resp["body"]
     except Exception:  # noqa: BLE001 - the words alone still go
         mail = None
     draft = originals.draft(content, name=word, email=mail) if content else None
@@ -394,10 +407,11 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
     """(the card at rest, the card opened for More or "") of a ready write, built only from its fields, the held
     call and the attachments code built, in the one order every card keeps: the header, the source line, the
     original's opening in an expandable quote, the write exactly as it will go out (who it is to, then its words as
-    normal text, shortened at a sentence end and whole behind More), the numbered plan, one line per attachment."""
-    from . import askcard, cardrules, cardtemplates, originals
-    c = confirm if confirm is not None else _confirm(req)
-    d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
+    normal text, shortened at a sentence end and whole behind More), the numbered plan, its one-line notes, one line
+    per attachment. A card about an email shows the original and the response both laid out as emails, through the
+    one function that lays out every email card (askcard.email_card_parts), which refuses a card with no response."""
+    from . import askcard, cardrules, cardtemplates, originals, replydraft
+    c, d = call_of(req, confirm, manager)
     f = fields(req, c, d)
     head = askcard.no_ids(f["header"])
     source = askcard.no_ids(f["source"])
@@ -410,29 +424,38 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
     if clips and promised_files(req, c) and where not in FILE_CHANNELS + ("plain",):
         clips += NO_FILES_NOTE
     mail = draft_email(req, c, d, content)
-    if mail is not None:
-        # An email reply or message laid out like an email (gate/emailcard.py): the original and the draft share the
-        # room one card has; what does not fit is cut at a paragraph end and is whole in the attached files.
+    email = email_item(req)
+    shown_mail = mail
+    if email and shown_mail is None:
+        # A write that is not the email (an agent's start, an invite) for an email: its response is shown too.
+        resp = card_response(req, c)
+        shown_mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
+    notes = "\n".join(askcard._i(n) if where == "telegram" else n for n in card_notes(req, c))
+    if email or mail is not None:
+        # An email reply or message laid out like an email (gate/emailcard.py): the original and the response share
+        # the room one card has, the original cut first (it is whole in its file), the response whole unless it alone
+        # is too long (then cut at a paragraph end; whole in its file).
         orig = original_of(req)
-        emails = 1 + int(bool(orig and isinstance(orig.get("email"), dict)))
-        room = askcard.email_room(head, source, steps, clips, changed, shares=emails)
-        quote = askcard.original_part(orig, where, limit=room)
-        block = askcard.email_draft_part(mail, where, limit=room)
+        write = "\n".join(lines + ([askcard.draft_part(content, where)] if content else [])) if mail is None else ""
+        trig_text = f"{cardtemplates.TRIGGER_MARK} {source}" if source else ""
+        quote, block = askcard.email_card_parts(orig, shown_mail, where, head, trig_text, steps, clips, changed,
+                                                notes, write, ref=str((prepared(req).get(MARK) or {}).get("ref") or ""),
+                                                what="ready card")
         if where != "telegram":
-            return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                             quote, block, steps, clips) if x), ""
-        trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
+            return "\n\n".join(x for x in (head, changed, trig_text, quote, block, write, steps, notes, clips)
+                               if x), ""
+        trig = (ownertext.TRIGGER + askcard._i(trig_text)) if source else ""
         note = askcard._i(changed) if changed else ""
-        rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, block, steps, clips) if x)
-        whole = askcard.email_draft_part(mail, where)
-        full = "\n\n".join(x for x in (askcard._b(head), note, trig, askcard.original_part(orig, where), whole,
-                                         steps, clips) if x)
+        rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, block, write, steps, notes, clips) if x)
+        whole = askcard.email_draft_part(shown_mail, where)
+        full = "\n\n".join(x for x in (askcard._b(head), note, trig, askcard.original_part(orig, where), whole, write,
+                                       steps, notes, clips) if x)
         return rest, (full if full != rest else "")
     quote = askcard.original_part(original_of(req), where)
     if where != "telegram":
         write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))
         return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                         quote, write, steps, clips) if x), ""
+                                       quote, write, steps, notes, clips) if x), ""
     trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
     short = askcard.draft_part(content, where) if content else ""
 
@@ -442,9 +465,98 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
             words = askcard._q(askcard.draft_part(content, where, whole=True), expandable=True)
         return "\n".join(lines + ([words] if words else []))
     note = askcard._i(changed) if changed else ""
-    rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(False), steps, clips) if x)
-    full = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(True), steps, clips) if x)
+    rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(False), steps, notes, clips) if x)
+    full = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(True), steps, notes, clips) if x)
     return rest, (full if full != rest else "")
+
+
+# -- an email's card: its response, and the card with no held write ----------------------------------------------
+
+def email_item(req: Any) -> bool:
+    """The work is about an email (gate/replydraft.py): its card shows the response."""
+    from . import replydraft
+    return replydraft.about_email(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
+
+
+def draft_only(req: Any) -> bool:
+    """An email's card that carries its drafted reply and no held write (DRAFT_CARD): Edit and Skip only."""
+    return marked(req) and isinstance(prepared(req).get(DRAFT_CARD), dict) and not _confirm(req).get("tool")
+
+
+def _account(req: Any) -> Any:
+    """Who a response goes out from: the item's account, else the one mailbox its original was sent to (never
+    guessed: nothing when it went to more than one)."""
+    from . import prepare
+    try:
+        account = prepare.account_for(prepared(req).get("item") or {})[1]
+    except Exception:  # noqa: BLE001 - no From line rather than a guessed one
+        account = ""
+    if account:
+        return account
+    orig = original_of(req) or {}
+    to = (orig.get("email") or {}).get("to") if isinstance(orig.get("email"), dict) else None
+    return to if isinstance(to, list) and len(to) == 1 else ""
+
+
+def held_response(held: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A held email (a send or its draft) as a response, or None for any other write."""
+    from . import askcard, emailcard, replydraft
+    tool = str((held or {}).get("tool") or "")
+    if not tool or not (replydraft.is_send_tool(tool) or askcard.mail_draft(tool)):
+        return None
+    got = replydraft.from_message(emailcard.from_call((held or {}).get("args") or {}))
+    return replydraft.clean(got) if got and replydraft.valid(got) else got
+
+
+def keep_held_response(p: Dict[str, Any], held: Optional[Dict[str, Any]]) -> None:
+    from . import replydraft
+    replydraft.keep(p, held_response(held))
+
+
+def card_response(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The response an email's card shows: its draft card's, the held email's, else the one kept on the request."""
+    from . import replydraft
+    if draft_only(req):
+        got = (prepared(req).get(DRAFT_CARD) or {}).get("response")
+        return replydraft.clean(got) if replydraft.valid(got) else None
+    c = confirm if confirm is not None else _confirm(req)
+    got = held_response(c) if c.get("tool") else None
+    if got and replydraft.valid(got):
+        return got
+    return replydraft.stored(prepared(req))
+
+
+def call_of(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None
+            ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """(the call the card shows, its description): the held call, or for a draft card its reply as an email that no
+    button sends (no tool: nothing can carry it out)."""
+    from . import askcard
+    if draft_only(req) and not (confirm or {}).get("tool"):
+        dc = prepared(req).get(DRAFT_CARD) or {}
+        resp = dc.get("response") or {}
+        args = {"to": list(resp.get("to") or []), "cc": list(resp.get("cc") or []),
+                "subject": str(resp.get("subject") or ""), "body": str(resp.get("body") or "")}
+        account = _account(req)
+        if isinstance(account, str) and account:
+            args["user_google_email"] = account
+        elif account:
+            args["from"] = account
+        c = {"tool": "", "args": args, READY: dict(dc.get("ready") or {})}
+        who = ", ".join(str(x) for x in args["to"]) or _who(req)
+        return c, {"kind": "email", "who": who, "fields": [], "content": args["body"], "subject": args["subject"]}
+    c = confirm if confirm is not None else _confirm(req)
+    return c, askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
+
+
+def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The one-line notes of an email's card: a draft card's own; on a held write, its blank and work not done here."""
+    from . import replydraft
+    if draft_only(req):
+        return [str(n) for n in (prepared(req).get(DRAFT_CARD) or {}).get("notes") or [] if str(n).strip()]
+    if not email_item(req):
+        return []
+    item = prepared(req).get("item") or {}
+    return replydraft.notes_for(card_response(req, confirm), work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
 
 
 def text(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> str:
@@ -469,7 +581,8 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
         return rest + "\n\n" + DRAFTED_LINE, None, "", []
     more = askcard.more_label(rest) if full else ""
     opts = options_for(req, c, more=bool(more))
-    verb = "" if opts else askcard.action_verb(req, rest, held=True)
+    # A draft card holds no write: no verb, only Edit and Skip (and More).
+    verb = "" if opts or draft_only(req) else askcard.action_verb(req, rest, held=True)
     return rest, buttons(rid, opts, verb=verb, more=more), full, []
 
 
@@ -564,10 +677,10 @@ def words_file(req: Any, content: str, header: str = "") -> str:
 def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: Any = None) -> List[str]:
     """What goes to him as documents with this ready card (gate/originals.py): the original in full, the draft as it
     will go out, and the files the work made that are there, in that order."""
-    from . import askcard, originals
+    from . import originals
     c = confirm if confirm is not None else _confirm(req)
     try:
-        d = askcard.describe(req, str(c.get("tool") or ""), c.get("args") or {}, manager=manager, about=c.get("about"))
+        c, d = call_of(req, confirm, manager)
         _lines, content, _clip = _write_lines(req, c, d)
     except Exception as exc:  # noqa: BLE001 - the files still go
         logger.warning("[ready] #%s its words could not be read for a file (%s)", getattr(req, "id", 0),
@@ -609,6 +722,14 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
     head = askcard._b(askcard.no_ids(f["header"]))
     quote = askcard.original_part(original_of(req), "telegram")
+    if email_item(req):
+        # A result about an email carries its response too, through the one email card layout (it refuses none).
+        from . import replydraft
+        resp = replydraft.stored(prepared(req))
+        mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
+        quote, block = askcard.email_card_parts(original_of(req), mail, "telegram", head, trig, steps, body,
+                                                what="result card")
+        quote = "\n\n".join(x for x in (quote, block) if x)
 
     def laid(words: str, extra: List[str]) -> str:
         clips = "\n".join(originals.lines(result_attachments(req, extra)))
@@ -648,6 +769,14 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
     result = p.get(RESULT) or {}
     shown = manager.store.get_request(int(req.id)) or req
     shown.status = status
+    if isinstance(result.get("reply"), dict) and email_item(shown):
+        # A reply its mailbox allows no draft or send of (gate/replydraft.py): the run's reply, on the draft card.
+        from . import replydraft
+        writes = replydraft.mailbox_writes(str(status.get("feed_source") or ""), p.get("item") or {})
+        manager.store.set_state(int(req.id), "running", status=status)
+        await draft_card_after(manager, shown, replydraft.not_allowed_line(writes) or "the run held no write",
+                               response=result["reply"], checked=True, ready=result)
+        return True
     missing = missing_files(shown, result=True)
     if missing:
         logger.warning("[ready] #%s its result's file is missing, empty or unreadable (%s)", req.id, ", ".join(missing))
@@ -702,11 +831,14 @@ def offer_with_note(offer: Dict[str, Any]) -> Dict[str, Any]:
 
 async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     """The work could not be done first (the run failed, timed out, ended with nothing, or its write failed the
-    check twice): the offer it would have been goes out now, saying so, so the item is never lost. Once."""
+    check twice): the offer it would have been goes out now, saying so, so the item is never lost. Once. Work about
+    an email never falls back to an offer without its reply: its card is the draft card (draft_card_after)."""
     from . import suggestions
     from datetime import datetime
     suggestions._ensure(manager.store)
     fresh = manager.store.get_request(int(req.id)) or req
+    if email_item(fresh) and not schoolwork_of(fresh):
+        return await draft_card_after(manager, fresh, why)
     status = dict(_status(fresh))
     p = dict(status.get("prepare") or {})
     mark = dict(p.get(MARK) or {})
@@ -753,6 +885,203 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     _record_item(manager.store, p, "card" if card_id else "failed",
                  "the work could not be prepared first: its offer instead", card_id)
     return card_id
+
+
+def schoolwork_of(req: Any) -> bool:
+    from . import schoolwork
+    return bool(schoolwork.school_of(req))
+
+
+def _log_not_first(p: Dict[str, Any], rid: int, why: str) -> None:
+    ref = str((p.get(MARK) or {}).get("ref") or f"#{rid}")
+    logger.info("[arrive] %s: not prepared first: %s", ref, ownertext.one_line(why, 200))
+
+
+async def draft_card_after(manager: Any, req: Any, why: str, *, response: Optional[Dict[str, Any]] = None,
+                           checked: bool = False, ready: Optional[Dict[str, Any]] = None,
+                           log: bool = True) -> Optional[int]:
+    """An email's work that could not end in a held write (the run failed, timed out, held nothing usable, its write
+    failed the check, its mailbox allows no draft or send, or it was never run): the one card still carries the
+    reply. The reply is the run's own when it made one (`response`, `checked`: it read the records), else the one
+    kept on the request (drafted from the email alone), else ONE direct tool-less draft from the original email and
+    its thread (gate/replydraft.py). Only when there is none does a short notice say the reply could not be drafted.
+    Once per request; nothing is sent and no draft is saved."""
+    from . import replydraft
+    import hashlib
+    fresh = manager.store.get_request(int(req.id)) or req
+    p = dict(prepared(fresh))
+    mark = dict(p.get(MARK) or {})
+    # Once per run: an edit re-runs it with a new prompt, and its ending gets its own card.
+    key = hashlib.sha256(str(getattr(fresh, "prompt", "") or "").encode()).hexdigest()[:16]
+    if mark.get("fallback") is not None and mark.get("fallback_key", key) == key:
+        return mark.get("fallback") or None
+    mark.update(fallback=0, fallback_key=key)
+    p[MARK] = mark
+    manager.store.put_status(int(fresh.id), "prepare", p)
+    fresh = manager.store.get_request(int(fresh.id)) or fresh
+    resp = response if replydraft.valid(response) else None
+    if resp is None:
+        if log:
+            _log_not_first(p, int(fresh.id), why)
+    else:
+        logger.info("[arrive] %s: prepared first, with no held write: %s", str(mark.get("ref") or f"#{fresh.id}"),
+                    ownertext.one_line(why, 200))
+    if resp is None:
+        checked = False
+        resp = replydraft.stored(p)
+    if resp is None:
+        resp = await replydraft.direct(replydraft.email_of_original(original_of(fresh), {}),
+                                       ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"))
+    if resp is None:
+        await _not_drafted(manager, fresh, why)
+        return None
+    card_id = await send_draft_card(manager, fresh, resp, why=why, checked=checked, ready=ready)
+    mark = dict(prepared(manager.store.get_request(int(fresh.id)) or fresh).get(MARK) or mark)
+    mark["fallback"] = int(card_id or 0)
+    p2 = dict(prepared(manager.store.get_request(int(fresh.id)) or fresh))
+    p2[MARK] = mark
+    manager.store.put_status(int(fresh.id), "prepare", p2)
+    return card_id
+
+
+def _ask_model() -> Any:
+    from . import prepare
+    return prepare.ask_model
+
+
+DRAFT_PLAN = ("Read {who}'s email", "Drafted the reply below from the email alone")
+
+
+async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: str, checked: bool,
+                          ready: Optional[Dict[str, Any]] = None) -> Optional[int]:
+    """The draft card: the request waits on him holding no write (no confirm: nothing a tap could carry out), its
+    reply kept on it (DRAFT_CARD, and the item's response so far), and its one card goes out with the original and the
+    reply attached: header, source line, the original and the reply laid out as emails, what was done, its one-line
+    notes (the write its mailbox does not allow, records not checked, the blank, work not done), the attachments,
+    then Edit and Skip."""
+    from . import prepare, replydraft
+    from .store import THREAD_AWAITING_OWNER
+    from .workactions import send_files
+    fresh = manager.store.get_request(int(req.id)) or req
+    status = dict(_status(fresh))
+    p = dict(status.get("prepare") or {})
+    source = str(status.get("feed_source") or "")
+    item = p.get("item") or {}
+    resp = replydraft.clean(resp)
+    writes = replydraft.mailbox_writes(source, item)
+    notes = replydraft.notes_for(resp, writes=writes, checked=checked,
+                                 work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
+    fields_ = dict(ready or {})
+    if not fields_.get("plan"):
+        fields_["plan"] = [DRAFT_PLAN[0].format(who=_who(fresh)), DRAFT_PLAN[1] if not checked else
+                           "Wrote the reply below"]
+    p[DRAFT_CARD] = {"response": resp, "notes": notes, "why": ownertext.one_line(why, 200), "checked": bool(checked),
+                     "ready": {k: v for k, v in fields_.items() if k in ("header", "source", "plan")}}
+    replydraft.keep(p, resp)
+    for stale in ("held", "more", RESULT):
+        p.pop(stale, None)
+    status["prepare"] = p
+    status.pop("confirm", None)
+    manager.store.set_state(int(fresh.id), "pending", status=status)
+    manager.store.set_thread(fresh.chat_id, THREAD_AWAITING_OWNER)
+    shown = manager.store.get_request(int(fresh.id)) or fresh
+    try:
+        text_ = text(shown, manager=manager)
+        files = attachments(shown, manager=manager)
+    except replydraft.MissingResponse:
+        await _not_drafted(manager, shown, why)
+        return None
+    try:
+        await send_files(manager, text_, files, kind="approval", ask=int(fresh.id), exact=True,
+                         extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}), "draft_card": True})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ready] #%s its draft card could not be sent (%s)", fresh.id, type(exc).__name__)
+        _record_item(manager.store, p, "failed", f"its draft card could not be sent ({why})", None)
+        return None
+    prepare.record(manager.store, int(fresh.id), "pending")
+    logger.info("[ready] #%s the draft card went out (%s)%s", fresh.id, ownertext.one_line(why, 160),
+                "" if checked else "; the records were not checked")
+    _record_item(manager.store, p, "card", f"its reply, drafted, on a card with no write ({why})", int(fresh.id))
+    return int(fresh.id)
+
+
+NOT_DRAFTED = "Reply to {who} about {what} could not be drafted"
+
+
+async def _not_drafted(manager: Any, req: Any, why: str) -> None:
+    """Neither the run nor the one direct draft gave a reply that holds: one short notice says so (never an email
+    card without its reply), and the item's record says why."""
+    p = prepared(req)
+    item = p.get("item") or {}
+    what = ownertext.one_line(str(item.get("title") or item.get("subject") or "the email"), 80)
+    line = NOT_DRAFTED.format(who=_who(req), what=what)
+    logger.warning("[ready] #%s %s (%s)", getattr(req, "id", 0), line, why)
+    manager.store.set_state(int(req.id), "done")
+    _record_item(manager.store, p, "failed", f"the reply could not be drafted ({why})", None)
+    try:
+        from . import askcard, cardtemplates
+        await manager.send_to_approver(askcard._b(line) + "\n\n" + askcard._i(f"{cardtemplates.TRIGGER_MARK} "
+                                                                                f"{code_source(req)}"),
+                                       kind="proactive", channel="telegram",
+                                       extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {})})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ready] #%s the notice could not be sent (%s)", getattr(req, "id", 0), type(exc).__name__)
+
+
+async def draft_card_for_item(manager: Any, source: str, d: Dict[str, Any], *, why: str,
+                              mark: Dict[str, Any]) -> Optional[int]:
+    """The draft card for an arriving email whose work was not prepared first (over the replies' hourly budget, or the
+    checks in code dropped its work): a request of its own that holds no write and is never run until he taps Edit
+    (then it is prepared with his words), its draft the response drafted with the decision from the email alone. None
+    when there is no response that holds, or the item is already in hand."""
+    from . import originals, prepare, replydraft, suggestions
+    resp = d.get("response") if replydraft.valid(d.get("response")) else None
+    if resp is None:
+        return None
+    item = {**dict(d["item"]), replydraft.ITEM_KEY: replydraft.clean(resp)}
+    if mark.get("work_not_done"):
+        item[replydraft.WORK_KEY] = str(mark["work_not_done"])
+    offer = d.get("first_offer") if isinstance(d.get("first_offer"), dict) else {}
+    task = (" ".join(str((d.get("verdict") or {}).get("task") or "").split()) or
+            " ".join(str(offer.get("task") or "").split()) or f"Reply to {prepare.item_who(item, source)}.")
+    try:
+        att = await originals.read(source, item, store=manager.store, facts=d.get("facts"))
+    except Exception as exc:  # noqa: BLE001 - read() never raises; the last guard
+        att = originals.missing("item", f"the read failed ({type(exc).__name__})")
+    original = (originals.stored([att], originals.ref_folder(str(item.get("key") or ""))) or [att])[0]
+    rows = suggestions._rows(manager.store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1",
+                             ("Prepared actions",))
+    task_id = rows[0]["id"] if rows else manager.store.create_task("Prepared actions", [])["id"]
+    req, result = manager.store.create_prepared_request(
+        source=source, item=item, task=task, kind="reply",
+        prompt=prepare.prompt_for(source, item, task, kind="reply", ready=True, original=originals.for_prompt(att)),
+        scopes=prepare.scopes_for(source, item), task_id=task_id,
+        limit=10 ** 9,              # never run before his tap: it holds a card, not work (its budget was the point)
+        prepare_extra={MARK: dict(mark), "original": original})
+    if req is None:
+        logger.info("[ready] %s: no draft card (%s)", d.get("ref"), result)
+        return None
+    return await draft_card_after(manager, req, why, response=None, checked=False, log=False)
+
+
+async def not_drafted_notice(manager: Any, source: str, d: Dict[str, Any], *,
+                             origin: Optional[Dict[str, Any]] = None) -> None:
+    """No reply that holds could be drafted for an arriving email (the decision's and the direct draft both failed):
+    one short notice says so. Never an email card without its reply."""
+    from . import askcard, cardtemplates, prepare
+    item = d.get("item") or {}
+    f = d.get("facts") or {}
+    who = ownertext.one_line(str(f.get("from") or prepare.item_who(item, source)), 80)
+    what = ownertext.one_line(str(f.get("subject") or item.get("title") or "the email"), 80)
+    line = NOT_DRAFTED.format(who=who, what=what)
+    logger.warning("[ready] %s: %s", d.get("ref"), line)
+    when = askcard.short_when(item.get("when")) if item.get("when") else ""
+    trig = " · ".join(x for x in (who, "email", when) if x)
+    try:
+        await manager.send_to_approver(askcard._b(line) + "\n\n" + askcard._i(f"{cardtemplates.TRIGGER_MARK} {trig}"),
+                                       kind="proactive", channel="telegram", extra_meta={"origin": dict(origin or {})})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ready] %s: the notice could not be sent (%s)", d.get("ref"), type(exc).__name__)
 
 
 # -- the tap ----------------------------------------------------------------------------------------------------

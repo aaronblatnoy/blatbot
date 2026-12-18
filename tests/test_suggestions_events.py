@@ -35,6 +35,13 @@ PREP = {"kind": "prep", "title": "Prep for the budget review with Lee",
         "why": "the budget review on your calendar", "refs": ["calendar:example-cal:e-7"]}
 
 
+# Two offers on one card are never about an email: an email's offer goes on a card of its own with its response in the
+# body (gate/replydraft.py). The cards of several offers are shown with calendar items.
+RSVP_ITEM = {"key": "example-cal:e-6", "title": "Lease walkthrough with Sam", "when": "Friday 10am",
+             "detail": "Sam Rivera", "gist": "Walk through the renewed lease"}
+RSVP = {**REPLY, "refs": ["calendar:example-cal:e-6"]}
+
+
 @pytest.fixture(autouse=True)
 def _world(monkeypatch):
     async def none(now):
@@ -130,7 +137,7 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
         ran.append(req.id)
         return ""
     m.execute = fake_execute
-    out = await _arrive(m, [MAIL, INVITE], [REPLY, PREP])
+    out = await _arrive(m, [RSVP_ITEM, INVITE], [RSVP, PREP], source="calendar")
     assert out["outcome"] == "sent" and len(out["sent"]) == 2
     first, second = out["sent"]
     assert len(channel.sent) == 1                               # one card, not two
@@ -167,7 +174,7 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
 async def test_no_on_a_card_of_offers_dismisses_all_of_them(tmp_path, monkeypatch):
     m, channel = _manager(tmp_path, monkeypatch)
     _taps(monkeypatch)
-    out = await _arrive(m, [MAIL, INVITE], [REPLY, PREP])
+    out = await _arrive(m, [RSVP_ITEM, INVITE], [RSVP, PREP], source="calendar")
     first, second = out["sent"]
     res = await askcard.tap(m, _tap(first, "no"))
     assert res["result"] == "rejected"
