@@ -601,6 +601,43 @@ class GateSession:
             logger.exception("[gate] could not read trust; treating as untrusted")
             return {"role": "", "scopes": [], "person": ""}
 
+    _judged_scopes: Optional[List[str]] = None    # what this turn's scope judgment named (jev_scopes)
+
+    def own_access(self, scopes: Any) -> Dict[str, Any]:
+        """What this sender (not the owner) may use and what a request with these scopes needs of it: {"allowed":
+        their roles' scopes, "free": what is free for anyone, "needed": the request's scopes and the web reads
+        counted as asked for, "inside": the needed scopes they may use, "left_out": what is left out when it runs
+        on their access, "runs": whether it runs on their access with no card}."""
+        t = self.trust()
+        allowed = set(t.get("scopes") or [])
+        free = set(scopes_mod.free_for_anyone())
+        needed = list(dict.fromkeys(list(scopes or []) + scopes_mod.implied_for_anyone()))
+        # What the scope judgment named this turn, before their roles' standing scopes joined it (jev_scopes):
+        # a role's scopes are on every request of theirs, so they alone never make it "inside".
+        judged = self._judged_scopes
+        named = [s for s in needed if s in judged] if judged is not None else needed
+        usable = usable_access(allowed, free)
+        return {"trust": t, "allowed": allowed, "free": free, "needed": needed,
+                "inside": [s for s in named if s in usable],
+                "left_out": role_access_left_out(needed, allowed, free, named),
+                "runs": runs_on_own_access(needed, allowed, free, named)}
+
+    def runs_on_own_access(self, out: Any) -> bool:
+        """Whether the router's needs_owner (or a deferring reply) gives way to this person's own access: they hold
+        roles, it produced a request, and at least one scope that request needs is inside what they may use (their
+        roles' scopes or the public set), so the request runs on that (the rest left out). Never for a plain reply
+        he must make (no request), never when nothing it needs is inside their access, and never for someone with
+        no roles (held exactly as before)."""
+        request = getattr(out, "request", None)
+        if request is None:
+            return False
+        try:
+            access = self.own_access(request.scopes or [])
+        except Exception:  # noqa: BLE001 - access unreadable: it waits for him, as before
+            logger.exception("[gate %s] could not work out the sender's access; it waits", self.chat_id)
+            return False
+        return bool(access["allowed"]) and bool(access["inside"]) and access["runs"]
+
     def _contact_notes(self) -> str:
         c = (self.reply_meta or {}).get("contact") or {}
         notes = str(c.get("notes") or "") if isinstance(c, dict) else ""
@@ -1165,6 +1202,7 @@ class GateSession:
             await self._owner_scopes(out, standing, picker, result, said or getattr(self, "_owner_words", ""))
             return
         if picker is None:
+            self._judged_scopes = list(out.request.scopes)
             if standing:
                 out.request.scopes = list(dict.fromkeys(list(out.request.scopes) + standing))
             return
@@ -1198,9 +1236,13 @@ class GateSession:
         if not chosen:
             logger.info("[gate %s] scope judgment undecided (%s); keeping router scopes %s",
                         self.chat_id, res.get("reason"), out.request.scopes)
+            self._judged_scopes = list(out.request.scopes)
             if standing:
                 out.request.scopes = list(dict.fromkeys(list(out.request.scopes) + standing))
             return
+        # What the judgment itself named, before their roles' standing scopes join it: whether anything the
+        # request needs is inside their access is read from this (GateSession.own_access).
+        self._judged_scopes = [sc for sc in chosen if sc not in OWNER_ONLY_SCOPES]
         if standing:
             # A member with a role has everything that role allows on every run. What the
             # judgment adds beyond the role is the part that still waits for the owner.
@@ -3063,6 +3105,7 @@ class GateSession:
             graphmem.recall_facts(body, self.record_id, approver, mem_groups))
         self._recall = recall
         self._start_workstream_memory(body, prior, approver and not system_note)
+        self._judged_scopes = None          # set by this turn's scope judgment (jev_scopes), if it runs
         preflight: Optional[Dict[str, Any]] = None
         if system_note:
             # A result belongs to the task just completed, even when it has left the live index.
@@ -3259,9 +3302,19 @@ class GateSession:
                                           memory=memory, found=found, preflight=preflight)
         if not system_note and not approver and (
                 getattr(out, "needs_owner", False) or ownerdeferral.is_deferral(out.reply or "")):
-            # His to decide for a reason other than a tool (about him, private, his view, permissions): it waits.
-            # What the work may use is decided below, by code, against the person's roles and the public set.
-            return await ownerdeferral.open_ask(self, body, out)
+            # Access decides, not the router's guess (2026-12-17: "if i gave him access that's it, i gave access"):
+            # a request something of which is inside what this person may use runs on that, below; the router's
+            # needs_owner and a deferring reply do not hold it, and nobody is told it waits for him.
+            if self.runs_on_own_access(out):
+                logger.info("[gate %s] the router said it needs %s, but the request is inside what %s may use; "
+                            "it runs on that", self.chat_id, _OWNER_FIRST, self._sender_name() or self._sender())
+                out.needs_owner = False
+                if ownerdeferral.is_deferral(out.reply or ""):
+                    out.reply = None
+            else:
+                # His to decide for a reason other than a tool (about him, private, his view, permissions), a plain
+                # reply he must make (no request), or nothing it needs is inside this person's access: it waits.
+                return await ownerdeferral.open_ask(self, body, out)
         if getattr(out, "confirm_start", False) and out.request is not None and approver:
             task = task or self.m.resolve_task(self, out, message=body)
             req, created = self.m.store.create_request_once(
@@ -3416,34 +3469,32 @@ class GateSession:
         trusted = False
         outside_roles: List[str] = []
         if not approver:
-            t = self.trust()
-            allowed = set(t.get("scopes") or [])
             # What anyone may use without asking (scopes.free_for_anyone: the public set, "Lookups anyone may ask
             # for", and every run's stored files) never asks the owner, in a group or anywhere else. Beyond it,
-            # their own roles' scopes; anything else waits for his yes.
-            free = set(scopes_mod.free_for_anyone())
-            beyond = {s for s in list(out.request.scopes or []) + scopes_mod.implied_for_anyone() if s not in free}
-            trusted = beyond <= allowed
-            outside = role_reads_left_out(beyond, allowed)
-            if not trusted and outside:
-                # A request inside their roles whose scope guess also named reads their roles do not hold: it
-                # runs on their roles, and those reads are left out, never asked about up front (2026-12-15:
-                # "any read they ask for in these should not hassle me"). If the run truly needs one, its access
-                # ask goes to the owner exactly as before; nothing outside their roles is opened.
+            # their own roles' scopes; a request nothing of which is inside that waits for his yes.
+            access = self.own_access(out.request.scopes or [])
+            t, allowed, free = access["trust"], access["allowed"], access["free"]
+            usable = usable_access(allowed, free)
+            trusted = access["runs"]
+            outside = access["left_out"]
+            if outside and not set(access["needed"]) <= usable:
+                # A request something of which is inside their access, whose scope judgment also named what they
+                # may not use (read or not): it runs on their access, and the rest is left out, never granted and
+                # never asked about up front (2026-12-17: "this should have just frictionlessly gone through"). If
+                # the run truly needs one, its access ask goes to the owner then; nothing outside it is opened.
                 out.request.scopes = [s for s in out.request.scopes if s not in outside]
-                trusted = True
-                logger.info("[gate %s] reads outside the roles left out, not asked: %s",
-                            self.chat_id, sorted(outside))
+                logger.info("[gate %s] left out of the request, not asked: %s", self.chat_id, sorted(outside))
             if trusted:
                 # It runs with exactly the public set and the scopes of their roles the judgment chose (every run
-                # carries DEFAULT_SCOPES already: those are not written onto the request again).
+                # carries DEFAULT_SCOPES already: those are not written onto the request again). Never an
+                # owner-only scope.
                 public = [s for s in scopes_mod.public_scopes()
                           if s not in (out.request.scopes or []) and s not in DEFAULT_SCOPES]
-                out.request.scopes = [s for s in out.request.scopes if s in free or s in allowed] + public
+                out.request.scopes = [s for s in out.request.scopes if s in usable] + public
                 logger.info(f"[gate %s] %s is trusted for %s; running without asking {_OWNER_FIRST}",
                             self.chat_id, t.get("person") or self._sender(), sorted(out.request.scopes))
             else:
-                outside_roles = sorted(beyond - allowed)
+                outside_roles = sorted({s for s in access["needed"] if s not in usable})
         if same_ask and not trusted:
             # It would wait for him too: one card for the one ask is enough.
             self.m.store.add_message(self.record_id, "system", f"A request is already awaiting {_OWNER_FIRST}; new request not created.")
@@ -3503,6 +3554,10 @@ class GateSession:
         if outside_roles:
             # His card names what this person may not use, in one line, not everything their roles allow.
             self.m.store.put_status(req.id, "outside_roles", outside_roles)
+            # Whom its Always allow saves that access for (gate/ownaccess.py).
+            from . import ownaccess
+            self.m.store.put_status(req.id, ownaccess.STATUS_KEY, ownaccess.for_card(
+                self.handles(), str(t.get("person") or "") or self._sender_name()))
             req = self.m.store.get_request(req.id) or req
         await self.m.send_approval_text(req)
         if not sent_reply:
@@ -3986,18 +4041,34 @@ def _what_it_supplies(body: str, last_failed: str) -> str:
             "that plainly and say what is now in hand.\n")
 
 
-def role_reads_left_out(beyond: Any, allowed: Any) -> List[str]:
-    """For someone with roles: the scopes a new request's guess named beyond their roles, when the request also
-    uses their roles and every one of those extra scopes is a read. They are left out so the request runs on the
-    roles without asking the owner. [] in every other case (no roles, nothing of the roles used, any extra scope
-    that writes or sends, or an owner-only scope): the request is decided exactly as before."""
-    beyond, allowed = set(beyond or []), set(allowed or [])
-    extra = beyond - allowed
-    if not allowed or not extra or not (beyond & allowed):
+def usable_access(allowed: Any, free: Any) -> set:
+    """What someone other than the owner may use without asking him: their roles' scopes (never an owner-only
+    scope, whatever a role row says) and what is free for anyone (scopes.free_for_anyone)."""
+    return (set(allowed or []) - set(OWNER_ONLY_SCOPES)) | set(free or [])
+
+
+def role_access_left_out(needed: Any, allowed: Any, free: Any = (), named: Any = None) -> List[str]:
+    """For someone with roles: every scope a new request needs beyond what they may use (usable_access), read or
+    not, when at least one scope the judgment named (`named`, default: all it needs) is inside it. Those are left
+    out of the request (never granted, never asked about up front) and it runs on the rest (2026-12-17: "if i gave
+    him access that's it, i gave access"). [] in every other case (no roles, nothing beyond, nothing named inside):
+    the request is decided as before."""
+    needed, allowed = set(needed or []), set(allowed or [])
+    named = needed if named is None else set(named)
+    if not allowed:
         return []
-    if any(s not in READ_SCOPES or s in OWNER_ONLY_SCOPES for s in extra):
+    usable = usable_access(allowed, free)
+    extra = needed - usable
+    if not extra or not (named & usable):
         return []
     return sorted(extra)
+
+
+def runs_on_own_access(needed: Any, allowed: Any, free: Any = (), named: Any = None) -> bool:
+    """Whether a request someone else made runs on their own access with no card: everything it needs is inside
+    what they may use, or they hold roles and something the judgment named is (the rest is then left out)."""
+    needed = set(needed or [])
+    return needed <= usable_access(allowed, free) or bool(role_access_left_out(needed, allowed, free, named))
 
 
 def _owner_request(manager: Any, req: Request) -> bool:
@@ -6904,11 +6975,15 @@ class GateSessionManager:
         try:
             # Use the request's sender, since the live chat session may now belong
             # to a later message from someone else in the same conversation.
-            session = self.get(req.chat_id)
-            handles = session.handles() if session._sender() == req.sender else [req.sender]
+            # A request running on someone's roles names the handles they were read from (role_handles).
+            handles = [str(h) for h in ((req.status or {}).get("role_handles") or []) if h]
+            if not handles:
+                session = self.get(req.chat_id)
+                handles = session.handles() if session._sender() == req.sender else [req.sender]
             role_scopes = set(self.store.trust_for(handles).get("scopes") or [])
         except Exception as exc:
             logger.warning("[gate] #%s could not read role access: %s", req.id, exc)
+            handles = [req.sender]
             role_scopes = set()
         in_group = knowledge.chat_is_group(self.store, req.chat_id)
         owner_asked = self._asked_by_owner(req)
@@ -6954,6 +7029,10 @@ class GateSessionManager:
         if uncovered:
             saved = {**(self.store.get_request(req.id).status or {}), **status,
                      "access_request": {**ask, "uncovered": uncovered}}
+            if not _owner_request(self, req):
+                # Someone else's run asks him for access: its card's Always allow saves it for them (ownaccess.py).
+                from . import ownaccess
+                saved[ownaccess.STATUS_KEY] = ownaccess.for_card(handles, self._ask_who(req))
             self.store.set_state(req.id, "pending", status=saved, raw_output=status.get("raw"))
             self.store.set_thread(req.chat_id, THREAD_AWAITING_OWNER)
             labels = ", ".join(ASK.get(s) or LABELS.get(s, s) for s in uncovered).replace("\u2014", ":")
@@ -7404,6 +7483,9 @@ class GateSessionManager:
                 labels = ", ".join(LABELS.get(s, s) for s in names)
                 if allowed:
                     self.store.set_scopes(req.id, list(req.scopes) + names)
+                    # Granted while the run waits: honoured at its next call, whatever tool list it started with
+                    # (permhook._granted_during_run).
+                    status["access_granted"] = list(dict.fromkeys(list(status.get("access_granted") or []) + names))
                     self.task_note(req, "approved", f"{_OWNER_FIRST} granted access to {labels}.", state="running")
                 else:
                     status["access_refused"] = list(dict.fromkeys(
@@ -7437,6 +7519,7 @@ class GateSessionManager:
                 status.pop("access_request", None)
                 if allowed:
                     self.store.set_scopes(req.id, list(req.scopes) + uncovered)
+                    status["access_granted"] = list(dict.fromkeys(list(status.get("access_granted") or []) + uncovered))
                     self.task_note(req, "approved", f"{_OWNER_FIRST} granted access to {labels}.", state="running")
                     prompt = f"Access granted: {labels}. Continue the task from where you stopped; do not repeat finished steps."
                 else:
@@ -7968,6 +8051,20 @@ class GateSessionManager:
         if editing is not None:
             await self.take_card_edit(session, editing, text)
             return True
+        from . import ownaccess
+        if ownaccess.typed_always(schedprop.strip_group_tag(text)) and not session.in_group():
+            # "always" / "always allow" on a card that asks him about someone's access (a reply to it, or the ask
+            # just made in his chat): what its Always allow button does (gate/ownaccess.py).
+            target = (self.store.get_request(int(pointed["request"])) if pointed.get("request")
+                      else self._approval_just_asked(session))
+            if target is not None and ownaccess.offer(target) is not None:
+                said = await ownaccess.always(self, target.id, source=session.mode or "imessage")
+                line = str(said.get("line") or said.get("error") or "")
+                if said.get("ok"):
+                    await self.card_outcome(target.id, line, text_if_no_card=line)
+                else:
+                    await self.send_to_approver(line)
+                return True
         from . import ownerdeferral
         if not pointed and await ownerdeferral.resolve_owner_words(self, session, schedprop.strip_group_tag(text)):
             return True

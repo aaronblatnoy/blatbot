@@ -17,7 +17,7 @@ import tempfile
 import pytest
 
 from inkbox_claude.gate import callclass, jevagent, outcomes, ownernamed, permhook, scopes
-from inkbox_claude.gate.manager import role_reads_left_out
+from inkbox_claude.gate.manager import role_access_left_out
 from inkbox_claude.gate.store import Store
 
 HUB_GET = "mcp__hubx__hub_get_member"
@@ -271,11 +271,12 @@ def test_a_role_members_read_outside_their_roles_stays_outside(registry, store):
 
 
 def test_a_new_request_guessed_one_read_beyond_the_roles_runs_on_the_roles(registry):
-    assert role_reads_left_out({"hubx_read", "mailx_read"}, {"hubx_read"}) == ["mailx_read"]
-    # Nothing of the roles used, an extra scope that writes, or no roles at all: decided exactly as before.
-    assert role_reads_left_out({"mailx_read"}, {"hubx_read"}) == []
-    assert role_reads_left_out({"hubx_read", "mailx_write"}, {"hubx_read"}) == []
-    assert role_reads_left_out({"hubx_read", "mailx_read"}, set()) == []
+    assert role_access_left_out({"hubx_read", "mailx_read"}, {"hubx_read"}) == ["mailx_read"]
+    # Since 2026-12-17 a scope beyond the roles that writes is left out the same way (never granted, never asked
+    # up front: tests/test_access_given_is_not_asked_again.py). Nothing of the roles used, or no roles: as before.
+    assert role_access_left_out({"hubx_read", "mailx_write"}, {"hubx_read"}) == ["mailx_write"]
+    assert role_access_left_out({"mailx_read"}, {"hubx_read"}) == []
+    assert role_access_left_out({"hubx_read", "mailx_read"}, set()) == []
 
 
 def test_owner_only_scopes_stay_the_owners(registry, store, monkeypatch):

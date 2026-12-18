@@ -6,7 +6,7 @@
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
       "count": 3,
-      "body": "b423a4b9e902b31ebc535561bbfc4934e68579099a73e1f788d2a8d0050b06db"
+      "body": "091ba2b399d0e80a0a39930bcf38ba7dbef3ad9f0140286eb4cf2a4872de70e7"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
@@ -199,7 +199,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
-      "body": "a430c52587cfc0f617f4de063fae16c072bd5bfab31c4e4774b53271d4ff4b39",
+      "body": "845bf382fc980948eb1f46d09b950fed34ae26f95728ce445a084d8339214822",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
@@ -211,11 +211,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "a5b045cc9074ef09b95417cfffa9d9978585a79f970441b46303385079a64ce3",
+      "body": "11d4d4fd8c0ddcb18e9aa2de758a998b48ee0f0114ba60580d4d48a09ed09114",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
-      "body": "c858d837609137f859cb7a51d74206a92e5ff03598dee06f0585d3ee910ef817",
+      "body": "d827b642bd5c51a96f95ebc82bc867788b6208f5c3e1020d3dbe60707285fbd5",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_followup_phrase -> <definition>": {
@@ -591,7 +591,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
-      "body": "a430c52587cfc0f617f4de063fae16c072bd5bfab31c4e4774b53271d4ff4b39",
+      "body": "845bf382fc980948eb1f46d09b950fed34ae26f95728ce445a084d8339214822",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {
@@ -627,11 +627,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_scopes -> picker.judge_scopes": {
-      "body": "40dccf452b3e60ce6ca3d683f43a097f652b6da8853e114f34e0d758258f4c92",
+      "body": "fb1169048d6f494059be7151c09bff2a13b28d9ddcd628800049b9eaa396ce65",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.jev_scopes -> picker.judge_scopes_tree": {
-      "body": "40dccf452b3e60ce6ca3d683f43a097f652b6da8853e114f34e0d758258f4c92",
+      "body": "fb1169048d6f494059be7151c09bff2a13b28d9ddcd628800049b9eaa396ce65",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.phrase_result_for_call -> self.m.router.route": {
