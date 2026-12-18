@@ -5202,6 +5202,13 @@ class GateSessionManager:
         sends only those pieces: the rest of card `ask`'s words, right under it on Telegram
         (`follow_reply_to`: the card's message id), as askcard._send_more_follow does on More."""
         text = ownertext.strip_ids(text)
+        if files:
+            # Never a text file of words the assistant can show (gate/cardspec.py): only real files go.
+            from . import cardspec
+            dropped = [f for f in files if cardspec.text_file(f)]
+            if dropped:
+                logger.warning("[cards] text files not sent: %s", ", ".join(os.path.basename(str(f)) for f in dropped))
+                files = [f for f in files if not cardspec.text_file(f)]
         if not ask and follow_on is None:
             # The header rule (gate/cardrules.py) for anything with a bold header that did not come through
             # ownertext.compose or a card: rebuilt from the text's own words when it breaks the rule, logged.
@@ -5352,6 +5359,18 @@ class GateSessionManager:
                 full, follow = "", []
                 from . import cardtemplates as _ct
                 markup = [[{"text": _ct.verb("start"), "callback_data": f"ask:{req.id}:yes"}]]
+            if req is not None:
+                # THE check every card passes before it is sent (gate/cardspec.py): a card that breaks a rule of its
+                # kind is built again from the request's stored data, else the card built from what data there is.
+                from . import cardspec
+                text, markup, _kept = cardspec.checked(self, req, text, markup, files, where=where)
+                plain_text = cardspec.checked(self, req, plain_text, None, None, where="imessage")[0]
+                if not markup:
+                    full, follow = "", []
+                if markup:
+                    carried = cardspec.asks_of(markup, int(ask))
+                    if carried:
+                        extra["card_asks"] = carried
             if markup:
                 older = self.store.newest_card(int(ask))
                 if older and float((getattr(self, "_cards_settled", None) or {}).get(int(ask), 0)) < float(
@@ -5381,6 +5400,12 @@ class GateSessionManager:
                     extra["card_more_follow"] = later
                 if req is not None:
                     extra["card_hash"] = askcard.card_hash(req)
+        if not ask:
+            from .. import telegram as _tgcard
+            if _tgcard.is_card(text):
+                # A card with nothing to approve (a result): the same check (gate/cardspec.py).
+                from . import cardspec
+                text = cardspec.checked(self, concerns, text, None, files, where=where, kind="result")[0]
         chats = ownerroute.targets(self)
         if where == "telegram" and "telegram" in chats:
             # GATE_OWNER_NOTICES=0 keeps the "how someone else's request went" notices out of

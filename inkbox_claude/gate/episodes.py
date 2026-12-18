@@ -329,12 +329,12 @@ class Names:
 # ---- the words, as a message -----------------------------------------------------------------------------------------
 def gateway_marks() -> str:
     """Every private-use character the gateway writes into a stored text as a marker of its own: a card's bold,
-    italic and quoted blocks, an expandable quote, an email kept whole (telegram.py), where a card's folded
+    italic and quoted blocks, an expandable quote, an email kept whole, a link (telegram.py), where a card's folded
     part and its trigger begin, where an id was taken out (ownertext.py). They mean something only to the Telegram renderer; on any
     other screen they draw as boxes."""
     from .. import telegram as tg
     from . import ownertext
-    marks = (tg.QUOTE_START + tg.QUOTE_END + "".join(tg.BOLD + tg.ITALIC + tg.BLOCK + tg.EMAIL) + tg.CARD_MARKS
+    marks = (tg.QUOTE_START + tg.QUOTE_END + "".join(tg.BOLD + tg.ITALIC + tg.BLOCK + tg.EMAIL + tg.LINK) + tg.CARD_MARKS
              + tg._HIDDEN + ownertext.DETAIL + ownertext.CARD_FULL + ownertext.TRIGGER + getattr(ownertext, "_GONE", ""))
     return "".join(dict.fromkeys(marks))
 

@@ -289,6 +289,8 @@ def entities(text: str) -> Tuple[str, List[Dict[str, Any]]]:
         emit(text[pos:m.start()])
         pos = m.end()
         kind = _TAGS[m.group(1).lower()]
+        if kind == "blockquote":
+            continue        # no quoted block on anything sent (2026-12-18): its words stay plain
         if m.group(0).lstrip("<").lstrip().startswith("/"):
             starts = open_at.get(kind) or []
             if starts:

@@ -1,23 +1,23 @@
 {
   "channel": {
     "inkbox_claude/gate/askcard.py::_edit_tapped -> .telegram.edit_message": {
-      "body": "514641c64cd1b94c9796f2b41583b0f5700335c2754a493545124871d876db1d",
+      "body": "043cb8057dc538a71a23ac18f6fd04dda537699e44e245fdf89563db51cca587",
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
       "count": 3,
-      "body": "f997fe40f0c938413c6731aafa1f5ce8351492ee39a0827ff98cfd8a14630f21"
+      "body": "8018184aabc16d79b0feaf5ac09be9696dd44f061a6dd030adbb17c398e2d22d"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
       "body": "ab2e2e1f06e76a9450e638ad7219e16958e23d63efba6c5fe47d28a7188334f1"
     },
     "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
-      "body": "b082a02faa8cd042327bcea0c557086a43ebaaac05f27bbc419415257ee24f47",
+      "body": "1a57f572473f3e0f039657d8c8e8aa9356806b5761fcb07f2afc4fb487d04109",
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::settle -> .telegram.edit_message": {
-      "body": "ba8c8012fd6b677cd82c3e5e994855154594e12474b29fdb698193e202267330",
+      "body": "670d6067b684faff6cebdbaee5267ea711ea1579f6f9faac921e59deef4801ec",
       "count": 1
     },
     "inkbox_claude/gate/imsgbrief.py::_relabel -> .telegram.edit_message": {

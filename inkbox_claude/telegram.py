@@ -114,6 +114,7 @@ def _intercept(method: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]
 
 
 async def _call(method: str, payload: Dict[str, Any], timeout: float = 20.0) -> Dict[str, Any]:
+    payload = no_quotes(method, payload)
     stand_in = _intercept(method, payload)
     if stand_in is not None:
         return stand_in
@@ -188,8 +189,13 @@ _HIDDEN = ""
 EMAIL = ("\ue00b", "\ue00c")
 _HIDDEN = _HIDDEN + EMAIL[0] + EMAIL[1]
 _TAGS = {BOLD[0]: "<b>", BOLD[1]: "</b>", ITALIC[0]: "<i>", ITALIC[1]: "</i>",
-         BLOCK[0]: "<blockquote>", BLOCK[1]: "</blockquote>",
-         QUOTE_START: "<blockquote expandable>", QUOTE_END: "</blockquote>"}
+         # No quoted or collapsible block on anything sent (the owner, 2026-12-18: "i don't like these blue things
+         # in general"): the marks of a block that older code may still write become nothing, the words stay plain.
+         BLOCK[0]: "", BLOCK[1]: "", QUOTE_START: "", QUOTE_END: ""}
+# A link on a card (gate/cardspec.link): LINK[0] address LINK[1] words LINK[2]. Only the words show.
+LINK = ("\ue00d", "\ue00e", "\ue00f")
+_LINK_RE = re.compile("\ue00d([^\ue00d\ue00e\ue00f]*)\ue00e([^\ue00d\ue00e\ue00f]*)\ue00f")
+QUOTE_ENTITIES = ("blockquote", "expandable_blockquote")
 
 
 def is_card(text: Any) -> bool:
@@ -199,15 +205,52 @@ def is_card(text: Any) -> bool:
 
 def to_html(text: str) -> str:
     """A card's text as Telegram HTML: the markup characters become tags, everything else is
-    escaped, so no word in it (a draft, someone's message) can change how the card looks."""
+    escaped, so no word in it (a draft, someone's message) can change how the card looks. A link
+    (LINK) becomes an <a> with its words; a quoted block's marks become nothing."""
     import html as _html
     out = []
-    for piece in re.split("([-])", str(text or "")):
-        if piece in _TAGS:
-            out.append(_TAGS[piece])
-        elif piece:
-            out.append(_html.escape(piece.translate({ord(c): None for c in _HIDDEN}), quote=False))
+    pos = 0
+    text = str(text or "")
+    pieces: list = []
+    for m in _LINK_RE.finditer(text):
+        pieces.append(("text", text[pos:m.start()]))
+        pieces.append(("link", (m.group(1), m.group(2))))
+        pos = m.end()
+    pieces.append(("text", text[pos:]))
+    for kind, value in pieces:
+        if kind == "link":
+            url, words = value
+            if re.match(r"^https?://", url.strip()):
+                out.append(f'<a href="{_html.escape(url.strip(), quote=True)}">{_html.escape(words, quote=False)}</a>')
+            else:
+                out.append(_html.escape(words, quote=False))
+            continue
+        for piece in re.split("([\ue003-\ue008\ue000\ue001])", value):
+            if piece in _TAGS:
+                out.append(_TAGS[piece])
+            elif piece:
+                out.append(_html.escape(piece.translate({ord(c): None for c in _HIDDEN + "".join(LINK)}), quote=False))
     return "".join(out)
+
+
+def no_quotes(method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The one last guard of everything sent to Telegram: no quoted or collapsible block. A blockquote entity is
+    dropped (its words stay, plain), a <blockquote> tag in HTML goes (its words stay)."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    for key in ("entities", "caption_entities"):
+        if isinstance(out.get(key), list):
+            kept = [e for e in out[key] if not (isinstance(e, dict) and e.get("type") in QUOTE_ENTITIES)]
+            if kept:
+                out[key] = kept
+            else:
+                out.pop(key, None)
+    if str(out.get("parse_mode") or "").upper() == "HTML":
+        for key in ("text", "caption"):
+            if isinstance(out.get(key), str):
+                out[key] = re.sub(r"<\s*/?\s*blockquote[^>]*>", "", out[key], flags=re.I)
+    return out
 
 
 def _u16(text: str) -> int:
@@ -215,8 +258,10 @@ def _u16(text: str) -> int:
 
 
 def visible(text: str) -> str:
-    """The text as it reads, without the quote markers or a card's markup."""
+    """The text as it reads, without the quote markers or a card's markup (a link reads as its words)."""
     text = str(text or "").replace(QUOTE_START, "").replace(QUOTE_END, "")
+    if LINK[0] in text:
+        text = _LINK_RE.sub(lambda m: m.group(2), text)
     if any(c in text for c in CARD_MARKS + _HIDDEN[1:]):
         text = text.translate({ord(c): None for c in CARD_MARKS + _HIDDEN[1:]})
     return text
@@ -300,20 +345,10 @@ def fit_card(text: str, limit: int = CARD_FIT) -> str:
 
 
 def render(text: str) -> Tuple[str, list]:
-    """(plain text, entities) for a text with a quoted block: the block becomes an expandable quote
-    entity (UTF-16 offsets). File names outside it keep their "code" entities."""
-    text = str(text or "")
-    m = _QUOTE_RE.search(text)
-    if not m:
-        clean = visible(text)
-        return clean, file_entities(clean)
-    before, quote, after = visible(text[:m.start()]), m.group(1), visible(text[m.end():])
-    clean = before + quote + after
-    start, length = _u16(before), _u16(quote.rstrip())
-    ents = [e for e in file_entities(clean) if e["offset"] + e["length"] <= start or e["offset"] >= start + length]
-    if length:
-        ents.append({"type": "expandable_blockquote", "offset": start, "length": length})
-    return clean, sorted(ents, key=lambda e: e["offset"])
+    """(plain text, entities) for a text with a quoted block's marks: the block's words as plain lines (no quoted
+    block is ever sent). File names keep their "code" entities."""
+    clean = visible(str(text or ""))
+    return clean, file_entities(clean)
 
 
 def chunks(text: str, markdown: bool = False) -> list:

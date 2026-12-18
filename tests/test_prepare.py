@@ -150,7 +150,9 @@ def test_learning_is_per_source_kind_and_thirty_days(manager, monkeypatch):
     assert ('mail', 'reply') in prepare.avoided(manager.store)
     model = rows_model([{'key': ITEM['key'], 'verdict': 'act', 'kind': 'reply', 'task': 'Read and reply.'}])
     monkeypatch.setattr(prepare, 'ask_model', model)
-    assert asyncio.run(prepare.triage(manager, 'mail', [ITEM]))[0]['verdict'] == 'tell'
+    # A kind he waved off decides whether a card goes (arrive.screen), never what it holds: the row stays work.
+    row = asyncio.run(prepare.triage(manager, 'mail', [ITEM]))[0]
+    assert row['verdict'] == 'act' and row['waved_off'] == 'he waved off reply work from mail lately'
     assert asyncio.run(prepare.triage(manager, 'calendar', [ITEM]))[0]['verdict'] == 'act'
     req, _ = make_request(manager, 'taken-one')
     prepare.record(manager.store, req.id, 'taken')

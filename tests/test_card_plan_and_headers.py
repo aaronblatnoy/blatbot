@@ -8,6 +8,8 @@
 Made-up people, firms and items only."""
 from __future__ import annotations
 
+import re
+
 import asyncio
 import logging
 
@@ -90,20 +92,22 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
     lines = [ln for ln in telegram.visible(rest).split("\n") if ln.strip()]
     assert lines[0] == OFFER["title"]
     assert lines[1].startswith("↩ Sam Ortiz · ")
-    # The response laid out as an email (gate/replydraft.py), then the numbered plan.
-    assert lines[2] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
-    assert lines[-len(PLAN):] == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
+    # A card about an email (gate/cardspec.py): the response labelled and laid out as an email, then the numbered
+    # plan; the original was not read here, and one line says so. Everything is on it: no More.
+    assert lines[2] == "Draft reply" and lines[3] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
+    steps = [ln for ln in lines if re.match(r"^\d+\. ", ln)]
+    assert steps == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
+    assert lines[-1].startswith("Could not be shown: the original email")
     assert OFFER["would_do"] not in telegram.visible(rest)
-    assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip", "More"]
+    assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip"] and full == ""
     assert askcard.card_problems(rest, markup) == []
-    opened = telegram.visible(full)
-    assert "Could you send me the Q3 vendor list?" in opened and OFFER["task"] in opened and PLAN[2] in opened
 
 
 def test_the_card_on_imessage_has_the_same_parts_in_order():
     text, markup, _, _ = _card(OFFER, where="imessage")
     parts = text.split("\n\n")
-    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("To: ") and markup is None
+    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("Draft reply\nTo: ") \
+        and markup is None
     assert text.index("To: Sam Ortiz") < text.index("1. " + PLAN[0])
 
 

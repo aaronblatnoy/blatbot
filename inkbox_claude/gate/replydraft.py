@@ -12,8 +12,10 @@ output." So:
   follow-up, work the email asks for, a deadline it mentions; a short acknowledgement when that is the right answer;
 * an answer without a valid one broke the structure and is asked for once more; after that the safe default is ONE
   tool-less model call (`direct`) from the email and its thread only, held to the same check;
-* the card: one function lays out the email part of every offer card and ready card (askcard.email_card_parts), and
-  it refuses an email card without a valid response (MissingResponse: logged, no card sent);
+* the card: the one builder of cards about an email lays it out (gate/cardspec.py), from data that refuses an email
+  card without a valid response (MissingResponse: logged, no card sent);
+* the reply never promises what its card does not offer (`promises_work`): a reply whose card carries no write for
+  the work says he will look into it, and the card says in one line that the work was not prepared and why;
 * stored: the response is kept on the request's record (an offer's status; a prepared request's item, ITEM_KEY), so
   Edit changes it, a later prepared run starts from it and replaces it, and the console shows it.
 
@@ -69,6 +71,32 @@ _RESTATES = re.compile(
     r"\b(?:I would (?:reply|respond|answer|write back|tell (?:him|her|them))\b|"
     r"the reply (?:should|would|will) (?:say|tell|confirm|explain))", re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+
+
+# A reply that promises work or an approval: allowed only when the work's own write is on the same card.
+_PROMISES = re.compile(
+    r"\bonce (?:the|this|that|it|your|my)\b[^.!?\n]{0,40}\b(?:is |gets |has been )?(?:approved|confirmed|signed off|"
+    r"goes through)\b|"
+    r"\b(?:will|'ll|is going to|are going to)\s+(?:be\s+)?(?:change[ds]?|update[ds]?|done|fixed|made|switched|"
+    r"corrected|added|removed|live)\b|"
+    r"\b(?:I(?:'ve| have)|we(?:'ve| have)|it(?:'s| has been| is)|that(?:'s| has been| is))\s+(?:now\s+)?"
+    r"(?:changed|updated|done|fixed|made the change|taken care of)\b|"
+    r"\b(?:I'm|I am|we're|we are)\s+(?:changing|updating|fixing|making the change|on it)\b", re.I)
+PROMISE_WHY = ("the reply promises work or an approval its card does not offer: say he will look into it, never that "
+               "it is done, being done or waiting on an approval")
+
+
+def work_asked(prepared: Dict[str, Any]) -> bool:
+    """Whether a prepared email's work asks for work beyond the reply (kept as its action, or not done here)."""
+    p = prepared or {}
+    return bool(p.get("action") or (p.get("item") or {}).get(WORK_KEY) or
+                ((p.get("arrive") or {}) if isinstance(p.get("arrive"), dict) else {}).get("work_not_done"))
+
+
+def promises_work(resp: Any) -> bool:
+    """Whether a response says the work it was asked for is done, under way, or will happen once approved."""
+    body = str((resp or {}).get("body") or "") if isinstance(resp, dict) else ""
+    return bool(body.strip()) and bool(_PROMISES.search(body))
 
 
 class MissingResponse(ValueError):
@@ -223,7 +251,8 @@ DIRECT_SYSTEM = (
     + "{voice}"
     + " Answer what can be answered from the email; a fact you do not have, or a choice that is his, is ONE blank "
     "in square brackets naming what is needed (e.g. [the start date you can offer]). When the email asks for work, "
-    "say what he would say back now (that he will look into it), never that it is done. Answer with JSON only: "
+    "say what he would say back now (that he will look into it), never that it is done, under way or waiting on an "
+    "approval. Answer with JSON only: "
     "{{\"response\": {{\"to\": [\"Name <address>\"], \"cc\": [], \"subject\": \"Re: ...\", \"body\": \"...\"}}}}. "
     "The body is the reply itself, complete, from greeting to sign-off.")
 
@@ -238,10 +267,12 @@ def direct_prompt(email: Dict[str, Any], *, change: str = "", previous: Optional
 
 
 async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Awaitable[str]]] = None,
-                 change: str = "", previous: Optional[Dict[str, Any]] = None, where: str = "") -> Optional[Dict[str, Any]]:
+                 change: str = "", previous: Optional[Dict[str, Any]] = None, where: str = "",
+                 work_asked: bool = False, _again: bool = False) -> Optional[Dict[str, Any]]:
     """ONE tool-less model call for the response to an email, from the email and its thread only (`email`: who wrote,
     to whom, the subject, its words, the thread as read), held to the same check. None when the call fails or its
-    answer does not hold: the caller then has no response, and makes no email card."""
+    answer does not hold: the caller then has no response, and makes no email card. `work_asked`: the email asks for
+    work its card offers no write for; a reply that promises it is drafted once more, told why (promises_work)."""
     from . import prepare
     ask = ask or prepare.ask_model
     system = DIRECT_SYSTEM.replace("{voice}", _voice()).replace("{{", "{").replace("}}", "}")
@@ -260,6 +291,14 @@ async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Aw
     if errs:
         logger.warning("[response] %s: the direct draft did not hold (%s)", where or "an email", "; ".join(errs[:4]))
         return None
+    if work_asked and promises_work(resp):
+        # Its card offers no write for the work (a direct draft is the reply alone): once more, told why.
+        if _again:
+            logger.warning("[response] %s: the direct draft promised the work twice", where or "an email")
+            return None
+        logger.info("[response] %s: the direct draft promised the work; drafted again", where or "an email")
+        return await direct(email, ask=ask, change=PROMISE_WHY, previous=clean(resp), where=where, work_asked=True,
+                            _again=True)
     return clean(resp)
 
 
@@ -426,7 +465,7 @@ def call_args(resp: Dict[str, Any], *, account: str, thread: str = "",
 NOT_ALLOWED = "This mailbox allows no {what} from here"
 NOT_CHECKED = "The records were not checked: drafted from the email alone"
 BLANK_LINE = "Left blank: {what}"
-WORK_NOT_DONE = "The work it asks for was not done: {why}"
+WORK_NOT_DONE = "The work it asks for was not prepared: {why}"
 
 
 def not_allowed_line(writes: Dict[str, bool]) -> str:

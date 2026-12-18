@@ -154,7 +154,7 @@ def test_telegram_card_quotes_the_email_and_nothing_in_it_formats(manager, mailb
     assert 'Plain <b>x</b> *y* _z_ `w`  tricky  ok' in telegram.visible(full) and ARGS['body'] in full
 
 
-def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypatch):
+def test_send_and_edit_carry_an_old_quote_as_plain_lines_with_no_parse_mode(monkeypatch):
     calls = []
 
     async def fake_call(method, payload, timeout=20.0):
@@ -168,8 +168,9 @@ def test_send_and_edit_carry_the_quote_as_an_entity_with_no_parse_mode(monkeypat
     for method, payload in calls:
         assert 'parse_mode' not in payload and QS not in payload['text'] and QE not in payload['text']
         types = [e['type'] for e in payload['entities']]
-        assert types.count('expandable_blockquote') == 1
-        assert types.count('code') == 1                     # plan.md in the draft; notes.md is inside the quote
+        # No quoted block is ever sent (gate/cardspec.py, 2026-12-18): the quoted words are plain lines.
+        assert 'expandable_blockquote' not in types and 'blockquote' not in types
+        assert types.count('code') == 2                     # plan.md in the draft, notes.md in the old quote's words
     assert calls[0][1]['reply_markup']['inline_keyboard'][0][0]['text'] == 'Run'
     assert calls[1][1]['text'].endswith('#9\n\nApproved.')
 

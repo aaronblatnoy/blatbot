@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import (arrive, askcard, cardrules, originals, prepare, readycard, replydraft,
+from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, originals, prepare, readycard, replydraft,
                                 suggestions as sg, writekinds)
 
 EMAIL = ("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz <sam@example.com>\nDate: Tue, 8 Dec 2026 12:05:00 -0500\n"
@@ -99,6 +99,7 @@ EMAIL_OFFER = """Reply to Dana Lee about Vendor rating
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
+Original email
 From: Dana Lee <dana@example.com>
 To: Sam Ortiz <sam@example.com>
 Cc: Ann Cole <ann@example.com>
@@ -112,6 +113,7 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+Draft reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
@@ -125,19 +127,17 @@ Sam
 
 1. Read the email from Dana Lee
 2. Draft the reply to Dana Lee with a one-page scope
-3. Show you the draft here; nothing is sent without your yes
-
-📎 Original email
-📎 Draft reply"""
+3. Show you the draft here; nothing is sent without your yes"""
 
 
 def test_golden_email_offer_card():
+    # A card about an email (gate/cardspec.py): both emails labelled, every part shown, so no More, and no file.
     rest, markup, full, _ = askcard.suggestion_card(email_offer(), 41, "telegram")
     assert shown(rest) == EMAIL_OFFER
-    assert labels(markup) == [["Draft", "Edit", "Skip", "More"]]
-    assert [b["callback_data"] for b in markup[0]] == ["ask:41:yes", "ask:41:edit", "ask:41:no", "ask:41:more"]
-    assert askcard.card_problems(rest, markup) == []
-    assert shown(full).endswith("▶ Draft a reply to Dana Lee with a one-page scope; send nothing.")
+    assert labels(markup) == [["Draft", "Edit", "Skip"]]
+    assert [b["callback_data"] for b in markup[0]] == ["ask:41:yes", "ask:41:edit", "ask:41:no"]
+    assert askcard.card_problems(rest, markup) == [] and full == ""
+    assert cardspec.validate("email offer", rest, markup, []) == []
 
 
 def ready_request(*, original=True):
@@ -164,6 +164,7 @@ EMAIL_READY = """Reply to Dana Lee about the vendor rating is ready
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
+Original email
 From: Dana Lee <dana@example.com>
 To: Sam Ortiz <sam@example.com>
 Cc: Ann Cole <ann@example.com>
@@ -177,6 +178,7 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+Draft reply
 From: sam@example.com
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
@@ -190,10 +192,7 @@ Sam
 
 1. Read Dana Lee's email in your work mailbox
 2. Checked how vendors are kept in the tracker
-3. Wrote the reply with a one-page scope
-
-📎 Original email
-📎 Draft reply"""
+3. Wrote the reply with a one-page scope"""
 
 
 def test_golden_email_ready_card(monkeypatch):
@@ -202,21 +201,20 @@ def test_golden_email_ready_card(monkeypatch):
     rest, markup, _full, _ = readycard.render(req, 52, "telegram")
     assert shown(rest) == EMAIL_READY
     assert labels(markup) == [["Send", "Draft", "Edit", "Skip"]]
-    names = [os.path.basename(p) for p in readycard.attachments(req, confirm)]
-    assert names == ["Original email - Re Vendor rating.txt", "Draft reply.txt"]
-    files = readycard.attachments(req, confirm)
-    assert Path(files[0]).read_text(encoding="utf-8").startswith("From: Dana Lee <dana@example.com>\nTo: Sam Ortiz")
-    assert Path(files[1]).read_text(encoding="utf-8").strip() == (
-        "From: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\n" + REPLY)
+    # The original and the draft are on the card: never sent again as text files (2026-12-18).
+    assert readycard.attachments(req, confirm) == []
+    assert cardspec.validate("email ready", rest, markup, []) == []
     # Both emails are laid out like emails: every header line, one blank line, the paragraphs as written; the draft
     # goes out from his account and has no Date.
-    assert "From: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\nHi Dana," in shown(rest)
+    assert "Draft reply\nFrom: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\nHi Dana," \
+        in shown(rest)
 
 
 def test_a_ready_card_about_an_email_whose_original_was_not_read_says_so():
     req, confirm = ready_request(original=False)
     rest, _ = readycard.card(req, confirm, "telegram")
-    assert shown(rest).endswith("📎 Original email could not be read\n📎 Draft reply")
+    assert shown(rest).endswith("Could not be shown: the original email (it was not read when the work started)")
+    assert "📎" not in shown(rest)
 
 
 def deal_offer(monkeypatch, to="lee@example.com"):
@@ -230,6 +228,7 @@ DEAL_REPLY = """Reply to Priya Shah about Q3 numbers
 
 ↩ Priya Shah · email in Lee Park's mailbox · Tue 12/8 10:00 AM
 
+Original email
 From: Priya Shah <priya@example.com>
 To: Lee Park <lee@example.com>
 Date: Tue, Dec 8, 10:00 AM
@@ -241,6 +240,7 @@ Forwarding the Q3 numbers for the Harbor deal. Can you confirm the revenue line 
 
 Priya
 
+Draft reply
 From: Lee Park <lee@example.com>
 To: Priya Shah <priya@example.com>
 Subject: Re: Q3 numbers
@@ -254,10 +254,7 @@ Sam
 
 1. Read the email from Priya Shah
 2. Check the application's proposed reply against the email and improve it
-3. Show you the draft here; nothing is sent without your yes
-
-📎 Original email
-📎 Proposed reply"""
+3. Show you the draft here; nothing is sent without your yes"""
 
 
 def test_golden_deal_team_reply_card_with_the_applications_proposed_draft(monkeypatch):
@@ -271,11 +268,10 @@ def test_golden_deal_team_reply_card_with_the_applications_proposed_draft(monkey
     rec = sg.offer_record(offer)
     rest, markup, _full, _ = askcard.suggestion_card(rec, 43, "telegram")
     assert shown(rest) == DEAL_REPLY
-    assert labels(markup) == [["Draft", "Edit", "Skip", "More"]]
+    assert labels(markup) == [["Draft", "Edit", "Skip"]]
     assert askcard.card_problems(rest, markup) == []
     assert '{"draft"' not in rest and "\\n" not in rest
-    assert [os.path.basename(p) for p in sg.card_files(offer)] == ["Original email - Fw Q3 numbers.txt",
-                                                                 "Proposed reply.txt"]
+    assert sg.card_files(offer) == []          # the card shows both emails: no text files (2026-12-18)
     assert "deal-team application's connected mailbox" in offer["task"]
 
 
@@ -374,6 +370,7 @@ RESULT = """Prep for your call with Dana Lee is ready
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
+Original email
 From: Dana Lee <dana@example.com>
 To: Sam Ortiz <sam@example.com>
 Cc: Ann Cole <ann@example.com>
@@ -387,6 +384,7 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+Draft reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
@@ -398,12 +396,11 @@ Yes, a rating fits as one more column in the tracker. The one-page scope is atta
 Best,
 Sam
 
+Result
 Dana runs vendor reviews. Ask about the rating scale, the owners and the due date.
 
 1. Read your last five emails with Dana Lee
-2. Wrote a one-page prep with three questions
-
-📎 Original email"""
+2. Wrote a one-page prep with three questions"""
 
 
 def test_golden_result_card():
@@ -411,8 +408,9 @@ def test_golden_result_card():
     result = {"header": "Prep for your call with Dana Lee is ready", "source": "Dana Lee · email · Tue 12/8 12:05 PM",
               "plan": ["Read your last five emails with Dana Lee", "Wrote a one-page prep with three questions"],
               "result": "Dana runs vendor reviews. Ask about the rating scale, the owners and the due date."}
-    assert shown(readycard.result_text(req, result)) == RESULT
-    assert [a["name"] for a in readycard.result_attachments(req)] == ["Original email"]
+    text = readycard.result_text(req, result)
+    assert shown(text) == RESULT
+    assert cardspec.validate("email result", text, None, []) == []
 
 
 # ---------------------------------------------------------------------------------------------
@@ -679,7 +677,8 @@ def test_a_deal_team_reply_whose_email_could_not_be_read_names_nobody_and_says_s
     assert offer["title"] == "Reply on Q3 numbers"
     asyncio.run(sg.with_attachments(SimpleNamespace(store=None), offer))
     rest, markup, _full, _ = askcard.suggestion_card(sg.offer_record(offer), 45, "telegram")
-    assert "📎 Original email could not be read" in shown(rest) and labels(markup)[0][0] == "Draft"
+    assert "Could not be shown: the original email" in shown(rest) and labels(markup)[0][0] == "Draft"
+    assert "📎" not in shown(rest)
 
 
 def test_a_thread_in_someone_elses_mailbox_is_ignored_by_rule(monkeypatch):

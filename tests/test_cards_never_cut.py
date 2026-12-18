@@ -298,7 +298,7 @@ def test_a_long_agent_brief_is_its_summary_at_rest_and_whole_behind_more(manager
     assert ACTION_SAYS in shown and 'Definition of done' not in shown
     assert '<blockquote' not in telegram.to_html(rest)
     assert words(BRIEF) in words(more) and words(BRIEF) in words(im)
-    assert '<blockquote expandable>' in telegram.to_html(more)
+    assert '<blockquote' not in telegram.to_html(more)          # whole behind More, as plain lines
     assert len(calls) == 1 and 'acme/tracker' in calls[0]
 
 

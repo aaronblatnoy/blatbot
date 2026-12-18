@@ -98,7 +98,8 @@ def test_telegram_send_with_html_sends_entities(monkeypatch):
     monkeypatch.setattr(telegram, "_call", fake_call)
     asyncio.run(telegram.send_message("9", TARGET, html=True))
     payload = calls[0][1]
-    assert "<b>" not in payload["text"] and {e["type"] for e in payload["entities"]} == {"bold", "blockquote"}
+    # The bold renders; the quote's words are plain lines: no quoted block is ever sent (gate/cardspec.py, 2026-12-18).
+    assert "<b>" not in payload["text"] and {e["type"] for e in payload["entities"]} == {"bold"}
 
 
 def test_more_tap_opens_and_folds_only_for_owner(monkeypatch):

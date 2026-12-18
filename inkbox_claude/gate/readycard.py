@@ -13,10 +13,10 @@ request carries the `arrive` mark (MARK). For such a request:
 * the run's write is held, never performed (permhook): no Always rule lets it through and it sends him nothing
   while it works; it declares the card's fields (header, source, the plan saying what was done, `options`) with
   state_why right before the held write, or delivers a result that has no outgoing write (deliver_result);
-* the card is built only from those fields, the held call itself and the attachments code built (gate/originals.py),
-  in the one order every card keeps (card): header, source line, the original's opening, the write exactly as it
-  will go out, the numbered plan, one line per attachment, then the buttons; the original, the draft and the files go
-  with it as documents (attachments);
+* the card is built only from those fields, the held call itself and the files the work made, in the one order every
+  card keeps (card): header, source line, the original's opening, the write exactly as it will go out, the numbered
+  plan, one line per file, then the buttons; the files go with it as documents (attachments), never a text file of
+  words the card shows;
 * the buttons are the writes he can approve (options_for), from a fixed vocabulary (OPTIONS) that code knows how
   to carry out, labelled from the one table of writes (gate/writekinds.py), kept only when the held call can be
   carried out that way; Edit and Skip come last;
@@ -25,13 +25,15 @@ request carries the `arrive` mark (MARK). For such a request:
   the option chosen (record_tap);
 * an email card older than STALE_AFTER_S is checked against its thread before it is sent (thread_change);
 * when the work cannot be prepared, the offer it would have been goes out instead, saying so (fallback_offer);
-* work about an email never falls out into an offer without its reply: its card shows the original and the response
-  both laid out as emails (askcard.email_card_parts refuses one without a response), and when no held write can carry
-  the reply (its mailbox allows no draft or send, the run failed or held nothing usable, its write failed the check, or
-  it was never run) its one card is the draft card (DRAFT_CARD): the reply, one line per note (the write the mailbox
-  does not allow, records not checked, the blank, work not done) (gate/replydraft.py), and as its buttons the writes
-  that mailbox allows (Send, Draft) carried out from the call code built from that reply (draft_card_call), then Edit
-  and Skip. A reply that still has a blank offers no Send and no Draft.
+* work about an email never falls out into an offer without its reply: its card is a card about an email, built by
+  the one builder of such cards from its data (email_data -> cardspec.email_card): the original and the response
+  labelled and laid out as emails, the steps, at most two notes, and every suggested write as a button (card_writes:
+  the work's own write carried from its own request, Send, Draft), then Edit and Skip; a write that cannot be offered
+  is said in one line (no_write_line). When no held write can carry the reply (its mailbox allows no draft or send,
+  the run failed or held nothing usable, its write failed the check, or it was never run) its one card is the draft
+  card (DRAFT_CARD): the reply, its notes (gate/replydraft.py), and as its buttons the writes that mailbox allows
+  (Send, Draft) carried out from the call code built from that reply (draft_card_call). A reply that still has a
+  blank offers no Send and no Draft.
 """
 from __future__ import annotations
 
@@ -410,30 +412,10 @@ def original_of(req: Any) -> Optional[Dict[str, Any]]:
 
 def card_attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, content: str = "",
                      header: str = "") -> List[Dict[str, Any]]:
-    """The card's attachments in their fixed order, built by code: the original, the draft (the words exactly as
-    they will go out), each file the work made."""
+    """The card's attachments, built by code: each file the work made. The original and the draft are on the card
+    itself, never sent again as text files (gate/cardspec.py)."""
     from . import originals
-    orig = original_of(req)
-    if orig is None and originals.about_email(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {}):
-        orig = originals.missing("email", "it was not read when the work started")
-    orig = originals.unless_whole(orig)       # the card's quote already shows it whole: not attached again
-    word = "Draft reply" if prepared(req).get("kind") in ("reply", "") and str(_status(req).get("feed_source") or "") \
-        else "Draft"
-    mail = None
-    try:
-        c, d = call_of(req, confirm)
-        mail = draft_email(req, c, d, content)
-        if mail is None and email_item(req):
-            # A write that is not the email, for an email: the response is the draft that goes with it.
-            from . import replydraft
-            resp = card_response(req, c)
-            if resp:
-                mail = replydraft.as_message(resp, frm=_account(req))
-                content = resp["body"]
-    except Exception:  # noqa: BLE001 - the words alone still go
-        mail = None
-    draft = originals.draft(content, name=word, email=mail) if content else None
-    return originals.built(orig, draft, promised_files(req, confirm))
+    return originals.built(None, None, promised_files(req, confirm))
 
 
 def draft_email(req: Any, confirm: Dict[str, Any], d: Optional[Dict[str, Any]], content: str
@@ -502,12 +484,16 @@ def laid_out(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "t
              manager: Any = None) -> Tuple[str, str]:
     """(the card at rest, the card opened for More or "") of a ready write, built only from its fields, the held
     call and the attachments code built, in the one order every card keeps: the header, the source line, the
-    original's opening in an expandable quote, the write exactly as it will go out (who it is to, then its words as
-    normal text, shortened at a sentence end and whole behind More), the numbered plan, its one-line notes, one line
-    per attachment. A card about an email shows the original and the response both laid out as emails, through the
-    one function that lays out every email card (askcard.email_card_parts), which refuses a card with no response."""
-    from . import askcard, cardrules, cardtemplates, originals, replydraft
+    original's opening as plain lines, the write exactly as it will go out (who it is to, then its words as normal
+    text, shortened at a sentence end and whole behind More), the numbered plan, its one-line notes, one line per
+    file the work made. A card about an email is built by the one builder of such cards (gate/cardspec.py)."""
+    from . import askcard, cardrules, cardtemplates, originals
     c, d = call_of(req, confirm, manager)
+    if email_card_kind(req):
+        # A card about an email: the one builder lays it out from its data (gate/cardspec.py).
+        from . import cardspec
+        text_, _buttons = cardspec.email_card(email_data(req, c, manager), where, req=req)
+        return text_, ""
     f = fields(req, c, d)
     head = askcard.no_ids(f["header"])
     source = askcard.no_ids(f["source"])
@@ -519,34 +505,7 @@ def laid_out(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "t
     changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
     if clips and promised_files(req, c) and where not in FILE_CHANNELS + ("plain",):
         clips += NO_FILES_NOTE
-    mail = draft_email(req, c, d, content)
-    email = email_item(req)
-    shown_mail = mail
-    if email and shown_mail is None:
-        # A write that is not the email (an agent's start, an invite) for an email: its response is shown too.
-        resp = card_response(req, c)
-        shown_mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
     notes = "\n".join(askcard._i(n) if where == "telegram" else n for n in card_notes(req, c))
-    if email or mail is not None:
-        # An email reply or message laid out like an email (gate/emailcard.py): the original and the response share
-        # the room one card has, the original cut first (it is whole in its file), the response whole unless it alone
-        # is too long (then cut at a paragraph end; whole in its file).
-        orig = original_of(req)
-        write = "\n".join(lines + ([askcard.draft_part(content, where)] if content else [])) if mail is None else ""
-        trig_text = f"{cardtemplates.TRIGGER_MARK} {source}" if source else ""
-        quote, block = askcard.email_card_parts(orig, shown_mail, where, head, trig_text, steps, clips, changed,
-                                                notes, write, ref=str((prepared(req).get(MARK) or {}).get("ref") or ""),
-                                                what="ready card")
-        if where != "telegram":
-            return "\n\n".join(x for x in (head, changed, trig_text, quote, block, write, steps, notes, clips)
-                               if x), ""
-        trig = (ownertext.TRIGGER + askcard._i(trig_text)) if source else ""
-        note = askcard._i(changed) if changed else ""
-        rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, block, write, steps, notes, clips) if x)
-        whole = askcard.email_draft_part(shown_mail, where)
-        full = "\n\n".join(x for x in (askcard._b(head), note, trig, askcard.original_part(orig, where), whole, write,
-                                       steps, notes, clips) if x)
-        return rest, (full if full != rest else "")
     quote = askcard.original_part(original_of(req), where)
     if is_fix(req):
         found, will = fix_parts(f, lines, content, where)
@@ -742,6 +701,20 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
     """(the card as it goes out on `where`, its buttons, the card opened, the messages under it)."""
     from . import askcard
     c = _confirm(req)
+    if email_card_kind(req):
+        # A card about an email: text and buttons from the one builder (gate/cardspec.py); every suggested write is
+        # a button (card_writes), then Edit and Skip.
+        from . import cardspec
+        data = email_data(req, c, manager)
+        if getattr(req, "state", "") == "drafted":
+            from .referent import DRAFTED_LINE
+            data.update(kind="email settled", settled="saved", writes=[])
+            shown, _ = cardspec.email_card(data, where, req=req)
+            return shown + "\n\n" + DRAFTED_LINE, None, "", []
+        data["follow"] = []
+        shown, markup = cardspec.email_card(data, where, req=req)
+        follow = [x for rest in data["follow"] for x in pieces(rest)] if where == "telegram" else []
+        return shown, (markup if where == "telegram" else None), "", follow
     if where != "telegram":
         shown, _ = card(req, c, where, manager=manager)
         if getattr(req, "state", "") == "drafted":
@@ -759,14 +732,156 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
     return rest, buttons(rid, opts, verb=verb, more=more), full, []
 
 
+# -- a card about an email: its data, for the one builder (gate/cardspec.py) --------------------------------------
+#
+# The owner, 2026-12-18, about a card for an email asking him for work that had only Edit and Skip: "what happened to
+# the suggested writes? that's a must have." So a card about an email always carries its suggested writes, in this
+# order: the work the email asks for when a held call does it (carried on this card from its own request, CARRIES),
+# Send, Draft; then Edit and Skip. A write that truly cannot be offered is said in one line (no_write_line).
+
+CARRIES = "carries"          # prepare status: the other writes of the same work, each its own request, on this card
+CARRIED_BY = "carried_by"    # prepare status of such a write: the request whose card carries it
+
+
+def email_card_kind(req: Any) -> bool:
+    """A request whose card is a card about an email (work done first for an arriving email, not school work)."""
+    return marked(req) and email_item(req) and not schoolwork_of(req) and not is_fix(req)
+
+
+def email_link_of(item: Dict[str, Any]) -> str:
+    """The address of an email in the mailbox it lives in, built from the item's own identifiers (its account and its
+    thread or message), "" when it has none there."""
+    from urllib.parse import quote
+    from . import mailquote
+    try:
+        _server, account, mid = mailquote.message_ref(item or {})
+    except Exception:  # noqa: BLE001 - no address rather than a guessed one
+        return ""
+    if not account or not mid:
+        return ""
+    where = str((item or {}).get("thread") or mid)
+    return f"https://mail.google.com/mail/u/{quote(account)}/#all/{quote(where)}"
+
+
+def original_email(req: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+    """(the original email as its fields, why it is not there when it is not)."""
+    from . import emailcard, originals
+    att = original_of(req)
+    if isinstance(att, dict) and isinstance(att.get("email"), dict):
+        return att["email"], ""
+    if isinstance(att, dict) and not att.get("missing") and originals.text_of(att).strip():
+        _head, words = originals.opening(att)
+        return emailcard.message(frm=_who(req), subject=(prepared(req).get("item") or {}).get("title") or "",
+                                 body=originals.text_of(att) or words), ""
+    if isinstance(att, dict) and att.get("missing"):
+        return None, str(att.get("reason") or "it could not be read")
+    return None, "it was not read when the work started"
+
+
+def carried(req: Any, manager: Any = None) -> List[Dict[str, Any]]:
+    """The other writes of the same work this card carries, still open: [{"id", "tool", "args", "kind"}]."""
+    out = []
+    for entry in prepared(req).get(CARRIES) or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        if manager is not None:
+            other = manager.store.get_request(int(entry["id"]))
+            if other is None or other.state != "pending":
+                continue
+        out.append(entry)
+    return out
+
+
+def card_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> List[Dict[str, str]]:
+    """Every suggested write on a card about an email, in order: the work's own write (each carried request, by
+    the write table), then the reply's (Send, Draft), else the held call's own write when no option names it."""
+    from . import writekinds
+    c = confirm if confirm is not None else _confirm(req)
+    rid = int(getattr(req, "id", 0) or 0)
+    out: List[Dict[str, str]] = []
+    for entry in carried(req, manager):
+        tool, args = str(entry.get("tool") or ""), entry.get("args") or {}
+        kind = writekinds.of_call(tool, args, str(entry.get("kind") or ""))
+        label = writekinds.button_label(kind, tool=tool, args=args)
+        out.append({"label": label, "data": f"ask:{int(entry['id'])}:yes", "kind": kind or "run"})
+    opts = options_for(req, c)
+    for o in opts:
+        out.append({"label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "kind": o})
+    if not opts and c.get("tool") and not draft_card(req):
+        tool, args = str(c.get("tool") or ""), c.get("args") or {}
+        kind = writekinds.of_call(tool, args, str(c.get("kind") or ""))
+        out.insert(len(out) - len(opts), {"label": writekinds.button_label(kind, tool=tool, args=args, req=req),
+                                          "data": f"ask:{rid}:yes", "kind": kind or "run"})
+    return out
+
+
+NO_WRITE = "This reply cannot go out from here: {why}"
+
+
+def no_write_line(req: Any, confirm: Optional[Dict[str, Any]] = None) -> str:
+    """Why a card about an email offers no write, in one line ("" when a note already says it)."""
+    from . import replydraft
+    resp = card_response(req, confirm)
+    if resp is not None and replydraft.has_blank(resp):
+        return replydraft.BLANK_LINE.format(what=replydraft.blank_of(resp) or "a part that needs your words")
+    if draft_card(req):
+        dc = prepared(req).get(DRAFT_CARD) or {}
+        tools = dc.get("tools") if isinstance(dc.get("tools"), dict) else {}
+        if not (tools or {}).get("send") and not (tools or {}).get("draft"):
+            writes = replydraft.mailbox_writes(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
+            return replydraft.not_allowed_line(writes) or NO_WRITE.format(
+                why="this mailbox's send and draft are not ones code can carry out")
+        return NO_WRITE.format(why="the address it goes to or the mailbox it goes out from is not known")
+    return NO_WRITE.format(why="its held write is not one a button can carry out")
+
+
+def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> Dict[str, Any]:
+    """The structured data of a card about an email (gate/cardspec.py email_card): who and when, the original email's
+    fields, the response's fields, the steps, the notes and the writes, all from the request's stored state."""
+    from . import cardspec
+    c, d = call_of(req, confirm, manager)
+    f = fields(req, c, d)
+    orig, missing = original_email(req)
+    _lines, content, _clip = _write_lines(req, c, d)
+    mail = draft_email(req, c, d, content)
+    if mail is None:
+        # A write that is not the email (an agent's start, the work's own change) for an email: its response.
+        resp = card_response(req, c)
+        from . import replydraft
+        mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
+    elif not mail.get("from"):
+        from . import emailcard
+        mail["from"] = emailcard._person(_account(req))
+    from . import replydraft
+    # No card about an email without its response (gate/replydraft.py): MissingResponse, logged, no card.
+    replydraft.require(replydraft.from_message(mail) if mail else None, "ready card",
+                       str((prepared(req).get(MARK) or {}).get("ref") or ""))
+    writes = card_writes(req, c, manager)
+    notes = [str(n) for n in card_notes(req, c) if str(n).strip()]
+    why = [n for n in notes if n.startswith(cardspec.NO_WRITE_WHY)]
+    rest = [n for n in notes if n not in why]
+    if not writes and not why:
+        line = no_write_line(req, c)
+        why = [line] if line else []
+    work = [n for n in rest if n.startswith("The work it asks for")]
+    others = [n for n in rest if n not in work]
+    changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
+    notes = why + work + ([changed] if changed else []) + others
+    return {"kind": "email draft" if draft_card(req) else "email ready", "rid": int(getattr(req, "id", 0) or 0),
+            "header": f["header"], "source": f["source"], "original": orig, "missing": missing,
+            "link": email_link_of(prepared(req).get("item") or {}), "response": mail, "steps": f["plan"],
+            "notes": notes[:cardspec.NOTES_MAX], "writes": writes}
+
+
 # -- the work product: every ready card and result card carries it ------------------------------------------------
 #
 # The owner, 2026-12-17: "with all of these suggestions, the workproduct needs to be attached, so in case of emails
 # the content of the draft, or in the context of homework, the assignment itself." So, for every ready card and
-# result card, from any source: its words as they will go out are on the card (behind More when long) and, when too
-# long for the card, also attached as a text file; its files go to him as documents with the card, in the same send
-# (manager.send_to_approver -> the gateway: the card with its one row of buttons, then each file under it). A card
-# that promises a file is never sent without it: the work goes down the could-not-be-prepared path instead.
+# result card, from any source: its words as they will go out are on the card; its files go to him as documents with
+# the card, in the same send (manager.send_to_approver -> the gateway: the card with its one row of buttons, then each
+# file under it). A card that promises a file is never sent without it: the work goes down the could-not-be-prepared
+# path instead. Never a text file of words the card shows (the owner, 2026-12-18: "these txt files are useless, stop
+# sending them").
 
 _ATTACH_KEYS = ("attachments", "attachment_paths", "attachment_file_paths", "attachment_path", "files",
                 "file_paths", "file_path", "attachment")
@@ -823,54 +938,16 @@ def missing_files(req: Any, confirm: Optional[Dict[str, Any]] = None, *, result:
     return [os.path.basename(p) for p in paths if not _readable(p)]
 
 
-def words_dir() -> "Any":
-    import os
-    from pathlib import Path
-    base = os.getenv("BLATBOT_GENERATED_DIR") or str(Path.home() / "blatbot" / "media" / "generated")
-    return Path(base) / "cards"
-
-
-def words_file(req: Any, content: str, header: str = "") -> str:
-    """The whole of a write's words as a text file (for a card whose words are too long to show at rest), or ""."""
-    if not str(content or "").strip():
-        return ""
-    name = re.sub(r"[^\w .,'()-]+", "", ownertext.one_line(header or "Draft", 70)).strip() or "Draft"
-    folder = words_dir() / str(int(getattr(req, "id", 0) or 0))
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{name} (full text).txt"
-        path.write_text(str(content).strip() + "\n", encoding="utf-8")
-        return str(path)
-    except OSError as exc:
-        logger.warning("[ready] #%s its words could not be kept as a file (%s)", getattr(req, "id", 0),
-                       type(exc).__name__)
-        return ""
-
-
 def attachments(req: Any, confirm: Optional[Dict[str, Any]] = None, *, manager: Any = None) -> List[str]:
-    """What goes to him as documents with this ready card (gate/originals.py): the original in full, the draft as it
-    will go out, and the files the work made that are there, in that order."""
-    from . import originals
-    c = confirm if confirm is not None else _confirm(req)
-    try:
-        c, d = call_of(req, confirm, manager)
-        _lines, content, _clip = _write_lines(req, c, d)
-    except Exception as exc:  # noqa: BLE001 - the files still go
-        logger.warning("[ready] #%s its words could not be read for a file (%s)", getattr(req, "id", 0),
-                       type(exc).__name__)
-        content = ""
-    atts = card_attachments(req, c, content, fields(req, c).get("header") or "")
-    atts = [a for a in atts if a.get("kind") != "file" or _readable(str(a.get("path") or ""))]
-    return originals.files(atts, f"r{int(getattr(req, 'id', 0) or 0)}")
+    """What goes to him as documents with this ready card: the files the work made that are there. Never a text file
+    of something the card shows (the original, the draft, its words: gate/cardspec.py)."""
+    return [p for p in promised_files(req, confirm) if _readable(p)]
 
 
 # -- a result with no outgoing write ----------------------------------------------------------------------------
 
 # Markup a run may copy into its result's words (a source's HTML). A card shows words, never tags.
 _RESULT_TAG_RE = re.compile(r"</?(?:b|strong|i|em|u|s|code|pre|p|span|div|a|ul|ol|li|h[1-6])(?:\s[^<>]*)?/?>", re.I)
-RESULT_FILE = "Full result"
-
-
 def result_words(result: Dict[str, Any]) -> str:
     """The result's own words, whole, as plain text: tags the run copied in are taken out, line breaks kept."""
     from . import askcard, cardrules
@@ -879,60 +956,70 @@ def result_words(result: Dict[str, Any]) -> str:
     return _RESULT_TAG_RE.sub("", body).strip()
 
 
+def pieces(text: str, room: int = 0) -> List[str]:
+    """Words too long for one message as the messages that carry them, each cut at a paragraph end."""
+    from . import askcard, emailcard
+    room = room or askcard.CARD_ROOM
+    out: List[str] = []
+    rest = str(text or "").strip()
+    while rest:
+        part = emailcard._cut_at_paragraph(rest, room)
+        if not part.strip():
+            part = rest[:room]
+        out.append(part.strip())
+        rest = rest[len(part):].strip()
+    return out
+
+
 def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] = None) -> str:
     """A result for him alone (a write-up, a lookup, a study plan): its header, source and what was done, then the
     result and the files that go with it. No button: there is nothing to approve.
 
     The result's words go on the card whole when the card then fits one message. A result too long for that (a
     two-part write-up ran to 6,500 characters and the channel refused the card whole) is shown up to the end of
-    the last paragraph that fits, and the whole of it is attached as a file; its path is added to `whole`."""
+    the last paragraph that fits, and the rest goes in the messages right under it, cut at paragraph ends: `whole`
+    gets those messages. Never a text file. A result about an email is a card about an email (gate/cardspec.py)
+    with the result's words under it."""
     from .. import telegram
-    from . import askcard, cardrules, cardtemplates, emailcard
-    from . import originals
+    from . import askcard, cardids, cardrules, cardtemplates, emailcard, originals
     f = fields(req, {READY: result})
-    body = result_words(result)
+    body = cardids.guard(result_words(result), req, where="result card")
+    if email_item(req):
+        # A result about an email carries its response too, through the one builder of email cards.
+        from . import cardspec, replydraft
+        resp = replydraft.require(replydraft.stored(prepared(req)), "result card")
+        orig, missing = original_email(req)
+        data = {"kind": "email result", "rid": int(getattr(req, "id", 0) or 0), "header": f["header"],
+                "source": f["source"], "original": orig, "missing": missing,
+                "link": email_link_of(prepared(req).get("item") or {}),
+                "response": replydraft.as_message(resp, frm=_account(req)), "steps": f["plan"], "notes": [],
+                "writes": [], "result": body, "follow": []}
+        text_, _ = cardspec.email_card(data, "telegram", req=req)
+        if whole is not None:
+            for rest in data["follow"]:
+                whole.extend(pieces(rest))
+        return text_
     trig = f"{cardtemplates.TRIGGER_MARK} {askcard.no_ids(f['source'])}" if f["source"] else ""
     steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]])
     head = askcard._b(askcard.no_ids(f["header"]))
     quote = askcard.original_part(original_of(req), "telegram")
-    if email_item(req):
-        # A result about an email carries its response too, through the one email card layout (it refuses none).
-        from . import replydraft
-        resp = replydraft.stored(prepared(req))
-        mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
-        quote, block = askcard.email_card_parts(original_of(req), mail, "telegram", head, trig, steps, body,
-                                                what="result card")
-        quote = "\n\n".join(x for x in (quote, block) if x)
+    clips = "\n".join(originals.lines(originals.built(None, None, result_files(req))))
 
-    def laid(words: str, extra: List[str]) -> str:
-        clips = "\n".join(originals.lines(result_attachments(req, extra)))
+    def laid(words: str) -> str:
         return "\n\n".join(x for x in (head, askcard._i(trig) if trig else "", quote, words, steps, clips) if x)
 
     def size(text: str) -> int:
         return telegram._u16(telegram.visible(text))
 
-    from . import cardids
-    body = cardids.guard(body, req, where="result card")
-    text = laid(body, [])
+    text = laid(body)
     if size(text) <= askcard.CARD_ROOM:
         return cardids.guard(text, req, where="result card")
-    path = words_file(req, body, RESULT_FILE)
-    extra = [path] if path else []
-    room = askcard.CARD_ROOM - size(laid("", extra)) - 8
+    room = askcard.CARD_ROOM - size(laid("")) - 8
     shown = emailcard._cut_at_paragraph(body, max(200, room))
-    if shown != body:
-        shown = shown.rstrip() + "\n\n…"
-    if whole is not None:
-        whole.extend(extra)
-    return cardids.guard(laid(shown, extra), req, where="result card")
-
-
-def result_attachments(req: Any, extra: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-    """A result card's attachments: the original, then each file the work made, then the result's whole words
-    when they were too long for the card (`extra`)."""
-    from . import originals
-    return originals.built(originals.unless_whole(original_of(req)), None,
-                           result_files(req) + [p for p in (extra or []) if p])
+    rest = body[len(shown):].strip() if body.startswith(shown) else ""
+    if whole is not None and rest:
+        whole.extend(pieces(rest))
+    return cardids.guard(laid(shown), req, where="result card")
 
 
 async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool:
@@ -962,13 +1049,14 @@ async def deliver_result(manager: Any, req: Any, status: Dict[str, Any]) -> bool
         await fallback_offer(manager, shown, "its file was missing, empty or unreadable")
         return True
     try:
-        from . import originals
         whole: List[str] = []
         card_text = result_text(shown, result, whole=whole)
-        sent_files = originals.files(result_attachments(shown, whole), f"r{int(req.id)}")
-        await send_files(manager, card_text, sent_files, kind="proactive", exact=True,
-                         extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {}),
-                                     "ready_result": int(req.id)})
+        sent_files = [f for f in result_files(shown) if _readable(f)]
+        meta = {"origin": dict((p.get(MARK) or {}).get("origin") or {}), "ready_result": int(req.id)}
+        await send_files(manager, card_text, sent_files, kind="proactive", exact=True, extra_meta=meta)
+        for piece in whole:
+            # The rest of a long result, in the messages right under its card (never a text file).
+            await manager.send_to_approver(piece, kind="proactive", exact=True, extra_meta=meta)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its result could not be sent (%s)", req.id, type(exc).__name__)
         return False
@@ -1105,9 +1193,14 @@ async def draft_card_after(manager: Any, req: Any, why: str, *, response: Option
     if resp is None:
         checked = False
         resp = replydraft.stored(p)
+        if resp is not None and replydraft.work_asked(p) and replydraft.promises_work(resp):
+            # The draft card carries no write for the work: its reply must not promise it (gate/replydraft.py).
+            logger.info("[ready] #%s the reply drafted so far promised the work; drafted again", fresh.id)
+            resp = None
     if resp is None:
         resp = await replydraft.direct(replydraft.email_of_original(original_of(fresh), {}),
-                                       ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"))
+                                       ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
+                                       work_asked=replydraft.work_asked(p))
     if resp is None:
         await _not_drafted(manager, fresh, why)
         return None

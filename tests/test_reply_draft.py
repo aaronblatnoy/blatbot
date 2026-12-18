@@ -145,17 +145,17 @@ def test_the_incident_a_reads_only_mailbox_still_gives_one_card_with_the_draft(t
     text = telegram.visible(sent[0][1])
     order = [text.index(x) for x in ("Reply to Dana Reyes about the harbor survey is ready",
                                       "↩ Dana Reyes · email · 10:05 AM",
-                                      "From: Dana Reyes <dana@example.org>",       # the original, as an email
+                                      "Original email\nFrom: Dana Reyes <dana@example.org>",   # labelled, as an email
                                       "Quick one for our records",
-                                      "To: Dana Reyes <dana@example.org>",         # the draft, as an email
+                                      "Draft reply\n",                                         # labelled, as an email
+                                      "To: Dana Reyes <dana@example.org>",
                                       "Subject: Re: Did Maya Ortiz lead",
                                       "the project file names her",
                                       "1. Read Dana Reyes's email",
-                                      "This mailbox allows no draft or send from here",
-                                      "📎 Original email", "📎 Draft reply")]
-    assert order == sorted(order)
+                                      "This mailbox allows no draft or send from here")]
+    assert order == sorted(order) and "📎" not in text
     assert labels(sent[0]) == ["Edit", "Skip"]            # no Send, no Draft: neither can be carried out there
-    assert len(sent[0][3].get("generated_files") or []) == 2     # the original and the draft go with the card
+    assert not sent[0][3].get("generated_files")          # no text file goes with the card (2026-12-18)
     fresh = m.store.get_request(req.id)
     assert fresh.state == "pending" and "confirm" not in fresh.status       # nothing a tap could send
     assert fresh.status["prepare"]["item"][replydraft.ITEM_KEY] == RUN_REPLY    # the run's reply replaced it
@@ -331,7 +331,7 @@ def test_an_email_asking_for_work_no_agent_can_do_gets_a_reply_and_says_the_work
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {"ok": True}))
     text = telegram.visible(sent_cards(channel)[0][1])
     assert "I will look into the harbor dashboard" in text
-    assert "The work it asks for was not done: no agent here can do it" in text
+    assert "The work it asks for was not prepared: no agent here can do it" in text
 
 
 def test_a_card_that_is_not_about_an_email_is_unchanged(tmp_path, monkeypatch):
@@ -397,8 +397,9 @@ def test_the_offer_card_shows_the_response_in_its_body(tmp_path, monkeypatch):
     sent = sent_cards(channel)
     assert len(sent) == 1
     text = telegram.visible(sent[0][1])
-    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
-    assert RESPONSE["body"].split("\n\n")[1] in text and "📎 Draft reply" in text
+    assert text.index("Original email\nFrom: Dana Reyes") < text.index("Draft reply\n") < \
+        text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert RESPONSE["body"].split("\n\n")[1] in text and "📎" not in text
     req = m.store.get_request(sent[0][3]["ask_request_id"])
     assert req.status[sg.OFFER_KEY]["response"] == RESPONSE                 # stored on the request
     assert "Start from it" in req.prompt                                      # the run after Yes starts from it
@@ -510,9 +511,10 @@ def test_more_on_an_older_email_offer_writes_its_response_and_the_card_comes_aga
     sent = sent_cards(channel)
     assert len(sent) == 2 and sent[-1][3]["ask_request_id"] == rid          # the card again, on the same ask
     text = telegram.visible(sent[-1][1])
-    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
-    assert RESPONSE["body"].split("\n\n")[1] in text and "📎 Draft reply" in text
-    assert any(p.endswith("Draft reply.txt") for p in sent[-1][3].get("generated_files") or [])
+    assert text.index("Original email\nFrom: Dana Reyes") < text.index("Draft reply\n") < \
+        text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert RESPONSE["body"].split("\n\n")[1] in text and "📎" not in text
+    assert not sent[-1][3].get("generated_files")               # no text file of the draft (2026-12-18)
     stored = m.store.get_request(rid).status[sg.OFFER_KEY]
     assert stored["response"] == RESPONSE and not sg.needs_response(m.store.get_request(rid))
     assert "Start from it" in m.store.get_request(rid).prompt
@@ -597,7 +599,7 @@ def test_the_send_press_covers_exactly_the_email_the_ready_card_shows(held_reply
 
 
 # ---------------------------------------------------------------------------------------------
-# no identifier on an email card, and its original and draft are always attached (gate/cardids.py, 2026-12-18)
+# no identifier on an email card, and no text file with it (gate/cardids.py, gate/cardspec.py, 2026-12-18)
 # ---------------------------------------------------------------------------------------------
 
 def _email_ready_card(tmp_path, monkeypatch):
@@ -618,14 +620,13 @@ def _email_ready_card(tmp_path, monkeypatch):
     return m, m.store.get_request(req.id), sent[0]
 
 
-def test_a_short_emails_original_and_its_draft_are_always_attached(tmp_path, monkeypatch):
-    # The original email is short enough to show whole on the card; an email's original is attached all the same.
+def test_an_emails_original_and_its_draft_are_on_the_card_and_never_attached(tmp_path, monkeypatch):
+    # The owner, 2026-12-18: "these txt files are useless, stop sending them". Both are on the card, labelled.
     m, req, card = _email_ready_card(tmp_path, monkeypatch)
     text = telegram.visible(card[1])
     assert EMAIL_BODY.split("\n\n")[1] in text                 # shown whole
-    assert "📎 Original email" in text and "📎 Draft reply" in text
-    names = [p.rsplit("/", 1)[-1] for p in card[3].get("generated_files") or []]
-    assert len(names) == 2 and names[0].startswith("Original email") and "Draft reply" in names[1]
+    assert "Original email\n" in text and "Draft reply\n" in text and "📎" not in text
+    assert not card[3].get("generated_files")
 
 
 def test_the_guard_leaves_an_email_cards_addresses_subject_and_bodies_alone_and_takes_out_a_message_id(

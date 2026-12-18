@@ -563,29 +563,28 @@ def test_an_email_reply_card_shows_its_words_and_attaches_its_file(held_reply, r
     m = held_reply
     req, _ = RC.ready_request(m)
     call = m.send_to_approver.call_args
-    # Its attachments, in their fixed order (gate/originals.py): the draft as it will go out, then its file. The
-    # original was not read here (no mailbox in the test), so the card says so and no file stands for it.
+    # Its one attachment is the real file the reply carries; the draft is on the card, never a text file of it
+    # (the owner, 2026-12-18: "these txt files are useless, stop sending them").
     files = call.kwargs['files']
-    assert [os.path.basename(f) for f in files] == ['Draft reply.txt', os.path.basename(reply_files)]
-    with open(files[0], encoding='utf-8') as fh:
-        assert fh.read().strip().endswith('Subject: Re: Vendor rating\n\n' + RC.BODY.strip())
+    assert [os.path.basename(f) for f in files] == [os.path.basename(reply_files)]
     shown, rows, _ = labels(m, req)
     assert RC.BODY in shown and rows == [['Send', 'Draft', 'Edit', 'Skip']]
 
 
-def test_a_long_email_reply_opens_behind_more_and_is_attached_as_a_text_file(held_reply, reply_files):
+def test_a_long_email_reply_goes_on_under_the_card_and_never_as_a_text_file(held_reply, reply_files):
     m = held_reply
     long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
                                              for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = RC.ready_request(m, args={**RC.HELD, 'body': long_body})
     files = m.send_to_approver.call_args.kwargs['files']
-    assert files[1] == reply_files and len(files) == 2 and files[0].endswith('Draft reply.txt')
-    with open(files[0], encoding='utf-8') as fh:
-        # The complete draft, word for word, under its headers (gate/emailcard.py: the card's own layout).
-        assert fh.read().strip().endswith('Subject: Re: Vendor rating\n\n' + long_body.strip())
-    shown, rows, opened = labels(m, req)
-    assert long_body.strip() in telegram.visible(opened)            # and whole behind More
-    assert rows == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
+    assert files == [reply_files]
+    # The card shows the reply up to a paragraph end; the rest goes word for word in the messages right under it.
+    text, markup, _full, follow = askcard.render_card('', req.id, 'telegram', req=m.store.get_request(req.id),
+                                                      manager=m)
+    shown = telegram.visible(text)
+    body = shown.split('Subject: Re: Vendor rating\n\n', 1)[1].split('\n…', 1)[0]
+    assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
+    assert [b['text'] for row in markup for b in row] == ['Send', 'Draft', 'Edit', 'Skip']
 
 
 def test_a_reply_card_whose_attachment_is_gone_goes_down_the_could_not_prepare_path(_world, manager, monkeypatch):
@@ -598,18 +597,18 @@ def test_a_reply_card_whose_attachment_is_gone_goes_down_the_could_not_prepare_p
     cards = [c for c in manager.send_to_approver.call_args_list if c.kwargs.get('ask') == req.id]
     assert len(cards) == 1 and sg._rows(manager.store, 'SELECT id FROM suggestions') == []
     text = telegram.visible(cards[0].args[0])
-    assert replydraft.NOT_CHECKED in text and 'vendor-rating-scope.pdf' not in ' '.join(cards[0].kwargs['files'])
+    assert replydraft.NOT_CHECKED in text and 'vendor-rating-scope.pdf' not in ' '.join(cards[0].kwargs.get('files') or [])
     fresh = manager.store.get_request(req.id)
     assert fresh.state == 'pending' and 'confirm' not in fresh.status
     settings.invalidate()
 
 
-def test_a_channel_with_no_files_names_each_file_and_says_how_it_went(held_reply, reply_files):
+def test_a_card_about_an_email_has_no_paperclip_line_on_any_channel(held_reply, reply_files):
+    # A card about an email (gate/cardspec.py) carries no "📎" line; its real file goes as a document with it.
     m = held_reply
     req, _ = RC.ready_request(m)
-    plain, _ = readycard.card(req, where='console')
-    assert '📎 vendor-rating-scope.pdf' + readycard.NO_FILES_NOTE in plain
-    assert readycard.NO_FILES_NOTE not in readycard.card(req, where='imessage')[0]
+    for where in ('console', 'imessage', 'telegram'):
+        assert '📎' not in telegram.visible(readycard.card(req, where=where)[0])
 
 
 def test_submit_is_offered_only_for_a_submission_to_the_learning_system():

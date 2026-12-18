@@ -228,11 +228,13 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     assert lines[0] == READY['header']
     # One fixed order on every card: header, source line, the original, the write (who, then its words), the plan,
     # one line per attachment. The draft is laid out like an email (gate/emailcard.py).
-    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'To: Dana Lee', 'Hi Dana,',
-                                       '1. Read Dana Lee', '2. Checked how vendors', '3. Wrote the reply below',
-                                       '📎 Original email could not be read', '📎 Draft reply',
-                                       '📎 vendor-rating-scope.pdf')]
-    assert order == sorted(order)
+    # A card about an email (gate/cardspec.py): header, source line, the original (here not read: one line says so),
+    # the draft reply labelled and laid out like an email, the plan. No paperclip line: the file goes as a document.
+    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'Draft reply\n', 'To: Dana Lee',
+                                       'Hi Dana,', '1. Read Dana Lee', '2. Checked how vendors',
+                                       '3. Wrote the reply below',
+                                       'Could not be shown: the original email')]
+    assert order == sorted(order) and '📎' not in shown
     assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
     plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
@@ -244,16 +246,18 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     assert not {'Yes', 'No', 'Approve', 'Run'} & {b for row in labels for b in row}
 
 
-def test_a_long_reply_folds_behind_more_and_stays_at_five_buttons(held_reply):
+def test_a_long_reply_goes_on_under_the_card_and_stays_at_five_buttons(held_reply):
     m = held_reply
-    # Too long for one card with the rest of it: cut at a paragraph end on the card, whole behind More and attached.
+    # Too long for one card: cut at a paragraph end on the card, the rest word for word in the messages under it.
     long_body = 'Hi Dana,\n\n' + '\n\n'.join(' '.join(['The tracker keeps each vendor as one row with a status column.'] * 6)
                                              for _ in range(12)) + '\n\nBest,\nSam'
     req, _ = ready_request(m, args={**HELD, 'body': long_body})
-    shown, labels, markup, opened = laid_out(m, req)
-    assert labels == [['Send', 'Draft', 'Edit', 'Skip'], ['More']]
+    text, markup, _opened, follow = askcard.render_card('', req.id, 'telegram', req=req, manager=m)
+    labels = [[b['text'] for b in row] for row in markup]
+    assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
     assert sum(len(r) for r in labels) <= readycard.MAX_BUTTONS
-    assert long_body.strip() in telegram.visible(opened)
+    body = telegram.visible(text).split('Subject: Re: Vendor rating\n\n', 1)[1].split('\n…', 1)[0]
+    assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
 
 
 def test_the_ready_card_for_a_code_change(manager):
@@ -270,7 +274,9 @@ def test_the_ready_card_for_a_code_change(manager):
     # Merge was declared, but the held call opens a pull request: Merge is dropped, never invented.
     assert labels == [['Open PR', 'Edit', 'Skip']]
     assert shown.split('\n')[0] == ready['header']
-    assert shown.index('Adds a rating') < shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request')
+    # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button, the
+    # email's reply labelled under the original's place, then the plan.
+    assert shown.index('Draft reply') < shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request')
     assert readycard.options_for(req) == ['open_pr']
 
 
@@ -542,7 +548,7 @@ def _long_result():
     return "\n\n".join(paragraphs)
 
 
-def test_a_long_result_is_cut_at_a_paragraph_and_attached_whole(manager, monkeypatch, tmp_path):
+def test_a_long_result_is_cut_at_a_paragraph_and_goes_on_under_the_card(manager, monkeypatch, tmp_path):
     from inkbox_claude.gate import askcard, hosttools, readycard
     monkeypatch.setenv('BLATBOT_GENERATED_DIR', str(tmp_path))
     words = _long_result()
@@ -555,8 +561,9 @@ def test_a_long_result_is_cut_at_a_paragraph_and_attached_whole(manager, monkeyp
     got, problems = hosttools.result_inputs(result, req)
     assert problems == [] and manager.store.note_prepared_result(req.id, got)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
-    assert manager.send_to_approver.await_count == 1
-    sent = manager.send_to_approver.call_args.args[0]
+    calls = manager.send_to_approver.call_args_list
+    sent = calls[0].args[0]
+    rest = [telegram.visible(c.args[0]) for c in calls[1:]]
     text = telegram.visible(sent)
     # one message: under the channel's cap, with room left for a line under it
     assert telegram._u16(text) <= askcard.CARD_ROOM
@@ -565,14 +572,13 @@ def test_a_long_result_is_cut_at_a_paragraph_and_attached_whole(manager, monkeyp
     assert text.split('\n')[0] == result['header']
     assert 'Part 1. This paragraph' in text and 'Part 15.' not in text
     assert text.index('Part 1.') < text.index('…') < text.index('1. Read the full meeting note')
-    assert readycard.RESULT_FILE in text.split('1. Read the full meeting note')[1]
     # cut at a paragraph end: the last shown paragraph is whole
     shown = text.split('Part 1.', 1)[1].split('…')[0].rstrip()
     assert shown.endswith('in plain words.')
-    # the whole result is in the attached file, as words (no tags)
-    path = readycard.words_dir() / str(req.id) / f'{readycard.RESULT_FILE} (full text).txt'
-    whole = path.read_text()
-    assert 'Part 15.' in whole and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
+    # the rest of the result goes on in the messages right under the card, as words (no tags), never as a file
+    whole = '\n\n'.join(rest)
+    assert rest and 'Part 15.' in whole and 'EUR 100,000' in whole and '<b>' not in whole and '<br>' not in whole
+    assert all(not c.kwargs.get('files') for c in calls) and not list(tmp_path.rglob('*.txt'))
     assert 'need no filing.\nAfter Oct 1 the rule changes.' in whole
 
 
@@ -588,5 +594,5 @@ def test_a_short_result_is_still_shown_whole_with_no_extra_file(manager, monkeyp
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
     text = telegram.visible(manager.send_to_approver.call_args.args[0])
     assert 'Dana runs vendor reviews. Ask about the rating scale.' in text and '<b>' not in text
-    assert '…' not in text and readycard.RESULT_FILE not in text
-    assert not (readycard.words_dir() / str(req.id)).exists()
+    assert '…' not in text and manager.send_to_approver.await_count == 1
+    assert not list(tmp_path.rglob('*.txt'))
