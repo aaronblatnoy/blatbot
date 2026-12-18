@@ -32,6 +32,14 @@ contacts records that gate everything else:
                             chat, minus patient information and credentials, gate/memtopics.py);
   anyone else, or any error the current chat only (fails closed).
 
+What an episode keeps (gate/mempointer.py, the owner's rule of 2026-12-18): the graph learns its facts from the whole
+text of every message, as before, but an episode whose original lives in another system the assistant can read again
+(a stored message row, a mailbox, the owner's chat account, a meeting note) keeps a pointer to it instead of a copy:
+every payload message carries its kind, and a pointer kind its pointer, which the memory service stores as the
+episode's content once the facts are learned. A pointer-kind payload with no valid pointer is dropped with one log line
+(check_payload); a message written with no stored row has nothing to point at and is kept whole. Each fact a search returns carries `sources`: per episode it was learned from, its system, title, time
+and link, so a reader can cite it and open the original (gate/episodes.py, the memory_episodes tool).
+
 A text the owner asked to keep word for word is its own episode (`text-<id>`, gate/savedtexts.py), and it and every
 fact learned from it are read by one rule (brainaccess.text_readable): the owner, and a reader holding a role it is
 shared with now, which the reader's groups carry as role keys (groups_for_grants: a person's roles; chat_role_keys: a
@@ -60,7 +68,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from . import brainaccess, brainoverrides, brainreads
+from . import brainaccess, brainoverrides, brainreads, mempointer
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +77,7 @@ MAX_FACTS = 12
 SHARED_GROUP = _GRAPHITI_GROUP  # the one Graphiti group (GRAPHITI_GROUP, default "blatbot") every chat's messages are written to
 FETCH_FACTOR = 12             # a non-owner search over-fetches, then keeps only facts from readable chats
 MAX_FETCH = 150               # ~1.5 s at 150 on the server, inside RECALL_TIMEOUT
-FACT_KEYS = ("uuid", "name", "fact", "group_id", "valid_at", "invalid_at", "created_at", "expired_at", "episodes")
+FACT_KEYS = ("uuid", "name", "fact", "group_id", "valid_at", "invalid_at", "created_at", "expired_at", "episodes", "sources")
 RECALL_TIMEOUT = 4.0          # seconds a turn will wait for memory before going on without it (owner search spans every group: ~1.3 s cold, seen over 2 s)
 WRITE_TIMEOUT = 20.0
 QUEUE_LIMIT = 5000
@@ -454,13 +462,36 @@ def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Opti
         body = body[:MAX_EPISODE_CHARS] + " [clipped]"
     ts = datetime.fromtimestamp(time.time() if created_at is None else created_at, tz=timezone.utc).isoformat()
     where = f"group chat {group}" if group else f"chat {chat_id}"
-    return {"group_id": SHARED_GROUP, "messages": [{
+    msg = {
         "content": body, "role_type": role_type, "role": role, "timestamp": ts,
         "name": f"msg-{message_id}" if message_id else f"msg-{int(time.time() * 1000)}",
         "source_description": f"{name} conversation, {where}" + (f", over {mode}" if mode else "")
                               + ("; " + " ".join(str(note).split())[:400] if note else "")
                               + "; " + brainaccess.label_text(f"chat:{chat_id}"),
-    }]}
+    }
+    # Who said it, by name only: an unknown sender's stand-in names the chat key (a number), which a pointer never shows.
+    who = "" if role == "system record" or role.startswith("the person in chat ") else role
+    return {"group_id": SHARED_GROUP, "messages": [mempointer.attach(msg, "msg", message_pointer(
+        message_id, created_at=ts, who=who, mode=mode, title=f"group chat {group}" if group else "", text=body))]}
+
+
+def message_pointer(message_id: Any, *, created_at: Any = None, who: str = "", mode: str = "", title: str = "",
+                    text: str = "") -> Optional["mempointer.Pointer"]:
+    """The pointer of a msg episode: the stored message row (the gateway's own `messages` table). None when the
+    message has no row id: then there is nothing to point at and it is kept whole (mempointer.KINDS whole_when)."""
+    if not message_id or len(str(message_id)) >= 12:
+        return None
+    return mempointer.build("messages", ids={"message": str(int(message_id))}, connection=mode, at=created_at,
+                            who=[who] if who else [], title=title,
+                            gist=mempointer.gist_of(text, short=mempointer.SHORT_CHARS))
+
+
+def check_payload(payload: Dict[str, Any]) -> bool:
+    """mempointer.check with one log line on a refusal: a pointer-kind payload without its pointer is dropped."""
+    ok, why = mempointer.check(payload)
+    if not ok:
+        _log_error("write", RuntimeError(f"refused: {why}"))
+    return ok
 
 
 def _drain() -> None:
@@ -530,7 +561,10 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
             _log_error("write", exc)
         return False
     try:
-        _queue.put_nowait(episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note))
+        payload = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note)
+        if not check_payload(payload):
+            return False
+        _queue.put_nowait(payload)
         _ensure_worker()
         return True
     except queue.Full:
@@ -545,6 +579,8 @@ def write_now(payload: Dict[str, Any]) -> bool:
     accepted (accountledger.py moves its cursor only on True). Blocking; never raises. Refuses
     in team brain mode: nothing written here may ever reach the team brain."""
     if _team_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
+        return False
+    if not check_payload(payload):
         return False
     try:
         _post("/messages", payload, WRITE_TIMEOUT)
@@ -650,7 +686,56 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", over
         if rows:
             keep = brainoverrides.decide(f, allowed, keep, rows)
         if keep:
-            out.append({k: f[k] for k in FACT_KEYS if k in f})
+            kept = {k: f[k] for k in FACT_KEYS if k in f}
+            if "sources" in kept:
+                kept["sources"] = [x for x in kept["sources"] or []
+                                   if _source_readable(x, chats, allowed, overrides)]
+            out.append(kept)
+    return out
+
+
+def _source_readable(source: Any, chats: Dict[int, str], allowed: Any, overrides: bool = True) -> bool:
+    """Whether one of a fact's sources (an episode, with its pointer's title and gist) is this reader's to see: the
+    memory rule on that episode alone (as gate/episodes.py allowed decides for a whole episode), and never one that may
+    concern patient information. A fact read through another of its episodes keeps that episode's source only. Any
+    doubt is no."""
+    try:
+        name = str((source or {}).get("episode") or "")
+        if not name:
+            return False
+        from .macfiles import _PHI
+        if _PHI.search(" ".join(str((source or {}).get(k) or "") for k in ("pointer", "title", "gist", "who"))):
+            return False
+        m = re.fullmatch(r"msg-(\d{1,11})", name)
+        chat = chats.get(int(m.group(1))) if m else brainaccess.ledger_chat(name)
+        base = bool(chat) and (group_for(chat) in allowed or ALL_CHATS in allowed)
+        ok = brainaccess.fact_allowed({"episodes": [name]}, {int(m.group(1)): chat} if m and chat else {},
+                                      set(allowed), group_for, base)
+        return brainoverrides.episode_decide(name, set(allowed), ok) if overrides else ok
+    except Exception:  # noqa: BLE001 - fails closed
+        return False
+
+
+def sources_of(fact: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Where one fact was learned, best first: per episode its system, title, time, link and the episode's name
+    (memory_episodes opens it), from the pointer the episode keeps. An episode still kept whole names its system
+    from its kind (gate/mempointer.py KINDS) and nothing more."""
+    out: List[Dict[str, Any]] = []
+    raw = fact.get("sources")
+    if raw is None:
+        raw = [{"episode": n} for n in fact.get("episodes") or []]
+    for x in raw or []:
+        if not isinstance(x, dict) or not x.get("episode"):
+            continue
+        name = str(x["episode"])
+        p = mempointer.parse(x.get("pointer"))
+        if p is not None:
+            out.append(dict(mempointer.public(p), episode=name))
+        else:
+            k = mempointer.kind(name)
+            label = mempointer.system_label(k.system) if k and k.system else ""
+            out.append({"system": label or "Memory", "title": "", "at": "", "link": "", "who": [], "gist": "",
+                        "episode": name})
     return out
 
 
@@ -790,9 +875,11 @@ def entity(entity_id: str, timeout: float = 8.0) -> Dict[str, Any]:
     return node if node.get("group_id") == SHARED_GROUP else {}
 
 
-def render(facts: List[Dict[str, Any]]) -> str:
+def render(facts: List[Dict[str, Any]], *, sources: bool = False) -> str:
     """Facts as plain lines, each with the date it became true and, if it stopped
-    being true, the date it ended, so an old fact is never read as a current one."""
+    being true, the date it ended, so an old fact is never read as a current one, and where it was learned (its
+    first source's system and title). With sources=True (the memory_search tool), every source with its link and the
+    episode memory_episodes opens."""
     lines: List[str] = []
     seen = set()
     for f in facts:
@@ -805,8 +892,30 @@ def render(facts: List[Dict[str, Any]]) -> str:
         tag = f" (since {since})" if since else ""
         if ended:
             tag = f" (true from {since or 'unknown'} until {ended}; no longer current)"
+        found = sources_of(f) if f.get("sources") is not None else []
+        first = next((x for x in found if x["title"] or x["at"]), None)
+        if first and not sources:
+            # Where it was learned, when that episode keeps a pointer: its system and title.
+            tag += f" [from {first['system']}" + (f' "{first["title"]}"' if first["title"] else "") + "]"
         lines.append(f"- {fact}{tag}")
+        if sources:
+            for x in found:
+                where = x["system"] + (f' "{x["title"]}"' if x["title"] else "") + (f", {x['at'][:10]}" if x["at"] else "")
+                lines.append(f"    from {where}" + (f", {x['link']}" if x["link"] else "")
+                             + f" (open it: memory_episodes episode={x['episode']})")
     return "\n".join(lines)
+
+
+def fact_episodes(fact_id: str, timeout: float = 8.0) -> List[str]:
+    """The names of the episodes one fact was learned from (the service's /entity-edge/<id>: Graphiti's own
+    provenance). Raises on any failure; [] when memory is not the graph."""
+    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
+    if not fid or not enabled() or backend() != "graphiti":
+        return []
+    res = _get(f"/entity-edge/{fid}", timeout) or {}
+    if res.get("group_id") not in (None, SHARED_GROUP):
+        return []
+    return [str(n) for n in res.get("episodes") or [] if n]
 
 
 async def recall_facts(query: str, chat_id: str, is_approver: bool, groups: Any = _ALL) -> List[Dict[str, Any]]:

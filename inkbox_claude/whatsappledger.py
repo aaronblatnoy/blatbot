@@ -298,13 +298,19 @@ def episode(conv: Dict[str, Any], title: str, run: List[Dict[str, Any]], chat_id
     body = f"WhatsApp {where}, {day} (times US Eastern):\n" + "\n".join(lines)
     label = f"chat:{chat_id}" if chat_id else "owner"
     first, last = int(run[0]["at"]), int(run[-1]["at"])
-    return {"group_id": graphmem.SHARED_GROUP, "messages": [{
+    # The graph learns from the whole transcript; the episode keeps a pointer to the conversation (its messages are
+    # also the gateway's own stored rows of that chat, which is where the pointer opens).
+    pointer = graphmem.mempointer.build(
+        "whatsapp", connection="line", ids={"conversation": conv_key(conv["id"]), "first": first, "last": last},
+        at=float(run[0]["at"]), who=[str(m.get("sender_name") or "") for m in run if str(m.get("text") or "").strip()],
+        title=where, gist=graphmem.mempointer.gist_of(lines[0].split(": ", 1)[-1]))
+    return {"group_id": graphmem.SHARED_GROUP, "messages": [graphmem.mempointer.attach({
         "content": body, "role_type": "user", "role": f"WhatsApp {where}",
         "timestamp": datetime.fromtimestamp(float(run[0]["at"]), tz=timezone.utc).isoformat(),
         "name": f"wa-{conv_key(conv['id'])}-{first}-{last}",
         "source_description": f"{OWNER_FIRST}'s assistant's WhatsApp line, {where}, {day}; "
                               + graphmem.brainaccess.label_text(label),
-    }]}
+    }, "wa", pointer)]}
 
 
 # --- one sweep -------------------------------------------------------------------------------------

@@ -10,7 +10,12 @@ withheld and are never served; credentials are masked (gate/cleantext.py).
                                           cursor; or fact=<fact id> (the episodes one fact came from);
                                           or meaning=1 with q (the graph's own search)
   GET /console/api/memory/episode         one episode whole (ref), its files, what was learned from it,
-                                          and the episodes just before and after it in its conversation
+                                          and the episodes just before and after it in its conversation. An
+                                          episode that keeps a pointer (gate/mempointer.py) is read from its
+                                          original, through the same reader and access rule as the bot's
+                                          memory tool, and carries `pointer` (system, title, at, link, who,
+                                          gist) and `original` ("opened", or "gone" with `original_why`, its
+                                          words then being the gist); `source` is the pointer as one line
   GET /console/api/memory/brain/facets    the people and chats a search can be narrowed to
   GET /console/api/memory/files           a page of files, newest first: q, person, chat, since, until,
                                           cursor, or episode=<ref>
@@ -29,6 +34,8 @@ FACET_ROWS = 4000
 def _row(ep: Dict[str, Any], index: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """An episode as a list row: who, where, when and one line. The words stay for the opened view."""
     out = {k: ep[k] for k in ("id", "kind", "who", "where", "place", "at", "line", "withheld") if k in ep}
+    if ep.get("pointer"):
+        out["source"] = ep["pointer"].get("system", "")
     if ep.get("kind") == "mail" and ep.get("subject"):
         out["line"] = E.WITHHELD if ep.get("withheld") else ep["subject"]
     if index is not None and not ep.get("withheld"):
@@ -81,6 +88,8 @@ def episode(store: Any, ref: str, query: Optional[Dict[str, str]] = None) -> Opt
     names = E.Names(store)
     out = E.public(ep)
     out.pop("_row", None)
+    if ep.get("_pointer") is not None:
+        out["source"] = E.source_line(ep)
     out["files"] = [E.public_file(f) for f in E.files_of(ep, index, names)]
     out["facts"] = [] if ep.get("withheld") else _fact_names(store, _readable_learned(groups, E.facts_of(ep)))
     from .brainperm import episode_access
