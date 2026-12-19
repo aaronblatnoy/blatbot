@@ -4449,8 +4449,11 @@ class GateSessionManager:
         if is_owner and kind in ("reply", "late_result") and not knowledge.chat_is_group(self.store, target):
             from . import convrecord
             session = self.get(target)
-            record = convrecord.build(session, "")
-            corrected = convrecord.truthful_reply(text, record.requests)
+            # Its own name: `record` is the caller's "write the line down here" flag. Reusing it for the conversation
+            # record made every reply to him whose caller writes its own line (record=False: the floor, a session's
+            # answer) written down a second time here, as a "notice" (2026-12-19: one floor line, two rows).
+            conversation = convrecord.build(session, "")
+            corrected = convrecord.truthful_reply(text, conversation.requests)
             fallback = meta.get("_fallback")
             if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
                 meta["_fallback"] = {**fallback, "text": corrected}
@@ -7175,7 +7178,17 @@ class GateSessionManager:
     @results.recorded
     @_ownerroute.about_request          # its result and failure go where the request lives (ownerroute)
     async def perform_confirmed(self, req: Request) -> None:
-        """The owner said yes: run exactly the stored call, then finish the request."""
+        """The owner said yes: run exactly the stored call, then finish the request. Whatever way it ends, the floor
+        under the message of his that approved it hears the end (dmfloor.after_held_call): when nothing was said to
+        him about it since, the outcome is said then, so "I'll come back to you" is never the last word."""
+        from . import dmfloor
+        dmfloor.carrying(req.id)
+        try:
+            await self._perform_confirmed(req)
+        finally:
+            await dmfloor.after_held_call(self, req.id)
+
+    async def _perform_confirmed(self, req: Request) -> None:
         c = (req.status or {}).get("confirm") or {}
         if runguard.is_cancelled(req.id):
             logger.info(f"[gate] #%s was stopped by {_OWNER_FIRST}; not performing its held call", req.id)
@@ -7282,6 +7295,12 @@ class GateSessionManager:
         keep_open = bool(req.schedule_id or (parent and parent.state in ("pending", "approved", "running")))
         self.task_note(req, "done" if ok else "failed", f"{req.summary} -> {result}",
                        state="open" if keep_open else ("done" if ok else "failed"))
+        # An approved write that failed is said to him now, once, in the chat it concerns, with its next step as
+        # buttons (gate/failedwrite.py); never only as an edit of a card he may not be looking at.
+        from . import failedwrite
+        told = False
+        if not ok and c and not failedwrite.owns_its_failure(req, c, agent=agent):
+            told = await failedwrite.say(self, req, c, status)
         if (req.status or {}).get("goal_event"):
             # A step of a goal: its goal owns what happens next and what he hears (gate/goalwork.py).
             from . import goalwork
@@ -7336,7 +7355,13 @@ class GateSessionManager:
             from . import goalbeat
             line = await goalbeat.after_yes(self, req, status, ok,
                                             result or ("Merged." if ok else "The merge did not go through."))
-            await self.card_outcome(req.id, line, text_if_no_card=line)
+            if told:
+                line = failedwrite.header(c) + "."      # the card says it plainly; the message under it says why
+            await self.card_outcome(req.id, line, text_if_no_card="" if told else line)
+            if ok and (req.status or {}).get(codework.UPDATED_KEY):
+                # Merged after the branch was brought up to date: his press was on the failure message, not on
+                # this card, so the outcome is said where he is.
+                await self.send_to_approver(line, kind="reply", exact=True, about=req)
             if ok and not self._asked_by_owner(req):
                 await self.get(req.chat_id).notify_after_request(
                     f"Task #{req.id} done: {req.summary}\nResult:\n{result}", inbound_id=req.inbound_id)
@@ -7360,7 +7385,7 @@ class GateSessionManager:
             line = await goalbeat.after_yes(self, req, status, ok, line if ok else "The approved action could not finish.")
             # Sent under an always rule: its notice already showed him what went out; only a failure is said.
             quiet = ok and bool((req.status or {}).get("sent_under_rule"))
-            await self.card_outcome(req.id, line, text_if_no_card="" if quiet else line)
+            await self.card_outcome(req.id, line, text_if_no_card="" if (quiet or told) else line)
             await self.family_moved(req, ok, "could not finish")
             return
         if c:
@@ -7373,6 +7398,8 @@ class GateSessionManager:
             return
         if await self.schedules.finished(req, status):
             return
+        if told:
+            return      # its failure was said already (failedwrite.say): once
         session = self.get(req.chat_id)
         note = f"Task #{req.id} {'done' if ok else 'failed'}: {req.summary}\nResult:\n{result}"
         # A confirmed single call has no run prose to send (its result is the tool's own

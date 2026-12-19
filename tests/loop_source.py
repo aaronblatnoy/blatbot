@@ -23,7 +23,7 @@ WRITES = {'insert_inbox_event', 'submit', 'enqueue_timer_event', 'enqueue_goal_e
 # What carries out an answer to a request's card. Reached for a card answer only from that answer's own inbox
 # event (gate/cardanswer.py), never from a press handler or the console's route.
 CARRY = {'decide_request', 'perform_confirmed', 'make_draft', 'always', 'add', 'decide', 'edit', 'execute', '_act',
-         'rerun_on_default', 'retry', 'run_one', 'drop_one', 'release', 'drop'}
+         'rerun_on_default', 'retry', 'update_and_merge', 'skip_update', 'run_one', 'drop_one', 'release', 'drop'}
 CARRY_OWNERS = {'manager', 'self', 'm', 'referent', 'ownaccess', 'alwaysrules', 'suggestions', '_sg', 'goals',
                 '_suggestions', '_goals', 'agentmodel', 'codework', 'limithold'}
 # These functions are transport implementations or drain already claimed rows.

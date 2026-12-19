@@ -513,12 +513,32 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
                                        buttons=retry_buttons(req_id, code))
         return
     summary = " ".join((result.summary or "").split()).rstrip(".")
+    then = (fresh.status or {}).get(UPDATE_KEY) or {}
+    if then and str(then.get("pr") or "") != str(result.pr_url or ""):
+        # Not the pull request his press was about: never merged on that press; it gets its own card below.
+        logger.warning("[code] #%s the updated branch is on another PR (%s); asking again", req_id, result.pr_url)
+        then = {}
+        fresh = manager.store.get_request(req_id) or fresh
+        manager.store.set_state(req_id, fresh.state, status={k: v for k, v in (fresh.status or {}).items()
+                                                             if k != UPDATE_KEY})
+        fresh = manager.store.get_request(req_id) or fresh
+    if then and not summary:
+        summary = str(then.get("summary") or "")        # the merge he approved, as its card named it
     status = {**(fresh.status or {}),
               "code": {"repo": slug, "change": change, "pr": result.pr_url, "branch": result.branch or branch,
                        "summary": summary, "state": "ready", "tmux": result.session or session},
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
                                    **({"deploy": result.deploy} if result.deploy else {})}}}
+    if then:
+        # The branch is up to date with the default branch: his press of Update and merge approved exactly this
+        # merge, so it is carried out now, once, through the same path as any approved held call; no second card.
+        status.pop(UPDATE_KEY, None)
+        status[UPDATED_KEY] = True
+        manager.store.set_state(req_id, "approved", status=status)
+        manager.task_note(fresh, "approved", f"Brought the branch up to date in {slug}; merging it as approved")
+        await manager.perform_confirmed(manager.store.get_request(req_id) or fresh)
+        return
     manager.store.set_state(req_id, "pending", status=status)
     fresh = manager.store.get_request(req_id) or fresh
     from . import proof
@@ -548,6 +568,16 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
 
 
 RETRY_DATA = "code:{}:retry"
+# The buttons under an approved merge the code host refused because the branch conflicts (gate/failedwrite.py).
+UPDATE_DATA = "code:{}:update"
+SKIP_DATA = "code:{}:skip"
+UPDATE_KEY = "merge_after_update"    # on the request while a session brings its branch up to date: merge when done
+UPDATED_KEY = "merged_after_update"  # on the request once that merge is being carried out
+UPDATE_NOTE = ("The pull request cannot be merged: this branch conflicts with the default branch. Bring the branch "
+               "up to date: fetch, merge the default branch from origin into this branch, resolve every conflict so "
+               "both the change in this PR and what is now on the default branch keep working, build and run the "
+               "repo's checks, commit the merge and push to this same branch. Change nothing beyond what resolving "
+               "the conflicts needs. Do not open a new PR and do not merge.")
 
 
 def retry_buttons(req_id: int, code: Dict[str, Any]) -> list:
@@ -586,6 +616,69 @@ def retry(manager: Any, req: Any, windowed: bool = True) -> bool:
            **({"kept": kept, "kept_path": kept_path} if kept else {}))
     logger.info("[code] #%s trying the change in %s again (tmux %s%s)", req.id, code["repo"], session,
                 f", from the kept branch {kept}" if kept else "")
+    return True
+
+
+def can_update(req: Any) -> bool:
+    """An approved merge of `req` was refused for a conflict, said to him with Update and merge (gate/failedwrite.py),
+    and nothing has moved it on since: no session is working on it and it was not skipped."""
+    from . import failedwrite, ignoretask
+    if req is None or getattr(req, "state", "") != "failed" or busy(req.id):
+        return False
+    status = req.status or {}
+    call = status.get(failedwrite.CALL) or status.get("confirm") or {}
+    args = call.get("args") or {}
+    return (call.get("tool") == MERGE_TOOL and bool(status.get(failedwrite.CONFLICT))
+            and not status.get(ignoretask.MARK) and not status.get(UPDATE_KEY)
+            and bool(re.match(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$", str(args.get("pr") or "")))
+            and "/" in str(args.get("repo") or "") and not patient_repo(str(args.get("repo") or "")))
+
+
+async def update_and_merge(manager: Any, req: Any) -> bool:
+    """Update and merge, pressed under a merge refused for a conflict (an answer event, gate/cardanswer.py): a code
+    session brings the PR's own branch up to date with the default branch and resolves the conflicts (the revision
+    path, devwork's open-PR branch), and when it is done the merge is carried out (run_change), his press being the
+    approval of exactly that. False when there is nothing it could still start."""
+    if not can_update(req):
+        return False
+    from . import failedwrite, ignoretask
+    code = (req.status or {}).get("code") or {}
+    args = ((req.status or {}).get(failedwrite.CALL) or (req.status or {}).get("confirm") or {}).get("args") or {}
+    slug = str(args.get("repo") or code.get("repo") or "")
+    branch = str(code.get("branch") or "")
+    if not branch:
+        _, out = await _gh(["pr", "view", str(args.get("pr") or ""), "--json", "headRefName", "--jq", ".headRefName"])
+        branch = (out or "").strip()
+    if not branch:
+        logger.warning("[code] #%s the PR's branch could not be found to bring it up to date", req.id)
+        return False
+    status = dict(req.status or {})
+    for key in ("confirm", failedwrite.KEY, failedwrite.CONFLICT, failedwrite.CALL, UPDATED_KEY):
+        status.pop(key, None)
+    status[UPDATE_KEY] = {"pr": str(args.get("pr") or ""), "summary": str(args.get("summary") or ""), "at": time.time()}
+    status[ignoretask.APPROVAL] = ignoretask.approval_of(req, _OWNER_FIRST, "telegram card")
+    status["code"] = {**code, "repo": slug, "branch": branch, "state": "revising"}
+    manager.store.set_state(req.id, "approved", status=status)
+    manager.task_note(req, "approved", f"{_OWNER_FIRST} asked to bring the branch up to date and merge it")
+    from . import agentmux
+    session = agentmux.reserve("code", req.id)
+    launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch,
+           note=UPDATE_NOTE, session=session)
+    logger.info("[code] #%s bringing %s up to date in %s, then merging (tmux %s)", req.id, branch, slug, session)
+    from . import ownerroute
+    await manager.send_to_approver(f"Bringing the branch up to date in {slug}; it merges when that is done.\n"
+                                   f"tmux attach -t {session}", about=req,
+                                   unprompted=ownerroute.unprompted(manager, req))
+    return True
+
+
+def skip_update(manager: Any, req: Any) -> bool:
+    """Skip, pressed under a merge refused for a conflict: nothing more is done; the task is closed as one he asked to
+    ignore (ignoretask.record), and the buttons go."""
+    if not can_update(req):
+        return False
+    from . import ignoretask
+    ignoretask.record(manager, req, actor=_OWNER_FIRST, source="telegram card")
     return True
 
 
