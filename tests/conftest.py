@@ -228,3 +228,38 @@ def _no_real_model_calls(monkeypatch, request):
     async def _unavailable(system, prompt):
         raise RuntimeError("no model in tests")
     monkeypatch.setattr(prepare, "ask_model", _unavailable)
+
+
+# Long-term memory decides a fact's readers from the chats its items were said in, each confirmed from the item itself
+# (inkbox_claude/gate/memorigin.py), never from a row number. The older memory access tests build their facts by hand
+# as bare names (msg-<n>) with no graph behind them, and say where each was said with a number -> chat map registered
+# through graphmem.set_chat_lookup: in those tests that pair stands for the item's confirmed origin, and they test who
+# may read what given it. This bridge hands them exactly that through the rule's one seam (memorigin.set_resolver), so
+# their assertions run unchanged; with no map registered the rule itself runs. tests/test_fact_origin.py tests the
+# origin rule itself, with no bridge. Nothing in the gateway can register a number -> chat map.
+def _memory_origin_bridge():
+    from inkbox_claude.gate import graphmem, memorigin
+
+    cache: Dict[int, str] = {}
+    state: Dict[str, Any] = {"fn": None}
+
+    def resolver(facts, timeout=None):
+        numbers = sorted({int(n[4:]) for f in facts for n in memorigin._names(f)})
+        missing = [i for i in numbers if i not in cache]
+        if missing:
+            got = state["fn"](missing) or {}
+            cache.update({i: str(got[i]) for i in missing if got.get(i)})
+        return [[memorigin.Origin(name=n, chat=cache.get(int(n[4:])), row=int(n[4:]) if cache.get(int(n[4:])) else None,
+                                  how="stated by the test")
+                 for n in dict.fromkeys(memorigin._names(f))] for f in facts]
+
+    def set_chat_lookup(fn):
+        state["fn"] = fn
+        cache.clear()
+        memorigin.set_resolver(resolver if fn is not None else None)
+
+    graphmem.set_chat_lookup = set_chat_lookup
+    graphmem._chat_cache = cache
+
+
+_memory_origin_bridge()

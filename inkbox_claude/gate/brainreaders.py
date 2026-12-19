@@ -152,8 +152,13 @@ def who_reads_episode(store: Any, ep: Dict[str, Any], overrides: bool = True) ->
 def episode_label(ep: Dict[str, Any]) -> Dict[str, Any]:
     """One episode's access mark, as graphmem.fact_label reads a fact learned from it alone."""
     name = str(ep.get("graph") or "")
-    if ep.get("kind") == "meeting" or not name:
+    if ep.get("kind") in ("meeting", "item") or not name:
         return {"mark": "owner", "teams": [], "chats": []}
+    if ep.get("kind") == "message":
+        # A stored row read as itself: its own chat (an item whose chat is not confirmed is kind "item" above).
+        from . import memorigin
+        chat = str(ep.get("_chat") or "")
+        return graphmem.fact_label({"episodes": [name]}, origins=[memorigin.Origin(name=name, chat=chat or None)])
     return graphmem.fact_label({"episodes": [name]})
 
 

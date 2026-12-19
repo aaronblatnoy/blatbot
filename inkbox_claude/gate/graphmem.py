@@ -12,12 +12,19 @@ exactly as it did before this module existed.
 
 One shared graph: every message from every chat is written to the same Graphiti group
 (SHARED_GROUP), so a person or thing is one node however many chats it came up in. The chat
-a message came from stays on its episode: the episode is named `msg-<message id>` (the
-stored message row, whose chat_id says where it was said) and its source description names
-the chat too.
+a message came from stays on its episode (an item): the item is named `msg-<message id>` after
+the stored message row, its source description names the chat, and its pointer (gate/mempointer.py)
+carries digests of the chat and of the words.
 
 Who may read what is decided per fact, by provenance: a fact is shown to a reader only if at
-least one of the messages it was learned from was said in a chat that reader may read.
+least one of the messages it was learned from was said in a chat that reader may read. Which
+chat an item was said in is established from the item itself and confirmed (gate/memorigin.py),
+never from the row that has its number now: the store's row numbers began again from 1 when it
+moved to a new database, so an old item can share its name with a newer, unrelated row. An item
+whose chat cannot be confirmed counts as no chat: a fact whose only sources are such items is
+shown only to the owner in his own private chats (never in a group, never to another person,
+whatever they hold), and a fact with at least one confirmed source a reader may read is shown as
+before. The graph or the store not answering in time leaves the items unconfirmed.
 readable_groups() decides those chats (as group_for() keys) from the same people, roles and
 contacts records that gate everything else:
 
@@ -52,10 +59,11 @@ fact learned from it are read by one rule (brainaccess.text_readable): the owner
 shared with now, which the reader's groups carry as role keys (groups_for_grants: a person's roles; chat_role_keys: a
 group chat's bound roles). No `memory:` grant opens one.
 
-search() asks the shared group for more facts than it needs, maps each fact's episodes to
-message ids and those to chats (Store.message_chats, registered through set_chat_lookup),
-and keeps only facts with a supporting message from a readable chat. A fact with no
-resolvable episode, or any error on the way, gives a non-owner reader nothing. Only edge
+search() asks the shared group for more facts than it needs, works out the confirmed chat of
+each fact's chat-message items (memorigin.of_facts: the items its sources name, at most one POST /episodes/by-uuid to the
+memory service over HTTP for those not already known, one store read; no process is started; inside the
+recall's time budget), and keeps only facts with a supporting item from a readable chat. A fact
+with no confirmed episode, or any error on the way, gives a non-owner reader nothing. Only edge
 facts ever reach a reader; entity summaries, which now blend what several chats said, are
 never returned by the search and are stripped from anything a non-owner gets.
 """
@@ -909,48 +917,24 @@ def retired_ids() -> frozenset:
     return _retired_cache["ids"]
 
 
-_chat_lookup: Optional[Callable[[List[int]], Dict[int, str]]] = None
-_chat_cache: Dict[int, str] = {}
-CHAT_CACHE_LIMIT = 50000
+ORIGIN_TIMEOUT = 3.0          # seconds readable_by waits for the items' origins when its caller gives no budget
 
 
-def set_chat_lookup(fn: Optional[Callable[[List[int]], Dict[int, str]]]) -> None:
-    """How message ids map to the chat they were said in (the store registers
-    Store.message_chats). Without one, a non-owner search returns nothing."""
-    global _chat_lookup
-    _chat_lookup = fn
-    _chat_cache.clear()
-
-
-def _episode_ids(fact: Dict[str, Any]) -> List[int]:
-    return message_ids([fact])
-
-
-def _chats_of(ids: List[int]) -> Dict[int, str]:
-    """Message id -> chat id, for the ids that resolve. Raises when there is no lookup."""
-    out = {i: _chat_cache[i] for i in ids if i in _chat_cache}
-    missing = [i for i in ids if i not in out]
-    if missing:
-        if _chat_lookup is None:
-            raise RuntimeError("no message-to-chat lookup registered")
-        got = _chat_lookup(missing) or {}
-        found = {i: str(got[i]) for i in missing if got.get(i)}
-        out.update(found)
-        if len(_chat_cache) + len(found) > CHAT_CACHE_LIMIT:
-            _chat_cache.clear()
-        _chat_cache.update(found)   # a message never moves chats, so this never goes stale
-    return out
-
-
-def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", overrides: bool = True) -> List[Dict[str, Any]]:
+def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", overrides: bool = True,
+                timeout: Optional[float] = None) -> List[Dict[str, Any]]:
     """The facts at least one of whose supporting messages was said in a chat whose
     group_for() key is in `allowed`, plus, when `allowed` carries a subject key
     (memtopics.key), the facts that pass that subject's rule wherever they were learned
     (memtopics.readable_on_subject: on the subject, not patient information, not credentials,
     and not asked for by a question fishing for either). Each kept fact is cut down to the
     edge's own fields. The owner's overrides then narrow it (gate/brainoverrides.py); overrides=False
-    answers with the default rule alone, which only the console asks for: who an override may keep."""
-    from . import memtopics
+    answers with the default rule alone, which only the console asks for: who an override may keep.
+
+    A message's chat is its item's confirmed origin (gate/memorigin.py), worked out within `timeout` seconds: a
+    fact whose only sources are items whose chat is not confirmed is never kept here, whatever `allowed` holds (it
+    is the owner's alone, and the owner's own recall never comes here). Origins that cannot be worked out at all
+    raise (the caller gives this reader nothing), unless a subject key lets the subject rule go on without them."""
+    from . import memorigin, memtopics
     allowed = set(allowed or [])
     if not allowed:
         return []
@@ -958,53 +942,88 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", over
     subjects = [] if team_reader else memtopics.subjects_in(allowed)
     facts = [f for f in facts if f.get("group_id") == SHARED_GROUP]
     try:
-        chats = _chats_of(sorted({i for f in facts for i in _episode_ids(f)}))
-    except Exception:
+        origins = memorigin.of_facts(facts, ORIGIN_TIMEOUT if timeout is None else timeout)
+    except memorigin.Unresolved:
         if not subjects:
             raise
-        chats = {}   # no provenance: only the subject rule can admit a fact
+        origins = [[memorigin.Origin(name=n, how="unresolved") for n in dict.fromkeys(memorigin._names(f))]
+                   for f in facts]   # no provenance: only the subject rule can admit a fact, never one of these
     # The owner's own overrides (gate/brainoverrides.py) are read before anything is kept: a failure to
     # read them raises, and the caller gives this reader nothing.
     rows = brainoverrides.all_overrides() if overrides else {}
     # Every fact then passes the access labels of all its episodes (gate/brainaccess.py): a team
     # member reads only the team's episodes, and nobody else reads any of them.
     out = []
-    for f in facts:
+    for f, items in zip(facts, origins):
+        if memorigin.origin_unknown(f, items):
+            continue        # its only sources are items whose chat is not confirmed: the owner's alone
         keep = brainaccess.fact_allowed(
-            f, chats, allowed, group_for,
-            any(i in chats and (group_for(chats[i]) in allowed or ALL_CHATS in allowed)
-                for i in _episode_ids(f))
+            f, {}, allowed, group_for,
+            any(o.chat and (group_for(o.chat) in allowed or ALL_CHATS in allowed) for o in items)
             or any(c and (group_for(c) in allowed or ALL_CHATS in allowed) for c in _ledger_chats(f))
-            or memtopics.readable_on_subject(f, subjects, query))
+            or memtopics.readable_on_subject(f, subjects, query), origins=items)
         if rows:
             keep = brainoverrides.decide(f, allowed, keep, rows)
         if keep:
             kept = {k: f[k] for k in FACT_KEYS if k in f}
             if "sources" in kept:
-                kept["sources"] = [x for x in kept["sources"] or []
-                                   if _source_readable(x, chats, allowed, overrides)]
+                kept["sources"] = [_with_item(x) for x in kept["sources"] or []
+                                   if _source_readable(x, items, allowed, overrides)]
             out.append(kept)
     return out
 
 
-def _source_readable(source: Any, chats: Dict[int, str], allowed: Any, overrides: bool = True) -> bool:
+# What a reader is given of one source: never its source description, which names the chat by its key.
+SOURCE_KEYS = ("episode", "pointer", "title", "gist", "who", "item", "uuid", "valid_at", "group_id")
+
+
+def with_item_handles(facts: List[Dict[str, Any]], timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+    """The owner's facts with each chat-message source's own handle (memorigin.item_ref, from the item id its source
+    carries), so memory_episodes opens that item and not another one with its name. Reads nothing; never raises."""
+    return [dict(f, sources=[_with_item(x) for x in f["sources"]]) if isinstance(f.get("sources"), list) else f
+            for f in facts]
+
+
+def _with_item(source: Any) -> Any:
+    """A source cut to what a reader is given (SOURCE_KEYS), with the handle that opens its item when it carries the
+    item's own id."""
+    if not isinstance(source, dict):
+        return source
+    from . import memorigin
+    out = {k: source[k] for k in SOURCE_KEYS if k in source}
+    if memorigin.is_item(source.get("episode")) and str(source.get("uuid") or ""):
+        out["item"] = memorigin.item_ref(memorigin.Origin(name=str(source["episode"]), id=str(source["uuid"])))
+    return out
+
+
+def _source_readable(source: Any, items: List[Any], allowed: Any, overrides: bool = True) -> bool:
     """Whether one of a fact's sources (an episode, with its pointer's title and gist) is this reader's to see: the
     memory rule on that episode alone (as gate/episodes.py allowed decides for a whole episode), and never one that may
-    concern patient information. A fact read through another of its episodes keeps that episode's source only. Any
-    doubt is no."""
+    concern patient information. A fact read through another of its episodes keeps that episode's source only. A
+    source named like a chat-message item stands for every item of the fact with that name (gate/memorigin.py): each
+    must be confirmed and readable. Any doubt is no."""
     try:
+        from . import memorigin
         name = str((source or {}).get("episode") or "")
         if not name:
             return False
         from .macfiles import _PHI
         if _PHI.search(" ".join(str((source or {}).get(k) or "") for k in ("pointer", "title", "gist", "who"))):
             return False
-        m = re.fullmatch(r"msg-(\d{1,11})", name)
-        chat = chats.get(int(m.group(1))) if m else brainaccess.ledger_chat(name)
-        base = bool(chat) and (group_for(chat) in allowed or ALL_CHATS in allowed)
-        ok = brainaccess.fact_allowed({"episodes": [name]}, {int(m.group(1)): chat} if m and chat else {},
-                                      set(allowed), group_for, base)
-        return brainoverrides.episode_decide(name, set(allowed), ok) if overrides else ok
+        allowed = set(allowed)
+        if memorigin.is_item(name):
+            uid = str((source or {}).get("uuid") or "")
+            mine = [o for o in items if (o.id == uid if uid else o.name == name)]
+            if not mine or not all(o.chat for o in mine):
+                return False
+            ok = all(brainaccess.fact_allowed({"episodes": []}, {}, allowed, group_for,
+                                              group_for(o.chat) in allowed or ALL_CHATS in allowed, origins=[o])
+                     for o in mine)
+        else:
+            chat = brainaccess.ledger_chat(name)
+            base = bool(chat) and (group_for(chat) in allowed or ALL_CHATS in allowed)
+            ok = brainaccess.fact_allowed({"episodes": [name]}, {}, allowed, group_for, base)
+        return brainoverrides.episode_decide(name, allowed, ok) if overrides else ok
     except Exception:  # noqa: BLE001 - fails closed
         return False
 
@@ -1023,32 +1042,40 @@ def sources_of(fact: Dict[str, Any]) -> List[Dict[str, Any]]:
         name = str(x["episode"])
         p = mempointer.parse(x.get("pointer"))
         if p is not None:
-            out.append(dict(mempointer.public(p), episode=name))
+            one = dict(mempointer.public(p), episode=name)
         else:
             k = mempointer.kind(name)
             label = mempointer.system_label(k.system) if k and k.system else ""
-            out.append({"system": label or "Memory", "title": "", "at": "", "link": "", "who": [], "gist": "",
-                        "episode": name})
+            one = {"system": label or "Memory", "title": "", "at": "", "link": "", "who": [], "gist": "",
+                   "episode": name}
+        if x.get("item"):
+            one["item"] = str(x["item"])      # the item's own handle (gate/memorigin.py): a name can stand for several
+        out.append(one)
     return out
 
 
-def fact_label(fact: Dict[str, Any]) -> Dict[str, Any]:
+def fact_label(fact: Dict[str, Any], origins: Optional[List[Any]] = None) -> Dict[str, Any]:
     """One fact's access mark, from its episodes' access labels (brainaccess.classify, the labels
     readable_by checks): "owner" when any episode is owner only (a ledger with no team, a Claude
-    session, a message whose chat is unknown, anything else) or the lookup fails, "team" when any is a
-    team's, else "chat". With the teams and chats named. Read-only; never raises."""
+    session, a message whose chat is not confirmed (gate/memorigin.py), anything else) or the lookup
+    fails, "team" when any is a team's, else "chat". With the teams and chats named. `origins`: the
+    fact's chat-message items when the caller already knows them (a stored row read as itself), else
+    they are worked out. Read-only; never raises."""
+    from . import memorigin
     names = [str(n) for n in fact.get("episodes") or []]
     try:
-        chats = _chats_of(_episode_ids(fact))
+        items = memorigin.of_facts([fact], ORIGIN_TIMEOUT)[0] if origins is None else list(origins)
     except Exception:  # noqa: BLE001 - unknown provenance reads as the owner's alone
         return {"mark": "owner", "teams": [], "chats": []}
     teams: List[str] = []
     seen: List[str] = []
-    owner = not names
-    for n in names:
-        m = re.fullmatch(r"msg-(\d{1,11})", n)
+    owner = not names and not items
+    pairs = [(n, None) for n in names if not memorigin.is_item(n)] + [(o.name, o) for o in items]
+    for n, o in pairs:
         try:
-            kind, team, detail = brainaccess.classify(n, chats.get(int(m.group(1))) if m else None)
+            kind, team, detail = brainaccess.classify(n, (o.chat or None) if o is not None else None)
+            if o is not None and not o.chat and o.hint:
+                team = brainaccess.classify(n, o.hint)[1]
         except Exception:  # noqa: BLE001
             owner = True
             continue
@@ -1102,6 +1129,7 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
         when = _as_of(as_of)
         if when:
             body["as_of"] = when
+        started = time.monotonic()
         res = _post("/search", body, timeout)
         facts = [f for f in ((res or {}).get("facts") or [])
                  if isinstance(f, dict) and str(f.get("fact") or "").strip()]
@@ -1122,7 +1150,7 @@ def search(query: str, chat_id: str, is_approver: bool, max_facts: int = MAX_FAC
             return facts
         # Provenance check: the search covers every chat, so each fact is kept only when a
         # message it was learned from was said in a chat this reader may read.
-        kept = readable_by(facts, groups, q)[:max_facts]
+        kept = readable_by(facts, groups, q, timeout=max(0.0, timeout - (time.monotonic() - started)))[:max_facts]
         brainreads.record(chat_id, False, [f.get("uuid") for f in kept])
         return kept
     except Exception as exc:  # noqa: BLE001 - fails closed: no facts
@@ -1195,20 +1223,26 @@ def render(facts: List[Dict[str, Any]], *, sources: bool = False) -> str:
             for x in found:
                 where = x["system"] + (f' "{x["title"]}"' if x["title"] else "") + (f", {x['at'][:10]}" if x["at"] else "")
                 lines.append(f"    from {where}" + (f", {x['link']}" if x["link"] else "")
-                             + f" (open it: memory_episodes episode={x['episode']})")
+                             + f" (open it: memory_episodes episode={x.get('item') or x['episode']})")
     return "\n".join(lines)
+
+
+def fact_edge(fact_id: str, timeout: float = 8.0) -> Dict[str, Any]:
+    """One fact as the memory service keeps it (GET /entity-edge/<id>: its episodes' names and its sources, each
+    source with its item's own id), over HTTP. Raises on any failure; {} when memory is not the graph."""
+    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
+    if not fid or not enabled() or backend() != "graphiti":
+        return {}
+    res = _get(f"/entity-edge/{fid}", timeout) or {}
+    if not isinstance(res, dict) or res.get("group_id") not in (None, SHARED_GROUP):
+        return {}
+    return res
 
 
 def fact_episodes(fact_id: str, timeout: float = 8.0) -> List[str]:
     """The names of the episodes one fact was learned from (the service's /entity-edge/<id>: Graphiti's own
     provenance). Raises on any failure; [] when memory is not the graph."""
-    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
-    if not fid or not enabled() or backend() != "graphiti":
-        return []
-    res = _get(f"/entity-edge/{fid}", timeout) or {}
-    if res.get("group_id") not in (None, SHARED_GROUP):
-        return []
-    return [str(n) for n in res.get("episodes") or [] if n]
+    return [str(n) for n in fact_edge(fact_id, timeout).get("episodes") or [] if n]
 
 
 async def recall_facts(query: str, chat_id: str, is_approver: bool, groups: Any = _ALL) -> List[Dict[str, Any]]:

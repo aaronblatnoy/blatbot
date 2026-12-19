@@ -88,7 +88,7 @@ def episode(store: Any, ref: str, query: Optional[Dict[str, str]] = None) -> Opt
     names = E.Names(store)
     out = E.public(ep)
     out.pop("_row", None)
-    if ep.get("_pointer") is not None:
+    if ep.get("_pointer") is not None or ep.get("kind") == "item":
         out["source"] = E.source_line(ep)
     out["files"] = [E.public_file(f) for f in E.files_of(ep, index, names)]
     out["facts"] = [] if ep.get("withheld") else _fact_names(store, _readable_learned(groups, E.facts_of(ep)))

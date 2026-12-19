@@ -1794,6 +1794,8 @@ def memory_search(args: Dict[str, Any], groups: Optional[List[str]] = []) -> str
         n = 15
     facts = graphmem.search(query, "", False, max_facts=n, timeout=10.0, groups=groups,
                             as_of=str(args.get("as_of") or "")[:40])
+    if groups is None:
+        facts = graphmem.with_item_handles(facts)      # a name can stand for several items: each source's own handle
     text = graphmem.render(facts, sources=True)
     from . import memtopics
     subjects = memtopics.subjects_in(groups) if groups is not None else []
