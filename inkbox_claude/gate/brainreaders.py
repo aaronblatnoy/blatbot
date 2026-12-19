@@ -116,10 +116,40 @@ def clear_cache() -> None:
 PLURAL = {"person": "people", "role": "roles", "team": "teams", "chat": "chats"}
 
 
-def who_reads_facts(store: Any, facts: List[Dict[str, Any]], overrides: bool = True) -> Dict[str, Dict[str, List[str]]]:
+def prepare(facts: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, List[Any]]]]:
+    """One page of facts made ready for the read rule, once for every reader it is checked for: the facts read from the
+    graph store given the memory service's own sources (memorigin.with_sources: one POST /entity-edges/by-uuid per 200
+    facts that name a chat-message item, none when no fact does), then their items' origins worked out once
+    (memorigin.of_facts: at most one POST /episodes/by-uuid per 200 items not already known). (facts, fact uuid ->
+    origins), the origins None when they could not be worked out (then each reader's check works them out itself and
+    fails closed as always). The route absent, slow or failing leaves a fact as it was: no item ids, owner only.
+    Never raises; never starts a process."""
+    from . import memorigin
+    try:
+        facts, _how = memorigin.with_sources(facts)
+    except Exception as exc:  # noqa: BLE001 - the facts as they were: their items stay unconfirmed
+        graphmem._log_error("fact sources", exc)
+        facts = [dict(f) for f in facts]
+    shared = [f for f in facts if f.get("uuid") and f.get("group_id") == graphmem.SHARED_GROUP]
+    try:
+        got = memorigin.of_facts(shared, graphmem.ORIGIN_TIMEOUT)
+    except Exception:  # noqa: BLE001 - not worked out: each check fails closed on its own
+        return facts, None
+    return facts, {str(f["uuid"]): o for f, o in zip(shared, got)}
+
+
+def label_of(fact: Dict[str, Any], origins: Optional[Dict[str, List[Any]]] = None) -> Dict[str, Any]:
+    """graphmem.fact_label with the origins prepare() worked out for it, when it has them."""
+    mine = (origins or {}).get(str(fact.get("uuid") or "")) if origins is not None else None
+    return graphmem.fact_label(fact, origins=mine) if mine is not None else graphmem.fact_label(fact)
+
+
+def who_reads_facts(store: Any, facts: List[Dict[str, Any]], overrides: bool = True,
+                    origins: Optional[Dict[str, List[Any]]] = None) -> Dict[str, Dict[str, List[str]]]:
     """fact uuid -> {"people": [...], "roles": [...], "teams": [...], "chats": [...]} (ids): every reader
     graphmem.readable_by keeps the fact for. The owner is not listed (he reads everything). overrides=False:
-    the readers of the default rule alone, the most an override on the fact may keep (overrides only narrow)."""
+    the readers of the default rule alone, the most an override on the fact may keep (overrides only narrow).
+    `origins`: prepare()'s, so the facts' origins are asked for once and not once per reader."""
     facts = [f for f in facts if f.get("uuid")]
     out: Dict[str, Dict[str, List[str]]] = {str(f["uuid"]): {v: [] for v in PLURAL.values()} for f in facts}
     if not facts:
@@ -128,7 +158,8 @@ def who_reads_facts(store: Any, facts: List[Dict[str, Any]], overrides: bool = T
         if groups is not None and not groups:
             continue
         try:
-            kept = facts if groups is None else graphmem.readable_by(facts, groups, overrides=overrides)
+            kept = facts if groups is None else graphmem.readable_by(facts, groups, overrides=overrides,
+                                                                     origins=origins)
         except Exception as exc:  # noqa: BLE001 - this reader reads nothing
             graphmem._log_error("reader view", exc)
             continue
@@ -162,9 +193,12 @@ def episode_label(ep: Dict[str, Any]) -> Dict[str, Any]:
     return graphmem.fact_label({"episodes": [name]})
 
 
-def readable(groups: Optional[List[str]], facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def readable(groups: Optional[List[str]], facts: List[Dict[str, Any]],
+             origins: Optional[Dict[str, List[Any]]] = None) -> List[Dict[str, Any]]:
     """The facts one reader may read, through the filter every live recall uses (graphmem.readable_by), each
-    kept whole. None (the owner): all of them. [] and any error: none. A look from the console is nobody's read."""
+    kept whole. None (the owner): all of them. [] and any error: none. A look from the console is nobody's read.
+    `origins`: prepare()'s for these facts (facts read from the graph store go through prepare() first, which gives
+    them their sources)."""
     if groups is None:
         return list(facts)
     if not groups:
@@ -172,7 +206,7 @@ def readable(groups: Optional[List[str]], facts: List[Dict[str, Any]]) -> List[D
     from . import brainreads
     try:
         with brainreads.reading("recall", skip=True):
-            kept = {str(f.get("uuid")) for f in graphmem.readable_by(facts, groups)}
+            kept = {str(f.get("uuid")) for f in graphmem.readable_by(facts, groups, origins=origins)}
     except Exception as exc:  # noqa: BLE001 - this reader reads nothing
         graphmem._log_error("reader view", exc)
         return []
@@ -191,7 +225,8 @@ def _newest(groups: Optional[List[str]], limit: int) -> List[Dict[str, Any]]:
     retired = graphmem.retired_ids()
     out: List[Dict[str, Any]] = []
     for i in range(NEWEST_PASSES):
-        rows = memgraph.newest_facts(i * NEWEST_SCAN, NEWEST_SCAN)
+        raw = memgraph.newest_facts(i * NEWEST_SCAN, NEWEST_SCAN)
+        rows, origins = prepare(raw) if groups is not None else (raw, None)
         if groups is None:
             # What the owner told it to forget is left out of his view too, as from his recall.
             from . import brainoverrides
@@ -200,7 +235,7 @@ def _newest(groups: Optional[List[str]], limit: int) -> List[Dict[str, Any]]:
                 rows = [f for f in rows if not (overrides and brainoverrides.is_forgotten(f, overrides))]
             except Exception as exc:  # noqa: BLE001
                 graphmem._log_error("overrides", exc)
-        out += [f for f in readable(groups, rows) if str(f.get("uuid")) not in retired]
+        out += [f for f in readable(groups, rows, origins) if str(f.get("uuid")) not in retired]
         if len(out) >= limit or len(rows) < NEWEST_SCAN:
             break
     return out[:limit]
