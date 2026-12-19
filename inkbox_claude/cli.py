@@ -110,8 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     remove_p = inst_sub.add_parser("remove", help="stop an instance and delete its unit, folder and database")
     remove_p.add_argument("slug")
     remove_p.add_argument("--yes", action="store_true", help="confirm the deletion")
-    mem_p = sub.add_parser("memory", help="long-term memory: what keeping pointers would change (dry run), and the step")
-    mem_p.add_argument("memory_command", choices=["pointers"])
+    mem_p = sub.add_parser("memory", help="long-term memory: what keeping pointers would change (dry run), and the step;"
+                                          " origins: how many items' chats are confirmed (read only)")
+    mem_p.add_argument("memory_command", choices=["pointers", "origins"])
     mem_p.add_argument("--apply", action="store_true", help="make the change, in resumable batches, backup first")
     mem_p.add_argument("--batch", type=int, default=100, help="episodes per batch with --apply")
     mem_p.add_argument("--max-batches", type=int, default=0, help="stop after this many batches (0 = all)")
@@ -133,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         from .connections_cli import run as connections_run
         return connections_run(args)
     if args.command == "memory":
+        if args.memory_command == "origins":
+            from .gate import memorigin
+            return memorigin.cli(args)
         from .gate import memconvert
         return memconvert.cli(args)
     if args.command == "instance":

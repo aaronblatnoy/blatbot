@@ -8,7 +8,10 @@ Every episode in the graph has an access label, decided from its name (the only 
 carries back about where it came from) and written into its source description when it is stored:
 
   msg-<message id>          chat:<chat id>. The provenance rule in graphmem.readable_by: readable
-                            by whoever may read that chat. When the chat is one of a team's chats
+                            by whoever may read that chat. The chat is the one confirmed from the
+                            item itself (gate/memorigin.py), never the chat of whatever row has its
+                            number now; an item whose chat is not confirmed is no chat (owner only
+                            when it is a fact's only kind of source). When the chat is one of a team's chats
                             (a direct chat with a person holding the team's role, or a Telegram
                             chat on the team's list) it is also a team episode.
   tgacct-<chat>-<a>-<b>     team:<team>, chat members only, when the chat is on the team's list
@@ -509,19 +512,37 @@ def team_label(team: Optional[str]) -> str:
     return key(team) if team else "owner"
 
 
-def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[str],
-                 chat_key: Callable[[str], str], base_ok: bool) -> bool:
-    """The team rule for one fact, given the provenance answer (base_ok) for non-team readers."""
+def _episodes(fact: Dict[str, Any], msg_chats: Dict[int, str], origins: Optional[Iterable[Any]]) -> List[Tuple[str, str, Optional[str], Any]]:
+    """(name, kind, team, detail) per episode of a fact. With `origins` (gate/memorigin.py: the fact's chat-message
+    items, each with the chat confirmed from the item itself, or none) those items stand for its msg-<n> names: an
+    unconfirmed one has no chat, and a team's chat its own record names makes it that team's (it only narrows)."""
     names = [str(n) for n in fact.get("episodes") or []]
-    if not names:
+    if origins is None:
+        out = []
+        for n in names:
+            m = _MSG.fullmatch(n)
+            chat = msg_chats.get(int(m.group(1))) if m else None
+            out.append((n,) + classify(n, chat))
+        return out
+    out = [(n,) + classify(n) for n in names if not _MSG.fullmatch(n)]
+    for o in origins:
+        kind, team, detail = classify(o.name, o.chat or None)
+        if not o.chat and o.hint:
+            team = classify(o.name, o.hint)[1]
+        out.append((o.name, kind, team, detail))
+    return out
+
+
+def fact_allowed(fact: Dict[str, Any], msg_chats: Dict[int, str], allowed: Set[str],
+                 chat_key: Callable[[str], str], base_ok: bool, origins: Optional[Iterable[Any]] = None) -> bool:
+    """The team rule for one fact, given the provenance answer (base_ok) for non-team readers. A fact's chat-message
+    items are read from `origins` when given (graphmem.readable_by: never from a row number), else from msg_chats (a
+    stored row read as itself: its own chat)."""
+    eps = _episodes(fact, msg_chats, origins)
+    if not eps:
         return False
     teams = teams_in(allowed)
     members = members_in(allowed)
-    eps = []
-    for n in names:
-        m = _MSG.fullmatch(n)
-        chat = msg_chats.get(int(m.group(1))) if m else None
-        eps.append((n,) + classify(n, chat))
     if teams:
         for n, kind, team, detail in eps:
             if kind in ("tg", "mail") and correspondent(n, allowed):

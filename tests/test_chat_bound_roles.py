@@ -162,6 +162,7 @@ def test_a_member_reads_the_bound_chats_stored_days_and_a_non_member_does_not(wo
         {"uuid": "m", "fact": "the bot's own record", "group_id": graphmem.SHARED_GROUP, "episodes": [f"msg-{mid}"]}]
     monkeypatch.setattr(graphmem, "_post", lambda path, payload, timeout: {"facts": [dict(f) for f in facts]})
     _clock(monkeypatch, T0 + 60)
+    graphmem.set_chat_lookup(store.message_chats)   # the made-up item msg-<mid> was said in that stored row's chat
 
     def reads(tg):
         groups = graphmem.readable_groups(store, f"tg:{tg}", is_approver=False, is_group=False, handles=[f"telegram:{tg}"])

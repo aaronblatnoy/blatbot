@@ -166,6 +166,7 @@ def _fact(*names):
 def test_facts_learned_from_it_follow_the_rule(world):
     s = world.store
     own = s.add_message(MEMBER, "inbound", "about the door", "email")
+    graphmem.set_chat_lookup(s.message_chats)       # the made-up item msg-<own> was said in that stored row's chat
     alone, blended = _fact(world.name), _fact(world.name, f"msg-{own}")
     for f in (alone, blended):
         assert graphmem.readable_by([f], groups(world, MEMBER)) == []

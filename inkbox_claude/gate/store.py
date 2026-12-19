@@ -1103,8 +1103,10 @@ class Store:
             self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         # Long-term memory is one shared graph; a fact's readers are decided by the chats
-        # its supporting messages came from, which only this store knows.
-        graphmem.set_chat_lookup(self.message_chats)
+        # its supporting messages came from: each item's chat is confirmed against this store's
+        # rows from the item itself (gate/memorigin.py), never by its row number alone.
+        from . import memorigin
+        memorigin.set_store(self)
         graphmem.set_mark_handler(self.mark_learned)
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
@@ -6168,8 +6170,8 @@ class Store:
         return out
 
     def message_chats(self, message_ids: List[int]) -> Dict[int, str]:
-        """The chat each stored message was written in, by message id. Long-term memory
-        uses it to tell which chats a remembered fact was learned from."""
+        """The chat each stored row was written in, by its number. Never how long-term memory tells where an
+        item was said: a number can be given to another row (gate/memorigin.py confirms each item itself)."""
         ids = list(dict.fromkeys(int(i) for i in message_ids))[:5000]
         if not ids:
             return {}

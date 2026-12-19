@@ -137,12 +137,14 @@ def test_owner_unchanged(monkeypatch, tmp_path):
     graphmem.set_chat_lookup(None)
 
 
-def test_subject_facts_survive_a_missing_chat_lookup_but_nothing_else(monkeypatch, tmp_path):
+def test_subject_facts_need_a_confirmed_origin(monkeypatch, tmp_path):
+    # Where an item was said cannot be confirmed (gate/memorigin.py): a fact whose only sources are such items is the
+    # owner's alone, whatever the reader holds, a subject grant included.
     _graph(monkeypatch)
     graphmem.set_chat_lookup(None)
-    got = _facts("AdvancedMD gateway", ["blatbot_im-ann", "topic:riverton_derm"])
-    assert FACTS[0]["fact"] in got and FACTS[9]["fact"] not in got
+    assert _facts("AdvancedMD gateway", ["blatbot_im-ann", "topic:riverton_derm"]) == []
     assert _facts("AdvancedMD gateway", ["blatbot_im-ann"]) == []
+    assert FACTS[0]["fact"] in _facts("AdvancedMD gateway", None, approver=True)
 
 
 def test_owner_grants_and_takes_it_away_from_chat(tmp_path):

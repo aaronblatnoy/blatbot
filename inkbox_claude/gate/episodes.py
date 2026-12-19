@@ -9,7 +9,11 @@ kinds are written today, and each is read back from where its words are kept who
   msg-<message id>             one stored message (the gateway's `messages` table: chat, kind, channel,
                                time and the words as they arrived). The graph's copy was clipped at
                                6000 characters and lost its routing note; the table has the whole text.
-                               Read here as ref "m-<id>".
+                               Read here as ref "m-<id>". The graph's item is opened by its own identity
+                               (gate/memorigin.py), never by its name's number: its ref "g-<item uuid>" opens
+                               the stored row it is confirmed to (which may carry another number), and an item
+                               whose chat is not confirmed reads as what the graph holds for it, kind "item",
+                               the owner's alone. Its name "msg-<n>" opens it only when no other item shares it.
   tgacct-<chat>-<first>-<last> one day's run of the owner's own Telegram conversation with a team chat
                                (accountledger.py): a transcript, one line per message. Only the graph
                                holds it. Read here as ref "g-<episode uuid>".
@@ -125,13 +129,16 @@ def file_ref(stored: Any) -> str:
 
 
 def parse_ref(ref: Any) -> Tuple[str, str]:
-    """("msg", "<id>"), ("graph", "<uuid>"), ("note", "<Granola note id>"), ("text", "<kept text id>"), or ("", "") for
-    anything else. Graph episode names (msg-12, tgacct-..., gmail-..., text-3) are taken too, so a run can pass what a
-    fact named."""
+    """("msg", "<id>"), ("graph", "<uuid>"), ("note", "<Granola note id>"), ("text", "<kept text id>"), ("item",
+    "msg-<n>"), or ("", "") for anything else. Graph episode names (msg-12, tgacct-..., gmail-..., text-3) are taken
+    too, so a run can pass what a fact named. "m-<n>" is the stored row itself; "msg-<n>" is the name of a memory item,
+    which may be shared by several items (gate/memorigin.py), so it is opened only through an item's own identity."""
     r = str(ref or "").strip()
-    m = _MSG_REF.fullmatch(r) or re.fullmatch(r"msg-(\d{1,11})", r)
+    m = _MSG_REF.fullmatch(r)
     if m:
         return "msg", m.group(1)
+    if re.fullmatch(r"msg-\d{1,11}", r):
+        return "item", r
     m = _TEXT_REF.fullmatch(r) or re.fullmatch(r"text-(\d{1,12})", r)
     if m:
         return "text", m.group(1)
@@ -575,6 +582,74 @@ def place_name(label: Any, who: Dict[str, Any], group: bool, own_chat: bool = Fa
     return name
 
 
+# ---- chat-message items, opened by their own identity (gate/memorigin.py) -----------------------------------------------
+def from_item(row: Dict[str, Any], origin: Any = None) -> Dict[str, Any]:
+    """A chat-message item whose origin is not confirmed, as what the graph holds for it (its words, or what its pointer
+    keeps), never as a stored row: kind "item", the owner's alone (allowed)."""
+    content = str(row.get("content") or "")
+    p = mempointer.parse(content)
+    who_name = ""
+    if p is not None:
+        text = p.gist or p.title
+        who_name = p.who[0] if p.who else ""
+    else:
+        text = unmark(content)
+        head, sep, rest = text.partition(": ")
+        if sep and len(head) <= 120 and "\n" not in head:
+            who_name, text = head.strip(), rest
+    if who_name.startswith("the person in chat ") or who_name == "system record":
+        who_name = ""
+    own = bool(who_name) and _is_owner_name(who_name)
+    bot = who_name == _assistant()
+    who = {"name": _owner() if own else (who_name or UNKNOWN), "role": "owner" if own else ("bot" if bot else "person")}
+    withheld = phi(text) or phi(who_name)
+    return {"id": graph_ref(row.get("id")), "graph": str(row.get("name") or ""), "kind": "item", "who": who,
+            "where": {"label": "Memory", "channel": "", "chat": "", "group": False}, "place": "",
+            "at": _ts(row.get("at")), "text": WITHHELD if withheld else text.strip(),
+            "line": WITHHELD if withheld else first_line(text), "withheld": withheld,
+            "unconfirmed": str(getattr(origin, "how", "") or "it could not be confirmed"),
+            "_chat": "", "_item": str(row.get("id") or "")}
+
+
+def _open_item(store: Any, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """One item (a graph row) by its identity: the stored row it is confirmed to, read as that row; else what the graph
+    holds for it (from_item). Never the row that merely has its number."""
+    from . import memorigin
+    origin = memorigin.of_items([row]).get(str(row.get("id") or ""))
+    if origin is not None and origin.confirmed and origin.row is not None and store is not None:
+        got = message_row(store, int(origin.row))
+        if got and str(got.get("chat_id") or "") == origin.chat and not _chatter(got):
+            ep = from_message(got, Names(store))
+            ep["_item"] = str(row.get("id") or "")
+            return ep
+    return from_item(row, origin)
+
+
+def _open_item_by_name(store: Any, name: str) -> Optional[Dict[str, Any]]:
+    """An item by its name, only when the name stands for one item, or for items all confirmed to one stored row: a
+    name several items share (the store's row numbers were used twice) opens none of them."""
+    from . import memorigin
+    if not graph_ready():
+        return None
+    rows = [r for r in _graph().episodes_by_names([name]) if str(r.get("name") or "") == name and r.get("id")]
+    if len(rows) == 1:
+        return _open_item(store, rows[0])
+    if not rows:
+        return None
+    origins = memorigin.of_items(rows)
+    targets = {(o.chat, o.row) for o in origins.values()}
+    if len(origins) == len(rows) and all(o.confirmed and o.row is not None for o in origins.values()) and len(targets) == 1:
+        return _open_item(store, rows[0])
+    return None
+
+
+def origin_ref(origin: Any) -> str:
+    """The handle a fact's item opens with: the stored row it is confirmed to ("m-<n>"), else its own graph id."""
+    if getattr(origin, "chat", None) and getattr(origin, "row", None) is not None:
+        return msg_ref(origin.row)
+    return graph_ref(origin.id) if getattr(origin, "id", "") else ""
+
+
 # ---- ledger episodes (only the graph holds them) ---------------------------------------------------------------------
 def _graph():
     from ..console import memgraph
@@ -907,6 +982,8 @@ def allowed(ep: Dict[str, Any], groups: Any, overrides: bool = True) -> bool:
     if not allowed_set:
         return False
     name = str(ep.get("graph") or "")
+    if ep.get("kind") == "item":
+        return False        # a chat-message item whose chat is not confirmed: the owner's alone (gate/memorigin.py)
     try:
         if ep.get("kind") == "meeting":
             # The owner's own, unless shared in a chat this reader may read (gate/sharednotes.py).
@@ -1059,13 +1136,19 @@ def _rows_chats(store: Any) -> List[str]:
 
 def by_meaning(store: Any, q: str, *, groups: Any = None, limit: int = 20) -> List[Dict[str, Any]]:
     """Episodes the facts matching `q` (the graph's own search, by meaning) were learned from, best first."""
+    from . import memorigin
     facts = graphmem.search(q, "", groups is None, max_facts=min(40, limit * 2), timeout=8.0,
                             groups=None if groups is None else groups)
+    try:
+        items = memorigin.of_facts(facts)
+    except memorigin.Unresolved:
+        items = [[] for _ in facts]
     seen: List[str] = []
-    for f in facts:
-        for name in f.get("episodes") or []:
-            if str(name) not in seen:
-                seen.append(str(name))
+    for f, its in zip(facts, items):
+        # A chat-message item opens by its own identity (the row it is confirmed to, or its own graph id).
+        for name in [str(n) for n in f.get("episodes") or [] if not memorigin.is_item(n)] + [origin_ref(o) for o in its]:
+            if name and name not in seen:
+                seen.append(name)
     if not seen and facts and graph_ready():
         for f in facts:
             for name in _graph().fact_episode_names(str(f.get("uuid") or "")):
@@ -1093,9 +1176,18 @@ def fact_episode_names(fact_id: str) -> List[str]:
 def of_fact(store: Any, fact_id: str, *, groups: Any = None, open_original: bool = False) -> List[Dict[str, Any]]:
     """The episodes one fact (a graph edge) was learned from, newest first; system rows included. open_original:
     each one that keeps a pointer is opened from its original (the memory tool's fact=...)."""
+    from . import memorigin
     names = fact_episode_names(fact_id)
+    refs = [n for n in names if not memorigin.is_item(n)]
+    if any(memorigin.is_item(n) for n in names):
+        # Its chat-message items by their own identity, never by the row that has their number.
+        try:
+            items = memorigin.of_facts([{"uuid": str(fact_id or "")[:80], "episodes": names}])[0]
+        except memorigin.Unresolved:
+            items = []
+        refs += [r for r in dict.fromkeys(origin_ref(o) for o in items) if r]
     eps = [ep for ep in (get(store, n, groups=groups, include_system=True, open_original=open_original)
-                         for n in names) if ep]
+                         for n in refs) if ep]
     return sorted(eps, key=lambda e: e["at"], reverse=True)
 
 
@@ -1110,6 +1202,8 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         row = message_row(store, int(value)) if store is not None else None
         if row and (include_system or row.get("kind") != "system") and not _chatter(row):
             ep = from_message(row, Names(store))
+    elif kind == "item":
+        ep = _open_item_by_name(store, value)
     elif kind == "note":
         from . import meetingnotes
         row = meetingnotes.get(store, value) if store is not None else None
@@ -1123,7 +1217,9 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         mg = _graph()
         rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
         if rows:
-            ep = from_graph(rows[0], store)
+            from . import memorigin
+            ep = (_open_item(store, rows[0]) if memorigin.is_item(rows[0].get("name"))
+                  else from_graph(rows[0], store))
     if ep is None or (groups is not None and not allowed(ep, groups)):
         return None
     if open_original and ep.get("_pointer") is not None:
@@ -1169,9 +1265,16 @@ def facts_of(ep: Dict[str, Any], limit: int = 40) -> List[Dict[str, Any]]:
         return []
     try:
         mg = _graph()
-        uuid = ep["id"][2:] if ep["id"].startswith("g-") else ""
+        uuid = str(ep.get("_item") or "") or (ep["id"][2:] if ep["id"].startswith("g-") else "")
         if not uuid:
             rows = mg.episodes_by_names([ep["graph"]])
+            if ep.get("kind") == "message":
+                # A stored row's own item: the one confirmed to this row, never another item that shares its name.
+                from . import memorigin
+                rid = int(ep["graph"].split("-", 1)[1])
+                origins = memorigin.of_items(rows)
+                rows = [r for r in rows if (origins.get(str(r.get("id"))) or memorigin.Origin("")).row == rid
+                        and (origins.get(str(r.get("id"))) or memorigin.Origin("")).chat == ep.get("_chat")]
             uuid = str(rows[0]["id"]) if rows else ""
         return mg.episode_facts(uuid, limit) if uuid else []
     except Exception as exc:  # noqa: BLE001
@@ -1489,6 +1592,9 @@ RUN_PAGE_CHARS = 20000
 
 def source_line(ep: Dict[str, Any]) -> str:
     """Where an episode that keeps a pointer lives, as one line: its system, title, time and link; "" for any other."""
+    if ep.get("kind") == "item":
+        return ("source: memory only. Where it was said could not be confirmed (" + str(ep.get("unconfirmed") or "")
+                + "), so no stored message is shown for it.")
     p = ep.get("_pointer")
     if p is None:
         return ""
