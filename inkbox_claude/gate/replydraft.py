@@ -86,6 +86,20 @@ PROMISE_WHY = ("the reply promises work or an approval its card does not offer: 
                "it is done, being done or waiting on an approval")
 
 
+# A reply that says he will look into the work, or do it if it checks out: wrong when the work's own write is on the
+# same card (it is being done; the reply says so).
+_LOOKS_INTO = re.compile(
+    r"\b(?:take|have|get) a (?:look|closer look)\b|\blook(?:ing)? into\b|\blook (?:at|over) (?:it|this|that|the)\b|"
+    r"\bif (?:it|that|everything|all) checks? out\b|\bget back to you\b|\bsee what (?:I|we) can do\b|"
+    r"\b(?:I(?:'ll| will)|let me) (?:check|see|confirm) (?:on |whether |if )", re.I)
+
+
+def looks_into(resp: Any) -> bool:
+    """Whether a response says he will look into the work, or do it if it checks out, rather than that it is done."""
+    body = str((resp or {}).get("body") or "") if isinstance(resp, dict) else ""
+    return bool(body.strip()) and bool(_LOOKS_INTO.search(body))
+
+
 def work_asked(prepared: Dict[str, Any]) -> bool:
     """Whether a prepared email's work asks for work beyond the reply (kept as its action, or not done here)."""
     p = prepared or {}
@@ -268,11 +282,13 @@ def direct_prompt(email: Dict[str, Any], *, change: str = "", previous: Optional
 
 async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Awaitable[str]]] = None,
                  change: str = "", previous: Optional[Dict[str, Any]] = None, where: str = "",
-                 work_asked: bool = False, _again: bool = False) -> Optional[Dict[str, Any]]:
+                 work_asked: bool = False, doing: bool = False, _again: bool = False) -> Optional[Dict[str, Any]]:
     """ONE tool-less model call for the response to an email, from the email and its thread only (`email`: who wrote,
     to whom, the subject, its words, the thread as read), held to the same check. None when the call fails or its
     answer does not hold: the caller then has no response, and makes no email card. `work_asked`: the email asks for
-    work its card offers no write for; a reply that promises it is drafted once more, told why (promises_work)."""
+    work its card offers no write for; a reply that promises it is drafted once more, told why (promises_work).
+    `doing`: the work's own write is on the card; a reply that says he will look into it is drafted once more, told
+    `change` again (looks_into), and None after that."""
     from . import prepare
     ask = ask or prepare.ask_model
     system = DIRECT_SYSTEM.replace("{voice}", _voice()).replace("{{", "{").replace("}}", "}")
@@ -291,6 +307,11 @@ async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Aw
     if errs:
         logger.warning("[response] %s: the direct draft did not hold (%s)", where or "an email", "; ".join(errs[:4]))
         return None
+    if doing and looks_into(resp):
+        if _again:
+            logger.warning("[response] %s: the direct draft still says he will look into the work", where or "an email")
+            return None
+        return await direct(email, ask=ask, change=change, previous=clean(resp), where=where, doing=True, _again=True)
     if work_asked and promises_work(resp):
         # Its card offers no write for the work (a direct draft is the reply alone): once more, told why.
         if _again:

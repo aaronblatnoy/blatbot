@@ -125,7 +125,24 @@ def ready_inputs(args: Dict[str, Any], request: Any) -> tuple:
     if fix:
         out["found"] = " ".join(str(args["found"]).split())
         out["will_do"] = " ".join(str(args.get("will_do") or "").split())
+    changes = changes_of(args.get("changes"))
+    if changes:
+        out["changes"] = changes
     return out, []
+
+
+def changes_of(value: Any) -> List[Dict[str, str]]:
+    """The run's own words for what a held change changes, from and to (the card's Will do block shows a pair only
+    when the held call itself sets that value: readycard.will_lines). Each part one short line with no identifier."""
+    from . import cardids
+    out: List[Dict[str, str]] = []
+    for c in value if isinstance(value, list) else []:
+        if not isinstance(c, dict):
+            continue
+        row = {k: " ".join(str(c.get(k) or "").split())[:80] for k in ("what", "from", "to")}
+        if row["what"] and row["to"] and not any(cardids.has_ids(v) for v in row.values()):
+            out.append(row)
+    return out[:3]
 
 
 def fix_problems(args: Dict[str, Any]) -> List[str]:

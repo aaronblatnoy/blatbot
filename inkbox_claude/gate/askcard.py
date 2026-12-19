@@ -89,7 +89,13 @@ WHY_SCHEMA = {"type": "object", "required": ["why"], "properties": {
         "A fix only: what you found, the cause in one or two plain sentences naming the things by name (never an id); "
         "\"Cause not found\" when you could not find it")},
     "will_do": {"type": "string", "description": (
-        "A fix only: what the held call will do, in one plain sentence naming the things by name (never an id)")}}}
+        "A fix only: what the held call will do, in one plain sentence naming the things by name (never an id)")},
+    # A write that changes a value: what it changes, from and to (the card's Will do block, gate/readycard.py).
+    "changes": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["what", "to"], "properties": {
+        "what": {"type": "string", "description": "what it is, in his words (\"Your title on the club site\")"},
+        "from": {"type": "string", "description": "the value now"},
+        "to": {"type": "string", "description": "the value the held call sets"}}},
+                "description": "For a write that changes a value: what it changes, from and to"}}}
 # An old-style reply line, if one still reaches delivery: taken off, never shown.
 _HANDLE_RE = re.compile(r"\n*#(\d+) (?:yes / no(?: / edit: what to change)?|and your answer)\s*$")
 _DATA_RE = re.compile(r"^ask:(\d{1,12}):(yes|no|edit|always|more|less|draft|o[0-3]|w_[a-z_]{2,12})$")

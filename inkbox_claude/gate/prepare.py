@@ -527,6 +527,24 @@ ACTION_LINE = (
     "second held call, end with nothing_to_send.")
 
 
+# An email from his own personal address, proven (gate/mailwork.py owner_asked): he is the one asking. Like every
+# prepared run it carries out no hard write: each one is requested (held) and goes out only on his tap. No reply to his
+# own email unless it asks for one.
+OWN_LINE = (
+    f"\nThis is {_OWNER_FIRST}'s own request. Do everything that is not a hard write now (read, find the files, "
+    "prepare the change). Every hard write (any send, to anyone, him included; a change; a delete; any email) is "
+    "held for his tap: make it exactly as it should go out. When he asks for something to be sent to him on one of his "
+    "channels, make that send_message call to him with surface set to that channel and the files attached. Do not reply "
+    "to his email unless it asks for a reply: his card shows him what is ready.")
+OWN_ACTION_LINE = (
+    f"\nThe work his email asks for: {{action}} Make the held call that does it, with the tool of yours that does it "
+    "and complete arguments; when none of your tools can, ONE held start_agent call with a one-line brief naming that "
+    "work{repo}. No reply to his email unless it asks for one. After the last held call, end with nothing_to_send.")
+# The card carries the work's write: the reply says it is being done, never that he will look into it.
+DOING_WHY = ("the work it asks for is prepared on the same card: the reply says it is being done, never that he will "
+             "take a look, look into it or do it if it checks out")
+
+
 # Work done first for an item that arrived on its own (gate/readycard.py): its one card is built from what the run
 # declares, and the buttons are the ways its write may leave.
 READY_LINE = (
@@ -539,6 +557,10 @@ READY_LINE = (
     "vendors are stored in the tracker\", \"Wrote the reply below with a one-page scope attached\"]) and "
     "options: the ways this write may leave for him to choose from, from send, draft, post, merge, open_pr, save, "
     "create, submit (an email reply: [\"send\", \"draft\"]; a submission to the learning system: [\"submit\"]). "
+    "For a write that changes a value, also give changes: [{\"what\": what it is, in his words, e.g. \"Your title on "
+    "the club site\", \"from\": the value now, \"to\": the value the call sets}]. "
+    "When the item asks for something to be sent on a channel (files to him or to someone on iMessage), that send IS "
+    "the write: send_message with surface set to that channel and the files attached, held like any other. "
     "Nothing you hold goes out until he taps one. When the work "
     "is for him alone and nothing goes out to anyone (a write-up, a lookup, a prep), make no write: call "
     "deliver_result with header, source, plan and the result, then end with nothing_to_send. Never message him "
@@ -574,9 +596,10 @@ def followup_text(followup: dict) -> str:
 def prompt_for(source: str, item: dict, task: str, previous: dict | None = None, note: str = "",
                kind: str = "", learned: list | None = None, check_note: str = "", update: str = "",
                action: str = "", action_repo: bool = False, followup: dict | None = None,
-               ready: bool = False, school: str = "", original: str = "") -> str:
+               ready: bool = False, school: str = "", original: str = "", sender: dict | None = None) -> str:
     """The prepared run's instructions. `school`: the school work it does (schoolwork.ASSIGNMENT, an assignment done
-    first; schoolwork.PLAN, an exam's study plan), "" for anything else."""
+    first; schoolwork.PLAN, an exam's study plan), "" for anything else. `sender`: an arriving email's record of who
+    sent it (gate/mailwork.py): the run is told in one line, and his own email is his own request (OWN_LINE)."""
     if source == GOAL_SOURCE:
         from .goalbeat import prompt_text
         return prompt_text(item, task, previous, note) + WHY_LINE
@@ -601,9 +624,18 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         text += ("\nThis meeting note is stored whole in memory as episode " + str(item["episode"])
                  + ": read it first with memory_episodes (episode=" + str(item["episode"]) + ") and work from it.")
     text += WHY_LINE
+    from . import mailwork
+    own = ready and source in MAIL_SOURCES and mailwork.owner_asked({mailwork.KEY: sender or {}})
+    if source in MAIL_SOURCES and isinstance(sender, dict) and sender:
+        text += "\nWho sent it, from the record: " + mailwork.sender_line(sender)
+    if own:
+        text += OWN_LINE
     action = action if source in MAIL_SOURCES and not (previous or note or followup) else ""
     many = max_holds({"revised": bool(previous or note), "action": action, "followup": followup})
-    if action:
+    if action and own:
+        text += OWN_ACTION_LINE.format(action=action.rstrip(".") + ".",
+                                       repo=" and the repo (owner/name)" if action_repo else "")
+    elif action:
         text += ACTION_LINE.format(action=action.rstrip(".") + ".",
                                    repo=" and the repo (owner/name)" if action_repo else "")
     elif many > 1:
@@ -686,7 +718,7 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         text += READY_LINE
         if kind == "fix":
             text += FIX_LINE
-    if ready and source in MAIL_SOURCES:
+    if ready and source in MAIL_SOURCES and not own:
         # A reply to an arriving email: from the response drafted so far, held to the writes its mailbox allows
         # (gate/replydraft.py).
         from . import replydraft
@@ -850,7 +882,8 @@ def _reprepare(manager: Any, req: Any, status: dict, *, update: str = "", check_
                         kind=p["kind"], learned=notes, check_note=check_note, update=update,
                         action=p.get("action") or "", action_repo=bool(p.get("action_repo")),
                         followup=p.get("followup"), ready=bool(p.get("arrive")),
-                        school=str((p.get("schoolwork") or {}).get("kind") or ""))
+                        school=str((p.get("schoolwork") or {}).get("kind") or ""),
+                        sender=p.get("work_scopes") if isinstance(p.get("work_scopes"), dict) else None)
     manager.store.revise_prompt(req.id, prompt)
     manager.store.set_state(req.id, "approved", status=status)
     learning.attach(manager.store, req.id, notes)
@@ -1091,6 +1124,12 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 # Work done first for an arriving item that could not be done: its offer instead, never silence.
                 await readycard.fallback_offer(manager, fresh, "its write did not do the work, twice")
         else:
+            if p.get(readycard.MARK) and readycard.email_card_kind(fresh) and not readycard.own_email(fresh):
+                # The work's write is on the card: the reply goes with it, built by code when the run held none, and
+                # it never says he will look into what the card already does (DOING_WHY).
+                if await _reply_with_work(manager, fresh, saved, p) == "again":
+                    return
+                held = p.get("held") or held
             # What the check said, kept on the ask: a send rule (alwaysrules.py) lets a held message go
             # without a card only after a check that passed, never on "no verdict".
             p["checked"] = "ok" if verdict.get("why") not in ("no verdict",) else "no verdict"
@@ -1109,7 +1148,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 # (gate/replydraft.py); a card that would show none is not made (readycard.card refuses it).
                 p.pop(readycard.DRAFT_CARD, None)
                 readycard.keep_held_response(p, held)
-                if readycard.email_item(fresh) and readycard.card_response(fresh, saved["confirm"]) is None:
+                if readycard.email_item(fresh) and not readycard.own_email(fresh) and \
+                        readycard.card_response(fresh, saved["confirm"]) is None:
                     import logging
                     logging.getLogger(__name__).warning("[prepare] #%s an email card with no response to show", req.id)
                     manager.store.set_state(req.id, "done", status=saved)
@@ -1177,6 +1217,57 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("[goals] after check #%s failed: %s", req.id, exc)
+
+
+async def _reply_with_work(manager: Any, req: Any, saved: dict, p: dict) -> str:
+    """Work done first for an email whose run held the work's write: the reply goes on the same card with its Send and
+    Draft (the owner, 2026-12-18: a card that held a site change had no Send and no Draft for its reply). When the run
+    held no reply, its call is built by code from the response kept on the request (readycard.draft_card_call, the
+    mailbox's own send or draft tool) and becomes the card's own write, the work's writes carried on it. A reply that
+    says he will look into what the card already does (replydraft.looks_into) is a failed check: the run once more,
+    told why (DOING_WHY), then ONE direct draft. "again" when the run was started again; "" otherwise."""
+    import logging
+    from . import readycard, replydraft
+    log = logging.getLogger(__name__)
+    holds = holds_of(p)
+    mails = [h for h in holds if readycard.held_response(h) is not None]
+    work = [h for h in holds if readycard.held_response(h) is None]
+    if not work:
+        return ""
+    resp = readycard.held_response(mails[0]) if mails else replydraft.stored(p)
+    if resp is None or not replydraft.valid(resp):
+        return ""
+    if replydraft.looks_into(resp):
+        if not p.get("reply_retried"):
+            p["reply_retried"] = True
+            for stale in ("held", "more"):
+                p.pop(stale, None)
+            saved.pop("confirm", None)
+            log.info("[prepare] #%s its reply says he will look into work its card does; preparing again", req.id)
+            _reprepare(manager, req, saved, check_note=DOING_WHY)
+            return "again"
+        again = await replydraft.direct(replydraft.email_of_original(readycard.original_of(req), {}), ask=ask_model,
+                                        change=DOING_WHY, previous=resp, doing=True,
+                                        where=str((p.get(readycard.MARK) or {}).get("ref") or f"#{req.id}"))
+        if again is None:
+            log.warning("[prepare] #%s its reply still says he will look into the work; it stays as drafted", req.id)
+        else:
+            resp = again
+            mails = []          # the reply drafted again replaces the run's own: built below by code
+    if mails:
+        return ""
+    source = str(saved.get("feed_source") or "")
+    built = readycard.draft_card_call(req, resp, replydraft.mailbox_tools(source, p.get("item") or {}))
+    replydraft.keep(p, resp)
+    if built is None:
+        log.info("[prepare] #%s its reply cannot be a call from here: the card says why", req.id)
+        return ""
+    ready = dict(work[0].get(readycard.READY) or {})
+    ready.pop("changes", None)
+    reply = {**built, readycard.READY: ready}
+    p["held"], p["more"] = reply, work
+    log.info("[prepare] #%s the reply's call was built from its response; the work's writes go with it", req.id)
+    return ""
 
 
 _CARD_WORD = {"calendar": "invite", "Telegram": "Telegram reply", "email": "email", "text": "text",
@@ -1262,7 +1353,8 @@ async def _one_email_card(manager: Any, req: Any, saved: dict, holds: list) -> N
         manager.store.set_state(child.id, "pending", status=status)
         record(manager.store, child.id, "pending")
         carries.append({"id": int(child.id), "tool": str(hold.get("tool") or ""), "args": dict(hold.get("args") or {}),
-                        "kind": status["confirm"].get("kind") or ""})
+                        "kind": status["confirm"].get("kind") or "",
+                        readycard.READY: dict(hold.get(readycard.READY) or {})})
     p[readycard.CARRIES] = carries
     p["family"] = [int(req.id)] + [c["id"] for c in carries]
     saved["prepare"] = p
@@ -1485,6 +1577,10 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 original = originals.for_prompt(att)
                 extra["original"] = (originals.stored([att], originals.ref_folder(str(item.get("key") or "")))
                                      or [att])[0]
+                if extra.get("earlier"):
+                    # It replaces a card about the same matter: the run works from both, the newest first.
+                    from . import readycard
+                    original += readycard.earlier_prompt(extra["earlier"])
             scopes = scopes_for(source, item)
             if source in MAIL_SOURCES:
                 # A run that reads an email someone else wrote: no way to fetch an address unless its sender is proven
@@ -1498,7 +1594,9 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
                                   action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
-                                  ready=bool(extra.get("arrive")), original=original),
+                                  ready=bool(extra.get("arrive")), original=original,
+                                  sender=extra.get("work_scopes") if isinstance(extra.get("work_scopes"), dict)
+                                  else None),
                 scopes=scopes,
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
                 # A reply to an arriving email has its own budget, never the feeds' (PREPARE_REPLIES_PER_HOUR).

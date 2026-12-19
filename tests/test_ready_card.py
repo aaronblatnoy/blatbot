@@ -230,10 +230,9 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     # one line per attachment. The draft is laid out like an email (gate/emailcard.py).
     # A card about an email (gate/cardspec.py): header, source line, the original (here not read: one line says so),
     # the draft reply labelled and laid out like an email, the plan. No paperclip line: the file goes as a document.
-    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'Draft reply\n', 'To: Dana Lee',
-                                       'Hi Dana,', '1. Read Dana Lee', '2. Checked how vendors',
-                                       '3. Wrote the reply below',
-                                       'Could not be shown: the original email')]
+    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'What I did\n1. Read Dana Lee',
+                                       '2. Checked how vendors', '3. Wrote the reply below', 'Draft reply\n',
+                                       'To: Dana Lee', 'Hi Dana,', 'Could not be shown: the original email')]
     assert order == sorted(order) and '📎' not in shown
     assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
@@ -276,7 +275,8 @@ def test_the_ready_card_for_a_code_change(manager):
     assert shown.split('\n')[0] == ready['header']
     # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button, the
     # email's reply labelled under the original's place, then the plan.
-    assert shown.index('Draft reply') < shown.index('1. Read Dana Lee') < shown.index('3. Wrote the pull request')
+    assert shown.index('What I did\n1. Read Dana Lee') < shown.index('3. Wrote the pull request') < \
+        shown.index('Will do\n') < shown.index('Draft reply')
     assert readycard.options_for(req) == ['open_pr']
 
 
@@ -326,7 +326,7 @@ def test_a_result_with_no_outgoing_write_is_one_card_with_no_buttons(manager):
     call = manager.send_to_approver.call_args
     text = telegram.visible(call.args[0])
     assert text.split('\n')[0] == result['header'] and result['result'] in text
-    assert text.index('↩ Dana Lee') < text.index('Dana runs vendor') < text.index('1. Read your last')
+    assert text.index('↩ Dana Lee') < text.index('What I did\n1. Read your last') < text.index('Dana runs vendor')
     assert 'ask' not in call.kwargs and 'buttons' not in call.kwargs
     assert manager.store.get_request(req.id).state == 'done'
 
@@ -571,7 +571,7 @@ def test_a_long_result_is_cut_at_a_paragraph_and_goes_on_under_the_card(manager,
     # header first, the opening of the result, then what was done and the files
     assert text.split('\n')[0] == result['header']
     assert 'Part 1. This paragraph' in text and 'Part 15.' not in text
-    assert text.index('Part 1.') < text.index('…') < text.index('1. Read the full meeting note')
+    assert text.index('What I did\n1. Read the full meeting note') < text.index('Part 1.') < text.index('…')
     # cut at a paragraph end: the last shown paragraph is whole
     shown = text.split('Part 1.', 1)[1].split('…')[0].rstrip()
     assert shown.endswith('in plain words.')

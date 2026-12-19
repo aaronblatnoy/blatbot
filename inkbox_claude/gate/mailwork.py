@@ -38,7 +38,9 @@ has both private reads and a way to fetch an address, unless the sender is prove
       address: all of it; a person: own_access "inside", exactly as if they had asked in chat), and no web for that
       run. Never an owner-only, explicit-only or no-automatic scope, nor the assistant's own settings, for anyone.
 * nothing is written: every write the run makes is held (permhook) and is a button on the email's one card; the
-  press rule for sends (gate/sendpress.py) is untouched.
+  press rule for sends (gate/sendpress.py) is untouched. His own address, proven (`owner_asked`), is him asking: its
+  run gets no reply drafted unless his email asks for one, and still carries out no write before his tap;
+* the run is told who sent it, in one line from this record (`sender_line`).
 * the record (KEY on the prepare status) and one log line say what was added and why, in plain words; a later message
   in the thread from another address takes the added scopes and the web away (`keep_on_fold`).
 """
@@ -364,6 +366,8 @@ async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str,
     trusted = who["kind"] in ("owner", "person") and who.get("proven")
     rec: Dict[str, Any] = {"sender": who["address"], "who": who["who"], "proven": bool(who.get("proven")),
                            "needed": [], "added": [], "left_out": [], "not_added": "", "no_web": False}
+    if who.get("person"):
+        rec.update(person=who["person"], role=who.get("role") or "")
     fetch = set(fetching_scopes())
     words = work_words(row)
 
@@ -414,6 +418,46 @@ async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str,
     logger.info("[arrive] %s: work scopes %s for %s; no web%s", ref, ", ".join(added), who["who"],
                 f" (left out: {', '.join(rec['left_out'])})" if rec["left_out"] else "")
     return [s for s in list(dict.fromkeys(base + added)) if s not in fetch], rec
+
+
+# -- who the run is told sent it -----------------------------------------------------------------------------------
+#
+# The owner, 2026-12-18, of a run that called him "not one of your known accounts" in its final status although the
+# record said his own address, proven: the run is told who sent the email, in one line, from this record, so its
+# reply and its status agree with it. His own address, proven, is him asking (owner_asked): no reply to it unless it
+# asks for one; every hard write is still requested and held for his tap.
+
+SENDER_OWNER = "This email is from the owner himself, confirmed."
+SENDER_PERSON = "This email is from {person}, {role}, confirmed."
+SENDER_PERSON_NO_ROLE = "This email is from {person}, confirmed."
+SENDER_UNKNOWN = "The sender could not be confirmed."
+
+
+def record_of(prepared: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    rec = (prepared or {}).get(KEY)
+    return rec if isinstance(rec, dict) else {}
+
+
+def owner_asked(prepared: Optional[Dict[str, Any]]) -> bool:
+    """The email is from the owner's own personal address, proven by the receiving mail system's sender check: he is
+    the one asking. Read from the record only (`access`); a later message from anyone else in the thread ends it
+    (keep_on_fold)."""
+    rec = record_of(prepared)
+    return bool(rec.get("proven")) and rec.get("who") == OWNER and rec.get("not_added") != OTHER_SENDER
+
+
+def sender_line(rec: Optional[Dict[str, Any]]) -> str:
+    """The one line a prepared run is told about who sent the email, from the record."""
+    rec = rec if isinstance(rec, dict) else {}
+    if not rec.get("proven"):
+        return SENDER_UNKNOWN
+    if rec.get("who") == OWNER:
+        return SENDER_OWNER
+    person = ownertext.one_line(str(rec.get("person") or ""), 80)
+    role = ownertext.one_line(str(rec.get("role") or ""), 80)
+    if not person:
+        return SENDER_UNKNOWN
+    return SENDER_PERSON.format(person=person, role=role) if role else SENDER_PERSON_NO_ROLE.format(person=person)
 
 
 def carried_over(prepared: Dict[str, Any], scopes: List[str]) -> Tuple[List[str], Dict[str, Any]]:

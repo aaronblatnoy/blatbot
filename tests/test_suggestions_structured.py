@@ -146,13 +146,14 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
-    # A card about an email (gate/cardspec.py): the response labelled and laid out as an email, the plan, then one
-    # line saying the original could not be shown (no mailbox is reachable here). No file, no paperclip line.
-    plan_at = lines.index("1. " + WORK["plan"][0])
-    assert lines[2:6] == ["Draft reply", "To: Dana Reyes <dana@example.org>", "Subject: Re: Next prospect batches",
-                          "Hi Dana,"]
-    assert lines[plan_at:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])] + [
-        "Could not be shown: the original email (it could not be read)"]
+    # A card about an email (gate/cardspec.py): the plan under its heading, the response labelled and laid out as an
+    # email, then one line saying the original could not be shown (no mailbox is reachable here). No file, no
+    # paperclip line.
+    n = len(WORK["plan"])
+    assert lines[2:3 + n] == ["What I would do"] + [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
+    assert lines[3 + n:7 + n] == ["Draft reply", "To: Dana Reyes <dana@example.org>",
+                                  "Subject: Re: Next prospect batches", "Hi Dana,"]
+    assert lines[-1] == "Could not be shown: the original email (it could not be read)"
     # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip; nothing is folded.
     assert _buttons(meta) == ["Save", "Edit", "Skip"] and not meta.get("card_more")
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []

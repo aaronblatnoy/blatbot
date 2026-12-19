@@ -10,8 +10,10 @@ general". The card had been changed piecemeal by several changes, each dropping 
 nothing said what the card is. So:
 
 * SPECS is what each kind of card is, as data: its sections in order, which are required, each one's exact label, and
-  its rules. A card about an email (an offer, a ready card, a draft card, a result about an email, and the card after
-  its write went out) is:
+  its rules. The owner, 2026-12-18, about a card whose numbered steps and draft had no heading: "i like the step by
+  step whatever, but i do like for there to be some structure with like headings with what each thing is." So every
+  section of a card about an email (an offer, a ready card, a draft card, a card about his own email, a result about
+  an email, and the card after its write went out) has its heading, bold, spelled exactly, in this order:
 
       <bold> header: what it is about and what happened </bold>
       ↩ <who> · email · <when>
@@ -20,16 +22,27 @@ nothing said what the card is. So:
       From: / To: / Cc: (only when there is one) / Date: / Subject:     (consecutive, labels bold, never "Sent")
 
       <the body as written; cut at a paragraph end when it does not fit, then a link "Open the email">
+      <an earlier email on the same matter, when this card replaces the card about it: laid out the same way>
 
-      <bold>Draft reply</bold>                  ("Reply sent" / "Draft saved" once it went out)
-      From: / To: / Cc: / Subject:
+      <bold>What I did</bold>                   ("What I would do" on an offer, whose work is not done yet)
+      <the numbered lines of what was done>
+
+      <bold>Done</bold>                         (only after his tap approved a write and it was carried out)
+      <one block per approved write carried out: what, to whom, on which channel, the files or records by name>
+
+      <bold>Will do</bold>                      (one block per write button that is not Send or Draft, in button order)
+      <the plain sentence of what the held call does, by the held-call describer; for a change, what it changes
+       from and to ("Your position on the club site: Co-President → Grand Admiral")>
+
+      <bold>Draft reply</bold>                  ("Reply sent" / "Draft saved" once it went out; none on a card about
+      From: / To: / Cc: / Subject:               his own email unless he asked for a reply)
 
       <the reply, whole>
 
-      <the numbered lines of what was done, when there are any>
       <at most two plain lines about the draft, when they apply>
 
-      buttons: every suggested write, named by the write, then Edit, then Skip
+      buttons: every suggested write, named by the write, then Edit, then Skip. A Draft reply always has its Send and
+      Draft, unless one plain line says why not ("This mailbox allows no send from here", a blank to fill).
 
   No quoted block and no collapsible block anywhere on any card, no "📎" line and no text file, no identifier, and
   every card fits one message. The other kinds of card are registered with the rules every card keeps (a header, no
@@ -37,8 +50,11 @@ nothing said what the card is. So:
 * `email_card` is the ONE builder of a card about an email: from structured data (who and when, the original email's
   fields, the response's fields, the steps, the notes, the writes) to the card's text and buttons. Nothing else lays
   one out (tests/test_card_spec.py fails when another function does).
-* `validate` is the check: pure code that parses a rendered card and its buttons and files and returns every rule it
-  breaks. `checked` is where it runs, at the one place cards go out (manager.send_to_approver, and the in-place
+* `validate` is the check: pure code that parses a rendered card and its buttons and files (and, from the request's
+  record, whether something was already carried out) and returns every rule it breaks: each heading that applies
+  missing, not bold, misspelt or out of order; a write button with no `Will do` block; no `Done` block when the record
+  says something was carried out; a Draft reply with neither Send nor Draft and no line saying why. `checked` is
+  where it runs, at the one place cards go out (manager.send_to_approver, and the in-place
   re-layout askcard.rerender): a card that fails is never sent as it is; it is built again by the builder from the
   request's stored data and checked again; if that fails too, the failure is logged with the rules broken
   ("[cards] #<request>: card refused: <rules>") and he gets the card built from what data there is, with one line
@@ -62,6 +78,12 @@ SAVED = "Draft saved"
 RESPONSE_LABELS = (DRAFT, SENT, SAVED)
 SETTLED_LABEL = {"sent": SENT, "saved": SAVED}
 RESULT = "Result"                     # a result about an email: its words, under the reply
+WHAT_I_DID = "What I did"             # the numbered steps of the work done
+WHAT_I_WOULD_DO = "What I would do"   # an offer's steps: its work is not done yet
+DONE = "Done"                         # an approved write, carried out (readycard.note_done); never before approval
+WILL_DO = "Will do"                   # one block per held write that is not the reply's Send or Draft
+SECTION_LABELS = (ORIGINAL, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
+ARROW = "→"
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
 DRAFT_HEADERS = ("From", "To", "Cc", "Subject")
 OPEN_EMAIL = "Open the email"
@@ -90,33 +112,58 @@ NOTE_STARTS = NO_WRITE_WHY + (
 
 # -- the specification, as data ---------------------------------------------------------------------------------
 
-_EMAIL_SECTIONS = (
-    {"name": "header", "required": True, "rule": "the first line, bold: what it is about and what happened"},
-    {"name": "source", "required": True, "starts": "↩ ", "rule": "who · email · when"},
-    {"name": "original", "required": True, "label": ORIGINAL, "headers": HEADERS, "must": ("From",),
-     "rule": "the header lines right under the label, then one blank line, then the body as written"},
-    {"name": "response", "required": True, "label": DRAFT, "headers": DRAFT_HEADERS, "must": ("To",),
-     "rule": "the header lines right under the label (no Date), then one blank line, then the reply whole"},
-    {"name": "result", "required": False, "label": RESULT, "rule": "a result about an email: its words, whole when "
-     "they fit, else cut at a paragraph end with the rest in the messages under the card"},
-    {"name": "steps", "required": False, "rule": "numbered lines of what was done"},
-    {"name": "notes", "required": False, "max": NOTES_MAX, "starts_any": NOTE_STARTS,
-     "rule": "at most two plain lines about the draft"},
-)
+def sections_of(steps_label: str = WHAT_I_DID, *, steps: bool = True, response: bool = True) -> tuple:
+    """The sections of a card about an email, in order. `steps`: the steps heading is required (every card built
+    from a prepared request has steps; an offer may have none). `response`: the Draft reply is required (a card about
+    his own email has one only when he asked for a reply)."""
+    return (
+        {"name": "header", "required": True, "rule": "the first line, bold: what it is about and what happened"},
+        {"name": "source", "required": True, "starts": "↩ ", "rule": "who · email · when"},
+        {"name": "original", "required": True, "label": ORIGINAL, "headers": HEADERS, "must": ("From",),
+         "rule": "the header lines right under the label, then one blank line, then the body as written; an earlier "
+                 "email this card replaces the card about goes under it, laid out the same way"},
+        {"name": "steps", "required": steps, "label": steps_label, "rule": "numbered lines of what was done"},
+        {"name": "done", "required": "when the record says an approved write was carried out", "label": DONE,
+         "rule": "one block per approved write carried out: what, to whom, on which channel, the files or records "
+                 "by name; never before his approval"},
+        {"name": "will_do", "required": "when a write button is not Send or Draft", "label": WILL_DO,
+         "rule": "one block per such write button, in button order: the plain sentence of what the held call does; "
+                 "for a change, what it changes from and to"},
+        {"name": "response", "required": response, "label": DRAFT, "headers": DRAFT_HEADERS, "must": ("To",),
+         "rule": "the header lines right under the label (no Date), then one blank line, then the reply whole"},
+        {"name": "result", "required": False, "label": RESULT, "rule": "a result about an email: its words, whole when "
+         "they fit, else cut at a paragraph end with the rest in the messages under the card"},
+        {"name": "notes", "required": False, "max": NOTES_MAX, "starts_any": NOTE_STARTS,
+         "rule": "at most two plain lines about the draft"},
+    )
+
+
+_EMAIL_SECTIONS = sections_of()
 _EVERY_CARD = ("header", "no quoted block", "no text file", "no identifier", "one message")
+_WRITES = ("sections", "no clip line", "writes or why", "a Will do block per write", "Send and Draft for a reply")
 
 SPECS: Dict[str, Dict[str, Any]] = {
-    "email offer": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "writes, Edit, Skip",
-                    "rules": _EVERY_CARD + ("sections", "no clip line", "writes or why")},
+    # An offer's work is not done: its steps say what it would do, and its soft writes (Draft, Save) need no Will do.
+    "email offer": {"sections": sections_of(WHAT_I_WOULD_DO, steps=False), "response_label": DRAFT,
+                    "buttons": "writes, Edit, Skip",
+                    "rules": _EVERY_CARD + tuple(r for r in _WRITES if r != "a Will do block per write")},
     "email ready": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "writes, Edit, Skip",
-                    "rules": _EVERY_CARD + ("sections", "no clip line", "writes or why")},
+                    "rules": _EVERY_CARD + _WRITES},
     "email draft": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "writes, Edit, Skip",
-                    "rules": _EVERY_CARD + ("sections", "no clip line", "writes or why")},
+                    "rules": _EVERY_CARD + _WRITES},
+    # A card about his own email (gate/mailwork.py owner_asked): what waits on his tap, a reply only when the run held
+    # one (his email asked for it), and after an approved write, what was done. "email own done": a result for him
+    # alone about his own email, nothing to approve.
+    "email own": {"sections": sections_of(response=False), "response_label": DRAFT,
+                  "buttons": "writes, Edit, Skip", "rules": _EVERY_CARD + _WRITES},
+    "email own done": {"sections": sections_of(response=False), "response_label": DRAFT, "buttons": "none",
+                       "rules": _EVERY_CARD + ("sections", "no clip line")},
     "email result": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "none",
                      "rules": _EVERY_CARD + ("sections", "no clip line")},
     "email settled": {"sections": _EMAIL_SECTIONS, "response_label": SENT, "buttons": "none",
                       "rules": _EVERY_CARD + ("sections", "no clip line")},
 }
+OWN_KINDS = ("email own", "email own done")
 # The other kinds of card: the rules every card keeps. Their sections are specified in a later change.
 OTHER_KINDS = {
     "suggestion": "at least one button", "offers": "at least one button", "ready": "at least one button",
@@ -221,9 +268,14 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     * kind: one of EMAIL_KINDS; rid: the request the card asks about
     * header: what it is about and what happened; source: who · email · when (no ↩)
     * original: the original email (emailcard.message fields), None when it could not be read (then `missing`
-      says why); link: the address of the email where it lives ("" when it has none)
-    * response: the response as an email (emailcard.message fields, From the mailbox it goes out from)
-    * steps: what was done, in order; notes: at most two one-line notes
+      says why); link: the address of the email where it lives ("" when it has none); earlier: the earlier emails
+      on the same matter (this card replaces the card about them), newest first, shown under the original
+    * steps: what was done, in order, under its heading (What I did; an offer's: What I would do)
+    * done: what was already carried out, one block (a list of lines) per thing (Done)
+    * will_do: one block (a list of lines) per write button that is not Send or Draft, in button order (Will do)
+    * response: the response as an email (emailcard.message fields, From the mailbox it goes out from); None on a
+      card about his own email with no reply
+    * notes: at most two one-line notes
     * writes: [{"label", "data"}] every suggested write, in order (the work's write, Send, Draft)
     * settled: "" or "sent" / "saved" (the card after its write went out: the response's label says so)
     * result: a result about an email, its words under the reply; follow: a list that gets the words a card could
@@ -250,15 +302,31 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     label = SETTLED_LABEL.get(str(data.get("settled") or ""), DRAFT)
 
     orig = data.get("original") if isinstance(data.get("original"), dict) else None
+    earlier = [e for e in (data.get("earlier") or []) if isinstance(e, dict)]
     resp = data.get("response") if isinstance(data.get("response"), dict) else None
     url = str(data.get("link") or "")
+    own = kind in OWN_KINDS
+
+    def blocks_part(title: str, blocks: Any) -> str:
+        out = []
+        for block in blocks or []:
+            lines = [guard(ownertext.one_line(str(x))) for x in (block if isinstance(block, (list, tuple)) else [block])
+                     if str(x or "").strip()]
+            if lines:
+                out.append("\n".join(lines))
+        return "\n".join([_bold(title, where)] + ["\n\n".join(out)]) if out else ""
 
     top = [_bold(head, where)]
     if source:
         line = f"↩ {source}"
         top.append((ownertext.TRIGGER + _italic(line, where)) if where == "telegram" else line)
     numbered = "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
-    tail = [x for x in (numbered, "\n".join(_italic(n, where) for n in notes)) if x]
+    steps_part = "\n".join([_bold(WHAT_I_WOULD_DO if kind == "email offer" else WHAT_I_DID, where), numbered]) \
+        if numbered else ""
+    done_part = blocks_part(DONE, data.get("done"))
+    will_part = blocks_part(WILL_DO, data.get("will_do"))
+    middle = [x for x in (steps_part, done_part, will_part) if x]
+    tail = ["\n".join(_italic(n, where) for n in notes)] if notes else []
 
     def response_part(room: int) -> str:
         if resp is None:
@@ -276,17 +344,21 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
             body += "\n…"
         return "\n".join([_bold(label, where)] + heads) + "\n\n" + (body or "(no text)")
 
-    def original_part(room: int) -> str:
-        if orig is None:
-            return ""
-        heads = _header_block(orig, HEADERS, where, guard)
-        body = guard(_body_of(orig, draft=False))
+    def one_email(msg: Dict[str, Any], room: int, more_link: bool) -> str:
+        heads = _header_block(msg, HEADERS, where, guard)
+        body = guard(_body_of(msg, draft=False))
         more = ""
         if room and _size(body) > room:
             body = _cut(body, room).rstrip()
-            more = link(url, OPEN_EMAIL, where) if url else "…"
-        return "\n".join([_bold(ORIGINAL, where)] + heads) + "\n\n" + (body or "(no text)") + (
-            "\n\n" + more if more else "")
+            more = link(url, OPEN_EMAIL, where) if (url and more_link) else "…"
+        return "\n".join(heads) + "\n\n" + (body or "(no text)") + ("\n\n" + more if more else "")
+
+    def original_part(room: int) -> str:
+        if orig is None:
+            return ""
+        share = max(1, room // (1 + len(earlier))) if room else 0
+        parts = [one_email(orig, share, True)] + [one_email(e, share, False) for e in earlier]
+        return _bold(ORIGINAL, where) + "\n" + "\n\n".join(parts)
 
     result = guard(str(data.get("result") or "").strip())
     result_part = ""
@@ -301,7 +373,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
             words += "\n…"
         result_part = _bold(RESULT, where) + "\n" + words
     room = askcard.CARD_ROOM
-    fixed = sum(_size(p) + 2 for p in top + tail) + (_size(result_part) + 2 if result_part else 0)
+    fixed = sum(_size(p) + 2 for p in top + middle + tail) + (_size(result_part) + 2 if result_part else 0)
     reply = response_part(0)
     if _size(reply) + fixed + 600 > room:
         reply = response_part(max(400, room - fixed - 900))
@@ -314,22 +386,32 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     if orig is None:
         missing.append("the original email" + (f" ({ownertext.one_line(str(data['missing']), 80)})"
                                                if data.get("missing") else ""))
-    if resp is None:
+    if resp is None and not own:
         missing.append("the draft reply")
     if missing and not any(n.startswith("Could not be shown:") for n in notes):
         # What could not be shown is its own line, beside the notes about the draft (it is not one of them).
         tail_notes = notes + [COULD_NOT_SHOW.format(what=" and ".join(missing))]
-        tail = [x for x in (numbered, "\n".join(_italic(n, where) for n in tail_notes)) if x]
-    text = "\n\n".join(p for p in top + [quote, reply, result_part] + tail if p)
+        tail = ["\n".join(_italic(n, where) for n in tail_notes)]
+    text = "\n\n".join(p for p in top + [quote] + middle + [reply, result_part] + tail if p)
     if where != "telegram":
         return text, None
     writes = [w for w in (data.get("writes") or []) if isinstance(w, dict) and w.get("label") and w.get("data")]
     row = [{"text": guard(str(w["label"])), "callback_data": str(w["data"])} for w in writes]
-    if kind not in ("email settled", "email result"):
+    if kind not in ("email settled", "email result", "email own done"):
         row.append({"text": EDIT, "callback_data": f"ask:{rid}:edit"})
         row.append({"text": SKIP, "callback_data": f"ask:{rid}:no"})
     buttons = [row[i:i + askcard.ROW_MAX] for i in range(0, len(row), askcard.ROW_MAX)] if row else None
     return text, buttons
+
+
+def change_line(what: str, before: str, after: str) -> str:
+    """What a change changes, from and to, in one line ("Your position on the club site: Co-President → Grand
+    Admiral")."""
+    from . import ownertext
+    what, before, after = (ownertext.one_line(str(x or ""), 80) for x in (what, before, after))
+    if not after:
+        return ""
+    return f"{what}: {before} {ARROW} {after}" if before else f"{what}: {ARROW} {after}"
 
 
 def email_lines(msg: Dict[str, Any], where: str, *, draft: bool = False, limit: int = 0,
@@ -398,10 +480,11 @@ def _quote_marks(text: str) -> bool:
         re.search(r"<\s*/?\s*blockquote\b", s, re.I))
 
 
-def validate(kind: str, text: str, buttons: Any = None, files: Any = None) -> List[str]:
+def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False) -> List[str]:
     """Every rule of SPECS[kind] the rendered card breaks ([] when it keeps them all), each named. Pure code: it
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
-    channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram."""
+    channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram. `done`: the
+    request's record says something was already carried out (its card then has a Done block)."""
     from . import cardids, writekinds
     if str(kind or "") == ANSWER:
         return _answer_problems(str(text or ""), files)
@@ -435,9 +518,12 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None) -> Li
     # -- a card about an email ------------------------------------------------------------------------------
     if any(line.lstrip().startswith(CLIP) for line in lines):
         out.append("a 📎 line")
-    out.extend(_email_sections(kind, lines, raw_lines, tg))
+    found, problems = _email_sections(kind, lines, raw_lines, tg)
+    out.extend(problems)
+    if done and found.get("done") is None:
+        out.append(f"no {DONE!r} block though something was carried out")
     if spec["buttons"] != "none" and buttons is not None:
-        out.extend(_email_buttons(labels, vis))
+        out.extend(_email_buttons(labels, vis, found, will_do="a Will do block per write" in spec["rules"]))
     return out
 
 
@@ -446,39 +532,90 @@ def _bold_line(raw: str, label: str) -> bool:
     return raw.strip() == t.BOLD[0] + label + t.BOLD[1]
 
 
-def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool) -> List[str]:
+def _heading(stripped: List[str], raw_lines: List[str], tg: bool, labels: Sequence[str], lo: int = 0,
+             hi: Optional[int] = None) -> Tuple[Optional[int], bool]:
+    """(where one of `labels` stands as a heading between lo and hi, whether it is bold): on Telegram a bold line
+    first, else the plain line that should have been bold; (None, True) when there is none."""
+    hi = len(stripped) if hi is None else hi
+    span = range(max(0, lo), max(0, min(hi, len(stripped))))
+    if tg:
+        bold = [i for i in span if stripped[i] in labels and _bold_line(raw_lines[i], stripped[i])]
+        if bold:
+            return bold[0], True
+    plain = [i for i in span if stripped[i] in labels]
+    return (plain[0], not tg) if plain else (None, True)
+
+
+def _paragraphs(stripped: List[str], start: int, stop: int) -> List[List[str]]:
+    """The blocks of lines between start and stop, split at blank lines."""
+    out: List[List[str]] = []
+    cur: List[str] = []
+    for ln in stripped[start:stop]:
+        if ln:
+            cur.append(ln)
+        elif cur:
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
+                    ) -> Tuple[Dict[str, Optional[int]], List[str]]:
+    """({section: the line its heading stands on, or None}, every rule of the sections broken). The headings are
+    found where each may stand: the Original email, the steps and the Draft reply anywhere; Done and Will do between
+    the steps (or the original) and the Draft reply; the Result after the reply."""
     out: List[str] = []
+    spec = SPECS[kind]
+    sections = {s["name"]: s for s in spec["sections"]}
     stripped = [ln.strip() for ln in lines]
+    n = len(stripped)
     # source line
     src = next((i for i, ln in enumerate(stripped[1:], 1) if ln), None)
     if src is None or not stripped[src].startswith("↩ "):
         out.append("no source line")
-    labels = [i for i, ln in enumerate(stripped) if ln in (ORIGINAL,) + RESPONSE_LABELS]
-    o = next((i for i in labels if stripped[i] == ORIGINAL), None)
-    want = SPECS[kind]["response_label"]
-    allowed = (want,) if kind != "email settled" else (SENT, SAVED)
-    r = next((i for i in labels if stripped[i] in RESPONSE_LABELS), None)
+    steps_label = sections["steps"]["label"]
+    o, o_bold = _heading(stripped, raw_lines, tg, (ORIGINAL,))
+    r, r_bold = _heading(stripped, raw_lines, tg, RESPONSE_LABELS)
+    w, w_bold = _heading(stripped, raw_lines, tg, (steps_label,))
+    after = max(x for x in (o, w, -1) if x is not None) + 1
+    before = r if r is not None and r >= after else n
+    dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), after, before)
+    wd, wd_bold = _heading(stripped, raw_lines, tg, (WILL_DO,), (dn + 1) if dn is not None else after, before)
+    if dn is None and r is not None:
+        # One out of its place (after the reply) is still that section: the order rule names it.
+        dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), r + 1)
+    if wd is None and r is not None:
+        wd, wd_bold = _heading(stripped, raw_lines, tg, (WILL_DO,), r + 1)
+    res, res_bold = _heading(stripped, raw_lines, tg, (RESULT,), (r + 1) if r is not None else after)
+    found = {"original": o, "steps": w, "done": dn, "will_do": wd, "response": r, "result": res}
     could_not = " ".join(ln for ln in stripped if ln.startswith("Could not be shown:"))
     if o is None and "original email" not in could_not:
         out.append(f"no {ORIGINAL!r} label")
-    if r is None and "draft reply" not in could_not:
+    if r is None and sections["response"]["required"] and "draft reply" not in could_not:
         out.append(f"no {DRAFT!r} label")
+    if w is None and sections["steps"]["required"] and not could_not:
+        out.append(f"no {steps_label!r} heading over the steps")
+    want = spec["response_label"]
+    allowed = (want,) if kind != "email settled" else (SENT, SAVED)
     if r is not None and stripped[r] not in allowed:
         out.append(f"the response labelled {stripped[r]!r}, not {' or '.join(repr(a) for a in allowed)}")
-    if len([i for i in labels if stripped[i] == ORIGINAL]) > 1 or len(
-            [i for i in labels if stripped[i] in RESPONSE_LABELS]) > 1:
+    bolds = [i for i in range(n) if stripped[i] in (ORIGINAL,) + RESPONSE_LABELS and (
+        not tg or _bold_line(raw_lines[i], stripped[i]))]
+    if len([i for i in bolds if stripped[i] == ORIGINAL]) > 1 or len(
+            [i for i in bolds if stripped[i] in RESPONSE_LABELS]) > 1:
         out.append("a section said twice")
-    for i in labels:
-        if tg and not _bold_line(raw_lines[i], stripped[i]):
-            out.append(f"the {stripped[i]!r} label not bold")
-    if o is not None and r is not None and r < o:
+    for at, bold in ((o, o_bold), (r, r_bold), (w, w_bold), (dn, dn_bold), (wd, wd_bold), (res, res_bold)):
+        if at is not None and not bold:
+            out.append(f"the {stripped[at]!r} label not bold")
+    order = [(name, at) for name, at in (("source", src), ("original", o), ("steps", w), ("done", dn),
+                                          ("will_do", wd), ("response", r), ("result", res)) if at is not None]
+    if [at for _, at in order] != sorted(at for _, at in order):
         out.append("sections out of order")
-    if src is not None and o is not None and o < src:
-        out.append("sections out of order")
-    # where the response block ends: the steps and notes at the end
-    end = len(stripped)
-    tail_notes = 0
-    j = end - 1
+    # the notes at the end
+    end = n
+    j = n - 1
     while j >= 0 and not stripped[j]:
         j -= 1
     k = j
@@ -486,34 +623,29 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool)
         k -= 1
     if k < j and (k < 0 or not stripped[k]):
         tail_notes = len([x for x in stripped[k + 1:j + 1] if not x.startswith("Could not be shown:")])
+        if tail_notes > NOTES_MAX:
+            out.append(f"more than {NOTES_MAX} note lines")
         end = k + 1
-    m = end - 1
-    while m >= 0 and not stripped[m]:
-        m -= 1
-    n = m
-    while n >= 0 and _STEP_RE.match(stripped[n]):
-        n -= 1
-    if n < m and (n < 0 or not stripped[n]):
-        nums = [int(_STEP_RE.match(stripped[x]).group(1)) for x in range(n + 1, m + 1)]
-        if nums == list(range(1, len(nums) + 1)) and (r is None or n > r):
-            end = n + 1
-    if tail_notes > NOTES_MAX:
-        out.append(f"more than {NOTES_MAX} note lines")
-    res = next((i for i, ln in enumerate(stripped) if ln == RESULT and (r is None or i > r)), None)
-    if res is not None:
-        if tg and not _bold_line(raw_lines[res], RESULT):
-            out.append(f"the {RESULT!r} label not bold")
-        if not any(stripped[res + 1:end]):
-            out.append(f"no words under the {RESULT!r} label")
-        end = min(end, res)
-    blocks = []
+    heads = sorted(at for _, at in order if at is not None and at != src)
+
+    def stop(at: int) -> int:
+        return next((h for h in heads if h > at), end)
+    if w is not None:
+        rows = [ln for ln in stripped[w + 1:stop(w)] if ln]
+        nums = [int(_STEP_RE.match(ln).group(1)) for ln in rows if _STEP_RE.match(ln)]
+        if not rows or len(nums) != len(rows) or nums != list(range(1, len(nums) + 1)):
+            out.append(f"the {steps_label!r} section is not numbered steps")
+    for at, name in ((dn, DONE), (wd, WILL_DO)):
+        if at is not None and not _paragraphs(stripped, at + 1, stop(at)):
+            out.append(f"no words under the {name!r} heading")
+    if res is not None and not any(stripped[res + 1:stop(res)]):
+        out.append(f"no words under the {RESULT!r} label")
     if o is not None:
-        blocks.append((o, r if r is not None and r > o else end, HEADERS, "From", ORIGINAL))
+        out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, "From", ORIGINAL, tg))
     if r is not None:
-        blocks.append((r, end, DRAFT_HEADERS, "To", stripped[r]))
-    for start, stop, names, must, name in blocks:
-        out.extend(_block(stripped, raw_lines, start, stop, names, must, name, tg))
-    return out
+        out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, "To", stripped[r], tg))
+    found["will_do_blocks"] = len(_paragraphs(stripped, wd + 1, stop(wd))) if wd is not None else 0  # type: ignore
+    return found, out
 
 
 def _block(stripped: List[str], raw_lines: List[str], start: int, stop: int, names: Sequence[str], must: str,
@@ -553,8 +685,10 @@ def _block(stripped: List[str], raw_lines: List[str], start: int, stop: int, nam
     return out
 
 
-def _email_buttons(labels: List[str], vis: str) -> List[str]:
+def _email_buttons(labels: List[str], vis: str, found: Optional[Dict[str, Any]] = None, *,
+                   will_do: bool = True) -> List[str]:
     from . import writekinds
+    found = found or {}
     out: List[str] = []
     if labels[-2:] != [EDIT, SKIP] or labels.count(EDIT) != 1 or labels.count(SKIP) != 1:
         out.append("buttons not ending in Edit, Skip")
@@ -570,8 +704,19 @@ def _email_buttons(labels: List[str], vis: str) -> List[str]:
             out.append("the work's write not before Send and Draft")
     if any(lb.startswith(("More", "Hide")) for lb in labels):
         out.append("a More button on a card that shows everything")
-    if not writes and not any(ln.strip().startswith(NO_WRITE_WHY) for ln in vis.split("\n")):
+    why = any(ln.strip().startswith(NO_WRITE_WHY) for ln in vis.split("\n"))
+    if not writes and not why:
         out.append("no write among the buttons and no line saying why")
+    send, draft = writekinds.LABELS["send"], writekinds.LABELS["draft"]
+    if found.get("response") is not None and send not in writes and draft not in writes and not why:
+        out.append("a Draft reply with no Send or Draft and no line saying why")
+    work = [lb for lb in writes if lb not in (send, draft)] if will_do else []
+    if not will_do:
+        pass
+    elif work and found.get("will_do") is None:
+        out.append(f"a write button with no {WILL_DO!r} block ({', '.join(work)})")
+    elif found.get("will_do") is not None and int(found.get("will_do_blocks") or 0) != len(work):
+        out.append(f"{len(work)} write button(s) but {int(found.get('will_do_blocks') or 0)} {WILL_DO!r} block(s)")
     return out
 
 
@@ -595,6 +740,8 @@ def kind_of(req: Any) -> str:
     try:
         from . import readycard
         if readycard.marked(req) and readycard.email_item(req) and not readycard.schoolwork_of(req):
+            if readycard.own_email(req) and not readycard.draft_card(req):
+                return "email own"
             return "email draft" if readycard.draft_card(req) else "email ready"
         from . import askcard as _ac
         if status.get("suggestion_id") and isinstance(status.get("offer"), dict) and not status.get(
@@ -625,7 +772,7 @@ def kind_of(req: Any) -> str:
 def _rebuild(manager: Any, req: Any, kind: str, where: str) -> Optional[Tuple[str, Optional[list]]]:
     """The card built again by the builder from the request's stored data, or None when this kind has no builder."""
     try:
-        if kind in ("email ready", "email draft"):
+        if kind in ("email ready", "email draft", "email own"):
             from . import readycard
             return email_card(readycard.email_data(req, manager=manager), where, req=req)
         if kind == "email offer":
@@ -668,15 +815,16 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         data = dict(data or {"kind": kind, "rid": rid})
         data["notes"] = [COULD_NOT_SHOW.format(what=what)]
         text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons):
+        if not validate(kind, text, buttons, done=_carried_out(req)):
             return text, buttons
         # Even that broke a rule (an identifier in the email, a body too long): the parts that cannot be shown go.
         data["original"] = None
         data["response"] = None
         data["missing"] = ""
         data["steps"] = []
+        data["earlier"] = []
         text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons):
+        if not validate(kind, text, buttons, done=_carried_out(req)):
             return text, buttons
     head = ownertext.one_line(cardids.guard(getattr(req, "summary", "") or "", req, where="card") or "") or "A card"
     head = re.sub(r"#\d+", "", head).strip() or "A card"
@@ -686,6 +834,17 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         buttons = [[{"text": EDIT, "callback_data": f"ask:{rid}:edit"},
                     {"text": SKIP, "callback_data": f"ask:{rid}:no"}]]
     return text, buttons
+
+
+def _carried_out(req: Any) -> bool:
+    """Whether the request's record says something was already carried out for it (readycard.done_entries)."""
+    if req is None:
+        return False
+    try:
+        from . import readycard
+        return bool(readycard.done_entries(req))
+    except Exception:  # noqa: BLE001 - no record read: the rule does not apply
+        return False
 
 
 def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optional[List[str]] = None, *,
@@ -705,7 +864,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
             "pending", "suggested", "goal_asked", "asked"):
         kind = "card"           # an ask already answered (a drafted card goes out settled): no button to tap
     marks = (buttons or []) if where == "telegram" else None
-    problems = validate(kind, text, marks, files)
+    done = _carried_out(req) if is_email_kind(kind) else False
+    problems = validate(kind, text, marks, files, done=done)
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
@@ -714,7 +874,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
         # No builder for this kind yet: the parts every card refuses are taken out of it.
         again = (_plain_parts(text), buttons if where == "telegram" else None)
     if again is not None:
-        second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files)
+        second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done)
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second

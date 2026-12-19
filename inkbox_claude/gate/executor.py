@@ -982,6 +982,7 @@ class Executor:
         parked_rejections: List[str] = []
         texts: List[str] = []
         denied_steps: List[Dict[str, Any]] = []
+        requested_steps: List[Dict[str, Any]] = []      # writes a prepared run requested (held for his tap)
         # The key this run's Claude Code session resumes under. A scheduled run never
         # resumes any session at all -- not the owner's thread, not even its own prior
         # runs' session -- and its own session id is never stored for a later run to
@@ -1261,6 +1262,9 @@ class Executor:
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 if decision == "defer":
                     native_holds[tool_use_id] = kind
+                elif decision == "deny" and kind == "prepare" and str(reason or "").startswith(permhook.HELD_PREFIX):
+                    # A prepared run's write requested for his tap (held on its card), not refused.
+                    requested_steps.append({"tool": name, "args": dict(args)})
                 elif decision == "deny":
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 elif decision == "allow":
@@ -1786,6 +1790,7 @@ class Executor:
                 "tool_calls": tool_calls,
                 "tool_results": tool_results,
                 "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
+                "requested": [{"tool": d["tool"]} for d in requested_steps],
                 "held": bool(held_send or held_destructive),
                 "raw": raw,
                 "steps": denied_steps,
