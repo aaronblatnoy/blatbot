@@ -188,6 +188,10 @@ _HIDDEN = ""
 # marked only so the card keeps them whole (never cut, never split into parts, never folded away).
 EMAIL = ("\ue00b", "\ue00c")
 _HIDDEN = _HIDDEN + EMAIL[0] + EMAIL[1]
+# An answer that shows emails (gate/cardspec.answer_checked): laid out with a card's marks, but not a card. It is
+# never cut to one message: it continues in the messages under it, cut at paragraph ends (answer_parts).
+ANSWER = "\ue010"
+_HIDDEN = _HIDDEN + ANSWER
 _TAGS = {BOLD[0]: "<b>", BOLD[1]: "</b>", ITALIC[0]: "<i>", ITALIC[1]: "</i>",
          # No quoted or collapsible block on anything sent (the owner, 2026-12-18: "i don't like these blue things
          # in general"): the marks of a block that older code may still write become nothing, the words stay plain.
@@ -344,6 +348,59 @@ def fit_card(text: str, limit: int = CARD_FIT) -> str:
     return out + "\n\n…"
 
 
+def _cut_lines(para: str, limit: int) -> list:
+    """One paragraph too long for a message, at line ends (a line too long for one, at word ends)."""
+    out: list = []
+    cur = ""
+    for line in para.split("\n"):
+        while _u16(visible(line)) > limit:
+            head = line[:limit]
+            cut = head.rfind(" ")
+            head = head[:cut] if cut > limit // 2 else head
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(head)
+            line = line[len(head):].lstrip(" ")
+        joined = cur + "\n" + line if cur else line
+        if cur and _u16(visible(joined)) > limit:
+            out.append(cur)
+            cur = line
+        else:
+            cur = joined
+    if cur:
+        out.append(cur)
+    return out
+
+
+def answer_parts(text: str, limit: int = CARD_FIT) -> list:
+    """An answer that shows emails as the messages it goes in: as much as fits in each, cut at paragraph ends (a
+    paragraph longer than a message at line ends). Every part keeps its marks whole and is laid out as HTML; never a
+    file, never a quoted block."""
+    body = str(text or "").replace(ANSWER, "").strip()
+    paras: list = []
+    for para in body.split("\n\n"):
+        paras.extend(_cut_lines(para, limit) if _u16(visible(para)) > limit else [para])
+    parts: list = []
+    cur = ""
+    for para in paras:
+        joined = cur + "\n\n" + para if cur else para
+        if cur and _u16(visible(joined)) > limit:
+            parts.append(cur)
+            cur = para
+        else:
+            cur = joined
+    if cur.strip():
+        parts.append(cur)
+    out = []
+    for part in parts:
+        for a, b in (BOLD, ITALIC):
+            if part.count(a) != part.count(b):
+                part = part.replace(a, "").replace(b, "")
+        out.append(ANSWER + part)
+    return out
+
+
 def render(text: str) -> Tuple[str, list]:
     """(plain text, entities) for a text with a quoted block's marks: the block's words as plain lines (no quoted
     block is ever sent). File names keep their "code" entities."""
@@ -355,6 +412,8 @@ def chunks(text: str, markdown: bool = False) -> list:
     """A text cut at Telegram's length cap on line breaks, as send_message sends it. A text with a
     quoted block is fitted to one message first (its quote cut or left out). An ask card is built
     to fit one message and is never cut (askcard.py)."""
+    if ANSWER in str(text or ""):
+        return answer_parts(str(text).strip())
     if is_card(text):
         fitted = fit_card(str(text).strip())
         if is_card(fitted) or not fitted.strip():
@@ -391,7 +450,7 @@ async def send_message(chat_id: str, text: str, buttons: Optional[list] = None, 
     first: Optional[str] = None
     last: Optional[str] = None
     for n, part in enumerate(parts):
-        if is_card(part):
+        if is_card(part) or ANSWER in part:
             payload = {"chat_id": chat_id, "text": to_html(part), "parse_mode": "HTML",
                        "disable_web_page_preview": True}
         else:
