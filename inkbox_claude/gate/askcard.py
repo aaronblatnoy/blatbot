@@ -33,7 +33,8 @@ waits on his yes is laid out the same way:
   (the owner's rule: no card ids): the buttons, a tapback or an inline reply answer it. On
   iMessage (no buttons) the whole card goes as one text.
 
-An Approve / Reject tap is the same decision as a typed "#N yes" / "#N no" (manager.decide_request). It counts only
+An Approve / Reject tap is the same decision as a typed "#N yes" / "#N no" (manager.decide_request), taken there by the
+answer's own inbox event (gate/cardanswer.py): the tap records the press and writes the event. It counts only
 from the owner's own Telegram account, in his own chat, on the newest card for an ask that is still
 open, and exactly once; the callback data carries only the ask id and the choice. Group chats never
 get buttons. After a decision the card is edited in place to show the outcome and loses its buttons.
@@ -3724,11 +3725,12 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             return {"result": "unknown"}
         answer = opts[idx]
         started = time.time()
-        if goal_ask:
-            # A goal's one question is answered where his typed answer is (goals.decide).
-            out = await goals.decide(manager, req, answer)
-        else:
-            out = await manager.decide_request(rid, "answer", actor=f"{_OWNER_FIRST}", source="telegram card", note=answer)
+        # His answer, as an inbox event (gate/cardanswer.py): a goal's one question is answered where his typed answer
+        # is (goals.decide), a run's question as his words to it (decide_request "answer").
+        out = await _answered(manager, req, t, "answer", "answer", text=answer)
+        if _transport_only(out):
+            await say("")
+            return {"result": _transport_only(out)}
         if out.get("ok"):
             await say(ownertext.one_line(answer, 180))
             if float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
@@ -3743,9 +3745,12 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     started = time.time()
     remembered = None
     if choice == "always" and _person_access(req):
-        # Someone else's access: the card's action once, and that access saved for them (gate/ownaccess.py).
-        from . import ownaccess
-        out = await ownaccess.always(manager, rid, source="telegram card")
+        # Someone else's access: the card's action once, and that access saved for them (gate/ownaccess.py), carried
+        # out by the answer's Decide step (gate/cardanswer.py).
+        out = await _answered(manager, req, t, "always", tap_write(req, choice, named))
+        if _transport_only(out):
+            await say("")
+            return {"result": _transport_only(out)}
         line = str(out.get("line") or out.get("error") or "")
         await say(ownertext.one_line(line, 180))
         if not out.get("ok") or float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0)) < started:
@@ -3753,22 +3758,18 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             if out.get("ok"):
                 _mark_settled(manager, rid)
         return {"result": "approved" if out.get("ok") else "already", "line": line}
+    # His answer, as one inbox event (gate/cardanswer.py): its Decide step hands it to the run that carries out exactly
+    # this. Always remembers the held call's rule there (alwaysrules.add, with its refusals), then approves.
+    out = await _answered(manager, req, t, choice, tap_write(req, choice, named))
+    if _transport_only(out):
+        await say("")
+        return {"result": _transport_only(out)}
     if choice == "always":
-        from . import alwaysrules
-        held = (req.status or {}).get("confirm") or {}
-        remembered = alwaysrules.add(manager.store, str(held.get("tool") or ""), held.get("args") or {},
-                                     by=f"card #{rid}", req=req, manager=manager) if held.get("tool") else None
-        if remembered is None:
-            await say("This one is asked every time. Nothing was remembered.")
+        if out.get("refused"):
+            await say(str(out.get("error") or ""))
             return {"result": "refused"}
+        remembered = out.get("remembered")
         choice = "yes"
-    if (req.status or {}).get("suggestion_id"):
-        from . import suggestions
-        write = tap_write(req, choice, named) if choice == "yes" else ""
-        out = await suggestions.decide(manager, rid, choice, **({"write": write} if write in writekinds.SOFT +
-                                                                 ("open_pr",) else {}))
-    else:
-        out = await manager.decide_request(rid, choice, actor=f"{_OWNER_FIRST}", source="telegram card")
     if out.get("ok"):
         offer = cardtemplates_kind(req) == "suggestion"
         line = "Started" if choice == "yes" else ("Dismissed" if offer else "Skipped")
@@ -3826,16 +3827,12 @@ async def _tap_draft(manager: Any, t: Dict[str, Any], req: Any, say: Any) -> Dic
         await say(_no_id(manager.already_text(req), rid))
         return {"result": "already"}
     started = time.time()
-    try:
-        line = await referent.make_draft(manager, None, req)
-    except Exception as exc:
-        logger.warning("[cards] #%s draft from the card failed: %s", rid, type(exc).__name__)
-        line = "I couldn't make the draft."
-        stuck = manager.store.get_request(rid)
-        if stuck is not None and stuck.state == "drafting":
-            # make_draft claimed the ask (state "drafting") and then broke, so only this tap holds the
-            # claim: the card is given back, never left where no button answers any more.
-            manager.store.set_state(rid, "pending")
+    # Carried out by the answer's Decide step (gate/cardanswer.py): make_draft, and the card given back when it broke.
+    out = await _answered(manager, req, t, "draft", "draft")
+    if _transport_only(out):
+        await say("")
+        return {"result": _transport_only(out)}
+    line = str(out.get("line") or out.get("error") or "")
     fresh = manager.store.get_request(rid) or req
     await say(ownertext.one_line(_no_id(line, rid), 180))
     if fresh.state != "drafted":
@@ -3869,7 +3866,10 @@ async def _tap_ready(manager: Any, t: Dict[str, Any], req: Any, choice: str, say
     option = readycard.tapped_option(req, choice)
     readycard.record_tap(manager.store, rid, option)
     started = time.time()
-    out = await manager.decide_request(rid, choice, actor=f"{_OWNER_FIRST}", source="telegram card")
+    out = await _answered(manager, req, t, choice, tap_write(req, choice), card="ready")
+    if _transport_only(out):
+        await say("")
+        return {"result": _transport_only(out)}
     if out.get("ok"):
         fresh = manager.store.get_request(rid) or req
         line = readycard.done_line(fresh) if choice == "yes" else readycard.SKIPPED
@@ -3930,9 +3930,12 @@ async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: A
     if idx >= len(offers):
         await say("This ask is no longer open.")
         return {"result": "unknown"}
-    sid = int(offers[idx].get("id") or 0)
     kinds = offer_actions({"task": "run", **offers[idx]})
-    out = await suggestions.decide(manager, sid, "yes", **({"write": kinds[0]} if kinds else {}))
+    # That offer runs as his own request (suggestions.decide), from the answer's Decide step (gate/cardanswer.py).
+    out = await _answered(manager, req, t, f"o{idx}", kinds[0] if kinds else "start")
+    if _transport_only(out):
+        await say("")
+        return {"result": _transport_only(out)}
     if not out.get("ok"):
         said = str(out.get("error") or out.get("reply") or "Already answered.")
         await say(ownertext.one_line(said, 180))
@@ -3952,6 +3955,31 @@ async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: A
     except Exception as exc:
         logger.warning("[cards] could not update the card of offers: %s", type(exc).__name__)
     return {"result": "approved"}
+
+
+def _origin(t: Dict[str, Any]) -> Dict[str, Any]:
+    """Where a tap came from, as the answer event carries it: the surface, his chat, the card's message, who pressed,
+    and Telegram's own id for this press (the same press delivered twice is one event)."""
+    return {"surface": "telegram card", "chat": f"tg:{t.get('chat_id')}", "message": str(t.get("message_id") or ""),
+            "by": f"{_OWNER_FIRST}", "account": str(t.get("from_id") or ""), "press_id": str(t.get("id") or "")}
+
+
+async def _answered(manager: Any, req: Any, t: Dict[str, Any], choice: str, option: str, **extra: Any
+                    ) -> Dict[str, Any]:
+    """His tap, written to the inbox as one answer event, and what its Decide step made of it (gate/cardanswer.py).
+    The tap itself carries nothing out."""
+    from . import cardanswer
+    return await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=option, origin=_origin(t),
+                                                             **extra))
+
+
+def _transport_only(out: Dict[str, Any]) -> str:
+    """The press was the same one again (Telegram delivered it twice) while its first event is still being decided,
+    or its answer is still being carried out: nothing to show on the card now. A press delivered again once its event
+    was decided is answered as a second press is (gate/cardanswer.py)."""
+    if out.get("duplicate") and not out.get("error"):
+        return "duplicate"
+    return "queued" if out.get("queued") else ""
 
 
 def _mark_settled(manager: Any, rid: int) -> None:
@@ -4451,12 +4479,12 @@ async def _card_view(manager: Any, req: Any) -> Dict[str, Any]:
 
 async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *, answer: Optional[int] = None
                          ) -> Dict[str, Any]:
-    """A console button on a card: exactly what the same Telegram button does (_tap), through the same
-    functions: Draft is referent.make_draft for that card, Always allow is alwaysrules.add with the same
-    refusals then the same yes, an answer is the run's answer (a choice by its number, or his words). The
-    Telegram card then shows the outcome and loses its buttons, as after a tap. Returns
-    {"ok", "state", "line", "error"}."""
-    from . import alwaysrules, goals, referent
+    """A console button on a card: exactly what the same Telegram button does (_tap), as the same answer event
+    (gate/cardanswer.py), carried out by its Decide step through the same functions: Draft is referent.make_draft for
+    that card, Always allow is alwaysrules.add with the same refusals then the same yes, an answer is the run's answer
+    (a choice by its number, or his words). The Telegram card then shows the outcome and loses its buttons, as after
+    a tap. Returns {"ok", "state", "line", "error"}."""
+    from . import goals, referent
     req = manager.store.get_request(int(rid))
     if req is None:
         return {"ok": False, "state": "", "line": "", "error": "This ask no longer exists."}
@@ -4476,14 +4504,8 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
         if readycard.marked(req):
             readycard.record_tap(manager.store, int(rid), "draft", by="console")
             req = manager.store.get_request(int(rid)) or req
-        try:
-            line = await referent.make_draft(manager, None, req)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[cards] #%s draft from the console failed: %s", rid, type(exc).__name__)
-            line = "I couldn't make the draft."
-            stuck = manager.store.get_request(int(rid))
-            if stuck is not None and stuck.state == "drafting":
-                manager.store.set_state(int(rid), "pending")
+        out = await console_answer(manager, req, "draft", "draft")
+        line = str(out.get("line") or out.get("error") or "")
         fresh = manager.store.get_request(int(rid)) or req
         ok = fresh.state == "drafted"
         if ok:
@@ -4510,8 +4532,7 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
         goal_ask = req.state == goals.ASKED_STATE
         if req.state != "pending" and not goal_ask:
             return {"ok": False, "state": req.state, "line": "", "error": "This ask is no longer open."}
-        out = await (goals.decide(manager, req, words) if goal_ask else
-                     manager.decide_request(int(rid), "answer", actor=f"{_OWNER_FIRST}", source="console", note=words))
+        out = await console_answer(manager, req, "answer", "answer", text=words)
         if out.get("ok"):
             await settled(words)
             return {"ok": True, "state": str(out.get("state") or ""), "line": words, "error": ""}
@@ -4520,23 +4541,17 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
                 "error": str(out.get("error") or out.get("reply") or manager.already_text(fresh))}
     if choice == "always" and _person_access(req):
         # Someone else's access: the card's action once, and that access saved for them (gate/ownaccess.py).
-        from . import ownaccess
-        out = await ownaccess.always(manager, int(rid), source="console")
+        out = await console_answer(manager, req, "always", tap_write(req, "always"))
         if out.get("ok"):
             await settled(out["line"])
-        return out
+        return {k: out.get(k, "") for k in ("ok", "state", "line", "error")}
     if choice == "always":
-        held = (req.status or {}).get("confirm") or {}
         if req.state != "pending":
             return {"ok": False, "state": req.state, "line": "", "error": manager.already_text(req)}
-        offered = bool(held.get("tool")) and not (req.status or {}).get("suggestion_id") and alwaysrules.offer(
-            str(held.get("tool")), held.get("args") or {}, req=req, manager=manager)
-        remembered = alwaysrules.add(manager.store, str(held.get("tool") or ""), held.get("args") or {},
-                                     by=f"card #{rid}", req=req, manager=manager) if offered else None
-        if remembered is None:
-            return {"ok": False, "state": req.state, "line": "",
-                    "error": "This one is asked every time. Nothing was remembered."}
-        out = await manager.decide_request(int(rid), "yes", actor=f"{_OWNER_FIRST}", source="console")
+        out = await console_answer(manager, req, "always", tap_write(req, "always"))
+        remembered = out.get("remembered")
+        if out.get("refused") or remembered is None:
+            return {"ok": False, "state": req.state, "line": "", "error": str(out.get("error") or "")}
         if out.get("ok"):
             line = "Always allowed: " + str(remembered.get("label") or "")
             await settled(line)
@@ -4545,6 +4560,16 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
         return {"ok": False, "state": fresh.state, "line": "",
                 "error": str(out.get("error") or out.get("reply") or manager.already_text(fresh))}
     return {"ok": False, "state": req.state, "line": "", "error": f"unknown choice: {choice}"}
+
+
+async def console_answer(manager: Any, req: Any, choice: str, option: str, *, text: str = "",
+                         actor: str = f"{_OWNER_FIRST}") -> Dict[str, Any]:
+    """A console button on a request's card, written to the inbox as one answer event (gate/cardanswer.py), and what
+    its Decide step made of it. The button itself carries nothing out."""
+    from . import cardanswer
+    origin = {"surface": "console", "chat": "console", "message": "", "by": actor}
+    return await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=option, origin=origin,
+                                                             text=text))
 
 
 async def console_settle(manager: Any, rid: int, decision: str, note: str, started: float) -> None:

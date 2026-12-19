@@ -360,7 +360,7 @@ async def get_requests(request: web.Request) -> web.StreamResponse:
 
 
 async def post_request_decision(request: web.Request) -> web.StreamResponse:
-    result = await api.decide_request(_manager(request), await _payload(request))
+    result = await api.answer_request(_manager(request), await _payload(request))
     return _json(result, status=200 if result.get("ok") else 409)
 
 

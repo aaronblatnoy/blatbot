@@ -43,6 +43,34 @@ def test_message_deciders_have_no_new_entry_points(source):
     unchanged(source['decisions'], BASELINE['decisions'])
 
 
+# Where an answer to a request's card arrives: the Telegram card's tap handlers (all of askcard.py), the console's card
+# buttons and its decide route, and his Edit words after Edit. Transport only: each writes the answer's inbox event.
+PRESS_HANDLERS = ('inkbox_claude/gate/askcard.py::', 'inkbox_claude/console/api.py::answer_request ',
+                  'inkbox_claude/console/routes.py::', 'inkbox_claude/gate/manager.py::GateSessionManager.take_card_edit ')
+ANSWER_CONSUMER = 'inkbox_claude/gate/cardanswer.py::'
+
+
+def test_card_answers_are_carried_out_only_from_their_inbox_event(source):
+    direct = {k: v for k, v in source['carry'].items() if k.startswith(PRESS_HANDLERS)}
+    assert not direct, f'A press handler carries out an answer itself instead of writing its event: {direct}'
+    consumer = {k for k in source['carry'] if k.startswith(ANSWER_CONSUMER)}
+    for executor in ('manager.decide_request', '.referent.make_draft', '.alwaysrules.add', '.ownaccess.always',
+                     'manager.perform_confirmed'):
+        assert any(k.endswith(' -> ' + executor) for k in consumer), executor
+
+
+@pytest.mark.parametrize('statement', [
+    'async def _tap(manager, t):\n await manager.decide_request(1, "yes", source="telegram card")',
+    'async def _tap_draft(manager, t, req, say):\n from . import referent\n await referent.make_draft(manager, None, req)',
+    'async def console_decide(manager, rid, choice):\n from . import alwaysrules\n alwaysrules.add(manager.store, "t")',
+    'async def _tap_ready(manager, t, req):\n await manager.perform_confirmed(req)',
+])
+def test_inventory_detects_a_press_handler_carrying_out(statement):
+    scan = Inventory('inkbox_claude/gate/askcard.py')
+    scan.visit(ast.parse(statement))
+    assert {k: v for k, v in scan.rows['carry'].items() if k.startswith(PRESS_HANDLERS)}
+
+
 @pytest.mark.parametrize('statement,category', [
     ('import inkbox_claude.telegram as channel\nchannel.send_message("1", "test")', 'channel'),
     ('from inkbox_claude.telegram import edit_buttons as edit\nedit("1", "2", [])', 'channel'),

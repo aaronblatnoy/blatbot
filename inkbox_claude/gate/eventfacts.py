@@ -9,7 +9,7 @@ Every event carries one common shape under KEY:
 
 * origin: what made it (which timer, source, chat, session or goal);
 * kind: what kind of event it is (message, feeds, webhook, a2a, a2a_update, schedule, followup, ready, wait, proof,
-  goal_step, goal, session);
+  goal_step, goal, session, answer);
 * at: when it was made (epoch seconds);
 * who: the person it is from or about ({} when none): name, handle, and who they are to the owner when the people
   records know them;
@@ -221,6 +221,27 @@ def _session(store: Any, a: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _answer(store: Any, a: Dict[str, Any]) -> Dict[str, Any]:
+    """His answer to a request's card (gate/cardanswer.py): where he pressed, who, which option, and for an edit or
+    an answer the opening of his words."""
+    ev = a["meta"].get("answer") if isinstance(a["meta"].get("answer"), dict) else {}
+    origin = ev.get("origin") if isinstance(ev.get("origin"), dict) else {}
+    summary = ""
+    try:
+        req = store.get_request(int(ev.get("request_id") or 0)) if store is not None else None
+        summary = ownertext.one_line(getattr(req, "summary", "") or "", WHAT_MAX)
+    except Exception:  # noqa: BLE001
+        summary = ""
+    option = str(ev.get("option") or ev.get("choice") or "")
+    out = {"origin": {"kind": "answer", **origin}, "who": {"name": ownertext.one_line(str(origin.get("by") or ""), 80)}
+           if origin.get("by") else {}, "what": ownertext.one_line(f"{option}: {summary}" if summary else option,
+                                                                   WHAT_MAX),
+           "request_id": ev.get("request_id"), "option": option}
+    if ev.get("text"):
+        out["says"] = _opening(ev["text"])
+    return out
+
+
 BUILDERS: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
     "message": _message,
     "feeds": _feeds,
@@ -229,6 +250,7 @@ BUILDERS: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
     "goal_step": _timer, "timer": _timer,
     "goal": _goal,
     "session": _session,
+    "answer": _answer,
 }
 
 

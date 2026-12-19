@@ -7993,25 +7993,28 @@ class GateSessionManager:
         return None
 
     async def take_card_edit(self, session: GateSession, req: Request, text: str) -> None:
-        """His words are what to change in this card, after he tapped Edit on it: the card is revised with them
-        (decide_request "edit"), and the new card follows. The tap's mark is cleared first. A request to save the
-        draft of an email card is that card's draft, made now by referent, never an edit note that re-runs it
-        (2026-12-12)."""
-        if (req.status or {}).get("suggestion_id") and req.state == "suggested":
-            # A suggestion's task changed by his words before it runs; its card comes again (suggestions.edit).
-            from . import suggestions as _sg
-            await _sg.edit(self, req.id, schedprop.strip_group_tag(text))
-            return
-        status = dict(req.status or {})
-        status.pop("card_edit_at", None)
-        self.store.set_state(req.id, "pending", status=status)
-        from . import referent
-        words = schedprop.strip_group_tag(text)
-        if referent.intent(words) == "draft" and referent.is_email(req):
+        """His words are what to change in this card, after he tapped Edit on it: an answer to the card, written to
+        the inbox as one event with his words (gate/cardanswer.py), whose Decide step revises the card with them
+        (decide_request "edit") and lays out the new card. The tap's mark is cleared first. A suggestion's task
+        changes by them; a request to save the draft of an email card is that card's draft, made by referent, never
+        an edit note that re-runs it (2026-12-12)."""
+        from . import cardanswer
+        if not ((req.status or {}).get("suggestion_id") and req.state == "suggested"):
+            status = dict(req.status or {})
+            status.pop("card_edit_at", None)
+            self.store.set_state(req.id, "pending", status=status)
             req = self.store.get_request(req.id) or req
-            await referent._act(self, session, req, "draft", words)
-            return
-        await self.decide_request(req.id, "edit", actor=_OWNER_FIRST, source="telegram card", note=text)
+        origin = {"surface": "telegram card", "chat": str(getattr(session, "chat_id", "") or ""),
+                  "message": str(getattr(session, "inbound_id", "") or ""), "by": _OWNER_FIRST,
+                  "press_id": f"edit-{getattr(session, 'inbound_id', '') or time.time_ns()}-{req.id}"}
+        await cardanswer.press(self, cardanswer.fields(req, choice="edit", option="edit", origin=origin, text=text,
+                                                       typed=True), session=session)
+
+    async def handle_answer_event(self, event: Dict[str, Any]) -> None:
+        """The inbox reached an answer to a request's card: its Decide step, code only, then the run that carries
+        out exactly what he answered (gate/cardanswer.py)."""
+        from . import cardanswer
+        await cardanswer.on_event(self, event)
 
     async def _edit_note_for_card(self, session: GateSession, req: Request, text: str,
                                   pointed: Dict[str, int]) -> bool:

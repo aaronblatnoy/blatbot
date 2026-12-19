@@ -20,6 +20,11 @@ OLD = {'route', 'plan_query', 'plain_talk'}
 START = {'execute', 'perform_confirmed', 'run_event', 'start_event', 'start_run',
          'run_owed', '_run_for_call', '_dev_work', '_steer_into_run', 'create_task'}
 WRITES = {'insert_inbox_event', 'submit', 'enqueue_timer_event', 'enqueue_goal_event'}
+# What carries out an answer to a request's card. Reached for a card answer only from that answer's own inbox
+# event (gate/cardanswer.py), never from a press handler or the console's route.
+CARRY = {'decide_request', 'perform_confirmed', 'make_draft', 'always', 'add', 'decide', 'edit', 'execute', '_act'}
+CARRY_OWNERS = {'manager', 'self', 'm', 'referent', 'ownaccess', 'alwaysrules', 'suggestions', '_sg', 'goals',
+                '_suggestions', '_goals'}
 # These functions are transport implementations or drain already claimed rows.
 SENDER = {
     'inkbox_claude/gateway.py::InkboxGateway.send_to_contact',
@@ -60,7 +65,7 @@ class Inventory(ast.NodeVisitor):
     def __init__(self, path):
         self.path = path
         self.stack = []
-        self.rows = {k: Counter() for k in ('channel', 'inbound', 'old', 'decisions', 'work', 'writes')}
+        self.rows = {k: Counter() for k in ('channel', 'inbound', 'old', 'decisions', 'work', 'writes', 'carry')}
         self.lines = {}
         self.aliases = {}
         self.fingerprints = {}
@@ -123,6 +128,8 @@ class Inventory(ast.NodeVisitor):
                 self.add('work', name, node)
             if leaf in WRITES:
                 self.add('writes', name, node)
+            if leaf in CARRY and '.' in name and name.split('.')[-2] in CARRY_OWNERS:
+                self.add('carry', name, node)
         # Dynamic provider lookup is also a channel send.
         if (dotted(node.func).rsplit('.', 1)[-1] in {'getattr', 'require_method'}
                 and any(isinstance(a, ast.Constant) and isinstance(a.value, str)
@@ -132,7 +139,7 @@ class Inventory(ast.NodeVisitor):
 
 
 def inventory(root=ROOT):
-    rows = {k: {} for k in ('channel', 'inbound', 'old', 'decisions', 'work', 'writes')}
+    rows = {k: {} for k in ('channel', 'inbound', 'old', 'decisions', 'work', 'writes', 'carry')}
     lines = {}
     fingerprints = {}
     for path in sorted((root / 'inkbox_claude').rglob('*.py')):

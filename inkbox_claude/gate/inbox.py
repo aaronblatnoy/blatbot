@@ -21,7 +21,8 @@ class Inbox:
                  timer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
                  external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
                  goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
-                 session_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None):
+                 session_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
+                 answer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None):
         self.store = store
         self.session_factory = session_factory
         self.record_id_for_event = record_id_for_event
@@ -34,6 +35,9 @@ class Inbox:
         # An event from a Claude Code session (kind "session"): a proof it sent, "acted", a delivery that failed.
         # Decided by the session surface's own Decide step (gate/sessionloop.py on_event).
         self.session_handler = session_handler
+        # His answer to a request's card (kind "answer"): a press of one of its buttons, or his Edit words. Decided by
+        # code only and handed to the run that carries out exactly what he answered (gate/cardanswer.py on_event).
+        self.answer_handler = answer_handler
         self.tasks: Dict[str, asyncio.Task] = {}
         self._wakes: Dict[str, asyncio.Event] = {}
         self._closed = False
@@ -65,7 +69,11 @@ class Inbox:
         share one worker. Anyone else's direct chats, and timers on them, share the inbox
         of the one person on record their handles name, so a person writing on two
         surfaces is still handled one event at a time. Anything that cannot be resolved
-        keeps its own chat."""
+        keeps its own chat. Every answer to one request's card has a lane of its own (gate/cardanswer.py), so a
+        press never waits behind a run of his conversation."""
+        if kind == "answer":
+            from . import cardanswer
+            return cardanswer.lane_of(meta)
         lane = chat_id
         try:
             if self.record_id_for_event is not None:
@@ -210,6 +218,10 @@ class Inbox:
                             if self.session_handler is None:
                                 raise RuntimeError("session handler is unavailable")
                             outcome = await self.session_handler(newest)
+                        elif kind == "answer":
+                            if self.answer_handler is None:
+                                raise RuntimeError("answer handler is unavailable")
+                            await self.answer_handler(newest)
                         else:
                             handled = bool(self.command_handler and meta.get("_inbox_mode_command")
                                            and await self.command_handler(newest))

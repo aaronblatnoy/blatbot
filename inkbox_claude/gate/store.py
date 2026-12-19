@@ -1919,6 +1919,19 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def inbox_event(self, event_id: int) -> Optional[Dict[str, Any]]:
+        """One inbox event as the inbox's worker reads it."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM inbox_events WHERE id=?", (int(event_id),)).fetchone()
+        return dict(row) if row else None
+
+    def inbox_event_by_key(self, source: str, source_event_id: str) -> Optional[Dict[str, Any]]:
+        """The inbox event written for this source's own key, if any (its dedup key)."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM inbox_events WHERE source=? AND source_event_id=?",
+                                   (source, source_event_id)).fetchone()
+        return dict(row) if row else None
+
     def inbox_events_since(self, lane: str, since: float, *, limit: int = 200) -> List[Dict[str, Any]]:
         """Every event of one inbox (its lane) that arrived since `since`, whatever became of it, oldest first:
         the loop's own record of what reached the gate and from where. For the conversation record."""
