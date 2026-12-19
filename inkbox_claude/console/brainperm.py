@@ -54,22 +54,23 @@ def _access(label_of: Dict[str, Any], label: Callable[[str], str]) -> Dict[str, 
 
 def annotate_facts(store: Any, view: Dict[str, Any]) -> Dict[str, Any]:
     """An entity's facts (memgraph.facts) with each fact's access mark and readers. The episode names the
-    rules need are taken off before the view goes out."""
+    rules need are taken off before the view goes out. The page is made ready once for every reader
+    (brainreaders.prepare: its facts' sources from the memory service in one call, their origins once)."""
     facts = view.get("facts") if isinstance(view, dict) else None
     if not isinstance(facts, list):
         return view
-    as_gate = [{"uuid": f.get("id"), "group_id": f.get("_group"), "episodes": list(f.get("_episodes") or [])}
-               for f in facts]
+    as_gate = [_gate_fact(f) for f in facts]
+    as_gate, origins = brainreaders.prepare(as_gate)
     label = _labeler(store)
     try:
-        who = brainreaders.who_reads_facts(store, as_gate)
+        who = brainreaders.who_reads_facts(store, as_gate, origins=origins)
     except Exception:  # noqa: BLE001 - nobody shown as a reader rather than a guess
         who = {}
-    rule = _rule_readers(store, as_gate, who)
+    rule = _rule_readers(store, as_gate, who, origins)
     out = []
     for f, g in zip(facts, as_gate):
         f = {k: v for k, v in f.items() if not k.startswith("_")}
-        f["access"] = _access(graphmem.fact_label(g), label)
+        f["access"] = _access(brainreaders.label_of(g, origins), label)
         f["readers"] = _refs(who.get(str(g["uuid"])) or _nobody())
         f["rule"] = _refs(rule.get(str(g["uuid"])) or _nobody())
         f["override"] = override_of("fact", str(g["uuid"]))
@@ -78,11 +79,23 @@ def annotate_facts(store: Any, view: Dict[str, Any]) -> Dict[str, Any]:
     return dict(view, facts=out)
 
 
+def _gate_fact(f: Dict[str, Any], words: bool = False) -> Dict[str, Any]:
+    """One entity fact (memgraph.facts) as the read rule takes it (with its words when `words`, as facts_as has always
+    given them); with the sources facts_as already read for it."""
+    g = {"uuid": f.get("id"), "group_id": f.get("_group"), "episodes": list(f.get("_episodes") or [])}
+    if words:
+        g.update(fact=f.get("fact"), name=f.get("rel"))
+    if isinstance(f.get("_sources"), list):
+        g["sources"] = list(f["_sources"])
+    return g
+
+
 def _nobody() -> Dict[str, List[str]]:
     return {v: [] for v in brainreaders.PLURAL.values()}
 
 
-def _rule_readers(store: Any, facts: List[Dict[str, Any]], who: Dict[str, Any]) -> Dict[str, Any]:
+def _rule_readers(store: Any, facts: List[Dict[str, Any]], who: Dict[str, Any],
+                  origins: Optional[Dict[str, List[Any]]] = None) -> Dict[str, Any]:
     """fact uuid -> the readers of the default rule alone. Only a fact with an override on it, or on one of its
     episodes, can differ from its readers now, so only those are worked out again. Nobody on any error."""
     from ..gate import brainoverrides
@@ -96,7 +109,7 @@ def _rule_readers(store: Any, facts: List[Dict[str, Any]], who: Dict[str, Any]) 
         or any(brainoverrides.target("episode", str(n)) in rows for n in f.get("episodes") or []))]
     if touched:
         try:
-            out.update(brainreaders.who_reads_facts(store, touched, overrides=False))
+            out.update(brainreaders.who_reads_facts(store, touched, overrides=False, origins=origins))
         except Exception:  # noqa: BLE001
             for f in touched:
                 out[str(f["uuid"])] = None
@@ -187,12 +200,12 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
     if kind == "chat":
         ref = _chat_key(store, ref)
     got = brainreaders.view_as(store, kind, ref, q, limit=40 if not q else graphmem.MAX_FACTS)
-    facts = got["facts"]
+    facts, origins = brainreaders.prepare(got["facts"])
     try:
-        who = brainreaders.who_reads_facts(store, facts)
+        who = brainreaders.who_reads_facts(store, facts, origins=origins)
     except Exception:  # noqa: BLE001
         who = {}
-    rule = _rule_readers(store, facts, who)
+    rule = _rule_readers(store, facts, who, origins)
     label = _labeler(store)
     out: List[Dict[str, Any]] = []
     for f in facts:
@@ -201,7 +214,7 @@ def view_as(store: Any, query: Dict[str, str]) -> Dict[str, Any]:
             continue
         out.append({"id": f.get("uuid"), "fact": text, "valid": str(f.get("valid_at") or ""),
                     "invalid": str(f.get("invalid_at") or ""), "learned": str(f.get("created_at") or ""),
-                    "access": _access(graphmem.fact_label(f), label),
+                    "access": _access(brainreaders.label_of(f, origins), label),
                     "readers": _refs(who.get(str(f.get("uuid"))) or _nobody()),
                     "rule": _refs(rule.get(str(f.get("uuid"))) or _nobody()),
                     "override": override_of("fact", str(f.get("uuid") or ""))})
@@ -220,7 +233,7 @@ def graph_as(groups: Optional[List[str]], view: Dict[str, Any], center: str = ""
     if groups is None:
         return view
     rows = list(view.get("nodes") or [])
-    kept = brainreaders.readable(groups, memgraph.edges_among([n.get("id") for n in rows])) if groups else []
+    kept = _readable_page(groups, memgraph.edges_among([n.get("id") for n in rows])) if groups else []
     out = memgraph.view_from_facts(rows, kept, center=center)
     if "total" in view:
         out["total"] = {"nodes": len(out["nodes"]), "facts": len(kept)}
@@ -232,16 +245,28 @@ SEARCH_EDGES = 400
 
 def graph_search_as(groups: Optional[List[str]], found: Dict[str, Any]) -> Dict[str, Any]:
     """Entities a name search found, only those holding a fact this reader may read (among their newest
-    SEARCH_EDGES), each with how many of those."""
+    SEARCH_EDGES), each with how many of those. Their facts are read together and made ready once (one page)."""
     from . import memgraph
     if groups is None:
         return found
+    results = list((found.get("results") or []) if groups else [])
+    edges = {str(r.get("id") or ""): memgraph.node_edges(str(r.get("id") or ""), SEARCH_EDGES) for r in results}
+    page = list({str(f.get("uuid")): f for fs in edges.values() for f in fs}.values())
+    kept = {str(f.get("uuid")) for f in _readable_page(groups, page)} if page else set()
     out = []
-    for r in ((found.get("results") or []) if groups else []):
-        kept = brainreaders.readable(groups, memgraph.node_edges(str(r.get("id") or ""), SEARCH_EDGES))
-        if kept:
-            out.append(dict(r, facts=len(kept)))
+    for r in results:
+        n = len({str(f.get("uuid")) for f in edges[str(r.get("id") or "")]} & kept)
+        if n:
+            out.append(dict(r, facts=n))
     return {"results": out}
+
+
+def _readable_page(groups: Optional[List[str]], facts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """brainreaders.readable on one page of facts read from the graph store, made ready first (brainreaders.prepare)."""
+    if groups is None or not groups or not facts:
+        return brainreaders.readable(groups, facts)
+    ready, origins = brainreaders.prepare(facts)
+    return brainreaders.readable(groups, ready, origins)
 
 
 def facts_as(groups: Optional[List[str]], view: Dict[str, Any]) -> Dict[str, Any]:
@@ -250,10 +275,13 @@ def facts_as(groups: Optional[List[str]], view: Dict[str, Any]) -> Dict[str, Any
     facts = view.get("facts") if isinstance(view, dict) else None
     if groups is None or not isinstance(facts, list):
         return view
-    as_gate = [{"uuid": f.get("id"), "group_id": f.get("_group"), "episodes": list(f.get("_episodes") or []),
-                "fact": f.get("fact"), "name": f.get("rel")} for f in facts]
-    kept = {str(f.get("uuid")) for f in brainreaders.readable(groups, as_gate)} if groups else set()
-    return dict(view, facts=[f for f in facts if str(f.get("id")) in kept], withheld=0)
+    as_gate = [_gate_fact(f, words=True) for f in facts]
+    kept = {str(f.get("uuid")): f for f in _readable_page(groups, as_gate)} if groups else {}
+    # The sources read for a kept fact go on with it (taken off with the rest by annotate_facts), so they are not
+    # asked for again.
+    return dict(view, facts=[dict(f, _sources=kept[str(f.get("id"))]["sources"])
+                             if isinstance(kept[str(f.get("id"))].get("sources"), list) else f
+                             for f in facts if str(f.get("id")) in kept], withheld=0)
 
 
 # ---- control: overrides, forget, grants, the change list and undo (gate/brainoverrides.py) -------------------------
@@ -335,10 +363,9 @@ def override_of(kind: str, ref: str) -> Any:
 
 
 def _fact_episodes(fact_id: str) -> List[str]:
-    from . import memgraph
-    if not memgraph.available():
-        raise RuntimeError("the graph is not reachable")
-    return memgraph.fact_episode_names(fact_id)
+    """The names of one fact's episodes from the memory service (GET /entity-edge/<id>); raises when it does not
+    answer (then nobody may be named in an override)."""
+    return graphmem.fact_episodes(fact_id)
 
 
 def _rule_of(store: Any, kind: str, payload: Dict[str, Any], ref: str) -> tuple:
@@ -349,9 +376,10 @@ def _rule_of(store: Any, kind: str, payload: Dict[str, Any], ref: str) -> tuple:
         names = _fact_episodes(ref)
         if not names:
             raise RuntimeError("no episodes")
-        fact = {"uuid": ref, "group_id": graphmem.SHARED_GROUP, "episodes": names}
-        return (brainreaders.who_reads_facts(store, [fact], overrides=False).get(ref) or _nobody(),
-                graphmem.fact_label(fact).get("teams") or [])
+        ready, origins = brainreaders.prepare([{"uuid": ref, "group_id": graphmem.SHARED_GROUP, "episodes": names}])
+        fact = ready[0]
+        return (brainreaders.who_reads_facts(store, [fact], overrides=False, origins=origins).get(ref) or _nobody(),
+                brainreaders.label_of(fact, origins).get("teams") or [])
     ep = E.get(store, str(payload.get("id") or "").strip()[:300], open_original=False)
     if not ep:
         raise RuntimeError("unknown episode")
@@ -403,13 +431,21 @@ def forget(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _fact_texts(ids: List[str]) -> Dict[str, str]:
+    """Some facts' words by id, from the memory service (POST /entity-edges/by-uuid), cleaned as the graph views
+    clean them; {} when it does not answer (a change still lists without its words)."""
+    from ..gate import memorigin
     from . import memgraph
-    if not ids or not memgraph.available():
+    if not ids:
         return {}
     try:
-        return memgraph.fact_texts(ids)
-    except Exception:  # noqa: BLE001 - a change still lists without its words
+        got, _how = memorigin.read_facts([str(i) for i in ids][:200])
+    except Exception:  # noqa: BLE001
         return {}
+    out: Dict[str, str] = {}
+    for fid, f in got.items():
+        text, hidden = memgraph.clean_fact(f.get("fact"))
+        out[fid] = text if not hidden else memgraph.WITHHELD
+    return out
 
 
 def changes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:

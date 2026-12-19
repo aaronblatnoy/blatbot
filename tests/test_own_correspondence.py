@@ -184,15 +184,10 @@ def test_the_episode_tool_uses_the_same_rule(world, monkeypatch):
     rows = {_mail(HOME, "h1"): "From: Dana <dana@example.org>\nTo: me@home.test\nSubject: Plan\n\nThe plan.",
             _mail(HOME, "h2"): "From: me@home.test\nTo: eli@example.org\nSubject: Re: Plan\n\nFor Eli."}
 
-    class Graph:
-        def available(self):
-            return True
-
-        def episodes_by_names(self, names):
-            return [{"id": "e" + n[-2:], "name": n, "content": rows[n], "at": "2026-12-01T10:00:00+00:00"}
-                    for n in names if n in rows]
-
-    monkeypatch.setattr(episodes, "_graph", lambda: Graph())
+    # The mails are opened by name from the memory service over HTTP (tests/fake_memory_service.py).
+    from tests.fake_memory_service import serve
+    serve(monkeypatch, {"e" + n[-2:]: {"id": "e" + n[-2:], "name": n, "content": rows[n], "at": "2026-12-01T10:00:00+00:00"}
+                        for n in rows})
     groups = _groups(store, f"telegram:{DANA}", f"tg:{DANA}")
     assert episodes.get(store, _mail(HOME, "h1"), groups=groups) is not None
     assert episodes.get(store, _mail(HOME, "h2"), groups=groups) is None

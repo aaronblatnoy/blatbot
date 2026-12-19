@@ -652,11 +652,31 @@ def as_of(fact: Dict[str, Any], at: float) -> Optional[Dict[str, Any]]:
     return out
 
 
+# The memory service's routes that only read, though they are asked with POST: the graph's own search, and the reads
+# by which a fact's source items are confirmed (gate/memorigin.py). Every other route is a write here.
+BRAIN_READS = ("/search", "/episodes/by-uuid", "/episodes/by-name", "/entity-edges/by-uuid")
+
+
+def learned_by(answer: Any, at: float) -> Any:
+    """A read's answer as the graph held it at `at`: items and facts learned later are left out, so nothing a later
+    message taught the graph reaches the turn through a read by id or by name either."""
+    if not isinstance(answer, dict):
+        return answer
+    out = dict(answer)
+    if isinstance(out.get("episodes"), list):
+        out["episodes"] = [e for e in out["episodes"] if isinstance(e, dict)
+                           and (_when(e.get("created_at")) or float("inf")) <= at]
+    if isinstance(out.get("facts"), list):
+        out["facts"] = [f for f in (as_of(x, at) for x in out["facts"] if isinstance(x, dict)) if f is not None]
+    return out
+
+
 def bound_brain(at: float) -> None:
-    """Long-term memory as it was when the message arrived, read-only: the graph's own search only (no write, no
-    other route), asked as of that moment, and of what comes back only facts learned before it (as_of). Nothing a
-    later message taught the graph reaches the turn; facts learned earlier but since retired by the owner stay out
-    as they do live (the retired list is today's)."""
+    """Long-term memory as it was when the message arrived, read-only: the graph's own search and the reads that
+    confirm a fact's source items (BRAIN_READS; no write, no other route), asked as of that moment, and of what
+    comes back only what was learned before it (as_of, learned_by). Nothing a later message taught the graph
+    reaches the turn; facts learned earlier but since retired by the owner stay out as they do live (the retired
+    list is today's)."""
     from datetime import datetime, timezone
     from inkbox_claude.gate import graphmem
     iso = datetime.fromtimestamp(at, timezone.utc).isoformat()
@@ -670,10 +690,11 @@ def bound_brain(at: float) -> None:
         return kept[:max_facts]
 
     def post(path: str, payload: Dict[str, Any], timeout: float) -> Any:
-        if path != "/search":
+        if path not in BRAIN_READS:
             sandbox.violation(f"a write to long-term memory ({path})")
             raise PermissionError("replay: long-term memory is read-only here")
-        return real_post(path, payload, timeout)
+        got = real_post(path, payload, timeout)
+        return got if path == "/search" else learned_by(got, at)
 
     def refused(*a: Any, **kw: Any) -> Any:
         raise PermissionError("replay: only the graph's search is read here")

@@ -247,10 +247,10 @@ def graph(monkeypatch, tmp_path):
     pointer = _mail_payload()["messages"][0]["pointer"]
     rows = {"0b6c5f0e-1111-4222-8333-944455556666": {"id": "0b6c5f0e-1111-4222-8333-944455556666", "name": MAIL_NAME,
                                                      "content": pointer, "at": "2026-12-01T14:00:00Z"}}
-    monkeypatch.setattr(memgraph, "episodes_by_ids", lambda ids: [rows[i] for i in ids if i in rows])
-    monkeypatch.setattr(memgraph, "episodes_by_names", lambda ns: [r for r in rows.values() if r["name"] in ns])
+    # The episode and a fact's episodes come from the memory service over HTTP (tests/fake_memory_service.py).
+    from tests.fake_memory_service import serve
+    serve(monkeypatch, rows, {"f-1": {"episodes": [MAIL_NAME]}})
     monkeypatch.setattr(memgraph, "episode_facts", lambda uuid, limit=40: [])
-    monkeypatch.setattr(memgraph, "fact_episode_names", lambda fid: [MAIL_NAME] if fid == "f-1" else [])
     monkeypatch.setattr(memgraph, "ledger_after", lambda **kw: [])
     monkeypatch.setattr(memgraph, "ledger_episodes", lambda **kw: [])
     calls, calls_gone = [], []

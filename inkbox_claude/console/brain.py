@@ -103,10 +103,15 @@ def _readable_learned(groups: Optional[List[str]], facts: List[Dict[str, Any]]) 
     filter, on each fact with all its episodes). None: all of it. Any doubt: none of it."""
     if groups is None or not facts:
         return facts
-    from ..gate import brainreaders
-    from . import memgraph
+    from ..gate import brainreaders, memorigin
     try:
-        kept = {f["uuid"] for f in brainreaders.readable(groups, memgraph.facts_by_ids([f.get("id") for f in facts]))}
+        # The facts as the memory service keeps them (POST /entity-edges/by-uuid, with their sources); not answered:
+        # none of them.
+        got, how = memorigin.read_facts([f.get("id") for f in facts])
+        if how != "answered":
+            return []
+        ready, origins = brainreaders.prepare([dict(f, uuid=fid) for fid, f in got.items()])
+        kept = {f["uuid"] for f in brainreaders.readable(groups, ready, origins)}
     except Exception:  # noqa: BLE001
         return []
     return [f for f in facts if f.get("id") in kept]

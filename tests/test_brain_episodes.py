@@ -261,12 +261,13 @@ def test_ledger_episodes_join_the_list_and_open_with_their_facts(world, monkeypa
     rows = {"0b6c5f0e-1111-4222-8333-944455556666": {"id": "0b6c5f0e-1111-4222-8333-944455556666", "name": "tgacct--900-5-9", "content": TRANSCRIPT, "at": "2026-12-20T14:05:00Z"}}
     monkeypatch.setattr(memgraph, "ledger_episodes", lambda **kw: list(rows.values()))
     monkeypatch.setattr(memgraph, "ledger_after", lambda **kw: [])
-    monkeypatch.setattr(memgraph, "episodes_by_ids", lambda ids: [rows[i] for i in ids if i in rows])
-    monkeypatch.setattr(memgraph, "episodes_by_names", lambda names: [r for r in rows.values() if r["name"] in names])
+    # The episode itself and a fact's episodes come from the memory service over HTTP (tests/fake_memory_service.py);
+    # what was learned from the episode is still the graph store's MENTIONS links.
+    from tests.fake_memory_service import serve
+    serve(monkeypatch, rows, {"f1": {"episodes": ["tgacct--900-5-9", f"msg-{world.ids['ann1']}"]}})
     monkeypatch.setattr(memgraph, "episode_facts", lambda uuid, limit=40: [
         {"id": "f1", "rel": "BOOKED", "fact": "Dana booked the hall.", "valid": "", "invalid": "",
          "nodes": [{"id": "n1", "name": "Dana Example"}, {"id": "n2", "name": "the hall"}]}])
-    monkeypatch.setattr(memgraph, "fact_episode_names", lambda fid: ["tgacct--900-5-9", f"msg-{world.ids['ann1']}"])
     top = E.find(world.store, limit=3)["episodes"]
     assert top[0]["id"] == "g-0b6c5f0e-1111-4222-8333-944455556666" and top[0]["line"] == "The venue is booked."
     view = brain.episode(world.store, "g-0b6c5f0e-1111-4222-8333-944455556666")
