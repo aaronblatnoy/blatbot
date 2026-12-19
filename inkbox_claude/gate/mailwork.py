@@ -1,63 +1,316 @@
-"""What a run prepared from an arriving email may use beyond its mailbox: the systems the work it asks for needs, as
-far as the person who sent it may use them.
+"""What a run prepared from an arriving email may use: the systems the work it asks for needs, as far as a proven,
+trusted sender may use them, and never a way to send data out while it reads what someone else wrote.
 
 The owner, 2026-12-18, about a card for an email that asked for work a tool of the assistant's does (a title changed
 on a website) and that came without that write: "what happened to the suggested writes? that's a must have." A run
 prepared from an arriving email had that mailbox's scopes and memory, stored files and the web (prepare.scopes_for),
-so it could not hold the site's own call: the work's button was the generic hand-off to an agent at best.
+so it could not hold the site's own call.
 
-An email is written by someone else, and the run reads it before the owner has seen anything (and it reads the web).
-So the run's access is never widened by what an email SAYS. It is widened only by WHO sent it, under the rules that
-person's requests are held to everywhere else (manager.GateSession: trust, own_access; scopes.free_for_anyone;
-OWNER_ONLY_SCOPES). No second access model:
+An email is written by someone else, and the run reads it before the owner has seen anything. Writes are held for
+his tap, so the way data could leave is the web. The principle: a run that reads an email someone else wrote never
+has both private reads and a way to fetch an address, unless the sender is proven and trusted. So:
 
-* who sent it (`sender_of`): the From address. An automated sender (peopleindex.is_automated_email) or no address is
-  nobody. One of his own addresses (originals.owner_addresses: the instance's accounts and mailboxes and the email
-  contacts on his own people record) is the owner. Anyone else is resolved exactly as an email to the assistant's
-  own address is: a GateSession in email mode, whose trust() is store.trust_for on the address; no person, or two
-  people, is nobody (not on record).
+* who sent it (`sender_of`): the From address. An automated sender or no address is nobody. His own address is one
+  on his own people record or his own accounts (originals.owner_addresses) that is not the address of a mailbox the
+  assistant watches (`watched_addresses`: those are shared inboxes other people send from). Anyone else is resolved
+  exactly as an email to the assistant's own address is (a GateSession in email mode: store.trust_for on the
+  address); no person, or two people, is not on record.
+* proven (`proven`, `check_auth`): his own address and a person on record count as that person only when the
+  message itself passed the receiving mail system's own sender check for the From domain. The message's headers are
+  read by code through the mailbox's own read tool (raw form), and only the topmost authentication result, the one
+  the receiving provider added, is parsed: DMARC pass for the From domain, or DKIM pass for the From domain. No
+  header, a fail, a soft result, a result from anyone but that provider, a pass for another domain, two From lines or
+  a read error: not proven, treated as not on record.
 * what the work needs (`needed`): the scope decision a chat request gets (GateSession.jev_scopes, strict: the scope
   tree on the work's words), on the work the one decision on the item named (its action, else the task of work that
-  is not a plain reply). A plain reply needs only the mailbox: nothing is asked. Words that may concern patient
-  information are never sent to the decision (arrive._withheld's rule): nothing is added.
-* what is added (`work_scopes`): the scopes the mailbox gives stay as they are. To them goes the part of what the work
-  needs that the sender may use: for the owner's own address all of it; for a person with roles what their roles and
-  the public set allow (own_access "inside", exactly as if they had asked in chat); for a person whose roles carry
-  nothing, an unknown or automated sender, nothing at all (not even the public set). Never an owner-only,
-  explicit-only or no-automatic scope, nor the assistant's own settings, for anyone, his own address included: none
-  of them can be used by a prepared run anyway (permhook refuses the host's tools in prepared work, and the
-  executor drops the owner-gated tools from every run he did not ask for himself).
-* nothing is written: every write the run makes is held (permhook, work done first) and goes on the email's one card
-  as its button; the press rule for sends (gate/sendpress.py) is untouched.
-* the record: the request keeps what was needed, what was added and for whom (KEY), and one log line says it:
-  "[arrive] <ref>: work scopes <list> for <who>" or "[arrive] <ref>: no work scopes: <why>".
-* a later message in the same thread from anyone else takes the added scopes away again before the work is prepared
-  again with it (`keep_on_fold`): a stranger's reply-all never runs on the first sender's access.
+  is not a plain reply). Asked only for a proven, trusted sender, and never with words that may concern patient
+  information (arrive._withheld's rule).
+* the run's scopes (`access`):
+    - an unknown, unproven, not-on-record or automated sender: the mailbox's scopes, memory and stored files, and NO
+      scope that can fetch an address (`fetching_scopes`, from the registry's own marks: the public web system's
+      scopes and every scope with a web or browser tool); the executor also leaves the default web tools out
+      (`cut_fetching`);
+    - a proven sender on record (his own address or a person with roles) whose work needs nothing more, or whose
+      roles cover none of it: today's set, web included;
+    - the same whose work needs the web: not widened (the card's work button stays the generic hand-off, which runs
+      after his tap under his authority, and says so in one line); today's set;
+    - the same with something added: the mailbox's scopes plus what the work needs that they may use (his own
+      address: all of it; a person: own_access "inside", exactly as if they had asked in chat), and no web for that
+      run. Never an owner-only, explicit-only or no-automatic scope, nor the assistant's own settings, for anyone.
+* nothing is written: every write the run makes is held (permhook) and is a button on the email's one card; the
+  press rule for sends (gate/sendpress.py) is untouched.
+* the record (KEY on the prepare status) and one log line say what was added and why, in plain words; a later message
+  in the thread from another address takes the added scopes and the web away (`keep_on_fold`).
 """
 from __future__ import annotations
 
 import logging
-from email.utils import parseaddr
-from typing import Any, Dict, List, Optional
+import re
+from email.utils import getaddresses, parseaddr
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import ownertext
 
 logger = logging.getLogger(__name__)
 
-KEY = "work_scopes"              # prepare status: what the work needed, what was added, for whom, why not
+KEY = "work_scopes"              # prepare status: who sent it, proven or not, what was added, whether the web is cut
 OWNER = "the owner's own address"
-NOT_ON_RECORD = "sender not on record"
+NOT_CONFIRMED = "the sender could not be confirmed"
+NOT_ON_RECORD = "the sender is not on record"
 AUTOMATED = "an automated sender"
 NO_ADDRESS = "no sender address"
 NO_JUDGMENT = "the scope decision is not available"
 NOTHING_MORE = "the work needs nothing beyond the mailbox"
+NEEDS_WEB = "the work needs the web"
+OTHER_SENDER = "a later message in the thread is from someone else"
 WITHHELD = "its words may concern patient information, so they are not sent to the scope decision"
 ROLES_SHORT = "{who}'s roles do not let them {what}"
-# The card's one line when the work's button is the generic hand-off because nothing could be added (cardspec
-# NOTE_STARTS carries its opening).
+# The card's one line when the work's button is the generic hand-off because nothing was added (cardspec NOTE_STARTS
+# carries its opening).
 ON_START = "The work it asks for goes to an agent on Start: {why}"
 ON_START_OPENING = ON_START.split("{", 1)[0].rstrip()
+# The receiving system whose sender check counts, by the mail tools a mailbox is read with. Only Google mailboxes are
+# read by code today (gate/mailquote.py).
+PROVIDER_CHECK = {"gmail": "mx.google.com"}
+_QUIET = (NOTHING_MORE, NO_JUDGMENT, WITHHELD)
 
+
+# -- the scopes that can fetch an address ------------------------------------------------------------------------
+
+_BUILTIN_FETCH = ("WebSearch", "WebFetch")
+
+
+def _fetching_tool(tool: str) -> bool:
+    from .cardtemplates import is_web
+    return str(tool or "") in _BUILTIN_FETCH or is_web(tool)
+
+
+def fetching_scopes() -> List[str]:
+    """Every scope that can fetch an address, from the registry's own marks: the scopes of the public web system
+    (scopes.PUBLIC_SYSTEM: its always and leaf grants) and every scope that lists a web or browser tool."""
+    from .scopes import PUBLIC_SYSTEM, SCOPES
+    from .workscope import system_scopes
+    out = [s for s in system_scopes(PUBLIC_SYSTEM) if s in SCOPES]
+    out += [name for name, spec in SCOPES.items() if any(_fetching_tool(t) for t in spec.get("tools") or [])]
+    return list(dict.fromkeys(out))
+
+
+def no_web(req: Any) -> bool:
+    rec = ((getattr(req, "status", None) or {}).get("prepare") or {}).get(KEY)
+    return bool(isinstance(rec, dict) and rec.get("no_web"))
+
+
+def cut_fetching(req: Any, tools: List[str]) -> List[str]:
+    """The tools a prepared run is started with (executor): without any that can fetch an address when its record
+    says so, the default web tools included (scopes.tools_for adds them to every run)."""
+    if not no_web(req):
+        return list(tools)
+    cut = {t for s in fetching_scopes() for t in (_scope_tools(s))}
+    return [t for t in tools if t not in cut and not _fetching_tool(t)]
+
+
+def _scope_tools(scope: str) -> List[str]:
+    from .scopes import SCOPES
+    return list((SCOPES.get(scope) or {}).get("tools") or [])
+
+
+# -- who sent it ---------------------------------------------------------------------------------------------------
+
+def address_of(text: Any) -> str:
+    _name, addr = parseaddr(str(text or ""))
+    addr = addr.strip().lower()
+    return addr if "@" in addr else ""
+
+
+def watched_addresses() -> set:
+    """The addresses of the mailboxes the assistant watches (feedspecs.MAIL_ACCOUNTS, their accounts resolved as
+    feeds.accounts resolves them): shared inboxes other people also send from, never the owner by themselves."""
+    out = set()
+    try:
+        from . import feeds, feedspecs
+        from .scopes import ORG_ACCOUNT, OWNER_ACCOUNT
+        known = {"owner": OWNER_ACCOUNT, "org": ORG_ACCOUNT}
+        for a in feedspecs.MAIL_ACCOUNTS:
+            if isinstance(a, dict):
+                out.update(str(a.get(k) or "") for k in ("address", "email"))
+                out.add(str(known.get(a.get("account"), a.get("account")) or ""))
+        out.update(acct for _server, acct in feeds.accounts())
+    except Exception:  # noqa: BLE001 - unreadable: every address of his is still checked against what was read
+        logger.warning("[arrive] the watched mailboxes could not be read", exc_info=True)
+    return {a.strip().lower() for a in out if "@" in str(a or "")}
+
+
+def owner_personal(store: Any) -> set:
+    """His own addresses that are not a watched mailbox's address (originals.owner_addresses less watched_addresses)."""
+    from . import originals
+    try:
+        mine = originals.owner_addresses(store)
+    except Exception:  # noqa: BLE001 - unreadable: nobody is taken for him
+        logger.warning("[arrive] his own addresses could not be read", exc_info=True)
+        return set()
+    return set(mine) - watched_addresses()
+
+
+def _session(manager: Any, address: str) -> Any:
+    """The sender as an email to the assistant's own address would make them: a GateSession in email mode. Email is
+    never the approver's verified channel (GateSession.is_approver), so this can only ever be held to their roles."""
+    from .manager import GateSession
+    s = GateSession(f"mailwork:{address}", manager)
+    s.mode = "email"
+    s.reply_meta = {"sender": address}
+    return s
+
+
+def _claimed(manager: Any, item: Dict[str, Any]) -> Dict[str, Any]:
+    """Who the From line says it is, before any proof: {"kind": "owner" | "person" | "unknown" | "nobody", ...}."""
+    from . import peopleindex
+    addr = address_of(item.get("detail") or item.get("from") or item.get("sender"))
+    if not addr:
+        return {"kind": "nobody", "address": "", "who": NO_ADDRESS}
+    if peopleindex.is_automated_email(addr):
+        return {"kind": "nobody", "address": addr, "who": AUTOMATED}
+    if addr in owner_personal(manager.store):
+        return {"kind": "owner", "address": addr, "who": OWNER}
+    s = _session(manager, addr)
+    trust = s.trust()
+    person = ownertext.one_line(str(trust.get("person") or ""), 80)
+    if not person:
+        return {"kind": "unknown", "address": addr, "who": NOT_ON_RECORD}
+    role = ownertext.one_line(str(trust.get("role") or ""), 80)
+    return {"kind": "person", "address": addr, "who": f"{person} ({role})" if role else person,
+            "person": person, "role": role, "session": s}
+
+
+async def sender_of(manager: Any, source: str, item: Dict[str, Any], *, reader: Any = None) -> Dict[str, Any]:
+    """Who sent an arriving email: {"kind": "owner" | "person" | "unknown" | "nobody", "address", "who", "proven",
+    "session" (for a person)}. His own address and a person on record are proven by the message's own sender check
+    (`proven`); not proven, they are not on record ("unknown")."""
+    got = _claimed(manager, item)
+    got["proven"] = False
+    if got["kind"] not in ("owner", "person"):
+        return got
+    ok, why = await proven(item, got["address"], reader=reader)
+    if not ok:
+        logger.info("[arrive] %s: %s (%s)", str(item.get("key") or ""), NOT_CONFIRMED, why)
+        return {"kind": "unknown", "address": got["address"], "who": NOT_CONFIRMED, "proven": False,
+                "claimed": got["kind"]}
+    got["proven"] = True
+    return got
+
+
+# -- the sender check ----------------------------------------------------------------------------------------------
+
+_FIELD_RE = re.compile(r"^([!-9;-~]+):[ \t]?(.*)$")
+_COMMENT_RE = re.compile(r"\([^()]*\)")
+# The first header lines of a raw message as a receiving provider stores it.
+_RAW_START = ("delivered-to", "received", "return-path", "arc-seal", "arc-message-signature",
+              "arc-authentication-results", "authentication-results", "x-received", "x-google-smtp-source",
+              "received-spf", "dkim-signature", "mime-version")
+
+
+def raw_headers(text: str) -> List[Tuple[str, str]]:
+    """The header fields of the raw message in a mail tool's answer, in order, folded lines joined: from the first
+    line that starts a raw message's header block to the first blank line. [] when there is none."""
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    start = next((i for i, ln in enumerate(lines) if (_FIELD_RE.match(ln) and
+                                                      _FIELD_RE.match(ln).group(1).lower() in _RAW_START)), None)
+    if start is None:
+        return []
+    out: List[Tuple[str, str]] = []
+    for ln in lines[start:]:
+        if not ln.strip():
+            break
+        if ln[:1] in (" ", "\t") and out:
+            out[-1] = (out[-1][0], out[-1][1] + " " + ln.strip())
+            continue
+        m = _FIELD_RE.match(ln)
+        if not m:
+            break
+        out.append((m.group(1), m.group(2).strip()))
+    return out
+
+
+def _results(value: str) -> Tuple[str, List[Dict[str, str]]]:
+    """(authserv-id, [{"method", "result", <property>: <value>}]) of one Authentication-Results value."""
+    text = str(value or "")
+    for _ in range(5):
+        text = _COMMENT_RE.sub(" ", text)
+    parts = [p.strip() for p in text.split(";")]
+    server = (parts[0].split() or [""])[0].lower() if parts else ""
+    found = []
+    for part in parts[1:]:
+        words = part.split()
+        if not words or "=" not in words[0]:
+            continue
+        method, _, result = words[0].partition("=")
+        row = {"method": method.lower(), "result": result.lower()}
+        for w in words[1:]:
+            k, sep, v = w.partition("=")
+            if sep:
+                row[k.lower()] = v.strip().strip('"').lower()
+        found.append(row)
+    return server, found
+
+
+def check_auth(headers: List[Tuple[str, str]], address: str, provider: str) -> Tuple[bool, str]:
+    """Whether a message's own headers prove it is from `address`: exactly one From line, that address; the topmost
+    authentication result is the receiving provider's own (`provider`); and in it DMARC passed for the From domain,
+    or DKIM passed for the From domain. A result further down was written before the provider received it (by the
+    sender, or on the way) and proves nothing; the receiving provider removes any it is handed that claims to be its
+    own (RFC 8601 section 5), so the topmost one with its name is the one it added. (ok, why in plain words)."""
+    froms = [v for k, v in headers if k.lower() == "from"]
+    if len(froms) != 1:
+        return False, "the message does not have exactly one sender line"
+    pairs = getaddresses([froms[0]])
+    if len(pairs) != 1 or address_of(froms[0]) != str(address or "").strip().lower():
+        return False, "the message's sender line is another address"
+    domain = address_of(froms[0]).rsplit("@", 1)[-1]
+    results = [v for k, v in headers if k.lower() == "authentication-results"]
+    if not results:
+        return False, "the receiving mail system recorded no sender check"
+    server, found = _results(results[0])
+    if not provider or server != provider.lower():
+        return False, "the topmost sender check is not the receiving mail system's"
+    for row in found:
+        if row["result"] != "pass":
+            continue
+        if row["method"] == "dmarc" and row.get("header.from") == domain:
+            return True, "the sender's domain passed the receiving mail system's check"
+        if row["method"] == "dkim":
+            signed = row.get("header.d") or row.get("header.i", "").rsplit("@", 1)[-1]
+            if signed == domain:
+                return True, "the message was signed by the sender's domain"
+    return False, "the sender check did not pass for the sender's domain"
+
+
+async def _read_raw(tool: str, args: Dict[str, Any]) -> str:
+    from . import mailquote
+    return await mailquote._read(tool, args)
+
+
+async def proven(item: Dict[str, Any], address: str, *, reader: Any = None) -> Tuple[bool, str]:
+    """Whether the arriving message passed the receiving mail system's own sender check for `address`'s domain, read
+    by code from its raw headers through the mailbox's read tool. A read that fails is not proven."""
+    from . import mailquote
+    try:
+        server, account, mid = mailquote.message_ref(item)
+    except Exception:  # noqa: BLE001
+        server = account = mid = ""
+    if not server:
+        return False, "the message could not be found in its mailbox"
+    tool = f"mcp__{server}__get_gmail_messages_content_batch"
+    try:
+        text = await (reader or _read_raw)(tool, {"user_google_email": account, "message_ids": [mid],
+                                                  "format": "full", "body_format": "raw"})
+    except Exception as exc:  # noqa: BLE001
+        return False, f"the message's headers could not be read ({type(exc).__name__})"
+    headers = raw_headers(str(text or ""))
+    if not headers:
+        return False, "the message's headers could not be read"
+    return check_auth(headers, address, PROVIDER_CHECK["gmail"])
+
+
+# -- what the work needs -------------------------------------------------------------------------------------------
 
 def _never() -> set:
     """Scopes never added to a prepared mail run, whoever sent the email."""
@@ -68,12 +321,6 @@ def _never() -> set:
 def _addable(scope: str, base: List[str]) -> bool:
     from .scopes import SCOPES
     return scope in SCOPES and scope not in base and scope not in _never() and not scope.startswith("vault:")
-
-
-def address_of(text: Any) -> str:
-    _name, addr = parseaddr(str(text or ""))
-    addr = addr.strip().lower()
-    return addr if "@" in addr else ""
 
 
 def work_words(row: Dict[str, Any]) -> str:
@@ -87,48 +334,14 @@ def work_words(row: Dict[str, Any]) -> str:
     return " ".join(str(row.get("task") or "").split())
 
 
-def _session(manager: Any, address: str) -> Any:
-    """The sender as an email to the assistant's own address would make them: a GateSession in email mode. Email is
-    never the approver's verified channel (GateSession.is_approver), so this can only ever be held to their roles."""
-    from .manager import GateSession
-    s = GateSession(f"mailwork:{address}", manager)
-    s.mode = "email"
-    s.reply_meta = {"sender": address}
-    return s
-
-
-def sender_of(manager: Any, source: str, item: Dict[str, Any]) -> Dict[str, Any]:
-    """Who sent an arriving email: {"kind": "owner" | "person" | "nobody", "address", "who" (what the record and the log
-    say), "person", "role", "session" (a person's)}."""
-    from . import originals, peopleindex
-    addr = address_of(item.get("detail") or item.get("from") or item.get("sender"))
-    if not addr:
-        return {"kind": "nobody", "address": "", "who": NO_ADDRESS}
-    if peopleindex.is_automated_email(addr):
-        return {"kind": "nobody", "address": addr, "who": AUTOMATED}
-    try:
-        mine = originals.owner_addresses(manager.store)
-    except Exception:  # noqa: BLE001 - his addresses unreadable: nobody is taken for him
-        logger.warning("[arrive] his own addresses could not be read", exc_info=True)
-        mine = set()
-    if addr in mine:
-        return {"kind": "owner", "address": addr, "who": OWNER}
-    s = _session(manager, addr)
-    trust = s.trust()
-    person = ownertext.one_line(str(trust.get("person") or ""), 80)
-    if not person:
-        return {"kind": "nobody", "address": addr, "who": NOT_ON_RECORD}
-    role = ownertext.one_line(str(trust.get("role") or ""), 80)
-    return {"kind": "person", "address": addr, "who": f"{person} ({role})" if role else person,
-            "person": person, "role": role, "session": s}
-
-
 async def needed(manager: Any, session: Any, words: str, base: List[str]) -> Dict[str, Any]:
     """What the work needs, by the scope decision a chat request gets (GateSession.jev_scopes, strict), and what this
     sender may use of it (GateSession.own_access): {"judged": the scopes the decision named, "access": own_access}."""
     from .router import RouterOutput, RouterRequest
     from .scopes import SCOPES
-    start = [s for s in base if s in SCOPES] or ["web"]
+    fetch = set(fetching_scopes())
+    # The run's own web is not handed in as the router's list: the web counts only when the decision itself names it.
+    start = [s for s in base if s in SCOPES and s not in fetch] or ["memory_read"]
     out = RouterOutput(request=RouterRequest(prompt=words, summary=ownertext.one_line(words, 200), scopes=start))
     await session.jev_scopes(out, strict=True)
     judged = [s for s in (session._judged_scopes or []) if s in SCOPES]
@@ -141,73 +354,98 @@ def _labels(scopes: List[str]) -> str:
     return " or ".join(dict.fromkeys(words))
 
 
-async def work_scopes(manager: Any, source: str, item: Dict[str, Any], row: Dict[str, Any], base: List[str], *,
-                      ref: str = "") -> Dict[str, Any]:
-    """The scopes added to the run prepared from an arriving email, and the record of why: {"sender", "who",
-    "needed", "added", "left_out", "not_added"}. {} when the email asks only for a reply."""
-    words = work_words(row)
-    if not words:
-        return {}
+async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str, Any], base: List[str], *,
+                 ref: str = "", widen: bool = True, reader: Any = None) -> Tuple[List[str], Dict[str, Any]]:
+    """(the scopes of the run prepared from an arriving email, the record of why). `widen`: work done first, the
+    only run whose access may be widened (anywhere else a held write could go out under an "Always" rule)."""
     ref = ref or str(item.get("key") or "")
-    who = sender_of(manager, source, item)
-    rec: Dict[str, Any] = {"sender": who["address"], "who": who["who"], "needed": [], "added": [], "left_out": [],
-                           "not_added": ""}
+    base = list(dict.fromkeys(base))
+    who = await sender_of(manager, source, item, reader=reader)
+    trusted = who["kind"] in ("owner", "person") and who.get("proven")
+    rec: Dict[str, Any] = {"sender": who["address"], "who": who["who"], "proven": bool(who.get("proven")),
+                           "needed": [], "added": [], "left_out": [], "not_added": "", "no_web": False}
+    fetch = set(fetching_scopes())
+    words = work_words(row)
 
-    def nothing(why: str) -> Dict[str, Any]:
+    def kept(scopes: List[str], why: str, *, cut: bool) -> Tuple[List[str], Dict[str, Any]]:
         rec["not_added"] = why
-        logger.info("[arrive] %s: no work scopes: %s", ref, why)
-        return rec
+        rec["no_web"] = cut
+        if words or cut:
+            logger.info("[arrive] %s: no work scopes: %s%s", ref, why, "; no web" if cut else "")
+        return ([s for s in scopes if s not in fetch] if cut else scopes), rec
 
-    if who["kind"] == "nobody":
-        return nothing(who["who"])
+    if not trusted:
+        return kept(base, who["who"], cut=True)
+    if not words or not widen:
+        return kept(base, NOTHING_MORE, cut=False)
     if getattr(manager, "task_picker", None) is None:
-        return nothing(NO_JUDGMENT)
+        return kept(base, NO_JUDGMENT, cut=False)
     from . import episodes
     if episodes.phi(" ".join([words] + [str(item.get(k) or "") for k in ("title", "subject", "gist", "detail")])):
         # The rule every Jev call that reads his material follows (arrive._withheld): never sent to the decision.
-        return nothing(WITHHELD)
+        return kept(base, WITHHELD, cut=False)
     session = who.get("session") or _session(manager, who["address"] or "owner")
     try:
-        got = await needed(manager, session, words, list(base))
+        got = await needed(manager, session, words, base)
     except Exception as exc:  # noqa: BLE001 - no decision: the run is as it was
         logger.warning("[arrive] %s: the scope decision failed (%s)", ref, type(exc).__name__)
-        return nothing(NO_JUDGMENT)
-    want = [s for s in got["judged"] if _addable(s, list(base))]
-    rec["needed"] = want
+        return kept(base, NO_JUDGMENT, cut=False)
+    want = [s for s in got["judged"] if _addable(s, base)]
+    rec["needed"] = list(dict.fromkeys(want + [s for s in got["judged"] if s in fetch]))
+    if any(s in fetch for s in got["judged"]):
+        # The web and private reads never go together in a run that reads an email: the work goes to an agent on his
+        # tap, under his own authority, instead.
+        rec["left_out"] = list(rec["needed"])
+        return kept(base, NEEDS_WEB, cut=False)
     if not want:
-        return nothing(NOTHING_MORE)
+        return kept(base, NOTHING_MORE, cut=False)
     if who["kind"] == "owner":
         added = list(want)
     else:
-        access = got["access"]
-        inside = set(access.get("inside") or []) if access.get("allowed") else set()
+        a = got["access"]
+        inside = set(a.get("inside") or []) if a.get("allowed") else set()
         added = [s for s in want if s in inside]
     rec["added"] = added
     rec["left_out"] = [s for s in want if s not in added]
     if not added:
-        return nothing(ROLES_SHORT.format(who=who.get("person") or who["who"], what=_labels(rec["left_out"])))
-    logger.info("[arrive] %s: work scopes %s for %s%s", ref, ", ".join(added), who["who"],
+        return kept(base, ROLES_SHORT.format(who=who.get("person") or who["who"], what=_labels(rec["left_out"])),
+                    cut=False)
+    rec["no_web"] = True
+    logger.info("[arrive] %s: work scopes %s for %s; no web%s", ref, ", ".join(added), who["who"],
                 f" (left out: {', '.join(rec['left_out'])})" if rec["left_out"] else "")
-    return rec
+    return [s for s in list(dict.fromkeys(base + added)) if s not in fetch], rec
 
 
-# -- the card ----------------------------------------------------------------------------------------------------
+def carried_over(prepared: Dict[str, Any], scopes: List[str]) -> Tuple[List[str], Dict[str, Any]]:
+    """A later run for the same email (the follow-up reply once the started work finished): never more than its first
+    run had: no work scopes, and no web when the first run had none."""
+    rec = prepared.get(KEY) if isinstance(prepared.get(KEY), dict) else {}
+    if not rec:
+        return list(scopes), {}
+    out = {**rec, "added": [], "not_added": rec.get("not_added") or NOTHING_MORE, "no_web": bool(rec.get("no_web"))}
+    if out["no_web"]:
+        fetch = set(fetching_scopes())
+        return [s for s in scopes if s not in fetch], out
+    return list(scopes), out
+
+
+# -- the card ------------------------------------------------------------------------------------------------------
 
 def card_note(prepared: Dict[str, Any], tools: List[str]) -> str:
     """The card's one line when the work's write on it is the generic hand-off (start_agent) because nothing could be
-    added for its sender; "" otherwise."""
+    added; "" otherwise."""
     from .workactions import START_AGENT
     rec = (prepared or {}).get(KEY)
     rec = rec if isinstance(rec, dict) else {}
     why = str(rec.get("not_added") or "")
-    if rec.get("added") or not why or why in (NOTHING_MORE, NO_JUDGMENT, WITHHELD):
+    if rec.get("added") or not why or why in _QUIET:
         return ""
     if START_AGENT not in [str(t or "") for t in tools or []]:
         return ""
     return ON_START.format(why=ownertext.one_line(why, 140).rstrip("."))
 
 
-# -- a later message in the same thread ------------------------------------------------------------------------
+# -- a later message in the same thread ----------------------------------------------------------------------------
 
 def senders(source: str, item: Dict[str, Any]) -> List[str]:
     """Every address among the item's messages (a thread's later messages fold into one item, prepare.merge_items)."""
@@ -219,21 +457,23 @@ def senders(source: str, item: Dict[str, Any]) -> List[str]:
 
 def keep_on_fold(manager: Any, req: Any, p: Dict[str, Any], source: str) -> bool:
     """Before the work is prepared again with later messages (prepare.fold, prepare.finish): the scopes added for the
-    first sender stay only while every message in it is from that same address; otherwise they are taken off the
-    request and the record says why. Returns whether they were taken off."""
+    first sender, and the web, stay only while every message in it is from that same address; otherwise both are
+    taken off the request and the record says why. Returns whether anything was taken off."""
     rec = p.get(KEY) if isinstance(p.get(KEY), dict) else {}
-    added = list(rec.get("added") or [])
-    if not added:
+    if not rec:
         return False
-    found = senders(source, p.get("item") or {})
-    if found == [str(rec.get("sender") or "")]:
+    if senders(source, p.get("item") or {}) == [str(rec.get("sender") or "")]:
+        return False
+    added = list(rec.get("added") or [])
+    if not added and rec.get("no_web"):
         return False
     fresh = manager.store.get_request(int(req.id)) or req
-    kept = [s for s in (fresh.scopes or []) if s not in added]
+    fetch = set(fetching_scopes())
+    kept = [s for s in (fresh.scopes or []) if s not in added and s not in fetch]
     manager.store.set_scopes(int(req.id), kept)
     req.scopes = kept
-    p[KEY] = {**rec, "added": [], "withdrawn": added, "not_added": "a later message in the thread is from someone else"}
+    p[KEY] = {**rec, "added": [], "withdrawn": added, "not_added": OTHER_SENDER, "no_web": True}
     ref = str((p.get("arrive") or {}).get("ref") or (p.get("item") or {}).get("key") or req.id)
-    logger.info("[arrive] %s: work scopes withdrawn (%s): a later message in the thread is from someone else", ref,
-                ", ".join(added))
+    logger.info("[arrive] %s: work scopes withdrawn (%s) and no web: %s", ref, ", ".join(added) or "none",
+                OTHER_SENDER)
     return True

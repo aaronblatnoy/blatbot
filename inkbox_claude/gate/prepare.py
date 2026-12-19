@@ -1382,10 +1382,15 @@ async def action_finished(manager: Any, req: Any, status: dict) -> str:
     task_id = rows[0]["id"] if rows else manager.store.create_task("Prepared actions", [])["id"]
     notes = learning.select(manager.store, source, "reply", item_who(item, source))
     extra = {"followup": followup, **({"email": rp["email"]} if rp.get("email") else {})}
+    from . import mailwork
+    # Never more than the email's first run had: no work scopes, and no web when it had none (gate/mailwork.py).
+    scopes, carried = mailwork.carried_over(rp, scopes_for(source, item))
+    if carried:
+        extra[mailwork.KEY] = carried
     new, outcome = manager.store.create_prepared_request(
         source=source, item=item, task=task, kind="reply",
         prompt=prompt_for(source, item, task, kind="reply", learned=notes, followup=followup),
-        scopes=scopes_for(source, item), task_id=task_id,
+        scopes=scopes, task_id=task_id,
         # His own approved action asked for it: never held back by the hourly budget.
         limit=10 ** 9, item_key=f"{item.get('key')}#followup-{fresh.id}", prepare_extra=extra)
     if new is None:
@@ -1481,14 +1486,14 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 extra["original"] = (originals.stored([att], originals.ref_folder(str(item.get("key") or "")))
                                      or [att])[0]
             scopes = scopes_for(source, item)
-            if extra.get("arrive") and source in MAIL_SOURCES:
-                # Work done first for an arriving email: the systems the work needs, as far as WHO sent it may use
-                # them under the access rules (gate/mailwork.py); never because of what the email says.
+            if source in MAIL_SOURCES:
+                # A run that reads an email someone else wrote: no way to fetch an address unless its sender is proven
+                # and trusted, and for work done first the systems the work needs as far as WHO sent it may use them
+                # (gate/mailwork.py); never because of what the email says.
                 from . import mailwork
-                got = await mailwork.work_scopes(manager, source, item, row, scopes, ref=str(mark.get("ref") or ""))
-                if got:
-                    extra[mailwork.KEY] = got
-                    scopes = list(dict.fromkeys(scopes + list(got.get("added") or [])))
+                scopes, extra[mailwork.KEY] = await mailwork.access(manager, source, item, row, scopes,
+                                                                    ref=str(mark.get("ref") or ""),
+                                                                    widen=bool(extra.get("arrive")))
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
@@ -1554,11 +1559,16 @@ async def preview(manager: Any, source: str, items: list[dict]) -> list[dict]:
                 notes = learning.select(manager.store, source, row["kind"], item_who(item, source))
                 out["learned"] = learning.diagnostics(notes)
                 extra = action_extra(source, row)
+                scopes = scopes_for(source, item)
+                if source in MAIL_SOURCES:
+                    # A dry run reads the same email: no way to fetch an address unless its sender is proven and trusted.
+                    from . import mailwork
+                    scopes, extra[mailwork.KEY] = await mailwork.access(manager, source, item, row, scopes, widen=False)
                 req, _ = volatile.create_prepared_request(
                     source=source, item=item, task=row["task"], kind=row["kind"],
                     prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
                                       action=extra.get("action", ""), action_repo=bool(extra.get("action_repo"))),
-                    scopes=scopes_for(source, item), task_id=tid, limit=len(items),
+                    scopes=scopes, task_id=tid, limit=len(items),
                     **({"prepare_extra": extra} if extra else {}))
                 # Negative transient ids cannot collide with production cancellation,
                 # steering, or complexity state. They are never shown as live handles.

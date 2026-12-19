@@ -179,7 +179,9 @@ def test_feed_split_overflow_and_permanent_dedup(manager, monkeypatch):
     assert manager.execute.await_count == 1
     action = manager.execute.call_args_list[0].args[0]
     assert action.chat_id == OWNER_THREAD and action.status['prepare']['item']['key'] == '0'
-    assert action.scopes == prepare.standing_scopes()
+    # The sender (on no record, not proven) wrote what the run reads: nothing that can fetch an address (gate/mailwork.py).
+    from inkbox_claude.gate import mailwork
+    assert action.scopes == [s for s in prepare.standing_scopes() if s not in mailwork.fetching_scopes()]
     outcomes_ = {r['key']: r['outcome'] for r in suggestions.arrivals(manager.store)}
     assert outcomes_['mail:0'] == 'prepared'
     assert outcomes_['mail:1'] in ('card', 'kept')      # over the budget: its offer instead
