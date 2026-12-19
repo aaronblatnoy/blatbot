@@ -880,6 +880,8 @@ async def fold(manager: Any, req: Any, source: str, item: dict, task: str) -> st
     p.pop("fold", None)
     p.pop("work", None)
     p.update(item=merged, task=task or p["task"], revised=True, previous=previous)
+    from . import mailwork
+    mailwork.keep_on_fold(manager, fresh, p, source)    # someone else's message never runs on the first sender's access
     status["prepare"] = p
     status.pop("confirm", None)
     _reprepare(manager, fresh, status,
@@ -1051,6 +1053,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         p.update(item=later["item"], task=later["task"], previous=held or p.get("previous"))
         for stale in ("held", "more", "work", "check_retried"):
             p.pop(stale, None)
+        from . import mailwork
+        mailwork.keep_on_fold(manager, fresh, p, source)
         saved.pop("confirm", None)
         _reprepare(manager, fresh, saved, update="New messages arrived in this conversation while "
                    "the previous draft was being made; the work now covers all of them.")
@@ -1476,12 +1480,21 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 original = originals.for_prompt(att)
                 extra["original"] = (originals.stored([att], originals.ref_folder(str(item.get("key") or "")))
                                      or [att])[0]
+            scopes = scopes_for(source, item)
+            if extra.get("arrive") and source in MAIL_SOURCES:
+                # Work done first for an arriving email: the systems the work needs, as far as WHO sent it may use
+                # them under the access rules (gate/mailwork.py); never because of what the email says.
+                from . import mailwork
+                got = await mailwork.work_scopes(manager, source, item, row, scopes, ref=str(mark.get("ref") or ""))
+                if got:
+                    extra[mailwork.KEY] = got
+                    scopes = list(dict.fromkeys(scopes + list(got.get("added") or [])))
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,
                                   action=extra.get("action", ""), action_repo=bool(extra.get("action_repo")),
                                   ready=bool(extra.get("arrive")), original=original),
-                scopes=scopes_for(source, item),
+                scopes=scopes,
                 task_id=task_id, limit=int(settings.get("PREPARE_PER_HOUR")),
                 # A reply to an arriving email has its own budget, never the feeds' (PREPARE_REPLIES_PER_HOUR).
                 **({"reply_limit": replydraft.reply_limit()} if reply_budget else {}),
