@@ -420,6 +420,38 @@ def test_memory_in_a_replay_is_searched_only_and_bounded(monkeypatch):
     assert graphmem.record("owner", "inbound", "x") is None
 
 
+def test_the_reads_that_confirm_a_facts_items_are_reads_in_a_replay_and_bounded(monkeypatch):
+    """The memory service's reads by id and by name are asked with POST; a replay lets them through as reads (a turn
+    whose recall confirms its facts' items could not run otherwise) and leaves out what was learned later."""
+    from inkbox_claude.gate import graphmem
+    at = datetime.datetime(2026, 3, 2, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+    before, after = "2026-03-01T09:00:00Z", "2026-03-05T09:00:00Z"
+    asked = []
+
+    def real_post(path, payload, timeout):
+        asked.append(path)
+        if path == "/entity-edges/by-uuid":
+            return {"facts": [{"uuid": "f-old", "fact": "old", "created_at": before},
+                              {"uuid": "f-new", "fact": "new", "created_at": after}]}
+        return {"episodes": [{"uuid": "e-old", "name": "msg-1", "created_at": before},
+                             {"uuid": "e-new", "name": "msg-1", "created_at": after},
+                             {"uuid": "e-undated", "name": "msg-2"}]}
+    for name in ("search", "_post", "_get", "record", "write_now"):
+        monkeypatch.setattr(graphmem, name, getattr(graphmem, name))
+    monkeypatch.setattr(graphmem, "_post", real_post)
+    monkeypatch.setattr(sandbox, "VIOLATIONS", [])
+    worker.bound_brain(at)
+    for path in ("/episodes/by-uuid", "/episodes/by-name"):
+        assert [e["uuid"] for e in graphmem._post(path, {"uuids": ["e-old", "e-new"]}, 1.0)["episodes"]] == ["e-old"]
+    assert [f["uuid"] for f in graphmem._post("/entity-edges/by-uuid", {"uuids": ["f-old", "f-new"]}, 1.0)["facts"]] == ["f-old"]
+    assert sandbox.VIOLATIONS == [] and asked == ["/episodes/by-uuid", "/episodes/by-name", "/entity-edges/by-uuid"]
+    # Anything else asked with POST is still a write, refused and recorded, and never reaches the service.
+    for path in ("/messages", "/episodes/by-uuid/x", "/entity-edge/f-old"):
+        with pytest.raises(PermissionError):
+            graphmem._post(path, {}, 1.0)
+    assert len(sandbox.VIOLATIONS) == 3 and len(asked) == 3
+
+
 def test_timing_is_the_first_message_or_the_run_whichever_came_first():
     turn = worker.Turn()
     turn.started_at = 100.0
