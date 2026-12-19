@@ -1012,3 +1012,27 @@ def answer_checked(text: str, emails: Optional[Sequence[Dict[str, Any]]], where:
     if problems:
         logger.warning("[email] #%s: answer sent with what could not be fixed: %s", rid, "; ".join(problems))
     return out, plain
+
+
+def outbound(text: str, mode: str, meta: Dict[str, Any], *, rid: int = 0) -> Tuple[str, Dict[str, Any], bool]:
+    """THE guard at the one place every message is written out (manager._send): (the text, its meta, whether it
+    was laid out). Whatever way a run ended (send_message, its closing text, an acknowledgement, an open ask's
+    reply, a schedule's result, a late result, a follow-up), an email written into its words by hand is laid out
+    again here by answer_checked, and the message then goes as laid out (exact: never reshaped, folded or have its
+    signature stripped), with the plain form as its fallback on another channel. A card (built by the card builder),
+    words he approved exactly, and a call are left alone."""
+    meta = dict(meta or {})
+    t = _tg()
+    if (meta.get("_prepared_exact") or meta.get("ask_request_id") or mode == "voice" or t.is_card(text)
+            or t.ANSWER in str(text or "")):
+        return text, meta, False
+    laid = answer_checked(str(text or ""), [], "telegram" if mode == "telegram" else "plain", rid=rid)
+    if laid is None:
+        return text, meta, False
+    meta.pop("_owner_reply", None)
+    meta["_prepared_exact"] = True
+    meta["_reply_shaped"] = True
+    fb = meta.get("_fallback")
+    if isinstance(fb, dict) and fb.get("text"):
+        meta["_fallback"] = {**fb, "text": laid[1]}
+    return laid[0], meta, True

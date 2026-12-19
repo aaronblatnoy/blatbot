@@ -272,3 +272,73 @@ def test_send_message_sends_back_malformed_emails(tmp_path, monkeypatch):
     said = asyncio.run(outcomes.send_message({"to": "requester", "text": "Below.",
                                               "emails": [{"role": "sent", "to": [DANA]}]}, m, req))
     assert said.startswith("Not sent;") and "body is missing" in said
+
+
+# ---------------------------------------------------------------------------------------------
+# every path a run's words reach a person by: the guard at the one place every message is written out
+# ---------------------------------------------------------------------------------------------
+
+def _laid_out(text):
+    shown = telegram.visible(str(text or ""))
+    return ("Sent:" not in shown and "Cc: lee@example.org\nDate: Fri, Dec 18, 3:18 PM\nSubject: " in shown
+            and "\n\nHi Dana," in shown)
+
+
+def _rows(m):
+    import json
+    return [(r["mode"], r["text"], json.loads(r["meta_json"] or "{}"))
+            for r in m.store._db.execute("SELECT mode, text, meta_json FROM outbox ORDER BY id").fetchall()]
+
+
+def test_the_incident_as_closing_text_is_laid_out_and_logged(tmp_path, caplog):
+    from test_convrecord import owner_session
+    m, _sent = make_manager(tmp_path)
+    req = _owner_request(m)
+    s = owner_session(m)
+    with caplog.at_level(logging.INFO):
+        assert asyncio.run(s.deliver_run_text(HAND, f"Request #{req.id} finished."))
+    mode, text, meta = _rows(m)[-1]
+    assert _laid_out(text) and meta.get("_prepared_exact") and not meta.get("_owner_reply")
+    assert "Best,\n\nIt is signed by Sam and you" in telegram.visible(text)      # no word changed, nothing stripped
+    assert any(r.message.startswith("[email] #") and r.message.endswith("an email written by hand was laid out "
+                                                                        "again") for r in caplog.records)
+
+
+def test_every_path_a_runs_words_take_lays_out_a_hand_written_email(tmp_path, monkeypatch):
+    from test_convrecord import owner_session
+    monkeypatch.setattr(outcomes, "enabled", lambda: True)
+    m, _sent = make_manager(tmp_path)
+    s = owner_session(m)
+    paths = {
+        "send_message": lambda: outcomes.send_message({"to": "requester", "text": HAND, "surface": "telegram"},
+                                                      m, _owner_request(m)),
+        "closing text": lambda: s.deliver_run_text(HAND, "Request finished."),
+        "acknowledgement": lambda: s.send_to_sender(HAND, role="ack"),
+        "open ask answer": lambda: s.send_to_sender(HAND, role="answer", extra_meta={"_owner_reply": True}),
+        "schedule run result": lambda: m.send_schedule_notice(None, HAND),
+        "late result, follow-up": lambda: m.send_to_approver(HAND),
+        "message to someone else": lambda: m.send("imessage:conv-77", HAND, "imessage", {"conversation_id": "conv-77"},
+                                                  hold_exempt=True),
+    }
+    for name, go in paths.items():
+        before = len(_rows(m))
+        s.inbound_id = None
+        asyncio.run(go())
+        new = _rows(m)[before:]
+        assert new, name
+        for mode, text, meta in new:
+            assert _laid_out(text), (name, text[:300])
+    # The fallback delivery on another channel carries the plain form, laid out too.
+    text, meta, laid = cardspec.outbound(HAND, "telegram", {"_fallback": {"target": "imessage:c", "mode": "imessage",
+                                                                         "text": HAND}})
+    assert laid and _laid_out(text) and _laid_out(meta["_fallback"]["text"])
+    assert not any(c in meta["_fallback"]["text"] for c in telegram.CARD_MARKS + telegram.ANSWER)
+
+
+def test_the_outbound_guard_leaves_cards_approved_words_and_plain_messages_alone():
+    card = f"{B0}A card{B1}\n\nFrom: a\nTo: b\n\nwords"
+    assert cardspec.outbound(card, "telegram", {})[2] is False
+    assert cardspec.outbound(HAND, "telegram", {"_prepared_exact": True})[2] is False
+    assert cardspec.outbound(HAND, "telegram", {"ask_request_id": 3})[2] is False
+    plain = "The reply went out at 3:18 PM.\n\nSubject: still the spring question."
+    assert cardspec.outbound(plain, "telegram", {"_owner_reply": True}) == (plain, {"_owner_reply": True}, False)
