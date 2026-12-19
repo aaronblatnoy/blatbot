@@ -2400,6 +2400,46 @@ class Store:
                                        (int(message_id),)).fetchone()
         return int(row["id"]) if row and row["id"] else None
 
+    def own_telegram_sent(self, chat: str, *, before: Optional[float] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """The messages this assistant's own Telegram bot sent into one chat (its numeric Telegram id), newest
+        first: only rows the platform confirmed as sent there (provider_message_id "tg:<chat>:<message>"), and only
+        those sent before `before` when given (gate/tgdelete.py). Deleted ones are not listed again."""
+        chat = str(chat or "").strip()
+        if not re.fullmatch(r"-?\d+", chat):
+            return []
+        prefix = f"tg:{chat}:"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,chat_id,text,meta_json,sent_at,created_at,provider_message_id FROM outbox "
+                "WHERE mode='telegram' AND status='sent' AND provider_message_id LIKE ? AND sent_at IS NOT NULL "
+                "AND sent_at<? ORDER BY sent_at DESC, id DESC LIMIT ?",
+                (prefix + "%", float(before) if before else time.time() + 1, int(limit))).fetchall()
+        out = []
+        for row in rows:
+            row = dict(row)
+            if re.fullmatch(re.escape(prefix) + r"\d+", str(row.get("provider_message_id") or "")):
+                out.append(row)
+        return out
+
+    def mark_outbox_deleted(self, row_id: int, *, at: Optional[float] = None) -> bool:
+        """A sent message the assistant took back on its channel (gate/tgdelete.py): its row stays, with status
+        'deleted' and when in its meta; its text, sent time and the channel's id are kept. True when it changed."""
+        with self._lock:
+            row = self._db.execute("SELECT meta_json FROM outbox WHERE id=? AND status='sent'", (int(row_id),)).fetchone()
+            if row is None:
+                return False
+            try:
+                meta = json.loads(row["meta_json"] or "{}")
+            except ValueError:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            meta["deleted_at"] = float(at or time.time())
+            cur = self._db.execute("UPDATE outbox SET status='deleted', meta_json=? WHERE id=? AND status='sent'",
+                                   (json.dumps(meta), int(row_id)))
+            self._db.commit()
+            return cur.rowcount == 1
+
     def outbox_by_provider_id(self, provider_message_id: str) -> Optional[Dict[str, Any]]:
         """The outbox row of the message a channel knows by this id (a tapback or an
         inline reply names the message it is on this way)."""
@@ -2475,7 +2515,7 @@ class Store:
             return [dict(row) for row in rows]
 
     def outbox_counts(self) -> Dict[str, int]:
-        counts = {status: 0 for status in ("queued", "sending", "sent", "delivered", "failed", "held")}
+        counts = {status: 0 for status in ("queued", "sending", "sent", "delivered", "failed", "held", "deleted")}
         with self._lock:
             rows = self._db.execute("SELECT status,COUNT(*) AS n FROM outbox GROUP BY status").fetchall()
         counts.update({row["status"]: int(row["n"]) for row in rows})

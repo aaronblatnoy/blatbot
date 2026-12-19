@@ -16,6 +16,12 @@ places where every one of them ends, so a new path cannot slip past:
   not be done and why, stopped, declined, ran out of time), or that it was taken in when its answer is held for the
   owner's yes.
 
+* the end of a held call the owner's typed answer approved (GateSessionManager.perform_confirmed's end;
+  after_held_call): his turn ends while the call is still being carried out, so the floor says nothing then and the
+  call's outcome is the answer. When the call ends with nothing said to him about it since his message (a merge
+  whose outcome was only written into its card, which is an edit and sends nothing), its outcome is said then. A
+  failed approved write is said by gate/failedwrite.py; the floor then has nothing to add.
+
 The floor speaks only when nothing was said, once, and logs `[dm] <chat>: nothing was said; the floor answered`.
 
 What it leaves as it is: group chats (the group rules decide when to speak); a reaction or tapback (not a
@@ -48,6 +54,11 @@ LATER_S = 4.0
 _REQUEST_KEYS = ("_request_id", "ask_request_id", "action_request_id", "failure_request_id")
 
 _answered: Set[int] = set()          # requests the floor already spoke for (in this process)
+# Held calls his message approved that were still being carried out when his turn ended: the turn's answer is their
+# outcome (after_held_call), so the floor waits for it instead of saying "I'll come back to you". By request id: the
+# chat, channel and record to answer in, and when his message arrived.
+_owed: Dict[int, Dict[str, Any]] = {}
+_carrying: Set[int] = set()          # held calls being carried out right now (manager.perform_confirmed)
 
 
 # ---- who it is for -----------------------------------------------------------------------------------------
@@ -273,6 +284,23 @@ async def after_inbound(manager: Any, session: Any, body: str, arrived: float) -
             return ""
         if _carried(manager.store, session) is not None:
             return ""                   # a run under way answers it, and that run's end is told (after_request)
+        held = _held_call_approved(manager.store, session, arrived)
+        if held is not None:
+            if int(held.id) in _carrying or held.state not in ENDED:
+                # His message approved a held call that is still being carried out: its outcome is the answer, said
+                # when it ends (after_held_call). No "I'll come back to you" with nothing behind it.
+                _owed[int(held.id)] = {"chat": str(session.chat_id), "mode": str(session.mode),
+                                       "meta": dict(session.reply_meta or {}), "record": str(session.record_id),
+                                       "inbound": getattr(session, "inbound_id", None), "since": float(arrived)}
+                logger.info("[dm] %s: the held call #%s his message approved answers it when it ends",
+                            session.chat_id, held.id)
+                return "owed"
+            text = _held_outcome_line(held)
+            logger.warning("[dm] %s: nothing was said; the floor answered (#%s %s)", session.chat_id, held.id,
+                           held.state)
+            await _say(manager, str(session.chat_id), str(session.mode), dict(session.reply_meta or {}), text,
+                       record_id=str(session.record_id), inbound_id=getattr(session, "inbound_id", None))
+            return "outcome"
         live = _live_for(manager.store, session, arrived)
         from . import wording
         kind = "taken" if live is not None else "nothing"
@@ -285,6 +313,92 @@ async def after_inbound(manager: Any, session: Any, body: str, arrived: float) -
         return kind
     except Exception:  # noqa: BLE001 - the floor never breaks a turn
         logger.exception("[dm] the floor under an inbound message failed")
+        return ""
+
+
+def _held_call_approved(store: Any, session: Any, arrived: float) -> Optional[Any]:
+    """The held call this turn of the owner's approved (his typed yes on its card: its approval is on the request's
+    record from this turn on, ignoretask.note_approval), or None."""
+    try:
+        if not session.is_approver():
+            return None
+        from . import ignoretask
+        for r in store.recent_requests(limit=40):
+            status = r.status or {}
+            approval = status.get(ignoretask.APPROVAL) or {}
+            held = (status.get("confirm") or {}).get("tool") or (approval.get("carried_out") or {}).get("tool")
+            # A typed yes has no answer event of its own (a press does: it is answered on its card).
+            if held and not approval.get("event") and float(approval.get("at") or 0) >= float(arrived) - 1:
+                return r
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _held_outcome_line(req: Any) -> str:
+    """The outcome of a held call, in one line: what its result says (its tool's own words), else the floor's line."""
+    from . import ownertext, wording
+    status = req.status or {}
+    if req.state == "done":
+        said = ownertext.one_line(str(status.get("summary") or ""), 300).strip()
+        return said if said else wording.dm_floor_line("done")
+    text = wording.dm_floor_line(_ended_kind(req))
+    if req.state == "failed":
+        try:
+            from . import failedwrite, ignoretask
+            why = failedwrite.reason(status.get(failedwrite.CALL) or status.get("confirm") or
+                                     {"tool": (status.get(ignoretask.APPROVAL) or {}).get("carried_out", {}).get("tool")},
+                                     status)
+        except Exception:  # noqa: BLE001
+            why = ""
+        if why:
+            text = f"{text.rstrip('.')}: {why}."
+    return text
+
+
+def _said_to_owner_since(manager: Any, chat_id: str, record_id: str, since: float) -> bool:
+    """Something other than an acknowledgement or the floor's own line went to him since `since`."""
+    for row in _rows(manager, _targets(manager, chat_id, True), since):
+        meta = _meta(row)
+        if meta.get("_role") == "ack" or meta.get("_dm_floor"):
+            continue
+        return True
+    return any(r.get("role") not in ("ack", "floor") for r in _written(
+        manager, _targets(manager, chat_id, True) | {record_id}, since))
+
+
+def carrying(rid: int) -> None:
+    """A held call is being carried out from now (manager.perform_confirmed's start)."""
+    _carrying.add(int(rid))
+
+
+async def after_held_call(manager: Any, rid: int) -> str:
+    """A held call his message approved was carried out (manager.perform_confirmed's end). When nothing was said to him
+    since that message (an outcome shown only by editing a card he may not be looking at), its outcome is said now,
+    once, where he wrote. Returns what the floor did ("" when it said nothing). Never raises."""
+    _carrying.discard(int(rid))
+    try:
+        entry = _owed.pop(int(rid), None)
+        if entry is None:
+            return ""
+        req = manager.store.get_request(int(rid))
+        if req is None:
+            return ""
+        if req.state not in ENDED:
+            # Approved and waiting on another card of the same job (manager.family_moved): carried out later, and
+            # its end is still owed.
+            _owed[int(rid)] = entry
+            return ""
+        if _said_to_owner_since(manager, entry["chat"], entry["record"], entry["since"]):
+            return ""
+        _answered.add(int(rid))
+        text = _held_outcome_line(req)
+        logger.warning("[dm] %s: nothing was said; the floor answered (#%s %s)", entry["chat"], rid, req.state)
+        await _say(manager, entry["chat"], entry["mode"], entry["meta"], text, record_id=entry["record"],
+                   inbound_id=entry["inbound"])
+        return req.state
+    except Exception:  # noqa: BLE001
+        logger.exception("[dm] the floor under held call #%s failed", rid)
         return ""
 
 
@@ -355,6 +469,8 @@ def _on_change(store: Any, kind: str, key: Any) -> None:
         return
     try:
         rid = int(key)
+        if rid in _owed:
+            return                      # a held call his message approved: its end is checked by after_held_call
         req = store.get_request(rid)
         if req is None or req.state not in ENDED or rid in _answered or manager.run_in_flight(rid):
             return                      # a run's own end is checked when the run is over (execute)
@@ -370,6 +486,8 @@ async def _later(manager: Any, rid: int) -> None:
 
 
 def reset() -> None:
-    """Forget which requests were answered (tests)."""
+    """Forget which requests were answered and which held calls are owed an answer (tests)."""
     _answered.clear()
+    _owed.clear()
+    _carrying.clear()
 

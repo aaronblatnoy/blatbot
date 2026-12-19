@@ -575,6 +575,13 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # A group's photo is a change every member sees: his yes first, unless his own request just now named
         # the group and the image (gate/tgphoto.py). Never at once for proactive or background work.
         return tgphoto.decide(req, args, manager=manager, from_owner=from_owner)
+    from . import tgdelete
+    if name == tgdelete.TOOL:
+        # Deleting its own Telegram messages, like every other held hard write: a listing touches nothing and runs;
+        # his own request in his direct chat runs at once; anything else waits for his yes on its card (Delete).
+        if tgdelete.is_listing(args) or tgdelete.owner_direct(req, manager, from_owner=from_owner):
+            return "allow", "", ""
+        return "defer", tgdelete.hold_reason(args), "destructive"
     from . import workactions
     if name == workactions.START_WORK:
         return "deny", "Internal prepared work is unavailable for this run.", "prepare"

@@ -102,13 +102,15 @@ WAIT_S = 25.0                   # how long a press handler waits to show the out
 SURFACES = ("telegram card", "telegram choice", "console")
 # Buttons beyond a card's own options that carry out a held request's work, each its own answer: the usage-limit card's
 # Run and Drop on one request (gate/limithold.py), the notice's Run now and Drop (no one request: NOTICE), an agent's
-# run again on the main model (gate/agentmodel.py) and a code change tried again (gate/codework.py).
+# run again on the main model (gate/agentmodel.py), a code change tried again (gate/codework.py), and Update and merge
+# or Skip under an approved merge refused for a conflict (gate/failedwrite.py, codework.update_and_merge).
 LIMIT_RUN, LIMIT_DROP = "limit_run", "limit_drop"
 LIMIT_RELEASE, LIMIT_DROP_ALL = "limit_release", "limit_drop_all"
 AGENT_MODEL, CODE_RETRY = "agent_model", "code_retry"
-HELD_WORK = (LIMIT_RUN, LIMIT_DROP, AGENT_MODEL, CODE_RETRY)
+CODE_UPDATE, CODE_SKIP = "code_update", "code_skip"
+HELD_WORK = (LIMIT_RUN, LIMIT_DROP, AGENT_MODEL, CODE_RETRY, CODE_UPDATE, CODE_SKIP)
 NOTICE = 0                      # the request id of an answer that is about every held request, not one
-NOTHING_GOES_OUT = ("no", LIMIT_DROP, LIMIT_DROP_ALL)   # taken even when late: nothing goes out
+NOTHING_GOES_OUT = ("no", LIMIT_DROP, LIMIT_DROP_ALL, CODE_SKIP)   # taken even when late: nothing goes out
 
 CHANGED = "That changed after your press. Nothing was done."
 LATE = "Your answer came back after a restart, too late to carry out on its own. Nothing was done."
@@ -611,7 +613,8 @@ async def _carry(manager: Any, req: Any, ev: Dict[str, Any], key: str = "") -> D
 
 async def _held_work(manager: Any, req: Any, choice: str) -> Dict[str, Any]:
     """Run or Drop on a request held for the usage limit (limithold: marked, then its run started; or dropped); an
-    agent's work again on the main model (agentmodel.rerun_on_default); a code change tried again (codework.retry)."""
+    agent's work again on the main model (agentmodel.rerun_on_default); a code change tried again (codework.retry);
+    a merge refused for a conflict brought up to date and merged (codework.update_and_merge), or skipped."""
     rid = int(req.id)
     done = False
     if choice == LIMIT_RUN:
@@ -630,6 +633,12 @@ async def _held_work(manager: Any, req: Any, choice: str) -> Dict[str, Any]:
     elif choice == AGENT_MODEL:
         from . import agentmodel
         done = bool(await agentmodel.rerun_on_default(manager, req))
+    elif choice == CODE_UPDATE:
+        from . import codework
+        done = bool(await codework.update_and_merge(manager, req))
+    elif choice == CODE_SKIP:
+        from . import codework
+        done = bool(codework.skip_update(manager, req))
     else:
         from . import codework
         done = bool(codework.retry(manager, req))

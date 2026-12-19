@@ -1287,6 +1287,16 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         allowed = own or tgphoto.confirmed_in(request, manager, args)
         return {"content": [{"type": "text", "text": await tgphoto.set_group_photo(args, allowed=allowed)}]}
 
+    from . import tgdelete
+
+    @tool("telegram_delete_own_messages", tgdelete.DESCRIPTION, tgdelete.SCHEMA)
+    async def _telegram_delete_own_messages(args: Dict[str, Any]) -> Dict[str, Any]:
+        # Held by permhook for his yes unless his own request came in his direct chat (gate/tgdelete.py).
+        own = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+        allowed = own or tgdelete.confirmed_in(request, manager, args)
+        return {"content": [{"type": "text", "text": await tgdelete.run(args, manager=manager, request=request,
+                                                                        allowed=allowed)}]}
+
     @tool("admin_list_settings", ADMIN_LIST_SETTINGS_DESCRIPTION, ADMIN_LIST_SETTINGS_SCHEMA)
     async def _admin_list_settings(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await admin_list_settings(args, manager, is_commander)}]}
@@ -1408,7 +1418,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_save, _saved_text_share,
              _telegram_find_chats, _telegram_list_chats, _telegram_read_chat, _telegram_send,
-             _telegram_set_group_photo,
+             _telegram_set_group_photo, _telegram_delete_own_messages,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access]
@@ -2078,6 +2088,7 @@ OWN_SEND_TOOLS = frozenset({
 OWN_NOT_SENDS = frozenset({
     "mcp__host__send_proof", "mcp__host__proof_comment", "mcp__host__claude_session_send",
     "mcp__host__nothing_to_send", "mcp__host__mac_messages", "mcp__host__post_stored_file",
+    "mcp__host__telegram_delete_own_messages",     # takes back its own messages; sends nothing (gate/tgdelete.py)
 })
 # The owner's own settings, roles and access, changed: asked under the send settings exactly as before (they
 # used to pass for messages by the "dm" in "admin"), now as a change instead of a message.
