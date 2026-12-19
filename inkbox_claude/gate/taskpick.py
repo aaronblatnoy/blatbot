@@ -347,6 +347,8 @@ _CAN_DEFAULT = [
     "the linear mcp', 'hook up X'), list, test or remove one.",
     "Telegram (the owner only): find and read his chats, send a message as him, and set a group's photo "
     "from an image ('make the logo the group's photo'), through his account or the bot where it is an admin.",
+    "Its own Telegram messages: list and delete what its bot sent in a group or chat within 48 hours ('delete "
+    "your last three messages in the group'); asked by anyone but the owner in his own chat, it waits for his yes.",
 ]
 _YES_DEFAULT = [
     "The sender asks for anything to be done, made, fetched, booked, moved, cancelled, sent, "

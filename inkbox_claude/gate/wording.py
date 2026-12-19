@@ -325,13 +325,30 @@ def failure_buttons(rid: int, status: Dict[str, Any]) -> list:
         return buttons()
     if status.get("timed_out") or owner_refused(status):
         return []
-    row = [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]
+    # A run that stopped because no tool of its own can do the thing: the same run again cannot succeed, so no
+    # Try again (2026-12-19: "none of my tools can delete Telegram messages", with a Try again under it).
+    row = [] if no_capability(status) else [{"text": "Try again", "callback_data": f"follow:{rid}:retry"}]
     # When the message already is the run's own words there is nothing more to send.
     if has_partial_findings(status) and not run_own_explanation(status):
         row.append({"text": "Send what you have", "callback_data": f"follow:{rid}:partial"})
     if _classify(status) == "refusal":
         row.append({"text": f"Let it {_denied_label(status)}"[:60], "callback_data": f"follow:{rid}:allow"})
-    return [row]
+    return [row] if row else []
+
+
+# A run's own closing words saying it has no tool for the thing ("None of my tools can delete ...", "no tool can
+# ...", "I don't have a tool that ..."). Read only from the run's own explanation, never from an error.
+_NO_CAPABILITY_RE = re.compile(
+    r"\b(?:none of my tools|no tool(?:s)?(?: (?:i have|here|available|of mine))?(?: that)? (?:can|could|lets|will)"
+    r"|(?:i|we) (?:do not|don't|have no) (?:have )?(?:a |any )?tools? (?:that|to|for|which) )", re.I)
+
+
+def no_capability(status: Dict[str, Any]) -> bool:
+    """Whether a failed run stopped because no tool it has can do what was asked: a structured mark on the status
+    (no_capability), or the run's own explanation saying so. A retry of the same run cannot succeed."""
+    if status.get("no_capability"):
+        return True
+    return bool(_NO_CAPABILITY_RE.search(run_own_explanation(status)))
 
 
 def has_partial_findings(status: Dict[str, Any]) -> bool:
