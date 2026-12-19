@@ -577,9 +577,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         return tgphoto.decide(req, args, manager=manager, from_owner=from_owner)
     from . import tgdelete
     if name == tgdelete.TOOL:
-        # Deleting its own Telegram messages: at once for his own request in his direct chat, else his yes on its
-        # card, like every other hard write (gate/tgdelete.py). A listing touches nothing and runs.
-        return tgdelete.decide(req, args, manager=manager, from_owner=from_owner)
+        # Deleting its own Telegram messages, like every other held hard write: a listing touches nothing and runs;
+        # his own request in his direct chat runs at once; anything else waits for his yes on its card (Delete).
+        if tgdelete.is_listing(args) or tgdelete.owner_direct(req, manager, from_owner=from_owner):
+            return "allow", "", ""
+        return "defer", tgdelete.hold_reason(args), "destructive"
     from . import workactions
     if name == workactions.START_WORK:
         return "deny", "Internal prepared work is unavailable for this run.", "prepare"

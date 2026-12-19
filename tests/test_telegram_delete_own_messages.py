@@ -285,3 +285,26 @@ def test_a_failure_caused_by_a_missing_capability_carries_no_retry_button():
     assert row[0][0]["text"] == "Try again"
     assert wording.failure_buttons(5, {"error": "RuntimeError: boom", "final_status": "no tool can do that"}
                                    )[0][0]["text"] == "Try again"
+
+
+# ---- the Jev engine's guard holds it by the same rule -------------------------------------------------
+
+def _guard(store, r, args):
+    from inkbox_claude.gate import jevgraph
+    state = {"round": 1, "steps": [], "chosen": tgdelete.TOOL,
+             "filled": [{"tool": tgdelete.TOOL, "args": args, "primary": True, "__round__": 1}]}
+    agent = SimpleNamespace(protected=[], manager=Manager(store, owner=r.chat_id == "owner"))
+    rt = {"agent": agent, "judge": None, "prose": "", "req": r, "box": None}
+    return asyncio.run(jevgraph.guard(state, {"configurable": {"rt": rt}}))
+
+
+def test_the_jev_engine_holds_it_by_the_same_rule(store):
+    args = {"chat": GROUP, "last": 2}
+    # His own ask in his own thread: the call goes ahead.
+    assert _guard(store, req(chat_id="owner"), args)["batch"] == [(tgdelete.TOOL, args)]
+    # Someone else's ask, in a group: held for his yes.
+    held = _guard(store, req(chat_id=f"tg:{GROUP_TG}"), args)
+    assert held["outcome"] == "confirm" and held["confirm"]["tool"] == tgdelete.TOOL
+    # A listing goes ahead for anyone.
+    listing = {"chat": GROUP, "list": True}
+    assert _guard(store, req(chat_id=f"tg:{GROUP_TG}"), listing)["batch"] == [(tgdelete.TOOL, listing)]

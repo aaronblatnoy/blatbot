@@ -2088,6 +2088,7 @@ OWN_SEND_TOOLS = frozenset({
 OWN_NOT_SENDS = frozenset({
     "mcp__host__send_proof", "mcp__host__proof_comment", "mcp__host__claude_session_send",
     "mcp__host__nothing_to_send", "mcp__host__mac_messages", "mcp__host__post_stored_file",
+    "mcp__host__telegram_delete_own_messages",     # takes back its own messages; sends nothing (gate/tgdelete.py)
 })
 # The owner's own settings, roles and access, changed: asked under the send settings exactly as before (they
 # used to pass for messages by the "dm" in "admin"), now as a change instead of a message.

@@ -12,9 +12,10 @@ own messages there or numbers from the listing this tool returns (each line: whe
 words). Counting is fixed to the messages sent before the request arrived, so "the last three" is the same three
 when the call is held for the owner's yes and when it runs. A deleted message's row stays, marked 'deleted'.
 
-When it runs (permhook and the Jev engine call decide() below): the owner's own request in his own direct chat runs
-at once; anyone else's request, a request asked in a group, and proactive or background work wait for his yes on
-the card, whose button is Delete. A listing touches nothing and always runs.
+When it runs is decided where every other held write's rule is, in permhook._ordinary_checks (and the same way in the
+Jev engine's guard), from the facts this module reports: is_listing (a listing touches nothing and runs) and
+owner_direct (the owner's own request in his own direct chat runs at once). Anyone else's request, a request asked in
+a group, and proactive or background work wait for his yes on the card, whose button is Delete (hold_reason).
 """
 
 from __future__ import annotations
@@ -86,16 +87,6 @@ def owner_direct(req: Any, manager: Any, *, from_owner: bool) -> bool:
 
 def hold_reason(args: Dict[str, Any]) -> str:
     return f"Ask {_OWNER_FIRST} before deleting {_what(args)} in {_where(args)}."
-
-
-def decide(req: Any, args: Dict[str, Any], *, manager: Any, from_owner: bool) -> Tuple[str, str, str]:
-    """permhook's decision once the tool is in the run's scope: a listing runs; a delete runs at once only for the
-    owner's own request in his direct chat; otherwise it waits for his yes on its card."""
-    if is_listing(args):
-        return "allow", "", ""
-    if owner_direct(req, manager, from_owner=from_owner):
-        return "allow", "", ""
-    return "defer", hold_reason(args), "destructive"
 
 
 def confirmed_in(req: Any, manager: Any, args: Dict[str, Any]) -> bool:
@@ -361,5 +352,5 @@ async def run(args: Dict[str, Any], *, manager: Any, request: Any, allowed: bool
     return "\n".join(lines)
 
 
-__all__ = ["TOOL", "DESCRIPTION", "SCHEMA", "PURPOSE", "REFUSAL", "decide", "confirmed_in", "run", "describe_call",
+__all__ = ["TOOL", "DESCRIPTION", "SCHEMA", "PURPOSE", "REFUSAL", "is_listing", "confirmed_in", "run", "describe_call",
            "resolve_chat", "pick", "opening_words", "when_sent", "hold_reason", "owner_direct"]

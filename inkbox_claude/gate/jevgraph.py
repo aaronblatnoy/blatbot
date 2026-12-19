@@ -464,7 +464,8 @@ async def guard(state: AgentState, config: RunnableConfig) -> Dict[str, Any]:
                 "confirm": {"tool": choice, "args": args, "about": [str(args.get("chat") or "")]}}
     from . import tgdelete
     own_delete = choice == tgdelete.TOOL
-    if own_delete and tgdelete.decide(req, args, manager=agent.manager, from_owner=_owner_asked(req))[0] != "allow":
+    if own_delete and not (tgdelete.is_listing(args)
+                           or tgdelete.owner_direct(req, agent.manager, from_owner=_owner_asked(req))):
         # Its own Telegram messages: his yes first unless he asked in his direct chat (gate/tgdelete.py). The
         # messages are its own record, so the blind-delete rule below has nothing more to find.
         logger.info("jev graph: deleting its own Telegram messages waits for the owner's yes")
