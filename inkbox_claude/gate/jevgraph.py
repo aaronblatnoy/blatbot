@@ -462,7 +462,15 @@ async def guard(state: AgentState, config: RunnableConfig) -> Dict[str, Any]:
         logger.info("jev graph: a group photo change waits for the owner's yes")
         return {"outcome": "confirm", "batch": [], "error": "confirmation required",
                 "confirm": {"tool": choice, "args": args, "about": [str(args.get("chat") or "")]}}
-    if ja.is_destructive(choice, args):
+    from . import tgdelete
+    own_delete = choice == tgdelete.TOOL
+    if own_delete and tgdelete.decide(req, args, manager=agent.manager, from_owner=_owner_asked(req))[0] != "allow":
+        # Its own Telegram messages: his yes first unless he asked in his direct chat (gate/tgdelete.py). The
+        # messages are its own record, so the blind-delete rule below has nothing more to find.
+        logger.info("jev graph: deleting its own Telegram messages waits for the owner's yes")
+        return {"outcome": "confirm", "batch": [], "error": "confirmation required",
+                "confirm": {"tool": choice, "args": args, "about": [str(args.get("chat") or "")]}}
+    if ja.is_destructive(choice, args) and not own_delete:
         about = ja._mentions(steps, args)
         if not about:
             # Never ask the owner to confirm a blind delete: the target must be described by

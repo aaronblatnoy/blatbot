@@ -591,6 +591,14 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         if image:
             fields.append("to " + (image.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] or "the linked image"))
         return {"kind": "data change", "who": f"the photo of {group}", "fields": fields, "content": ""}
+    from . import tgdelete
+    if tool == tgdelete.TOOL:
+        # "Delete 3 of my messages in <group> on Telegram", then each one by when it was sent and its opening words
+        # (gate/tgdelete.py). Never an id.
+        said = tgdelete.describe_call(manager, req, args)
+        fields.extend(said["lines"])
+        return {"kind": "message delete", "who": f"{said['what']} in {said['where']}", "fields": fields,
+                "content": ""}
     return None
 
 
@@ -2253,7 +2261,7 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
             if not any(details):
                 details = [", ".join(fields), name]
             return kind, {"work": who, "detail": details, "edited": mark}
-        if kind == "data change":
+        if kind in ("data change", "message delete"):
             return kind, {"what": who, "connection": cardtemplates.connection_title(tool), "edited": mark}
         if kind in cardtemplates.SAVED_TEXT_KINDS:
             return kind, {"role": cleantext.clean_text(d.get("role") or ""),

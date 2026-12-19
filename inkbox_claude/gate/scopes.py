@@ -613,6 +613,10 @@ TOOL_PURPOSE.update(_savedtexts.PURPOSE)
 from . import tgphoto as _tgphoto  # noqa: E402
 TOOL_PURPOSE[_tgphoto.TOOL] = _tgphoto.PURPOSE
 
+# Deleting the assistant's own Telegram messages through its bot (gate/tgdelete.py).
+from . import tgdelete as _tgdelete  # noqa: E402
+TOOL_PURPOSE[_tgdelete.TOOL] = _tgdelete.PURPOSE
+
 # A file the course site downloaded is read with the bot's own reader (gate/coursefiles.py).
 from . import coursefiles as _coursefiles  # noqa: E402
 TOOL_PURPOSE[_coursefiles.TOOL] = (

@@ -136,7 +136,9 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     own = readycard.option_of_call(tool, args, kind)
     if own:
         return own
-    from . import hosttools
+    from . import hosttools, tgdelete
+    if tool == tgdelete.TOOL:
+        return "delete"                 # its own Telegram messages, deleted: the verb is the write (gate/tgdelete.py)
     if hosttools.own_tool(tool) and (_DELETE_RE.search(short) or _PAY_RE.search(short)):
         # One of the assistant's own tools whose name only shares a word with a delete or a payment ("cancel" in
         # cancel_followup): its own verb and object ("Cancel follow-up"), never "Delete".

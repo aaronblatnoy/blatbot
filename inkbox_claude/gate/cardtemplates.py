@@ -153,6 +153,10 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("data change", ("Change {what} on {connection}{edited}",),
              {"what": "who or what it changes", "connection": "the connection's title", "edited": _EDITED},
              "Run", words="every field of the call"),
+    Template("message delete", ("Delete {what} on {connection}{edited}",),
+             {"what": "how many of the assistant's own messages, and the chat they are in",
+              "connection": "the channel's title", "edited": _EDITED},
+             "Delete", words="each message by when it was sent and its opening words"),
     # --- the browser ------------------------------------------------------------------------------
     Template("web", ("{step} {thing}{edited}", "{step} on {site}{edited}"),
              {"step": "the step's verb (Click, Type, Open, Press, Choose, Upload ...)",
@@ -703,7 +707,7 @@ def described_kind(d: Optional[Dict[str, Any]], args: Optional[Dict[str, Any]] =
         return "reaction"
     if k == "calendar":
         return "calendar " + calendar_action(args or {}, d, tool)
-    if k in ("merge", "agent", "school", "submit", "data change"):
+    if k in ("merge", "agent", "school", "submit", "data change", "message delete"):
         return k
     if k == "access":
         return "data change"
