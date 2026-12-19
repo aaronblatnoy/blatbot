@@ -12,8 +12,12 @@ missing or the session does not come up, the launch fails with that reason.
 * The task goes in as the session's first prompt (`claude "<prompt>"`). A hook (agenthook.py)
   records each turn's end with its last words and each prompt typed, so the result is read from
   what Claude Code itself reports, not from the screen. The run is done when a turn has ended, no
-  newer prompt was typed, nobody is attached, and the words carry the RESULT/FAILED line (or the
-  session went quiet for QUIET_S). Then the agent is stopped and the screen is kept.
+  newer prompt was typed, nobody is attached, and the words carry the RESULT/FAILED line. A turn
+  that ended without that line is never over while the agent still has work of its own running
+  (own_work: its background shells, read from the process table first and its screen second).
+  Once it has gone quiet for QUIET_S with nothing of its own running, it is told once to finish
+  (FINISH_PROMPT, typed and submitted); only a second such quiet end counts as over. Then the agent
+  is stopped and the screen is kept. No time limit is added here.
 * The same permission mode, settings and hooks apply as before (the user's own Claude Code settings
   on the server), plus a guard hook: in "pr" mode `gh pr merge` is refused, and pushing to the
   default branch, deploying, restarting services and sending through a connection are refused in
@@ -46,11 +50,20 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 START_TIMEOUT_S = 120.0
-QUIET_S = 180.0          # a turn ended without the RESULT/FAILED line: done after this long quiet
+QUIET_S = 180.0          # a turn ended without the RESULT/FAILED line and nothing of its own runs: quiet after this long
 SETTLE_S = 15.0          # a turn ended with the line: done after this long with nothing new
 LIMIT_QUIET_S = 10.0     # a screen that shows the usage limit counts once nothing has moved for this long
 _RESULT_RE = re.compile(r"^\s*`*\s*(?:RESULT|FAILED)\s*:", re.I | re.M)
 _MARK = "@agentmux_dir"
+# Typed into a session whose turn ended quiet without its result line and with nothing of its own running,
+# once, before the run is given up on. One line: a newline would submit part of it.
+FINISH_PROMPT = ("Finish this change now: build and test it, commit everything, push the branch, open the pull "
+                 "request, then print the RESULT line. If it cannot be finished, print the FAILED line with the reason.")
+SUBMIT_WAIT_S = 8.0      # how long a typed instruction has to show up as a submitted prompt before Enter is sent again
+_SHELLS = {"sh", "bash", "zsh", "dash", "fish", "ksh"}
+# The agent CLI's own status line while background shells it started still run ("3 shells still running").
+_SCREEN_WORK_RE = re.compile(r"\b(\d+)\s+(?:background\s+)?(?:shells?|bash(?:\s+shells?)?|tasks?)\s+(?:still\s+)?running\b",
+                             re.I)
 
 
 class AgentMuxError(RuntimeError):
@@ -329,6 +342,99 @@ def final_words(meta: Dict[str, Any]) -> str:
     return _transcript_last(transcript_path(meta))
 
 
+def process_table() -> Optional[List[Dict[str, Any]]]:
+    """Every process on the machine as {"pid", "ppid", "args"}; None when it cannot be read."""
+    try:
+        res = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=10,
+                             env={"PATH": "/usr/bin:/bin:/usr/local/bin", "LANG": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    rows: List[Dict[str, Any]] = []
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "args": parts[2] if len(parts) > 2 else ""})
+    return rows
+
+
+def _helpers(meta: Dict[str, Any]) -> List[List[str]]:
+    """The command lines of the agent CLI's own helpers in this session: its connection servers (mcp.json)."""
+    try:
+        servers = json.loads((Path(meta["dir"]) / "mcp.json").read_text()).get("mcpServers") or {}
+    except (OSError, ValueError, KeyError, AttributeError):
+        servers = {}
+    out = []
+    for spec in servers.values() if isinstance(servers, dict) else []:
+        if isinstance(spec, dict) and spec.get("command"):
+            out.append([str(spec["command"]), *[str(a) for a in spec.get("args") or []]])
+    return out
+
+
+def _is_helper(args: str, helpers: List[List[str]]) -> bool:
+    words = args.split()
+    if not words:
+        return True
+    if "agenthook.py" in args:          # this module's own hook, run by the CLI at a turn's end or a prompt
+        return True
+    for cmd in helpers:
+        if os.path.basename(words[0]) == os.path.basename(cmd[0]) and all(a in args for a in cmd[1:]):
+            return True
+    return False
+
+
+def processes_of_work(table: List[Dict[str, Any]], pane_pid: int, session_id: str,
+                      helpers: List[List[str]]) -> List[Dict[str, Any]]:
+    """The processes the agent started for its own work: the live children of the agent CLI (the process under
+    the pane whose command line carries this session's --session-id, else the pane's own process) that are not
+    its own helpers (its connection servers, the hook). A background shell it started is one of these."""
+    children: Dict[int, List[Dict[str, Any]]] = {}
+    for row in table:
+        children.setdefault(int(row["ppid"]), []).append(row)
+    agent, todo, seen = pane_pid, [pane_pid], set()
+    while todo:
+        pid = todo.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        for row in children.get(pid, []):
+            if session_id and f"--session-id {session_id}" in row["args"]:
+                agent = int(row["pid"])
+            todo.append(int(row["pid"]))
+    return [row for row in children.get(agent, []) if not _is_helper(row["args"], helpers)]
+
+
+def screen_shows_work(screen: str) -> bool:
+    """The CLI's live status line (the last lines of the visible screen) says shells it started still run."""
+    tail = "\n".join([line for line in (screen or "").splitlines() if line.strip()][-6:])
+    return any(int(m.group(1)) > 0 for m in _SCREEN_WORK_RE.finditer(tail))
+
+
+def own_work(meta: Dict[str, Any]) -> List[str]:
+    """What the session's agent still has running of its own, in plain words; [] when nothing.
+    First the process table: the agent CLI's live child processes other than its own helpers (processes_of_work).
+    Then the screen: its status line saying shells are still running (the visible screen only, no scrollback)."""
+    pane = _pane(meta["name"])
+    found: List[str] = []
+    table = process_table() if pane.get("pid", "").isdigit() else None
+    if table is not None:
+        for row in processes_of_work(table, int(pane["pid"]), str(meta.get("session_id") or ""), _helpers(meta)):
+            found.append(f"process {row['pid']}: {' '.join(str(row['args']).split())[:120]}")
+    if not found and pane and screen_shows_work(capture_visible(meta["name"])):
+        found.append("its screen says shells it started are still running")
+    return found
+
+
+def capture_visible(name: str) -> str:
+    """The visible screen only (no scrollback), where the CLI's live status line is."""
+    try:
+        res = _tmux("capture-pane", "-p", "-t", f"={name}:")
+    except (AgentMuxError, OSError, subprocess.SubprocessError):
+        return ""
+    return res.stdout if res.returncode == 0 else ""
+
+
 def state_of(meta: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
     """Where the session is, from its hook events, its pane and its transcript (pure reads)."""
     now = time.time() if now is None else now
@@ -342,7 +448,8 @@ def state_of(meta: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any
         touched = os.path.getmtime(transcript_path(meta))
     except OSError:
         touched = 0.0
-    quiet_since = max(last_stop, touched)
+    # The finish instruction, once typed, starts the quiet clock again even if its prompt never registered.
+    quiet_since = max(last_stop, touched, float(meta.get("nudged_at") or 0))
     return {"alive": bool(pane) and pane.get("dead") != "1", "exists": bool(pane), "started": bool(prompts),
             "stopped": bool(stops) and last_stop >= last_prompt, "quiet": now - quiet_since if quiet_since else 0.0,
             "has_result": bool(stops) and bool(_RESULT_RE.search(str(stops[-1].get("last") or ""))),
@@ -350,7 +457,9 @@ def state_of(meta: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any
 
 
 def done(meta: Dict[str, Any], now: Optional[float] = None) -> Optional[str]:
-    """Why the run is over ("exited", "answered", "quiet"), or None while it goes on."""
+    """Why the run is over ("exited", "answered", "quiet"), or None while it goes on. "quiet" means its turn
+    ended without the result line, nothing of its own is running (own_work) and it has been quiet QUIET_S;
+    wait() tells such a session once to finish before it takes "quiet" as the end."""
     s = state_of(meta, now)
     if not s["exists"] or not s["alive"]:
         return "exited"
@@ -359,8 +468,46 @@ def done(meta: Dict[str, Any], now: Optional[float] = None) -> Optional[str]:
     if s["has_result"] and s["quiet"] >= SETTLE_S:
         return "answered"
     if s["quiet"] >= QUIET_S:
+        work = own_work(meta)
+        if work:
+            # Waiting on its own background work is not finished (2026-12: a turn ended "Waiting for the build
+            # to finish." with three shells of its own running, and the run was taken as over).
+            if meta.get("_work_seen") != work:
+                meta["_work_seen"] = work
+                logger.info("[agentmux] %s is quiet but still has work of its own running: %s", meta["name"],
+                            "; ".join(work)[:300])
+            return None
         return "quiet"
     return None
+
+
+def _prompt_since(name: str, at: float) -> bool:
+    return any(e.get("event") == "prompt" and float(e.get("at") or 0) >= at for e in events(name))
+
+
+def nudge(meta: Dict[str, Any], *, sleep: Any = None) -> bool:
+    """Type FINISH_PROMPT into the session and submit it, once per session (meta["nudged_at"] is saved before
+    anything is typed, so a restart never types it twice). Submitted means the hook recorded a new prompt;
+    Enter is sent again (up to three times) while it has not. True when the submission was seen."""
+    if meta.get("nudged_at"):
+        return False
+    sleep = sleep or time.sleep
+    at = time.time()
+    meta["nudged_at"] = at
+    _save({k: v for k, v in meta.items() if not k.startswith("_")})
+    target = f"={meta['name']}:"
+    _tmux("send-keys", "-t", target, "-l", FINISH_PROMPT)
+    for _ in range(3):
+        sleep(0.5)
+        _tmux("send-keys", "-t", target, "Enter")
+        end = time.time() + SUBMIT_WAIT_S
+        while time.time() < end:
+            if _prompt_since(meta["name"], at):
+                logger.info("[agentmux] %s was told to finish (its turn ended without the result line)", meta["name"])
+                return True
+            sleep(0.5)
+    logger.warning("[agentmux] %s: the finish instruction was typed but no submitted prompt was seen", meta["name"])
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -504,13 +651,19 @@ def _limit_stop(meta: Dict[str, Any]) -> Optional[Dict[str, str]]:
 
 async def wait(meta: Dict[str, Any], *, timeout: float, poll: float = 3.0) -> Dict[str, Any]:
     """Until the run is over or past its limit (counted from the session's start, so a restart does
-    not extend it). Returns {"final": its last words, "how": ..., "timed_out": bool, "limit": the usage
+    not extend it; no limit unless the caller gives one). Returns {"final": its last words, "how": ..., "timed_out": bool, "limit": the usage
     limit it stopped on, when it did}."""
     from . import agentmodel
     deadline = float(meta.get("started_at") or time.time()) + timeout
     limit: Optional[Dict[str, str]] = None
     while True:
         how = await asyncio.to_thread(done, meta)
+        if how == "quiet" and not meta.get("nudged_at"):
+            # Its turn ended without the result line and nothing of its own runs: told once to finish, then the
+            # same rules again. Only a second quiet end like this is the end.
+            await asyncio.to_thread(nudge, meta)
+            await asyncio.sleep(poll)
+            continue
         if how:
             break
         limit = await asyncio.to_thread(_limit_stop, meta)
@@ -574,6 +727,8 @@ def kill(name: str) -> None:
 
 def _forget_folder(meta: Dict[str, Any]) -> None:
     wt, mirror = str(meta.get("wt") or ""), str(meta.get("mirror") or "")
+    if meta.get("kept_path"):
+        wt = ""          # unfinished work that could not be pushed stays where it is (devwork.keep_work)
     if wt and mirror and Path(wt).is_dir() and Path(mirror).is_dir():
         try:
             subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=mirror, capture_output=True, timeout=60)

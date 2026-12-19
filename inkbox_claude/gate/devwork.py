@@ -25,6 +25,9 @@ What happens, by code, never by a model's choice:
   limit the agent is stopped and the run reports a failure.
 * The result is checked against GitHub (gh pr view on the branch), not taken from
   the model's word: Blatbot sends the PR link and a one-line summary, or the failure.
+* A session that ends without a PR never loses its work: what it changed is committed to its
+  own branch and pushed before the worktree is removed (keep_work), or the worktree stays when
+  the push fails; the failure line says where the work is, and Try again starts from there.
 * Repos whose name carries the guarded word (the instance's private file) run only when
   his message for that task names it too (standing rule: no work on those repos on the
   server unless he asks for it then).
@@ -94,13 +97,24 @@ class DevResult:
     timed_out: bool = False   # stopped at the time limit (codework offers no Try again then)
     model: str = ""      # the model the agent ran on
     limit: dict = field(default_factory=dict)   # the usage limit it hit: {model, reset, raw} (gate/agentmodel.py)
+    # Where unfinished work of a session that ended without a PR was kept (keep_work): the branch it was
+    # committed and pushed to, or, when that push failed, the worktree left in place. Never thrown away.
+    kept: str = ""
+    kept_path: str = ""
+
+    def kept_line(self) -> str:
+        if self.kept and not self.kept_path:
+            return f"The work so far is kept on branch {self.kept}."
+        if self.kept_path:
+            return f"The work so far is kept on the server in {self.kept_path}."
+        return ""
 
     def line(self) -> str:
         if self.ok:
             return f"Merged: {self.pr_url} {self.summary}".strip()
         if self.pr_url:
-            return f"Not merged: {self.pr_url} {self.error}".strip()
-        return plain_failure(self.error)
+            return f"Not merged: {self.pr_url} {self.error} {self.kept_line()}".strip()
+        return f"{plain_failure(self.error)} {self.kept_line()}".strip()
 
 
 def _limited(limit: dict, model: str, started: float, session: str) -> "DevResult":
@@ -259,11 +273,17 @@ PRIVACY_RULE = (
     "database) and say in the PR how it gets there. Names and GitHub handles already in the repo's history are fine.")
 
 
-def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False) -> str:
+def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False, done_so_far: str = "") -> str:
     """The coding agent makes and tests the change and opens a PR. It never merges: the merge
-    (and with it any deploy) is the one write held for the owner's yes."""
+    (and with it any deploy) is the one write held for the owner's yes. `done_so_far` (keep_work, a retry)
+    is what an earlier session already did on this branch, which this one finishes."""
     step = (f"You are revising the open PR on branch {branch}. Apply the note below on top of what is there."
             if revising else f"Work only in this git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}).")
+    if done_so_far and not revising:
+        step = (f"Work only in this git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}). An "
+                f"earlier session already did part of this change on this branch and ended before it finished; that "
+                f"work is committed here. What it did:\n{done_so_far}\nKeep that work. Check it, finish the change, "
+                f"build and test it, commit, push the branch and open the PR.")
     return f"""You are making one code change for {_OWNER_FIRST}'s assistant. {step}
 Do not touch any other directory, repo or branch.
 
@@ -302,11 +322,14 @@ FAILED: <one-line reason>
 """
 
 
-def _prompt(ask: DevAsk, branch: str, default_branch: str) -> str:
+def _prompt(ask: DevAsk, branch: str, default_branch: str, done_so_far: str = "") -> str:
+    earlier = (f"An earlier session already did part of this on this branch and ended before it finished; that work is "
+               f"committed here. What it did:\n{done_so_far}\nKeep it, check it, and finish the work below.\n"
+               if done_so_far else "")
     return f"""You are doing one piece of dev work {_OWNER_FIRST} asked for by chat. Work only in this
 git worktree (repo {ask.slug}, branch {branch}, cut from {default_branch}). Do not touch any
 other directory, repo or branch.
-
+{earlier}
 His request, in his words:
 {ask.task}
 
@@ -362,9 +385,10 @@ async def _new_branch(mirror: Path, run_id: str) -> str:
     return f"{BRANCH}{run_id}"
 
 
-async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
+async def _prepare(ask: DevAsk, run_id: str, existing: str = "", kept: str = "", kept_path: str = "") -> tuple:
     """Mirror clone (kept between runs) + a fresh worktree on a new branch (or on `existing`, an
-    open PR's branch being revised)."""
+    open PR's branch being revised, or on `kept`, the branch an earlier session's unfinished work was
+    kept on; `kept_path` is that session's own worktree when its push failed, used as it is)."""
     from . import reporesolve
     # A slug GitHub does not return never gets as far as a clone, a worktree or a session.
     if not await reporesolve.exists(ask.slug):
@@ -385,6 +409,17 @@ async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
         raise RuntimeError(f"{ask.slug} could not be brought up to date")
     default = await _default_branch(mirror)
     wt = root / "wt" / run_id
+    if kept and kept_path and Path(kept_path).is_dir():
+        return mirror, Path(kept_path), kept, default
+    if kept and not existing:
+        branch = kept
+        code, _, err = await _run(["git", "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{kept}"], cwd=str(mirror))
+        start = f"origin/{kept}" if code == 0 else kept
+        code, _, err = await _run(["git", "worktree", "add", "-q", "-B", branch, str(wt), start], cwd=str(mirror))
+        if code != 0:
+            logger.warning("[dev %s] worktree on the kept branch failed: %s", run_id, err.strip()[:300])
+            raise RuntimeError("a working copy of the kept work could not be made")
+        return mirror, wt, branch, default
     if existing:
         branch = existing
         await _run(["git", "branch", "-D", branch], cwd=str(mirror))
@@ -403,6 +438,55 @@ async def _prepare(ask: DevAsk, run_id: str, existing: str = "") -> tuple:
 async def _cleanup(mirror: Path, wt: Path) -> None:
     await _run(["git", "worktree", "remove", "--force", str(wt)], cwd=str(mirror))
     await _run(["git", "worktree", "prune"], cwd=str(mirror))
+
+
+KEPT_MESSAGE = ("Unfinished work kept from a session that ended early\n\n"
+                "The coding session ended before it opened a pull request; everything it had changed is kept here.")
+
+
+async def keep_work(mirror: Path, wt: Path, branch: str, default: str) -> Dict[str, str]:
+    """Before a worktree of a session that ended without a PR is removed: when it holds changes or commits not on
+    the remote, everything is committed to the session's own branch and that branch is pushed, and only then is
+    the worktree removed. {"kept": branch} then. When the commit or the push fails the worktree stays where it
+    is: {"kept": branch, "kept_path": its path}. {} when there was nothing to keep (the worktree is removed as
+    before). Never pushes the default branch."""
+    if not (Path(wt) / ".git").exists():
+        await _cleanup(mirror, wt)
+        return {}
+    code, changes, _ = await _run(["git", "status", "--porcelain"], cwd=str(wt))
+    dirty = code != 0 or bool(changes.strip())
+    code, ahead, _ = await _run(["git", "rev-list", "--count", "HEAD", "--not", "--remotes"], cwd=str(wt))
+    unpushed = code != 0 or (ahead.strip().isdigit() and int(ahead.strip()) > 0)
+    if not dirty and not unpushed:
+        await _cleanup(mirror, wt)
+        return {}
+    if not branch or branch == default:
+        logger.warning("[dev] work in %s is kept in place: it is not on a branch of its own", wt)
+        return {"kept": branch, "kept_path": str(wt)}
+    if dirty:
+        await _run(["git", "add", "-A"], cwd=str(wt))
+        code, _, err = await _run(["git", "commit", "-q", "-m", KEPT_MESSAGE], cwd=str(wt))
+        if code != 0:
+            logger.warning("[dev] the unfinished work in %s could not be committed (%s); the worktree stays", wt,
+                           err.strip()[:200])
+            return {"kept": branch, "kept_path": str(wt)}
+    code, _, err = await _run(["git", "push", "-q", "-u", "origin", f"HEAD:refs/heads/{branch}"], cwd=str(wt),
+                              timeout=300)
+    if code != 0:
+        logger.warning("[dev] the unfinished work on %s could not be pushed (%s); the worktree %s stays", branch,
+                       err.strip()[:200], wt)
+        return {"kept": branch, "kept_path": str(wt)}
+    logger.info("[dev] unfinished work kept on branch %s", branch)
+    await _cleanup(mirror, wt)
+    return {"kept": branch}
+
+
+async def _done_so_far(mirror: Path, branch: str, default: str) -> str:
+    """What an earlier session left on a kept branch: its commits over the default branch and the files changed."""
+    _, log, _ = await _run(["git", "log", "--oneline", "-n", "20", f"origin/{default}..{branch}"], cwd=str(mirror))
+    _, stat, _ = await _run(["git", "diff", "--stat", f"origin/{default}...{branch}"], cwd=str(mirror))
+    text = "\n".join(x for x in (log.strip(), stat.strip()[-2500:]) if x)
+    return text or "(its commits are on this branch; read them with git log and git diff)"
 
 
 def _last_line(text: str) -> str:
@@ -425,7 +509,7 @@ async def _pr_state(ask: DevAsk, branch: str) -> Dict[str, Any]:
 
 
 async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge", branch: str = "",
-              session: str = "", req_id: Optional[int] = None) -> DevResult:
+              session: str = "", req_id: Optional[int] = None, kept: str = "", kept_path: str = "") -> DevResult:
     """Run one dev task end to end. Never raises (except a shutdown's CancelledError); a failure
     comes back as DevResult.
 
@@ -435,7 +519,10 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
 
     The agent always runs inside its own tmux session (agentmux.py), never as a hidden process:
     `session` is a name from agentmux.reserve() (one is reserved here when none is given). When that
-    session already ran and a gateway restart cut the wait short, the wait picks it up again."""
+    session already ran and a gateway restart cut the wait short, the wait picks it up again.
+
+    `kept` (and `kept_path`): the branch where an earlier session's unfinished work was kept (keep_work). The new
+    session starts from it, told what is already done. Every end without a PR keeps its work the same way."""
     from . import agentmux, agentmodel
     run_id = run_id or time.strftime("%Y%m%d-%H%M%S")
     started = time.time()
@@ -458,14 +545,19 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
                 session = agentmux.reserve("code" if mode == "pr" else "dev", req_id if req_id else run_id)
             try:
                 revise = branch
-                mirror, wt, branch, default = await _prepare(ask, run_id, branch)
+                if kept and not revise:
+                    mirror, wt, branch, default = await _prepare(ask, run_id, kept=kept, kept_path=kept_path)
+                else:
+                    mirror, wt, branch, default = await _prepare(ask, run_id, branch)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[dev %s] prepare failed: %s", run_id, exc)
-                return DevResult(ok=False, error=str(exc), seconds=time.time() - started, session=session)
+                return DevResult(ok=False, error=str(exc), seconds=time.time() - started, session=session,
+                                 kept=kept, kept_path=kept_path if kept_path and Path(kept_path).is_dir() else "")
             logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s, model %s", run_id, ask.slug, branch, default,
                         wt, session, model)
-            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise))
-                      if mode == "pr" else _prompt(ask, branch, default))
+            so_far = await _done_so_far(mirror, branch, default) if kept and not revise else ""
+            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise), done_so_far=so_far)
+                      if mode == "pr" else _prompt(ask, branch, default, so_far))
             try:
                 from . import profilehold
                 meta = await agentmux.start(
@@ -476,13 +568,12 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
                     connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
             except agentmux.UsageLimit as exc:
                 logger.warning("[dev %s] %s", run_id, exc)
-                await _cleanup(mirror, wt)
-                return _limited(exc.limit, model, started, session)
+                return _with_kept(_limited(exc.limit, model, started, session), await _keep(mirror, wt, branch, default, kept))
             except agentmux.AgentMuxError as exc:
                 logger.warning("[dev %s] no tmux session, nothing ran: %s", run_id, exc)
-                await _cleanup(mirror, wt)
-                return DevResult(ok=False, error=f"the coding agent's tmux session did not start ({exc}), so nothing ran",
-                                 seconds=time.time() - started, session=session)
+                return _with_kept(DevResult(ok=False, error=f"the coding agent's tmux session did not start ({exc}), "
+                                                            "so nothing ran", seconds=time.time() - started,
+                                            session=session), await _keep(mirror, wt, branch, default, kept))
         # A shutdown cancels this wait; the session and its worktree stay for the next start.
         outcome = await agentmux.wait(meta, timeout=_timeout())
         final = outcome["final"]
@@ -493,8 +584,8 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             log_path.write_text(f"tmux session {session} (usage limit)\n\n{final}\n\n--- screen ---\n"
                                 f"{agentmux.capture(session, 200)}")
             result = _limited(outcome["limit"], str(meta.get("model") or model), started, session)
-            await agentmux.finish(meta, result.error)
-            await _cleanup(mirror, wt)
+            _with_kept(result, await _keep(mirror, wt, branch, default, kept), meta)
+            await agentmux.finish(meta, f"{result.error} {result.kept_line()}".strip())
             return result
         log_path.write_text(f"tmux session {session} ({outcome['how']})\n\n{final}\n\n--- screen ---\n"
                             f"{agentmux.capture(session, 200)}")
@@ -522,9 +613,31 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
                 result.proof = {}
         if mode == "pr" and not result.ok:
             result.detail = (final or "").strip()[-1500:]
+        if result.ok or pr.get("state") == "MERGED":
+            await agentmux.finish(meta, result.line())
+            await _cleanup(mirror, wt)
+            return result
+        # Ended without a PR (quiet after being told to finish, a FAILED line, a time limit, an exit): whatever it
+        # changed is committed and pushed to its own branch before the worktree goes, or the worktree stays.
+        _with_kept(result, await _keep(mirror, wt, branch, default, kept), meta)
         await agentmux.finish(meta, result.line())
-        await _cleanup(mirror, wt)
         return result
+
+
+async def _keep(mirror: Path, wt: Path, branch: str, default: str, started_from: str) -> Dict[str, str]:
+    """keep_work; a run that started from kept work still names that branch when it added nothing new."""
+    kept = await keep_work(mirror, wt, branch, default)
+    return kept or ({"kept": branch} if started_from else {})
+
+
+def _with_kept(result: DevResult, kept: Dict[str, str], meta: Optional[Dict[str, Any]] = None) -> DevResult:
+    """The result, with where its unfinished work was kept (keep_work), also noted on the session so its
+    clean-up later never removes a worktree that was kept in place."""
+    result.kept = str(kept.get("kept") or "")
+    result.kept_path = str(kept.get("kept_path") or "")
+    if meta is not None and kept:
+        meta.update({"kept": result.kept, **({"kept_path": result.kept_path} if result.kept_path else {})})
+    return result
 
 
 _SLUG = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b")

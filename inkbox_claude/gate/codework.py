@@ -335,14 +335,18 @@ async def start(args: Dict[str, Any], manager: Any, request: Any, *, from_owner:
 
 
 def launch(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-           previous: str = "", session: str = "", hop: int = 0) -> None:
+           previous: str = "", session: str = "", hop: int = 0, kept: str = "", kept_path: str = "") -> None:
+    """Start (or start again) the change. `kept`/`kept_path`: where an earlier session's unfinished work was
+    kept (devwork.keep_work); the new session starts from it instead of the default branch."""
     fresh = manager.store.get_request(req_id)
     if fresh:
         manager.store.set_state(req_id, fresh.state, status={**(fresh.status or {}),
             "code": {"repo": slug, "change": change, "state": "running", "tmux": session,
-                     "started_at": time.time()}})
+                     "started_at": time.time(), **({"kept": kept} if kept else {}),
+                     **({"kept_path": kept_path} if kept_path else {})}})
     task = asyncio.create_task(run_change(manager, req_id, slug, change, branch=branch, note=note,
-                                          previous=previous, session=session, hop=hop),
+                                          previous=previous, session=session, hop=hop, kept=kept,
+                                          kept_path=kept_path),
                                name=f"code-change-{req_id}")
     _tasks[int(req_id)] = task
     task.add_done_callback(lambda done: _tasks.pop(int(req_id), None) if _tasks.get(int(req_id)) is done else None)
@@ -404,7 +408,8 @@ def resume(manager: Any) -> int:
                     entry.get("session") or "-")
         launch(manager, req_id, str(entry["slug"]), str(entry["change"]), branch=str(entry.get("branch") or ""),
                note=str(entry.get("note") or ""), previous=str(entry.get("run_id") or ""),
-               session=str(entry.get("session") or ""), hop=int(entry.get("hop") or 0))
+               session=str(entry.get("session") or ""), hop=int(entry.get("hop") or 0),
+               kept=str(entry.get("kept") or ""), kept_path=str(entry.get("kept_path") or ""))
         count += 1
     return count
 
@@ -416,7 +421,7 @@ def whole(text: str, limit: int = 600) -> str:
 
 
 async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branch: str = "", note: str = "",
-                     previous: str = "", session: str = "", hop: int = 0) -> None:
+                     previous: str = "", session: str = "", hop: int = 0, kept: str = "", kept_path: str = "") -> None:
     from . import agentmux
     owner, name = slug.split("/", 1)
     picked_up = agentmux.resumable(agentmux.load(session)) if session else False
@@ -433,7 +438,7 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
                          model=agentmodel.decide(manager, fresh))
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-r{req_id}"
     _remember(req_id, {"req_id": req_id, "slug": slug, "change": change, "branch": branch, "note": note,
-                       "run_id": run_id, "session": session, "hop": hop})
+                       "run_id": run_id, "session": session, "hop": hop, "kept": kept, "kept_path": kept_path})
     already, was = {}, ""
     if previous and not branch and not picked_up:
         for was in devwork.branch_names(previous):
@@ -444,7 +449,8 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         result = devwork.DevResult(ok=True, pr_url=already.get("url", ""), branch=was)
     else:
         try:
-            result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch, session=session, req_id=req_id)
+            result = await devwork.run(ask, run_id=run_id, mode="pr", branch=branch, session=session, req_id=req_id,
+                                       **({"kept": kept, "kept_path": kept_path} if kept else {}))
         except asyncio.CancelledError:
             raise   # a shutdown: the active file stays, so the next start picks it up
         except Exception as exc:   # devwork.run never raises; this is the last guard
@@ -478,6 +484,13 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         code = {**((fresh.status or {}).get("code") or {}), "repo": slug, "change": change, "state": "failed",
                 "error": result.error, "failed_at": time.time(), "branch": branch, "note": note, "hop": hop,
                 "timed_out": bool(getattr(result, "timed_out", False))}
+        # Where its unfinished work was kept (devwork.keep_work): Try again starts from there, never from nothing.
+        code.pop("kept", None)
+        code.pop("kept_path", None)
+        if getattr(result, "kept", ""):
+            code["kept"] = result.kept
+        if getattr(result, "kept_path", ""):
+            code["kept_path"] = result.kept_path
         manager.store.set_state(req_id, fresh.state, status={**(fresh.status or {}), "code": code})
         if getattr(result, "limit", None):
             # The account hit this model's usage limit: said plainly with its reset time, one button to run
@@ -486,6 +499,10 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
             return
         tail = f" {result.pr_url}" if result.pr_url else ""
         reason = whole(result.error).rstrip(".")
+        kept_line = result.kept_line() if hasattr(result, "kept_line") else ""
+        if kept_line:
+            # One plain line on where the work is: kept, never lost.
+            tail = f" {kept_line}{tail}"
         from . import ownerroute, wording
         # Named by its request, like every other failure line, so two of them are never the same line.
         title = wording.plain_title(manager.store, fresh)
@@ -562,9 +579,13 @@ def retry(manager: Any, req: Any, windowed: bool = True) -> bool:
     code = (req.status or {}).get("code") or {}
     from . import agentmux
     session = agentmux.reserve("code", req.id)
+    # An earlier session's unfinished work kept on its branch is where the new one starts (devwork.keep_work).
+    kept, kept_path = str(code.get("kept") or ""), str(code.get("kept_path") or "")
     launch(manager, req.id, str(code["repo"]), str(code["change"]), branch=str(code.get("branch") or ""),
-           note=str(code.get("note") or ""), session=session, hop=int(code.get("hop") or 0))
-    logger.info("[code] #%s trying the change in %s again (tmux %s)", req.id, code["repo"], session)
+           note=str(code.get("note") or ""), session=session, hop=int(code.get("hop") or 0),
+           **({"kept": kept, "kept_path": kept_path} if kept else {}))
+    logger.info("[code] #%s trying the change in %s again (tmux %s%s)", req.id, code["repo"], session,
+                f", from the kept branch {kept}" if kept else "")
     return True
 
 

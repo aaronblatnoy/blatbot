@@ -549,3 +549,28 @@ def test_a_finding_handed_on_is_still_no_failure_message(manager, monkeypatch):
     assert after.await_count == 1 and not manager.send_to_approver.called
     code = manager.store.get_request(req.id).status['code']
     assert code['state'] == 'failed' and 'failed_at' not in code and 'error' not in code
+
+
+def test_work_kept_from_a_session_that_ended_early_is_named_and_try_again_starts_from_it(manager, monkeypatch):
+    owner_is(manager, OWNER)
+    change = 'Make the header sticky on the members page.'
+    calls = []
+
+    async def run(ask, **kw):
+        calls.append(kw)
+        return devwork.DevResult(False, error='it ended without opening a PR', kept='blatbot/dev-r9')
+    monkeypatch.setattr(devwork, 'run', run)
+    req = _change_request(manager, 'Make the header sticky')
+    asyncio.run(_start_and_finish(manager, req, change))
+    line = manager.send_to_approver.call_args.args[0]
+    assert line == ("Make the header sticky didn't reach a PR — it ended without opening a PR. "
+                    "The work so far is kept on branch blatbot/dev-r9.")
+    assert 'lost' not in line and '\n' not in line
+    assert manager.store.get_request(req.id).status['code']['kept'] == 'blatbot/dev-r9'
+    assert 'kept' not in calls[0]                                   # the first run started from the default branch
+
+    async def again():
+        assert codework.retry(manager, manager.store.get_request(req.id))
+        await codework._tasks[req.id]
+    asyncio.run(again())
+    assert calls[1]['kept'] == 'blatbot/dev-r9' and not calls[1].get('branch')
