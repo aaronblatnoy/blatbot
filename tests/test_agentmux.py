@@ -21,6 +21,8 @@ from inkbox_claude.gate import admincmd, agenthook, agentmux, devwork
 def dev_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("GATE_DEV_DIR", str(tmp_path / "devwork"))
     monkeypatch.setattr(agentmux, "live_sessions", lambda: {})
+    # No real process table or screen: nothing of the session's own is running unless a test says so.
+    monkeypatch.setattr(agentmux, "own_work", lambda meta: [])
     return tmp_path / "devwork"
 
 
