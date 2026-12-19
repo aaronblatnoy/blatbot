@@ -751,8 +751,8 @@ async def test_progress_question_after_failure_is_answered_from_the_row(manager,
                           mode="imessage", state="failed", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("any update?", mode="imessage", meta=approver_meta())
-    # The Yes/No-first answer says it failed and why, never the success wording.
-    assert any("No — nothing running." in s[1] and "Last one failed: do the thing — Request timed out." in s[1]
+    # The answer states the state: it failed and why, never the success wording, never a yes or a no.
+    assert any("do the thing. Request timed out." in s[1] and not s[1].lower().startswith(("yes", "no "))
                for s in sent)
     assert not any("Last finished" in s[1] for s in sent)
     # No new request was created from this question.
@@ -768,7 +768,7 @@ async def test_progress_question_after_success_is_answered_from_the_row(manager,
                     mode="imessage", state="done", age_seconds=30)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("status", mode="imessage", meta=approver_meta())
-    assert any("No — nothing running." in s[1] and "Last finished: do the thing." in s[1] for s in sent)
+    assert any("do the thing" in s[1] for s in sent)
     assert not any("Should not be used." in s[1] for s in sent)
 
 
@@ -780,7 +780,7 @@ async def test_progress_question_outside_the_ten_minute_window_stays_determinist
                     mode="imessage", state="failed", age_seconds=20 * 60)
     session = m.get(APPROVER_CONV)
     await session.handle_inbound("status", mode="imessage", meta=approver_meta())
-    assert any("No — nothing running." in s[1] for s in sent)
+    assert any("do the thing" in s[1] for s in sent)
     assert not any("A fresh answer." in s[1] for s in sent)
 
 
