@@ -4449,8 +4449,10 @@ class GateSessionManager:
         if is_owner and kind in ("reply", "late_result") and not knowledge.chat_is_group(self.store, target):
             from . import convrecord
             session = self.get(target)
-            record = convrecord.build(session, "")
-            corrected = convrecord.truthful_reply(text, record.requests)
+            # Not `record`: that name is the caller's "write a line for this send" switch, and a record built here
+            # in its place wrote every reply to him twice (a "notice" row beside the caller's own "answer").
+            conversation = convrecord.build(session, "")
+            corrected = convrecord.truthful_reply(text, conversation.requests)
             fallback = meta.get("_fallback")
             if corrected != text and isinstance(fallback, dict) and fallback.get("text") == text:
                 meta["_fallback"] = {**fallback, "text": corrected}

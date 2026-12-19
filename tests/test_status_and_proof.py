@@ -1,6 +1,7 @@
 """December 12 owner-chat regressions: state is authoritative, actions keep lineage."""
 import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,6 +12,11 @@ from inkbox_claude.gate import agentmux, codework, proof, replystyle, runstatus,
 from inkbox_claude import telegram
 from test_gate import make_manager, approver_meta
 from test_limithold import ask
+
+
+def told(manager, req, words):
+    """Its end was told to him, as a finished request's own message is."""
+    asyncio.run(manager.send_to_approver(words, failure=req if req.state == 'failed' else None))
 
 
 @pytest.mark.parametrize('question', ['are you working on this?', 'status?', 'is it running',
@@ -26,7 +32,8 @@ def test_status_does_not_route_or_create_request(tmp_path, monkeypatch, question
     asyncio.run(manager.get('owner').handle_inbound(question, 'imessage', approver_meta()))
     assert len(manager.store.recent_requests()) == 1
     assert not manager.router.calls and not manager.executor.ran
-    assert 'Yes — coding agent running, 2 min in.' in sent[-1][1]
+    assert 'Prospecting stats fix: coding agent running, 2 min in.' in sent[-1][1]
+    assert not re.match(r'\W*(?:yes|no)\b', sent[-1][1], re.I)
     assert 'Read(app/stats.tsx)' in sent[-1][1]
     assert 'Told Robin' not in sent[-1][1]
     buttons = sent[-1][3]['telegram_buttons'][0]
@@ -39,8 +46,9 @@ def test_status_empty_and_last_finished(tmp_path, monkeypatch):
     monkeypatch.setattr(agentmux, 'sessions', lambda: [])
     req = ask(manager, text='Updated stats')
     manager.store.set_state(req.id, 'done')
+    told(manager, manager.store.get_request(req.id), 'Updated stats is ready.')
     asyncio.run(manager.get('owner').handle_inbound('status?', 'imessage', approver_meta()))
-    assert 'No — nothing running.' in sent[-1][1]
+    assert sent[-1][1].startswith('Nothing is running and your last ask finished')
     assert 'Last finished: Updated stats.' in sent[-1][1]
     assert not manager.executor.ran
 
@@ -51,9 +59,10 @@ def test_status_after_a_failed_run_says_it_failed_and_why_with_the_failure_butto
     req = ask(manager, text='Updated stats')
     manager.store.set_state(req.id, 'failed', status={'ok': False, 'error': 'timed out after 300s',
                                                       'final_status': 'found two of three'})
+    told(manager, manager.store.get_request(req.id), "Updated stats didn't go through.")
     asyncio.run(manager.get('owner').handle_inbound('any update?', 'imessage', approver_meta()))
     text = sent[-1][1]
-    assert 'No — nothing running.' in text and 'Last one failed: Updated stats — Request timed out.' in text
+    assert text.startswith('Nothing is running') and 'Updated stats. Request timed out.' in text
     assert 'Last finished' not in text
     row = sent[-1][3]['telegram_buttons'][0]
     assert [b['text'] for b in row] == ['Try again', 'Send what you have']
@@ -67,7 +76,7 @@ def test_status_after_a_run_that_explained_itself_gives_its_own_words(tmp_path, 
     req = ask(manager, text='Email Dana')
     manager.store.set_state(req.id, 'failed', status={'ok': False, 'final_status': 'No contact called Dana.\nSTATUS: FAILED'})
     asyncio.run(manager.get('owner').handle_inbound('status?', 'imessage', approver_meta()))
-    assert 'Last one failed: Email Dana — No contact called Dana.' in sent[-1][1]
+    assert 'Email Dana. No contact called Dana.' in sent[-1][1]
     assert 'STATUS' not in sent[-1][1]
 
 
@@ -76,6 +85,7 @@ def test_status_after_a_success_says_finished_and_has_no_failure_buttons(tmp_pat
     monkeypatch.setattr(agentmux, 'sessions', lambda: [])
     req = ask(manager, text='Updated stats')
     manager.store.set_state(req.id, 'done', status={'ok': True, 'summary': 'Stats are updated.'})
+    told(manager, manager.store.get_request(req.id), 'Updated stats: stats are updated.')
     asyncio.run(manager.get('owner').handle_inbound('status?', 'imessage', approver_meta()))
     assert 'Last finished: Updated stats.' in sent[-1][1] and 'failed' not in sent[-1][1]
     assert 'telegram_buttons' not in sent[-1][3]
@@ -90,8 +100,8 @@ def test_status_multiple_and_late_is_read_only(tmp_path, monkeypatch):
     manager.store.set_state(second.id, 'approved')
     manager.executor.late_runs = {first.id}
     asyncio.run(manager.get('owner').handle_inbound('still going?', 'imessage', approver_meta()))
-    assert 'Late stats: Yes — running' in sent[-1][1]
-    assert 'Queued export: Yes — queued' in sent[-1][1]
+    assert 'Late stats: running' in sent[-1][1]
+    assert 'Queued export: queued' in sent[-1][1]
     assert manager.store.get_request(first.id).state == 'done'
     assert len(sent[-1][3]['telegram_buttons']) == 2
 
