@@ -194,7 +194,9 @@ Hi Dana,
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
 
 Best,
-Sam"""
+Sam
+
+The sender could not be confirmed."""
 
 
 def test_golden_email_ready_card(monkeypatch):

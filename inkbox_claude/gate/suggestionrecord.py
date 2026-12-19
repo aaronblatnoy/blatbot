@@ -65,6 +65,12 @@ FIELDS: Dict[str, Dict[str, Any]] = {
     "not_prepared": {"type": "str", "required": "when work is true and no write for the work is requested",
                      "rule": "one plain line starting 'The work it asks for was not prepared:' with the reason, from "
                              "the run's own refusals and requests, and what would let it be done when that is known"},
+    "blocked": {"type": "list[str]", "required": False,
+                "rule": "one plain line per hard write that was not prepared (gate/blockedwrites.py): what it was and "
+                        "why, each its own block under Will do"},
+    "sender_line": {"type": "str", "required": False,
+                    "rule": "mailwork.SENDER_UNKNOWN when the record requests a write for an item whose sender was not "
+                            "confirmed (gate/blockedwrites.py), else empty"},
     "done": {"type": "list[done]", "required": True,
              "rule": "what was carried out after his approval, one entry per write carried out"},
     "notes": {"type": "list[str]", "required": True, "rule": "at most two plain lines"},
@@ -378,10 +384,14 @@ def build(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = Non
               "confirmed": bool(rec.get("proven")),
               "when": askcard.short_when(item.get("when")) if item.get("when") else "",
               "line": guard(f["source"]), "open": readycard.email_link_of(item) if email else ""}
+    from . import blockedwrites
+    blocked = [guard(x) for x in blockedwrites.not_prepared_lines(req)]
+    sender_line = mailwork.SENDER_UNKNOWN if shown and blockedwrites.unconfirmed(req) else ""
     return {"about": guard(f["header"]), "source": source,
             "original": {"email": orig, "missing": str(missing or ""), "earlier": readycard.earlier_emails(req)},
             "asked": guard(asked), "work": work, "did": [guard(s) for s in f["plan"]], "writes": writes,
-            "response": mail, "not_prepared": not_prepared, "done": done, "notes": notes, "open": open_,
+            "response": mail, "not_prepared": not_prepared, "blocked": blocked, "sender_line": sender_line,
+            "done": done, "notes": notes, "open": open_,
             "card": kind, "request": rid}
 
 
@@ -440,6 +450,7 @@ def card_data(record: Dict[str, Any]) -> Dict[str, Any]:
     will = [list(w.get("does") or [w.get("label")]) for w in writes if w.get("kind") not in REPLY_KINDS]
     if record.get("not_prepared"):
         will.append([record["not_prepared"]])
+    will += [[str(x)] for x in record.get("blocked") or [] if str(x or "").strip()]
     orig = record.get("original") or {}
     source = record.get("source") or {}
     return {"kind": record.get("card") or "email ready", "rid": int(record.get("request") or 0),
@@ -447,7 +458,8 @@ def card_data(record: Dict[str, Any]) -> Dict[str, Any]:
             "original": orig.get("email"), "missing": orig.get("missing") or "", "earlier": list(orig.get("earlier") or []),
             "link": source.get("open") or "", "response": record.get("response"), "steps": list(record.get("did") or []),
             "done": [list(e.get("lines") or []) for e in record.get("done") or [] if isinstance(e, dict)],
-            "will_do": will, "notes": list(record.get("notes") or []),
+            "will_do": will, "notes": list(record.get("notes") or []) + (
+                [record["sender_line"]] if record.get("sender_line") else []),
             "writes": [{"label": w.get("label"), "data": w.get("press"), "kind": w.get("kind")} for w in writes],
             RECORD: record}
 

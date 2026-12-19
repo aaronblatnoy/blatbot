@@ -403,8 +403,9 @@ async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str,
         return kept(base, NOTHING_MORE, cut=False)
     if getattr(manager, "task_picker", None) is None:
         return kept(base, NO_JUDGMENT, cut=False)
+    item_words = " ".join([words] + [str(item.get(k) or "") for k in ("title", "subject", "gist", "detail")])
     from . import episodes
-    if episodes.phi(" ".join([words] + [str(item.get(k) or "") for k in ("title", "subject", "gist", "detail")])):
+    if episodes.phi(item_words):
         # The rule every Jev call that reads his material follows (arrive._withheld): never sent to the decision.
         return kept(base, WITHHELD, cut=False)
     session = who.get("session") or _session(manager, who["address"] or "owner")
@@ -413,30 +414,78 @@ async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str,
     except Exception as exc:  # noqa: BLE001 - no decision: the run is as it was
         logger.warning("[arrive] %s: the scope decision failed (%s)", ref, type(exc).__name__)
         return kept(base, NO_JUDGMENT, cut=False)
-    want = [s for s in got["judged"] if _addable(s, base)]
-    rec["needed"] = list(dict.fromkeys(want + [s for s in got["judged"] if s in fetch]))
-    if any(s in fetch for s in got["judged"]):
+    rec["needed"] = list(dict.fromkeys([s for s in got["judged"] if _addable(s, base)]
+                                       + [s for s in got["judged"] if s in fetch]))
+    added, left_out, why = may_add(manager, who, got["judged"], base, words=item_words, access=got["access"])
+    if why == NEEDS_WEB:
         # The web and private reads never go together in a run that reads an email: the work goes to an agent on his
         # tap, under his own authority, instead.
         rec["left_out"] = list(rec["needed"])
         return kept(base, NEEDS_WEB, cut=False)
-    if not want:
+    if why == NOTHING_MORE:
         return kept(base, NOTHING_MORE, cut=False)
-    if who["kind"] == "owner":
-        added = list(want)
-    else:
-        a = got["access"]
-        inside = set(a.get("inside") or []) if a.get("allowed") else set()
-        added = [s for s in want if s in inside]
     rec["added"] = added
-    rec["left_out"] = [s for s in want if s not in added]
+    rec["left_out"] = left_out
     if not added:
-        return kept(base, ROLES_SHORT.format(who=who.get("person") or who["who"], what=_labels(rec["left_out"])),
-                    cut=False)
+        return kept(base, why, cut=False)
     rec["no_web"] = True
     logger.info("[arrive] %s: work scopes %s for %s; no web%s", ref, ", ".join(added), who["who"],
                 f" (left out: {', '.join(rec['left_out'])})" if rec["left_out"] else "")
     return [s for s in list(dict.fromkeys(base + added)) if s not in fetch], rec
+
+
+def may_add(manager: Any, who: Dict[str, Any], want: List[str], base: List[str], *, words: str = "",
+            access: Optional[Dict[str, Any]] = None) -> Tuple[List[str], List[str], str]:
+    """THE rule for which connections a run prepared from an arriving email may be given beyond its own: `access` uses
+    it on the scopes the work's decision named, and an access ask from work done first uses it on the one connection
+    the run asked for (gate/blockedwrites.py). (added, left out, why nothing was added: "" when something was).
+
+    * only for a sender proven to be the owner or a person on record (`sender_of`);
+    * never with words that may concern patient information (the rule every Jev call follows);
+    * never a scope that can fetch an address (the web and private reads never share a run that reads an email);
+    * never an owner-only, explicit-only or no-automatic scope, the assistant's own settings or a vault folder
+      (`_addable`);
+    * the owner's own address: all the rest; a person on record: only what their roles let them use (own_access
+      "inside", exactly as if they had asked in chat)."""
+    trusted = isinstance(who, dict) and who.get("kind") in ("owner", "person") and who.get("proven")
+    if not trusted:
+        return [], list(want), str((who or {}).get("who") or NOT_CONFIRMED)
+    from . import episodes
+    if words and episodes.phi(words):
+        return [], list(want), WITHHELD
+    fetch = set(fetching_scopes())
+    if any(s in fetch for s in want):
+        return [], list(want), NEEDS_WEB
+    wanted = [s for s in want if _addable(s, base)]
+    if not wanted:
+        return [], [], NOTHING_MORE
+    if who["kind"] == "owner":
+        return wanted, [], ""
+    if access is None:
+        session = who.get("session") or _session(manager, who.get("address") or "")
+        try:
+            access = session.own_access(list(wanted))
+        except Exception:  # noqa: BLE001 - their roles cannot be read: nothing is added
+            access = {}
+    inside = set(access.get("inside") or []) if access.get("allowed") else set()
+    added = [s for s in wanted if s in inside]
+    left = [s for s in wanted if s not in added]
+    if added:
+        return added, left, ""
+    return [], left, ROLES_SHORT.format(who=who.get("person") or who.get("who") or "the sender", what=_labels(left))
+
+
+def who_of(rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """sender_of's answer as the record kept it (KEY), for may_add on a later decision about the same item."""
+    rec = rec if isinstance(rec, dict) else {}
+    if not rec.get("proven") or rec.get("not_added") == OTHER_SENDER:
+        return {"kind": "unknown", "address": str(rec.get("sender") or ""), "who": NOT_CONFIRMED, "proven": False}
+    if rec.get("who") == OWNER:
+        return {"kind": "owner", "address": str(rec.get("sender") or ""), "who": OWNER, "proven": True}
+    if rec.get("person"):
+        return {"kind": "person", "address": str(rec.get("sender") or ""), "who": rec.get("who") or rec["person"],
+                "person": rec["person"], "role": rec.get("role") or "", "proven": True}
+    return {"kind": "unknown", "address": str(rec.get("sender") or ""), "who": NOT_ON_RECORD, "proven": False}
 
 
 # -- who the run is told sent it -----------------------------------------------------------------------------------

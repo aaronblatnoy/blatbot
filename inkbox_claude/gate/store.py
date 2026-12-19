@@ -4954,10 +4954,35 @@ class Store:
                 raise
         return self.get_request(rid), "created"
 
-    def hold_prepared_call(self, rid: int, tool: str, args: Dict[str, Any], limit: int = 1) -> bool:
+    def edit_prepared(self, rid: int, change: Any) -> Any:
+        """Change a prepared request's prepare status under the same row lock the held calls are written with:
+        `change(prepare)` edits the dict in place and returns what this returns. None, and nothing written, when the
+        request has no prepare status."""
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
+                status = json.loads(row["status_json"] or "{}") if row else {}
+                prepared = status.get("prepare")
+                if not isinstance(prepared, dict):
+                    self._db.commit()
+                    return None
+                out = change(prepared)
+                self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
+                self._db.commit()
+                return out
+            except Exception:
+                self._db.rollback()
+                raise
+
+    def hold_prepared_call(self, rid: int, tool: str, args: Dict[str, Any], limit: int = 1,
+                           extra: Optional[Dict[str, Any]] = None) -> bool:
         """Persist the run's held writes in order, at most `limit` (PREPARE_MAX_HOLDS), even when the
         executor's Request is stale. The first is "held", later ones "more"; the same call made again
-        is the one already held. False once the item holds `limit` writes."""
+        is the one already held. False once the item holds `limit` writes. `extra`: fields kept on the held entry
+        (whether the call was inside the run's access, an access ask's structured fields)."""
         with self._lock:
             # The request row is locked on Postgres; SQLite serializes writers here.
             try:
@@ -4978,6 +5003,7 @@ class Store:
                     self._db.commit()
                     return False
                 entry: Dict[str, Any] = {"tool": tool, "args": args}
+                entry.update({k: v for k, v in (extra or {}).items() if k not in ("tool", "args")})
                 why = prepared.pop("why_next", None)
                 if isinstance(why, dict):
                     if why.get("why"):

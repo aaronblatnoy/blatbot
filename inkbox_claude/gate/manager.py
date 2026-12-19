@@ -7197,6 +7197,11 @@ class GateSessionManager:
             from . import prepare
             if not self.store.begin_prepared_call(req.id):
                 return
+            from . import blockedwrites
+            if prepared and c and not blockedwrites.shown_call_matches(self.store, req, c):
+                # His press approved the call its card shows, exactly: any other call is not carried out.
+                logger.warning("[gate] #%s its held call is not the one its card shows; not carried out", req.id)
+                c = {}
         else:
             self.store.set_state(req.id, "running")
         if not c:
@@ -9328,6 +9333,9 @@ class GateSessionManager:
         task is remembered so stop_request() can cancel it outright."""
         if runguard.is_cancelled(req.id):
             logger.info(f"[gate] #%s was stopped by {_OWNER_FIRST}; not running it", req.id)
+            if "prepare" in (req.status or {}):
+                from . import blockedwrites
+                blockedwrites.run_ended(self, req, stopped=True)   # stopped before its continued run began
             return ""
         token = runguard.bind(req.id)
         # A run started inside a turn runs in a copy of that turn's context: it does not keep reading
@@ -9359,6 +9367,9 @@ class GateSessionManager:
                         notwanted.owner_asked(self.store, req.original_message or "", by=f"your request #{req.id}")
                 except Exception:
                     logger.debug("[not wanted] could not read #%s for a family he asked about", req.id, exc_info=True)
+            if outer and "prepare" in (req.status or {}):
+                from . import blockedwrites
+                blockedwrites.run_started(self, req)   # a continued run's added connection is in use (taken off below)
             result = await self._execute(req, notify, continuation=continuation,
                                          resume_session=resume_session)
             if outer:
@@ -9370,6 +9381,10 @@ class GateSessionManager:
         finally:
             runguard.unbind(token)
             sentcontext.leave(sent_token)
+            if outer and "prepare" in (req.status or {}):
+                # However the run ended (its end, his Stop, an error): a connection added for it comes off.
+                from . import blockedwrites
+                blockedwrites.run_ended(self, req)
             if outer:
                 self._last_steer_at.pop(req.id, None)
                 drop = getattr(self.executor, "drop_held", None)

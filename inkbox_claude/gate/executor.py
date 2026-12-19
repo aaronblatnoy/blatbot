@@ -38,7 +38,7 @@ from .outcomes import ASK_TOOL as _ASK_TOOL, ASK_TOOL_NAME as _ASK_TOOL_NAME, OW
 from . import replystyle as _replystyle
 from . import cardspec as _cardspec
 from .scopes import BLATBOT_ADMIN_SCOPE, ORG_ACCOUNT, OWNER_ACCOUNT, SCOPES, blocks_requester_send, tools_for
-from . import hosttools
+from . import blockedwrites, hosttools
 from . import graphmem
 from . import pages
 from . import schedrun
@@ -1262,9 +1262,12 @@ class Executor:
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 if decision == "defer":
                     native_holds[tool_use_id] = kind
-                elif decision == "deny" and kind == "prepare" and str(reason or "").startswith(permhook.HELD_PREFIX):
-                    # A prepared run's write requested for his tap (held on its card), not refused.
-                    requested_steps.append({"tool": name, "args": dict(args)})
+                elif decision == "deny" and kind in blockedwrites.REQUESTED_KINDS and \
+                        str(reason or "").startswith(permhook.HELD_PREFIX):
+                    # A prepared run's write requested for his tap (held on its card), not refused: inside or outside
+                    # the run's access, or an access ask (gate/blockedwrites.py).
+                    requested_steps.append({"tool": name, "args": dict(args),
+                                            "access": blockedwrites.REQUESTED_KINDS[kind]})
                 elif decision == "deny":
                     denied_steps.append({"tool": name, "args": dict(args), "ok": False, "denied": kind})
                 elif decision == "allow":
@@ -1790,7 +1793,7 @@ class Executor:
                 "tool_calls": tool_calls,
                 "tool_results": tool_results,
                 "denied": [{"tool": d["tool"], "reason": d.get("denied", "scope")} for d in denied_steps],
-                "requested": [{"tool": d["tool"]} for d in requested_steps],
+                "requested": [{"tool": d["tool"], "access": d["access"]} for d in requested_steps],
                 "held": bool(held_send or held_destructive),
                 "raw": raw,
                 "steps": denied_steps,

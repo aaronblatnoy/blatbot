@@ -389,7 +389,7 @@ def test_the_card_check_names_each_rule_against_its_record(name):
 
 def test_the_record_is_data_in_one_module_and_says_its_rules():
     assert set(sr.FIELDS) == {"about", "source", "original", "asked", "work", "did", "writes", "response",
-                              "not_prepared", "done", "notes", "open", "card", "request"}
+                              "not_prepared", "blocked", "sender_line", "done", "notes", "open", "card", "request"}
     assert set(sr.WRITE_FIELDS) >= {"label", "tool", "arguments", "to", "channel", "items", "changes", "why"}
     assert sr.NOT_PREPARED.split("{", 1)[0] == replydraft.WORK_NOT_DONE.split("{", 1)[0]
     assert cardspec.NOT_PREPARED_START == sr.NOT_PREPARED_START.rstrip()

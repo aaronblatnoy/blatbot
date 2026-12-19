@@ -429,13 +429,29 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         if work.get("state") in ("pending", "running", "done") and not work.get("continued"):
             if name != outcomes.QUIET_TOOL and not prepare.is_read(name, args):
                 return "deny", "Work is already queued. End now with nothing_to_send; its completion will continue this task.", "prepare"
+        from . import blockedwrites, readycard
+        # Work done first for an arriving item (gate/readycard.py): he hears of it once, from its one card, and
+        # nothing it holds leaves before his tap on that card. A hard write it attempts is never refused in silence
+        # (gate/blockedwrites.py): it is held, asked for, or shown on the card as not prepared.
+        done_first = readycard.marked(req) or bool(prepared.get(readycard.MARK))
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__change_code", "mcp__host__set_followup",
                    "mcp__host__cancel_followup", "mcp__host__wait_for", "mcp__host__claude_session_send", "mcp__host__mac_files",
                    "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages", "mcp__host__texts_brief", hosttools.MAC_FILES_WRITE_TOOL,
                    hosttools.MAC_SHELL_TOOL}
+        if done_first:
+            blocked.discard(blockedwrites.ACCESS_TOOL)    # its one way to ask for a connection it cannot see
         if name in blocked or name in hosttools.CONNECTION_TOOLS or name.startswith("mcp__host__admin_"):
+            if done_first and name != outcomes.ASK_TOOL and blockedwrites.hard_write(
+                    name, args, owner_handle=owner_handle, protected=protected):
+                # Never held (the assistant's own host, settings and connections), but never silent: the card says it.
+                blockedwrites.note_not_prepared(manager, req, name, args, blockedwrites.WHY_NOT_CARDED)
             return "deny", "Prepared work cannot ask questions, request access, set timers or change the host.", "prepare"
+        if done_first:
+            requested = _requested_in_work_done_first(req, name, args, allowed_set, prepared, manager=manager,
+                                                      owner_handle=owner_handle, protected=protected)
+            if requested is not None:
+                return requested
         if name not in allowed_set:
             return "deny", "That tool is outside this prepared task's scope. End with nothing_to_send.", "scope"
         if req.status.get("feed_source") == prepare.GOAL_SOURCE:
@@ -457,13 +473,10 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             if workactions.START_WORK not in workactions.offered_tools(req):
                 return "deny", "Work is unavailable for this prepared task. End with nothing_to_send.", "prepare"
             return "allow", "", ""
-        from . import coursefiles, madedocs, readycard
+        from . import coursefiles, madedocs
         if name in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, "mcp__host__rows_where", "mcp__host__state_why",
                     "mcp__host__deliver_result", coursefiles.TOOL, madedocs.LOOK_TOOL):
             return "allow", "", ""
-        # Work done first for an arriving item (gate/readycard.py): he hears of it once, from its one card, and
-        # nothing it holds leaves before his tap on that card.
-        done_first = readycard.marked(req) or bool(prepared.get(readycard.MARK))
         if name == outcomes.SEND_TOOL:
             try:
                 dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
@@ -496,7 +509,14 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         if manager is None:
             return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
         limit = prepare.max_holds(prepared)
-        if not manager.store.hold_prepared_call(req.id, name, args, limit=limit):
+        extra = {blockedwrites.RUN_ACCESS: blockedwrites.INSIDE} if done_first else None
+        if not manager.store.hold_prepared_call(req.id, name, args, limit=limit, extra=extra):
+            why = _why_unheld(manager, req, limit)
+            if done_first:
+                # What was wanted is kept on the request; its card says one more change was not prepared.
+                blockedwrites.note_not_prepared(manager, req, name, args, why)
+            if why == blockedwrites.WHY_UNSTORED:
+                return "deny", "This write could not be kept for his tap. End now with nothing_to_send.", "prepare"
             return "deny", (f"This item already holds {limit} write{'s' if limit > 1 else ''}, the most it may. "
                             "End now with nothing_to_send."), "prepare"
         if limit > 1:
@@ -682,6 +702,71 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
 
 
 HELD_PREFIX = f"Held for {_OWNER_FIRST}'s yes."
+
+
+def _why_unheld(manager: Any, req: Any, limit: int) -> str:
+    """Why hold_prepared_call kept nothing: the item's hold limit, or the hold could not be stored."""
+    from . import blockedwrites, prepare
+    try:
+        fresh = manager.store.get_request(req.id)
+        held = prepare.holds_of(((fresh.status or {}).get("prepare") or {}) if fresh is not None else {})
+    except Exception:  # noqa: BLE001
+        return blockedwrites.WHY_UNSTORED
+    return blockedwrites.WHY_LIMIT if len(held) >= max(1, int(limit or 1)) else blockedwrites.WHY_UNSTORED
+
+
+def _requested_in_work_done_first(req: Any, name: str, args: Dict[str, Any], allowed_set: set,
+                                  prepared: Dict[str, Any], *, manager: Any, owner_handle: Any,
+                                  protected: Any) -> Optional[tuple[str, str, str]]:
+    """Work done first for an arriving item (gate/blockedwrites.py): an access ask is decided by code, never asked of
+    him; a write tool outside the run's access is held with its exact call, or shown on the card as not prepared.
+    None for every other call: decided below as before. Nothing here lets a write run."""
+    from . import blockedwrites
+    if name == blockedwrites.ACCESS_TOOL:
+        if blockedwrites.authored_by_person(req) and not blockedwrites.sender_confirmed(req):
+            blockedwrites.note_not_prepared(manager, req, name, args, blockedwrites.WHY_SENDER)
+            return ("deny", f"No connection is added: {blockedwrites.WHY_SENDER}. The card says what was asked. "
+                    "End with nothing_to_send.", "not_prepared")
+        problem = blockedwrites.ask_problem(req, args)
+        if problem:
+            return "deny", problem, "access"
+        if manager is None:
+            return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
+        verdict, said = blockedwrites.rule_on_access_ask(manager, req, args)
+        if verdict == "granted":
+            from .scopes import LABELS
+            return "deny", blockedwrites.GRANTED.format(connection=LABELS.get(said) or said), "access_granted"
+        blockedwrites.note_not_prepared(manager, req, name, args, said)
+        return "deny", f"No connection is added: {said}. The card says what was asked. End with nothing_to_send.", \
+            "not_prepared"
+    if name in allowed_set or _granted_during_run(req, name, manager):
+        return None
+    why = blockedwrites.outside_why(req, name, args, owner_handle=owner_handle, protected=protected)
+    if why is None:
+        return None
+    if why:
+        blockedwrites.note_not_prepared(manager, req, name, args, why)
+        return "deny", blockedwrites.refusal(why), "not_prepared"
+    return _hold_requested(req, name, args, prepared, manager=manager, kind="prepare_outside",
+                           extra={blockedwrites.RUN_ACCESS: blockedwrites.OUTSIDE},
+                           told=("This tool is outside this run's access: his tap on the card is the grant for "
+                                 "exactly this one call, as written. Do not retry it or try another route. End now "
+                                 "with nothing_to_send."))
+
+
+def _hold_requested(req: Any, name: str, args: Dict[str, Any], prepared: Dict[str, Any], *, manager: Any, kind: str,
+                    extra: Dict[str, Any], told: str) -> tuple[str, str, str]:
+    """Hold a requested write on the card (store.hold_prepared_call); when it cannot be held, what was wanted is kept on
+    the request and the card says it was not prepared."""
+    from . import blockedwrites, prepare
+    if manager is None:
+        return "deny", "Prepared work cannot persist its held call. End with nothing_to_send.", "prepare"
+    limit = prepare.max_holds(prepared)
+    if not manager.store.hold_prepared_call(req.id, name, args, limit=limit, extra=extra):
+        why = _why_unheld(manager, req, limit)
+        blockedwrites.note_not_prepared(manager, req, name, args, why)
+        return "deny", f"Not prepared: {why}. The card says so. End now with nothing_to_send.", "not_prepared"
+    return "deny", f"{HELD_PREFIX} {told}", kind
 
 
 def requested_delivery(manager: Any, req: Any, args: Dict[str, Any], dest: Dict[str, Any]) -> bool:
