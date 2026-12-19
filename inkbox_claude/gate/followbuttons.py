@@ -14,7 +14,7 @@ async def _answered(manager, req, tap, choice, *, surface="telegram card", text=
     out (gate/cardanswer.py). The button itself carries nothing out."""
     from . import cardanswer
     origin = {"surface": surface, "chat": f"tg:{tap.get('chat_id')}", "message": str(tap.get("message_id") or ""),
-              "by": f"{_OWNER_FIRST}", "account": str(tap.get("from_id") or ""), "press_id": str(tap.get("id") or "")}
+              "by": f"{_OWNER_FIRST}", "account": str(tap.get("from_id") or ""), "press_id": cardanswer.tap_press_id(tap)}
     out = await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=choice, origin=origin,
                                                             text=text))
     return bool(out.get("ok"))

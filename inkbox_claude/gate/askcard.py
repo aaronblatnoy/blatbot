@@ -3668,7 +3668,7 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
     from . import cardanswer
-    if cardanswer.written(manager, "telegram card", t.get("id")):
+    if cardanswer.written(manager, "telegram card", tap_press_id(t), rid):
         # The chat service delivered this very press again: its one event already holds it, so nothing is recorded
         # for it (not even a press of Send) and nothing is carried out again (gate/cardanswer.py).
         fresh = manager.store.get_request(rid) or req
@@ -3967,11 +3967,16 @@ async def _tap_offer(manager: Any, t: Dict[str, Any], req: Any, idx: int, say: A
     return {"result": "approved"}
 
 
+def tap_press_id(t: Dict[str, Any]) -> str:
+    from . import cardanswer
+    return cardanswer.tap_press_id(t)
+
+
 def _origin(t: Dict[str, Any]) -> Dict[str, Any]:
     """Where a tap came from, as the answer event carries it: the surface, his chat, the card's message, who pressed,
     and Telegram's own id for this press (the same press delivered twice is one event)."""
     return {"surface": "telegram card", "chat": f"tg:{t.get('chat_id')}", "message": str(t.get("message_id") or ""),
-            "by": f"{_OWNER_FIRST}", "account": str(t.get("from_id") or ""), "press_id": str(t.get("id") or "")}
+            "by": f"{_OWNER_FIRST}", "account": str(t.get("from_id") or ""), "press_id": tap_press_id(t)}
 
 
 async def _answered(manager: Any, req: Any, t: Dict[str, Any], choice: str, option: str, **extra: Any

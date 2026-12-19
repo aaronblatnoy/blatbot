@@ -630,8 +630,9 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
 
 def _origin(t: Dict[str, Any]) -> Dict[str, Any]:
     from inkbox_claude.instance import OWNER_FIRST
+    from . import cardanswer
     return {"surface": "telegram card", "chat": f"tg:{t.get('chat_id')}", "message": str(t.get("message_id") or ""),
-            "by": OWNER_FIRST, "account": str(t.get("from_id") or ""), "press_id": str(t.get("id") or "")}
+            "by": OWNER_FIRST, "account": str(t.get("from_id") or ""), "press_id": cardanswer.tap_press_id(t)}
 
 
 def fresh_prompt(prompt: str, original: str = "") -> str:

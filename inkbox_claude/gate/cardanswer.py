@@ -159,9 +159,22 @@ def notice_fields(choice: str, *, origin: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _key(ev: Dict[str, Any]) -> str:
+    """The event's dedup key: the surface, the press's own id, and the request it answers (a press delivered again
+    carries all three unchanged)."""
     origin = ev.get("origin") or {}
     press = str(origin.get("press_id") or "").strip() or f"{time.time_ns()}"
-    return f"{origin.get('surface')}:{press}"
+    return key_of(str(origin.get("surface") or ""), press, ev.get("request_id"))
+
+
+def tap_press_id(t: Dict[str, Any]) -> str:
+    """A chat tap's press id: the chat service's own id for the press with the button it was on (a press delivered
+    again carries both unchanged)."""
+    return f"{str(t.get('id') or '').strip()}/{str(t.get('data') or '').strip()}" if str(t.get("id") or "").strip() \
+        else ""
+
+
+def key_of(surface: str, press_id: Any, rid: Any) -> str:
+    return f"{surface}:{str(press_id).strip()}:{int(rid or 0)}"
 
 
 def _turn() -> Optional[Dict[str, Any]]:
@@ -235,14 +248,14 @@ async def press(manager: Any, ev: Dict[str, Any], *, session: Any = None) -> Dic
         _SESSIONS.pop(key, None)
 
 
-def written(manager: Any, surface: str, press_id: Any) -> bool:
+def written(manager: Any, surface: str, press_id: Any, rid: Any) -> bool:
     """Whether this press already has its event (the chat service delivered the same press again): the handler
     then records nothing for it, not even a press of Send."""
     finder = getattr(getattr(manager, "store", None), "inbox_event_by_key", None)
     if not callable(finder) or not str(press_id or "").strip():
         return False
     try:
-        return finder(SOURCE, f"{surface}:{str(press_id).strip()}") is not None
+        return finder(SOURCE, key_of(surface, press_id, rid)) is not None
     except Exception:  # noqa: BLE001
         return False
 

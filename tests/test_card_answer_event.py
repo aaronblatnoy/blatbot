@@ -136,7 +136,7 @@ def test_a_press_is_one_inbox_event_carrying_its_origin_and_the_approved_call(m)
     assert ev['request_id'] == req.id and ev['choice'] == 'yes' and ev['option']
     assert ev['origin'] == {**ev['origin'], 'surface': 'telegram card', 'chat': f'tg:{OWNER_TG}',
                             'message': str(500 + req.id),
-                            'by': ev['origin']['by'], 'press_id': f'cb-{req.id}-yes-{OWNER_TG}'}
+                            'by': ev['origin']['by'], 'press_id': f'cb-{req.id}-yes-{OWNER_TG}/ask:{req.id}:yes'}
     assert ev['origin']['account'] == OWNER_TG and ev['origin']['pressed_at']
     assert ev['call'] == {'tool': CAL, 'fingerprint': sendpress.fingerprint(CAL, CAL_ARGS)}
     facts = eventfacts.of(json.loads(event['meta_json']))
@@ -418,7 +418,7 @@ def test_a_redelivered_press_after_a_late_refusal_is_never_carried_out(m, monkey
     sendpress.record(m.store, req, surface=sendpress.TELEGRAM_CARD)       # his Send, recorded at the tap
     ev = cardanswer.fields(req, choice='yes', option='send',
                            origin={'surface': 'telegram card', 'chat': f'tg:{OWNER_TG}', 'message': str(500 + req.id),
-                                   'by': 'Owner', 'press_id': str(t['id'])})
+                                   'by': 'Owner', 'press_id': cardanswer.tap_press_id(t)})
     eid = m.store.insert_inbox_event(cardanswer.lane(req.id), cardanswer.SOURCE, cardanswer._key(ev), 'answer', '',
                                      {cardanswer.FIELD: ev}, kind='answer', lane=cardanswer.lane(req.id))
     m.store._db.execute('UPDATE inbox_events SET created_at=? WHERE id=?',
