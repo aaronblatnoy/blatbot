@@ -2021,6 +2021,17 @@ END_AT = {
 }
 
 
+def _ignored(manager: Any, sid: int, actor: str) -> None:
+    """A dismissed suggestion is a task he asked to ignore: the ledger and memory say so (gate/ignoretask.py)."""
+    try:
+        req = manager.store.get_request(int(sid))
+        if req is not None:
+            from . import ignoretask
+            ignoretask.record(manager, req, actor=actor)
+    except Exception as exc:  # noqa: BLE001 - the dismissal stands
+        logger.warning("[suggest] #%s its dismissal was not recorded: %s", sid, type(exc).__name__)
+
+
 async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
                  actor: str = _OWNER_FIRST, write: str = "") -> Dict[str, Any]:
     """The one place a suggestion is answered, from a text, a card or the console. `write`: the soft write the
@@ -2046,6 +2057,7 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
                 store.set_state(one, "rejected")
             except Exception:
                 pass
+            _ignored(manager, one, actor)
         if gone:
             return {"ok": True, "state": "dismissed", "error": "", "reply": "Dismissed. I will not suggest them again."}
     if row["status"] not in open_states:
@@ -2064,6 +2076,7 @@ async def decide(manager: Any, sid: int, decision: str, *, session: Any = None,
                     store.set_state(one, "rejected")
                 except Exception:
                     pass
+                _ignored(manager, one, actor)
         return {"ok": True, "state": "dismissed", "error": "", "reply": "Dismissed. I will not suggest it again."}
     req = store.get_request(sid)
     if req is None:

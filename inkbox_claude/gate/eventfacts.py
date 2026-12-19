@@ -222,8 +222,8 @@ def _session(store: Any, a: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _answer(store: Any, a: Dict[str, Any]) -> Dict[str, Any]:
-    """His answer to a request's card (gate/cardanswer.py): where he pressed, who, which option, and for an edit or
-    an answer the opening of his words."""
+    """His answer to a request's card (gate/cardanswer.py): where he pressed, who, which option, whether he approved
+    or asked to ignore it with the directions that follow, and for an edit or an answer the opening of his words."""
     ev = a["meta"].get("answer") if isinstance(a["meta"].get("answer"), dict) else {}
     origin = ev.get("origin") if isinstance(ev.get("origin"), dict) else {}
     summary = ""
@@ -237,6 +237,12 @@ def _answer(store: Any, a: Dict[str, Any]) -> Dict[str, Any]:
            if origin.get("by") else {}, "what": ownertext.one_line(f"{option}: {summary}" if summary else option,
                                                                    WHAT_MAX),
            "request_id": ev.get("request_id"), "option": option}
+    # What he decided, as the event says it (gate/ignoretask.py): code-chosen, never rebuilt here.
+    for name in ("approved", "ignored"):
+        if isinstance(ev.get(name), bool):
+            out[name] = ev[name]
+    if ev.get("directions"):
+        out["directions"] = str(ev["directions"])
     if ev.get("text"):
         out["says"] = _opening(ev["text"])
     return out

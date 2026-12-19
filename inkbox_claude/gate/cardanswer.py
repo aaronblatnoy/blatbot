@@ -42,7 +42,12 @@ The event (meta[FIELD]), as fields, never as rebuilt prose:
   choice (the card's decision word: yes, no, always, draft, edit, answer, or "o<n>" for an offer or an answer);
 * call: for a request that holds a call, its tool and fingerprint (sendpress.fingerprint: tool plus canonical
   arguments), taken when he pressed;
-* text: for an edit or an answer, his words.
+* text: for an edit or an answer, his words;
+* approved, ignored, directions: what he decided, in fields, chosen by code for the choice (gate/ignoretask.py):
+  approved for a yes to the write, ignored for a no or a skip, and the fixed directions that follow from them (for a
+  no: carry nothing out, update the task ledger and memory to say he asked to ignore the task). An event without
+  both fields, or whose fields do not match its choice, is refused as malformed and nothing is carried out. A yes
+  leaves the event that approved it on the request's record, next to what was carried out (ignoretask.APPROVAL).
 
 Exactly once. The event's key is the press itself (Telegram's id for the tap; a fresh key for each console click and
 each Edit text). One press id is always one event: the same press delivered again records nothing (no second press
@@ -109,6 +114,7 @@ CHANGED = "That changed after your press. Nothing was done."
 LATE = "Your answer came back after a restart, too late to carry out on its own. Nothing was done."
 FAILED = "That could not be done just now. Nothing more will be done for that press."
 NOT_REMEMBERED = "This one is asked every time. Nothing was remembered."
+MALFORMED = "That answer could not be read. Nothing was done."
 
 # Outcomes waited for by the press that wrote them, by the event's key. In-process only: after a restart nobody
 # waits, and the outcome is shown by what the executors themselves say (the card's settled line, a notice).
@@ -145,8 +151,9 @@ def fields(req: Any, *, choice: str, option: str, origin: Dict[str, Any], text: 
     if not str(origin.get("surface") or "").strip() or not str(origin.get("by") or "").strip():
         raise ValueError("an answer event needs its origin: the surface and who pressed")
     origin.setdefault("pressed_at", time.time())
+    from . import ignoretask
     out = {"request_id": int(req.id), "choice": str(choice), "option": str(option or choice),
-           "origin": origin, "call": call_of(req)}
+           "origin": origin, "call": call_of(req), **ignoretask.fields_for(choice)}
     if text:
         out["text"] = str(text)
     out.update({k: v for k, v in extra.items() if v is not None})
@@ -425,6 +432,12 @@ async def _step(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
     meta = _meta(event)
     ev = meta.get(FIELD) or {}
     rid = int(ev.get("request_id") or 0)
+    from . import ignoretask
+    bad = ignoretask.malformed(ev)
+    if bad:
+        # Neither approved nor ignored (or fields that do not match the choice): nothing is carried out.
+        logger.warning("[answer] #%s refused as malformed: %s", rid, bad)
+        return {"ok": False, "state": "", "line": "", "error": MALFORMED, "tell": MALFORMED, "malformed": bad}
     req = manager.store.get_request(rid) if rid else None
     if rid == NOTICE and ev.get("choice") in (LIMIT_RELEASE, LIMIT_DROP_ALL):
         return await _notice(manager, ev, event, meta)
@@ -432,6 +445,9 @@ async def _step(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
         return {"ok": False, "state": "", "line": "", "error": "This ask no longer exists."}
     turn = ev.get("turn") or None
     token = ownerroute.begin_turn(turn.get("mode") if turn else None)
+    # The answer being carried out, for the request it answers: a yes names it on the request's record.
+    approving = ignoretask.CURRENT.set(ignoretask.answering_event(ev, str(event.get("source_event_id") or ""),
+                                                                  event.get("id")))
     try:
         if turn and turn.get("wrote"):
             ownerroute.mark_wrote()
@@ -441,6 +457,7 @@ async def _step(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
                 return again
         return await _first(manager, req, ev, event)
     finally:
+        ignoretask.CURRENT.reset(approving)
         ownerroute.end_turn(token)
 
 
