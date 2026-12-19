@@ -127,29 +127,37 @@ def _graph_on() -> bool:
 
 
 def write_to_graph(store: Any, row: Dict[str, Any], post: Optional[Callable[[Dict[str, Any]], bool]] = None) -> bool:
-    """Give one kept text to the graph as its episode; True when the graph accepted it (then marked, so graph_sync
-    never writes it again). Never raises: whatever the graph does, the text is already kept."""
+    """Give one kept text to the graph as its episode; True when the graph accepted it. It is marked as in the graph
+    only once the graph has learned it (graphmem.accepted: at once where the graph cannot be asked, as before), so an
+    accepted text the service then failed to learn is written again. Never raises: the text is already kept."""
+    payload = graph_payload(row)
+    mark = {"kind": "text", "id": int(row["id"])}
     try:
-        ok = bool((post or graphmem.write_now)(graph_payload(row)))
+        ok = bool((post or graphmem.write_now)(payload))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[savedtexts] graph write failed (the text is kept): %s", type(exc).__name__)
         return False
     if ok:
-        try:
-            store.mark_text_in_graph(int(row["id"]))
-        except Exception as exc:  # noqa: BLE001 - written; the next sync may write it again
-            logger.warning("[savedtexts] could not mark text %s as in the graph: %s", row.get("id"), type(exc).__name__)
+        graphmem.accepted(payload, mark, store=store)
     return ok
 
 
 def graph_sync(store: Any, post: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Dict[str, int]:
     """Give the graph every live kept text it does not have yet, oldest first; stop at the first refusal (the graph
-    is not taking writes; the next run tries again). Idempotent: a text the graph accepted is never written again."""
+    is not taking writes; the next run tries again). A text already accepted and waiting to be confirmed as learned
+    is not written again (the confirming pass retries it); one the graph already holds is marked."""
     if post is None and not _graph_on():
         return {"written": 0, "left": len(store.texts_not_in_graph())}
     written = 0
     rows = store.texts_not_in_graph()
     for row in rows:
+        name = f"text-{int(row['id'])}"
+        if graphmem.is_pending(name):
+            continue
+        if graphmem.learned(name, graph_payload(row)["messages"][0]["timestamp"]):
+            store.mark_text_in_graph(int(row["id"]))
+            written += 1
+            continue
         if not write_to_graph(store, row, post):
             break
         written += 1

@@ -5,6 +5,7 @@ Every person, mailbox, chat, note and identifier here is invented; nothing reach
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 from pathlib import Path
@@ -26,6 +27,8 @@ MAIL_ORIGINAL = ("Date: Mon, 1 Dec 2026 09:00:00 -0500\nFrom: Dana Example <dana
                  "Cc: \nSubject: Quarterly plan\nAttachments: plan.pdf\n\nHi,\n\nThe launch moves to March. Two owners "
                  "are named. The budget is unchanged.\n\n" + "The details of every workstream follow below. " * 12
                  + "\n\nDana")
+# Made-up words long enough that a pointer saves something (an item no longer than its pointer is kept whole).
+MORE = " The details of every workstream follow below, one by one, with their owners and their dates." * 6
 
 
 @pytest.fixture(autouse=True)
@@ -45,15 +48,15 @@ def _mail_payload():
     return mailledger.episode("demo-mail", "inbox@example.org", {
         "id": "18c0ffee0001", "date": "Mon, 1 Dec 2026 09:00:00 -0500", "from": "Dana Example <dana@example.org>",
         "to": "inbox@example.org", "cc": "", "subject": "Quarterly plan", "attachments": ["plan.pdf"],
-        "body": "Hi,\n\nThe launch moves to March. Two owners are named. The budget is unchanged.\n\nDana"})
+        "body": "Hi,\n\nThe launch moves to March. Two owners are named. The budget is unchanged." + MORE + "\n\nDana"})
 
 
 def _writers(tmp_path, monkeypatch):
     """Every writer's payload, built from made-up data the way each writer builds it."""
-    run = [{"id": 41, "at": T0, "sender_name": "Dana Example", "text": "The venue is booked for Friday. Bring cards."},
+    run = [{"id": 41, "at": T0, "sender_name": "Dana Example", "text": "The venue is booked for Friday. Bring cards." + MORE},
            {"id": 44, "at": T0 + 60, "sender_name": "Sam Owner", "text": "Great."}]
     out = {
-        "graphmem.episode": graphmem.episode("tg:-77", "inbound", "[telegram group: Club | from: Bob]\nHello all",
+        "graphmem.episode": graphmem.episode("tg:-77", "inbound", "[telegram group: Club | from: Bob]\nHello all." + MORE,
                                              "telegram", created_at=T0, message_id=12),
         "mailledger.episode": _mail_payload(),
         "accountledger.episode": accountledger.episode({"id": -100777, "title": "Example Team", "kind": "group"}, run),
@@ -62,10 +65,11 @@ def _writers(tmp_path, monkeypatch):
         "claudeledger.payload": claudeledger.payload(
             {"name": "claude-0b6c5f0e-1111-4222-8333-944455556666-3-9", "at": T0, "day": "2026-12-01",
              "project": "demo-app"}, "Claude Code session on Sam's Mac, demo-app, 2026-12-01 (times US Eastern):\n"
-            "- Sam chose the blue theme for the demo app.\n- The release is due Friday.", "blatbot", "Sam", "access owner"),
+            "- Sam chose the blue theme for the demo app.\n- The release is due Friday.\n-" + MORE, "blatbot", "Sam",
+            "access owner"),
         "meetingnotes.graph_payload": meetingnotes.graph_payload({
             "note_id": "note_demo_1", "title": "Planning sync", "held_at": T0, "attendees": '["Dana Example", "Sam Owner"]',
-            "summary": "We agreed on March. Dana owns the deck. Sam owns the budget.", "private_notes": "",
+            "summary": "We agreed on March. Dana owns the deck. Sam owns the budget." + MORE, "private_notes": "",
             "url": "https://notes.example.org/n/note_demo_1"}),
         "savedtexts.graph_payload": savedtexts.graph_payload({"id": 5, "title": "My bio", "text": "Sam builds things.",
                                                               "created_at": T0}),
@@ -87,10 +91,16 @@ def test_the_kinds_table_says_what_each_kind_keeps():
             assert k.system in mempointer.SYSTEMS and k.system in mempointer._BUILT_IN
         else:
             assert not k.system
-    assert {p for p, k in mempointer.KINDS.items() if k.keep == "pointer"} == {"msg", "gmail", "tgacct", "claude", "wa", "granola"}
+    assert {p for p, k in mempointer.KINDS.items() if k.keep == "pointer"} == {
+        "msg", "task", "gmail", "tgacct", "claude", "wa", "granola"}
     assert {p for p, k in mempointer.KINDS.items() if k.keep == "whole"} == {"text", "dream", "memory"}
-    # His breakdown of memory types: each type a key of TYPES, each kind naming its type (none given yet).
-    assert all(not k.type or k.type in mempointer.TYPES for k in mempointer.KINDS.values())
+    # His breakdown of memory types: his four kinds are the keys of TYPES, and every row names one of them, or says
+    # it is only a pointer, or that his list has no place for it yet.
+    assert set(mempointer.TYPES) == {"instructions", "about_him", "told_him", "task_progress"}
+    assert all(k.type in mempointer.TYPES or k.type in (mempointer.POINTER_ONLY, mempointer.UNPLACED)
+               for k in mempointer.KINDS.values())
+    assert all(k.type == mempointer.POINTER_ONLY for p, k in mempointer.KINDS.items()
+               if p in ("msg", "gmail", "tgacct", "wa", "granola", "claude"))
 
 
 def test_every_writer_carries_a_kind_from_the_table_and_a_pointer_kind_a_valid_pointer(tmp_path, monkeypatch):
@@ -99,7 +109,7 @@ def test_every_writer_carries_a_kind_from_the_table_and_a_pointer_kind_a_valid_p
         for m in payload["messages"]:
             k = mempointer.KINDS.get(m.get("kind"))
             assert k is not None, f"{writer}: kind {m.get('kind')!r} is not in the table"
-            assert mempointer.kind_of(m["name"]) == k.prefix, writer
+            assert mempointer.kind_of(m["name"]) == k.name_prefix, writer
             assert mempointer.check(payload) == (True, ""), writer
             assert m["content"].strip(), writer            # the graph still learns from the whole text
             if k.keep == "pointer":
@@ -169,11 +179,15 @@ def test_a_message_queues_with_its_pointer_and_one_without_a_row_stays_whole(mon
     queued = []
     monkeypatch.setattr(graphmem._queue, "put_nowait", lambda item: queued.append(item))
     monkeypatch.setattr(graphmem, "_ensure_worker", lambda: None)
-    assert graphmem.record("tg:5", "inbound", "remember the shed code is 1234", "telegram", message_id=8)
+    words = ("remember the shed code is 1234, the side gate sticks in the rain, the spare key is under the blue pot "
+             "by the back door, and the lights in the shed are on the switch behind the paint shelf")
+    assert graphmem.record("tg:5", "inbound", words, "telegram", message_id=8)
     m = queued[0]["messages"][0]
-    assert m["kind"] == "msg" and m["content"] == "remember the shed code is 1234"
+    assert m["kind"] == "msg" and m["content"] == words
     p = mempointer.parse(m["pointer"])
-    assert p.ids == {"message": "8"} and p.gist == ""        # a short message: the pointer alone is enough
+    # The row's number, and what tells that row from another one given the same number later (chat, words).
+    assert p.ids == {"message": "8", "chat": mempointer.digest("tg:5"), "words": mempointer.words_key(words)}
+    assert p.gist == ""                                     # a short message: the pointer alone is enough
     assert graphmem.record("tg:5", "inbound", "a line with no stored row")
     assert "pointer" not in queued[1]["messages"][0]           # nothing elsewhere to point at: kept whole
 
@@ -273,9 +287,10 @@ def test_a_gone_original_says_so_in_one_line_and_gives_the_gist(graph):
 def test_a_message_pointer_opens_the_stored_message_row(tmp_path):
     store, _ann, _bob = _people_store(tmp_path)
     mid = store.add_message("im-ann", "inbound", "The garden room holds forty people.", "imessage")
-    p = graphmem.message_pointer(mid, created_at=T0, who="Ann")
+    p = graphmem.message_pointer(mid, created_at=T0, who="Ann", chat_id="im-ann",
+                                 row_text="The garden room holds forty people.")
     assert mempointer.open_original(p, store) == ("The garden room holds forty people.", "")
-    assert mempointer.open_original(graphmem.message_pointer(mid + 99), store)[0] is None
+    assert mempointer.open_original(graphmem.message_pointer(mid + 99, chat_id="im-ann"), store)[0] is None
 
 
 def test_the_console_shows_a_pointer_episodes_fields_and_its_original(graph):
@@ -310,12 +325,15 @@ def test_nothing_a_card_shows_from_a_pointer_is_an_opaque_identifier(tmp_path, m
 
 # ---- the existing episodes: the dry run -------------------------------------------------------------------------------------
 class FakeGraph:
+    """A made-up graph store's episodes, paged in (name, id) order after one episode, as memgraph.episode_page."""
+
     def __init__(self, rows):
         self.rows = {r["id"]: dict(r) for r in rows}
         self.sets = []
 
-    def page(self, after, limit):
-        got = sorted((r for r in self.rows.values() if r["name"] > after), key=lambda r: r["name"])
+    def page(self, after, limit, after_id=""):
+        got = sorted((r for r in self.rows.values() if (r["name"], r["id"]) > (after, after_id)),
+                     key=lambda r: (r["name"], r["id"]))
         return [dict(r) for r in got[:limit]]
 
     def set_content(self, uuid, old, new):
@@ -327,35 +345,54 @@ class FakeGraph:
         return True
 
 
-def _made_up_graph(store):
-    mid = store.add_message("im-ann", "inbound", "The garden room holds forty people. The hall holds more.", "imessage")
-    meetingnotes.upsert(store, {"note_id": "note_demo_1", "title": "Planning sync", "held_at": T0, "ends_at": None,
-                                "attendees": ["Dana Example"], "summary": "We agreed on March.", "private_notes": "",
-                                "context": "", "transcript": None, "url": "https://notes.example.org/n/note_demo_1",
-                                "remote_updated": "x"}, T0)
+def _iso(ts):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+def _made_up_graph(store, monkeypatch=None):
+    garden = "The garden room holds forty people. The hall holds more." + MORE
+    mid = store.add_message("im-ann", "inbound", garden, "imessage")
+    at = store.message_row(mid)["created_at"]
+    note = {"note_id": "note_demo_1", "title": "Planning sync", "held_at": T0, "ends_at": None,
+            "attendees": ["Dana Example"], "summary": "We agreed on March." + MORE, "private_notes": "",
+            "context": "", "transcript": None, "url": "https://notes.example.org/n/note_demo_1", "remote_updated": "x"}
+    meetingnotes.upsert(store, note, T0)
+    # The assistant's own line: a day whose message is the gateway's own stored row of that chat.
+    books = "Bring the books on Friday." + MORE
+    wa_mid = store.add_message("whatsapp:group-1", "inbound", books, "whatsapp")
+    with store._lock:
+        store._db.execute("UPDATE messages SET created_at=? WHERE id=?", (T0 + 30, wa_mid))
+        store._db.commit()
+    wa = ("WhatsApp group chat Book Club: WhatsApp group chat Book Club, 2025-12-06 (times US Eastern):\n"
+          "[00:46] Dana Example: " + books)
     other_key = mailledger.account_key("demo-mail", "old@example.org")
     tg = ("Telegram group chat Example Team: Telegram group chat Example Team, 2026-12-01 (times US Eastern):\n"
-          "[09:05] Dana Example: The venue is booked.\n[09:07] Sam Owner: Great.")
+          "[09:05] Dana Example: The venue is booked." + MORE + "\n[09:07] Sam Owner: Great.")
     rows = [
-        {"id": "u01", "name": f"msg-{mid}", "content": "Ann: The garden room holds forty people. The hall holds more."},
+        {"id": "u01", "name": f"msg-{mid}", "content": "Ann: " + garden, "at": _iso(at)},
         {"id": "u02", "name": "msg-99999", "content": "Ann: a message whose row is gone"},
         {"id": "u03", "name": "msg-1794523875000", "content": "Sam Owner: written without a row id"},
         {"id": "u04", "name": MAIL_NAME, "content": "Owner mail: " + MAIL_ORIGINAL, "at": "2026-12-01T14:00:00Z"},
         {"id": "u05", "name": f"gmail-{MAIL_KEY}-18c0ffee0002", "content": "Owner mail: " + MAIL_ORIGINAL},
         {"id": "u06", "name": f"gmail-{other_key}-18c0ffee0003", "content": "Owner mail: " + MAIL_ORIGINAL},
         {"id": "u07", "name": "tgacct--100777-41-44", "content": tg, "at": "2026-12-01T14:05:00Z"},
-        {"id": "u08", "name": "wa-ab12cd34ef56-1765000000-1765000060", "content": "WhatsApp group chat Book Club: x"},
+        {"id": "u08", "name": "wa-ab12cd34ef56-1765000000-1765000060", "content": wa, "at": _iso(T0)},
         {"id": "u09", "name": "wa-ffffffffffff-1765000000-1765000060", "content": "WhatsApp group chat Gone: x"},
         {"id": "u10", "name": "claude-0b6c5f0e-1111-4222-8333-944455556666-3-9",
          "content": "Claude Code session: Claude Code session on Sam's Mac, demo-app, 2026-12-01 (times US Eastern):\n"
-                    "- Sam chose the blue theme."},
-        {"id": "u11", "name": "granola-note_demo_1", "content": "Meeting notes: Planning sync\nHeld ..."},
+                    "- Sam chose the blue theme." + MORE},
+        {"id": "u11", "name": "granola-note_demo_1", "content": "Meeting notes: " + meetingnotes.body(note),
+         "at": _iso(T0)},
         {"id": "u12", "name": "granola-note_gone_2", "content": "Meeting notes: Old sync"},
         {"id": "u13", "name": "text-5", "content": "Sam Owner: My bio\nSam builds things."},
         {"id": "u14", "name": "dream-9", "content": "Sam Owner (as corrected): Dana works in Lisbon."},
         {"id": "u15", "name": "tgacct--100777-50-52",
          "content": mempointer.render(mempointer.build("telegram", ids={"chat": "-100777", "first": "50", "last": "52"}))},
     ]
+    (Path(os.environ["INKBOX_CLAUDE_HOME"]) / "whatsapp-ledger.json").write_text(
+        json.dumps({"access": {"ab12cd34ef56": {"chat": "whatsapp:group-1"}}}))
+    brainaccess.clear_cache()
     rec = memconvert.Recorded(store, mailboxes={MAIL_KEY: ("demo-mail", "inbox@example.org"),
                                                 other_key: ("demo-mail", "old@example.org")},
                               mail_people=lambda name: frozenset({"dana@example.org"}) if name == MAIL_NAME else None,
@@ -369,34 +406,45 @@ def test_the_dry_run_counts_each_kind_and_changes_nothing(tmp_path):
     before = json.dumps(fake.rows, sort_keys=True)
     report = memconvert.dry_run(fake, rec)
     assert json.dumps(fake.rows, sort_keys=True) == before and fake.sets == []
-    assert {k: (r["items"], r["pointer"]) for k, r in report.items()} == {
-        "msg": (3, 1), "gmail": (3, 1), "tgacct": (2, 1), "wa": (2, 1), "claude": (1, 1), "granola": (2, 1),
+    assert {k: (r["items"], r["confirmed"]) for k, r in report.items()} == {
+        "msg": (3, 1), "gmail": (3, 0), "tgacct": (2, 0), "wa": (2, 1), "claude": (1, 0), "granola": (2, 1),
         "text": (1, 0), "dream": (1, 0)}
-    assert report["msg"]["cannot"] == {"no stored message row": 1, "written without a message id": 1}
-    assert report["gmail"]["cannot"] == {"who was on it is not kept yet": 2}
-    assert report["tgacct"]["cannot"] == {"already a pointer": 1}
-    assert report["wa"]["cannot"] == {"no gateway chat on the ledger's list": 1}
-    assert report["granola"]["cannot"] == {"no meeting_notes row": 1}
-    assert report["gmail"]["chars_now"] == len("Owner mail: " + MAIL_ORIGINAL) > report["gmail"]["chars_after"]
+    U = memconvert.UNCONFIRMED
+    assert report["msg"]["not_confirmed"] == {f"{U}: no stored message has its words": 1,
+                                              "written without a message id": 1}
+    outside = f"{U}: it lives outside and was not opened to compare (--open-outside opens it)"
+    assert report["gmail"]["not_confirmed"] == {"who was on it is not kept yet": 2, outside: 1}
+    assert report["tgacct"]["not_confirmed"] == {outside: 1} and report["tgacct"]["already"] == 1
+    assert report["wa"]["not_confirmed"] == {"no gateway chat on the ledger's list": 1}
+    assert report["claude"]["not_confirmed"] == {
+        f"{U}: the session file is on the owner's own computer, which this server does not open": 1}
+    assert report["granola"]["not_confirmed"] == {f"{U}: no stored meeting note has its number": 1}
+    assert report["msg"]["chars_now"] > report["msg"]["chars_after"]
+    assert report["text"]["chars_now"] == report["text"]["chars_after"]
     text = memconvert.text_report(report)
-    assert "stays whole: who was on it is not kept yet (2)" in text and "characters replaced:" in text
+    assert "stays whole: who was on it is not kept yet (2)" in text and "characters:" in text
 
 
 def test_the_step_backs_up_first_resumes_and_can_be_undone(tmp_path):
     store, _ann, _bob = _people_store(tmp_path)
     fake, rec = _made_up_graph(store)
+    rec.open_outside = True             # the mailbox and the chat account opened to compare (faked here)
+    mempointer.set_reader("mail", lambda p, _s: MAIL_ORIGINAL if p.ids == {"message": "18c0ffee0001"} else None)
+    tg_text = fake.rows["u07"]["content"].split(": ", 1)[1]
+    mempointer.set_reader("telegram", lambda p, _s: tg_text)
     original = {k: r["content"] for k, r in fake.rows.items()}
     backup, state = tmp_path / "backup.jsonl", tmp_path / "state.json"
     first = memconvert.apply(fake, rec, backup=backup, state=state, batch=4, max_batches=1)
     assert first["batches"] == 1 and json.loads(state.read_text())["after"]
     rest = memconvert.apply(fake, rec, backup=backup, state=state, batch=4)
-    assert first["replaced"] + rest["replaced"] == 6
+    assert first["replaced"] + rest["replaced"] == 5
     saved = [json.loads(line) for line in backup.read_text().splitlines()]
-    assert {b["id"] for b in saved} == {"u01", "u04", "u07", "u08", "u10", "u11"}
+    assert sorted(b["id"] for b in saved) == ["u01", "u04", "u07", "u08", "u11"]
     for b in saved:
         assert b["content"] == original[b["id"]] and mempointer.is_pointer(fake.rows[b["id"]]["content"])
     assert fake.rows["u13"]["content"] == original["u13"]          # a kept text stays whole
-    assert memconvert.undo(fake, backup) == {"restored": 6, "skipped": 0}
+    assert fake.rows["u10"]["content"] == original["u10"]          # a session day is never confirmed: stays whole
+    assert memconvert.undo(fake, backup) == {"restored": len(saved), "skipped": 0}
     assert {k: r["content"] for k, r in fake.rows.items()} == original
 
 

@@ -1105,6 +1105,7 @@ class Store:
         # Long-term memory is one shared graph; a fact's readers are decided by the chats
         # its supporting messages came from, which only this store knows.
         graphmem.set_chat_lookup(self.message_chats)
+        graphmem.set_mark_handler(self.mark_learned)
         from . import brainaccess
         brainaccess.set_team_chats_lookup(self.team_memory_chats)
         brainaccess.set_bound_lookup(self.bound_chat_members)
@@ -2621,12 +2622,16 @@ class Store:
 
     def add_message(self, chat_id: str, kind: str, text: str, mode: str = "",
                     reply_to: Optional[int] = None, role: Optional[str] = None,
-                    schedule_id: Optional[int] = None, note: str = "") -> int:
+                    schedule_id: Optional[int] = None, note: str = "",
+                    result_of: Optional[Dict[str, Any]] = None, memory: bool = True) -> int:
         """Store a message and return its id. Outbound messages carry `reply_to`
         (the inbound they respond to) and `role` ('ack' or 'answer'); an outbound
         schedule notice also carries `schedule_id`, so a bare reply on that thread
         can be understood as answering that schedule (see schedule_for_message). `note` is what a
-        sent thing was for (gate/sentbrain.py): told to the memory graph with the words, never stored in them."""
+        sent thing was for (gate/sentbrain.py): told to the memory graph with the words, never stored in them.
+        `result_of` marks a finished task's one line with the request it stands for (add_result_note); memory=False
+        leaves the memory graph to the caller."""
+        from . import taskresult
         # A pasted key (a connection's API key, a token) is never kept in history or memory.
         from ..logredact import mask_credentials
         text = mask_credentials(text)
@@ -2637,10 +2642,13 @@ class Store:
             name = (contact.get('name') or '') if isinstance(contact, dict) else ''
             context = {'chat': meta.get('group_title') or meta.get('subject') or meta.get('sender_name') or name or 'Direct chat',
                        'speaker': meta.get('sender_name') or name or (_OWNER_FIRST if chat_id == 'owner' else 'Sender')}
+            if result_of:
+                context[taskresult.CONTEXT_KEY] = dict(result_of)
+            now = time.time()
             cur = self._db.execute(
                 "INSERT INTO messages(chat_id,kind,mode,text,created_at,reply_to,role,schedule_id,context_json) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
-                (chat_id, kind, mode, text, time.time(), reply_to, role, schedule_id, json.dumps(context)),
+                (chat_id, kind, mode, text, now, reply_to, role, schedule_id, json.dumps(context)),
             )
             self._db.commit()
             message_id = int(cur.lastrowid)
@@ -2648,12 +2656,40 @@ class Store:
             # A Granola call shared in a Telegram chat is read and kept in the brain (gate/sharednotes.py).
             from . import sharednotes
             sharednotes.notice_stored(self, message_id, chat_id, kind, mode, text, context)
-        # Long-term memory (gate/graphmem.py): queued, never blocks, never raises.
-        if graphmem.enabled():
-            graphmem.record(chat_id, kind, text, mode, message_id=message_id,
+        # Long-term memory (gate/graphmem.py): queued, never blocks, never raises. The episode's time is the row's own.
+        if graphmem.enabled() and memory:
+            graphmem.record(chat_id, kind, text, mode, created_at=now, message_id=message_id,
                             speaker=self.memory_speaker(chat_id) if kind == "inbound" else "",
                             role=role or "", note=note)
         return message_id
+
+    def add_result_note(self, chat_id: str, note: str) -> int:
+        """A finished task's note ("Task #N done: ...\nResult:\n...") in the chat, kept once (gate/taskresult.py):
+        the row holds one line and names the request whose record keeps the result; the memory graph still learns
+        from the whole note, as an episode that points at the request. Any other note is stored as it is."""
+        from ..logredact import mask_credentials
+        from . import taskresult
+        text = mask_credentials(str(note or ""))
+        parts = taskresult.split(text)
+        req = self.get_request(parts[0]) if parts else None
+        if req is None:
+            return self.add_message(chat_id, "system", note)
+        rid, head, result = parts
+        mid = self.add_message(chat_id, "system", taskresult.line_of(head, result),
+                               result_of=taskresult.context_of(req, head), memory=False)
+        if graphmem.enabled():
+            row = self.message_row(mid) or {}
+            graphmem.record_result(chat_id, text, message_id=mid, created_at=row.get("created_at"), request=req,
+                                   result=result)
+        return mid
+
+    def message_context(self, mid: Optional[int]) -> str:
+        """A stored message's context_json (who, which chat, what it stands for), or "{}"."""
+        if not mid:
+            return "{}"
+        with self._lock:
+            row = self._db.execute("SELECT context_json FROM messages WHERE id=?", (int(mid),)).fetchone()
+        return str((row["context_json"] if row else None) or "{}")
 
     def note_shares(self, note_id: str) -> List[Dict[str, Any]]:
         """Where a kept Granola note was shared (gate/sharednotes.py): via, chat and message of each share."""
@@ -4577,21 +4613,32 @@ class Store:
         return [Request.from_row(r) for r in rows]
 
     def history(self, chat_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        """A chat's last messages, oldest first. A finished task's one line reads as its whole note, from the
+        request's record (gate/taskresult.py)."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT kind,mode,text,created_at FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+                "SELECT kind,mode,text,created_at,context_json FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
                 (chat_id, limit),
             ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        return [self._as_read(dict(r), ("kind", "mode", "text", "created_at")) for r in reversed(rows)]
 
     def history_rows(self, chat_id: str, limit: int = 20) -> List[Dict[str, Any]]:
         """history(), each message with its id and the inbound it answers (reply_to), oldest first."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT id,kind,mode,text,created_at,reply_to FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+                "SELECT id,kind,mode,text,created_at,reply_to,context_json FROM messages WHERE chat_id=? "
+                "ORDER BY id DESC LIMIT ?",
                 (chat_id, limit),
             ).fetchall()
-        return [dict(r) for r in reversed(rows)]
+        return [self._as_read(dict(r), ("id", "kind", "mode", "text", "created_at", "reply_to")) for r in reversed(rows)]
+
+    def _as_read(self, row: Dict[str, Any], keys: Tuple[str, ...]) -> Dict[str, Any]:
+        """One stored row as the readers of a chat's messages get it: `keys` only, and a finished task's one line
+        as its whole note (gate/taskresult.py)."""
+        if row.get("kind") == "system" and row.get("context_json"):
+            from . import taskresult
+            row["text"] = taskresult.expanded_text(self, row)
+        return {k: row[k] for k in keys if k in row}
 
     def message_task_marks(self, chat_id: str, message_ids: List[int], since: float) -> Dict[str, Any]:
         """What the record already says about which task a chat's messages belong to: the task of each
@@ -5455,14 +5502,15 @@ class Store:
         if not mid or not added:
             return
         with self._lock:
-            row = self._db.execute("SELECT chat_id,mode FROM messages WHERE id=?", (int(mid),)).fetchone()
+            row = self._db.execute("SELECT chat_id,mode,text,created_at FROM messages WHERE id=?", (int(mid),)).fetchone()
             if row is None:
                 return
             self._db.execute("UPDATE messages SET text=text || ? WHERE id=?", ("\n\n" + added, int(mid)))
             self._db.commit()
         if graphmem.enabled():
+            # The pointer names the row by its own words (their opening), which the added words do not change.
             graphmem.record(row["chat_id"], "inbound", added, row["mode"] or "", message_id=int(mid),
-                            speaker=self.memory_speaker(row["chat_id"]))
+                            speaker=self.memory_speaker(row["chat_id"]), row_text=str(row["text"] or ""))
 
     def sender_burst(self, mid: Optional[int], sender: str, chat_id: str,
                      runs: List[Request], *, arrived_at: Optional[float] = None,
@@ -6756,6 +6804,17 @@ class Store:
             rows = self._db.execute("SELECT * FROM saved_texts WHERE retired_at IS NULL AND graph_at IS NULL "
                                     "ORDER BY created_at, id").fetchall()
         return [self._saved_row(r) for r in rows]
+
+    def mark_learned(self, mark: Dict[str, Any]) -> None:
+        """A writer's "written to memory" mark, set once the graph has learned the item (graphmem.accepted):
+        a kept text ({"kind": "text", "id": n}) or a meeting note ({"kind": "note", "id": note id})."""
+        kind = str((mark or {}).get("kind") or "")
+        if kind == "text":
+            self.mark_text_in_graph(int(mark["id"]))
+        elif kind == "note":
+            with self._lock:
+                self._db.execute("UPDATE meeting_notes SET graph_at=? WHERE note_id=?", (time.time(), str(mark["id"])))
+                self._db.commit()
 
     def mark_text_in_graph(self, text_id: int, now: Optional[float] = None) -> None:
         with self._lock:

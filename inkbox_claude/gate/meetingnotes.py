@@ -386,13 +386,18 @@ async def to_graph(store: Any, now: float, post: Optional[Callable[[dict], bool]
             now - float(row["first_seen"]) >= SETTLE_S and bool(str(row["private_notes"]).strip()))
         if not settled:
             continue
-        from . import sharednotes
+        from . import graphmem, sharednotes
+        if graphmem.is_pending(f"granola-{row['note_id']}"):
+            continue                    # accepted, waiting to be confirmed as learned (graphmem.confirm_pending)
         shared = bool(sharednotes.shares_of(store, row["note_id"]))
-        if not await asyncio.to_thread(post, graph_payload(row, shared)):
+        payload = graph_payload(row, shared)
+        # Marked as in the graph once it is learned (at once where the graph cannot be asked, as before).
+        mark = {"kind": "note", "id": row["note_id"]}
+        ok = await asyncio.to_thread(post, payload)
+        if ok:
+            graphmem.accepted(payload, mark, store=store)
+        if not ok:
             break                       # the graph is not taking writes now; the next look tries again
-        with store._lock:
-            store._db.execute("UPDATE meeting_notes SET graph_at=? WHERE note_id=?", (now, row["note_id"]))
-            store._db.commit()
         sent += 1
     return sent
 

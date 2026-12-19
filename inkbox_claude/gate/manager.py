@@ -184,6 +184,13 @@ def _claude_run(status: Optional[Dict[str, Any]]) -> bool:
     return str((status or {}).get("engine") or "").startswith("claude:")
 
 
+def _store_result_note(store: Any, chat_id: str, note: str) -> int:
+    """A finished task's note in the chat: one line, its result kept once on the request's record
+    (Store.add_result_note, gate/taskresult.py). A store without that keeps the note as a system message."""
+    add = getattr(store, "add_result_note", None)
+    return add(chat_id, note) if callable(add) else store.add_message(chat_id, "system", note)
+
+
 def _request_id_from_note(note: str) -> Optional[int]:
     match = re.match(r"Task #(\d+)\b", note or "")
     return int(match.group(1)) if match else None
@@ -3857,7 +3864,7 @@ class GateSession:
         async with self._lock:
             if inbound_id:
                 self.inbound_id = inbound_id
-            self.m.store.add_message(self.record_id, "system", note)
+            _store_result_note(self.m.store, self.record_id, note)
             if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
                 logger.warning("[gate %s] inbound #%s already answered; failure result not delivered again",
                                self.chat_id, self.inbound_id)
@@ -3896,7 +3903,7 @@ class GateSession:
         async with self._lock:
             if inbound_id:
                 self.inbound_id = inbound_id
-            self.m.store.add_message(self.record_id, "system", note)
+            _store_result_note(self.m.store, self.record_id, note)
             if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
                 logger.warning("[gate %s] inbound #%s already answered; run text not delivered again",
                                self.chat_id, self.inbound_id)
@@ -3952,7 +3959,7 @@ class GateSession:
         async with self._lock:
             if inbound_id:
                 self.inbound_id = inbound_id
-            self.m.store.add_message(self.record_id, "system", note)
+            _store_result_note(self.m.store, self.record_id, note)
             if self.inbound_id and "answer" in self.m.store.responses_to(self.inbound_id):
                 logger.warning("[gate %s] inbound #%s already answered; result of a request not delivered again",
                                self.chat_id, self.inbound_id)
@@ -9656,7 +9663,7 @@ class GateSessionManager:
         from . import codework
         codework.delivering(req.id)     # its first text to the owner carries a started coding agent's tmux line
         if not notify:
-            self.store.add_message(req.chat_id, "system", f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}")
+            _store_result_note(self.store, req.chat_id, f"Task #{req.id} {outcome}: {req.summary}\nResult:\n{result}")
             if told_already:
                 return wording.same_limit_message(status)
             return message
@@ -9684,7 +9691,7 @@ class GateSessionManager:
             # mode-dependent send_to_sender and never with the "[Blatbot #N ...]"
             # third-person framing a stranger's request gets.
             record_id = self.get(req.chat_id).record_id
-            self.store.add_message(record_id, "system", note)
+            _store_result_note(self.store, record_id, note)
             already = req.inbound_id and "answer" in self.store.responses_to(req.inbound_id)
             if not already:
                 text_out = wording.same_limit_message(status) if (told_already and not ok) else message

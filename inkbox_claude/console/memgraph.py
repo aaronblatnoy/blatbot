@@ -93,8 +93,10 @@ Q_MAIL_EPS = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH 'gmail
               "WITH e ORDER BY e.name ASC LIMIT $limit RETURN e.name AS name, e.content AS content")
 Q_EP_NAMES = "MATCH (e:Episodic {group_id: $g}) WHERE e.name STARTS WITH $prefix RETURN e.name AS name"
 # Every episode in name order after a name, whole (gate/memconvert.py: the dry run of keeping pointers).
-Q_EP_PAGE = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name > $after WITH e ORDER BY e.name ASC LIMIT $limit "
-             + _EP_FIELDS)
+# In (name, id) order after one episode: many episodes share a name (the store's row numbers were used twice), so the
+# cursor is the name and the id, and a page boundary inside a run of one name skips none of them.
+Q_EP_PAGE = ("MATCH (e:Episodic {group_id: $g}) WHERE e.name > $after OR (e.name = $after AND e.uuid > $after_id) "
+             "WITH e ORDER BY e.name ASC, e.uuid ASC LIMIT $limit " + _EP_FIELDS)
 # One reader's view (console/brainperm.py): facts with the names of the episodes they were learned from, which is what
 # the gate's read rule (graphmem.readable_by) needs. Read-only like the rest.
 _WITH_EPS = ("OPTIONAL MATCH (e:Episodic) WHERE e.uuid IN r.episodes "
@@ -411,9 +413,11 @@ def episode_names(prefix: str) -> List[str]:
     return [str(r["name"]) for r in _run(Q_EP_NAMES, {"g": group(), "prefix": str(prefix)[:40]})]
 
 
-def episode_page(after: str = "", limit: int = 200) -> List[Dict[str, Any]]:
-    """Episodes whole (id, name, content, descr, at) in name order after `after`. Read-only."""
-    return _run(Q_EP_PAGE, {"g": group(), "after": str(after or "")[:240], "limit": max(1, min(500, int(limit)))})
+def episode_page(after: str = "", limit: int = 200, after_id: str = "") -> List[Dict[str, Any]]:
+    """Episodes whole (id, name, content, descr, at) in (name, id) order after the episode (after, after_id).
+    Read-only."""
+    return _run(Q_EP_PAGE, {"g": group(), "after": str(after or "")[:240], "after_id": str(after_id or "")[:80],
+                            "limit": max(1, min(500, int(limit)))})
 
 
 def ledger_after(*, prefix: str, after: str, limit: int = 3) -> List[Dict[str, Any]]:

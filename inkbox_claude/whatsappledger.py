@@ -28,6 +28,9 @@ sweep; gate/brainaccess.py reads that list, so an episode is readable exactly wh
 stored messages are (the owner everywhere, a group inside that group). A conversation the gateway has
 no chat for is owner only.
 
+One item per message: a day whose messages are all the gateway's own stored rows of its chat (each already its own
+memory episode) is not written again as a transcript (stored_row_by_row); its cursor still moves past it.
+
 State (cursor per conversation, the access list) is in $INKBOX_CLAUDE_HOME/whatsapp-ledger.json. A
 cursor moves only after Graphiti accepted the episode, so an outage delays, never drops. The first
 sweeps backfill everything Inkbox still holds, a capped number of episodes per sweep.
@@ -313,6 +316,59 @@ def episode(conv: Dict[str, Any], title: str, run: List[Dict[str, Any]], chat_id
     }, "wa", pointer)]}
 
 
+# --- one item per message --------------------------------------------------------------------------
+# The gateway stores every message of a chat it has (whatsapp.py: answered or only overheard) as its own row, and each
+# row is its own memory episode (msg-<row>, gate/graphmem.py). A day transcript of the same messages would be the
+# same words a second time. So a run is written as a transcript only when its messages are NOT all stored row by row:
+# the conversation has no gateway chat, or any message with words has no stored row of that chat, from STORED_BEFORE_S
+# before to STORED_AFTER_S after the time it was said, holding the same words (a message that never reached the
+# gateway, a file the row names differently, a mention written another way).
+STORED_BEFORE_S = 120.0
+STORED_AFTER_S = 900.0
+
+
+def row_said(text: Any) -> List[str]:
+    """What a stored row of a chat said, as the forms a ledger line is compared with: its words without the bridge's
+    group marker, and those without an overheard "<sender>: " in front. Whitespace as single spaces."""
+    from .gate.ownertext import split_group_tag
+    _group, _, body = split_group_tag(str(text or ""))
+    body = " ".join(body.split())
+    out = [body]
+    m = re.match(r"[^:]{1,80}: (.+)$", body)
+    if m:
+        out.append(m.group(1).strip())
+    return [w for w in out if w]
+
+
+def rows_hold(store: Any, chat_id: str, said: List[Any], since: float, until: float) -> bool:
+    """Whether every message in `said` ((time, words) pairs) is a stored row of `chat_id` with the same words, said
+    within the window above. False when there is no store, no chat or nothing to compare."""
+    if store is None or not chat_id or not said:
+        return False
+    from .gate import episodes
+    try:
+        rows = episodes.message_rows(store, chats=[chat_id], since=since - STORED_BEFORE_S,
+                                     until=until + STORED_AFTER_S, limit=2000)
+    except Exception:  # noqa: BLE001 - not known: the transcript is written
+        return False
+    stored = [(float(r.get("created_at") or 0), set(row_said(r.get("text")))) for r in rows]
+    for at, words_ in said:
+        w = " ".join(str(words_ or "").split())
+        if not w:
+            continue
+        if not any(at - STORED_BEFORE_S <= t <= at + STORED_AFTER_S and w in forms for t, forms in stored):
+            return False
+    return True
+
+
+def stored_row_by_row(store: Any, chat_id: str, run: List[Dict[str, Any]]) -> bool:
+    """Whether a run's messages are all the gateway's own stored rows of its chat (see above)."""
+    said = [(float(m["at"]), m.get("text") or "") for m in run if str(m.get("text") or "").strip()]
+    if not said:
+        return False
+    return rows_hold(store, chat_id, said, min(a for a, _ in said), max(a for a, _ in said))
+
+
 # --- one sweep -------------------------------------------------------------------------------------
 
 def _post(payload: Dict[str, Any]) -> bool:
@@ -375,6 +431,9 @@ async def sweep(reader: Reader, state: Dict[str, Any], *, store: Any = None,
             if budget <= 0 or written >= MAX_EPISODES_PER_CHAT:
                 break
             ep = episode(conv, title, run, chat_id)
+            if ep is not None and stored_row_by_row(store, chat_id, run):
+                counts["stored"] = counts.get("stored", 0) + 1     # its messages are each their own episode already
+                ep = None
             if ep is not None:
                 try:
                     ok = await asyncio.to_thread(post, ep)

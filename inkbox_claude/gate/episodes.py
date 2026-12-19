@@ -405,7 +405,7 @@ def phi(text: Any) -> bool:
 
 # ---- message episodes ----------------------------------------------------------------------------------------------
 # `sent_card`: a card the assistant sent him is kept as an episode whatever its words (gate/sentbrain.py), so it is not chatter.
-_COLS = ("id, chat_id, kind, mode, text, created_at, role, (SELECT 1 FROM sent_episodes s WHERE s.message_id = messages.id "
+_COLS = ("id, chat_id, kind, mode, text, created_at, role, context_json, (SELECT 1 FROM sent_episodes s WHERE s.message_id = messages.id "
          "AND s.kind = 'card' LIMIT 1) AS sent_card")
 
 
@@ -518,6 +518,10 @@ def from_message(row: Dict[str, Any], names: Names) -> Dict[str, Any]:
     chat = str(row.get("chat_id") or "")
     kind = str(row.get("kind") or "")
     raw = str(row.get("text") or "")
+    if kind == "system" and row.get("context_json"):
+        # A finished task's one line reads as its whole note, from the request's record (gate/taskresult.py).
+        from . import taskresult
+        raw = taskresult.expanded_text(getattr(names, "store", None), row)
     group, sender, text = words(raw, bookkeeping=kind == "system")
     is_group = bool(group) or names.is_group(chat)
     if not sender and str(row.get("role") or "") == "overheard":
