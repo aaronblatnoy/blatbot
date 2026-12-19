@@ -759,9 +759,8 @@ ANSWER_EMAIL_SCHEMA = {
         "link": {"type": "string", "description": "the address of the email where it lives, when you have it"}}},
 }
 ANSWER_RULE = (
-    "An email you show in an answer (one you read, one that was sent, a draft) goes only in send_message's emails "
-    "field, whole and exactly as written, signature included; your text refers to it and never repeats it.\n"
-    "Never describe part of an email in a sentence when the email is shown.\n")
+    "Show an email only in send_message emails, whole and as written.\n"
+    "Never describe part of a shown email in a sentence.\n")
 
 
 def _strs(value: Any) -> List[str]:
