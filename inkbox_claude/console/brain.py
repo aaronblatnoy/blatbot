@@ -106,7 +106,8 @@ def _readable_learned(groups: Optional[List[str]], facts: List[Dict[str, Any]]) 
     from ..gate import brainreaders
     from . import memgraph
     try:
-        kept = {f["uuid"] for f in brainreaders.readable(groups, memgraph.facts_by_ids([f.get("id") for f in facts]))}
+        ready, origins = brainreaders.prepare(memgraph.facts_by_ids([f.get("id") for f in facts]))
+        kept = {f["uuid"] for f in brainreaders.readable(groups, ready, origins)}
     except Exception:  # noqa: BLE001
         return []
     return [f for f in facts if f.get("id") in kept]

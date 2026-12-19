@@ -51,6 +51,15 @@ candidate rows; nothing at all when every item is known. Confirmed origins are k
 uuid, not its name) for the life of the process; an origin that could not be confirmed is kept for MISS_S. Both reads
 run inside the caller's time budget (recall's own).
 
+Facts read from the graph store itself (the console's views, console/memgraph.py) come with their episodes' names
+only, no `sources`, so none of their items is known. with_sources() gives them the service's own sources: one POST
+/entity-edges/by-uuid for at most FACTS_BY_UUID facts (only those that name a chat-message item), inside SOURCES_TIMEOUT;
+a source is kept only when the fact already names its episode (it only ever narrows). The route absent (404, 405), a
+timeout or an error leaves the facts as they were: with no item ids, owner only, and nothing else is read.
+
+The write-confirmation pass (graphmem.confirm_pending) finds an episode it posted by its name: episodes_by_name(), one
+POST /episodes/by-name. Absent or failing, it answers "failed" and nothing is read any other way.
+
   inkbox-claude memory origins        a read-only report (cli): how many items share a name, how many are confirmed and
                                       how, how many are not and why, by kind. It prints no words and no identifiers.
 """
@@ -77,6 +86,9 @@ CACHE_LIMIT = 50000
 MAX_ROWS = 5000                             # candidate rows read at most in one store read
 BY_UUID = 200                               # item ids in one POST /episodes/by-uuid
 ROUTE_S = 300.0                             # a service without that route is not asked again for this long
+FACTS_BY_UUID = 200                         # fact ids in one POST /entity-edges/by-uuid
+SOURCES_TIMEOUT = 3.0                       # seconds with_sources waits, all its calls together, when given no budget
+BY_NAME = 200                               # names in one POST /episodes/by-name
 NO_TIME = "it has no time"
 LABEL = "; access chat:"                    # the access label every message item's source description ends with
 
@@ -203,6 +215,123 @@ def read_items(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[Lis
 def fetch_items(ids: Iterable[str], timeout: Optional[float] = None) -> List[Dict[str, Any]]:
     """read_items' rows alone ([] for any failure)."""
     return read_items(ids, timeout)[0]
+
+
+# ---- facts read from the graph store: their sources from the memory service ------------------------------------------
+_no_facts_route_until = 0.0
+
+
+def _service_configured() -> bool:
+    from . import graphmem
+    return graphmem.enabled() and graphmem.backend() == "graphiti"
+
+
+def _facts_call(ids: List[str], timeout: float) -> List[Dict[str, Any]]:
+    """POST /entity-edges/by-uuid (graphmem._post). Raises on any failure; NoRoute on 404 or 405 (then not asked
+    again for ROUTE_S)."""
+    global _no_facts_route_until
+    import urllib.error
+    from . import graphmem
+    if time.monotonic() < _no_facts_route_until:
+        raise NoRoute("the memory service has no facts route")
+    try:
+        res = graphmem._post("/entity-edges/by-uuid", {"uuids": list(ids)}, timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 405):
+            _no_facts_route_until = time.monotonic() + ROUTE_S
+            raise NoRoute("the memory service has no facts route") from None
+        raise
+    facts = (res or {}).get("facts") if isinstance(res, dict) else None
+    if not isinstance(facts, list):
+        raise RuntimeError("the memory service gave no facts")
+    return [f for f in facts if isinstance(f, dict)]
+
+
+def fact_sources(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[Dict[str, List[Dict[str, Any]]], str]:
+    """(fact id -> the `sources` the memory service gives that fact, how it answered): one POST /entity-edges/by-uuid
+    per FACTS_BY_UUID ids, all of them inside `timeout` (SOURCES_TIMEOUT when not given). "answered" (an unknown id is
+    simply not in the answer), "unconfigured" or "failed" (slow, no route, an error: then what the calls before it
+    answered is kept, and nothing is read any other way). Never starts a process."""
+    from . import graphmem
+    want = [str(i) for i in dict.fromkeys(ids or []) if i]
+    if not want:
+        return {}, "answered"
+    if not _service_configured():
+        return {}, "unconfigured"
+    budget = SOURCES_TIMEOUT if timeout is None else max(0.0, float(timeout))
+    start = time.monotonic()
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for i in range(0, len(want), FACTS_BY_UUID):
+        chunk = want[i:i + FACTS_BY_UUID]
+        left = budget - (time.monotonic() - start)
+        try:
+            if left <= 0:
+                raise TimeoutError("out of time")
+            got = _executor().submit(_facts_call, chunk, left).result(timeout=left)
+        except Exception as exc:  # noqa: BLE001 - slow, absent or failing: what is not read stays as it was
+            _log("fact sources", exc)
+            return out, "failed"
+        for f in got:
+            fid = str(f.get("uuid") or "")
+            if fid in chunk and f.get("group_id") in (None, graphmem.SHARED_GROUP) and isinstance(f.get("sources"), list):
+                out[fid] = [x for x in f["sources"] if isinstance(x, dict)]
+    return out, "answered"
+
+
+def needs_sources(fact: Dict[str, Any]) -> bool:
+    """A fact read from the graph store (no `sources`) that names a chat-message item."""
+    return not isinstance(fact.get("sources"), list) and any(is_item(n) for n in fact.get("episodes") or [])
+
+
+def with_sources(facts: Sequence[Dict[str, Any]], timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """Copies of these facts, each one that names a chat-message item and has no `sources` given the memory service's
+    own (fact_sources, one call per FACTS_BY_UUID such facts; none when no fact needs it). A source is kept only when
+    its episode is one the fact already names: it only ever narrows. A fact the service did not answer for is left as
+    it was (no item ids: its items stay unconfirmed). (facts, how the service answered)."""
+    facts = [dict(f) for f in facts or []]
+    need = [str(f.get("uuid")) for f in facts if f.get("uuid") and needs_sources(f)]
+    if not need:
+        return facts, "answered"
+    got, how = fact_sources(need, timeout)
+    for f in facts:
+        src = got.get(str(f.get("uuid") or "")) if needs_sources(f) else None
+        if src is not None:
+            named = {str(n) for n in f.get("episodes") or []}
+            f["sources"] = [x for x in src if str(x.get("episode") or "") in named]
+    return facts, how
+
+
+# ---- episodes by name (the write-confirmation pass, graphmem.confirm_pending) ----------------------------------------
+def _by_name_call(names: List[str], timeout: float) -> List[Dict[str, Any]]:
+    from . import graphmem
+    res = graphmem._post("/episodes/by-name", {"group_id": graphmem.SHARED_GROUP, "names": list(names)}, timeout)
+    eps = (res or {}).get("episodes") if isinstance(res, dict) else None
+    if not isinstance(eps, list):
+        raise RuntimeError("the memory service gave no episodes")
+    return [e for e in eps if isinstance(e, dict)]
+
+
+def episodes_by_name(names: Iterable[str], timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """(every episode of this graph holding one of these names, as {id, name, content, descr, at} rows, how the service
+    answered): one POST /episodes/by-name for at most BY_NAME names. A name several episodes hold gives each of them.
+    "answered", "unconfigured" or "failed" (slow, the route absent, an error: nothing is read any other way). Never
+    starts a process."""
+    from . import graphmem
+    want = [str(n)[:240] for n in dict.fromkeys(names or []) if n][:BY_NAME]
+    if not want:
+        return [], "answered"
+    if not _service_configured():
+        return [], "unconfigured"
+    budget = DEFAULT_TIMEOUT if timeout is None else max(0.0, float(timeout))
+    try:
+        got = _executor().submit(_by_name_call, want, budget).result(timeout=budget)
+    except Exception as exc:  # noqa: BLE001 - slow, absent (404, 405) or failing: nothing
+        _log("episodes by name", exc)
+        return [], "failed"
+    return [{"id": str(e.get("uuid") or ""), "name": str(e["name"]), "content": e.get("content"),
+             "descr": e.get("source_description"), "at": e.get("valid_at")}
+            for e in got if str(e.get("name") or "") in want and e.get("group_id") in (None, graphmem.SHARED_GROUP)], \
+        "answered"
 
 
 def _executor() -> concurrent.futures.ThreadPoolExecutor:

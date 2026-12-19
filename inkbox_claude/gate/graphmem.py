@@ -663,8 +663,11 @@ def write_now(payload: Dict[str, Any], mark: Optional[Dict[str, Any]] = None, st
 # ---- "written" means learned ------------------------------------------------------------------------------------------
 # The service answers a write as soon as the episode is in its queue (POST /messages); it learns it later, one at a
 # time, and reports progress only as counts (GET /healthcheck: "queued"). Whether one episode was learned is read from
-# the graph itself: an episode with that name and that time exists (the console's read-only graph connection,
-# console/memgraph.py episodes_by_names; names alone are not enough, the store's row numbers have been used twice).
+# the memory service over HTTP (memorigin.episodes_by_name: POST /episodes/by-name, every episode holding each name):
+# an episode with that name and that time exists (names alone are not enough, the store's row numbers have been used
+# twice, so an item is confirmed only by one that also has its own time). The route absent (404, 405), slow or failing:
+# that pass confirms nothing and the next one asks again; the graph store is never read for it and no process is
+# started.
 #
 #   accepted(payload, mark)   after the service accepted it: kept in the pending list (PENDING_FILE) until learned;
 #                             where the graph cannot be asked (no lookup), the writer's mark is set at once, as before.
@@ -680,7 +683,8 @@ CONFIRM_AFTER_S = 120.0
 CONFIRM_EVERY_S = 60.0
 MAX_ATTEMPTS = 3
 MAX_PENDING = 2000
-CONFIRM_BATCH = 200             # names read from the graph in one confirming pass (episodes_by_names takes 200)
+CONFIRM_BATCH = 200             # names read in one confirming pass (POST /episodes/by-name takes 200)
+CONFIRM_TIMEOUT = 10.0          # seconds one confirming read waits for the memory service
 SAME_EPISODE_S = 2.0
 _pending_lock = threading.RLock()
 _learned_lookup: Optional[Callable[[List[str]], List[Dict[str, Any]]]] = None
@@ -689,7 +693,8 @@ _confirmer: Optional[threading.Thread] = None
 
 
 def set_learned_lookup(fn: Optional[Callable[[List[str]], List[Dict[str, Any]]]]) -> None:
-    """How episodes are found by name ({name, at} rows): tests pass a fake; None uses the console's graph read."""
+    """How episodes are found by name ({name, at} rows): tests pass a fake; None uses the memory service's own route
+    (by_name_lookup)."""
     global _learned_lookup
     _learned_lookup = fn
 
@@ -702,15 +707,23 @@ def set_mark_handler(fn: Optional[Callable[[Dict[str, Any]], None]]) -> None:
         _ensure_confirmer()      # what was pending before a restart is confirmed too
 
 
+def by_name_lookup(names: List[str]) -> List[Dict[str, Any]]:
+    """The episodes holding these names as {name, at} rows, from the memory service over HTTP (memorigin.episodes_by_name).
+    Raises when it did not answer (the route absent, slow, an error): then nothing is confirmed on this pass."""
+    from . import memorigin
+    rows, how = memorigin.episodes_by_name(names, CONFIRM_TIMEOUT)
+    if how != "answered":
+        raise RuntimeError(f"the memory service did not answer the name read ({how})")
+    return [{"name": r["name"], "at": r.get("at")} for r in rows]
+
+
 def _lookup() -> Optional[Callable[[List[str]], List[Dict[str, Any]]]]:
+    """How the confirming pass finds an episode by name: a test's fake, else the memory service's route when this
+    instance writes to one (a Graphiti service of its own), else None (accepted counts as written, as before)."""
     if _learned_lookup is not None:
         return _learned_lookup
-    try:
-        from ..console import memgraph
-        if memgraph.available() and not _under_tests():
-            return memgraph.episodes_by_names
-    except Exception:  # noqa: BLE001
-        pass
+    if backend() == "graphiti" and enabled() and not _under_tests():
+        return by_name_lookup
     return None
 
 
@@ -921,7 +934,7 @@ ORIGIN_TIMEOUT = 3.0          # seconds readable_by waits for the items' origins
 
 
 def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", overrides: bool = True,
-                timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+                timeout: Optional[float] = None, origins: Optional[Dict[str, List[Any]]] = None) -> List[Dict[str, Any]]:
     """The facts at least one of whose supporting messages was said in a chat whose
     group_for() key is in `allowed`, plus, when `allowed` carries a subject key
     (memtopics.key), the facts that pass that subject's rule wherever they were learned
@@ -933,7 +946,11 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", over
     A message's chat is its item's confirmed origin (gate/memorigin.py), worked out within `timeout` seconds: a
     fact whose only sources are items whose chat is not confirmed is never kept here, whatever `allowed` holds (it
     is the owner's alone, and the owner's own recall never comes here). Origins that cannot be worked out at all
-    raise (the caller gives this reader nothing), unless a subject key lets the subject rule go on without them."""
+    raise (the caller gives this reader nothing), unless a subject key lets the subject rule go on without them.
+
+    `origins` (fact uuid -> memorigin.of_facts' answer for that fact): the origins a caller already worked out for these
+    same facts, so a page checked for many readers (the console) asks for them once. Used only when it holds every fact;
+    otherwise they are worked out here as always."""
     from . import memorigin, memtopics
     allowed = set(allowed or [])
     if not allowed:
@@ -941,20 +958,23 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", over
     team_reader = bool(brainaccess.teams_in(allowed))
     subjects = [] if team_reader else memtopics.subjects_in(allowed)
     facts = [f for f in facts if f.get("group_id") == SHARED_GROUP]
-    try:
-        origins = memorigin.of_facts(facts, ORIGIN_TIMEOUT if timeout is None else timeout)
-    except memorigin.Unresolved:
-        if not subjects:
-            raise
-        origins = [[memorigin.Origin(name=n, how="unresolved") for n in dict.fromkeys(memorigin._names(f))]
-                   for f in facts]   # no provenance: only the subject rule can admit a fact, never one of these
+    if origins is not None and all(str(f.get("uuid") or "") in origins for f in facts):
+        per_fact = [list(origins[str(f.get("uuid") or "")]) for f in facts]
+    else:
+        try:
+            per_fact = memorigin.of_facts(facts, ORIGIN_TIMEOUT if timeout is None else timeout)
+        except memorigin.Unresolved:
+            if not subjects:
+                raise
+            per_fact = [[memorigin.Origin(name=n, how="unresolved") for n in dict.fromkeys(memorigin._names(f))]
+                        for f in facts]   # no provenance: only the subject rule can admit a fact, never one of these
     # The owner's own overrides (gate/brainoverrides.py) are read before anything is kept: a failure to
     # read them raises, and the caller gives this reader nothing.
     rows = brainoverrides.all_overrides() if overrides else {}
     # Every fact then passes the access labels of all its episodes (gate/brainaccess.py): a team
     # member reads only the team's episodes, and nobody else reads any of them.
     out = []
-    for f, items in zip(facts, origins):
+    for f, items in zip(facts, per_fact):
         if memorigin.origin_unknown(f, items):
             continue        # its only sources are items whose chat is not confirmed: the owner's alone
         keep = brainaccess.fact_allowed(
