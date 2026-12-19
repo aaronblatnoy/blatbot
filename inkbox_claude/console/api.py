@@ -1054,10 +1054,15 @@ async def answer_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any
         if req is None:
             result = {"ok": False, "error": f"no request #{request_id}", "state": ""}
         else:
-            out = await askcard.console_answer(manager, req, decision, askcard.tap_write(req, decision), text=note,
-                                               actor=_OWNER_FIRST.lower())
+            try:
+                out = await askcard.console_answer(manager, req, decision, askcard.tap_write(req, decision),
+                                                   text=note, actor=_OWNER_FIRST.lower())
+            except askcard._InProgress:
+                # Still being carried out: said truthfully; its Decide step settles the card and publishes the
+                # request's final state (gate/cardanswer.py).
+                out = dict(askcard.IN_PROGRESS)
             result = {k: v for k, v in out.items() if k != "tell"}
-        if result.get("ok"):
+        if result.get("ok") and not result.get("in_progress"):
             await askcard.console_settle(manager, request_id, decision, note, started)
     if result.get("ok"):
         events.publish(

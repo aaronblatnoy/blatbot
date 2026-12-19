@@ -3667,6 +3667,16 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             await _send_more_follow(manager, req, meta, t)
         await say("")
         return {"result": "opened" if choice == "more" else "folded"}
+    from . import cardanswer
+    if cardanswer.written(manager, "telegram card", t.get("id")):
+        # The chat service delivered this very press again: its one event already holds it, so nothing is recorded
+        # for it (not even a press of Send) and nothing is carried out again (gate/cardanswer.py).
+        fresh = manager.store.get_request(rid) or req
+        if fresh.state == "pending":
+            await say("")
+            return {"result": "duplicate"}
+        await say(ownertext.one_line(_no_id(manager.already_text(fresh), rid), 180))
+        return {"result": "already"}             # the card is left as its first answer left it
     # Every tap is recorded with the write kind it chose (gate/writekinds.py). A second action button names its write
     # in its data (w_<kind>); it reaches the run the way the first one does.
     named = choice[2:] if choice.startswith("w_") else ""
@@ -4483,7 +4493,15 @@ async def console_decide(manager: Any, rid: int, choice: str, note: str = "", *,
     (gate/cardanswer.py), carried out by its Decide step through the same functions: Draft is referent.make_draft for
     that card, Always allow is alwaysrules.add with the same refusals then the same yes, an answer is the run's answer
     (a choice by its number, or his words). The Telegram card then shows the outcome and loses its buttons, as after
-    a tap. Returns {"ok", "state", "line", "error"}."""
+    a tap. Returns {"ok", "state", "line", "error"}; an answer still being carried out returns IN_PROGRESS."""
+    try:
+        return await _console_decide(manager, rid, choice, note, answer=answer)
+    except _InProgress:
+        return dict(IN_PROGRESS)
+
+
+async def _console_decide(manager: Any, rid: int, choice: str, note: str = "", *, answer: Optional[int] = None
+                          ) -> Dict[str, Any]:
     from . import goals, referent
     req = manager.store.get_request(int(rid))
     if req is None:
@@ -4568,8 +4586,18 @@ async def console_answer(manager: Any, req: Any, choice: str, option: str, *, te
     its Decide step made of it. The button itself carries nothing out."""
     from . import cardanswer
     origin = {"surface": "console", "chat": "console", "message": "", "by": actor}
-    return await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=option, origin=origin,
-                                                             text=text))
+    out = await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=option, origin=origin,
+                                                            text=text))
+    if out.get("in_progress"):
+        raise _InProgress()
+    return out
+
+
+class _InProgress(Exception):
+    """The console's answer is still being carried out (gate/cardanswer.py WAIT_S): its Decide step settles it."""
+
+
+IN_PROGRESS = {"ok": True, "state": "in progress", "line": "", "error": "", "in_progress": True}
 
 
 async def console_settle(manager: Any, rid: int, decision: str, note: str, started: float) -> None:

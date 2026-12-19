@@ -361,7 +361,8 @@ async def get_requests(request: web.Request) -> web.StreamResponse:
 
 async def post_request_decision(request: web.Request) -> web.StreamResponse:
     result = await api.answer_request(_manager(request), await _payload(request))
-    return _json(result, status=200 if result.get("ok") else 409)
+    # 202: his answer is being carried out; the request's final state follows on the console's events.
+    return _json(result, status=(202 if result.get("in_progress") else 200) if result.get("ok") else 409)
 
 
 async def post_request_retry(request: web.Request) -> web.StreamResponse:

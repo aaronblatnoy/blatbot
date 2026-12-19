@@ -22,7 +22,8 @@ class Inbox:
                  external_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
                  goal_handler: Callable[[Dict[str, Any]], Awaitable[None]] | None = None,
                  session_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
-                 answer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None):
+                 answer_handler: Callable[[Dict[str, Any]], Awaitable[Any]] | None = None,
+                 answers_open: bool = True):
         self.store = store
         self.session_factory = session_factory
         self.record_id_for_event = record_id_for_event
@@ -38,6 +39,9 @@ class Inbox:
         # His answer to a request's card (kind "answer"): a press of one of its buttons, or his Edit words. Decided by
         # code only and handed to the run that carries out exactly what he answered (gate/cardanswer.py on_event).
         self.answer_handler = answer_handler
+        # Answers are taken only once the restart recovery has run (gateway: open_answers after recover_interrupted);
+        # until then their lanes keep them pending.
+        self.answers_open = answers_open
         self.tasks: Dict[str, asyncio.Task] = {}
         self._wakes: Dict[str, asyncio.Event] = {}
         self._closed = False
@@ -103,6 +107,17 @@ class Inbox:
             logger.warning("[inbox] could not find the person for %s; using the chat: %s", chat_id, exc)
         return lane
 
+    def _answers_held(self, lane: str) -> bool:
+        from . import cardanswer
+        return not self.answers_open and str(lane).startswith(cardanswer.LANE_PREFIX)
+
+    def open_answers(self) -> None:
+        """The restart recovery has run: answer lanes waiting for it are taken now."""
+        self.answers_open = True
+        lanes = getattr(self.store, "pending_inbox_lanes", None)
+        for lane in (lanes("answer") if callable(lanes) else []):
+            self.wake(lane)
+
     def wake(self, chat_id: str, session_factory: Callable[..., Any] | None = None) -> None:
         if session_factory is not None:
             self.session_factory = session_factory
@@ -110,6 +125,8 @@ class Inbox:
             raise RuntimeError("inbox session factory is unavailable")
         event = self._wakes.setdefault(chat_id, asyncio.Event())
         event.set()
+        if self._answers_held(chat_id):
+            return          # taken once the recovery has run (open_answers)
         task = self.tasks.get(chat_id)
         if task is None or task.done():
             self.tasks[chat_id] = asyncio.create_task(self._drain(chat_id), name=f"inbox-{chat_id}")
@@ -250,7 +267,7 @@ class Inbox:
             if self.tasks.get(chat_id) is asyncio.current_task():
                 self.tasks.pop(chat_id, None)
                 # A submit may have arrived while the worker was finishing.
-                if healthy and not self._closed:
+                if healthy and not self._closed and not self._answers_held(chat_id):
                     try:
                         if self.store.list_pending_inbox(chat_id):
                             self.wake(chat_id)

@@ -1925,6 +1925,13 @@ class Store:
             row = self._db.execute("SELECT * FROM inbox_events WHERE id=?", (int(event_id),)).fetchone()
         return dict(row) if row else None
 
+    def pending_inbox_lanes(self, kind: str) -> List[str]:
+        """The lanes that hold pending events of one kind."""
+        with self._lock:
+            rows = self._db.execute("SELECT DISTINCT lane FROM inbox_events WHERE kind=? AND status='pending'",
+                                    (kind,)).fetchall()
+        return [str(r["lane"]) for r in rows if r["lane"]]
+
     def inbox_event_by_key(self, source: str, source_event_id: str) -> Optional[Dict[str, Any]]:
         """The inbox event written for this source's own key, if any (its dedup key)."""
         with self._lock:

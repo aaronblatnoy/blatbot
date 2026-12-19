@@ -4169,6 +4169,14 @@ def held_message_card(held: Dict[str, Any]) -> str:
                              body=f"I would send this to {label}. Nothing has been sent yet:\n\n{held.get('text') or ''}")
 
 
+def call_claims_itself(confirm: Dict[str, Any]) -> bool:
+    """Whether carrying out this held call claims the request itself (approved -> running, once) before it runs:
+    a prepared write, an agent run, a merge (perform_confirmed). Anyone resuming such a call must not claim first."""
+    from . import codework
+    tool = str((confirm or {}).get("tool") or "")
+    return bool((confirm or {}).get("prepared")) or tool in ("mcp__host__start_agent", codework.MERGE_TOOL)
+
+
 class GateSessionManager:
     # The mail connection a held email is saved to his drafts with when it is held (gate/draftcopy.py).
     # The gateway wires the real one (referent.MailConnection); with none, nothing is saved at hold time.
@@ -7184,7 +7192,7 @@ class GateSessionManager:
                 # Approved, and it goes out the moment the card it needs does (family_moved).
                 await self.card_outcome(req.id, f"Approved. It goes out after #{waiting[0]}.")
                 return
-        if prepared or agent or merge:   # one persisted claim: a merge never runs twice
+        if call_claims_itself(c):   # one persisted claim: a merge never runs twice
             from . import prepare
             if not self.store.begin_prepared_call(req.id):
                 return

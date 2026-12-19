@@ -374,3 +374,316 @@ def test_a_press_is_carried_out_at_once_through_the_woken_inbox(m, monkeypatch):
     assert carried - started < 0.5, f'press to carried out took {carried - started:.3f}s'
     [event] = events(m, req.id)
     assert event['status'] == 'done' and event['lane'] == cardanswer.lane(req.id)
+
+
+# -- review round: each fault, as a test that fails when the property breaks ----------------------------------
+
+def inbox_for(m, **kw):
+    inbox = Inbox(m.store, session_factory=lambda *a: None, answer_handler=m.handle_answer_event, **kw)
+    m.gateway = SimpleNamespace(_ensure_inbox=lambda: inbox)
+    return inbox
+
+
+def restart(m, eid):
+    """A new process: nothing of the old one lives on; the event was still running when it stopped."""
+    m._answers_live = set()
+    m.store._db.execute("UPDATE inbox_events SET status='running', started_at=? WHERE id=?", (time.time(), eid))
+    m.store._db.commit()
+    assert eid in [e['id'] for e in m.store.recover_inbox_events()]
+
+
+def claimed_then_cut_off(m, req, choice='yes', option='create'):
+    """The answer claimed the request (approved) and the process stopped before its run began."""
+    eid = write_event(m, req, choice, option=option)
+    m.perform_confirmed = AsyncMock()
+
+    async def before():
+        await take(m, eid)
+        await settle_tasks()
+    asyncio.run(before())
+    del m.perform_confirmed
+    assert m.store.get_request(req.id).state == 'approved'
+    restart(m, eid)
+    return eid
+
+
+def send_presses(m, rid):
+    return list(m.store.send_presses(rid))
+
+
+def test_a_redelivered_press_after_a_late_refusal_is_never_carried_out(m, monkeypatch):
+    monkeypatch.setattr(sendpress, 'is_email_call', lambda tool, args, manager=None, req=None: tool == GMAIL)
+    req, body = held(m, tool=GMAIL, args=EMAIL)
+    t = tap(req, 'yes', body)
+    sendpress.record(m.store, req, surface=sendpress.TELEGRAM_CARD)       # his Send, recorded at the tap
+    ev = cardanswer.fields(req, choice='yes', option='send',
+                           origin={'surface': 'telegram card', 'chat': f'tg:{OWNER_TG}', 'message': str(500 + req.id),
+                                   'by': 'Owner', 'press_id': str(t['id'])})
+    eid = m.store.insert_inbox_event(cardanswer.lane(req.id), cardanswer.SOURCE, cardanswer._key(ev), 'answer', '',
+                                     {cardanswer.FIELD: ev}, kind='answer', lane=cardanswer.lane(req.id))
+    m.store._db.execute('UPDATE inbox_events SET created_at=? WHERE id=?',
+                        (time.time() - limithold.ALONE_SECONDS - 60, eid))
+    m.store._db.commit()
+    assert asyncio.run(take(m, eid)).get('late')
+    assert all(p['used_at'] for p in send_presses(m, req.id))           # the late press is used up
+
+    async def again():
+        out = await askcard.tap(m, t)                                     # the chat service delivers it again
+        await settle_tasks()
+        return out
+    out = asyncio.run(again())
+    assert out['result'] == 'duplicate'
+    assert len(events(m, req.id)) == 1 and len(send_presses(m, req.id)) == 1   # no new event, no new press
+    assert m.calls['perform'] == [] and m.store.get_request(req.id).state == 'pending'
+
+
+def test_a_redelivery_that_leaves_the_request_pending_decides_nothing_again(m, monkeypatch):
+    req, body = held(m)
+    decided = AsyncMock(return_value={'ok': False, 'state': 'pending', 'error': 'Still waiting.'})
+    m.decide_request = decided
+    asyncio.run(askcard.tap(m, tap(req, 'yes', body)))
+    again = asyncio.run(askcard.tap(m, tap(req, 'yes', body)))
+    assert again['result'] == 'duplicate' and decided.await_count == 1 and len(events(m, req.id)) == 1
+
+
+def test_a_merge_cut_off_between_its_claim_and_its_run_runs_once(m, monkeypatch):
+    from inkbox_claude.gate import codework
+    merged = []
+
+    async def perform_merge(manager, req, args):
+        merged.append(dict(args))
+        return {'ok': True, 'summary': 'Merged.'}
+    monkeypatch.setattr(codework, 'perform_merge', perform_merge)
+    monkeypatch.setattr('inkbox_claude.gate.goalbeat.after_yes', AsyncMock(return_value='Merged.'))
+    req, _ = held(m, tool=codework.MERGE_TOOL, args={'repo': 'example/app', 'pr': 7})
+    eid = claimed_then_cut_off(m, req, option='merge')
+
+    async def after():
+        out = await take(m, eid)
+        await settle_tasks()
+        return out
+    out = asyncio.run(after())
+    assert out.get('resumed') and merged == [{'repo': 'example/app', 'pr': 7}]
+    assert m.store.get_request(req.id).state == 'done'
+
+
+def email_send(m, monkeypatch):
+    from inkbox_claude.gate import outcomes
+    sent = []
+
+    async def send_message(args, manager, request, **kw):
+        sent.append(dict(args))
+        return 'Sent to Dana Lee.'
+    monkeypatch.setattr(outcomes, 'send_message', send_message)
+    monkeypatch.setattr(sendpress, 'is_email_call',
+                        lambda tool, args, manager=None, req=None: tool == outcomes.SEND_TOOL)
+    args = {'to': 'dana.lee@example.com', 'mode': 'email', 'subject': 'Venue walkthrough', 'text': 'Thursday works.'}
+    req, _ = held(m, tool=outcomes.SEND_TOOL, args=args)
+    return req, sent
+
+
+def test_an_email_cut_off_between_its_claim_and_its_run_goes_once_on_its_one_press(m, monkeypatch):
+    req, sent = email_send(m, monkeypatch)
+    sendpress.record(m.store, req, surface=sendpress.TELEGRAM_CARD)
+    eid = claimed_then_cut_off(m, req, option='send')
+
+    async def after():
+        out = await take(m, eid)
+        await settle_tasks()
+        m.store._db.execute("UPDATE inbox_events SET status='pending' WHERE id=?", (eid,))
+        m.store._db.commit()
+        again = await take(m, eid)
+        await settle_tasks()
+        return out, again
+    out, again = asyncio.run(after())
+    assert out.get('resumed') and again.get('replayed')
+    assert len(sent) == 1
+    [press_row] = send_presses(m, req.id)
+    assert press_row['used_at'] and press_row['used_by']
+
+
+def test_an_email_with_no_press_of_send_never_goes_even_on_a_resume(m, monkeypatch):
+    """Only sendpress.guard stands between a resumed approval and the send: no press on record, nothing goes."""
+    req, sent = email_send(m, monkeypatch)
+    eid = write_event(m, req, 'yes', option='send')
+    assert m.store.claim_confirmation(req.id)                             # approved, with no press of Send
+    m.store.note_inbox_decision([eid], cardanswer.HANDED, {'at': time.time(), 'state': 'pending'})
+    restart(m, eid)
+
+    async def after():
+        out = await take(m, eid)
+        await settle_tasks()
+        return out
+    assert asyncio.run(after()).get('resumed')
+    assert sent == [] and m.store.get_request(req.id).state == 'failed'
+
+
+def test_a_scheduled_request_cut_off_after_its_claim_is_left_to_its_own_recovery(m):
+    req, _ = held(m)
+    m.store._db.execute('UPDATE requests SET schedule_id=? WHERE id=?', (41, req.id))
+    m.store._db.commit()
+    eid = claimed_then_cut_off(m, m.store.get_request(req.id))
+    out = asyncio.run(take(m, eid))
+    assert out.get('replayed') and not out.get('resumed')
+    assert m.calls['perform'] == [] and m.store.get_request(req.id).state == 'approved'
+
+
+def test_answers_wait_for_the_restart_recovery_before_they_are_taken(m):
+    req, body = held(m)
+    eid = write_event(m, req, 'yes', option='create')
+    inbox = inbox_for(m, answers_open=False)
+
+    async def run():
+        inbox.recover()
+        inbox.wake(cardanswer.lane(req.id))
+        await settle_tasks()
+        held_back = (m.store.inbox_event(eid)['status'], list(m.calls['perform']))
+        inbox.open_answers()                                              # the recovery has run
+        await asyncio.gather(*inbox.tasks.values())
+        await settle_tasks()
+        return held_back
+    held_back = asyncio.run(run())
+    assert held_back == ('pending', [])
+    assert m.store.inbox_event(eid)['status'] == 'done' and len(m.calls['perform']) == 1
+
+
+def test_the_gateway_opens_answers_only_after_the_restart_recovery():
+    import inspect
+    from inkbox_claude.gateway import InkboxGateway
+    init, run = inspect.getsource(InkboxGateway.__init__), inspect.getsource(InkboxGateway.run)
+    assert 'self._answers_open = False' in init
+    assert run.index('recover_interrupted()') < run.index('self._answers_open = True') < run.index('open_answers()')
+    assert 'answers_open=getattr(self, "_answers_open", True)' in run
+
+
+def test_a_press_the_inbox_cannot_start_is_taken_in_place_once(m, monkeypatch):
+    req, body = held(m)
+    inbox = inbox_for(m)
+
+    def broken_wake(*a, **kw):
+        raise RuntimeError('no worker')
+    monkeypatch.setattr(inbox, 'wake', broken_wake)
+
+    async def run():
+        out = await askcard.tap(m, tap(req, 'yes', body))
+        await settle_tasks()
+        return out
+    out = asyncio.run(run())
+    assert out['result'] == 'approved' and m.calls['answers'][0] == 'Started'
+    [event] = events(m, req.id)
+    assert event['status'] == 'done' and len(m.calls['perform']) == 1
+
+
+def test_an_answer_slower_than_the_wait_is_settled_by_its_decide_step(m, monkeypatch):
+    monkeypatch.setattr(cardanswer, 'WAIT_S', 0.05)
+    from inkbox_claude.gate import referent
+    req, body = held(m)
+    inbox_for(m)
+
+    async def slow_draft(manager, session, r, **kw):
+        await asyncio.sleep(0.3)
+        manager.store.set_state(r.id, 'drafted')
+        return 'In your drafts.'
+    monkeypatch.setattr(referent, 'make_draft', slow_draft)
+
+    async def run():
+        out = await askcard.tap(m, tap(req, 'draft', body))
+        await asyncio.sleep(0.5)
+        await settle_tasks()
+        return out
+    out = asyncio.run(run())
+    assert out['result'] == 'queued' and m.calls['answers'] == ['']
+    assert m.store.get_request(req.id).state == 'drafted'
+    assert any(e[2].endswith(referent.DRAFTED_LINE) for e in m.calls['edits'])   # the card shows it, no buttons
+
+
+def test_a_console_answer_slower_than_the_wait_is_in_progress_never_refused(m, monkeypatch):
+    monkeypatch.setattr(cardanswer, 'WAIT_S', 0.05)
+    req, _ = held(m)
+    inbox_for(m)
+    real = type(m).decide_request
+
+    async def slow(self_or_rid, *a, **kw):
+        await asyncio.sleep(0.3)
+        return await real(m, self_or_rid, *a, **kw)
+    m.decide_request = slow
+
+    async def run():
+        out = await api.decide_request(m, {'id': req.id, 'decision': 'yes'})
+        await asyncio.sleep(0.5)
+        await settle_tasks()
+        return out
+    out = asyncio.run(run())
+    assert out['ok'] is True and out['in_progress'] is True and out['state'] == 'in progress'
+    assert m.store.get_request(req.id).state == 'done' and len(m.calls['perform']) == 1
+
+
+def test_an_error_inside_the_decide_step_is_answered_once_and_the_lane_goes_on(m, monkeypatch):
+    req, body = held(m)
+    inbox = inbox_for(m)
+    real = type(m).decide_request
+    calls = []
+
+    async def once_broken(rid, *a, **kw):
+        calls.append(rid)
+        if len(calls) == 1:
+            raise RuntimeError('engine away')
+        return await real(m, rid, *a, **kw)
+    m.decide_request = once_broken
+
+    async def run():
+        first = await askcard.tap(m, tap(req, 'yes', body))
+        await settle_tasks()
+        second = await askcard.tap(m, {**tap(req, 'yes', body), 'id': 'the-next-press'})
+        await settle_tasks()
+        return first, second
+    first, second = asyncio.run(run())
+    assert first['result'] == 'already' and cardanswer.FAILED in m.calls['answers'][0]
+    assert second['result'] == 'approved'
+    statuses = [e['status'] for e in events(m, req.id)]
+    assert statuses == ['failed', 'done'] and len(calls) == 2 and len(m.calls['perform']) == 1
+    assert not inbox.tasks or all(t.done() for t in inbox.tasks.values())
+
+
+def test_a_choice_button_on_a_held_request_is_an_answer_event(m):
+    from inkbox_claude.gate import followbuttons
+    req, _ = held(m)
+    meta = {'telegram_buttons': [[{'text': 'Yes', 'callback_data': f'which:{req.id}:yes'}]], 'owner_instruction': ''}
+    row = m.store.add_outbox(f'tg:{OWNER_TG}', f'tg:{OWNER_TG}', 'telegram', 'Which one?', meta, 'notice')
+    m.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:900')
+    t = {'id': 'choice-press', 'from_id': OWNER_TG, 'is_bot': False, 'chat_id': OWNER_TG, 'chat_type': 'private',
+         'message_id': '900', 'data': f'which:{req.id}:yes'}
+
+    async def run():
+        await followbuttons.tap(m, t)
+        await settle_tasks()
+    asyncio.run(run())
+    [event] = events(m, req.id)
+    ev = fields_of(event)
+    assert ev['origin']['surface'] == 'telegram choice' and ev['choice'] == 'yes'
+    assert len(m.calls['perform']) == 1
+
+
+def test_run_on_the_usage_limit_card_is_an_answer_event(m, monkeypatch):
+    from inkbox_claude.gate import limithold
+    ran = []
+
+    async def run_one(manager, rid):
+        ran.append(rid)
+        return True
+    monkeypatch.setattr(limithold, 'run_one', run_one)
+    monkeypatch.setattr(limithold, '_refresh_card', AsyncMock())
+    req, _ = held(m)
+    m.store.set_state(req.id, 'pending', status={**req.status, 'hold_reason': limithold.REASON,
+                                                  'held_at': time.time(), limithold.CARD_KEY: True})
+    t = {'id': 'limit-press', 'from_id': OWNER_TG, 'is_bot': False, 'chat_id': OWNER_TG, 'chat_type': 'private',
+         'message_id': '901', 'data': f'{limithold.CARD_RUN}{req.id}'}
+
+    async def run():
+        out = await limithold.tap(m, t)
+        await settle_tasks()
+        return out
+    assert asyncio.run(run())['result'] == 'run'
+    [event] = events(m, req.id)
+    assert fields_of(event)['choice'] == cardanswer.LIMIT_RUN and ran == [req.id]
+    assert (m.store.get_request(req.id).status or {}).get('limit_run_by_owner') is True

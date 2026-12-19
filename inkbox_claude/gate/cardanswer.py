@@ -9,15 +9,17 @@ are transport only.
 
 The loop, step by step, and the primitive each step sits on:
 
-* Transport (the press handlers: askcard._tap and the console's card buttons, and the Edit text after Edit). They
+* Transport (the press handlers: askcard._tap and the console's card buttons, the Edit text after Edit, the choice and
+  code buttons on a held request (followbuttons), and the usage-limit card and notice (limithold)). They
   check the press (his account, his own chat, the newest card, still showing what it showed), record it where it is
   recorded (the press of Send in send_presses, the tapped option on the request), and call `press`, which writes one
   inbox event of kind KIND and waits for its outcome to show on the card. They never carry anything out.
 * Inbox (gate/inbox.py). `press` writes the event to the durable inbox and wakes its worker at once (the inbox is
   woken, never polled). Every answer to one request has a lane of its own (`lane`, also the event's chat: the chat
-  he pressed in is in its origin), so it never waits behind a run of his conversation, two answers to one request
-  are taken one at a time, and an answer cut off by a restart is always taken again (its Decide step carries it out
-  once).
+  he pressed in is in its origin), so it never waits behind a run of his conversation, and two answers to one
+  request are taken one at a time. An event a restart cut off is taken again (see Exactly once for what that
+  carries out). Answer lanes are not taken until the restart recovery has run (gateway: open_answers after
+  recover_interrupted), so an early press cannot race it.
 * Decide (`on_event`, this file). Code only: no model is asked anything. The answer is known, so the Decide step
   checks the event against the request (the call is still the one he pressed for, the answer is not late, it was
   not already carried out) and hands it to exactly one executor.
@@ -43,17 +45,35 @@ The event (meta[FIELD]), as fields, never as rebuilt prose:
 * text: for an edit or an answer, his words.
 
 Exactly once. The event's key is the press itself (Telegram's id for the tap; a fresh key for each console click and
-each Edit text), so the same press delivered twice is one event. Before an answer is handed on, the event notes it
-(HANDED, kept on the event); the executors claim the request (pending -> approved -> running) before touching the
-outside world. Processing an event again (a retry, a restart between the event and the end of the call) finds the
-note: a request still pending was never decided and is decided now; an approved held call whose run never started
-(the restart fell between the claim and the run) is started now, under the same claim; anything else was carried
-out already and nothing more is done. A second press makes a second event, which finds the request answered and
-says so, as before. An event whose call does not match the request's held call any more is refused, and he is told.
+each Edit text). One press id is always one event: the same press delivered again records nothing (no second press
+of Send) and is answered from what became of the request; it is never carried out again, whatever its first event
+ended in. Before an answer is handed on, the event notes it (HANDED, kept on the event); the executors claim the
+request (pending -> approved -> running) before touching the outside world. Processing an event again (a retry, a
+restart between the event and the end of the call) finds the note:
+
+* the request is still pending: it was never decided, and is decided now;
+* an approved held call whose run never started (the restart fell between the claim and the run), with no schedule:
+  started now, once. A call whose carrying out claims the request itself (manager.call_claims_itself: a merge) is
+  handed over unclaimed; any other is claimed here first. A prepared write and an agent run are left to the
+  restart recovery, which carries them on itself (manager.recover_interrupted);
+* anything else: nothing more is done. In particular an answer to a paused run's question, the approval of a
+  paused send, a plain approve of a request with no held call, a request with a schedule, and the run of a request
+  held for the usage limit, each cut off after the request was claimed but before its run started, stay as they
+  were left ("approved", or for a schedule its own recovery), exactly as before this change.
+
+A second press makes a second event, which finds the request answered and says so, as before. An event whose call
+does not match the request's held call any more is refused, and he is told. An error inside the Decide step leaves
+the event failed (never taken again, so nothing is carried out twice); he is told, and the lane goes on with the next
+answer. A press whose outcome is not in within WAIT_S is answered "in progress"; the Decide step then settles the
+card and publishes the request's state itself.
 
 Late. An answer found unprocessed after a restart follows the rule for held work that waited: limithold.ALONE_SECONDS
 (held longer than this, even his own request waits for his tap). Older than that, nothing is carried out on its
-own: he is told, and the card is laid out again for a fresh press. A Skip is still taken (nothing goes out).
+own: he is told, the card is laid out again for a fresh press, and every unused press of Send for the held call is
+used up with it, so nothing recorded for that press can count later. A Skip or a Drop is still taken (nothing goes
+out). The age is counted from when the event was written, not from the press: the chat service does not date a
+press, and none is made up. So a press the chat service itself delivers late is carried out on delivery, as before
+this change.
 """
 from __future__ import annotations
 
@@ -61,6 +81,7 @@ import asyncio
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
@@ -73,10 +94,20 @@ FIELD = "answer"                # where the event's fields sit in its payload
 HANDED = "answer_handed"        # kept on the event once its answer was handed on (gate/store.note_inbox_decision)
 LANE_PREFIX = "answer:"
 WAIT_S = 25.0                   # how long a press handler waits to show the outcome on the card
-SURFACES = ("telegram card", "console")
+SURFACES = ("telegram card", "telegram choice", "console")
+# Buttons beyond a card's own options that carry out a held request's work, each its own answer: the usage-limit card's
+# Run and Drop on one request (gate/limithold.py), the notice's Run now and Drop (no one request: NOTICE), an agent's
+# run again on the main model (gate/agentmodel.py) and a code change tried again (gate/codework.py).
+LIMIT_RUN, LIMIT_DROP = "limit_run", "limit_drop"
+LIMIT_RELEASE, LIMIT_DROP_ALL = "limit_release", "limit_drop_all"
+AGENT_MODEL, CODE_RETRY = "agent_model", "code_retry"
+HELD_WORK = (LIMIT_RUN, LIMIT_DROP, AGENT_MODEL, CODE_RETRY)
+NOTICE = 0                      # the request id of an answer that is about every held request, not one
+NOTHING_GOES_OUT = ("no", LIMIT_DROP, LIMIT_DROP_ALL)   # taken even when late: nothing goes out
 
 CHANGED = "That changed after your press. Nothing was done."
 LATE = "Your answer came back after a restart, too late to carry out on its own. Nothing was done."
+FAILED = "That could not be done just now. Nothing more will be done for that press."
 NOT_REMEMBERED = "This one is asked every time. Nothing was remembered."
 
 # Outcomes waited for by the press that wrote them, by the event's key. In-process only: after a restart nobody
@@ -122,6 +153,11 @@ def fields(req: Any, *, choice: str, option: str, origin: Dict[str, Any], text: 
     return out
 
 
+def notice_fields(choice: str, *, origin: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of an answer about every held request (the usage-limit notice's Run now / Drop)."""
+    return fields(SimpleNamespace(id=NOTICE, status={}), choice=choice, option=choice, origin=origin)
+
+
 def _key(ev: Dict[str, Any]) -> str:
     origin = ev.get("origin") or {}
     press = str(origin.get("press_id") or "").strip() or f"{time.time_ns()}"
@@ -162,10 +198,11 @@ def _inbox(manager: Any) -> Any:
 
 async def press(manager: Any, ev: Dict[str, Any], *, session: Any = None) -> Dict[str, Any]:
     """Write one answer event to the durable inbox, wake it, and wait for its outcome (what the card then shows).
-    {"duplicate": True} when this very press was already written. Carries nothing out itself."""
+    One press id is always one event: the same press delivered again is answered from that event and never carried
+    out again. {"queued": True} when the outcome is not in within WAIT_S (the Decide step then settles the card
+    itself). Carries nothing out itself."""
     origin = dict(ev.get("origin") or {})
-    origin["press_id"] = _press_id(manager, str(origin.get("surface") or ""),
-                                   str(origin.get("press_id") or "").strip() or f"{time.time_ns()}", ev["request_id"])
+    origin["press_id"] = str(origin.get("press_id") or "").strip() or f"{time.time_ns()}"
     ev = {**ev, "origin": origin, "turn": _turn()}
     key = _key(ev)
     if session is not None:
@@ -178,40 +215,50 @@ async def press(manager: Any, ev: Dict[str, Any], *, session: Any = None) -> Dic
     try:
         inbox = _inbox(manager)
         if inbox is not None:
-            if inbox.submit(lane(ev["request_id"]), SOURCE, key, KIND, body, meta, kind=KIND) == "duplicate":
+            try:
+                got = inbox.submit(lane(ev["request_id"]), SOURCE, key, KIND, body, meta, kind=KIND)
+            except Exception as exc:  # noqa: BLE001 - the inbox could not take it: taken here, once, or not at all
+                logger.warning("[answer] #%s the inbox could not take the answer (%s); taking it here",
+                               ev["request_id"], type(exc).__name__)
+                return await _after_failed_start(manager, chat, key, body, meta)
+            if got == "duplicate":
                 return _again_pressed(manager, ev)
             try:
                 return await asyncio.wait_for(asyncio.shield(waiter), WAIT_S)
             except asyncio.TimeoutError:
-                logger.warning("[answer] #%s the answer is still being carried out; the card shows it when it is done",
+                logger.warning("[answer] #%s the answer is still being carried out; its Decide step settles the card",
                                ev["request_id"])
-                return {"queued": True}
+                return {"queued": True, "ok": True, "in_progress": True, "state": "in progress", "error": ""}
         return await _here(manager, chat, key, body, meta)
     finally:
         _WAITERS.pop(key, None)
         _SESSIONS.pop(key, None)
 
 
-def _press_id(manager: Any, surface: str, press_id: str, rid: Any) -> str:
-    """The press's own id, made distinct when an event with it was already taken and left the request open (the
-    same button pressed again after it carried nothing out, as a Draft that failed): that is a new answer. The same
-    press while its event is still waiting, or once it settled the request, stays one event."""
+def written(manager: Any, surface: str, press_id: Any) -> bool:
+    """Whether this press already has its event (the chat service delivered the same press again): the handler
+    then records nothing for it, not even a press of Send."""
     finder = getattr(getattr(manager, "store", None), "inbox_event_by_key", None)
-    if not callable(finder):
-        return press_id
-    candidate, n = press_id, 1
-    while True:
-        try:
-            prior = finder(SOURCE, f"{surface}:{candidate}")
-        except Exception:  # noqa: BLE001
-            return candidate
-        if not prior or prior.get("status") not in ("done", "failed"):
-            return candidate
-        req = manager.store.get_request(int(rid))
-        if req is None or req.state != "pending":
-            return candidate
-        n += 1
-        candidate = f"{press_id}#{n}"
+    if not callable(finder) or not str(press_id or "").strip():
+        return False
+    try:
+        return finder(SOURCE, f"{surface}:{str(press_id).strip()}") is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _after_failed_start(manager: Any, chat: str, key: str, body: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    """The inbox's worker could not start. The event it wrote and marked failed is put back and taken here, once
+    (its claim decides); an event never written is written and taken here; one still pending stays the inbox's."""
+    store = manager.store
+    ev = meta[FIELD]
+    prior = store.inbox_event_by_key(SOURCE, key) if hasattr(store, "inbox_event_by_key") else None
+    if prior is None:
+        return await _here(manager, chat, key, body, meta)
+    if prior.get("status") == "failed" and store.requeue_failed_inbox_event(SOURCE, key) is not None:
+        return await _take_written(manager, int(prior["id"]), ev)
+    return _again_pressed(manager, ev) if prior.get("status") in ("done", "running") else {
+        "queued": True, "ok": True, "in_progress": True, "state": "in progress", "error": ""}
 
 
 def _again_pressed(manager: Any, ev: Dict[str, Any]) -> Dict[str, Any]:
@@ -234,15 +281,21 @@ async def _here(manager: Any, chat: str, key: str, body: str, meta: Dict[str, An
                                       "chat_id": chat, "created_at": time.time(), "meta_json": json.dumps(meta)})
     event_id = store.insert_inbox_event(lane(ev["request_id"]), SOURCE, key, KIND, body, meta, kind=KIND,
                                         lane=lane(ev["request_id"]))
-    if event_id is None or not store.claim_inbox_event(event_id):
+    if event_id is None:
         return _again_pressed(manager, ev)
-    event = store.inbox_event(event_id) or {"id": event_id, "kind": KIND, "source": SOURCE, "source_event_id": key,
-                                            "chat_id": chat, "created_at": time.time(), "meta_json": json.dumps(meta)}
+    return await _take_written(manager, event_id, ev)
+
+
+async def _take_written(manager: Any, event_id: int, ev: Dict[str, Any]) -> Dict[str, Any]:
+    """Claim one written event and take it here, as the inbox's worker does: the claim makes it once."""
+    store = manager.store
+    if not store.claim_inbox_event(event_id):
+        return _again_pressed(manager, ev)
     try:
-        out = await take(manager, event)
-    except Exception as exc:
+        out = await take(manager, store.inbox_event(event_id))
+    except Exception as exc:  # noqa: BLE001 - recorded failed, never taken again; he is answered
         store.finish_inbox_event(event_id, "failed", str(exc))
-        raise
+        return {"ok": False, "state": "", "line": "", "error": FAILED}
     store.finish_inbox_event(event_id, "done")
     return out
 
@@ -255,25 +308,84 @@ async def on_event(manager: Any, event: Dict[str, Any]) -> None:
 
 
 async def take(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
-    """The Decide step of one answer event; its outcome to the press waiting for it, or, with none, to him."""
+    """The Decide step of one answer event; its outcome to the press waiting for it. With nobody waiting (a restart,
+    or a press that stopped waiting after WAIT_S), the Decide step shows the outcome itself: the card's settled line,
+    what he has to be told, and the console's state."""
     key = str(event.get("source_event_id") or "")
     try:
         out = await _step(manager, event)
-    except Exception as exc:
+    except Exception:
         waiter = _WAITERS.get(key)
         if waiter is not None and not waiter.done():
-            waiter.set_result({"ok": False, "state": "", "error": "That could not be done just now."})
+            waiter.set_result({"ok": False, "state": "", "line": "", "error": FAILED})
+        else:
+            await _tell(manager, FAILED)
         raise
     waiter = _WAITERS.get(key)
     if waiter is not None and not waiter.done():
         waiter.set_result(out)
-    elif out.get("tell"):
-        # Nobody waits for it (a restart came between the press and now): what it says goes to him.
-        try:
-            await manager.send_to_approver(str(out["tell"]))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[answer] what an answer found could not be sent (%s)", type(exc).__name__)
+    else:
+        await _unwaited(manager, event, out)
     return out
+
+
+async def _tell(manager: Any, line: str) -> None:
+    try:
+        await manager.send_to_approver(str(line))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[answer] what an answer found could not be sent (%s)", type(exc).__name__)
+
+
+async def _unwaited(manager: Any, event: Dict[str, Any], out: Dict[str, Any]) -> None:
+    """Nobody waits for this outcome: the card shows it (unless what was carried out already settled it), he is told
+    what he has to know, and the console hears the request's state."""
+    ev = _meta(event).get(FIELD) or {}
+    rid = int(ev.get("request_id") or 0)
+    if out.get("tell"):
+        await _tell(manager, out["tell"])
+    req = manager.store.get_request(rid) if rid else None
+    if req is None:
+        return
+    since = float(event.get("created_at") or 0)
+    settled = float((getattr(manager, "_cards_settled", None) or {}).get(rid, 0))
+    line = _outcome_line(req, ev, out) if out.get("ok") and settled < since else ""
+    if line:
+        try:
+            from . import askcard
+            await askcard.settle(manager, rid, line)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[answer] #%s the card could not show its outcome: %s", rid, type(exc).__name__)
+    elif not out.get("ok") and out.get("error") and not (out.get("tell") or out.get("replayed")):
+        await _tell(manager, out["error"])
+    try:
+        from ..console import events
+        events.publish("request.state_changed", {"id": rid, "state": req.state, "decision": ev.get("choice")})
+    except Exception:  # noqa: BLE001
+        logger.debug("[answer] no console hint", exc_info=True)
+
+
+def _outcome_line(req: Any, ev: Dict[str, Any], out: Dict[str, Any]) -> str:
+    """What the card says after this answer, as the press handler would have said it."""
+    choice = str(ev.get("choice") or "")
+    if choice in HELD_WORK:
+        return ""                                   # not an ask card: its own card is laid out by its work
+    if choice == "draft":
+        from . import referent
+        return referent.DRAFTED_LINE if req.state == "drafted" else ""
+    if choice == "answer":
+        return str(ev.get("text") or "")
+    if choice == "edit":
+        return ""                                   # the revised card follows
+    if choice == "always":
+        remembered = out.get("remembered") or {}
+        return str(out.get("line") or ("Always allowed: " + str(remembered.get("label") or "") if remembered else ""))
+    if choice == "no":
+        from . import draftcopy
+        return draftcopy.skip_line(req) or "Skipped. Nothing was done."
+    if ev.get("card") == "ready":
+        from . import readycard
+        return readycard.done_line(req)
+    return "Started."
 
 
 def _meta(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -301,6 +413,8 @@ async def _step(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
     ev = meta.get(FIELD) or {}
     rid = int(ev.get("request_id") or 0)
     req = manager.store.get_request(rid) if rid else None
+    if rid == NOTICE and ev.get("choice") in (LIMIT_RELEASE, LIMIT_DROP_ALL):
+        return await _notice(manager, ev, event, meta)
     if req is None:
         return {"ok": False, "state": "", "line": "", "error": "This ask no longer exists."}
     turn = ev.get("turn") or None
@@ -325,7 +439,7 @@ def _late_for(event: Dict[str, Any]) -> bool:
 async def _first(manager: Any, req: Any, ev: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
     """An answer not handed on yet: checked against the request, noted on the event, handed to its executor."""
     rid = int(req.id)
-    if _late_for(event) and ev.get("choice") != "no":
+    if _late_for(event) and ev.get("choice") not in NOTHING_GOES_OUT:
         return await _late(manager, req)
     shown = ev.get("call") or {}
     if shown.get("fingerprint") and call_of(req).get("fingerprint") != shown["fingerprint"]:
@@ -340,19 +454,21 @@ async def _first(manager: Any, req: Any, ev: Dict[str, Any], event: Dict[str, An
 async def _again(manager: Any, req: Any, ev: Dict[str, Any], event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """This event's answer was handed on before (a restart, a retry). Carried out once: only what never started is
     started now. None: the request was never decided (cut off before its claim), so it is decided now."""
+    from .manager import call_claims_itself
     rid = int(req.id)
     live = rid in _live(manager)
-    if req.state == "pending" and not live:
+    if req.state == "pending" and not live and ev.get("choice") not in HELD_WORK:
         return None
     confirm = (req.status or {}).get("confirm") or {}
     if (req.state == "approved" and confirm.get("tool") and not live and ev.get("choice") in ("yes", "always")
-            and not _owns_recovery(confirm)):
-        # Claimed (pending -> approved), then cut off before its run began: started now, under the same claim.
+            and not req.schedule_id and not _owns_recovery(confirm)):
+        # Claimed (pending -> approved), then cut off before its run began: started now. A call whose carrying out
+        # claims the request itself (a merge) is handed over unclaimed; any other is claimed here first.
         if _late_for(event):
             manager.store.set_state(rid, "pending")
             return await _late(manager, manager.store.get_request(rid) or req)
-        if not manager.store.begin_prepared_call(rid):
-            return {"ok": False, "state": req.state, "line": "", "error": manager.already_text(req)}
+        if not call_claims_itself(confirm) and not manager.store.begin_prepared_call(rid):
+            return {"ok": False, "state": req.state, "line": "", "error": manager.already_text(req), "replayed": True}
         _live(manager).add(rid)
         logger.info("[answer] #%s its approved call never started (a restart); starting it once", rid)
         _spawn(manager, manager.perform_confirmed(manager.store.get_request(rid) or req), rid)
@@ -360,9 +476,25 @@ async def _again(manager: Any, req: Any, ev: Dict[str, Any], event: Dict[str, An
     return {"ok": False, "state": req.state, "line": "", "error": manager.already_text(req), "replayed": True}
 
 
+async def _notice(manager: Any, ev: Dict[str, Any], event: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Run now / Drop on the usage-limit notice: the held requests released as the lift does (limithold.release,
+    which runs alone only those that may and puts the rest on a card), or dropped. Once per event; not when late."""
+    from . import limithold
+    if meta.get(HANDED):
+        return {"ok": False, "state": "", "line": "", "error": "", "replayed": True}
+    if ev.get("choice") == LIMIT_RELEASE and _late_for(event):
+        return {"ok": False, "state": "", "line": "", "error": LATE, "tell": LATE, "late": True}
+    if event.get("id"):
+        manager.store.note_inbox_decision([int(event["id"])], HANDED, {"at": time.time()})
+    if ev.get("choice") == LIMIT_RELEASE:
+        _spawn(manager, limithold.release(manager, force=True), NOTICE)
+        return {"ok": True, "state": "", "line": "", "error": ""}
+    return {"ok": True, "state": "", "line": "", "error": "", "dropped": int(limithold.drop(manager) or 0)}
+
+
 def _owns_recovery(confirm: Dict[str, Any]) -> bool:
     """Held calls whose approved-but-not-started state the restart recovery itself carries on
-    (manager.recover_interrupted: a prepared write, an agent)."""
+    (manager.recover_interrupted: a prepared write, an agent run)."""
     return bool(confirm.get("prepared")) or confirm.get("tool") == "mcp__host__start_agent"
 
 
@@ -378,7 +510,25 @@ async def _late(manager: Any, req: Any) -> Dict[str, Any]:
             await askcard.rerender(manager, int(req.id))
         except Exception as exc:  # noqa: BLE001 - he is told either way
             logger.warning("[answer] #%s the card could not be laid out again: %s", req.id, type(exc).__name__)
+    _use_up_presses(manager, req)
     return {"ok": False, "state": req.state, "line": "", "error": LATE, "tell": LATE, "late": True}
+
+
+def _use_up_presses(manager: Any, req: Any) -> None:
+    """A late answer is used up: every unused press of Send for the request's held call goes with it, so nothing
+    recorded for that press can count later."""
+    from . import sendpress
+    held = sendpress.held_call(req)
+    use = getattr(manager.store, "use_send_press", None)
+    if not held or not callable(use):
+        return
+    fingerprint = sendpress.fingerprint(held[0], held[1])
+    for _ in range(50):
+        try:
+            if use(int(req.id), fingerprint, by="late answer", max_age_s=sendpress.MAX_AGE_S) is None:
+                return
+        except Exception:  # noqa: BLE001
+            return
 
 
 def _spawn(manager: Any, coro: Any, rid: int) -> None:
@@ -404,6 +554,8 @@ async def _carry(manager: Any, req: Any, ev: Dict[str, Any], key: str = "") -> D
     by = str(origin.get("by") or _OWNER_FIRST)
     text = str(ev.get("text") or "")
     rid = int(req.id)
+    if choice in HELD_WORK:
+        return await _held_work(manager, req, choice)
     if choice == "draft":
         return await _draft(manager, req)
     if choice == "edit":
@@ -425,6 +577,34 @@ async def _carry(manager: Any, req: Any, ev: Dict[str, Any], key: str = "") -> D
         return await suggestions.decide(manager, rid, choice, **({"write": write} if write in writekinds.SOFT +
                                                                  ("open_pr",) else {}))
     return await manager.decide_request(rid, choice, actor=by, source=surface, note=text)
+
+
+async def _held_work(manager: Any, req: Any, choice: str) -> Dict[str, Any]:
+    """Run or Drop on a request held for the usage limit (limithold: marked, then its run started; or dropped); an
+    agent's work again on the main model (agentmodel.rerun_on_default); a code change tried again (codework.retry)."""
+    rid = int(req.id)
+    done = False
+    if choice == LIMIT_RUN:
+        from . import limithold
+        if limithold.is_held(req):
+            # Marked before it starts, so the card shows it at once; the run itself goes on in the background.
+            st = dict(req.status or {})
+            st["limit_run_by_owner"] = True
+            st.pop(limithold.CARD_KEY, None)
+            manager.store.set_state(rid, "pending", status=st)
+            _spawn(manager, limithold.run_one(manager, rid), rid)
+            done = True
+    elif choice == LIMIT_DROP:
+        from . import limithold
+        done = bool(limithold.drop_one(manager, rid))
+    elif choice == AGENT_MODEL:
+        from . import agentmodel
+        done = bool(await agentmodel.rerun_on_default(manager, req))
+    else:
+        from . import codework
+        done = bool(codework.retry(manager, req))
+    fresh = manager.store.get_request(rid) or req
+    return {"ok": done, "state": fresh.state, "line": "", "error": "" if done else "This action is no longer available."}
 
 
 async def _draft(manager: Any, req: Any) -> Dict[str, Any]:

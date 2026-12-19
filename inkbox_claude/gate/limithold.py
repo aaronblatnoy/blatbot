@@ -595,30 +595,29 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         except ValueError:
             await say()
             return {"result": "refused"}
-        import asyncio
-        if data.startswith(CARD_RUN):
-            fresh = manager.store.get_request(rid)
-            result = "run" if fresh is not None and is_held(fresh) else "gone"
-            if result == "run":
-                # Marked before it starts, so the card shows ▶ at once; the run itself goes on in the background.
-                st = dict(fresh.status or {})
-                st["limit_run_by_owner"] = True
-                st.pop(CARD_KEY, None)
-                manager.store.set_state(fresh.id, "pending", status=st)
-                asyncio.create_task(run_one(manager, rid), name=f"limit-run-{rid}")
-        else:
-            result = "dropped" if drop_one(manager, rid) else "gone"
+        # His Run or Drop on one held request, as that request's answer event (gate/cardanswer.py): its Decide step
+        # marks it and starts it, or drops it.
+        fresh = manager.store.get_request(rid)
+        result = "gone"
+        if fresh is not None:
+            from . import cardanswer
+            choice = cardanswer.LIMIT_RUN if data.startswith(CARD_RUN) else cardanswer.LIMIT_DROP
+            out = await cardanswer.press(manager, cardanswer.fields(fresh, choice=choice, option=choice,
+                                                                    origin=_origin(t)))
+            result = ("run" if choice == cardanswer.LIMIT_RUN else "dropped") if out.get("ok") else "gone"
         await _refresh_card(manager, row, chat_id=t["chat_id"], message_id=t["message_id"], force=True)
         await say("" if result != "gone" else "Already decided.")
         return {"result": result}
     running = data == RUN_DATA
+    # Run now / Drop on the notice: an answer event of its own (gate/cardanswer.py), whose Decide step releases the
+    # held requests as the lift does, or drops them.
+    from . import cardanswer
+    out = await cardanswer.press(manager, cardanswer.notice_fields(
+        cardanswer.LIMIT_RELEASE if running else cardanswer.LIMIT_DROP_ALL, origin=_origin(t)))
     if running:
-        import asyncio
-        asyncio.create_task(release(manager, force=True), name="limit-release")
         line = "Running them."
     else:
-        n = drop(manager)
-        line = "Dropped." if n else "Nothing was held."
+        line = "Dropped." if int(out.get("dropped") or 0) else "Nothing was held."
         await refresh_cards(manager)
     # The notice says what happened and loses its buttons, here and in its stored copy; an older notice
     # of an earlier window goes the same way.
@@ -627,6 +626,12 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     await stalebuttons.settle_limit_notices(manager)
     await say()
     return {"result": "run" if running else "dropped"}
+
+
+def _origin(t: Dict[str, Any]) -> Dict[str, Any]:
+    from inkbox_claude.instance import OWNER_FIRST
+    return {"surface": "telegram card", "chat": f"tg:{t.get('chat_id')}", "message": str(t.get("message_id") or ""),
+            "by": OWNER_FIRST, "account": str(t.get("from_id") or ""), "press_id": str(t.get("id") or "")}
 
 
 def fresh_prompt(prompt: str, original: str = "") -> str:
