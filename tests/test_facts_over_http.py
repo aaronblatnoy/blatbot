@@ -277,4 +277,21 @@ def test_the_pass_the_writers_and_the_console_views_start_no_process(confirming,
     assert _readers(view)["f-new"] == ("chat", (w.ann_person["id"],))
     seen = brainperm.view_as(w.store, {"kind": "person", "id": w.ann_person["id"], "q": ""})
     assert {f["id"] for f in seen["facts"]} == {"f-new", "f-mixed"}
+    # Opening an episode by its name (a mail) and by its id, and listing what was learned from it: the episode and
+    # its id come from the memory service. The facts learned from an episode are the graph store's MENTIONS links
+    # (memgraph.episode_facts, stood in for here): the memory service has no route that lists them.
+    from inkbox_claude.gate import episodes as E
+    mail = "gmail-0123456789abcdef-m1"
+    w.posted[mail] = [(_iso(at), graphmem.SHARED_GROUP)]
+    asked = []
+    monkeypatch.setattr(memgraph, "episode_facts", lambda uuid, limit=40: asked.append(uuid) or [])
+    ep = E.get(w.store, mail)
+    assert ep is not None and ep["id"] == f"g-held-{mail}-0"
+    assert E.facts_of(ep) == [] and asked == [f"held-{mail}-0"]
+    assert E.facts_of({"id": f"m-{w.n}", "graph": mail, "kind": "mail"}) == [] and asked[-1] == f"held-{mail}-0"
+    assert E.get(w.store, "g-item-new-0002")["id"] == f"m-{w.n}"
+    # The service not answering: the mail does not open, and nothing is read any other way.
+    w.names_mode = "error"
+    assert E.get(w.store, mail) is None and E.facts_of({"id": "m-1", "graph": mail, "kind": "mail"}) == []
+    assert len(asked) == 2
     assert started == []

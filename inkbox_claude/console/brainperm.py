@@ -363,10 +363,9 @@ def override_of(kind: str, ref: str) -> Any:
 
 
 def _fact_episodes(fact_id: str) -> List[str]:
-    from . import memgraph
-    if not memgraph.available():
-        raise RuntimeError("the graph is not reachable")
-    return memgraph.fact_episode_names(fact_id)
+    """The names of one fact's episodes from the memory service (GET /entity-edge/<id>); raises when it does not
+    answer (then nobody may be named in an override)."""
+    return graphmem.fact_episodes(fact_id)
 
 
 def _rule_of(store: Any, kind: str, payload: Dict[str, Any], ref: str) -> tuple:
@@ -432,13 +431,21 @@ def forget(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _fact_texts(ids: List[str]) -> Dict[str, str]:
+    """Some facts' words by id, from the memory service (POST /entity-edges/by-uuid), cleaned as the graph views
+    clean them; {} when it does not answer (a change still lists without its words)."""
+    from ..gate import memorigin
     from . import memgraph
-    if not ids or not memgraph.available():
+    if not ids:
         return {}
     try:
-        return memgraph.fact_texts(ids)
-    except Exception:  # noqa: BLE001 - a change still lists without its words
+        got, _how = memorigin.read_facts([str(i) for i in ids][:200])
+    except Exception:  # noqa: BLE001
         return {}
+    out: Dict[str, str] = {}
+    for fid, f in got.items():
+        text, hidden = memgraph.clean_fact(f.get("fact"))
+        out[fid] = text if not hidden else memgraph.WITHHELD
+    return out
 
 
 def changes(store: Any, query: Dict[str, str]) -> Dict[str, Any]:

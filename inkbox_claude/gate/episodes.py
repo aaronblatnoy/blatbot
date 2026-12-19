@@ -633,6 +633,15 @@ def _open_item_by_name(store: Any, name: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def graph_rows(value: str, *, by_name: bool = False) -> List[Dict[str, Any]]:
+    """The memory service's episodes with this id (or, by_name, this name: a mail's or a day transcript's, which one
+    episode holds), over HTTP (memorigin.episodes_by_uuid / episodes_by_name). [] when there is none or the service
+    did not answer; never read any other way."""
+    from . import memorigin
+    rows, _how = (memorigin.episodes_by_name([value]) if by_name else memorigin.episodes_by_uuid([value]))
+    return rows
+
+
 def memorigin_read(uuid: str) -> Tuple[List[Dict[str, Any]], str]:
     """The chat-message item with this id from the memory service over HTTP, and how it answered (memorigin.read_items).
     Another kind of episode (a mail, a day transcript) is not an item: the graph store's own read opens it."""
@@ -1161,14 +1170,9 @@ def by_meaning(store: Any, q: str, *, groups: Any = None, limit: int = 20) -> Li
 
 
 def fact_episode_names(fact_id: str) -> List[str]:
-    """The names of the episodes one fact was learned from: the graph store's own links when the console can read
-    them, else the memory service's (graphmem.fact_episodes). [] when neither answers."""
+    """The names of the episodes one fact was learned from: the memory service's (graphmem.fact_episodes, GET
+    /entity-edge/<id>, over HTTP). [] when it does not answer."""
     fid = str(fact_id or "")[:80]
-    try:
-        if graph_ready():
-            return _graph().fact_episode_names(fid)
-    except Exception as exc:  # noqa: BLE001
-        logger.info("[episodes] fact episodes unavailable from the graph store: %s", type(exc).__name__)
     try:
         return graphmem.fact_episodes(fid)
     except Exception as exc:  # noqa: BLE001
@@ -1222,14 +1226,11 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         row = store.get_text(int(value)) if _texts_on(store) else None
         if row:
             ep = from_text(row, _text_shares(store, value) if groups is None else None)
-    elif kind == "graph" and (found := memorigin_read(value))[0]:
-        # A chat-message item, read from the memory service over HTTP by its own id and opened by its identity.
-        ep = _open_item(store, found[0][0])
-    elif kind == "graph" and found[1] == "failed":
-        ep = None           # the service did not answer: nothing is read any other way (no process is started)
-    elif kind in ("graph", "name") and graph_ready():
-        mg = _graph()
-        rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
+    elif kind in ("graph", "name"):
+        # Any episode, read from the memory service over HTTP: by its own id, or (a mail, a day's transcript) by its
+        # name. A chat-message item is opened by its identity. The service not answering: it does not open, and
+        # nothing is read any other way (no process is started).
+        rows = graph_rows(value, by_name=kind == "name")
         if rows:
             from . import memorigin
             ep = (_open_item(store, rows[0]) if memorigin.is_item(rows[0].get("name"))
@@ -1274,14 +1275,18 @@ def conversation(store: Any, ep: Dict[str, Any], n: int = 3, *, groups: Any = No
 
 
 def facts_of(ep: Dict[str, Any], limit: int = 40) -> List[Dict[str, Any]]:
-    """What the brain learned from one episode: each fact, and the two things it links (graph node ids)."""
+    """What the brain learned from one episode: each fact, and the two things it links (graph node ids). The episode's
+    own id comes from what it was opened by, else from the memory service over HTTP (POST /episodes/by-name); the
+    service not answering: no facts, and the graph store is not asked for the id. The facts themselves are the graph
+    store's MENTIONS links (memgraph.episode_facts): the memory service has no route that lists an episode's facts."""
     if not graph_ready():
         return []
     try:
         mg = _graph()
         uuid = str(ep.get("_item") or "") or (ep["id"][2:] if ep["id"].startswith("g-") else "")
         if not uuid:
-            rows = mg.episodes_by_names([ep["graph"]])
+            from . import memorigin
+            rows, _how = memorigin.episodes_by_name([ep["graph"]])
             if ep.get("kind") == "message":
                 # A stored row's own item: the one confirmed to this row, never another item that shares its name.
                 from . import memorigin

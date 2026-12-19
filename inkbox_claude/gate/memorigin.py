@@ -247,11 +247,12 @@ def _facts_call(ids: List[str], timeout: float) -> List[Dict[str, Any]]:
     return [f for f in facts if isinstance(f, dict)]
 
 
-def fact_sources(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[Dict[str, List[Dict[str, Any]]], str]:
-    """(fact id -> the `sources` the memory service gives that fact, how it answered): one POST /entity-edges/by-uuid
-    per FACTS_BY_UUID ids, all of them inside `timeout` (SOURCES_TIMEOUT when not given). "answered" (an unknown id is
-    simply not in the answer), "unconfigured" or "failed" (slow, no route, an error: then what the calls before it
-    answered is kept, and nothing is read any other way). Never starts a process."""
+def read_facts(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[Dict[str, Dict[str, Any]], str]:
+    """(fact id -> the fact as the memory service keeps it, with its `episodes` and `sources`, how it answered): one
+    POST /entity-edges/by-uuid per FACTS_BY_UUID ids, all of them inside `timeout` (SOURCES_TIMEOUT when not given).
+    Only this graph's facts. "answered" (an unknown id is simply not in the answer), "unconfigured" or "failed" (slow,
+    no route, an error: then what the calls before it answered is kept, and nothing is read any other way). Never
+    starts a process."""
     from . import graphmem
     want = [str(i) for i in dict.fromkeys(ids or []) if i]
     if not want:
@@ -260,7 +261,7 @@ def fact_sources(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[D
         return {}, "unconfigured"
     budget = SOURCES_TIMEOUT if timeout is None else max(0.0, float(timeout))
     start = time.monotonic()
-    out: Dict[str, List[Dict[str, Any]]] = {}
+    out: Dict[str, Dict[str, Any]] = {}
     for i in range(0, len(want), FACTS_BY_UUID):
         chunk = want[i:i + FACTS_BY_UUID]
         left = budget - (time.monotonic() - start)
@@ -273,9 +274,16 @@ def fact_sources(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[D
             return out, "failed"
         for f in got:
             fid = str(f.get("uuid") or "")
-            if fid in chunk and f.get("group_id") in (None, graphmem.SHARED_GROUP) and isinstance(f.get("sources"), list):
-                out[fid] = [x for x in f["sources"] if isinstance(x, dict)]
+            if fid in chunk and f.get("group_id") in (None, graphmem.SHARED_GROUP):
+                out[fid] = f
     return out, "answered"
+
+
+def fact_sources(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[Dict[str, List[Dict[str, Any]]], str]:
+    """(fact id -> the `sources` the memory service gives that fact, how it answered), from read_facts."""
+    got, how = read_facts(ids, timeout)
+    return {fid: [x for x in f["sources"] if isinstance(x, dict)] for fid, f in got.items()
+            if isinstance(f.get("sources"), list)}, how
 
 
 def needs_sources(fact: Dict[str, Any]) -> bool:
@@ -299,6 +307,33 @@ def with_sources(facts: Sequence[Dict[str, Any]], timeout: Optional[float] = Non
             named = {str(n) for n in f.get("episodes") or []}
             f["sources"] = [x for x in src if str(x.get("episode") or "") in named]
     return facts, how
+
+
+# ---- any episode by its id or its name (gate/episodes.py opens one; graphmem.confirm_pending confirms one) -------------
+def _row(e: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": str(e.get("uuid") or ""), "name": str(e.get("name") or ""), "content": e.get("content"),
+            "descr": e.get("source_description"), "at": e.get("valid_at")}
+
+
+def episodes_by_uuid(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """(this graph's episodes of any kind with these ids, as {id, name, content, descr, at} rows, how the service
+    answered): one POST /episodes/by-uuid for at most BY_UUID ids. "answered", "unconfigured" or "failed" (slow, the
+    route absent, an error: nothing is read any other way). Never starts a process. A chat-message item among them
+    is still opened only through its confirmed identity (gate/episodes.py)."""
+    from . import graphmem
+    want = [str(i)[:80] for i in dict.fromkeys(ids or []) if i][:BY_UUID]
+    if not want:
+        return [], "answered"
+    if _fetch_fn is None and not _service_configured():
+        return [], "unconfigured"
+    budget = DEFAULT_TIMEOUT if timeout is None else max(0.0, float(timeout))
+    try:
+        got = _executor().submit(_fetch_fn or _service_fetch, want, budget).result(timeout=budget)
+    except Exception as exc:  # noqa: BLE001 - slow, absent or failing: nothing
+        _log("episode read", exc)
+        return [], "failed"
+    return [_row(e) for e in got if str(e.get("uuid") or "") in want and str(e.get("name") or "")
+            and e.get("group_id") in (None, graphmem.SHARED_GROUP)], "answered"
 
 
 # ---- episodes by name (the write-confirmation pass, graphmem.confirm_pending) ----------------------------------------
@@ -328,10 +363,8 @@ def episodes_by_name(names: Iterable[str], timeout: Optional[float] = None) -> T
     except Exception as exc:  # noqa: BLE001 - slow, absent (404, 405) or failing: nothing
         _log("episodes by name", exc)
         return [], "failed"
-    return [{"id": str(e.get("uuid") or ""), "name": str(e["name"]), "content": e.get("content"),
-             "descr": e.get("source_description"), "at": e.get("valid_at")}
-            for e in got if str(e.get("name") or "") in want and e.get("group_id") in (None, graphmem.SHARED_GROUP)], \
-        "answered"
+    return [_row(e) for e in got if str(e.get("name") or "") in want
+            and e.get("group_id") in (None, graphmem.SHARED_GROUP)], "answered"
 
 
 def _executor() -> concurrent.futures.ThreadPoolExecutor:

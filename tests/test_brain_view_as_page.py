@@ -236,10 +236,14 @@ def test_the_episode_panel_shows_only_what_the_reader_may_read_of_what_was_learn
     learned = [{"id": "fa", "rel": "REL", "fact": "x", "valid": "", "invalid": "", "nodes": []},
                {"id": "fb", "rel": "REL", "fact": "y", "valid": "", "invalid": "", "nodes": []}]
     monkeypatch.setattr(E, "facts_of", lambda ep, limit=40: [dict(f) for f in learned])
+    # The learned facts are cut by the rule as the memory service keeps them (POST /entity-edges/by-uuid,
+    # tests/fake_memory_service.py), no longer as the graph store's memgraph.facts_by_ids gave them.
+    from tests.fake_memory_service import serve
+    serve(monkeypatch, {}, {f["uuid"]: {k: v for k, v in f.items() if not k.startswith("_")} for f in graph.facts})
     s = world.store
     assert [f["id"] for f in brain.episode(s, ref(world, "ann1"), _as(*readers["ann"]))["episode"]["facts"]] == ["fa"]
     assert [f["id"] for f in brain.episode(s, ref(world, "ann1"))["episode"]["facts"]] == ["fa", "fb"]
-    monkeypatch.setattr(memgraph, "facts_by_ids", lambda fids: 1 / 0)
+    monkeypatch.setattr(graphmem, "_post", lambda *a: 1 / 0)          # the service failing: none of them
     assert brain.episode(s, ref(world, "ann1"), _as(*readers["ann"]))["episode"]["facts"] == []
 
 

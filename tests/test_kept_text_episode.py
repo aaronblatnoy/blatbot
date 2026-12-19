@@ -196,11 +196,13 @@ def test_memory_search_and_by_meaning_lead_a_holder_to_the_episode_and_nobody_el
 
 
 def test_of_fact_and_facts_of_use_the_graph_name(world, monkeypatch):
+    # A fact's episodes and the episode's own id come from the memory service over HTTP
+    # (tests/fake_memory_service.py); what was learned from it is still the graph store's MENTIONS links.
+    from tests.fake_memory_service import serve
+    service = serve(monkeypatch, {"ep-uuid-1": {"id": "ep-uuid-1", "name": world.name, "content": "", "at": None}},
+                    {"f1": {"episodes": [world.name]}})
     seen = {}
-    graph = SimpleNamespace(
-        fact_episode_names=lambda fid: [world.name],
-        episodes_by_names=lambda names: seen.setdefault("names", names) and [{"id": "ep-uuid-1"}],
-        episode_facts=lambda uuid, limit: [{"id": "f1", "fact": "learned", "uuid_seen": uuid}])
+    graph = SimpleNamespace(episode_facts=lambda uuid, limit: [{"id": "f1", "fact": "learned", "uuid_seen": uuid}])
     monkeypatch.setattr(E, "graph_ready", lambda: True)
     monkeypatch.setattr(E, "_graph", lambda: graph)
     assert [e["id"] for e in E.of_fact(world.store, "f1")] == [world.ref]
@@ -208,6 +210,7 @@ def test_of_fact_and_facts_of_use_the_graph_name(world, monkeypatch):
     share(world)
     assert [e["id"] for e in E.of_fact(world.store, "f1", groups=groups(world, MEMBER))] == [world.ref]
     assert E.facts_of(E.get(world.store, world.ref))[0]["uuid_seen"] == "ep-uuid-1"
+    seen["names"] = [n for path, ns in service.calls if path == "/episodes/by-name" for n in ns]
     assert seen["names"] == [world.name]
 
 
