@@ -132,7 +132,17 @@ def _request_model(request: Request) -> Dict[str, Any]:
         "tmux": _tmux_session(request),
         # Which approval let a call through on this run: his Approve on a proof (gate/approvedcall.py).
         "approved_by": _approved_by(request),
+        # The one structured record of a suggestion about an arriving item (gate/suggestionrecord.py), as kept.
+        "suggestion": _suggestion(request),
     }
+
+
+def _suggestion(request: Request) -> Optional[Dict[str, Any]]:
+    try:
+        from inkbox_claude.gate import suggestionrecord
+        return suggestionrecord.stored(request)
+    except Exception:  # noqa: BLE001 - the Runs page never fails over this
+        return None
 
 
 def _approved_by(request: Request) -> Optional[Dict[str, Any]]:
@@ -998,6 +1008,9 @@ async def requests_view(manager: Any, state: str = "") -> List[Dict[str, Any]]:
     for model, row in zip(out, rows):
         if row.state == "pending":
             model["card"] = await _card(manager, row)
+            # The card was laid out from the request's suggestion record: the record as it stands now.
+            fresh = manager.store.get_request(int(row.id))
+            model["suggestion"] = _suggestion(fresh) if fresh is not None else model.get("suggestion")
     return out
 
 

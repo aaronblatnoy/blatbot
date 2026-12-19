@@ -940,6 +940,7 @@ def mark_of(d: Dict[str, Any], origin: Optional[Dict[str, Any]]) -> Dict[str, An
         out["replaces"] = int(d["replaces_card"])
     if v.get("action_dropped"):
         out["work_not_done"] = str(v.get("action_why") or "it cannot be done from here")
+        out["asked"] = str(v["action_dropped"])     # what it asks for (the suggestion record's asked)
     return out
 
 

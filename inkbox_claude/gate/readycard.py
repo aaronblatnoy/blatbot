@@ -811,32 +811,43 @@ def carried(req: Any, manager: Any = None) -> List[Dict[str, Any]]:
     return out
 
 
-def card_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> List[Dict[str, str]]:
-    """Every suggested write on a card about an email, in order: the work's own write (each carried request, by
-    the write table), then the reply's (Send, Draft), else the held call's own write when no option names it."""
-    from . import writekinds
+def card_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> List[Dict[str, Any]]:
+    """Every suggested write on a card about an email that still waits on his tap, in order (requested_writes)."""
+    return [w for w in requested_writes(req, confirm, manager) if w.get("open")]
+
+
+def requested_writes(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None, *,
+                     open_: Optional[bool] = None) -> List[Dict[str, Any]]:
+    """Every write requested for this card, in button order, each with its held call: the work's own write (each
+    carried request, by the write table), then the reply's (Send, Draft, both on the held reply call), else the held
+    call's own write when no option names it. `open`: it still waits on his tap (this request, and a carried one's
+    own request, pending). The suggestion record is made from these (gate/suggestionrecord.py)."""
     c = confirm if confirm is not None else _confirm(req)
     rid = int(getattr(req, "id", 0) or 0)
-    out: List[Dict[str, str]] = []
-    for entry in carried(req, manager):
+    if open_ is None:
+        open_ = str(getattr(req, "state", "pending") or "pending") == "pending"
+    out: List[Dict[str, Any]] = []
+    for entry in prepared(req).get(CARRIES) or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        other = manager.store.get_request(int(entry["id"])) if manager is not None else None
+        if manager is not None and other is None:
+            continue
+        oc = ((other.status or {}).get("confirm") or {}) if other is not None else {}
         tool, args = str(entry.get("tool") or ""), entry.get("args") or {}
         kind, label = _write_label(req, tool, args, str(entry.get("kind") or ""), manager)
         out.append({"label": label, "data": f"ask:{int(entry['id'])}:yes", "kind": kind or "run", "tool": tool,
-                    "args": dict(args), "ready": dict(entry.get(READY) or {}), "rid": int(entry["id"])})
+                    "args": dict(args), "ready": dict(entry.get(READY) or {}), "rid": int(entry["id"]),
+                    "why": str(oc.get("why") or entry.get("why") or ""),
+                    "open": bool(open_) and (other is None or other.state == "pending")})
     opts = options_for(req, c)
+    held = {"tool": str(c.get("tool") or ""), "args": dict(c.get("args") or {}), "ready": ready_fields(req, c),
+            "rid": rid, "why": str(c.get("why") or ""), "open": bool(open_)}
     for o in opts:
-        entry = {"label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "kind": o}
-        if o not in ("send", "draft"):
-            # The work's own write on this card (open a pull request, save, create): its Will do block says what.
-            entry.update(tool=str(c.get("tool") or ""), args=dict(c.get("args") or {}), ready=ready_fields(req, c),
-                         rid=rid)
-        out.append(entry)
+        out.append({**held, "label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "kind": o})
     if not opts and c.get("tool") and not draft_card(req):
-        tool, args = str(c.get("tool") or ""), c.get("args") or {}
-        kind, label = _write_label(req, tool, args, str(c.get("kind") or ""), manager)
-        out.insert(len(out) - len(opts), {"label": label, "data": f"ask:{rid}:yes", "kind": kind or "run",
-                                          "tool": tool, "args": dict(args), "ready": ready_fields(req, c),
-                                          "rid": rid})
+        kind, label = _write_label(req, held["tool"], held["args"], str(c.get("kind") or ""), manager)
+        out.append({**held, "label": label, "data": f"ask:{rid}:yes", "kind": kind or "run"})
     return out
 
 
@@ -884,16 +895,13 @@ def no_write_line(req: Any, confirm: Optional[Dict[str, Any]] = None) -> str:
     return NO_WRITE.format(why="its held write is not one a button can carry out")
 
 
-def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> Dict[str, Any]:
-    """The structured data of a card about an email (gate/cardspec.py email_card): who and when, the original email's
-    fields (and the earlier ones a replaced card was about), the steps, what was already done, what each write button
-    will do, the response's fields, the notes and the writes, all from the request's stored state. A card about his
-    own email (own_email) shows a reply only when the run held one: his email asked for it."""
-    from . import cardspec, replydraft
-    c, d = call_of(req, confirm, manager)
-    f = fields(req, c, d)
-    orig, missing = original_email(req)
-    own = own_email(req) and not draft_card(req)
+def card_mail(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], *, own: bool = False
+              ) -> Optional[Dict[str, Any]]:
+    """The response a card about an email shows, as an email (gate/emailcard.py message): the held email, else the
+    response kept on the request, From the account it goes out from. A card about his own email (own_email) shows a
+    reply only when the run held one: his email asked for it. Raises replydraft.MissingResponse for any other card
+    with none (no card about an email goes without its response)."""
+    from . import emailcard, replydraft
     _lines, content, _clip = _write_lines(req, c, d)
     mail = draft_email(req, c, d, content)
     if mail is None and not own:
@@ -901,32 +909,27 @@ def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any 
         resp = card_response(req, c)
         mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
     elif mail is not None and not mail.get("from"):
-        from . import emailcard
         mail["from"] = emailcard._person(_account(req))
     if not own:
         # No card about an email without its response (gate/replydraft.py): MissingResponse, logged, no card.
         replydraft.require(replydraft.from_message(mail) if mail else None, "ready card",
                            str((prepared(req).get(MARK) or {}).get("ref") or ""))
-    open_ = str(getattr(req, "state", "pending") or "pending") == "pending"
-    writes = card_writes(req, c, manager) if open_ else []
-    notes = [str(n) for n in card_notes(req, c) if str(n).strip()]
-    why = [n for n in notes if n.startswith(cardspec.NO_WRITE_WHY)]
-    rest = [n for n in notes if n not in why]
-    reply_writes = [w for w in writes if w.get("kind") in ("send", "draft")]
-    if open_ and (not writes or (mail is not None and not reply_writes)) and not why:
-        # A card that shows a reply offers its Send and Draft, or one line says why not.
-        line = no_write_line(req, c)
-        why = [line] if line else []
-    work = [n for n in rest if n.startswith("The work it asks for")]
-    others = [n for n in rest if n not in work]
-    changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
-    notes = why + work + ([changed] if changed else []) + others
-    kind = "email own" if own else ("email draft" if draft_card(req) else "email ready")
-    return {"kind": kind, "rid": int(getattr(req, "id", 0) or 0),
-            "header": f["header"], "source": f["source"], "original": orig, "missing": missing,
-            "earlier": earlier_emails(req), "link": email_link_of(prepared(req).get("item") or {}),
-            "response": mail, "steps": f["plan"], "done": [done_lines(e) for e in done_entries(req)],
-            "will_do": will_do_blocks(req, writes, manager), "notes": notes[:cardspec.NOTES_MAX], "writes": writes}
+    return mail
+
+
+def suggestion(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> Dict[str, Any]:
+    """The suggestion record of this request (gate/suggestionrecord.py), assembled by code and kept on it."""
+    from . import suggestionrecord
+    return suggestionrecord.current(req, confirm, manager)
+
+
+def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> Dict[str, Any]:
+    """The structured data of a card about an email (gate/cardspec.py email_card), made from the request's
+    suggestion record alone (gate/suggestionrecord.py card_data): who and when, the original email's fields (and the
+    earlier ones a replaced card was about), the steps, what was already done, what each write button will do (or why
+    no write for the work was prepared), the response's fields, the notes and the writes."""
+    from . import suggestionrecord
+    return suggestionrecord.card_data(suggestion(req, confirm, manager))
 
 
 # -- what each requested write will do, and what an approved one did ---------------------------------------------
@@ -985,10 +988,15 @@ def note_done(manager: Any, req: Any, call: Dict[str, Any]) -> None:
     try:
         tool, args = str((call or {}).get("tool") or ""), dict((call or {}).get("args") or {})
         lines = done_said(req, tool, args, manager)
-        entry = {"tool": tool, "lines": lines, "files": file_names(args), "at": time.time()}
+        from . import suggestionrecord
+        entry = {"tool": tool, "lines": lines, "files": file_names(args), "at": time.time(),
+                 "fingerprint": suggestionrecord.fingerprint(tool, args)}
         holder = int((prepared(req).get(CARRIED_BY)) or req.id)
         for rid in dict.fromkeys([int(req.id), holder]):
             manager.store.note_prepared_done(rid, entry) or _keep_done(manager.store, rid, entry)
+        held_by = manager.store.get_request(holder)
+        if held_by is not None:
+            suggestionrecord.keep(manager, held_by)       # the record says it under done (gate/suggestionrecord.py)
         logger.info("[ready] #%s an approved write was carried out: %s", req.id, ownertext.one_line(lines[0], 120))
     except Exception as exc:  # noqa: BLE001 - the write itself went out
         logger.warning("[ready] #%s what was done could not be kept (%s)", getattr(req, "id", 0), type(exc).__name__)
@@ -1091,12 +1099,6 @@ def _sets(args: Dict[str, Any], value: Any) -> bool:
         if isinstance(v, dict) and _sets(v, value):
             return True
     return False
-
-
-def will_do_blocks(req: Any, writes: List[Dict[str, Any]], manager: Any = None) -> List[List[str]]:
-    """One block per write button that is not the reply's Send or Draft, in button order (cardspec WILL_DO)."""
-    return [will_lines(req, w, manager) or [str(w.get("label") or "")] for w in writes
-            if w.get("kind") not in ("send", "draft") and w.get("tool")]
 
 
 def earlier_emails(req: Any) -> List[Dict[str, Any]]:
@@ -1537,6 +1539,8 @@ async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: 
         _record_item(manager.store, p, "failed", f"its draft card could not be sent ({why})", None)
         return None
     prepare.record(manager.store, int(fresh.id), "pending")
+    from . import suggestionrecord
+    suggestionrecord.keep(manager, shown)               # the one record of this suggestion, on its request
     offered = draft_card_options(shown)
     logger.info("[ready] #%s the draft card went out (%s)%s; its writes: %s", fresh.id, ownertext.one_line(why, 160),
                 "" if checked else "; the records were not checked", ", ".join(offered) or "none")

@@ -1093,6 +1093,14 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         _reprepare(manager, fresh, saved, update="New messages arrived in this conversation while "
                    "the previous draft was being made; the work now covers all of them.")
         return
+    from . import suggestionrecord
+    if p.get(readycard.MARK):
+        # What this run refused and requested: the reason a write the item asks for was not prepared comes from these
+        # (gate/suggestionrecord.py), never from a guess.
+        suggestionrecord.keep_run(p, status)
+    asks = bool(p.get(readycard.MARK)) and readycard.email_card_kind(fresh) and status.get("ok", True) is not False
+    if asks and _again_for_the_write(manager, fresh, saved, p):
+        return
     if work and not work.get("continued"):
         from . import workactions
         manager.store.set_state(req.id, "running", status=saved)
@@ -1187,6 +1195,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 await ask_family(manager, req, saved)
             else:
                 await manager.ask_confirmation(req, saved)
+            if p.get(readycard.MARK):
+                suggestionrecord.keep(manager, req)      # the one record of this suggestion, on its request
             schoolwork.carded(manager.store, req, schoolwork.submission_files(held.get("args") or {}))
     elif work and not status.get("ok"):
         from .workactions import failed
@@ -1218,6 +1228,32 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("[goals] after check #%s failed: %s", req.id, exc)
+
+
+def _again_for_the_write(manager: Any, req: Any, saved: dict, p: dict) -> bool:
+    """Work done first for an email that asks for work (its action): when the run ended with no write for that work
+    held (only the reply, or nothing), it goes again ONCE, told in one line exactly what is missing
+    (suggestionrecord.RETRY_LINE), starting from the reply it made. Still none after that: its card says why under
+    Will do (the record's not_prepared). True when the run was started again."""
+    import logging
+    from . import readycard, replydraft, suggestionrecord
+    work = p.get("work") or {}
+    if work and not work.get("continued"):
+        return False                     # its file work is still being made: the write comes when it ends
+    line = suggestionrecord.retry_line(p)
+    if not line:
+        return False
+    held = p.get("held")
+    if held:
+        replydraft.keep(p, readycard.held_response(held))     # the reply so far: the run starts from it
+    p[suggestionrecord.RETRIED] = True
+    for stale in ("held", "more", readycard.RESULT):
+        p.pop(stale, None)
+    saved.pop("confirm", None)
+    logging.getLogger(__name__).info("[prepare] #%s the item asks for work and no write for it was requested; "
+                                     "preparing again", req.id)
+    _reprepare(manager, req, saved, update=line)
+    return True
 
 
 async def _reply_with_work(manager: Any, req: Any, saved: dict, p: dict) -> str:

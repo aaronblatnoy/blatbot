@@ -33,6 +33,8 @@ nothing said what the card is. So:
       <bold>Will do</bold>                      (one block per write button that is not Send or Draft, in button order)
       <the plain sentence of what the held call does, by the held-call describer; for a change, what it changes
        from and to ("Your position on the club site: Co-President → Grand Admiral")>
+      <when the item asks for work and no write for it was requested: the one line saying why, "The work it asks
+       for was not prepared: <the reason>" (gate/suggestionrecord.py not_prepared), its own block, for no button>
 
       <bold>Draft reply</bold>                  ("Reply sent" / "Draft saved" once it went out; none on a card about
       From: / To: / Cc: / Subject:               his own email unless he asked for a reply)
@@ -50,10 +52,13 @@ nothing said what the card is. So:
 * `email_card` is the ONE builder of a card about an email: from structured data (who and when, the original email's
   fields, the response's fields, the steps, the notes, the writes) to the card's text and buttons. Nothing else lays
   one out (tests/test_card_spec.py fails when another function does).
+* A card about an email is laid out from the request's suggestion record (gate/suggestionrecord.py): one record
+  assembled by code from the run's structured pieces, every write in it a call held for the request.
 * `validate` is the check: pure code that parses a rendered card and its buttons and files (and, from the request's
   record, whether an approved write was carried out) and returns every rule it breaks: each heading that applies
   missing, not bold, misspelt or out of order; a write button with no `Will do` block; no `Done` block when the record
-  says an approved write was carried out; a Draft reply with neither Send nor Draft and no line saying why. `checked` is
+  says an approved write was carried out; a Draft reply with neither Send nor Draft and no line saying why. Given the
+  suggestion record, it also checks the card against it (RECORD_RULES) and the record against its own rules. `checked` is
   where it runs, at the one place cards go out (manager.send_to_approver, and the in-place
   re-layout askcard.rerender): a card that fails is never sent as it is; it is built again by the builder from the
   request's stored data and checked again; if that fails too, the failure is logged with the rules broken
@@ -91,6 +96,8 @@ COULD_NOT_SHOW = "Could not be shown: {what}"
 NOTES_MAX = 2
 EDIT, SKIP = "Edit", "Skip"
 CLIP = "📎"
+# The one line under Will do when the item asks for work and no write for it was prepared (gate/suggestionrecord.py).
+NOT_PREPARED_START = "The work it asks for was not prepared:"
 
 # The one-line notes that say why a card about an email carries no write (each starts its line). The check accepts a
 # card with no write only when one of these is on it.
@@ -126,9 +133,11 @@ def sections_of(steps_label: str = WHAT_I_DID, *, steps: bool = True, response: 
         {"name": "done", "required": "when the record says an approved write was carried out", "label": DONE,
          "rule": "one block per approved write carried out: what, to whom, on which channel, the files or records "
                  "by name; never before his approval"},
-        {"name": "will_do", "required": "when a write button is not Send or Draft", "label": WILL_DO,
+        {"name": "will_do", "required": "when a write button is not Send or Draft, or the item asks for work and "
+                                        "no write for it was prepared", "label": WILL_DO,
          "rule": "one block per such write button, in button order: the plain sentence of what the held call does; "
-                 "for a change, what it changes from and to"},
+                 "for a change, what it changes from and to; and when no write for the work was prepared, the one "
+                 "line saying why"},
         {"name": "response", "required": response, "label": DRAFT, "headers": DRAFT_HEADERS, "must": ("To",),
          "rule": "the header lines right under the label (no Date), then one blank line, then the reply whole"},
         {"name": "result", "required": False, "label": RESULT, "rule": "a result about an email: its words, whole when "
@@ -282,8 +291,13 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
       not hold (the rest of a long reply or result), sent right under it
 
     Every value goes through the identifier guard (cardids.guard) before it is placed; the original is cut first,
-    at a paragraph end, when the card would not fit one message."""
-    from . import askcard, cardids, cardrules, ownertext
+    at a paragraph end, when the card would not fit one message.
+
+    `data` may be the suggestion record itself (gate/suggestionrecord.py): the card is then laid out from the record
+    alone (suggestionrecord.card_data)."""
+    from . import askcard, cardids, cardrules, ownertext, suggestionrecord
+    if suggestionrecord.is_record(data):
+        data = suggestionrecord.card_data(data)
 
     def guard(text: str) -> str:
         return cardids.guard(str(text or ""), req, where="email card") if req is not None else str(text or "")
@@ -480,11 +494,17 @@ def _quote_marks(text: str) -> bool:
         re.search(r"<\s*/?\s*blockquote\b", s, re.I))
 
 
-def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False) -> List[str]:
+def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False,
+             record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None) -> List[str]:
     """Every rule of SPECS[kind] the rendered card breaks ([] when it keeps them all), each named. Pure code: it
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
     channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram. `done`: the
-    request's record says an approved write was carried out (its card then has a Done block)."""
+    request's record says an approved write was carried out (its card then has a Done block). `record`: the
+    suggestion record the card was laid out from (gate/suggestionrecord.py): the card is checked against it (every
+    open write of the record has its button and no other write button is there, every write that is not the reply's
+    Send or Draft has its own Will do block, the response shown is the record's, and a card for an item that asks
+    for work with no write for it says why under Will do), and the record against its own rules (with `held`, the
+    calls held for the request, one to one)."""
     from . import cardids, writekinds
     if str(kind or "") == ANSWER:
         return _answer_problems(str(text or ""), files)
@@ -524,6 +544,80 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
         out.append(f"no {DONE!r} block though an approved write was carried out")
     if spec["buttons"] != "none" and buttons is not None:
         out.extend(_email_buttons(labels, vis, found, will_do="a Will do block per write" in spec["rules"]))
+    if record is not None:
+        out.extend(_against_record(kind, buttons, found, record, held))
+    return out
+
+
+# What the check says when a card is not the record it was laid out from (tests/test_suggestion_record.py breaks each).
+RECORD_RULES = {
+    "no button": "a write of the record with no button ({label})",
+    "extra button": "a button the record does not name ({label})",
+    "no will do": "a write of the record with no 'Will do' block of its own ({label})",
+    "not prepared not shown": "the record's not_prepared line is not under 'Will do'",
+    "reply only": "a card that offers only a reply to an item that asks for work, with no line saying why the work "
+                  "was not prepared",
+    "response not record": "the response shown is not the record's ({what})",
+    "record": "the record: {problem}",
+}
+
+
+def _against_record(kind: str, buttons: Any, found: Dict[str, Any], record: Any,
+                    held: Optional[Sequence[Dict[str, Any]]]) -> List[str]:
+    """Every way the rendered card differs from its suggestion record, and every rule the record breaks."""
+    from . import cardids, emailcard, ownertext, suggestionrecord as sr
+    out = [RECORD_RULES["record"].format(problem=p) for p in sr.problems(record, held)]
+    if not sr.is_record(record):
+        return out
+    writes = [w for w in record.get("writes") or [] if isinstance(w, dict)]
+    shown = [w for w in writes if w.get("open")]
+    if buttons is not None and SPECS[kind]["buttons"] != "none":
+        pressed = [(str(b.get("text") or ""), str(b.get("callback_data") or "")) for row in (buttons or [])
+                   if isinstance(row, list) for b in row if isinstance(b, dict) and b.get("text") not in (EDIT, SKIP)]
+        want = [(str(w.get("label") or ""), str(w.get("press") or "")) for w in shown]
+        for label, data in want:
+            if (label, data) not in pressed:
+                out.append(RECORD_RULES["no button"].format(label=label))
+        for label, data in pressed:
+            if (label, data) not in want:
+                out.append(RECORD_RULES["extra button"].format(label=label))
+    paras = [list(p) for p in found.get("will_do_paras") or []]
+    blocks = [p for p in paras if not (p and p[0].startswith(sr.NOT_PREPARED_START))]
+    for w in shown:
+        if w.get("kind") in sr.REPLY_KINDS:
+            continue
+        lines = [ownertext.one_line(str(x)) for x in w.get("does") or [w.get("label")] if str(x or "").strip()]
+        if lines not in blocks:
+            out.append(RECORD_RULES["no will do"].format(label=str(w.get("label") or "")))
+    said = [p[0] for p in paras if p and p[0].startswith(sr.NOT_PREPARED_START)]
+    line = ownertext.one_line(str(record.get("not_prepared") or ""))
+    if line and line not in said:
+        out.append(RECORD_RULES["not prepared not shown"])
+    if record.get("work") and not [w for w in writes if w.get("kind") not in sr.REPLY_KINDS] and not said:
+        out.append(RECORD_RULES["reply only"])
+    resp = record.get("response") if isinstance(record.get("response"), dict) else None
+    at = found.get("response")
+    could_not = "draft reply" in str(found.get("could_not") or "")
+    if resp is None and at is not None:
+        out.append(RECORD_RULES["response not record"].format(what="the record has no response"))
+    elif resp is not None and at is None and not could_not and kind != "email own result":
+        out.append(RECORD_RULES["response not record"].format(what="the record's response is not on the card"))
+    elif resp is not None and at is not None:
+        lines = list(found.get("response_lines") or [])
+        subject = " ".join(str(resp.get("subject") or "").split())
+        if subject and not cardids.find(subject) and f"Subject: {subject}" not in lines:
+            out.append(RECORD_RULES["response not record"].format(what="its subject"))
+        body, _folded = emailcard.body_text(resp.get("body"), newest_only=False)
+        want = [ln.strip() for ln in str(body or "").split("\n") if ln.strip()]
+        heads = 0
+        while heads < len(lines) and _HEADER_LINE_RE.match(lines[heads]) and \
+                _HEADER_LINE_RE.match(lines[heads]).group(1) in DRAFT_HEADERS + ("Sent",):
+            heads += 1
+        got = lines[heads:]
+        if got and got[-1] == "…":
+            got = got[:-1]                       # a reply too long for the card goes on under it, word for word
+        if not cardids.find("\n".join(want)) and (not got or got != want[:len(got)]):
+            out.append(RECORD_RULES["response not record"].format(what="its words"))
     return out
 
 
@@ -644,7 +738,12 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
         out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, "From", ORIGINAL, tg))
     if r is not None:
         out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, "To", stripped[r], tg))
-    found["will_do_blocks"] = len(_paragraphs(stripped, wd + 1, stop(wd))) if wd is not None else 0  # type: ignore
+    paras = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
+    found["will_do_paras"] = paras                                                                   # type: ignore
+    # The line saying why no write for the work was prepared is a Will do block of its own, for no button.
+    found["will_do_blocks"] = len([p for p in paras if not p[0].startswith(NOT_PREPARED_START)])    # type: ignore
+    found["response_lines"] = [ln for ln in stripped[r + 1:stop(r)] if ln] if r is not None else []  # type: ignore
+    found["could_not"] = could_not.lower()                                                           # type: ignore
     return found, out
 
 
@@ -836,6 +935,21 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
     return text, buttons
 
 
+def _record_of(manager: Any, req: Any, kind: str) -> Tuple[Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    """(the suggestion record a card about an email is laid out from, the calls held for its request), or (None,
+    None) for any other card or when there is none (a card about an email with no response is never made)."""
+    if req is None or kind not in ("email ready", "email draft", "email own"):
+        return None, None
+    try:
+        from . import readycard, suggestionrecord
+        if not readycard.email_card_kind(req):
+            return None, None
+        return readycard.suggestion(req, manager=manager), suggestionrecord.held_calls(req, manager)
+    except Exception:  # noqa: BLE001 - the card is checked against its specification alone
+        logger.debug("[cards] #%s no suggestion record", getattr(req, "id", 0), exc_info=True)
+        return None, None
+
+
 def _carried_out(req: Any) -> bool:
     """Whether the request's record says an approved write was carried out for it (readycard.done_entries)."""
     if req is None:
@@ -865,7 +979,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
         kind = "card"           # an ask already answered (a drafted card goes out settled): no button to tap
     marks = (buttons or []) if where == "telegram" else None
     done = _carried_out(req) if is_email_kind(kind) else False
-    problems = validate(kind, text, marks, files, done=done)
+    record, held = _record_of(manager, req, kind)
+    problems = validate(kind, text, marks, files, done=done, record=record, held=held)
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
@@ -874,7 +989,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
         # No builder for this kind yet: the parts every card refuses are taken out of it.
         again = (_plain_parts(text), buttons if where == "telegram" else None)
     if again is not None:
-        second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done)
+        second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done,
+                          record=record, held=held)
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second
