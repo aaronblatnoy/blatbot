@@ -953,6 +953,11 @@ class Executor:
         makes_docs = madedocs.makes_documents(scoped_allowed)
         if makes_docs and madedocs.LOOK_TOOL not in scoped_allowed:
             scoped_allowed = list(scoped_allowed) + [madedocs.LOOK_TOOL]
+        if prepare_run:
+            # A run that reads an email whose sender is not proven and trusted, or whose access was widened, has no
+            # tool that can fetch an address, the default web tools included (gate/mailwork.py).
+            from . import mailwork
+            scoped_allowed = mailwork.cut_fetching(req, scoped_allowed)
         allowed = list(scoped_allowed)
         allowed_set = set(allowed)   # what this task may touch at all, send tools included
         if req.schedule_id and not native_defer:
