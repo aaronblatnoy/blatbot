@@ -60,8 +60,8 @@ DIRECTIONS = {
 }
 
 # Choices that approve the write, and those that ignore it (gate/cardanswer.py's choice words and held-work buttons).
-APPROVING = ("yes", "always", "limit_run", "limit_release", "agent_model", "code_retry")
-IGNORING = ("no", "limit_drop", "limit_drop_all")
+APPROVING = ("yes", "always", "limit_run", "limit_release", "agent_model", "code_retry", "code_update")
+IGNORING = ("no", "limit_drop", "limit_drop_all", "code_skip")
 
 # The approving answer being carried out right now (set by the answer's Decide step for the request it answers), so
 # the claim of a held call can name the event that approved it. Read only for that same request.

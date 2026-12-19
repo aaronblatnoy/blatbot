@@ -243,7 +243,10 @@ def test_a_send_under_a_rule_that_fails_is_still_said(owner):
     held(owner, n=9)
     said = [c.args[0] for c in owner.send_to_approver.call_args_list]
     assert any('Sent · always allowed' in telegram.visible(s) for s in said)
-    assert 'The approved action could not finish.' in said
+    # Said once, as the approved write that failed, with why in the tool's own words (gate/failedwrite.py).
+    failed = [s for s in said if s.startswith('The message you approved was not sent')]
+    assert len(failed) == 1 and 'Why: mailbox refused the message' in failed[0]
+    assert 'The approved action could not finish.' not in said
 
 
 def held_card_text(m, req):

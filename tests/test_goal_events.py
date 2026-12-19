@@ -127,7 +127,8 @@ def test_the_finished_hook_is_where_every_request_finishes():
     src = inspect.getsource(inspect.unwrap(GateSessionManager._execute))
     seg = src[src.index('if (req.status or {}).get("goal_event")'):][:300]
     assert 'goalwork.finished(self, req, status)' in seg and 'return ""' in seg
-    for fn in (GateSessionManager.perform_confirmed, GateSessionManager.deliver_late_result):
+    # perform_confirmed's body is _perform_confirmed (its wrapper only adds the floor's end, gate/dmfloor.py).
+    for fn in (GateSessionManager._perform_confirmed, GateSessionManager.deliver_late_result):
         assert 'goalwork.finished(self, req, status)' in inspect.getsource(inspect.unwrap(fn))
     assert 'goalwork.run_event' in inspect.getsource(GateSessionManager.handle_timer_event)
     assert 'goalwork.timer_fired' in inspect.getsource(GateSessionManager._run_followup)

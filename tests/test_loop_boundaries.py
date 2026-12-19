@@ -59,6 +59,7 @@ def test_card_answers_are_carried_out_only_from_their_inbox_event(source):
     consumer = {k for k in source['carry'] if k.startswith(ANSWER_CONSUMER)}
     for executor in ('manager.decide_request', '.referent.make_draft', '.alwaysrules.add', '.ownaccess.always',
                      'manager.perform_confirmed', '.agentmodel.rerun_on_default', '.codework.retry',
+                     '.codework.update_and_merge', '.codework.skip_update',
                      '.limithold.run_one', '.limithold.drop_one', '.limithold.release', '.limithold.drop'):
         assert any(k.endswith(' -> ' + executor) for k in consumer), executor
 
