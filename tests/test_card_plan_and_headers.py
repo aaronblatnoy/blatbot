@@ -92,9 +92,11 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
     lines = [ln for ln in telegram.visible(rest).split("\n") if ln.strip()]
     assert lines[0] == OFFER["title"]
     assert lines[1].startswith("↩ Sam Ortiz · ")
-    # A card about an email (gate/cardspec.py): the response labelled and laid out as an email, then the numbered
-    # plan; the original was not read here, and one line says so. Everything is on it: no More.
-    assert lines[2] == "Draft reply" and lines[3] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
+    # A card about an email (gate/cardspec.py): the numbered plan under its heading, then the response labelled and
+    # laid out as an email; the original was not read here, and one line says so. Everything is on it: no More.
+    assert lines[2] == "What I would do" and lines[3] == "1. " + PLAN[0]
+    reply = lines.index("Draft reply")
+    assert lines[reply + 1] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
     steps = [ln for ln in lines if re.match(r"^\d+\. ", ln)]
     assert steps == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
     assert lines[-1].startswith("Could not be shown: the original email")
@@ -106,9 +108,9 @@ def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
 def test_the_card_on_imessage_has_the_same_parts_in_order():
     text, markup, _, _ = _card(OFFER, where="imessage")
     parts = text.split("\n\n")
-    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("Draft reply\nTo: ") \
-        and markup is None
-    assert text.index("To: Sam Ortiz") < text.index("1. " + PLAN[0])
+    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("What I would do\n1. ") \
+        and parts[3].startswith("Draft reply\nTo: ") and markup is None
+    assert text.index("1. " + PLAN[0]) < text.index("To: Sam Ortiz")
 
 
 def test_a_long_plan_is_trimmed_by_whole_steps():

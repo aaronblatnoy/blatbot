@@ -150,6 +150,18 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     return ""
 
 
+# The assistant's own send (outcomes.SEND_TOOL) on a card about an email is the work's write, never the reply's Send:
+# its button says the channel it goes on. An email it would send to someone else still goes out only on his press of
+# Send on that button (gate/sendpress.py).
+SEND_LABELS = {"imessage": "Send on iMessage", "sms": "Send text", "telegram": "Send on Telegram",
+               "whatsapp": "Send on WhatsApp", "email": "Send email", "voice": "Call"}
+CALL_TOOL = "mcp__inkbox__inkbox_place_call"      # the assistant's own phone call: its button is Call
+
+
+def send_label(surface: str) -> str:
+    return SEND_LABELS.get(str(surface or "").strip().lower(), "Send message")
+
+
 def access_write(write: Any) -> str:
     """The write kind of an access ask's structured write (hosttools.WRITE_ACTIONS), "" for read-only access."""
     if not isinstance(write, dict):

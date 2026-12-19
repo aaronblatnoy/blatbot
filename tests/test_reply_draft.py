@@ -147,11 +147,11 @@ def test_the_incident_a_reads_only_mailbox_still_gives_one_card_with_the_draft(t
                                       "↩ Dana Reyes · email · 10:05 AM",
                                       "Original email\nFrom: Dana Reyes <dana@example.org>",   # labelled, as an email
                                       "Quick one for our records",
+                                      "What I did\n1. Read Dana Reyes's email",               # under its heading
                                       "Draft reply\n",                                         # labelled, as an email
                                       "To: Dana Reyes <dana@example.org>",
                                       "Subject: Re: Did Maya Ortiz lead",
                                       "the project file names her",
-                                      "1. Read Dana Reyes's email",
                                       "This mailbox allows no draft or send from here")]
     assert order == sorted(order) and "📎" not in text
     assert labels(sent[0]) == ["Edit", "Skip"]            # no Send, no Draft: neither can be carried out there
@@ -188,7 +188,7 @@ def test_the_same_decision_on_a_mailbox_that_can_draft_and_send_holds_the_send(t
     assert len(sent) == 1
     assert labels(sent[0]) == ["Send", "Draft", "Edit", "Skip"]
     text = telegram.visible(sent[0][1])
-    assert text.index("From: Dana Reyes") < text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert text.index("From: Dana Reyes") < text.index("What I did\n1. Read Dana") < text.index("To: Dana Reyes")
     assert "allows no" not in text
     assert m.store.get_request(req.id).status["prepare"]["item"][replydraft.ITEM_KEY]["body"] == RUN_REPLY["body"]
     nothing_left(m)
@@ -397,8 +397,8 @@ def test_the_offer_card_shows_the_response_in_its_body(tmp_path, monkeypatch):
     sent = sent_cards(channel)
     assert len(sent) == 1
     text = telegram.visible(sent[0][1])
-    assert text.index("Original email\nFrom: Dana Reyes") < text.index("Draft reply\n") < \
-        text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert text.index("Original email\nFrom: Dana Reyes") < text.index("What I would do\n1. Read Dana") < \
+        text.index("Draft reply\n") < text.index("To: Dana Reyes")
     assert RESPONSE["body"].split("\n\n")[1] in text and "📎" not in text
     req = m.store.get_request(sent[0][3]["ask_request_id"])
     assert req.status[sg.OFFER_KEY]["response"] == RESPONSE                 # stored on the request
@@ -511,8 +511,8 @@ def test_more_on_an_older_email_offer_writes_its_response_and_the_card_comes_aga
     sent = sent_cards(channel)
     assert len(sent) == 2 and sent[-1][3]["ask_request_id"] == rid          # the card again, on the same ask
     text = telegram.visible(sent[-1][1])
-    assert text.index("Original email\nFrom: Dana Reyes") < text.index("Draft reply\n") < \
-        text.index("To: Dana Reyes") < text.index("1. Read Dana")
+    assert text.index("Original email\nFrom: Dana Reyes") < text.index("What I would do\n1. Read Dana") < \
+        text.index("Draft reply\n") < text.index("To: Dana Reyes")
     assert RESPONSE["body"].split("\n\n")[1] in text and "📎" not in text
     assert not sent[-1][3].get("generated_files")               # no text file of the draft (2026-12-18)
     stored = m.store.get_request(rid).status[sg.OFFER_KEY]

@@ -5088,6 +5088,31 @@ class Store:
                 self._db.rollback()
                 raise
 
+    def note_prepared_done(self, rid: int, entry: Dict[str, Any], limit: int = 12) -> bool:
+        """Keep, on a prepared request, one write he approved that was carried out (manager.perform_confirmed ->
+        readycard.note_done): its card shows it under Done. False when the request is no longer approved or running
+        (readycard keeps it on the card that carries the write instead)."""
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (rid,)).fetchone()
+                status = json.loads(row["status_json"] or "{}") if row else {}
+                prepared = status.get("prepare")
+                if not prepared or row["state"] not in ("approved", "running"):
+                    self._db.commit()
+                    return False
+                done = list(prepared.get("done") or [])
+                done.append(dict(entry))
+                prepared["done"] = done[-max(1, int(limit)):]
+                self._db.execute("UPDATE requests SET status_json=? WHERE id=?", (json.dumps(status), rid))
+                self._db.commit()
+                return True
+            except Exception:
+                self._db.rollback()
+                raise
+
     def queue_prepared_fold(self, rid: int, item: Dict[str, Any], task: str) -> bool:
         """New messages for a preparation still running: kept on the request, under the same
         row lock the held call is written with, so neither write loses the other. finish()

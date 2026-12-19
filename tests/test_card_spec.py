@@ -322,6 +322,8 @@ def spec_data(**kw):
     resp = replydraft.as_message(RESPONSE, frm=ACCOUNT)
     data = {"kind": "email ready", "rid": 7, "header": READY["header"], "source": READY["source"],
             "original": orig, "link": "", "response": resp, "steps": READY["plan"], "notes": [],
+            "will_do": [["Change Riley Park's title on the club site",
+                         cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]],
             "writes": [{"label": "Change title", "data": "ask:8:yes"}, {"label": "Send", "data": "ask:7:yes"},
                        {"label": "Draft", "data": "ask:7:draft"}]}
     data.update(kw)
@@ -345,8 +347,7 @@ def _drop_line(text, line):
 def _swap_blocks(text):
     o = text.index(_b(cardspec.ORIGINAL))
     d = text.index(_b(cardspec.DRAFT))
-    s = text.index("\n\n1. ")
-    return text[:o] + text[d:s] + "\n\n" + text[o:d].rstrip() + text[s:]
+    return text[:o] + text[d:].rstrip() + "\n\n" + text[o:d].rstrip()
 
 
 def _btn(markup, drop=(), add=(), order=None):
@@ -425,9 +426,10 @@ def test_every_card_kind_is_registered_with_the_rules_every_card_keeps():
         assert {"header", "no quoted block", "no text file", "no identifier", "one message"} <= set(rules)
     for kind in cardspec.EMAIL_KINDS:
         names = [s["name"] for s in cardspec.SPECS[kind]["sections"]]
-        assert names[:4] == ["header", "source", "original", "response"]
+        assert names[:7] == ["header", "source", "original", "steps", "done", "will_do", "response"]
         labels_ = [s.get("label") for s in cardspec.SPECS[kind]["sections"] if s.get("label")]
-        assert labels_[:2] == [cardspec.ORIGINAL, cardspec.DRAFT]
+        steps = cardspec.WHAT_I_WOULD_DO if kind == "email offer" else cardspec.WHAT_I_DID
+        assert labels_[:5] == [cardspec.ORIGINAL, steps, cardspec.DONE, cardspec.WILL_DO, cardspec.DRAFT]
     assert cardspec.validate("held", "", [], []) == ["no header", "no button"]
     assert cardspec.validate("held", telegram.QUOTE_START + "x" + telegram.QUOTE_END, [[{"text": "Run"}]], []) == \
         ["a quoted block"]

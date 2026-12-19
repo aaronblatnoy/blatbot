@@ -5,6 +5,7 @@ from __future__ import annotations
 from inkbox_claude.instance import ASSISTANT as _ASSISTANT, ASSISTANT_UPPER as _ASSISTANT_UPPER, ASSISTANT_EMAIL as _ASSISTANT_EMAIL, SERVER_NAME as _SERVER_NAME, OWNER_FIRST as _OWNER_FIRST  # noqa: F401
 import logging
 import os
+import re
 from typing import Any, Dict, Iterable, Optional
 
 from .jevagent import is_destructive, is_outbound_message, recipients_of
@@ -469,14 +470,18 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             except ValueError:
                 dest = {}
             if dest.get("owner") and done_first:
-                return "deny", (f"Work done first tells {_OWNER_FIRST} nothing while it runs: he gets one card when "
-                                "it ends. Make the held write (with state_why first), or deliver_result when nothing "
-                                "goes out, then end with nothing_to_send."), "prepare"
-            if dest.get("owner") and dest.get("mode") != "email" and not args.get("images"):
+                if not requested_delivery(manager, req, args, dest):
+                    return "deny", (f"Work done first tells {_OWNER_FIRST} nothing while it runs: he gets one card "
+                                    "when it ends. Make the held write (with state_why first), or deliver_result when "
+                                    "nothing goes out, then end with nothing_to_send."), "prepare"
+                # The send IS the work the item asks for (the owner, 2026-12-18, of files asked for on his own chat
+                # that were refused twice and never offered): held below like every other write, the card's button
+                # named by the write table ("Send on iMessage"), carried out only on his tap.
+            elif dest.get("owner") and dest.get("mode") != "email" and not args.get("images"):
                 if req.status["prepare"].get("preview"):
                     return "deny", "Preview sends nothing. End with nothing_to_send.", "prepare"
                 return "allow", "", ""
-            if req.status.get("feed_source") in prepare.CHAT_SOURCES:
+            elif req.status.get("feed_source") in prepare.CHAT_SOURCES:
                 chat = str(req.status["prepare"]["item"].get("key") or "").split(":", 1)[0]
                 return ("deny", f"This chat is on {_OWNER_FIRST}'s own Telegram: reply as him with mcp__host__telegram_send "
                         f"chat=\"{chat}\". send_message would come from the assistant.", "prepare")
@@ -495,11 +500,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return "deny", (f"This item already holds {limit} write{'s' if limit > 1 else ''}, the most it may. "
                             "End now with nothing_to_send."), "prepare"
         if limit > 1:
-            return ("deny", f"Held for {_OWNER_FIRST}'s yes. If he says yes it runs exactly as written. Do not retry it. "
+            return ("deny", f"{HELD_PREFIX} If he says yes it runs exactly as written. Do not retry it. "
                     "If finishing the job needs another write too (the calendar invite after the confirming "
                     "email, or telling the person who asked), make it now with its own state_why; otherwise "
                     "end now with nothing_to_send.", "prepare")
-        return ("deny", f"Held for {_OWNER_FIRST}'s yes. If he says yes it runs exactly as written. "
+        return ("deny", f"{HELD_PREFIX} If he says yes it runs exactly as written. "
                 "Do not retry it or try another route. End now with nothing_to_send.", "prepare")
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", f"Only {_OWNER_FIRST}, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
@@ -674,6 +679,26 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         return "defer", "Checking this access before continuing.", "access"
     return decide_step(req, name, args, from_owner=from_owner, protected=protected, manager=manager,
                        confirm_sends=confirm_sends, owner_handle=owner_handle)
+
+
+HELD_PREFIX = f"Held for {_OWNER_FIRST}'s yes."
+
+
+def requested_delivery(manager: Any, req: Any, args: Dict[str, Any], dest: Dict[str, Any]) -> bool:
+    """Whether the assistant's own send to the owner in work done first is a write the run requests, decided by the
+    call's own shape only, never by its words or the task's: it names its channel (`surface`) and that channel is not
+    the one his cards arrive on (ownerroute.pick for an ask on a held write). Every channel counts, email included.
+    A send to him with no channel named, or on the cards' own channel, is progress chatter while the work runs: he
+    hears of the work once, from its card."""
+    if not str((args or {}).get("surface") or "").strip() or not dest.get("owner"):
+        return False
+    from . import ownerroute
+    try:
+        cards = ownerroute.pick(manager, ask=True, req=req, card=True)
+    except Exception:  # noqa: BLE001 - the cards' channel unknown: not told apart from chatter
+        return False
+    mode = str(dest.get("mode") or "")
+    return bool(mode) and mode != str(cards or "")
 
 
 def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: Any,

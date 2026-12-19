@@ -155,10 +155,10 @@ def test_replay_a_card_for_an_arriving_email_shows_the_whole_email_not_a_one_lin
                  "Cc: Ann Cole <ann@example.com>", "Date: Wed, Dec 9, 5:37 PM", "Subject: Re: Venue for the offsite"):
         assert line + "\n" in text
     assert ROW["body"] in text                                   # the whole body, as written
-    # Order: header, trigger line, the original email (labelled), the draft reply (labelled), the plan; no file line;
-    # the buttons name the write, then Edit and Skip.
+    # Order: header, trigger line, the original email (labelled), the plan under its heading, the draft reply
+    # (labelled); no file line; the buttons name the write, then Edit and Skip.
     order = [text.index(x) for x in ("Reply to Nora Vance", "↩ Nora Vance", "Original email\nFrom: Nora",
-                                     "Draft reply\n", "1. Read the email")]
+                                     "What I would do\n1. Read the email", "Draft reply\n")]
     assert order == sorted(order) and "📎" not in text
     assert [b["text"] for b in markup[0]] == ["Draft", "Edit", "Skip"]
     assert askcard.card_problems(rest, markup) == []

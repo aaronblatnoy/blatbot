@@ -1007,7 +1007,11 @@ def _assistant_emails_someone(args: Dict[str, Any], manager: Any, req: Any) -> b
             dest = outcomes.resolve(manager, req, args.get("to"), args.get("surface"))
         except Exception:  # noqa: BLE001 - it cannot go anywhere: nothing to send
             return surface == "email" or "@" in to
-        return dest.get("mode") == "email" and not dest.get("owner")
+        if dest.get("mode") != "email":
+            return False
+        # An email a prepared run requests is an email send even to the owner himself: it goes out only on his press of
+        # Send on its card (gate/sendpress.py), like every email that run would send.
+        return not dest.get("owner") or "prepare" in ((getattr(req, "status", None) or {}) if req is not None else {})
     if to.lower() in _OWNER_TO_WORDS:
         return False
     return surface == "email" or "@" in to

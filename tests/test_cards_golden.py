@@ -113,6 +113,11 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+What I would do
+1. Read the email from Dana Lee
+2. Draft the reply to Dana Lee with a one-page scope
+3. Show you the draft here; nothing is sent without your yes
+
 Draft reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
@@ -123,11 +128,7 @@ Hi Dana,
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
 
 Best,
-Sam
-
-1. Read the email from Dana Lee
-2. Draft the reply to Dana Lee with a one-page scope
-3. Show you the draft here; nothing is sent without your yes"""
+Sam"""
 
 
 def test_golden_email_offer_card():
@@ -178,6 +179,11 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+What I did
+1. Read Dana Lee's email in your work mailbox
+2. Checked how vendors are kept in the tracker
+3. Wrote the reply with a one-page scope
+
 Draft reply
 From: sam@example.com
 To: Dana Lee <dana@example.com>
@@ -188,11 +194,7 @@ Hi Dana,
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
 
 Best,
-Sam
-
-1. Read Dana Lee's email in your work mailbox
-2. Checked how vendors are kept in the tracker
-3. Wrote the reply with a one-page scope"""
+Sam"""
 
 
 def test_golden_email_ready_card(monkeypatch):
@@ -240,6 +242,11 @@ Forwarding the Q3 numbers for the Harbor deal. Can you confirm the revenue line 
 
 Priya
 
+What I would do
+1. Read the email from Priya Shah
+2. Check the application's proposed reply against the email and improve it
+3. Show you the draft here; nothing is sent without your yes
+
 Draft reply
 From: Lee Park <lee@example.com>
 To: Priya Shah <priya@example.com>
@@ -250,11 +257,7 @@ Hi Priya,
 Thanks for sending the Q3 numbers. We will check the revenue line and come back by Thursday.
 
 Best,
-Sam
-
-1. Read the email from Priya Shah
-2. Check the application's proposed reply against the email and improve it
-3. Show you the draft here; nothing is sent without your yes"""
+Sam"""
 
 
 def test_golden_deal_team_reply_card_with_the_applications_proposed_draft(monkeypatch):
@@ -384,6 +387,10 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
+What I did
+1. Read your last five emails with Dana Lee
+2. Wrote a one-page prep with three questions
+
 Draft reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
@@ -397,10 +404,7 @@ Best,
 Sam
 
 Result
-Dana runs vendor reviews. Ask about the rating scale, the owners and the due date.
-
-1. Read your last five emails with Dana Lee
-2. Wrote a one-page prep with three questions"""
+Dana runs vendor reviews. Ask about the rating scale, the owners and the due date."""
 
 
 def test_golden_result_card():

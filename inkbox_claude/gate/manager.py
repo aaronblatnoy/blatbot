@@ -7250,6 +7250,10 @@ class GateSessionManager:
         if ok and c:
             # Sent: the copy saved in his drafts with the card goes to Trash (never changes the outcome).
             await draftcopy.after_send(self, req, c, status)
+        if ok and prepared and c:
+            # An approved write of a card about an email was carried out: its card says what was done, under Done.
+            from . import readycard
+            readycard.note_done(self, req, c)
         if prepared or agent:
             status = {**(self.store.get_request(req.id).status or {}), **status}
             if not ok and prepared:
