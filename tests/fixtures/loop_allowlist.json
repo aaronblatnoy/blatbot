@@ -203,11 +203,11 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._decide_held_message -> <definition>": {
-      "body": "a5624cfb83990f71598d856057b93c85576b27e80bb8fc1606e3f770f2a221c4",
+      "body": "67bd643c83ad5b188c148881788170a0f0a9a4cac68c7e296dab079aba51cc51",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "8ef7757b12e958f5bf3955ee4b7a9ee20dd7727eac3730887e192333f3b26d41",
+      "body": "f64fe2d877371ed209e85ce404d81d18363db9af5f9d40d2399bd096c15ffe3a",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
@@ -324,7 +324,7 @@
     },
     "inkbox_claude/gate/suggestions.py::decide -> <definition>": {
       "count": 1,
-      "body": "51f99dc9bebb2c3d307ad3f7f8873ca016c458b9ccc403e6c963db5e19ce82c1"
+      "body": "fe2ff694912de81a3ebb95f143f68980997d4849994f5ce99c833e160d106014"
     },
     "inkbox_claude/gate/taskpick.py::TaskPicker.judge_action -> <definition>": {
       "body": "f63db6fa713092f44a4006f0c329247bbb42923f12d912f95bd6b877f1886a65",

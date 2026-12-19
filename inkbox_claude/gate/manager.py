@@ -48,6 +48,7 @@ from . import stalebuttons
 from . import draftcopy
 from . import sendpress
 from . import closingline
+from . import ignoretask
 
 # What a run paused on a mail draft call is told when the gateway made that draft at once
 # (GateSessionManager._hold_mail): done, so it never makes a second one.
@@ -5694,7 +5695,7 @@ class GateSessionManager:
             return {"ok": True, "state": "done", "error": ""}
         if d in ("no", "n", "stop", "drop", "reject", "decline", "discard", "deny", "cancel"):
             self.store.set_state(req.id, "rejected")
-            self.task_note(req, "rejected", f"{actor} discarded the held message to {held.get('label')}", state="open")
+            ignoretask.record(self, req, actor=actor)
             self._finish_waiting_origin(held)
             await self.send_to_approver(f"Discarded the message to {held.get('label')}. Nothing was sent."
                                         f"{self._still_waiting_line(req.id)}")
@@ -7266,6 +7267,8 @@ class GateSessionManager:
             status = {**(self.store.get_request(req.id).status or {}), **status}
             if not ok and prepared:
                 prepare.record(self.store, req.id, "failed")
+        # The answer that approved it stays on the record, next to exactly what was carried out (gate/ignoretask.py).
+        status = ignoretask.carried_out(self.store, req, c, status)
         self.store.set_state(req.id, "done" if ok else "failed", status=status, raw_output=status.get("raw"))
         self.store.set_thread(req.chat_id, "idle")
         result = _clean_result(status.get("summary") or status.get("error") or "")
@@ -7461,6 +7464,7 @@ class GateSessionManager:
                 if not (req.status.get("confirm") or {}).get("prepared") or not self.store.claim_confirmation(req.id):
                     return {"ok": False, "state": req.state, "error": "That prepared ask was already answered."}
                 prepare.record(self.store, req.id, "taken")
+                ignoretask.note_approval(self.store, req, actor, source)
                 await self.card_outcome(req.id, "Approved.")
                 asyncio.create_task(self.perform_confirmed(req))
                 learned.spawn(self, req.id, req.status, "yes", actor)
@@ -7471,6 +7475,7 @@ class GateSessionManager:
                 self.store.set_state(req.id, "rejected")
                 self.store.set_thread(req.chat_id, "idle")
                 prepare.record(self.store, req.id, "declined")
+                ignoretask.record(self, req, actor=actor, source=source)     # the ledger and memory say he said no
                 kept = draftcopy.skip_line(req)      # its email stays in his drafts and the card says so
                 await self.card_outcome(req.id, kept or "Skipped.",
                                         text_if_no_card=kept or "Left alone. Nothing was sent.")
@@ -7534,7 +7539,7 @@ class GateSessionManager:
                 return {"ok": True, "state": "done", "error": ""}
             if d0 in ("no", "n", "stop", "drop", "reject", "decline"):
                 self.store.set_state(req.id, "rejected")
-                self.task_note(req, "rejected", f"Left alone: {hold.get('ask')}", state="done")
+                ignoretask.record(self, req, actor=actor, source=source)
                 await self.send_to_approver("Left alone. Nothing was changed.")
                 return {"ok": True, "state": "rejected", "error": ""}
             return {"ok": False, "error": f"{self.ask_label(req)} needs a yes or a no", "state": req.state}
@@ -7572,6 +7577,9 @@ class GateSessionManager:
             allowed = d in ("yes", "y", "ok", "approve", "run", "go")
             status = dict(req.status or {})
             status["deferred_decision"] = {"id": deferred["id"], "allow": allowed}
+            if allowed:
+                # The answer that approved the paused call, on the record before the run carries it out.
+                status[ignoretask.APPROVAL] = ignoretask.approval_of(req, actor, source)
             if not allowed and deferred.get("name") and deferred.get("kind") in ("send", "destructive"):
                 # The no stays on the real call: the run may not swap in another version of it.
                 status["refused_tools"] = sorted(set(status.get("refused_tools") or []) | {deferred["name"]})
@@ -7647,6 +7655,7 @@ class GateSessionManager:
             if confirm:
                 if not self.store.claim_confirmation(req.id):
                     return {"ok": False, "state": req.state, "error": self.already_text(req)}
+                ignoretask.note_approval(self.store, req, actor, source)
                 self.store.add_message(OWNER_THREAD, "system",
                                        f"Confirmed the held call on request #{req.id} ({source}).")
                 self.task_note(req, "approved", f"{actor} confirmed the change: {req.summary}", state="running")
@@ -7664,8 +7673,11 @@ class GateSessionManager:
         if d in ("no", "n", "stop", "drop", "reject", "decline"):
             self.store.set_state(req.id, "rejected")
             self.store.set_thread(req.chat_id, "idle")
-            kind = "rejected" if confirm else "declined"
-            self.task_note(req, "rejected", f"{actor} {kind}: {req.summary}", state="open")
+            if confirm:
+                ignoretask.record(self, req, actor=actor, source=source)
+            else:
+                # Someone else's request he declined: they are told below; not a task of his he asked to ignore.
+                self.task_note(req, "rejected", f"{actor} declined: {req.summary}", state="open")
             if confirm:
                 learned.spawn(self, req.id, req.status, "no", actor, note)
                 if req.schedule_id:
