@@ -32,17 +32,24 @@ THE RULE (fails closed). An item whose chat cannot be confirmed comes from no ch
                                               team rule and a ledger-blended fact, refuses it); when its own record
                                               names one of a team's chats, the fact stays hidden from anyone outside
                                               the team (that only narrows);
-  the graph or the store not answering in     the items are unconfirmed (the rule above). Any other error in working
-  time, or failing                            out the origins gives a non-owner reader nothing (Unresolved).
+  the memory service or the store not         the items are unconfirmed (the rule above): an older service whose
+  answering in time, or failing               sources carry no item id, or without the episodes route, a timeout and
+                                              an error alike. Nothing here ever starts a process. Any other error in
+                                              working out the origins gives a non-owner reader nothing (Unresolved).
 
 Opening (gate/episodes.py): an item is opened only through its confirmed identity, the row it is confirmed to (which may
 carry another number than its name); an unconfirmed item shows what the graph holds for it, to the owner only, and
 never the row that merely has its number.
 
-Cost: per call, one graph read for the items of the facts on hand (their words only for items not already known) and
-one store read for their candidate rows. Confirmed origins are kept by the item's own
-id (its graph uuid, not its name) for the life of the process; an origin that could not be confirmed is kept for
-MISS_S; which items a fact has, for FACT_ITEMS_S. The reads run inside the caller's time budget (recall's own).
+Where the items come from: the memory service, over HTTP at GRAPHITI_URL, the same client and address recall's search
+uses (graphmem._post). A fact's `sources` already name each item it was learned from with the item's own id, name,
+source description and time; the words of the items not already known are read with one POST /episodes/by-uuid (at
+most BY_UUID ids a call). No other read of the graph is made here, and no process is ever started.
+
+Cost: per call, at most one POST /episodes/by-uuid for the items not already known, and one store read for their
+candidate rows; nothing at all when every item is known. Confirmed origins are kept by the item's own id (its graph
+uuid, not its name) for the life of the process; an origin that could not be confirmed is kept for MISS_S. Both reads
+run inside the caller's time budget (recall's own).
 
   inkbox-claude memory origins        a read-only report (cli): how many items share a name, how many are confirmed and
                                       how, how many are not and why, by kind. It prints no words and no identifiers.
@@ -65,12 +72,11 @@ logger = logging.getLogger(__name__)
 
 ITEM = re.compile(r"msg-(\d{1,11})")       # a chat-message item (a longer number is a time: no row, owner only)
 DEFAULT_TIMEOUT = 3.0                       # seconds a call without its own budget waits for the origins
-GRAPH_TIMEOUT = 5.0                         # the graph read's own limit (the caller stops waiting sooner)
-FACT_ITEMS_S = 30.0                         # which items a fact was learned from, kept this long
 MISS_S = 600.0                              # an origin that could not be confirmed, kept this long
 CACHE_LIMIT = 50000
 MAX_ROWS = 5000                             # candidate rows read at most in one store read
-MAX_FACTS = 200                             # facts asked of the graph in one read
+BY_UUID = 200                               # item ids in one POST /episodes/by-uuid
+ROUTE_S = 300.0                             # a service without that route is not asked again for this long
 NO_TIME = "it has no time"
 LABEL = "; access chat:"                    # the access label every message item's source description ends with
 
@@ -98,12 +104,11 @@ class Origin:
 # ---- registered lookups (the store registers itself; tests pass fakes) ------------------------------------------------
 _lock = threading.RLock()
 _store: Any = None
-_graph_fn: Optional[Callable[[List[str], List[str]], List[Dict[str, Any]]]] = None
-_graph_set = False
+_fetch_fn: Optional[Callable[[List[str], float], List[Dict[str, Any]]]] = None
+_no_route_until = 0.0
 _resolver: Optional[Callable[[List[Dict[str, Any]], Optional[float]], List[List[Origin]]]] = None
 _origins: Dict[str, Origin] = {}                        # item id -> its confirmed origin (process lifetime)
 _misses: Dict[str, Tuple[float, Origin]] = {}           # item id -> (when, its unconfirmed origin)
-_fact_items: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}   # fact uuid -> (checked at, [(item id, name)])
 _pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 _last_log = 0.0
 
@@ -114,12 +119,11 @@ def set_store(store: Any) -> None:
     _store = store
 
 
-def set_graph(fn: Optional[Callable[[List[str], List[str]], List[Dict[str, Any]]]]) -> None:
-    """How the items of facts are read from the graph: fn(fact uuids, known item ids) -> rows {fact, id, name,
-    content, descr, at}, content and descr None for a known item. Tests pass a fake; None puts the graph store's own
-    read back (console/memgraph.py fact_items)."""
-    global _graph_fn, _graph_set
-    _graph_fn, _graph_set = fn, fn is not None
+def set_fetch(fn: Optional[Callable[[List[str], float], List[Dict[str, Any]]]]) -> None:
+    """How items are read by their ids: fn(ids, timeout) -> the memory service's episodes. Tests pass a fake; None puts
+    the service's own route back (_service_fetch)."""
+    global _fetch_fn, _no_route_until
+    _fetch_fn, _no_route_until = fn, 0.0
     clear_cache()
 
 
@@ -134,7 +138,6 @@ def clear_cache() -> None:
     with _lock:
         _origins.clear()
         _misses.clear()
-        _fact_items.clear()
 
 
 def _log(what: str, exc: Any) -> None:
@@ -145,16 +148,61 @@ def _log(what: str, exc: Any) -> None:
         logger.warning("[memorigin] %s (the items stay unconfirmed): %s", what, exc)
 
 
-def _graph() -> Optional[Callable[[List[str], List[str]], List[Dict[str, Any]]]]:
-    if _graph_set:
-        return _graph_fn
+class NoRoute(RuntimeError):
+    """The memory service has no POST /episodes/by-uuid (an older service): its items stay unconfirmed."""
+
+
+def _service_fetch(ids: List[str], timeout: float) -> List[Dict[str, Any]]:
+    """POST /episodes/by-uuid on the memory service (graphmem._post: GRAPHITI_URL, over HTTP). Raises on any failure;
+    NoRoute when the service answers 404 or 405 (it is then not asked again for ROUTE_S)."""
+    global _no_route_until
+    import urllib.error
+    from . import graphmem
+    if time.monotonic() < _no_route_until:
+        raise NoRoute("the memory service has no episodes route")
+    if not graphmem.enabled() or graphmem.backend() != "graphiti":
+        raise RuntimeError("the memory service is not configured")
     try:
-        from ..console import memgraph
-        if memgraph.available():
-            return lambda facts, known: memgraph.fact_items(facts, known, timeout=GRAPH_TIMEOUT)
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+        res = graphmem._post("/episodes/by-uuid", {"uuids": list(ids)}, timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 405):
+            _no_route_until = time.monotonic() + ROUTE_S
+            raise NoRoute("the memory service has no episodes route") from None
+        raise
+    eps = (res or {}).get("episodes") if isinstance(res, dict) else None
+    if not isinstance(eps, list):
+        raise RuntimeError("the memory service gave no episodes")
+    return [e for e in eps if isinstance(e, dict)]
+
+
+def read_items(ids: Iterable[str], timeout: Optional[float] = None) -> Tuple[List[Dict[str, Any]], str]:
+    """(the chat-message items with these ids as {id, name, content, descr, at} rows, how the service answered):
+    "answered" (an unknown id is simply not in the answer), "unconfigured" (no memory service here) or "failed" (slow,
+    no route, an error: then nothing may be read any other way). Never starts a process."""
+    from . import graphmem
+    want = [str(i) for i in dict.fromkeys(ids or []) if i][:BY_UUID]
+    if not want:
+        return [], "answered"
+    if _fetch_fn is None and (not graphmem.enabled() or graphmem.backend() != "graphiti"):
+        return [], "unconfigured"
+    budget = DEFAULT_TIMEOUT if timeout is None else max(0.0, float(timeout))
+    try:
+        got = _executor().submit(_fetch_fn or _service_fetch, want, budget).result(timeout=budget)
+    except Exception as exc:  # noqa: BLE001 - slow, absent or failing: nothing
+        _log("item read", exc)
+        return [], "failed"
+    out = []
+    for e in got:
+        if str(e.get("uuid") or "") in want and e.get("group_id") in (None, graphmem.SHARED_GROUP) \
+                and is_item(e.get("name")):
+            out.append({"id": str(e["uuid"]), "name": str(e["name"]), "content": e.get("content"),
+                        "descr": e.get("source_description"), "at": e.get("valid_at")})
+    return out, "answered"
+
+
+def fetch_items(ids: Iterable[str], timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+    """read_items' rows alone ([] for any failure)."""
+    return read_items(ids, timeout)[0]
 
 
 def _executor() -> concurrent.futures.ThreadPoolExecutor:
@@ -327,68 +375,69 @@ def _names(fact: Dict[str, Any]) -> List[str]:
     return [str(n) for n in fact.get("episodes") or [] if is_item(n)]
 
 
-def _fresh(uuid: str, now: float) -> bool:
-    entry = _fact_items.get(uuid)
-    return bool(entry) and now - entry[0] < FACT_ITEMS_S and all(_valid(i, now) for i, _ in entry[1])
-
-
-def _fill(uuids: List[str]) -> None:
-    """Read these facts' items from the graph and work out the origins not yet known (runs in the pool)."""
-    graph = _graph()
-    if graph is None:
-        raise RuntimeError("the graph store cannot be asked")
-    now = time.time()
-    with _lock:
-        known = sorted({i for u in uuids for i, _ in (_fact_items.get(u) or (0, []))[1] if _valid(i, now)})
-    rows = graph(list(uuids), known) or []
-    items: Dict[str, Tuple[str, str]] = {}
-    new: Dict[str, Dict[str, Any]] = {}
-    by_fact: Dict[str, List[Tuple[str, str]]] = {u: [] for u in uuids}
-    for r in rows:
-        iid, name, fact = str(r.get("id") or ""), str(r.get("name") or ""), str(r.get("fact") or "")
-        if not iid or not is_item(name) or fact not in by_fact:
+def items_of(fact: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The chat-message items a fact names in its own `sources`, by their own ids: {id, name, descr, at}. A source
+    with no id (an older service) names no item."""
+    from . import graphmem
+    out: List[Dict[str, Any]] = []
+    for x in fact.get("sources") or []:
+        if not isinstance(x, dict) or not is_item(x.get("episode")) or not str(x.get("uuid") or ""):
             continue
-        if (iid, name) not in by_fact[fact]:
-            by_fact[fact].append((iid, name))
-        items[iid] = (iid, name)
-        if r.get("content") is not None and _valid(iid, now) is None:
-            new[iid] = r
-    got = _resolve(list(new.values()), _store) if new else {}
+        if x.get("group_id") not in (None, graphmem.SHARED_GROUP):
+            continue
+        if any(it["id"] == str(x["uuid"]) for it in out):
+            continue
+        out.append({"id": str(x["uuid"]), "name": str(x["episode"]), "descr": x.get("source_description"),
+                    "at": x.get("valid_at")})
+    return out
+
+
+def _fill(items: List[Dict[str, Any]], timeout: float) -> None:
+    """Read these items' words from the memory service in one call and work out their origins (runs in the pool).
+    What the service says of an item must agree with what the fact's source said of it."""
+    rows = (_fetch_fn or _service_fetch)([it["id"] for it in items], timeout)
+    from . import graphmem
+    got = {str(e.get("uuid") or ""): e for e in rows}
+    now = time.time()
+    todo: List[Dict[str, Any]] = []
+    gone: Dict[str, Origin] = {}
+    for it in items:
+        e = got.get(it["id"])
+        hint = record_chat(it.get("descr"))
+        if e is None or e.get("group_id") not in (None, graphmem.SHARED_GROUP):
+            gone[it["id"]] = Origin(name=it["name"], id=it["id"], how="the memory service does not hold it", hint=hint)
+        elif str(e.get("name") or "") != it["name"]:
+            gone[it["id"]] = Origin(name=it["name"], id=it["id"], how="the service names it otherwise", hint=hint)
+        else:
+            todo.append({"id": it["id"], "name": it["name"], "content": e.get("content"),
+                         "descr": e.get("source_description") or it.get("descr"),
+                         "at": e.get("valid_at") or it.get("at")})
+    resolved = _resolve(todo, _store) if todo else {}
     with _lock:
         if len(_origins) > CACHE_LIMIT:
             _origins.clear()
-        if len(_misses) > CACHE_LIMIT or len(_fact_items) > CACHE_LIMIT:
+        if len(_misses) > CACHE_LIMIT:
             _misses.clear()
-            _fact_items.clear()
-        for iid, (origin, definitive) in got.items():
+        for iid, origin in gone.items():
+            _misses[iid] = (now, origin)
+        for iid, (origin, definitive) in resolved.items():
             if origin.confirmed:
                 _origins[iid] = origin            # an item's chat never changes: kept for the process's life
             elif definitive:
                 _misses[iid] = (now, origin)
-        stamp = time.time()
-        for u, its in by_fact.items():
-            if all(_valid(i, stamp) for i, _ in its):
-                _fact_items[u] = (stamp, its)
-            else:
-                _fact_items.pop(u, None)          # something was not worked out: asked again next time
 
 
 def _assemble(fact: Dict[str, Any], now: float) -> List[Origin]:
-    """One fact's chat-message items with their origins: the graph's items when this fact's were read in time, and an
-    unconfirmed one for every item name the fact carries that they do not cover."""
-    names = _names(fact)
-    if not names:
-        return []
+    """One fact's chat-message items with their origins: the items its sources name, and an unconfirmed one for
+    every item name the fact carries that they do not cover."""
     out: List[Origin] = []
-    uuid = str(fact.get("uuid") or "")
-    entry = _fact_items.get(uuid) if uuid else None
-    if entry and now - entry[0] < FACT_ITEMS_S:
-        for iid, name in entry[1]:
-            out.append(_valid(iid, now) or Origin(name=name, id=iid, how="not worked out in time"))
+    for it in items_of(fact):
+        out.append(_valid(it["id"], now) or Origin(name=it["name"], id=it["id"], how="not worked out in time",
+                                                   hint=record_chat(it.get("descr"))))
     have = {o.name for o in out}
-    for n in dict.fromkeys(names):
+    for n in dict.fromkeys(_names(fact)):
         if n not in have:
-            out.append(Origin(name=n, how="the graph gave no item for it in time"))
+            out.append(Origin(name=n, how="no item id came with it"))
     return out
 
 
@@ -407,22 +456,26 @@ def of_facts(facts: Sequence[Dict[str, Any]], timeout: Optional[float] = None) -
         return got
     try:
         budget = DEFAULT_TIMEOUT if timeout is None else max(0.0, float(timeout))
+        start = time.monotonic()
         now = time.time()
+        need: Dict[str, Dict[str, Any]] = {}
         with _lock:
-            pending = list(dict.fromkeys(str(f.get("uuid")) for f in facts
-                                         if f.get("uuid") and _names(f) and not _fresh(str(f.get("uuid")), now)))
-        for i in range(0, len(pending), MAX_FACTS):
-            batch = pending[i:i + MAX_FACTS]
-            left = budget - (time.time() - now)
+            for f in facts:
+                for it in items_of(f):
+                    if it["id"] not in need and _valid(it["id"], now) is None:
+                        need[it["id"]] = it
+        todo = list(need.values())
+        for i in range(0, len(todo), BY_UUID):
+            left = budget - (time.monotonic() - start)
             if left <= 0:
                 _log("origin lookup", "out of time")
                 break
             try:
-                _executor().submit(_fill, batch).result(timeout=left)
+                _executor().submit(_fill, todo[i:i + BY_UUID], left).result(timeout=left)
             except concurrent.futures.TimeoutError:
                 _log("origin lookup", "not in time")      # it goes on: what it works out is there next time
                 break
-            except Exception as exc:  # noqa: BLE001 - a graph or store that cannot be asked: unconfirmed
+            except Exception as exc:  # noqa: BLE001 - a service or store that cannot be asked: unconfirmed
                 _log("origin lookup", exc)
                 break
         at = time.time()

@@ -7,12 +7,13 @@ holds any more. Every person, chat, message and number is invented; nothing reac
 
 from __future__ import annotations
 
+import subprocess
 import time
+import urllib.error
 from datetime import datetime, timezone
 
 import pytest
 
-from inkbox_claude.console import memgraph
 from inkbox_claude.gate import brainaccess, episodes as E, graphmem, hosttools, memorigin, mempointer, taskresult
 from tests.test_graphmem import _people_store
 
@@ -42,14 +43,13 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPHITI_URL", "http://graph.test")
-    monkeypatch.setenv("MEMORY_GRAPH_URL", "http://neo4j.invalid:7474")
     monkeypatch.setenv("INKBOX_CLAUDE_HOME", str(tmp_path))
     monkeypatch.setattr(brainaccess, "_team_chats_lookup", lambda team: set())
     brainaccess.clear_cache()
     w = World()
     w.store, w.ann_person, w.bob_person = _people_store(tmp_path)
     memorigin.set_resolver(None)        # the rule itself, never a stand-in
-    memorigin.set_graph(None)
+    memorigin.set_fetch(None)
     memorigin.set_store(w.store)
     memorigin.clear_cache()
     w.today = "Today: the van is parked on the north side of the depot." + MORE
@@ -73,36 +73,50 @@ def world(tmp_path, monkeypatch):
         "f-lost": ("Bob keeps the spare keys in the blue tin.", ["item-lost-0003"]),
         "f-mixed": ("Ann and Bob share the green car.", ["item-new-0002", "item-lost-0003"]),
     }
-    w.graph_calls = []
+    w.by_uuid = []            # every POST /episodes/by-uuid, its ids
     w.slow = 0.0
     w.fail = False
+    w.old_service = False     # sources without item ids, and no episodes route
+    w.route404 = False        # item ids in sources, but no episodes route
+    gid = graphmem.SHARED_GROUP
 
-    def fact_items(fact_ids, known=(), timeout=None):
-        w.graph_calls.append((sorted(fact_ids), sorted(known)))
+    def source(iid):
+        it = w.items[iid]
+        if w.old_service:
+            return {"episode": it["name"], "pointer": ""}
+        return {"episode": it["name"], "pointer": "", "uuid": iid, "source_description": it["descr"],
+                "valid_at": it["at"], "created_at": it["at"], "group_id": gid}
+
+    def fact(fid):
+        words, items = w.facts[fid]
+        return {"uuid": fid, "fact": words, "group_id": gid, "episodes": [name], "sources": [source(i) for i in items]}
+
+    def post(path, payload, timeout):
+        if path == "/search":
+            return {"facts": [fact(fid) for fid in w.facts]}
+        assert path == "/episodes/by-uuid" and len(payload["uuids"]) <= memorigin.BY_UUID
+        w.by_uuid.append(sorted(payload["uuids"]))
         if w.slow:
             time.sleep(w.slow)
         if w.fail:
-            raise memgraph.GraphError("the graph did not answer")
-        out = []
-        for fid in fact_ids:
-            for iid in w.facts.get(fid, ("", []))[1]:
-                it = dict(w.items[iid], fact=fid)
-                if iid in known:
-                    it.update(content=None, descr=None)
-                out.append(it)
-        return out
+            raise OSError("the memory service did not answer")
+        if w.old_service or w.route404:
+            raise urllib.error.HTTPError("http://graph.test/episodes/by-uuid", 404, "Not Found", None, None)
+        return {"episodes": [{"uuid": i, "name": w.items[i]["name"], "group_id": gid,
+                              "source_description": w.items[i]["descr"], "valid_at": w.items[i]["at"],
+                              "created_at": w.items[i]["at"], "content": w.items[i]["content"]}
+                             for i in payload["uuids"] if i in w.items]}
 
-    monkeypatch.setattr(memgraph, "fact_items", fact_items)
-    monkeypatch.setattr(memgraph, "episodes_by_ids", lambda ids: [dict(w.items[i]) for i in ids if i in w.items])
-    monkeypatch.setattr(memgraph, "episodes_by_names", lambda names: [dict(r) for r in w.items.values()
-                                                                     if r["name"] in names])
-    monkeypatch.setattr(memgraph, "fact_episode_names", lambda fid: [name] if fid in w.facts else [])
-    monkeypatch.setattr(graphmem, "_post", lambda path, payload, timeout: {"facts": [
-        {"uuid": fid, "fact": words, "group_id": graphmem.SHARED_GROUP, "episodes": [name],
-         "sources": [{"episode": name, "pointer": ""}]} for fid, (words, _items) in w.facts.items()]})
+    def get(path, timeout):
+        fid = path.rsplit("/", 1)[1]
+        return fact(fid) if path.startswith("/entity-edge/") and fid in w.facts else {}
+
+    w.fact = fact
+    monkeypatch.setattr(graphmem, "_post", post)
+    monkeypatch.setattr(graphmem, "_get", get)
     graphmem.set_retired_lookup(None)
     yield w
-    memorigin.set_graph(None)
+    memorigin.set_fetch(None)
     memorigin.clear_cache()
 
 
@@ -164,9 +178,9 @@ def test_an_unconfirmed_items_fact_reaches_only_the_owner_in_his_own_chat(world)
     assert graphmem.ALL_CHATS in wide
     got = _read(w, wide)
     assert "f-lost" not in got and "f-old" in got                         # a broad grant opens every confirmed chat
-    assert graphmem.fact_label({"uuid": "f-lost", "episodes": [f"msg-{w.n}"]})["mark"] == "owner"
-    assert graphmem.fact_label({"uuid": "f-old", "episodes": [f"msg-{w.n}"]}) == {"mark": "chat", "teams": [],
-                                                                                   "chats": ["im-bob"]}
+    assert graphmem.fact_label(w.fact("f-lost"))["mark"] == "owner"
+    assert graphmem.fact_label(w.fact("f-old")) == {"mark": "chat", "teams": [], "chats": ["im-bob"]}
+    assert graphmem.fact_label({"uuid": "f-old", "episodes": [f"msg-{w.n}"]})["mark"] == "owner"   # no item ids
 
 
 def test_a_fact_with_one_confirmed_readable_source_and_one_unconfirmed_is_shown(world):
@@ -174,8 +188,9 @@ def test_a_fact_with_one_confirmed_readable_source_and_one_unconfirmed_is_shown(
     ann = _reader(w, "im-ann", ANN)
     got = graphmem.search("plans", "im-ann", False, max_facts=20, groups=ann)
     mixed = next(f for f in got if f["uuid"] == "f-mixed")
-    # The fact is hers; a source the name shares with an unconfirmed item is not shown with it.
-    assert mixed["sources"] == []
+    # The fact is hers, with the confirmed item's source only.
+    assert [x["item"] for x in mixed["sources"]] == ["g-item-new-0002"]       # the unconfirmed item's source is not
+    assert all("source_description" not in x for x in mixed["sources"])
     new = next(f for f in got if f["uuid"] == "f-new")
     assert new["sources"][0]["item"] == "g-item-new-0002"
     assert "memory_episodes episode=g-item-new-0002" in graphmem.render([new], sources=True)
@@ -189,13 +204,14 @@ def test_an_unconfirmed_item_naming_a_teams_chat_keeps_a_blended_fact_from_outsi
     assert "f-mixed" not in _read(w, _reader(w, "im-ann", ANN))
 
 
-# ---- the graph slow or failing: unconfirmed, never open -----------------------------------------------------------------
-def test_a_slow_or_failing_graph_leaves_the_items_unconfirmed(world):
+# ---- the memory service slow or failing: unconfirmed, never open -----------------------------------------------------------------
+def test_a_slow_or_failing_service_or_store_leaves_the_items_unconfirmed(world):
     w = world
     ann = _reader(w, "im-ann", ANN)
     w.slow = 0.6
     assert _read(w, ann, timeout=0.2) == set()
     assert _read(w, None, timeout=0.2) == set(w.facts)                    # the owner's recall does not wait on it
+    time.sleep(0.7)                                                       # the slow read ends (it fills the cache)
     w.slow, w.fail = 0.0, True
     memorigin.clear_cache()
     assert _read(w, ann) == set()
@@ -210,8 +226,43 @@ def test_a_slow_or_failing_graph_leaves_the_items_unconfirmed(world):
     assert _read(w, ann) == {"f-new", "f-mixed"}
 
 
-# ---- the cost: one graph read, one store read, origins kept by the item's own id ---------------------------------------------
-def test_origins_are_kept_by_the_items_own_id_and_read_in_one_batch(world, monkeypatch):
+def test_no_path_that_answers_starts_a_process(world, monkeypatch):
+    """Recall, the read rule, the console's mark, the item handles and opening an item reach the memory service over
+    HTTP only: with the graph store reachable only through a container command, none of them starts one."""
+    w = world
+    moved = _move_the_old_row(w)
+    monkeypatch.setenv("MEMORY_GRAPH_CONTAINER", "graph-store-test")
+    started = []
+
+    class NoProcess:
+        def __init__(self, *a, **k):
+            started.append(a[0] if a else k.get("args"))
+            raise AssertionError("a process was started")
+    monkeypatch.setattr(subprocess, "Popen", NoProcess)
+    import asyncio
+    ann = _reader(w, "im-ann", ANN)
+    facts = asyncio.run(graphmem.recall_facts("plans", "im-ann", False, ann))
+    assert {f["uuid"] for f in facts} == {"f-new", "f-mixed"}
+    owner = asyncio.run(graphmem.recall_facts("plans", "owner", True))
+    assert graphmem.readable_by(owner, _reader(w, "im-bob", BOB)) and graphmem.fact_label(owner[0])["mark"]
+    handled = graphmem.with_item_handles(owner)
+    assert any(x.get("item") == "g-item-old-0001" for f in handled for x in f["sources"])
+    assert "memory_episodes episode=g-item-new-0002" in hosttools.memory_search({"query": "plans"}, None)
+    assert E.get(w.store, "g-item-old-0001")["id"] == f"m-{moved}" and E.get(w.store, "g-item-lost-0003")["kind"] == "item"
+    assert E.get(w.store, f"msg-{w.n}") is None
+    assert [e["id"] for e in E.of_fact(w.store, "f-old")] == [f"m-{moved}"]
+    assert E.by_meaning(w.store, "plans", groups=ann)
+    assert "east pier" in hosttools.memory_episodes({"episode": "g-item-old-0001"}, None, w.store)
+    assert "east pier" in hosttools.memory_episodes({"fact": "f-old"}, None, w.store)
+    assert started == []
+    # The service not answering: an item is not read any other way.
+    w.fail = True
+    memorigin.clear_cache()
+    assert E.get(w.store, "g-item-old-0001") is None and started == []
+
+
+# ---- the cost: one service read, one store read, origins kept by the item's own id ------------------------------------------
+def test_origins_are_kept_by_the_items_own_id_and_read_in_one_call(world, monkeypatch):
     w = world
     _move_the_old_row(w)
     reads = []
@@ -219,19 +270,55 @@ def test_origins_are_kept_by_the_items_own_id_and_read_in_one_batch(world, monke
     monkeypatch.setattr(memorigin, "_candidate_rows", lambda *a: reads.append(1) or real(*a))
     ann = _reader(w, "im-ann", ANN)
     _read(w, ann)
-    assert len(w.graph_calls) == 1 and w.graph_calls[0] == (sorted(w.facts), [])     # one graph read for all four
-    assert len(reads) == 1                                                            # one store read for all three
+    # Four facts, three items: one POST /episodes/by-uuid for all of them, one store read.
+    assert w.by_uuid == [["item-lost-0003", "item-new-0002", "item-old-0001"]] and len(reads) == 1
     # Three items with one name, each kept under its own id.
     assert set(memorigin._origins) == {"item-old-0001", "item-new-0002"} and set(memorigin._misses) == {"item-lost-0003"}
     assert {o.name for o in memorigin._origins.values()} == {f"msg-{w.n}"}
-    # Within FACT_ITEMS_S nothing is asked again; after it the graph is asked which items each fact has, without
-    # the words of an item already known, and the store is not read again.
+    # Known items are not fetched again, and the store is not read again.
     _read(w, ann)
-    assert len(w.graph_calls) == 1 and len(reads) == 1
-    monkeypatch.setattr(memorigin, "FACT_ITEMS_S", 0.0)
+    _read(w, _reader(w, "im-bob", BOB))
+    assert len(w.by_uuid) == 1 and len(reads) == 1
+    # A miss is kept for MISS_S, then asked again on its own.
+    monkeypatch.setattr(memorigin, "MISS_S", 0.0)
     _read(w, ann)
-    assert len(w.graph_calls) == 2 and len(reads) == 1
-    assert w.graph_calls[1][1] == ["item-lost-0003", "item-new-0002", "item-old-0001"]
+    assert w.by_uuid[1:] == [["item-lost-0003"]]
+
+
+def test_the_new_fields_are_what_the_item_is_known_by(world):
+    w = world
+    _move_the_old_row(w)
+    # The service holds the item under another name than the fact's source gave: not confirmed.
+    w.items["item-old-0001"] = dict(w.items["item-old-0001"])
+    real = w.items["item-old-0001"]["name"]
+    got = memorigin.of_facts([{"uuid": "f-x", "episodes": [real], "sources": [
+        {"episode": real, "uuid": "item-old-0001", "source_description": _descr("im-bob"),
+         "valid_at": w.items["item-old-0001"]["at"], "group_id": "another-graph"}]}])[0]
+    assert [o.how for o in got] == ["no item id came with it"] and w.by_uuid == []      # another graph's item: none
+    got = memorigin.of_facts([{"uuid": "f-y", "episodes": [real], "sources": [
+        {"episode": real, "uuid": "item-old-0001", "source_description": _descr("im-bob"),
+         "valid_at": w.items["item-old-0001"]["at"], "group_id": graphmem.SHARED_GROUP}]}])[0]
+    assert got[0].chat == "im-bob" and got[0].id == "item-old-0001" and w.by_uuid == [["item-old-0001"]]
+
+
+def test_an_older_service_leaves_every_item_unconfirmed(world):
+    w = world
+    _move_the_old_row(w)
+    ann, bob = _reader(w, "im-ann", ANN), _reader(w, "im-bob", BOB)
+    # Sources without item ids: nothing to ask for, every item unconfirmed, owner only.
+    w.old_service = True
+    assert _read(w, ann) == set() and _read(w, bob) == set()
+    assert _read(w, None) == set(w.facts)
+    assert w.by_uuid == []
+    # Item ids in its sources, but no episodes route (404): unconfirmed, and the route is not asked again for a while.
+    w.old_service, w.route404 = False, True
+    assert _read(w, ann) == set() and _read(w, bob) == set() and len(w.by_uuid) == 1
+    assert _read(w, ann) == set() and len(w.by_uuid) == 1
+    assert _read(w, None) == set(w.facts)
+    # A service that has the route again (after ROUTE_S): confirmed as before.
+    w.route404 = False
+    memorigin.set_fetch(None)
+    assert _read(w, ann) == {"f-new", "f-mixed"} and _read(w, bob) == {"f-old"}
 
 
 # ---- opening an item: by its identity, never the row that has its number --------------------------------------------------

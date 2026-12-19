@@ -112,16 +112,7 @@ Q_NODE_EDGES = ("MATCH (n:Entity {uuid: $id, group_id: $g})-[r:RELATES_TO]-(:Ent
 Q_NEWEST = ("MATCH (s:Entity {group_id: $g})-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.dream_retired IS NULL "
             "WITH r, s, t ORDER BY r.created_at DESC SKIP $skip LIMIT $limit " + _WITH_EPS)
 Q_FACTS_BY_IDS = ("MATCH (s:Entity)-[r:RELATES_TO {group_id: $g}]->(t:Entity) WHERE r.uuid IN $ids " + _WITH_EPS)
-# The chat-message items each fact was learned from, by the items' own ids (gate/memorigin.py: where an item came from
-# is worked out from the item itself, never from the row that has its number). An item already known ($known) comes
-# back without its words.
-Q_FACT_ITEMS = ("MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.uuid IN $ids "
-                "MATCH (e:Episodic {group_id: $g}) WHERE e.uuid IN r.episodes AND e.name STARTS WITH 'msg-' "
-                "RETURN r.uuid AS fact, e.uuid AS id, e.name AS name, "
-                "CASE WHEN e.uuid IN $known THEN null ELSE e.content END AS content, "
-                "CASE WHEN e.uuid IN $known THEN null ELSE e.source_description END AS descr, "
-                "toString(e.valid_at) AS at")
-ALL_QUERIES = (Q_FACT_ITEMS, Q_EP_PAGE, Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
+ALL_QUERIES = (Q_EP_PAGE, Q_EP_NAMES, Q_FACT_TEXTS, Q_TOTALS, Q_TOP, Q_NODES, Q_LINKS, Q_HINTS, Q_SEARCH, Q_NEIGHBOURS, Q_FACTS, Q_EPISODES, Q_ONE,
                Q_EP_BY_IDS, Q_EP_BY_NAMES, Q_EP_LEDGER, Q_EP_AFTER, Q_EP_FACTS, Q_FACT_EPS, Q_MAIL_EPS,
                Q_EDGES_AMONG, Q_NODE_EDGES, Q_NEWEST, Q_FACTS_BY_IDS)
 
@@ -234,8 +225,7 @@ def available() -> bool:
     return bool((os.getenv("MEMORY_GRAPH_URL") or os.getenv("MEMORY_GRAPH_CONTAINER") or "").strip())
 
 
-def _run(statement: str, params: Dict[str, Any], *, retry: bool = True,
-         timeout: float = QUERY_TIMEOUT) -> List[Dict[str, Any]]:
+def _run(statement: str, params: Dict[str, Any], *, retry: bool = True) -> List[Dict[str, Any]]:
     if statement not in ALL_QUERIES:
         raise GraphError("not a graph query")
     base, user, password = connection()
@@ -245,12 +235,12 @@ def _run(statement: str, params: Dict[str, Any], *, retry: bool = True,
         headers={"Content-Type": "application/json", "Accept": "application/json",
                  "Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=QUERY_TIMEOUT) as resp:
             data = json.loads(resp.read() or b"{}")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         if retry and (os.getenv("MEMORY_GRAPH_CONTAINER") or "").strip() and not (os.getenv("MEMORY_GRAPH_URL") or "").strip():
             connection(refresh=True)        # the container may have moved to a new address
-            return _run(statement, params, retry=False, timeout=timeout)
+            return _run(statement, params, retry=False)
         raise GraphError(f"the graph did not answer ({exc.__class__.__name__})") from None
     if data.get("errors"):
         raise GraphError("the graph refused the query")
@@ -408,16 +398,6 @@ def episodes_by_ids(ids: List[str]) -> List[Dict[str, Any]]:
 def episodes_by_names(names: List[str]) -> List[Dict[str, Any]]:
     names = [str(n)[:240] for n in names if n][:200]
     return _run(Q_EP_BY_NAMES, {"g": group(), "names": names}) if names else []
-
-
-def fact_items(fact_ids: List[str], known: Any = (), timeout: float = QUERY_TIMEOUT) -> List[Dict[str, Any]]:
-    """The chat-message items each fact was learned from: {fact, id, name, content, descr, at}, content and descr
-    None for an item in `known` (its origin is already worked out). Read-only."""
-    ids = [str(i)[:80] for i in fact_ids if i][:200]
-    if not ids:
-        return []
-    return _run(Q_FACT_ITEMS, {"g": group(), "ids": ids, "known": [str(k)[:80] for k in known or [] if k][:5000]},
-                timeout=timeout)
 
 
 def ledger_episodes(*, words: List[str], since: str = "", until: str = "", before: str = "", prefix: str = "",

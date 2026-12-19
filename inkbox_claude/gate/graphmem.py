@@ -60,7 +60,8 @@ shared with now, which the reader's groups carry as role keys (groups_for_grants
 group chat's bound roles). No `memory:` grant opens one.
 
 search() asks the shared group for more facts than it needs, works out the confirmed chat of
-each fact's chat-message items (memorigin.of_facts: one graph read, one store read, inside the
+each fact's chat-message items (memorigin.of_facts: the items its sources name, at most one POST /episodes/by-uuid to the
+memory service over HTTP for those not already known, one store read; no process is started; inside the
 recall's time budget), and keeps only facts with a supporting item from a readable chat. A fact
 with no confirmed episode, or any error on the way, gives a non-owner reader nothing. Only edge
 facts ever reach a reader; entity summaries, which now blend what several chats said, are
@@ -966,33 +967,33 @@ def readable_by(facts: List[Dict[str, Any]], allowed: Any, query: str = "", over
         if keep:
             kept = {k: f[k] for k in FACT_KEYS if k in f}
             if "sources" in kept:
-                kept["sources"] = [_with_item(x, items) for x in kept["sources"] or []
+                kept["sources"] = [_with_item(x) for x in kept["sources"] or []
                                    if _source_readable(x, items, allowed, overrides)]
             out.append(kept)
     return out
 
 
+# What a reader is given of one source: never its source description, which names the chat by its key.
+SOURCE_KEYS = ("episode", "pointer", "title", "gist", "who", "item", "uuid", "valid_at", "group_id")
+
+
 def with_item_handles(facts: List[Dict[str, Any]], timeout: Optional[float] = None) -> List[Dict[str, Any]]:
-    """The owner's facts with each chat-message source's own handle (memorigin.item_ref), where its name is one item
-    of the fact, so memory_episodes opens that item and not another one with its name. Never raises: without the
-    origins the facts are as they were."""
+    """The owner's facts with each chat-message source's own handle (memorigin.item_ref, from the item id its source
+    carries), so memory_episodes opens that item and not another one with its name. Reads nothing; never raises."""
+    return [dict(f, sources=[_with_item(x) for x in f["sources"]]) if isinstance(f.get("sources"), list) else f
+            for f in facts]
+
+
+def _with_item(source: Any) -> Any:
+    """A source cut to what a reader is given (SOURCE_KEYS), with the handle that opens its item when it carries the
+    item's own id."""
+    if not isinstance(source, dict):
+        return source
     from . import memorigin
-    try:
-        origins = memorigin.of_facts(facts, ORIGIN_TIMEOUT if timeout is None else timeout)
-    except Exception:  # noqa: BLE001
-        return facts
-    return [dict(f, sources=[_with_item(x, items) for x in f["sources"]]) if isinstance(f.get("sources"), list) else f
-            for f, items in zip(facts, origins)]
-
-
-def _with_item(source: Any, items: List[Any]) -> Any:
-    """A source with the handle that opens its item (memorigin.item_ref), when its name is one item of the fact."""
-    name = str((source or {}).get("episode") or "")
-    mine = [o for o in items if o.name == name]
-    if len(mine) == 1 and mine[0].id and isinstance(source, dict):
-        from . import memorigin
-        return dict(source, item=memorigin.item_ref(mine[0]))
-    return source
+    out = {k: source[k] for k in SOURCE_KEYS if k in source}
+    if memorigin.is_item(source.get("episode")) and str(source.get("uuid") or ""):
+        out["item"] = memorigin.item_ref(memorigin.Origin(name=str(source["episode"]), id=str(source["uuid"])))
+    return out
 
 
 def _source_readable(source: Any, items: List[Any], allowed: Any, overrides: bool = True) -> bool:
@@ -1011,7 +1012,8 @@ def _source_readable(source: Any, items: List[Any], allowed: Any, overrides: boo
             return False
         allowed = set(allowed)
         if memorigin.is_item(name):
-            mine = [o for o in items if o.name == name]
+            uid = str((source or {}).get("uuid") or "")
+            mine = [o for o in items if (o.id == uid if uid else o.name == name)]
             if not mine or not all(o.chat for o in mine):
                 return False
             ok = all(brainaccess.fact_allowed({"episodes": []}, {}, allowed, group_for,
@@ -1225,16 +1227,22 @@ def render(facts: List[Dict[str, Any]], *, sources: bool = False) -> str:
     return "\n".join(lines)
 
 
+def fact_edge(fact_id: str, timeout: float = 8.0) -> Dict[str, Any]:
+    """One fact as the memory service keeps it (GET /entity-edge/<id>: its episodes' names and its sources, each
+    source with its item's own id), over HTTP. Raises on any failure; {} when memory is not the graph."""
+    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
+    if not fid or not enabled() or backend() != "graphiti":
+        return {}
+    res = _get(f"/entity-edge/{fid}", timeout) or {}
+    if not isinstance(res, dict) or res.get("group_id") not in (None, SHARED_GROUP):
+        return {}
+    return res
+
+
 def fact_episodes(fact_id: str, timeout: float = 8.0) -> List[str]:
     """The names of the episodes one fact was learned from (the service's /entity-edge/<id>: Graphiti's own
     provenance). Raises on any failure; [] when memory is not the graph."""
-    fid = re.sub(r"[^0-9A-Za-z-]", "", str(fact_id or ""))[:64]
-    if not fid or not enabled() or backend() != "graphiti":
-        return []
-    res = _get(f"/entity-edge/{fid}", timeout) or {}
-    if res.get("group_id") not in (None, SHARED_GROUP):
-        return []
-    return [str(n) for n in res.get("episodes") or [] if n]
+    return [str(n) for n in fact_edge(fact_id, timeout).get("episodes") or [] if n]
 
 
 async def recall_facts(query: str, chat_id: str, is_approver: bool, groups: Any = _ALL) -> List[Dict[str, Any]]:

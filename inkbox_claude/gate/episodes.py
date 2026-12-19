@@ -13,7 +13,9 @@ kinds are written today, and each is read back from where its words are kept who
                                (gate/memorigin.py), never by its name's number: its ref "g-<item uuid>" opens
                                the stored row it is confirmed to (which may carry another number), and an item
                                whose chat is not confirmed reads as what the graph holds for it, kind "item",
-                               the owner's alone. Its name "msg-<n>" opens it only when no other item shares it.
+                               the owner's alone. Its name "msg-<n>" alone opens nothing: several items can
+                               share it. An item is read from the memory service over HTTP (POST
+                               /episodes/by-uuid); when the service does not answer it is not read any other way.
   tgacct-<chat>-<first>-<last> one day's run of the owner's own Telegram conversation with a team chat
                                (accountledger.py): a transcript, one line per message. Only the graph
                                holds it. Read here as ref "g-<episode uuid>".
@@ -626,21 +628,16 @@ def _open_item(store: Any, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _open_item_by_name(store: Any, name: str) -> Optional[Dict[str, Any]]:
-    """An item by its name, only when the name stands for one item, or for items all confirmed to one stored row: a
-    name several items share (the store's row numbers were used twice) opens none of them."""
-    from . import memorigin
-    if not graph_ready():
-        return None
-    rows = [r for r in _graph().episodes_by_names([name]) if str(r.get("name") or "") == name and r.get("id")]
-    if len(rows) == 1:
-        return _open_item(store, rows[0])
-    if not rows:
-        return None
-    origins = memorigin.of_items(rows)
-    targets = {(o.chat, o.row) for o in origins.values()}
-    if len(origins) == len(rows) and all(o.confirmed and o.row is not None for o in origins.values()) and len(targets) == 1:
-        return _open_item(store, rows[0])
+    """An item by its name alone: never. A name can stand for several items (the store's row numbers were used
+    twice), and only the item's own id (its handle "g-<id>", which every source carries) says which one."""
     return None
+
+
+def memorigin_read(uuid: str) -> Tuple[List[Dict[str, Any]], str]:
+    """The chat-message item with this id from the memory service over HTTP, and how it answered (memorigin.read_items).
+    Another kind of episode (a mail, a day transcript) is not an item: the graph store's own read opens it."""
+    from . import memorigin
+    return memorigin.read_items([str(uuid or "")])
 
 
 def origin_ref(origin: Any) -> str:
@@ -1149,10 +1146,16 @@ def by_meaning(store: Any, q: str, *, groups: Any = None, limit: int = 20) -> Li
         for name in [str(n) for n in f.get("episodes") or [] if not memorigin.is_item(n)] + [origin_ref(o) for o in its]:
             if name and name not in seen:
                 seen.append(name)
-    if not seen and facts and graph_ready():
+    if not seen and facts:
+        # Facts that named no episode: their episodes from the memory service, over HTTP (its chat-message items are
+        # opened only by their own ids, which this does not give).
         for f in facts:
-            for name in _graph().fact_episode_names(str(f.get("uuid") or "")):
-                if name not in seen:
+            try:
+                names = graphmem.fact_episodes(str(f.get("uuid") or ""))
+            except Exception:  # noqa: BLE001
+                names = []
+            for name in names:
+                if name not in seen and not memorigin.is_item(name):
                     seen.append(name)
     return [ep for ep in (get(store, n, groups=groups) for n in seen[: limit * 2]) if ep][:limit]
 
@@ -1177,12 +1180,18 @@ def of_fact(store: Any, fact_id: str, *, groups: Any = None, open_original: bool
     """The episodes one fact (a graph edge) was learned from, newest first; system rows included. open_original:
     each one that keeps a pointer is opened from its original (the memory tool's fact=...)."""
     from . import memorigin
-    names = fact_episode_names(fact_id)
+    try:
+        edge = graphmem.fact_edge(fact_id)      # the memory service, over HTTP: names and sources with item ids
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[episodes] fact unavailable from the memory service: %s", type(exc).__name__)
+        edge = {}
+    names = [str(n) for n in edge.get("episodes") or [] if n] or fact_episode_names(fact_id)
     refs = [n for n in names if not memorigin.is_item(n)]
     if any(memorigin.is_item(n) for n in names):
         # Its chat-message items by their own identity, never by the row that has their number.
         try:
-            items = memorigin.of_facts([{"uuid": str(fact_id or "")[:80], "episodes": names}])[0]
+            items = memorigin.of_facts([{"uuid": str(fact_id or "")[:80], "episodes": names,
+                                         "sources": edge.get("sources") or []}])[0]
         except memorigin.Unresolved:
             items = []
         refs += [r for r in dict.fromkeys(origin_ref(o) for o in items) if r]
@@ -1213,6 +1222,11 @@ def get(store: Any, ref: Any, *, groups: Any = None, include_system: bool = True
         row = store.get_text(int(value)) if _texts_on(store) else None
         if row:
             ep = from_text(row, _text_shares(store, value) if groups is None else None)
+    elif kind == "graph" and (found := memorigin_read(value))[0]:
+        # A chat-message item, read from the memory service over HTTP by its own id and opened by its identity.
+        ep = _open_item(store, found[0][0])
+    elif kind == "graph" and found[1] == "failed":
+        ep = None           # the service did not answer: nothing is read any other way (no process is started)
     elif kind in ("graph", "name") and graph_ready():
         mg = _graph()
         rows = mg.episodes_by_ids([value]) if kind == "graph" else mg.episodes_by_names([value])
