@@ -822,6 +822,9 @@ class InkboxGateway:
         self.sessions: Optional[SessionManager] = None
         self._local_runner: Any = None   # the local proof socket's server (gate/localproof.py)
         self.inbox: Any = None
+        # Answers to a request's card wait in the inbox until the restart recovery has run (recover_interrupted):
+        # an answer taken before it could resume a request the recovery then also handles.
+        self._answers_open = False
         # Last few lines of each Telegram group, so Jev can judge an unaddressed
         # message against what was being said around it.
         self._tg_recent: Dict[str, List[str]] = {}
@@ -994,7 +997,9 @@ class InkboxGateway:
                     self.inbox = Inbox(self.sessions.store, self._inbox_session,
                                        self._inbox_record_id, self._inbox_mode_command,
                                        self.sessions.handle_timer_event, self._inbox_external_event,
-                                       session_handler=self._inbox_session_event)
+                                       session_handler=self._inbox_session_event,
+                                       answer_handler=getattr(self.sessions, "handle_answer_event", None),
+                                       answers_open=getattr(self, "_answers_open", True))
                     # Reclassify interrupted events before checking stranded requests.
                     # Workers start only after that check, so a replay cannot race it.
                     self.sessions.store.recover_inbox_events(self._inbox_record_id)
@@ -1031,7 +1036,13 @@ class InkboxGateway:
                 await self.sessions.recover_interrupted()
             except Exception:
                 logger.exception("[bridge] could not report interrupted runs")
+        # The recovery has run: answers to cards are taken from here on (gate/cardanswer.py).
+        self._answers_open = True
         if self.inbox is not None:
+            try:
+                self.inbox.open_answers()
+            except Exception as exc:
+                logger.warning("[inbox] answers could not be opened: %s", exc)
             try:
                 self.inbox.recover()
             except Exception as exc:
@@ -1951,6 +1962,11 @@ class InkboxGateway:
         from .gate.manager import GateSession, OWNER_THREAD
         if event.get("kind") == "session":
             return event["chat_id"]         # one inbox per Claude Code session
+        if event.get("kind") == "answer":
+            # One inbox per request's card answers (gate/cardanswer.py); an interrupted one is always taken again,
+            # and its Decide step carries it out once.
+            from .gate import cardanswer
+            return cardanswer.lane_of(json.loads(event["meta_json"]))
         if event.get("kind") == "timer":
             meta = json.loads(event["meta_json"])
             if meta.get("schedule_id"):
@@ -2035,7 +2051,9 @@ class InkboxGateway:
                                self._inbox_record_id, self._inbox_mode_command,
                                self.sessions.handle_timer_event, self._inbox_external_event,
                                goal_handler=getattr(self.sessions, "handle_goal_event", None),
-                               session_handler=self._inbox_session_event)
+                               session_handler=self._inbox_session_event,
+                               answer_handler=getattr(self.sessions, "handle_answer_event", None),
+                               answers_open=getattr(self, "_answers_open", True))
             self.inbox.recover()
         return self.inbox
 

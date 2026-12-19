@@ -1015,7 +1015,10 @@ async def _card(manager: Any, row: Request) -> Optional[Dict[str, Any]]:
 _CARD_CHOICES = {"answer", "draft", "always"}
 
 
-async def decide_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+async def answer_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """POST /console/api/requests/decide: his answer on a request's card in the console. Transport only: the press of
+    Send is recorded here, as before, and the answer is written to the inbox as one event (gate/cardanswer.py), whose
+    Decide step carries it out; this returns what that made of it."""
     request_id = payload.get("id")
     if isinstance(request_id, bool):
         raise ValidationError("id must be an integer")
@@ -1047,10 +1050,19 @@ async def decide_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any
             # His press of the console's own Send button on this ask's card, behind his sign-in: kept with the
             # exact call the card shows (gate/sendpress.py). The console shows only the ask's current card.
             sendpress.record(manager.store, req, surface=sendpress.CONSOLE)
-        result = await manager.decide_request(
-            request_id, decision, actor=_OWNER_FIRST.lower(), source="console", note=note
-        )
-        if result.get("ok"):
+        req = req or manager.store.get_request(request_id)
+        if req is None:
+            result = {"ok": False, "error": f"no request #{request_id}", "state": ""}
+        else:
+            try:
+                out = await askcard.console_answer(manager, req, decision, askcard.tap_write(req, decision),
+                                                   text=note, actor=_OWNER_FIRST.lower())
+            except askcard._InProgress:
+                # Still being carried out: said truthfully; its Decide step settles the card and publishes the
+                # request's final state (gate/cardanswer.py).
+                out = dict(askcard.IN_PROGRESS)
+            result = {k: v for k, v in out.items() if k != "tell"}
+        if result.get("ok") and not result.get("in_progress"):
             await askcard.console_settle(manager, request_id, decision, note, started)
     if result.get("ok"):
         events.publish(
@@ -1058,6 +1070,10 @@ async def decide_request(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any
             {"id": request_id, "state": result.get("state"), "decision": decision},
         )
     return dict(result)
+
+
+# The route's earlier name (tests and callers that still use it).
+decide_request = answer_request
 
 
 async def retry_request_endpoint(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:

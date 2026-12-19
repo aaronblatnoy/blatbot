@@ -187,9 +187,12 @@ def test_a_draft_tool_error_leaves_the_card_and_tells_him_in_one_line(held_reply
     assert m.send_to_approver.await_count == 1                  # told in the tap's answer, no new message
     _, markup, _, _ = askcard.render_card(text, req.id, 'telegram', req=fresh, manager=m)
     assert rows_of(markup)[0] == ['Send', 'Draft', 'Edit', 'Skip']
-    # Still open: Draft again once the mailbox answers.
+    # Still open: Draft again once the mailbox answers. A real second tap has its own press id; the same press
+    # delivered again is one press and never makes a draft (gate/cardanswer.py).
     m.referent_mail = Mail()
-    assert tap(m, req, 'draft', text)['result'] == 'drafted'
+    assert tap(m, req, 'draft', text)['result'] == 'duplicate' and m.referent_mail.made == []
+    second = {**tap_of(req.id, 'draft', text=text), 'id': 'second-draft-press'}
+    assert asyncio.run(askcard.tap(m, second))['result'] == 'drafted'
     assert m.referent_mail.made == [(DRAFT, HELD)]
 
 

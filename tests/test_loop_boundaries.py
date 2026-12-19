@@ -43,6 +43,51 @@ def test_message_deciders_have_no_new_entry_points(source):
     unchanged(source['decisions'], BASELINE['decisions'])
 
 
+# Where an answer to a request's card arrives: the Telegram card's tap handlers (all of askcard.py), the console's card
+# buttons and its decide route, his Edit words after Edit, the choice and code buttons on a held request
+# (followbuttons.py) and the usage-limit card and notice (limithold.tap). Transport only: each writes the answer's
+# inbox event.
+PRESS_HANDLERS = ('inkbox_claude/gate/askcard.py::', 'inkbox_claude/console/api.py::answer_request ',
+                  'inkbox_claude/console/routes.py::', 'inkbox_claude/gate/manager.py::GateSessionManager.take_card_edit ',
+                  'inkbox_claude/gate/followbuttons.py::', 'inkbox_claude/gate/limithold.py::tap ')
+ANSWER_CONSUMER = 'inkbox_claude/gate/cardanswer.py::'
+
+
+def test_card_answers_are_carried_out_only_from_their_inbox_event(source):
+    direct = {k: v for k, v in source['carry'].items() if k.startswith(PRESS_HANDLERS)}
+    assert not direct, f'A press handler carries out an answer itself instead of writing its event: {direct}'
+    consumer = {k for k in source['carry'] if k.startswith(ANSWER_CONSUMER)}
+    for executor in ('manager.decide_request', '.referent.make_draft', '.alwaysrules.add', '.ownaccess.always',
+                     'manager.perform_confirmed', '.agentmodel.rerun_on_default', '.codework.retry',
+                     '.limithold.run_one', '.limithold.drop_one', '.limithold.release', '.limithold.drop'):
+        assert any(k.endswith(' -> ' + executor) for k in consumer), executor
+
+
+@pytest.mark.parametrize('statement', [
+    'async def _tap(manager, t):\n await manager.decide_request(1, "yes", source="telegram card")',
+    'async def _tap_draft(manager, t, req, say):\n from . import referent\n await referent.make_draft(manager, None, req)',
+    'async def console_decide(manager, rid, choice):\n from . import alwaysrules\n alwaysrules.add(manager.store, "t")',
+    'async def _tap_ready(manager, t, req):\n await manager.perform_confirmed(req)',
+])
+def test_inventory_detects_a_press_handler_carrying_out(statement):
+    scan = Inventory('inkbox_claude/gate/askcard.py')
+    scan.visit(ast.parse(statement))
+    assert {k: v for k, v in scan.rows['carry'].items() if k.startswith(PRESS_HANDLERS)}
+
+
+@pytest.mark.parametrize('path,statement', [
+    ('inkbox_claude/gate/followbuttons.py', 'async def tap(manager, tap):\n await manager.decide_request(1, "yes")'),
+    ('inkbox_claude/gate/followbuttons.py',
+     'async def tap(manager, tap):\n from . import agentmodel\n await agentmodel.rerun_on_default(manager, 1)'),
+    ('inkbox_claude/gate/limithold.py', 'async def tap(manager, t):\n await run_one(manager, 1)\n'
+                                        ' from . import limithold\n await limithold.run_one(manager, 1)'),
+])
+def test_inventory_detects_a_held_request_button_carrying_out(path, statement):
+    scan = Inventory(path)
+    scan.visit(ast.parse(statement))
+    assert {k: v for k, v in scan.rows['carry'].items() if k.startswith(PRESS_HANDLERS)}
+
+
 @pytest.mark.parametrize('statement,category', [
     ('import inkbox_claude.telegram as channel\nchannel.send_message("1", "test")', 'channel'),
     ('from inkbox_claude.telegram import edit_buttons as edit\nedit("1", "2", [])', 'channel'),

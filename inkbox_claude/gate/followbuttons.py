@@ -9,6 +9,17 @@ import time
 from . import stalebuttons, wording
 
 
+async def _answered(manager, req, tap, choice, *, surface="telegram card", text=""):
+    """A button on a held request, written to the inbox as one answer event; True when its Decide step carried it
+    out (gate/cardanswer.py). The button itself carries nothing out."""
+    from . import cardanswer
+    origin = {"surface": surface, "chat": f"tg:{tap.get('chat_id')}", "message": str(tap.get("message_id") or ""),
+              "by": f"{_OWNER_FIRST}", "account": str(tap.get("from_id") or ""), "press_id": cardanswer.tap_press_id(tap)}
+    out = await cardanswer.press(manager, cardanswer.fields(req, choice=choice, option=choice, origin=origin,
+                                                            text=text))
+    return bool(out.get("ok"))
+
+
 async def tap(manager, tap):
     from .. import telegram
     owner = str(getattr(manager, "approver_telegram_id", "") or "")
@@ -69,12 +80,12 @@ async def tap(manager, tap):
             if not agentmodel.can_rerun(req):
                 return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
             manager.store.set_setting(used, "1")
-            done = await agentmodel.rerun_on_default(manager, req)
+            done = await _answered(manager, req, tap, "agent_model")
         elif action != "retry" or not codework.can_retry(req):
             return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
         else:
             manager.store.set_setting(used, "1")
-            done = codework.retry(manager, req)
+            done = await _answered(manager, req, tap, "code_retry")
     elif kind == "whichs":
         # A schedule's question (its own card, or a "which one?" choice): the same as his typed yes or no on it.
         if req.state != "proposed":
@@ -99,9 +110,10 @@ async def tap(manager, tap):
         if req.state != "pending":
             return await dead("Already handled.", "already", _gone(kind, rid, data))
         manager.store.set_setting(used, "1")
-        out = await manager.decide_request(req.id, action, actor=f"{_OWNER_FIRST}", source="telegram choice",
-                                           note=meta.get("owner_instruction", ""))
-        done = bool(out.get("ok"))
+        # His choice on a held request, as that request's answer event (gate/cardanswer.py): the same decision as
+        # before (decide_request, source "telegram choice"), taken by its Decide step.
+        done = await _answered(manager, req, tap, action, surface="telegram choice",
+                               text=str(meta.get("owner_instruction", "") or ""))
     else:
         if req.state != "failed" or not wording.within_retry_window(req.updated_at, time.time()):
             return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
