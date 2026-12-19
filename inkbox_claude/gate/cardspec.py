@@ -83,6 +83,7 @@ NO_WRITE_WHY = (
 NOTE_STARTS = NO_WRITE_WHY + (
     "The records were not checked:",       # replydraft.NOT_CHECKED
     "The work it asks for was not prepared:",   # replydraft.WORK_NOT_DONE
+    "The work it asks for goes to an agent on Start:",   # mailwork.ON_START
     "A newer message from",                # readycard.thread_change
     "You already replied in this thread",
 )

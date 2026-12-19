@@ -688,7 +688,13 @@ def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
     if not email_item(req):
         return []
     item = prepared(req).get("item") or {}
-    return replydraft.notes_for(card_response(req, confirm), work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
+    out = replydraft.notes_for(card_response(req, confirm), work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
+    # The work's write is the generic hand-off because nothing could be added for who sent it (gate/mailwork.py).
+    from . import mailwork
+    c = confirm if confirm is not None else _confirm(req)
+    line = mailwork.card_note(prepared(req), [str(c.get("tool") or "")] + [str(e.get("tool") or "")
+                                                                           for e in carried(req)])
+    return out + ([line] if line and line not in out else [])
 
 
 def text(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None) -> str:
