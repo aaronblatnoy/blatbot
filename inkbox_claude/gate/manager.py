@@ -4470,6 +4470,11 @@ class GateSessionManager:
         # Proof is checked by the build completion path, never by unrelated prose.
         if is_owner and not meta.get("_request_id") and runguard.current():
             meta["_request_id"] = runguard.current()
+        # An email written by hand into any message, whichever way the run ended, is laid out again here, at the
+        # one place every message is written out (gate/cardspec.outbound); it then goes exactly as laid out.
+        from . import cardspec
+        text, meta, _laid = cardspec.outbound(text, mode, meta, rid=int(meta.get("_request_id") or runguard.current()
+                                                                         or 0))
         exact = bool(meta.get("_prepared_exact"))
         # A card's at-rest / after-a-tap split (askcard.py) is never itself sent.
         text = ownertext.unfold(text)

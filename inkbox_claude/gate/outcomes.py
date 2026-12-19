@@ -66,6 +66,8 @@ def ask_enabled() -> bool:
         return False
 
 
+from . import cardspec as _cardspec  # noqa: E402 - the email in an answer is laid out by the card code
+
 SEND_MESSAGE_DESCRIPTION = (
     f"SEND A MESSAGE. This is how a run delivers anything to anyone, on any surface {_ASSISTANT} has: "
     "iMessage, text message, email, Telegram or WhatsApp. to is \"requester\" (the person who asked, answered on "
@@ -83,7 +85,8 @@ SEND_MESSAGE_SCHEMA = {"type": "object", "required": ["to", "text"], "properties
     "images": {"type": "array", "items": {"type": "string"},
                "description": "PNG paths returned by render_image to attach (up to 4), on any surface"},
     "files": {"type": "array", "items": {"type": "string"},
-              "description": "file paths change_mac_work fetched (a deck, its preview) to attach, exactly as it gave them"}}}
+              "description": "file paths change_mac_work fetched (a deck, its preview) to attach, exactly as it gave them"},
+    "emails": _cardspec.ANSWER_EMAIL_SCHEMA}}
 NOTHING_TO_SEND_DESCRIPTION = (
     "END WITHOUT SENDING ANYTHING. Call this when this run has nothing worth telling anyone (for example a "
     "check found nothing new). It is recorded on the task with your reason and nothing is sent. Then stop."
@@ -586,7 +589,10 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
     if (not enabled() and not feed_run and not confirmed) or manager is None or request is None:
         return "Sending is unavailable for this run. Put the message in your final status."
     text = str(args.get("text") or "").strip()
-    if not text and not args.get("images") and not args.get("files"):
+    emails, email_problems = _cardspec.answer_emails(args.get("emails"))
+    if email_problems:
+        return "Not sent; call send_message again with these fixed: " + "; ".join(email_problems) + "."
+    if not text and not emails and not args.get("images") and not args.get("files"):
         return "Give the text of the message."
     try:
         dest = resolve(manager, request, args.get("to"), args.get("surface"))
@@ -662,6 +668,15 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         # A reply to the owner in the run's own words, held to the house rule (replystyle.py):
         # cut to the essentials at send, formatted on Telegram, plain elsewhere.
         meta["_owner_reply"] = True
+    # An answer that shows emails: each one laid out as an email is on a card, and checked, here (gate/cardspec.py);
+    # an email written into the text by hand is laid out again. It then goes as laid out, never reshaped or folded.
+    laid = _cardspec.answer_checked(text, emails, "telegram" if dest["mode"] == "telegram" else "plain",
+                                    rid=int(getattr(request, "id", 0) or 0), req=request) if card_meta is None else None
+    if laid is not None:
+        text = laid[0]
+        meta.pop("_owner_reply", None)
+        meta["_prepared_exact"] = True
+        meta["_reply_shaped"] = True
     if args.get("images"):
         from . import imagetool
         try:
@@ -704,7 +719,9 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
         im = ownerroute.targets(manager).get("imessage")
         if im is not None:
             keep = {k: v for k, v in meta.items() if k in ("generated_images", "generated_files", "_prepared_exact")}
-            if card_meta is not None:
+            if laid is not None:
+                fallback_text = laid[1]
+            elif card_meta is not None:
                 from . import replystyle
                 fallback_text = replystyle.plain(text)
             else:
@@ -741,7 +758,9 @@ async def send_message(args: Dict[str, Any], manager: Any, request: Any,
                         and not request.schedule_id) else "notice"
     went = "imessage" if isinstance(result, dict) and result.get("_fell_back") else dest["mode"]
     try:
-        if meta.get("_owner_reply"):
+        if laid is not None:
+            text = laid[1]
+        elif meta.get("_owner_reply"):
             from . import replystyle
             text = replystyle.plain(replystyle.shape(text)[0])
         elif card_meta is not None:

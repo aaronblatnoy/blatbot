@@ -36,6 +36,7 @@ from claude_agent_sdk import (
 from .router import now_line
 from .outcomes import ASK_TOOL as _ASK_TOOL, ASK_TOOL_NAME as _ASK_TOOL_NAME, OWN_REQUEST_IS_HIS_YES as _OWN_REQUEST_IS_HIS_YES
 from . import replystyle as _replystyle
+from . import cardspec as _cardspec
 from .scopes import BLATBOT_ADMIN_SCOPE, ORG_ACCOUNT, OWNER_ACCOUNT, SCOPES, blocks_requester_send, tools_for
 from . import hosttools
 from . import graphmem
@@ -428,6 +429,7 @@ RUN_ENDINGS = (
     f"name, no access request needed. If an earlier line in the conversation says {_ASSISTANT} cannot send on "
     "Telegram, that is out of date; send. Use send_message, not the inkbox_send tools. A message to anyone but the person who "
     f"asked or {_OWNER_FIRST} may pause for {_OWNER_FIRST}'s yes; that is expected.\n"
+    + _cardspec.ANSWER_RULE +
     "On Telegram you can also react with one emoji (react_message) the way a person taps a reaction: a thumbs up "
     "for a plain acknowledgement, a fire for good news. It does not end the run.\n"
     "2. NOTHING TO SEND. When there is nothing worth telling anyone, call nothing_to_send with the reason.\n"
@@ -489,6 +491,7 @@ SCHEDULE_RUN_ENDINGS = (
     f"Write the message in full, exactly as it should appear. To message {_OWNER_FIRST}, a person or a group chat by "
     f"name, use send_message with their name; a send to anyone but {_OWNER_FIRST} or this schedule's own chat waits for "
     f"{_OWNER_FIRST}'s yes. Use send_message, not the inkbox_send tools.\n"
+    + _cardspec.ANSWER_RULE +
     "2. NOTHING TO SEND. Start quiet: when nothing changed since the previous run's NOTE, or there is nothing "
     "this schedule was asked to tell, call nothing_to_send with the reason and send nothing.\n"
     f"3. A send that needs {_OWNER_FIRST}'s yes pauses on its own; that is expected.\n"

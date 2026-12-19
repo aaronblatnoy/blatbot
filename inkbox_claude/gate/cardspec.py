@@ -129,6 +129,22 @@ for _kind, _buttons in OTHER_KINDS.items():
                     "rules": _EVERY_CARD + (("at least one button",) if _buttons != "none" else ())}
 EMAIL_KINDS = tuple(k for k in SPECS if k.startswith("email "))
 
+# An answer that shows emails (not a card: the run's own words, then each email it shows, laid out by the same code
+# as an email on a card). It may continue in the messages under it, cut at paragraph ends; never a file.
+ANSWER = "answer_with_email"
+ROLES = ("original", "sent", "draft")
+SPECS[ANSWER] = {
+    "sections": (
+        {"name": "words", "required": False, "rule": "the run's own words, about the emails, never their content"},
+        {"name": "email", "required": True, "repeats": True, "headers": HEADERS,
+         "rule": "a plain heading line saying what it is, then From / To / Cc (only when there is one) / Date / "
+                 "Subject on consecutive lines, labels bold, never 'Sent', one blank line, the body as written"},
+    ),
+    "buttons": "none",
+    "rules": ("no quoted block", "no text file", "no identifier", "heading line", "consecutive header lines",
+              "Date never Sent", "a body"),
+}
+
 
 def is_email_kind(kind: str) -> bool:
     return str(kind or "") in EMAIL_KINDS
@@ -316,11 +332,13 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     return text, buttons
 
 
-def email_lines(msg: Dict[str, Any], where: str, *, draft: bool = False, limit: int = 0) -> str:
-    """One email (an access ask's email, as it will go out) as plain lines: its header lines (labels bold on
-    Telegram), one blank line, its body. Never a quoted block."""
+def email_lines(msg: Dict[str, Any], where: str, *, draft: bool = False, limit: int = 0,
+                whole: bool = False) -> str:
+    """One email (an access ask's email, as it will go out; an email shown in an answer) as plain lines: its header
+    lines (labels bold on Telegram), one blank line, its body. Never a quoted block. `whole`: the body exactly as
+    written, earlier quoted messages kept (an answer shows the email as it is)."""
     from . import emailcard
-    text, _cut = emailcard.render(msg, where, draft=draft, limit=limit, newest_only=not draft)
+    text, _cut = emailcard.render(msg, where, draft=draft, limit=limit, newest_only=not (draft or whole))
     return text
 
 
@@ -385,6 +403,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None) -> Li
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
     channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram."""
     from . import cardids, writekinds
+    if str(kind or "") == ANSWER:
+        return _answer_problems(str(text or ""), files)
     spec = SPECS.get(str(kind or "")) or SPECS["card"]
     raw = str(text or "")
     vis = _visible(raw)
@@ -701,3 +721,319 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     logger.warning("[cards] #%s: card refused: %s", rid, "; ".join(problems))
     text2, buttons2 = last_resort(manager, req, kind, where, problems)
     return text2, (buttons2 if where == "telegram" else None), kept_files
+
+
+# -- an email shown in an answer --------------------------------------------------------------------------------
+#
+# The owner, 2026-12-18, about an answer to "show me the full reply" that showed two emails two different ways
+# (blank lines between the header lines, "Sent" where every card says "Date", the signature told in a sentence, the
+# second email a quote with no headers): "there needs to be consistency with formatting here btw." So an email in an
+# answer is handed back by the run as data (send_message's `emails`, ANSWER_EMAIL_SCHEMA) and laid out here, by the
+# same code as an email on a card:
+#
+#     Your reply to Dana Reyes, sent Fri, Dec 18, 3:18 PM        (one plain heading line: what it is)
+#     From: / To: / Cc: (only when there is one) / Date: / Subject:     (consecutive, labels bold)
+#
+#     <the body as written, signature included>
+#
+# Every email of an answer the same way. The check (validate(ANSWER, ...)) runs at the one place an answer is sent
+# (outcomes.send_message, through answer_checked); an email the run wrote into its text by hand is found by code and
+# laid out again the same way (relay), never a header invented and never a word of its body changed.
+
+LONG_ORIGINAL = 1500       # an original longer than this ends with its "Open the email" link, when it has one
+NOTE_MAX = 160
+ANSWER_EMAIL_SCHEMA = {
+    "type": "array",
+    "description": "Every email this answer shows (one you read, one that was sent, a draft), as data, whole and "
+                   "exactly as written: it is laid out under your text the way an email is on a card. Your text "
+                   "refers to these emails and never repeats their content.",
+    "items": {"type": "object", "required": ["role", "to", "body"], "properties": {
+        "role": {"type": "string", "enum": list(ROLES),
+                 "description": "original: an email someone sent; sent: one that went out; draft: not sent yet"},
+        "from": {"type": "string", "description": "Name <address>, as the email has it"},
+        "to": {"type": "array", "items": {"type": "string"}, "description": "Name <address>, each as the email has it"},
+        "cc": {"type": "array", "items": {"type": "string"}, "description": "Name <address>, empty when none"},
+        "date": {"type": "string", "description": "when it was sent or received, as the email has it (none for a draft)"},
+        "subject": {"type": "string"},
+        "body": {"type": "string", "description": "the email exactly as written, signature included, never a summary"},
+        "note": {"type": "string", "description": "at most one short line about this email, only when needed"},
+        "link": {"type": "string", "description": "the address of the email where it lives, when you have it"}}},
+}
+ANSWER_RULE = (
+    "Show an email only in send_message emails, whole and as written.\n"
+    "Never describe part of a shown email in a sentence.\n")
+
+
+def _strs(value: Any) -> List[str]:
+    if isinstance(value, str):
+        value = [value] if value.strip() else []
+    return [" ".join(str(v).split()) for v in (value or []) if isinstance(v, (str, int)) and str(v).strip()]
+
+
+def answer_emails(value: Any) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(the emails an answer shows, cleaned; what is wrong with them) from send_message's `emails`."""
+    if value in (None, "", []):
+        return [], []
+    if not isinstance(value, list):
+        return [], ["emails must be a list of emails"]
+    out: List[Dict[str, Any]] = []
+    problems: List[str] = []
+    for n, item in enumerate(value, 1):
+        if not isinstance(item, dict):
+            problems.append(f"email {n} is not an object")
+            continue
+        role = str(item.get("role") or "").strip()
+        body = str(item.get("body") or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+        note = " ".join(str(item.get("note") or "").split())
+        if role not in ROLES:
+            problems.append(f"email {n}: role must be one of {', '.join(ROLES)}")
+        if not body.strip():
+            problems.append(f"email {n}: body is missing: give the email exactly as written, signature included")
+        if not _strs(item.get("to")) and not str(item.get("from") or "").strip():
+            problems.append(f"email {n}: give who it is from and who it went to")
+        if len(note) > NOTE_MAX:
+            problems.append(f"email {n}: note must be one short line, at most {NOTE_MAX} characters")
+        out.append({"role": role, "from": " ".join(str(item.get("from") or "").split()), "to": _strs(item.get("to")),
+                    "cc": _strs(item.get("cc")), "date": " ".join(str(item.get("date") or "").split()),
+                    "subject": " ".join(str(item.get("subject") or "").split()), "body": body, "note": note,
+                    "link": str(item.get("link") or "").strip()})
+    return (out if not problems else []), problems
+
+
+def _message_of(item: Dict[str, Any]) -> Dict[str, Any]:
+    from . import emailcard
+    return emailcard.message(frm=item.get("from") or None, to=item.get("to") or None, cc=item.get("cc") or None,
+                             date=item.get("date") or "", subject=item.get("subject") or "", body=item.get("body") or "")
+
+
+def _names(people: Sequence[Sequence[str]]) -> str:
+    named = [str((list(p) + ["", ""])[0] or (list(p) + ["", ""])[1]).strip() for p in people or []]
+    named = [n for n in named if n]
+    if len(named) <= 2:
+        return " and ".join(named)
+    return f"{named[0]} and {len(named) - 1} others"
+
+
+def answer_heading(item: Dict[str, Any]) -> str:
+    """The one plain line over an email in an answer, from its fields: what it is, to or from whom, and when."""
+    from . import emailcard
+    msg = _message_of(item)
+    reply = str(msg.get("subject") or "").lower().startswith(("re:", "re :"))
+    what = "reply" if reply else "email"
+    when = emailcard.date_line(msg.get("date"))
+    role = item.get("role")
+    if role == "original":
+        who = _names(msg.get("from") or [])
+        head = "Email" + (f" from {who}" if who else "")
+        return head + (f", {when}" if when else "")
+    who = _names(msg.get("to") or [])
+    if role == "draft":
+        return f"Draft {what}" + (f" to {who}" if who else "")
+    return f"Your {what}" + (f" to {who}" if who else "") + (f", sent {when}" if when else "")
+
+
+def answer_email(item: Dict[str, Any], where: str) -> str:
+    """One email of an answer: its heading line, its header lines and body laid out by email_lines (the email layout
+    every card uses), its note, and, for a long original, its "Open the email" link."""
+    from . import ownertext
+    msg = _message_of(item)
+    lines = email_lines(msg, where, draft=item.get("role") == "draft", whole=True)
+    out = answer_heading(item) + "\n" + lines
+    if item.get("role") == "original" and item.get("link") and len(str(item.get("body") or "")) > LONG_ORIGINAL:
+        out += "\n\n" + link(str(item["link"]), OPEN_EMAIL, where)
+    if item.get("note"):
+        out += "\n\n" + _italic(ownertext.one_line(str(item["note"]), NOTE_MAX), where)
+    return out
+
+
+_TAG_MARKS = (("b", 0), ("strong", 0), ("i", 1), ("em", 1))
+
+
+def _own_words(text: str, where: str) -> str:
+    """The run's own words in an answer, in the marks the email layout uses: <b> and ** as bold, <i> as italic (plain
+    words elsewhere), and no quoted block (a "> " line and a <blockquote> are plain lines)."""
+    s = str(text or "").replace("\r\n", "\n").strip()
+    t = _tg()
+    pairs = (t.BOLD, t.ITALIC) if where == "telegram" else (("", ""), ("", ""))
+    for tag, which in _TAG_MARKS:
+        a, b = pairs[which]
+        s = re.sub(rf"<\s*{tag}\s*>(.*?)<\s*/\s*{tag}\s*>", lambda m: a + m.group(1) + b, s, flags=re.I | re.S)
+    s = re.sub(r"\*\*([^*\n]+?)\*\*", lambda m: pairs[0][0] + m.group(1) + pairs[0][1], s)
+    s = re.sub(r"<\s*/?\s*blockquote[^>]*>", "", s, flags=re.I)
+    s = _plain_parts(s)
+    return "\n".join(re.sub(r"^\s*>\s?", "", ln) for ln in s.split("\n"))
+
+
+# A header line an email written by hand starts with: its name at a line start, a colon, a value.
+_HAND_NAMES = ("From", "To", "Cc", "CC", "Date", "Sent", "Subject")
+_HAND_RE = re.compile(r"^\s*(?:\*\*|__)?(" + "|".join(_HAND_NAMES) + r")\s*:(?:\*\*|__)?\s*(\S.*?)\s*$")
+
+
+def _hand_header(line: str) -> Optional[Tuple[str, str]]:
+    t = _tg()
+    bare = str(line or "")
+    for c in t.BOLD + t.ITALIC:
+        bare = bare.replace(c, "")
+    m = _HAND_RE.match(bare)
+    if not m:
+        return None
+    name = {"CC": "Cc", "Sent": "Date"}.get(m.group(1), m.group(1))
+    return name, m.group(2).strip().strip("*_").strip()
+
+
+def relay(text: str, where: str) -> Tuple[str, int]:
+    """(the text with every email written into it by hand laid out again, how many). A block is an email when two or
+    more different header lines (From, To, Cc, Subject, Date or Sent) start lines, with only blank lines between them,
+    and words follow: its header lines go right under the line before it, consecutive, in the one order, "Sent"
+    becomes "Date", then one blank line, then the body exactly as written. A header it does not have is never added;
+    a sentence that only mentions "Subject:" is left alone."""
+    from . import emailcard
+    lines = str(text or "").split("\n")
+    out: List[str] = []
+    count = 0
+    i = 0
+    while i < len(lines):
+        if _hand_header(lines[i]) is None:
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i
+        heads: List[Tuple[str, str]] = []
+        while j < len(lines) and (not lines[j].strip() or _hand_header(lines[j]) is not None):
+            if lines[j].strip():
+                heads.append(_hand_header(lines[j]))      # type: ignore[arg-type]
+            j += 1
+        names = {n for n, _ in heads}
+        if len(names) < 2 or j >= len(lines):
+            out.extend(lines[i:j])
+            i = j
+            continue
+        fields: Dict[str, str] = {}
+        for name, value in heads:
+            fields[name] = fields[name] + ", " + value if name in fields and name in ("To", "Cc") else \
+                fields.get(name, value)
+        msg = emailcard.message(frm=fields.get("From"), to=fields.get("To"), cc=fields.get("Cc"),
+                                date=fields.get("Date", ""), subject=fields.get("Subject", ""))
+        block = [_bold(f"{name}:", where) + " " + value
+                 for name, value in emailcard.header_lines(msg, draft="Date" not in fields)]
+        while out and not out[-1].strip():
+            out.pop()
+        out.extend(block)
+        out.append("")
+        count += 1
+        i = j
+    return "\n".join(out), count
+
+
+def _compose(own: str, emails: Sequence[Dict[str, Any]], where: str) -> str:
+    parts = [p for p in [own.strip()] + [answer_email(e, where) for e in emails] if p]
+    text = "\n\n".join(parts)
+    return (_tg().ANSWER + text) if where == "telegram" else text
+
+
+def _answer_problems(raw: str, files: Any = None) -> List[str]:
+    """Every rule of an answer that shows emails it breaks ([] when none)."""
+    from . import cardids
+    out: List[str] = []
+    vis = _visible(raw)
+    if _quote_marks(raw) or any(ln.lstrip().startswith(">") for ln in vis.split("\n")):
+        out.append("a quoted block")
+    for f in files or []:
+        if text_file(f):
+            out.append(f"a text file attached ({os.path.basename(str(f))})")
+    if cardids.find(vis):
+        out.append("an identifier")
+    t = _tg()
+    tg = t.is_card(raw)
+    raw_lines = raw.replace(t.ANSWER, "").split("\n")
+    lines = [_visible(ln) for ln in raw_lines]
+    i = 0
+    n = 0
+    while i < len(lines):
+        m = _HEADER_LINE_RE.match(lines[i].strip())
+        if not m or m.group(1) not in HEADERS + ("Sent",):
+            i += 1
+            continue
+        j = i
+        seen: List[int] = []
+        while j < len(lines) and (not lines[j].strip() or (
+                _HEADER_LINE_RE.match(lines[j].strip()) and
+                _HEADER_LINE_RE.match(lines[j].strip()).group(1) in HEADERS + ("Sent",))):
+            if lines[j].strip():
+                seen.append(j)
+            j += 1
+        if len(seen) < 2:
+            i = j
+            continue
+        n += 1
+        name = f"email {n}"
+        if i == 0 or not lines[i - 1].strip():
+            out.append(f"no heading line over {name}")
+        if seen != list(range(seen[0], seen[-1] + 1)):
+            out.append(f"header lines not consecutive in {name}")
+        for k in seen:
+            field = _HEADER_LINE_RE.match(lines[k].strip()).group(1)
+            if field == "Sent":
+                out.append(f"'Sent' used in {name}")
+            if tg and not raw_lines[k].lstrip().startswith(t.BOLD[0] + field + ":" + t.BOLD[1]):
+                out.append(f"the {field!r} header not bold in {name}")
+        after = seen[-1] + 1
+        if after >= len(lines) or lines[after].strip() or after + 1 >= len(lines) or not lines[after + 1].strip():
+            out.append(f"no body after one blank line in {name}")
+        i = j
+    return out
+
+
+def answer_checked(text: str, emails: Optional[Sequence[Dict[str, Any]]], where: str, *, rid: int = 0,
+                   req: Any = None) -> Optional[Tuple[str, str]]:
+    """THE check of an answer that shows emails, at the one place an answer is sent: (the answer as it goes on
+    `where`, the same answer in plain words), or None when it shows no email (it goes the usual way). The run's own
+    words come first, then each email laid out by answer_email. An email the run wrote into its words by hand is laid
+    out again (relay), logged "[email] #<request>: an email written by hand was laid out again". An answer that still
+    breaks a rule is laid out again from its emails alone with the run's words guarded, and it is never not sent."""
+    from . import cardids
+    emails = list(emails or [])
+    kind = "telegram" if where == "telegram" else "plain"
+    own, relaid = relay(_own_words(text, kind), kind)
+    if relaid:
+        logger.info("[email] #%s: an email written by hand was laid out again", rid)
+    if not emails and not relaid:
+        return None
+    plain_own = relay(_own_words(text, "plain"), "plain")[0]
+    out, plain = _compose(own, emails, kind), _compose(plain_own, emails, "plain")
+    problems = validate(ANSWER, out)
+    if problems and emails:
+        logger.warning("[email] #%s: the answer broke its rules (%s): laid out again from its emails", rid,
+                       "; ".join(problems))
+        own = cardids.guard(own, req, where="answer") if req is not None else own
+        if any(p.startswith("no heading line") or p.startswith("header lines not") for p in problems):
+            own = ""            # its words carried an email of their own: the emails handed back stand alone
+        out, plain = _compose(own, emails, kind), _compose(own and _visible(own), emails, "plain")
+        problems = validate(ANSWER, out)
+    if problems:
+        logger.warning("[email] #%s: answer sent with what could not be fixed: %s", rid, "; ".join(problems))
+    return out, plain
+
+
+def outbound(text: str, mode: str, meta: Dict[str, Any], *, rid: int = 0) -> Tuple[str, Dict[str, Any], bool]:
+    """THE guard at the one place every message is written out (manager._send): (the text, its meta, whether it
+    was laid out). Whatever way a run ended (send_message, its closing text, an acknowledgement, an open ask's
+    reply, a schedule's result, a late result, a follow-up), an email written into its words by hand is laid out
+    again here by answer_checked, and the message then goes as laid out (exact: never reshaped, folded or have its
+    signature stripped), with the plain form as its fallback on another channel. A card (built by the card builder),
+    words he approved exactly, and a call are left alone."""
+    meta = dict(meta or {})
+    t = _tg()
+    if (meta.get("_prepared_exact") or meta.get("ask_request_id") or mode == "voice" or t.is_card(text)
+            or t.ANSWER in str(text or "")):
+        return text, meta, False
+    laid = answer_checked(str(text or ""), [], "telegram" if mode == "telegram" else "plain", rid=rid)
+    if laid is None:
+        return text, meta, False
+    meta.pop("_owner_reply", None)
+    meta["_prepared_exact"] = True
+    meta["_reply_shaped"] = True
+    fb = meta.get("_fallback")
+    if isinstance(fb, dict) and fb.get("text"):
+        meta["_fallback"] = {**fb, "text": laid[1]}
+    return laid[0], meta, True
