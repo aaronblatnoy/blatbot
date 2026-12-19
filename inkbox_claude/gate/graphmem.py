@@ -40,6 +40,13 @@ episode's content once the facts are learned. A pointer-kind payload with no val
 (check_payload); a message written with no stored row has nothing to point at and is kept whole. Each fact a search returns carries `sources`: per episode it was learned from, its system, title, time
 and link, so a reader can cite it and open the original (gate/episodes.py, the memory_episodes tool).
 
+A finished task's note is kept once (gate/taskresult.py): the chat's row holds one line, the episode (named after that
+row, kind "task") is learned from the whole note and points at the request's own record (record_result).
+
+An accepted write is not yet a learned one: write_now() hands every accepted payload to a confirming pass that finds
+its episode in the graph before a writer's "written" mark is set, and posts again one the service failed to learn
+(accepted, confirm_pending).
+
 A text the owner asked to keep word for word is its own episode (`text-<id>`, gate/savedtexts.py), and it and every
 fact learned from it are read by one rule (brainaccess.text_readable): the owner, and a reader holding a role it is
 shared with now, which the reader's groups carry as role keys (groups_for_grants: a person's roles; chat_role_keys: a
@@ -396,6 +403,8 @@ def _under_tests() -> bool:
 def _post(path: str, payload: Dict[str, Any], timeout: float) -> Any:
     if _under_tests():
         raise RuntimeError("no live memory service during tests")
+    if path == "/messages":
+        payload = mempointer.wire(payload)      # the gateway's own notes on a payload never leave it
     req = urllib.request.Request(base_url() + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -439,10 +448,11 @@ def speaker_from_meta(chat_id: str, meta_json: Any) -> str:
 
 def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optional[float] = None,
             message_id: Optional[int] = None, assistant_name: str = "", speaker: str = "",
-            note: str = "") -> Dict[str, Any]:
+            note: str = "", row_text: Optional[str] = None) -> Dict[str, Any]:
     """One stored message as the request body Graphiti's POST /messages takes. `note` is what the message was for
     (an approval card waiting on his answer, a proof, to whom a thing went): it goes in the source description, never
-    into the words."""
+    into the words. `row_text` is the stored row's words when they are not `text` (words added to a row later: the
+    pointer still names the row by its own words)."""
     role_type = {"inbound": "user", "outbound": "assistant"}.get(kind, "system")
     name = assistant_name or os.getenv("ASSISTANT_NAME") or _ASSISTANT
     owner = os.getenv("OWNER_NAME") or "the owner"
@@ -472,18 +482,57 @@ def episode(chat_id: str, kind: str, text: str, mode: str = "", created_at: Opti
     # Who said it, by name only: an unknown sender's stand-in names the chat key (a number), which a pointer never shows.
     who = "" if role == "system record" or role.startswith("the person in chat ") else role
     return {"group_id": SHARED_GROUP, "messages": [mempointer.attach(msg, "msg", message_pointer(
-        message_id, created_at=ts, who=who, mode=mode, title=f"group chat {group}" if group else "", text=body))]}
+        message_id, created_at=ts, who=who, mode=mode, title=f"group chat {group}" if group else "", text=body,
+        chat_id=chat_id, row_text=text if row_text is None else row_text))]}
 
 
 def message_pointer(message_id: Any, *, created_at: Any = None, who: str = "", mode: str = "", title: str = "",
-                    text: str = "") -> Optional["mempointer.Pointer"]:
-    """The pointer of a msg episode: the stored message row (the gateway's own `messages` table). None when the
-    message has no row id: then there is nothing to point at and it is kept whole (mempointer.KINDS whole_when)."""
+                    text: str = "", chat_id: Any = None, row_text: Any = None) -> Optional["mempointer.Pointer"]:
+    """The pointer of a msg episode: the stored message row (the gateway's own `messages` table), with what tells
+    that row from another one given the same number later (its chat and the opening of its words: chat_id and
+    row_text, mempointer.message_ids). None when the message has no row id: then there is nothing to point at and it
+    is kept whole (mempointer.KINDS whole_when)."""
     if not message_id or len(str(message_id)) >= 12:
         return None
-    return mempointer.build("messages", ids={"message": str(int(message_id))}, connection=mode, at=created_at,
+    ids = (mempointer.message_ids(message_id, chat_id, text if row_text is None else row_text)
+           if chat_id is not None else {"message": str(int(message_id))})
+    return mempointer.build("messages", ids=ids, connection=mode, at=created_at,
                             who=[who] if who else [], title=title,
                             gist=mempointer.gist_of(text, short=mempointer.SHORT_CHARS))
+
+
+def result_episode(chat_id: str, note: str, *, message_id: int, created_at: Any, request: Any,
+                   result: str) -> Dict[str, Any]:
+    """A finished task's note as its episode (gate/taskresult.py): named after the chat's one-line row, so that
+    chat's readers read it as before; the graph learns from the whole note; kind "task", pointing at the request."""
+    payload = episode(chat_id, "system", note, created_at=created_at, message_id=message_id)
+    m = payload["messages"][0]
+    m.pop("pointer", None)
+    m.pop(mempointer.WHOLE_MARK, None)
+    from . import taskresult
+    mempointer.attach(m, "task", taskresult.pointer_of(request, result, at=m["timestamp"]))
+    return payload
+
+
+def record_result(chat_id: str, note: str, *, message_id: int, created_at: Any, request: Any, result: str) -> bool:
+    """Hand a finished task's note to the graph (result_episode). Returns at once; never raises."""
+    if _team_brain() or not enabled() or not str(note or "").strip():
+        return False
+    if _local():
+        return record(chat_id, "system", note, created_at=created_at, message_id=message_id)
+    try:
+        payload = result_episode(chat_id, note, message_id=message_id, created_at=created_at, request=request,
+                                 result=result)
+        if not check_payload(payload):
+            return False
+        _queue.put_nowait(payload)
+        _ensure_worker()
+        return True
+    except queue.Full:
+        _log_error("write", RuntimeError("queue full"))
+    except Exception as exc:  # noqa: BLE001
+        _log_error("write", exc)
+    return False
 
 
 def check_payload(payload: Dict[str, Any]) -> bool:
@@ -543,7 +592,8 @@ def is_chatter(text: Any, role: Any = "") -> bool:
 
 
 def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optional[float] = None,
-           message_id: Optional[int] = None, speaker: str = "", role: str = "", note: str = "") -> bool:
+           message_id: Optional[int] = None, speaker: str = "", role: str = "", note: str = "",
+           row_text: Optional[str] = None) -> bool:
     """Hand one stored message to the graph. Returns at once; never raises. The assistant's
     own asks, hints and acks are not remembered (is_chatter), except a card kept on purpose (KEPT_ROLES).
     True when it was handed over (queued)."""
@@ -554,14 +604,16 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
     if _local():
         try:
             from . import localmem
-            ep = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note)["messages"][0]
+            ep = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note,
+                         row_text=row_text)["messages"][0]
             localmem.add(chat_id, kind, ep["role"], ep["content"], created_at, message_id)
             return True
         except Exception as exc:  # noqa: BLE001 - memory must never take the gate down
             _log_error("write", exc)
         return False
     try:
-        payload = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note)
+        payload = episode(chat_id, kind, text, mode, created_at, message_id, speaker=speaker, note=note,
+                          row_text=row_text)
         if not check_payload(payload):
             return False
         _queue.put_nowait(payload)
@@ -574,20 +626,261 @@ def record(chat_id: str, kind: str, text: str, mode: str = "", created_at: Optio
     return False
 
 
-def write_now(payload: Dict[str, Any]) -> bool:
+def wire(payload: Dict[str, Any]) -> Dict[str, Any]:
+    return mempointer.wire(payload)
+
+
+def write_now(payload: Dict[str, Any], mark: Optional[Dict[str, Any]] = None, store: Any = None) -> bool:
     """Post one prepared episode body to this instance's own graph and say whether it was
     accepted (accountledger.py moves its cursor only on True). Blocking; never raises. Refuses
-    in team brain mode: nothing written here may ever reach the team brain."""
+    in team brain mode: nothing written here may ever reach the team brain.
+
+    Accepted is not learned: the service queues the episode and can still fail to learn it. So an accepted payload
+    waits in the pending list until a confirming pass finds its episode in the graph (accepted()); one the service
+    dropped is posted again. `mark` is what the writer marks as written ({"kind": "text", "id": 5}): it is set only
+    once the episode is learned (or at once where the graph cannot be asked, as before)."""
     if _team_brain() or _local() or not enabled() or payload.get("group_id") != SHARED_GROUP:
         return False
     if not check_payload(payload):
         return False
     try:
         _post("/messages", payload, WRITE_TIMEOUT)
-        return True
     except Exception as exc:  # noqa: BLE001
         _log_error("write", exc)
         return False
+    accepted(payload, mark, store=store)
+    return True
+
+
+# ---- "written" means learned ------------------------------------------------------------------------------------------
+# The service answers a write as soon as the episode is in its queue (POST /messages); it learns it later, one at a
+# time, and reports progress only as counts (GET /healthcheck: "queued"). Whether one episode was learned is read from
+# the graph itself: an episode with that name and that time exists (the console's read-only graph connection,
+# console/memgraph.py episodes_by_names; names alone are not enough, the store's row numbers have been used twice).
+#
+#   accepted(payload, mark)   after the service accepted it: kept in the pending list (PENDING_FILE) until learned;
+#                             where the graph cannot be asked (no lookup), the writer's mark is set at once, as before.
+#   confirm_pending()         the confirming pass: learned -> its mark set and dropped; not in the graph while the
+#                             service's queue is empty, CONFIRM_AFTER_S after it was accepted -> posted again
+#                             (MAX_ATTEMPTS in all, then kept as given up and logged); anything unknown waits.
+#   is_pending(name)          a writer about to write an item again first asks this (the pass will retry it).
+#
+# Fails open: a pending list that cannot be read or written, a graph that does not answer, never blocks a write or the
+# assistant; the item is then marked as it was before (accepted = written).
+PENDING_FILE = "graph-pending.json"
+CONFIRM_AFTER_S = 120.0
+CONFIRM_EVERY_S = 60.0
+MAX_ATTEMPTS = 3
+MAX_PENDING = 2000
+CONFIRM_BATCH = 200             # names read from the graph in one confirming pass (episodes_by_names takes 200)
+SAME_EPISODE_S = 2.0
+_pending_lock = threading.RLock()
+_learned_lookup: Optional[Callable[[List[str]], List[Dict[str, Any]]]] = None
+_mark_handler: Optional[Callable[[Dict[str, Any]], None]] = None
+_confirmer: Optional[threading.Thread] = None
+
+
+def set_learned_lookup(fn: Optional[Callable[[List[str]], List[Dict[str, Any]]]]) -> None:
+    """How episodes are found by name ({name, at} rows): tests pass a fake; None uses the console's graph read."""
+    global _learned_lookup
+    _learned_lookup = fn
+
+
+def set_mark_handler(fn: Optional[Callable[[Dict[str, Any]], None]]) -> None:
+    """Who sets a writer's "written" mark (the store registers Store.mark_learned)."""
+    global _mark_handler
+    _mark_handler = fn
+    if fn is not None and _lookup() is not None:
+        _ensure_confirmer()      # what was pending before a restart is confirmed too
+
+
+def _lookup() -> Optional[Callable[[List[str]], List[Dict[str, Any]]]]:
+    if _learned_lookup is not None:
+        return _learned_lookup
+    try:
+        from ..console import memgraph
+        if memgraph.available() and not _under_tests():
+            return memgraph.episodes_by_names
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def learned(name: str, timestamp: Any) -> Optional[bool]:
+    """True when the graph holds an episode with this name and this time; False when it answers without one; None
+    when it cannot be asked."""
+    fn = _lookup()
+    if fn is None:
+        return None
+    try:
+        rows = fn([str(name)]) or []
+    except Exception as exc:  # noqa: BLE001
+        _log_error("learned lookup", exc)
+        return None
+    return any(str(r.get("name") or "") == str(name)
+               and mempointer.same_time(r.get("at"), timestamp, SAME_EPISODE_S) for r in rows)
+
+
+def _found(names: List[str]) -> Optional[Dict[str, List[Any]]]:
+    """name -> the times of the graph's episodes with that name, for many names in one read; None when the graph
+    cannot be asked."""
+    fn = _lookup()
+    if fn is None or not names:
+        return None if fn is None else {}
+    try:
+        rows = fn(list(names)) or []
+    except Exception as exc:  # noqa: BLE001
+        _log_error("learned lookup", exc)
+        return None
+    out: Dict[str, List[Any]] = {}
+    for r in rows:
+        out.setdefault(str(r.get("name") or ""), []).append(r.get("at"))
+    return out
+
+
+def queued() -> Optional[int]:
+    """The service's own count of episodes waiting to be learned (GET /healthcheck), or None."""
+    try:
+        return int((_get("/healthcheck", 5.0) or {}).get("queued") or 0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pending_path() -> "Any":
+    from pathlib import Path
+    return Path(os.getenv("INKBOX_CLAUDE_HOME") or (Path.home() / ".inkbox-claude")) / PENDING_FILE
+
+
+def _load_pending() -> Dict[str, Dict[str, Any]]:
+    try:
+        path = _pending_path()
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_pending(items: Dict[str, Dict[str, Any]]) -> None:
+    path = _pending_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _set_mark(mark: Optional[Dict[str, Any]], store: Any = None) -> None:
+    handler = getattr(store, "mark_learned", None) if store is not None else None
+    handler = handler if callable(handler) else _mark_handler
+    if not mark or handler is None:
+        return
+    try:
+        handler(dict(mark))
+    except Exception as exc:  # noqa: BLE001
+        _log_error("written mark", exc)
+
+
+def accepted(payload: Dict[str, Any], mark: Optional[Dict[str, Any]] = None, now: Optional[float] = None,
+             store: Any = None) -> None:
+    """The service accepted this payload: it waits to be confirmed as learned (see above). `store` sets the mark
+    when it is set at once (else the registered handler). Never raises."""
+    if _lookup() is None:
+        _set_mark(mark, store)   # the graph cannot be asked here: accepted counts as written, as before
+        return
+    try:
+        with _pending_lock:
+            items = _load_pending()
+            at = time.time() if now is None else now
+            for m in payload.get("messages") or []:
+                name = str(m.get("name") or "")
+                if not name:
+                    continue
+                old = items.get(name) or {}
+                if old and old.get("timestamp") == m.get("timestamp") and at - float(old.get("accepted") or 0) < 5:
+                    # The same write told twice (write_now, then its writer with the mark): one acceptance.
+                    old["mark"] = mark or old.get("mark")
+                    continue
+                items[name] = {"name": name, "timestamp": m.get("timestamp"), "payload": wire(payload),
+                               "mark": mark, "accepted": at, "attempts": int(old.get("attempts") or 0) + 1}
+            if len(items) > MAX_PENDING:
+                # A graph that never confirms must not grow the list without end: the oldest are let go as they
+                # were before (accepted = written), with one line.
+                for old_name in sorted(items, key=lambda n: float(items[n].get("accepted") or 0))[:len(items) - MAX_PENDING]:
+                    _set_mark(items.pop(old_name).get("mark"))
+                _log_error("pending list", RuntimeError(f"more than {MAX_PENDING} waiting; the oldest let go"))
+            _save_pending(items)
+    except Exception as exc:  # noqa: BLE001 - fails open: marked as before
+        _log_error("pending list", exc)
+        _set_mark(mark, store)
+        return
+    _ensure_confirmer()
+
+
+def is_pending(name: str) -> bool:
+    with _pending_lock:
+        item = _load_pending().get(str(name))
+    return bool(item) and not item.get("given_up")
+
+
+def confirm_pending(now: Optional[float] = None, post: Optional[Callable[[Dict[str, Any]], Any]] = None) -> Dict[str, int]:
+    """One confirming pass over the pending list (see above). Returns its counts. Never raises."""
+    now = time.time() if now is None else now
+    out = {"learned": 0, "retried": 0, "waiting": 0, "given_up": 0}
+    try:
+        with _pending_lock:
+            items = _load_pending()
+            depth: Any = "unasked"
+            out["given_up"] = sum(1 for i in items.values() if i.get("given_up"))
+            batch = [n for n, i in items.items() if not i.get("given_up")][:CONFIRM_BATCH]
+            found = _found(batch)
+            for name in batch:
+                item = items[name]
+                got = None if found is None else any(
+                    mempointer.same_time(at, item.get("timestamp"), SAME_EPISODE_S) for at in found.get(name, []))
+                if got:
+                    _set_mark(item.get("mark"))
+                    items.pop(name, None)
+                    out["learned"] += 1
+                    continue
+                if got is None or now - float(item.get("accepted") or 0) < CONFIRM_AFTER_S:
+                    out["waiting"] += 1
+                    continue
+                if depth == "unasked":
+                    depth = queued()
+                if depth != 0:
+                    out["waiting"] += 1           # still queued there, or not known: not yet a failure
+                    continue
+                if int(item.get("attempts") or 0) >= MAX_ATTEMPTS:
+                    item["given_up"] = True
+                    logger.warning("[graphmem] %s was accepted %d times and never learned; given up", name,
+                                   int(item.get("attempts") or 0))
+                    out["given_up"] += 1
+                    continue
+                try:
+                    (post or (lambda p: _post("/messages", p, WRITE_TIMEOUT)))(item["payload"])
+                    item["accepted"], item["attempts"] = now, int(item.get("attempts") or 0) + 1
+                    out["retried"] += 1
+                except Exception as exc:  # noqa: BLE001 - the next pass tries again
+                    _log_error("retry", exc)
+                    out["waiting"] += 1
+            _save_pending(items)
+    except Exception as exc:  # noqa: BLE001
+        _log_error("confirming pass", exc)
+    return out
+
+
+def _confirm_loop() -> None:
+    while True:
+        time.sleep(CONFIRM_EVERY_S)
+        confirm_pending()
+
+
+def _ensure_confirmer() -> None:
+    global _confirmer
+    if _under_tests() or (_confirmer is not None and _confirmer.is_alive()):
+        return
+    with _worker_lock:
+        if _confirmer is None or not _confirmer.is_alive():
+            _confirmer = threading.Thread(target=_confirm_loop, name="graphmem-confirmer", daemon=True)
+            _confirmer.start()
 
 
 _retired_lookup: Optional[Callable[[], Any]] = None

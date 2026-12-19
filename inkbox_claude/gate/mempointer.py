@@ -30,7 +30,13 @@ KINDS is the table of episode kinds, by the prefix of the episode's name. Each s
 as a "pointer" (the original lives in a system the assistant can read again) or "whole" (it exists only here), and for
 a pointer kind the system whose reader opens the original. A writer whose kind is not in the table fails a test
 (tests/test_memory_pointers.py). The owner's own breakdown of the types of memory an always-on agent should store is
-added as the `type` column of this table: one value per row, and a type with no row yet gets one (see TYPES).
+the `type` column of this table: one of his four (TYPES), POINTER_ONLY for a kind whose original lives elsewhere, or
+UNPLACED for a kind kept whole that his list has no place for yet.
+
+An item whose words are no longer than its pointer is kept whole (attach: nothing would be saved). A stored message
+can be given its number again (the store numbered its rows from 1 after moving to a new database), so a message
+pointer also carries its chat and the opening of its words (as digests, message_ids) and opening it checks them
+(same_row): a number that now holds another message is said to be no longer there, never shown.
 
 open_original() opens a pointer's original through that system's own read tool (READERS). It never decides who may
 read it: the caller has already asked the memory rule (gate/episodes.py allowed, gate/brainaccess.py), exactly as for
@@ -70,6 +76,7 @@ _SYSTEMS: Dict[str, Dict[str, str]] = {
     "whatsapp": {"label": "WhatsApp", "what": "the assistant's own chat line, and its stored message rows"},
     "sessions": {"label": "Claude Code", "what": "the owner's coding session files on his own computer"},
     "meetings": {"label": "Granola", "what": "the meeting notes service, and the stored meeting_notes rows"},
+    "requests": {"label": "Tasks", "what": "the assistant's own record of a request and the result it stored"},
 }
 
 
@@ -95,27 +102,48 @@ class Kind:
     keep: str            # "pointer" or "whole"
     system: str = ""     # pointer kinds: the system whose reader opens the original
     writer: str = ""     # the module that writes it
-    type: str = ""       # the owner's breakdown of memory types (TYPES), once it is given
+    type: str = ""       # the owner's breakdown of memory types: a key of TYPES, POINTER_ONLY or UNPLACED
     whole_when: str = "" # a pointer kind whose name matches this has no original to point at, so it is kept whole
+    named: str = ""      # the prefix its episodes' names carry when it is not the kind's own key ("" = the key)
 
+    @property
+    def name_prefix(self) -> str:
+        return self.named or self.prefix
+
+
+# The owner's breakdown of the types of memory an always-on agent should store, as reported from the article he was
+# quoting (2026-12-18). It reached this table through a summary, so it AWAITS HIS CONFIRMATION: change it here, in
+# this one place (the keys are what the KINDS rows name). Left out by that list on purpose: anything that lives in
+# another system (memory keeps a pointer to it, POINTER_ONLY below) and the full transcript.
+TYPES: Dict[str, str] = {
+    "instructions": "his instructions about how the assistant behaves, loaded at the start of every run",
+    "about_him": "notes about him: his role, his preferences, his corrections",
+    "told_him": "what the assistant already told him",
+    "task_progress": "progress on each ongoing task",
+}
+POINTER_ONLY = "a pointer only: not one of the four"     # its original lives elsewhere; memory keeps where it is
+UNPLACED = "not one of the four: his to place"           # kept whole, and his list has no place for it yet
 
 KINDS: Dict[str, Kind] = {k.prefix: k for k in (
     Kind("msg", "one message in the assistant's own chats", "pointer", "messages", "gate/graphmem.py episode",
+         type=POINTER_ONLY,
          whole_when=r"msg-\d{12,}"),     # written without a stored row (its name is a time): nothing to point at
-    Kind("gmail", "one email from a watched mailbox", "pointer", "mail", "mailledger.py"),
+    Kind("task", "the result of a finished task (the request's own record keeps it)", "pointer", "requests",
+         "gate/taskresult.py", type="task_progress",
+         named="msg"),                   # named after the one-line row in the chat, so that chat's readers read it
+    Kind("gmail", "one email from a watched mailbox", "pointer", "mail", "mailledger.py", type=POINTER_ONLY),
     Kind("tgacct", "one day of the owner's own chat-account conversation with a team chat", "pointer", "telegram",
-         "accountledger.py"),
-    Kind("claude", "what the owner did in one day of a coding session", "pointer", "sessions", "gate/claudeledger.py"),
-    Kind("wa", "one day of a chat the assistant's own line is in", "pointer", "whatsapp", "whatsappledger.py"),
-    Kind("granola", "one meeting note", "pointer", "meetings", "gate/meetingnotes.py"),
-    Kind("text", "a text the owner asked to keep word for word", "whole", "", "gate/savedtexts.py"),
-    Kind("dream", "a correction the nightly review made to what was learned", "whole", "", "gate/dream.py"),
-    Kind("memory", "a note the assistant wrote for itself", "whole", "", ""),
+         "accountledger.py", type=POINTER_ONLY),
+    Kind("claude", "what the owner did in one day of a coding session", "pointer", "sessions", "gate/claudeledger.py",
+         type=POINTER_ONLY),
+    Kind("wa", "one day of a chat the assistant's own line is in", "pointer", "whatsapp", "whatsappledger.py",
+         type=POINTER_ONLY),
+    Kind("granola", "one meeting note", "pointer", "meetings", "gate/meetingnotes.py", type=POINTER_ONLY),
+    Kind("text", "a text the owner asked to keep word for word", "whole", "", "gate/savedtexts.py", type=UNPLACED),
+    Kind("dream", "a correction the nightly review made to what was learned", "whole", "", "gate/dream.py",
+         type="about_him"),
+    Kind("memory", "a note the assistant wrote for itself", "whole", "", "", type=UNPLACED),
 )}
-
-# The owner's breakdown of the types of memory an always-on agent should store (2026-12-18: to come). Each type is
-# a key here with its one line, and each kind above names its type in its `type` column.
-TYPES: Dict[str, str] = {}
 
 
 def kind_of(name: Any) -> str:
@@ -319,13 +347,37 @@ def public(p: Pointer) -> Dict[str, Any]:
 
 
 # ---- payloads: every writer's message carries its kind, and a pointer kind its pointer ----------------------------------
+WHOLE_MARK = "_whole"      # a payload message's own note, never sent: why a pointer kind is kept whole (wire() drops it)
+SHORTER = "its words are no longer than their pointer"
+
+
+def shorter_than_pointer(content: Any, pointer_text: Any) -> bool:
+    """True when an item's words are no longer than the pointer that would replace them: then a pointer saves
+    nothing, and the item is kept whole (new items here, existing ones in gate/memconvert.py)."""
+    return len(str(content or "")) <= len(str(pointer_text or ""))
+
+
 def attach(message: Dict[str, Any], kind_prefix: str, pointer: Optional[Pointer] = None) -> Dict[str, Any]:
     """One payload message with its kind and, for a pointer kind, the pointer text the memory service stores once it
-    has learned the facts from `content` (the whole text)."""
+    has learned the facts from `content` (the whole text). An item whose words are no longer than its pointer is sent
+    with no pointer, so the service keeps it whole (WHOLE_MARK says why, inside the gateway only)."""
     message["kind"] = kind_prefix
     if pointer is not None:
-        message["pointer"] = render(pointer)
+        text = render(pointer)
+        if shorter_than_pointer(message.get("content"), text):
+            message[WHOLE_MARK] = SHORTER
+        else:
+            message["pointer"] = text
     return message
+
+
+def wire(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The payload as the memory service is sent it: the gateway's own notes (keys starting "_") left out."""
+    out = {k: v for k, v in (payload or {}).items() if not str(k).startswith("_")}
+    if isinstance(out.get("messages"), list):
+        out["messages"] = [{k: v for k, v in m.items() if not str(k).startswith("_")} if isinstance(m, dict) else m
+                           for m in out["messages"]]
+    return out
 
 
 def check(payload: Any) -> Tuple[bool, str]:
@@ -340,6 +392,8 @@ def check(payload: Any) -> Tuple[bool, str]:
             if entry.keep == "pointer":
                 if not m.get("pointer") and entry.whole_when and re.fullmatch(entry.whole_when, str(m.get("name") or "")):
                     continue        # nothing elsewhere to point at: kept whole
+                if not m.get("pointer") and m.get(WHOLE_MARK) == SHORTER and len(str(m.get("content") or "")) <= 2000:
+                    continue        # no longer than its pointer would be: kept whole (attach decided)
                 p = parse(m.get("pointer"))
                 if p is None:
                     return False, f"a {k} episode without a valid pointer"
@@ -420,13 +474,88 @@ def open_original(p: Pointer, store: Any = None) -> Tuple[Optional[str], str]:
 
 # The built-in readers. Each answers the original in the same shape the episode stored before pointers, so the
 # episode views (gate/episodes.py) read it unchanged.
+SAME_TIME_S = 2.0      # two records of one moment (an episode's time and the payload it was written from) agree to this
+GONE = "the original is no longer there"
+
+
+def _ts(value: Any) -> Optional[float]:
+    iso = _iso(value)
+    return datetime.fromisoformat(iso).timestamp() if iso else None
+
+
+def same_time(a: Any, b: Any, tolerance: float = SAME_TIME_S) -> bool:
+    """Whether two recorded times (epoch seconds or ISO) are the same moment, to `tolerance` seconds."""
+    ta, tb = _ts(a), _ts(b)
+    return ta is not None and tb is not None and abs(ta - tb) <= tolerance
+
+
+OLD_POINTER_S = 600.0  # a pointer written before it carried chat= and words=: its time against the row's, this close
+
+
+def digest(value: Any) -> str:
+    """Ten hex digits standing for a value (a chat, the opening of a message's words): enough to tell two rows
+    apart, and nothing a person can read back."""
+    import hashlib
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()[:10]
+
+
+def row_words(text: Any) -> str:
+    """A stored message's own words: the bridge's group marker left out, whitespace as single spaces."""
+    from .ownertext import split_group_tag
+    _group, _, body = split_group_tag(str(text or ""))
+    return " ".join(body.split())
+
+
+def words_key(text: Any) -> str:
+    """What a message pointer checks of the row's words: the opening of them (a later message joined to the same
+    row only adds words at its end), as a digest."""
+    return digest(row_words(text)[:200])
+
+
+def message_ids(message_id: Any, chat_id: Any, row_text: Any) -> Dict[str, str]:
+    """A message pointer's identifiers: the row's number, and what tells that row from another one given the same
+    number later (its chat and the opening of its words, as digests). Its time is the pointer's `at`."""
+    return {"message": str(int(message_id)), "chat": digest(chat_id), "words": words_key(row_text)}
+
+
+def same_row(p: Pointer, row: Dict[str, Any]) -> bool:
+    """Whether a stored row is the message a pointer was written for. The row's time alone cannot say it (the store
+    dates a row again when it learns when it really arrived or was sent), so a pointer carrying chat= and words=
+    is checked by those; an earlier one by its time."""
+    if p.ids.get("words"):
+        return (p.ids.get("chat") == digest(row.get("chat_id")) and p.ids.get("words") == words_key(row.get("text")))
+    return same_time(row.get("created_at"), p.at, OLD_POINTER_S)
+
+
 def _read_message(p: Pointer, store: Any) -> Optional[str]:
-    from . import episodes
+    """The stored row the pointer names, only when it is the same message: row numbers can be used again (a store
+    moved to a new database numbers its rows from 1), so a row whose number now holds another message is never
+    shown (same_row)."""
+    from . import episodes, taskresult
     mid = p.ids.get("message", "")
     if store is None or not mid.isdigit():
         return None
     row = episodes.message_row(store, int(mid))
-    return str(row.get("text") or "") if row else None
+    if not row:
+        return None
+    if not same_row(p, row):
+        raise Unreachable(f"{GONE}: that stored message number now holds another message")
+    return taskresult.expanded_text(store, row)
+
+
+def _read_request(p: Pointer, store: Any) -> Optional[str]:
+    """A finished task's result, from the request's own record, only when it is the same request (its number can be
+    used again; its creation time cannot)."""
+    from . import taskresult
+    rid, created = p.ids.get("request", ""), p.ids.get("created", "")
+    if store is None or not rid.isdigit():
+        return None
+    req = store.get_request(int(rid))
+    if req is None:
+        return None
+    if not created.isdigit() or int(float(getattr(req, "created_at", 0) or 0)) != int(created):
+        raise Unreachable(f"{GONE}: that request number now holds another request")
+    return taskresult.note_of(req)
 
 
 def _read_mail(p: Pointer, store: Any) -> Optional[str]:
@@ -516,4 +645,5 @@ def _read_session(p: Pointer, store: Any) -> Optional[str]:
 
 
 _BUILT_IN: Dict[str, Reader] = {"messages": _read_message, "mail": _read_mail, "telegram": _read_telegram,
-                                "whatsapp": _read_whatsapp, "meetings": _read_meeting, "sessions": _read_session}
+                                "whatsapp": _read_whatsapp, "meetings": _read_meeting, "sessions": _read_session,
+                                "requests": _read_request}

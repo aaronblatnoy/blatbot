@@ -120,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     mem_p.add_argument("--undo", default="", help="put back every episode a backup file holds")
     mem_p.add_argument("--db", default="", help="the gate store (default $GATE_PG_URL or $GATE_DB_PATH)")
     mem_p.add_argument("--json", action="store_true", help="the dry run's report as JSON")
+    mem_p.add_argument("--open-outside", action="store_true",
+                       help="open each mail and chat-account original through its read tool to confirm it (reads only)")
     sub.add_parser("doctor", help="check configuration and dependencies")
     sub.add_parser("whoami", help="show the bridged Inkbox identity")
 
