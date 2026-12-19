@@ -1042,6 +1042,18 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
         old = tied_card(store, source, d)
         if old is None:
             continue
+        from . import mailwork
+        # Only his own confirmed address, or the confirmed address the pending card's own email came from, may
+        # replace it; anyone else's email is decided as if no card were named, and the card stays exactly as it is.
+        who = await mailwork.sender_of(manager, source, d["item"])
+        d["_sender"] = who
+        card_sender = str(mailwork.record_of(old.status.get("prepare")).get("sender") or
+                          ((old.status.get("prepare") or {}).get("item") or {}).get("detail") or "")
+        if not mailwork.may_replace(who, card_sender):
+            logger.info("[arrive] %s: names the pending card #%s, but its sender may not replace it (%s)", d["ref"],
+                        old.id, who.get("who"))
+            d.pop("replaces", None)
+            continue
         d["replaces_card"] = int(old.id)
         if d["outcome"] == "card":
             # New work on the same matter: prepared from both messages, its card replacing the pending one.
@@ -1052,7 +1064,8 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             replays.append((d, old))
     for d, old in replays:
         from . import readycard
-        card = await readycard.replay_card(manager, old, source, d["item"], ref=d["ref"], origin=origin)
+        card = await readycard.replay_card(manager, old, source, d["item"], ref=d["ref"], origin=origin,
+                                           who=d.get("_sender"))
         if card:
             done(d, "card", f"the same matter as a card waiting on him: that card again, with this email (it replaces "
                             f"#{old.id})", card=card)
@@ -1117,6 +1130,8 @@ async def handle(manager: Any, source: str, items: List[Dict[str, Any]], *, orig
             extras[d["key"]] = {"arrive": mark_of(d, origin)}
             if d.get("replaces_card"):
                 extras[d["key"]]["earlier"] = list(d.get("earlier") or [])
+            if isinstance(d.get("_sender"), dict):
+                extras[d["key"]][prepare.SENDER_KEY] = d["_sender"]
         verdicts.append(v)
     results: Dict[str, Tuple[str, Any]] = {}
     try:

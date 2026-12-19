@@ -732,6 +732,7 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
 
 
 MAIL_SOURCES = ("mail",) + tuple(_private("prepare", "mail_sources", []) or [])
+SENDER_KEY = "_sender"     # extras only: sender_of's answer for an item, made once (gate/arrive.py), never stored
 DEAL_TASKS_SOURCE = "deal_tasks"   # the deal-team application's tasks (feedspecs); its reply rows answer an email
 
 
@@ -1587,9 +1588,10 @@ async def handle(manager: Any, source: str, items: list[dict], verdicts: list[di
                 # and trusted, and for work done first the systems the work needs as far as WHO sent it may use them
                 # (gate/mailwork.py); never because of what the email says.
                 from . import mailwork
+                known = extra.pop(SENDER_KEY, None)         # the sender check already made for this item
                 scopes, extra[mailwork.KEY] = await mailwork.access(manager, source, item, row, scopes,
                                                                     ref=str(mark.get("ref") or ""),
-                                                                    widen=bool(extra.get("arrive")))
+                                                                    widen=bool(extra.get("arrive")), who=known)
             req, result = manager.store.create_prepared_request(
                 source=source, item=item, task=row["task"], kind=row["kind"],
                 prompt=prompt_for(source, item, row["task"], kind=row["kind"], learned=notes,

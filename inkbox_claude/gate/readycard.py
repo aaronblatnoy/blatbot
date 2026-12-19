@@ -847,6 +847,8 @@ def _write_label(req: Any, tool: str, args: Dict[str, Any], kind: str, manager: 
     if tool == outcomes.SEND_TOOL:
         dest = send_dest(req, args, manager)
         return "message", writekinds.send_label(dest.get("mode") or args.get("surface") or "")
+    if tool == writekinds.CALL_TOOL:
+        return "message", writekinds.SEND_LABELS["voice"]
     got = writekinds.of_call(tool, args, kind)
     return got, writekinds.button_label(got, tool=tool, args=args, req=req)
 
@@ -927,7 +929,7 @@ def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any 
             "will_do": will_do_blocks(req, writes, manager), "notes": notes[:cardspec.NOTES_MAX], "writes": writes}
 
 
-# -- his own email: what was done for him, and what each write will do ------------------------------------------
+# -- what each requested write will do, and what an approved one did ---------------------------------------------
 #
 # The owner, 2026-12-18, of an email asking for files on his own chat, which ended with an email reply and no files:
 # "it should actually take an action, not just respond to an email." A prepared run carries out no hard write: it
@@ -936,7 +938,7 @@ def email_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any 
 # (manager.perform_confirmed), what was done is kept on the request (DONE, note_done) and the card says it under Done.
 # His own email, proven (mailwork.owner_asked), gets no reply unless it asked for one.
 
-DONE = "done"                   # prepare status: what the run carried out without his tap (store.note_prepared_done)
+DONE = "done"                   # prepare status: the approved writes carried out (store.note_prepared_done)
 REPLACES = "replaces"           # the mark of a card that replaces an earlier one: that request's id
 REPLACED_BY = "replaced_by"     # prepare status of a card replaced by a newer one: the newer request's id
 EARLIER = "earlier"             # prepare status: the earlier emails on the same matter (the replaced card's), newest first
@@ -970,7 +972,7 @@ def file_names(args: Optional[Dict[str, Any]]) -> List[str]:
 
 
 def done_entries(req: Any) -> List[Dict[str, Any]]:
-    """What the run carried out for him without his tap, in order (DONE)."""
+    """The writes he approved that were carried out, in order (DONE)."""
     return [e for e in prepared(req).get(DONE) or [] if isinstance(e, dict)]
 
 
@@ -1006,6 +1008,9 @@ def done_said(req: Any, tool: str, args: Dict[str, Any], manager: Any = None) ->
     """What an approved write did, in plain words: the assistant's own send as who got what on which channel, any
     other by its held-call describer's sentence (and what it changed from and to)."""
     from . import outcomes
+    from . import writekinds
+    if tool == writekinds.CALL_TOOL:
+        return [f"Called {call_who(req, args, manager)} by phone"]
     if tool == outcomes.SEND_TOOL:
         dest = send_dest(req, args, manager)
         who = "you" if dest.get("owner") else ownertext.one_line(str(dest.get("who") or args.get("to") or "them"), 60)
@@ -1052,6 +1057,10 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
         if files:
             lines.append(FILES_LINE.format(names=", ".join(files)))
         return lines
+    from . import writekinds
+    if tool == writekinds.CALL_TOOL:
+        return [f"Call {call_who(req, args, manager)} by phone" + (f": {_gist(args.get('purpose'))}"
+                                                                  if _gist(args.get("purpose")) else "")]
     try:
         d = heldcall.describe(tool, args, getattr(manager, "store", None), req)
     except Exception:  # noqa: BLE001 - its button already names it
@@ -1061,6 +1070,14 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
                for c in ((write.get(READY) or {}).get("changes") or []) if isinstance(c, dict) and _sets(args, c.get("to"))]
     changes = [x for x in changes if x]
     return (said[:1] + changes) if changes else said[:4]
+
+
+def call_who(req: Any, args: Dict[str, Any], manager: Any = None) -> str:
+    """Who a phone call goes to, in words: "you" for his own number, else the number as given."""
+    import re as _re
+    number = _re.sub(r"[^\d+]", "", str((args or {}).get("to_number") or ""))
+    mine = _re.sub(r"[^\d+]", "", str(getattr(manager, "approver_phone", "") or ""))
+    return "you" if number and mine and number[-10:] == mine[-10:] else (number or "them")
 
 
 def _sets(args: Dict[str, Any], value: Any) -> bool:
@@ -1092,7 +1109,7 @@ def own_result_data(req: Any, result: Dict[str, Any]) -> Dict[str, Any]:
     reply to himself and no button."""
     f = fields(req, {READY: dict(result or {})})
     orig, missing = original_email(req)
-    return {"kind": "email own done", "rid": int(getattr(req, "id", 0) or 0), "header": f["header"],
+    return {"kind": "email own result", "rid": int(getattr(req, "id", 0) or 0), "header": f["header"],
             "source": f["source"], "original": orig, "missing": missing, "earlier": earlier_emails(req),
             "link": email_link_of(prepared(req).get("item") or {}), "response": None, "steps": f["plan"],
             "done": [done_lines(e) for e in done_entries(req)], "will_do": [], "notes": [], "writes": []}
@@ -1826,7 +1843,7 @@ def link_replaced(store: Any, old_id: int, new_id: int) -> None:
 
 
 async def replay_card(manager: Any, old: Any, source: str, item: Dict[str, Any], *, ref: str,
-                      origin: Optional[Dict[str, Any]] = None) -> Optional[int]:
+                      origin: Optional[Dict[str, Any]] = None, who: Optional[Dict[str, Any]] = None) -> Optional[int]:
     """A newer message that only repeats what a pending card is about: that card's content again, as a new card with
     the newer message first under Original email; the old card closed as replaced, its carried writes moved to the
     new one. The new card's number, or None when it could not be made (the old card then stays as it was)."""
@@ -1842,15 +1859,30 @@ async def replay_card(manager: Any, old: Any, source: str, item: Dict[str, Any],
             REPLACES: int(old.id)}
     for stale in ("fallback", "fallback_key", "changed", "thread_seen"):
         mark.pop(stale, None)
+    from . import mailwork
     extra = {k: v for k, v in op.items() if k not in ("item", "task", "kind", "original", MARK, CARRIES, "family",
-                                                       DONE, "why_next")}
+                                                       DONE, "why_next", mailwork.KEY)}
     extra.update({MARK: mark, "original": original, EARLIER: earlier_of(old)})
+    if not isinstance(who, dict):
+        who = await mailwork.sender_of(manager, source, item)
+    # The newest message's own sender record, never the old card's copy.
+    rec = mailwork.record_for(who)
+    rec["no_web"] = bool(mailwork.record_of(op).get("no_web")) or not rec["proven"]
+    rec["not_added"] = "it repeats a card already prepared"
+    extra[mailwork.KEY] = rec
+    prompt = str(getattr(old, "prompt", "") or "")
+    line = "\nWho sent it, from the record: "
+    if line in prompt:
+        head, tail = prompt.split(line, 1)
+        prompt = head + line + mailwork.sender_line(rec) + ("\n" + tail.split("\n", 1)[1] if "\n" in tail else "")
+    else:
+        prompt += line + mailwork.sender_line(rec)
     rows = suggestions._rows(manager.store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1",
                              ("Prepared actions",))
     task_id = rows[0]["id"] if rows else manager.store.create_task("Prepared actions", [])["id"]
     new, result = manager.store.create_prepared_request(
         source=source, item=newer, task=str(op.get("task") or ""), kind=str(op.get("kind") or "reply"),
-        prompt=str(getattr(old, "prompt", "") or ""), scopes=list(getattr(old, "scopes", None) or []),
+        prompt=prompt, scopes=list(getattr(old, "scopes", None) or []),
         task_id=task_id, limit=10 ** 9, prepare_extra=extra)
     if new is None:
         logger.info("[ready] #%s its newer message could not be made a card (%s)", old.id, result)

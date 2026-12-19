@@ -51,9 +51,9 @@ nothing said what the card is. So:
   fields, the response's fields, the steps, the notes, the writes) to the card's text and buttons. Nothing else lays
   one out (tests/test_card_spec.py fails when another function does).
 * `validate` is the check: pure code that parses a rendered card and its buttons and files (and, from the request's
-  record, whether something was already carried out) and returns every rule it breaks: each heading that applies
+  record, whether an approved write was carried out) and returns every rule it breaks: each heading that applies
   missing, not bold, misspelt or out of order; a write button with no `Will do` block; no `Done` block when the record
-  says something was carried out; a Draft reply with neither Send nor Draft and no line saying why. `checked` is
+  says an approved write was carried out; a Draft reply with neither Send nor Draft and no line saying why. `checked` is
   where it runs, at the one place cards go out (manager.send_to_approver, and the in-place
   re-layout askcard.rerender): a card that fails is never sent as it is; it is built again by the builder from the
   request's stored data and checked again; if that fails too, the failure is logged with the rules broken
@@ -152,18 +152,18 @@ SPECS: Dict[str, Dict[str, Any]] = {
     "email draft": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "writes, Edit, Skip",
                     "rules": _EVERY_CARD + _WRITES},
     # A card about his own email (gate/mailwork.py owner_asked): what waits on his tap, a reply only when the run held
-    # one (his email asked for it), and after an approved write, what was done. "email own done": a result for him
+    # one (his email asked for it), and after an approved write, what was done. "email own result": a result for him
     # alone about his own email, nothing to approve.
     "email own": {"sections": sections_of(response=False), "response_label": DRAFT,
                   "buttons": "writes, Edit, Skip", "rules": _EVERY_CARD + _WRITES},
-    "email own done": {"sections": sections_of(response=False), "response_label": DRAFT, "buttons": "none",
+    "email own result": {"sections": sections_of(response=False), "response_label": DRAFT, "buttons": "none",
                        "rules": _EVERY_CARD + ("sections", "no clip line")},
     "email result": {"sections": _EMAIL_SECTIONS, "response_label": DRAFT, "buttons": "none",
                      "rules": _EVERY_CARD + ("sections", "no clip line")},
     "email settled": {"sections": _EMAIL_SECTIONS, "response_label": SENT, "buttons": "none",
                       "rules": _EVERY_CARD + ("sections", "no clip line")},
 }
-OWN_KINDS = ("email own", "email own done")
+OWN_KINDS = ("email own", "email own result")
 # The other kinds of card: the rules every card keeps. Their sections are specified in a later change.
 OTHER_KINDS = {
     "suggestion": "at least one button", "offers": "at least one button", "ready": "at least one button",
@@ -271,7 +271,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
       says why); link: the address of the email where it lives ("" when it has none); earlier: the earlier emails
       on the same matter (this card replaces the card about them), newest first, shown under the original
     * steps: what was done, in order, under its heading (What I did; an offer's: What I would do)
-    * done: what was already carried out, one block (a list of lines) per thing (Done)
+    * done: each approved write that was carried out, one block (a list of lines) each (Done)
     * will_do: one block (a list of lines) per write button that is not Send or Draft, in button order (Will do)
     * response: the response as an email (emailcard.message fields, From the mailbox it goes out from); None on a
       card about his own email with no reply
@@ -397,7 +397,7 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         return text, None
     writes = [w for w in (data.get("writes") or []) if isinstance(w, dict) and w.get("label") and w.get("data")]
     row = [{"text": guard(str(w["label"])), "callback_data": str(w["data"])} for w in writes]
-    if kind not in ("email settled", "email result", "email own done"):
+    if kind not in ("email settled", "email result", "email own result"):
         row.append({"text": EDIT, "callback_data": f"ask:{rid}:edit"})
         row.append({"text": SKIP, "callback_data": f"ask:{rid}:no"})
     buttons = [row[i:i + askcard.ROW_MAX] for i in range(0, len(row), askcard.ROW_MAX)] if row else None
@@ -484,7 +484,7 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     """Every rule of SPECS[kind] the rendered card breaks ([] when it keeps them all), each named. Pure code: it
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
     channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram. `done`: the
-    request's record says something was already carried out (its card then has a Done block)."""
+    request's record says an approved write was carried out (its card then has a Done block)."""
     from . import cardids, writekinds
     if str(kind or "") == ANSWER:
         return _answer_problems(str(text or ""), files)
@@ -521,7 +521,7 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     found, problems = _email_sections(kind, lines, raw_lines, tg)
     out.extend(problems)
     if done and found.get("done") is None:
-        out.append(f"no {DONE!r} block though something was carried out")
+        out.append(f"no {DONE!r} block though an approved write was carried out")
     if spec["buttons"] != "none" and buttons is not None:
         out.extend(_email_buttons(labels, vis, found, will_do="a Will do block per write" in spec["rules"]))
     return out
@@ -837,7 +837,7 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
 
 
 def _carried_out(req: Any) -> bool:
-    """Whether the request's record says something was already carried out for it (readycard.done_entries)."""
+    """Whether the request's record says an approved write was carried out for it (readycard.done_entries)."""
     if req is None:
         return False
     try:

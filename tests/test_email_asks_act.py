@@ -27,8 +27,8 @@ from pathlib import Path
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import (arrive, askcard, cardspec, mailwork, originals, outcomes, permhook, prepare, readycard,
-                                replydraft, settings, workround)
+from inkbox_claude.gate import (arrive, askcard, cardspec, mailwork, originals, outcomes, ownerroute, permhook, prepare,
+                                readycard, replydraft, sendpress, settings, workround, writekinds)
 from inkbox_claude.gate import suggestions as sg
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import _manager, _recorded
@@ -80,6 +80,8 @@ def a(m, monkeypatch, tmp_path):
     monkeypatch.setattr(here, "FILES", files)
     monkeypatch.setattr(here, "TO_ME", {**TO_ME, "files": list(files)})
     m.approver_conv = "conv-owner-test"
+    m.approver_phone = "+15555550100"
+    monkeypatch.setattr(ownerroute, "telegram_ready", lambda mgr: True)     # his cards come on Telegram
     monkeypatch.setattr(workround, "allowed_files", lambda paths: list(paths))
     return m
 
@@ -348,29 +350,63 @@ def pending_card(m, monkeypatch):
     return req
 
 
-@pytest.mark.parametrize("how", ["named", "same thread"])
-def test_incident_c_a_second_email_replaces_the_pending_card(tmp_path, monkeypatch, how):
+RILEY = "Riley Park <riley@example.net>"
+OWNER_HOME = "alex@example.net"
+
+
+def second_email(tmp_path, monkeypatch, *, sender=RILEY, checked="pass", how="named", decided="info"):
+    """Incident C: a card is pending for Riley's email; a second email about the same title arrives. `checked`: the
+    receiving system's sender check on the second email ("pass", "fail", or None: its headers cannot be read)."""
+    from tests.test_mail_work_scopes import raw
     m, channel = _manager(tmp_path, monkeypatch)
     monkeypatch.setenv("ARRIVE_WORK_FIRST", "1")
     settings.invalidate()
+    p = m.store.create_person(display="Riley Park", note="a club member")
+    m.store.add_contact(p["id"], "email", "riley@example.net")
+    monkeypatch.setattr(originals, "owner_addresses", lambda store=None: {OWNER_HOME})
     old = pending_card(m, monkeypatch)
 
     async def read(source, item, store=None):
-        return originals.stored([originals.email_original(originals.email_of(ROW2), [], title=ROW2["subject"],
-                                                          when="2026-12-18T23:30:00+00:00")], "spec-original-2")[0]
+        return originals.stored([originals.email_original(originals.email_of({**ROW2, "from": sender}), [],
+                                                          title=ROW2["subject"], when="2026-12-18T23:30:00+00:00")],
+                                "spec-original-2")[0]
     monkeypatch.setattr(originals, "read", read)
+    domain = mailwork.address_of(sender).rsplit("@", 1)[-1]
+    headers = {"pass": raw(sender),
+               "fail": raw(sender, top=f"mx.google.com; dkim=fail header.i=@{domain}; dmarc=fail header.from={domain}")}
+
+    async def read_raw(tool, args):
+        if checked not in headers:
+            raise RuntimeError("no such message")
+        return headers[checked]
+    monkeypatch.setattr(mailwork, "_read_raw", read_raw)
     thread = old.status["prepare"]["item"]["thread"] if how == "same thread" else "thread-title-2"
-    mail = {"key": f"{SERVER}:msg-title-2", "title": ROW2["subject"], "detail": ROW2["from"], "thread": thread,
+    mail = {"key": f"{SERVER}:msg-title-2", "title": ROW2["subject"], "detail": sender, "thread": thread,
             "when": "2026-12-18T23:30:00+00:00"}
     extra = {"replaces": old.id} if how == "named" else {}
-    model = Model(answer([decision(mail["key"], "info", why="the title change already waiting on your yes uses "
+    model = Model(answer([decision(mail["key"], decided, why="the title change already waiting on your yes uses "
                                    "'Commodore', so edit that card before you approve it", **extra)]))
-    before = len([c for c in channel.sent if c[3].get("ask_request_id")])
 
     async def body(source, item):
         return ROW2["body"]
     out = asyncio.run(arrive.handle(m, "mail", [mail], model=model, content=body,
                                     origin={"kind": "timer", "timer_id": 8, "source": "mail"}))
+    return m, channel, old, mail, out
+
+
+def still_pending(m, old):
+    now = m.store.get_request(old.id)
+    assert now.state == "pending" and now.status["confirm"] == old.status["confirm"]
+    assert readycard.REPLACED_BY not in now.status["prepare"]
+    row = sg._rows(m.store, "SELECT outcome FROM prepared_actions WHERE request_id=?", (old.id,))[0]
+    assert row["outcome"] == "pending"
+    assert not any(e[2].startswith(readycard.REPLACED_LINE) for e in m.calls.get("edits", []) if len(e) > 2) \
+        if hasattr(m, "calls") else True
+
+
+@pytest.mark.parametrize("how", ["named", "same thread"])
+def test_incident_c_a_second_email_from_the_same_confirmed_sender_replaces_the_card(tmp_path, monkeypatch, how):
+    m, channel, old, mail, out = second_email(tmp_path, monkeypatch, how=how)
     rec = _recorded(m)[sg.item_key("mail", mail)]
     assert rec["outcome"] == "card"                                   # never a silent "kept"
     new_id = out["cards"][0]
@@ -381,13 +417,31 @@ def test_incident_c_a_second_email_replaces_the_pending_card(tmp_path, monkeypat
     new = m.store.get_request(new_id)
     assert new.state == "pending" and new.status["prepare"][readycard.MARK][readycard.REPLACES] == old.id
     sent = [c for c in channel.sent if c[3].get("ask_request_id") == new_id]
-    assert len([c for c in channel.sent if c[3].get("ask_request_id")]) == before + 1 and sent
     shown = visible(sent[-1][1])
     assert "replaces the earlier card" in shown.split("\n")[0]
-    o = shown.index(cardspec.ORIGINAL)
-    assert o < shown.index("please make it Admiral") < shown.index("from captain to commodore") < \
-        shown.index(cardspec.WHAT_I_DID)
+    assert shown.index(cardspec.ORIGINAL) < shown.index("please make it Admiral") < \
+        shown.index("from captain to commodore") < shown.index(cardspec.WHAT_I_DID)
     assert "edit that card" not in " ".join(visible(c[1]) for c in channel.sent)
+    assert new.status["prepare"][mailwork.KEY]["sender"] == "riley@example.net"
+
+
+@pytest.mark.parametrize("how", ["named", "same thread"])
+@pytest.mark.parametrize("sender,checked", [("Pat Doe <pat@example.com>", "pass"), (RILEY, None), (RILEY, "fail")],
+                         ids=["a stranger", "its headers unreadable", "its check failed"])
+def test_a_second_email_that_may_not_replace_the_card_leaves_it_as_it_is(tmp_path, monkeypatch, how, sender, checked):
+    m, channel, old, mail, out = second_email(tmp_path, monkeypatch, sender=sender, checked=checked, how=how)
+    still_pending(m, old)
+    assert out["cards"] == [] or old.id not in [m.store.get_request(c).status["prepare"].get(readycard.MARK, {})
+                                                .get(readycard.REPLACES) for c in out["cards"]]
+
+
+def test_his_own_confirmed_address_replaces_a_card_from_someone_else(tmp_path, monkeypatch):
+    m, channel, old, mail, out = second_email(tmp_path, monkeypatch, sender=f"Alex Gray <{OWNER_HOME}>")
+    new_id = out["cards"][0]
+    assert m.store.get_request(old.id).status["prepare"][readycard.REPLACED_BY] == new_id
+    new = m.store.get_request(new_id)
+    rec = new.status["prepare"][mailwork.KEY]
+    assert rec["who"] == mailwork.OWNER and rec["proven"] and mailwork.SENDER_OWNER in new.prompt
 
 
 # ---------------------------------------------------------------------------------------------
@@ -422,7 +476,7 @@ NEW_RULES = [
     ("a reply with no Send or Draft", lambda t, mk: (t, [[b for b in mk[0] if b["text"] not in ("Send", "Draft")]
                                                          + [b for row in mk[1:] for b in row]], False),
      "a Draft reply with no Send or Draft and no line saying why"),
-    ("carried out with no Done", lambda t, mk: (t, mk, True), "no 'Done' block though something was carried out"),
+    ("carried out with no Done", lambda t, mk: (t, mk, True), "no 'Done' block though an approved write was carried out"),
 ]
 
 
@@ -448,3 +502,106 @@ def test_the_specification_text_names_every_heading_in_order():
                                                        cardspec.WILL_DO, cardspec.DRAFT)]
     assert order == sorted(order)
     assert SPEC_READY["options"] == ["send", "draft"] and ROW["id"] and original()
+
+
+# ---------------------------------------------------------------------------------------------
+# the rule is the call's shape, never its words: a channel named, and not the one his cards come on
+# ---------------------------------------------------------------------------------------------
+
+def cards_surface(m, req):
+    return ownerroute.pick(m, ask=True, req=m.store.get_request(req.id), card=True)
+
+
+def ask_for(m, sender, action, task):
+    from tests.test_prepare import check
+    req = start(m, sender, action=action, task=task)
+    m.store.set_state(req.id, "running")
+    tools = run_tools(req) | {outcomes.SEND_TOOL, writekinds.CALL_TOOL}
+
+    def call(tool, args):
+        return check(m, m.store.get_request(req.id), tool, dict(args), allowed=tools)
+    return req, call
+
+
+@pytest.mark.parametrize("action,task", [
+    ("Circulate the fall interview files to him on iMessage", "Circulate the files to him."),
+    ("The fall interview files, on his phone please", "The fall interview files for him."),
+], ids=["circulate", "no delivery word"])
+def test_a_requested_send_is_held_whatever_the_task_says(a, action, task):
+    req, call = ask_for(a, f"Alex Gray <{OWNER_ADDR}>", action, task)
+    assert cards_surface(a, req) != "imessage"
+    assert a.store.note_prepared_why(req.id, "He asked for the files.", ready=READY)
+    got = call(outcomes.SEND_TOOL, TO_ME)
+    assert got[0] == "deny" and got[1].startswith(permhook.HELD_PREFIX)
+    req = finish(a, req)
+    text, markup = deliver_card(a, req)
+    assert labels(markup) == ["Send on iMessage", "Edit", "Skip"] and sends(a) == []
+
+
+def test_a_send_to_him_with_no_channel_or_on_the_cards_channel_is_still_refused(a):
+    req, call = ask_for(a, f"Alex Gray <{OWNER_ADDR}>", DELIVER, "Send the files to him.")
+    for args in ({"to": "me", "text": "Working on it."},
+                 {"to": "me", "surface": cards_surface(a, req), "text": "Working on it."}):
+        got = call(outcomes.SEND_TOOL, args)
+        assert got[0] == "deny" and got[1].startswith("Work done first tells"), args
+    p = a.store.get_request(req.id).status["prepare"]
+    assert not p.get("held") and not p.get("more")                  # nothing held: the real write still fits
+    assert a.store.note_prepared_why(req.id, "He asked for the files.", ready=READY)
+    assert call(outcomes.SEND_TOOL, TO_ME)[1].startswith(permhook.HELD_PREFIX)
+    assert sends(a) == []
+
+
+def his_email_on_record(m):
+    """His own person record, with an email of his, as the owner (the commander) on record."""
+    p = m.store.create_person(display="Alex Gray")
+    m.store.add_contact(p["id"], "telegram", f"telegram:{OWNER_TG}")
+    m.store.add_contact(p["id"], "email", "alex.home@example.net")
+    if m.store.commander_person_id() != p["id"]:
+        with m.store._lock:
+            m.store._db.execute("INSERT INTO settings(name, value) VALUES('commander_person_id', ?) ON CONFLICT(name) "
+                                "DO UPDATE SET value=excluded.value", (p["id"],))
+            m.store._db.commit()
+    assert m.store.commander_person_id() == p["id"] and outcomes._owner_surfaces(m)["email"]["owner"]
+
+
+EMAIL_ME = {"to": "me", "surface": "email", "subject": "Fall interview files", "text": "The files.", "files": []}
+
+
+def emailed(a):
+    his_email_on_record(a)
+    req, call = ask_for(a, f"Alex Gray <{OWNER_ADDR}>", "Email the fall interview files to him", "Email him the files.")
+    args = {**EMAIL_ME, "files": list(FILES)}
+    assert sendpress.is_email_call(outcomes.SEND_TOOL, args, a, a.store.get_request(req.id))   # the press rule
+    assert a.store.note_prepared_why(req.id, "He asked for the files by email.", ready=READY)
+    got = call(outcomes.SEND_TOOL, args)
+    assert got[0] == "deny" and got[1].startswith(permhook.HELD_PREFIX)
+    return finish(a, req)
+
+
+def test_an_email_to_him_is_held_and_never_goes_without_his_press_of_send(a):
+    req = emailed(a)
+    text, markup = deliver_card(a, req)
+    assert labels(markup) == ["Send email", "Edit", "Skip"] and sends(a) == []
+    held = a.store.get_request(req.id)
+    a.store.set_state(req.id, "approved", status=held.status)            # carried out with no press on record
+    asyncio.run(a.perform_confirmed(a.store.get_request(req.id)))
+    assert sends(a) == []
+
+
+def test_an_email_to_him_goes_on_his_press_of_send(a):
+    req = emailed(a)
+    text, _ = deliver_card(a, req)
+    assert press(a, req.id, "yes", text)["result"] == "approved"
+    assert len(sends(a)) == 1 and sends(a)[0].args[2] == "email"
+
+
+def test_a_call_to_him_is_held(a):
+    req, call = ask_for(a, f"Alex Gray <{OWNER_ADDR}>", "Call him when the files are in", "Call him about the files.")
+    assert a.store.note_prepared_why(req.id, "He asked for a call.", ready=READY)
+    got = call(writekinds.CALL_TOOL, {"to_number": "+15555550100", "purpose": "The fall interview files are in."})
+    assert got[0] == "deny" and got[1].startswith(permhook.HELD_PREFIX)
+    req = finish(a, req)
+    text, markup = deliver_card(a, req)
+    assert labels(markup) == ["Call", "Edit", "Skip"]
+    assert "Call you by phone: The fall interview files are in." in visible(text)
+    a.caller.perform.assert_not_awaited()

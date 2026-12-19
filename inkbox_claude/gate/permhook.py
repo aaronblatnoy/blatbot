@@ -470,7 +470,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             except ValueError:
                 dest = {}
             if dest.get("owner") and done_first:
-                if not requested_delivery(prepared, args, dest):
+                if not requested_delivery(manager, req, args, dest):
                     return "deny", (f"Work done first tells {_OWNER_FIRST} nothing while it runs: he gets one card "
                                     "when it ends. Make the held write (with state_why first), or deliver_result when "
                                     "nothing goes out, then end with nothing_to_send."), "prepare"
@@ -681,25 +681,24 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                        confirm_sends=confirm_sends, owner_handle=owner_handle)
 
 
-# The work an arriving item asks for names a delivery (send the files, forward it, text it to him).
-_DELIVERY_RE = re.compile(r"\b(?:send|sending|deliver|forward|share|text|message|attach|pass along|get me|"
-                          r"give me)\b", re.I)
 HELD_PREFIX = f"Held for {_OWNER_FIRST}'s yes."
 
 
-def requested_delivery(prepared: Dict[str, Any], args: Dict[str, Any], dest: Dict[str, Any]) -> bool:
-    """Whether the assistant's own send to the owner in work done first IS the work the item asks for, decided in code:
-    the call names its channel (`surface`) and that channel is not the one his cards come on (ownerroute: Telegram),
-    and the work the decision named for the item (its action, else its task) names a delivery. Anything else to him
-    while the work runs is progress chatter, refused: he hears of the work once, from its card."""
-    surface = str((args or {}).get("surface") or "").strip().lower()
-    if not surface or not dest.get("owner") or str(dest.get("mode") or "") in ("", "telegram", "email", "voice"):
+def requested_delivery(manager: Any, req: Any, args: Dict[str, Any], dest: Dict[str, Any]) -> bool:
+    """Whether the assistant's own send to the owner in work done first is a write the run requests, decided by the
+    call's own shape only, never by its words or the task's: it names its channel (`surface`) and that channel is not
+    the one his cards arrive on (ownerroute.pick for an ask on a held write). Every channel counts, email included.
+    A send to him with no channel named, or on the cards' own channel, is progress chatter while the work runs: he
+    hears of the work once, from its card."""
+    if not str((args or {}).get("surface") or "").strip() or not dest.get("owner"):
         return False
-    from . import outcomes
-    if outcomes.surface_of(surface) != dest.get("mode"):
+    from . import ownerroute
+    try:
+        cards = ownerroute.pick(manager, ask=True, req=req, card=True)
+    except Exception:  # noqa: BLE001 - the cards' channel unknown: not told apart from chatter
         return False
-    work = " ".join(str(prepared.get(k) or "") for k in ("action", "task"))
-    return bool(_DELIVERY_RE.search(work))
+    mode = str(dest.get("mode") or "")
+    return bool(mode) and mode != str(cards or "")
 
 
 def _secret_kept_out(req: Any, name: str, args: Dict[str, Any], owner_handle: Any,

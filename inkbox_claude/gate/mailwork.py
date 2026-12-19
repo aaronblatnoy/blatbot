@@ -356,18 +356,37 @@ def _labels(scopes: List[str]) -> str:
     return " or ".join(dict.fromkeys(words))
 
 
-async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str, Any], base: List[str], *,
-                 ref: str = "", widen: bool = True, reader: Any = None) -> Tuple[List[str], Dict[str, Any]]:
-    """(the scopes of the run prepared from an arriving email, the record of why). `widen`: work done first, the
-    only run whose access may be widened (anywhere else a held write could go out under an "Always" rule)."""
-    ref = ref or str(item.get("key") or "")
-    base = list(dict.fromkeys(base))
-    who = await sender_of(manager, source, item, reader=reader)
-    trusted = who["kind"] in ("owner", "person") and who.get("proven")
+def record_for(who: Dict[str, Any]) -> Dict[str, Any]:
+    """The record of who sent an arriving email (KEY on the prepare status), from sender_of's answer, before any
+    scope is decided."""
     rec: Dict[str, Any] = {"sender": who["address"], "who": who["who"], "proven": bool(who.get("proven")),
                            "needed": [], "added": [], "left_out": [], "not_added": "", "no_web": False}
     if who.get("person"):
         rec.update(person=who["person"], role=who.get("role") or "")
+    return rec
+
+
+def may_replace(who: Optional[Dict[str, Any]], card_sender: str) -> bool:
+    """Whether a newer email may replace a pending card (gate/arrive.py tied_card): its sender passed the receiving
+    mail system's own check (sender_of: proven), and is the owner's own personal address or the very address the
+    pending card's own email came from. Anyone else never closes a card he was about to approve."""
+    if not isinstance(who, dict) or not who.get("proven") or who.get("kind") not in ("owner", "person"):
+        return False
+    return who["kind"] == "owner" or (bool(card_sender) and str(who.get("address") or "") == address_of(card_sender))
+
+
+async def access(manager: Any, source: str, item: Dict[str, Any], row: Dict[str, Any], base: List[str], *,
+                 ref: str = "", widen: bool = True, reader: Any = None,
+                 who: Optional[Dict[str, Any]] = None) -> Tuple[List[str], Dict[str, Any]]:
+    """(the scopes of the run prepared from an arriving email, the record of why). `widen`: work done first, the
+    only run whose access may be widened (anywhere else a held write could go out under an "Always" rule). `who`:
+    sender_of's answer for this item when it was already had (the check is made once per item)."""
+    ref = ref or str(item.get("key") or "")
+    base = list(dict.fromkeys(base))
+    if not isinstance(who, dict):
+        who = await sender_of(manager, source, item, reader=reader)
+    trusted = who["kind"] in ("owner", "person") and who.get("proven")
+    rec = record_for(who)
     fetch = set(fetching_scopes())
     words = work_words(row)
 

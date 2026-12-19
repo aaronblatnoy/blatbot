@@ -154,7 +154,8 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
 # its button says the channel it goes on. An email it would send to someone else still goes out only on his press of
 # Send on that button (gate/sendpress.py).
 SEND_LABELS = {"imessage": "Send on iMessage", "sms": "Send text", "telegram": "Send on Telegram",
-               "whatsapp": "Send on WhatsApp", "email": "Send email"}
+               "whatsapp": "Send on WhatsApp", "email": "Send email", "voice": "Call"}
+CALL_TOOL = "mcp__inkbox__inkbox_place_call"      # the assistant's own phone call: its button is Call
 
 
 def send_label(surface: str) -> str:

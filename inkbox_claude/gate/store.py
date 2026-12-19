@@ -5089,8 +5089,9 @@ class Store:
                 raise
 
     def note_prepared_done(self, rid: int, entry: Dict[str, Any], limit: int = 12) -> bool:
-        """Keep, on a prepared request, one thing its run carried out without his tap (a delivery to him himself from
-        his own email, gate/readycard.py): its card shows it under Done. False when the run is no longer preparing."""
+        """Keep, on a prepared request, one write he approved that was carried out (manager.perform_confirmed ->
+        readycard.note_done): its card shows it under Done. False when the request is no longer approved or running
+        (readycard keeps it on the card that carries the write instead)."""
         with self._lock:
             try:
                 if not self._is_pg:
