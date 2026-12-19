@@ -11,7 +11,7 @@ refuses the entities, telegram.send_message resends the same plain text without 
 What becomes what:
 - **bold**, __bold__, <b>  -> bold          *italic*, _italic_, <i> -> italic       ~~strike~~ -> strikethrough
 - `code` -> code          ```lang fenced``` -> pre (with its language)            [text](url) -> a text link
-- > quote lines, <blockquote> -> blockquote (expandable when longer than three lines or 200 characters)
+- > quote lines, <blockquote> -> the same words as plain lines (no quoted block is ever sent, 2026-12-18)
 - # / ## / ### headers -> a bold line with a blank line after it
 - - / * / + bullets -> "•" lines (nested ones indented with "◦")      1. numbered lists keep their numbers
 - | tables | -> aligned monospace when narrow enough for a phone, else one line per row
@@ -76,6 +76,8 @@ class _Out:
             self.ents.append({"type": kind, "offset": start, "length": _u16(text), **extra})
 
     def mark(self, kind: str, start: int, **extra: Any) -> None:
+        if kind in ("blockquote", "expandable_blockquote"):
+            return          # no quoted block on anything sent (2026-12-18): a quote's words stay as plain lines
         if self.units > start:
             self.ents.append({"type": kind, "offset": start, "length": self.units - start, **extra})
 
@@ -316,6 +318,8 @@ def _tidy(plain: str, ents: List[Dict[str, Any]]) -> Tuple[str, List[Dict[str, A
     out_ents = []
     for e in ents:
         e = {k2: v for k2, v in e.items() if not k2.startswith("_")}
+        if e.get("type") in ("blockquote", "expandable_blockquote"):
+            continue        # no quoted block on anything sent (2026-12-18): its words stay as plain lines
         start, end = conv(e["offset"]), conv(e["offset"] + e["length"])
         seg = out_text.encode("utf-16-le")[2 * start: 2 * end].decode("utf-16-le", "ignore")
         trimmed = seg.rstrip()

@@ -713,9 +713,8 @@ def _same_subject(a: str, b: str) -> bool:
 
 
 def email_quote(email: Dict[str, Any], card_subject: str, budget: int) -> str:
-    """The email as a quoted block (between telegram.QUOTE_START and QUOTE_END), whole; empty when
-    `budget` leaves no room for it. Never a cut piece of it."""
-    from .. import telegram
+    """The email as plain lines (never a quoted block), whole; empty when `budget` leaves no room for it. Never a
+    cut piece of it."""
     if budget < QUOTE_MIN:
         return ""
     name, addr = parseaddr(_unmark(email.get("from")))
@@ -730,33 +729,17 @@ def email_quote(email: Dict[str, Any], card_subject: str, budget: int) -> str:
     inner = "\n".join(head) + ("\n\n" + body if body else "")
     if not inner.strip():
         return ""
-    return telegram.QUOTE_START + inner + telegram.QUOTE_END
+    return inner
 
 
 def plain_quote(text: str) -> str:
-    """A card's quoted block as text for a channel with no expandable quote (iMessage, the console):
-    the whole block, each line starting with "> ". A card in the action-then-trigger layout comes
-    out opened, as plain_card() lays it out."""
+    """A card as text for a channel with no buttons (iMessage, the console): every part as plain lines, never a
+    quoted block (gate/cardspec.py). A card in the action-then-trigger layout comes out opened, as plain_card() lays
+    it out."""
     from .. import telegram
     if ownertext.CARD_FULL in str(text or "") or telegram.is_card(text):
         return plain_card(ownertext.unfold(text))
-    m = telegram._QUOTE_RE.search(text or "")
-    if not m:
-        return telegram.visible(text or "")
-    inner = m.group(1).strip()
-    lines = [ln.rstrip() for ln in inner.split("\n")]
-    out, blank = [], False
-    for ln in lines:
-        if not ln.strip():
-            if not blank and out:
-                out.append(">")
-            blank = True
-            continue
-        blank = False
-        out.append("> " + ln)
-    while out and out[-1] == ">":
-        out.pop()
-    return telegram.visible(text[:m.start()]) + "\n".join(out) + telegram.visible(text[m.end():])
+    return telegram.visible(text or "")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -810,10 +793,9 @@ def _i(text: str) -> str:
 
 
 def _q(text: str, *, expandable: bool = False) -> str:
-    from .. import telegram
-    if expandable:
-        return telegram.QUOTE_START + text + telegram.QUOTE_END
-    return telegram.BLOCK[0] + text + telegram.BLOCK[1]
+    """Words that were once a quoted block on a card: plain lines now. No card carries a quoted or collapsible block
+    (the owner, 2026-12-18: "i don't like these blue things in general"; gate/cardspec.py)."""
+    return str(text or "")
 
 
 def _verbatim(text: Any) -> str:
@@ -2466,27 +2448,16 @@ def _derawed(text: str) -> str:
 
 
 def original_part(att: Optional[Dict[str, Any]], where: str, *, limit: int = 0) -> str:
-    """The original on a card. An email is laid out like an email (gate/emailcard.py: From, To, Cc, Date, Subject,
-    then its body as written, newest message only), in one expandable quote on Telegram and as plain text elsewhere,
-    whole when it fits `limit`, else cut at a paragraph end (the whole is attached). Anything else: its opening, in an
-    expandable quote with who and when on its first line."""
-    from . import emailcard, originals
+    """The original on a card that is not about an email: its opening as plain lines under its source line (who and
+    when on its first line). A card about an email lays its original out through the one builder (gate/cardspec.py)."""
+    from . import originals
     if not att or att.get("missing"):
         return ""
-    if isinstance(att.get("email"), dict):
-        return emailcard.block(att["email"], where, earlier=int(att.get("earlier") or 0), limit=limit)
     head, opening_ = (str(att.get("head") or ""), str(att.get("opening") or "")) if att.get("opening") else \
         originals.opening(att)
     if not opening_.strip():
         return ""
-    body = "\n".join(x for x in (no_ids(head), _verbatim(opening_)) if x)
-    return plain_quote(body) if where != "telegram" else _q(body, expandable=True)
-
-
-def email_draft_part(msg: Dict[str, Any], where: str, *, limit: int = 0) -> str:
-    """A draft email on a card, in the same layout as the original (From the account it goes out from, no Date)."""
-    from . import emailcard
-    return emailcard.block(msg, where, draft=True, limit=limit, newest_only=False)
+    return "\n".join(x for x in (no_ids(head), _verbatim(opening_)) if x)
 
 
 def email_room(*others: str, shares: int = 1) -> int:
@@ -2494,38 +2465,6 @@ def email_room(*others: str, shares: int = 1) -> int:
     from .. import telegram
     used = sum(telegram._u16(telegram.visible(o)) for o in others if o) + 120
     return max(400, (CARD_ROOM - used) // max(1, shares))
-
-
-RESPONSE_FIRST_ROOM = 600      # what the original keeps at least, beside a response that fits whole
-
-
-def email_card_parts(orig: Optional[Dict[str, Any]], mail: Optional[Dict[str, Any]], where: str, *others: str,
-                     ref: str = "", what: str = "email card") -> Tuple[str, str]:
-    """THE one way the email part of an offer card or a ready card is laid out: (the original laid out as an email,
-    the response laid out as an email directly under it). It refuses a card with no valid response
-    (replydraft.MissingResponse, logged: no card is made). When the card would not fit one message the original is cut
-    first, at a paragraph end (it is whole in its file); the response is shown whole unless it alone is too long, then
-    it is cut at a paragraph end too (whole in its file). `others`: the card's other parts, for the room left."""
-    from .. import telegram
-    from . import replydraft
-    resp = replydraft.from_message(mail) if isinstance(mail, dict) else None
-    replydraft.require(resp, what, ref)
-
-    def size(text: str) -> int:
-        return telegram._u16(telegram.visible(text))
-    room = max(800, CARD_ROOM - sum(size(o) for o in others if o) - 160)
-    has_orig = bool(orig) and not (orig or {}).get("missing")
-    keep = RESPONSE_FIRST_ROOM if has_orig else 0
-    block = email_draft_part(mail, where)
-    if size(block) + keep > room:
-        block = email_draft_part(mail, where, limit=max(400, room - keep))
-    quote = ""
-    if has_orig:
-        left = room - size(block)
-        quote = original_part(orig, where)
-        if size(quote) > left:
-            quote = original_part(orig, where, limit=max(360, left))
-    return quote, block
 
 
 def draft_part(text: str, where: str, *, whole: bool = False) -> str:
@@ -2549,10 +2488,10 @@ def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = 
                     ) -> Tuple[str, Optional[list], str, List[str]]:
     """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS) and the attachments
     code built for it (gate/originals.py), in one fixed order with the same marks as every card: the header (the
-    action named), the source line (↩ who, where, when), the original's opening in an expandable quote (who and when
-    on its first line), the draft as normal text when there is one, the plan as numbered lines, one line per
-    attachment (📎 and its name; "Original email could not be read" when it could not), then the buttons: the soft
-    writes a tap performs (Draft, Save), Edit, Skip, More. An offer kept from before plans existed shows its would_do
+    action named), the source line (↩ who, where, when), the original's opening as plain lines (who and when on its
+    first line), the draft as normal text when there is one, the plan as numbered lines, one line per file that goes
+    with it, then the buttons: the soft writes a tap performs (Draft, Save), Edit, Skip, More. An offer about an email
+    is a card about an email, built by the one builder of those (gate/cardspec.py). An offer kept from before plans existed shows its would_do
     sentence under the header as it always did. More unfolds what it rests on and what the action runs. On iMessage
     the same parts as one text. Checked against the card contract before it goes out (card_problems): raw data is
     rebuilt from the structure, a part said twice goes, an id goes, a headline that names nothing is rebuilt; the
@@ -2573,46 +2512,26 @@ def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = 
         trig = ""
     actions = offer_actions(offer)
     can_run = bool(actions)
+    if offer_is_email(offer):
+        # An offer about an email is a card about an email: built by the one builder (gate/cardspec.py) from its
+        # data (offer_email_data), which refuses one with no response (replydraft.MissingResponse).
+        from . import cardspec
+        shown, markup = cardspec.email_card(offer_email_data(offer, rid, where, req=req), where, req=req)
+        return shown, (markup if where == "telegram" else None), "", []
     atts = [a for a in (offer.get("attachments") or []) if isinstance(a, dict)]
     orig = next((a for a in atts if a.get("kind") == "original"), None)
     draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
-    clips = "\n".join(originals.lines(atts))
-    from . import replydraft
-    email = replydraft.offer_rests_on_email(offer)
-    mail = None
+    # One line per file that goes with the card; the original and the draft are on the card, never sent as files.
+    clips = "\n".join(originals.lines([a for a in atts if a.get("kind") == "file"]))
     notes = ""
-    if email:
-        # An offer about an email carries its response in its body, laid out as an email under the original
-        # (gate/replydraft.py); email_card_parts refuses a card without one.
-        mail = draft_att.get("email") if draft_att and isinstance(draft_att.get("email"), dict) else None
-        if mail is None and replydraft.valid(offer.get(replydraft.FIELD)):
-            frm = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
-            mail = replydraft.as_message(replydraft.clean(offer[replydraft.FIELD]),
-                                         frm=frm if isinstance(frm, list) and len(frm) == 1 else None)
-        notes = "\n".join(_i(n) if where == "telegram" else n
-                          for n in replydraft.notes_for(replydraft.from_message(mail) if mail else None))
-    if plan or email:
-        # The original's quote is on this card: an original it shows whole is not attached as well (an email's always
-        # is, and so is its draft reply).
-        clips = "\n".join(originals.lines([a for a in atts if a is not orig or originals.unless_whole(a)]))
+    if plan:
         fixed = len(head) + len(trig) + 16
-        # An offer kept from before plans existed shows its would_do sentence where the plan goes.
-        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM)) if plan else words
-        draft_full = str((draft_att or {}).get("email", {}).get("body") or "") if isinstance(
-            (draft_att or {}).get("email"), dict) else _att_text(draft_att)
-        emails = int(bool(orig and isinstance(orig.get("email"), dict))) + int(bool(draft_att and
-                                                                                  isinstance(draft_att.get("email"), dict)))
-        room = email_room(head, trig, steps, clips, shares=max(1, emails))
+        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM))
+        draft_full = _att_text(draft_att)
+        room = email_room(head, trig, steps, clips, shares=1)
 
         def parts_for(w: str) -> Tuple[str, str]:
-            if email:
-                return email_card_parts(orig, mail, w, head, trig, steps, clips, notes,
-                                        ref=",".join(str(r) for r in offer.get("rests_on") or [])[:200],
-                                        what="offer card")
-            q = original_part(orig, w, limit=room)
-            if draft_att and isinstance(draft_att.get("email"), dict):
-                return q, email_draft_part(draft_att["email"], w, limit=room)
-            return q, draft_part(draft_full, w)
+            return original_part(orig, w, limit=room), draft_part(draft_full, w)
         if where != "telegram":
             q, dr = parts_for(where)
             parts = (head, trig, q, dr, steps, notes, clips)
@@ -2625,14 +2544,11 @@ def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = 
             # What it rests on is on the card already (the original's quote, its file): More adds what the action
             # runs, and the whole draft.
             whole_draft = draft_part(draft_full, where, whole=True)
-            email_draft = draft_att is not None and isinstance(draft_att.get("email"), dict)
-            if email and mail is not None:
-                draft_ = email_draft_part(mail, where)           # opened: the response whole
-            top = [_b(head), trig_, quote, _q(whole_draft, expandable=True) if whole_draft and whole_draft != draft_
-                   and not email_draft and not email else draft_, steps, notes, clips]
+            top = [_b(head), trig_, quote, whole_draft if whole_draft and whole_draft != draft_ else draft_, steps,
+                   notes, clips]
         else:
             unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
-            top = [_b(head)] + (unfolded or [trig_]) + ([draft_] if email else []) + [steps, notes, clips]
+            top = [_b(head)] + (unfolded or [trig_]) + [steps, notes, clips]
         if task:
             top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
         full = "\n\n".join(p for p in top if p)
@@ -2667,6 +2583,65 @@ def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = 
 
 
 OPENING_ROOM = 800       # what the original's quote and the draft may take on a card at rest
+
+NEEDS_WORDS = "Nothing to send yet: it needs your words"
+
+
+def offer_is_email(offer: Dict[str, Any]) -> bool:
+    """An offer whose card is a card about an email: it rests on an email, or its draft is an email (a deal-team
+    application's reply task)."""
+    from . import replydraft
+    if replydraft.offer_rests_on_email(offer):
+        return True
+    return any(isinstance(a, dict) and a.get("kind") == "draft" and isinstance(a.get("email"), dict)
+               for a in offer.get("attachments") or [])
+
+
+def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req: Any = None) -> Dict[str, Any]:
+    """The structured data of an offer about an email, for the one builder of such cards (gate/cardspec.py): its
+    title as the header, who and when it rests on, the original email, the response (refused when there is none that
+    holds: replydraft.MissingResponse), its plan, its notes and its writes (the soft writes a tap performs)."""
+    from . import cardrules, cardtemplates, emailcard, originals, readycard, replydraft, writekinds
+    head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
+    head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get(),
+                                 body=str(offer.get("would_do") or ""))
+    plan = [ownertext.one_line(cardrules.plain_value(x)) for x in (offer.get("plan") or []) if str(x).strip()]
+    if not plan and str(offer.get("would_do") or "").strip():
+        plan = [ownertext.one_line(cardrules.plain_value(offer["would_do"]))]
+    sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
+    trig = offer_trigger(sources, str(offer.get("why_now") or ""))
+    source = trig[len(cardtemplates.TRIGGER_MARK):].strip() if trig.startswith(cardtemplates.TRIGGER_MARK) else trig
+    atts = [a for a in (offer.get("attachments") or []) if isinstance(a, dict)]
+    orig = next((a for a in atts if a.get("kind") == "original"), None)
+    draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
+    original, missing = None, ""
+    if orig is not None and isinstance(orig.get("email"), dict):
+        original = orig["email"]
+    elif orig is not None and not orig.get("missing") and originals.text_of(orig).strip():
+        first = sources[0] if sources else {}
+        original = emailcard.message(frm=first.get("from") or "", subject=first.get("subject") or "",
+                                     date=first.get("when") or "", body=originals.text_of(orig))
+    elif orig is not None and orig.get("missing"):
+        missing = str(orig.get("reason") or "it could not be read")
+    else:
+        missing = "it was not read"
+    mail = draft_att.get("email") if draft_att and isinstance(draft_att.get("email"), dict) else None
+    if mail is None and replydraft.valid(offer.get(replydraft.FIELD)):
+        frm = (original or {}).get("to")
+        mail = replydraft.as_message(replydraft.clean(offer[replydraft.FIELD]),
+                                     frm=frm if isinstance(frm, list) and len(frm) == 1 else None)
+    resp = replydraft.from_message(mail) if mail else None
+    replydraft.require(resp, "offer card", ",".join(str(r) for r in offer.get("rests_on") or [])[:200])
+    actions = offer_actions(offer)
+    writes = [{"label": b["text"], "data": b["callback_data"]} for b in writekinds.action_buttons(rid, actions)]
+    notes = replydraft.notes_for(resp)
+    if not writes and not any(n.startswith(("Left blank:",)) for n in notes):
+        notes = [NEEDS_WORDS] + notes
+    item = next((f.get("item") for f in offer.get("from_items") or [] if isinstance(f, dict) and
+                 isinstance(f.get("item"), dict)), None) or {}
+    return {"kind": "email offer", "rid": int(rid), "header": head, "source": source, "original": original,
+            "missing": missing, "link": readycard.email_link_of(item), "response": mail, "steps": plan,
+            "notes": notes, "writes": writes}
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -2795,6 +2770,20 @@ def opened(head: str, card: str, *, dedupe: bool = True) -> str:
         if len(first) == 2 and first[0] and want.startswith(_norm(first[0])):
             card = card[:m.start(1)] + mark + first[1].lstrip() + card[m.end(1):]
     _, parts = _blocks(card)
+    if want and not m:
+        # An agent's brief as plain lines (no card carries a quoted block, gate/cardspec.py): the part that starts
+        # with the sentence the headline already shows loses that sentence.
+        trimmed = []
+        done = False
+        for text, glued in parts:
+            if not done and ownertext.TRIGGER not in text:
+                mark = telegram.EMAIL[0] if text.startswith(telegram.EMAIL[0]) else ""
+                lead = re.split(r"(?<=[.!?])\s", text[len(mark):], maxsplit=1)
+                if len(lead) == 2 and lead[0] and _norm(lead[0]) == want:
+                    text = mark + lead[1].lstrip()
+                    done = True
+            trimmed.append((text, glued))
+        parts = trimmed
     out = [(text, glued) for text, glued in parts
            if not (dedupe and want and ownertext.TRIGGER not in text and not _email_part(text)
                    and _norm(text) == want)]
@@ -3023,9 +3012,12 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
         if readycard.marked(req):
             # Work done first for an arriving item: the finished write, built only from its fields and the held
             # call, with the ways it can leave as its buttons, then Edit and Skip (gate/readycard.py).
-            shown, markup, full, _ = readycard.render(req, rid, where, manager=manager)
+            shown, markup, full, under = readycard.render(req, rid, where, manager=manager)
             if where != "telegram":
                 return shown, None, "", []
+            if under:
+                # A card about an email always fits one message; the rest of a long reply goes right under it.
+                return shown, markup, full, under
             shown, full, follow = split_follow(shown, full, on_more=more_follow)
             return shown, markup, full, follow
     access = (getattr(req, "status", None) or {}).get("access_request") or {} if req is not None else {}
@@ -3146,7 +3138,8 @@ def _access_card(ask: Dict[str, Any], *, req: Any = None, where: str = "telegram
         files = [ownertext.one_line(str(a)) for a in (w.get("attachments") or []) if str(a).strip()]
         clip = ("📎 " + ", ".join(files)) if files else ""
         msg = emailcard.message(to=str(w.get("target") or ""), subject=w.get("subject") or "", body=w.get("content"))
-        mail = emailcard.block(msg, where, draft=True, limit=email_room(head, source, steps, access), newest_only=False)
+        from . import cardspec
+        mail = cardspec.email_lines(msg, where, draft=True, limit=email_room(head, source, steps, access))
         trig = (ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source and where == "telegram" else \
             (f"{cardtemplates.TRIGGER_MARK} {source}" if source else "")
         first = _b(head) if where == "telegram" else head
@@ -3528,8 +3521,10 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
     if not m:
         return False
     from .. import telegram
+    from . import cardspec
     try:
-        await telegram.edit_message(m.group(1), m.group(2), _base_text(row) + "\n\n" + ownertext.one_line(line))
+        await telegram.edit_message(m.group(1), m.group(2), cardspec.settled(_base_text(row), cardspec.outcome_of(line))
+                                    + "\n\n" + ownertext.one_line(line))
     except Exception as exc:
         logger.warning("[cards] #%s card could not be updated: %s", rid, type(exc).__name__)
         return False
@@ -3602,9 +3597,14 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         meta = json.loads((row or {}).get("meta_json") or "{}")
     except ValueError:
         meta = {}
-    if not row or int(meta.get("ask_request_id") or 0) != rid:
+    carried = [int(x) for x in (meta.get("card_asks") or []) if str(x).isdigit() or isinstance(x, int)]
+    if not row or (int(meta.get("ask_request_id") or 0) != rid and rid not in carried):
         await say("This is not an open ask.")
         return {"result": "unknown"}
+    if meta.get("card_asks"):
+        # A card that carries more than one ask (the work's write beside its reply, gate/readycard.py): a tap settles
+        # its own ask; the buttons of the others still open stay on the card.
+        t = {**t, "_keep_from": (manager, list(meta.get("telegram_buttons") or []), rid, int(row.get("id") or 0), meta)}
     req = manager.store.get_request(rid)
     if req is None:
         await say("This ask no longer exists.")
@@ -3612,8 +3612,11 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     newest = _card_row(manager, rid)
     stale = (newest is not None and int(newest.get("id") or 0) != int(row.get("id") or 0)) or (
         req.state == "pending" and meta.get("card_hash") and meta["card_hash"] != card_hash(req))
-    # The card as it was sent (its quoted email included), not Telegram's plain copy of it.
+    # The card as it was sent, not Telegram's plain copy of it.
     # (outbox_by_provider_id does not carry the text; the newest card row does, and is this one.)
+    if newest is None and rid in carried:
+        newest = manager.store.newest_card(int(meta.get("ask_request_id") or 0))
+        stale = newest is not None and int(newest.get("id") or 0) != int(row.get("id") or 0)
     t = {**t, "text": str((newest or {}).get("text") or row.get("text") or "") or t.get("text") or ""}
     if stale:
         await say("A newer card replaced this one. Nothing was done.")
@@ -3965,12 +3968,47 @@ def _mark_settled(manager: Any, rid: int) -> None:
 
 
 async def _edit_tapped(t: Dict[str, Any], line: str) -> None:
+    """The tapped card shows what his tap did. A card about an email whose reply went out says so in its response's
+    label ("Reply sent", "Draft saved": gate/cardspec.py). A card that carries more than one ask keeps the buttons of
+    the others still open, and keeps what it now shows for the next tap."""
     from .. import telegram
-    base = _strip_outcome(t.get("text") or "")
+    from . import cardspec
+    base = cardspec.settled(_strip_outcome(t.get("text") or ""), cardspec.outcome_of(line))
+    text = base + "\n\n" + ownertext.one_line(line)
+    keep: list = []
+    held = t.get("_keep_from")
+    if held:
+        manager, rows, tapped, row_id, meta = held
+        keep = _open_buttons(manager, rows, tapped)
     try:
-        await telegram.edit_message(t["chat_id"], t["message_id"], base + "\n\n" + ownertext.one_line(line))
+        await telegram.edit_message(t["chat_id"], t["message_id"], text, buttons=keep or None)
     except Exception as exc:
         logger.warning("[cards] could not update the tapped card: %s", type(exc).__name__)
+        return
+    if held and row_id:
+        try:
+            manager.store.set_outbox_text(int(row_id), text)
+            manager.store.set_outbox_meta(int(row_id), {**meta, "telegram_buttons": keep})
+        except Exception:  # noqa: BLE001 - the card shows it; the next tap reads Telegram's copy
+            logger.debug("[cards] the card's new text was not kept", exc_info=True)
+
+
+def _open_buttons(manager: Any, rows: list, tapped: int) -> list:
+    """The buttons of a card that carries several asks, for the asks other than `tapped` that are still open."""
+    out = []
+    for row in rows or []:
+        kept = []
+        for b in row if isinstance(row, list) else []:
+            rid, _choice = parse_data(str((b or {}).get("callback_data") or ""))
+            if rid is None or rid == int(tapped):
+                continue
+            other = manager.store.get_request(int(rid))
+            if other is not None and other.state == "pending":
+                kept.append(b)
+        if kept:
+            out.append(kept)
+    # A card whose reply is settled keeps no Edit or Skip of it.
+    return out
 
 
 def _strip_outcome(text: str) -> str:
@@ -4033,6 +4071,12 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
         # This edits one message in place and sends nothing new: the rest of a long email is
         # reported back here, never dropped silently.
         logger.warning("[cards] #%s re-laid out; the rest of its email (%d message(s)) is not re-sent", rid, len(follow))
+    # The same check as every card that is sent (gate/cardspec.py): a card laid out again in place is one sent.
+    from . import cardspec
+    rest, markup, _files = cardspec.checked(manager, req, rest, markup, None)
+    carried = cardspec.asks_of(markup, int(rid))
+    if carried:
+        meta["card_asks"] = carried
     await telegram.edit_message(m.group(1), m.group(2), rest, buttons=markup)
     meta = {k: v for k, v in meta.items() if k not in ("card_more", "card_more_follow")}
     meta["telegram_buttons"] = markup

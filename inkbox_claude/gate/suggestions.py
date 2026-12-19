@@ -68,7 +68,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from . import cardrules, ownertext, replydraft, writekinds
+from . import cardrules, cardspec, ownertext, replydraft, writekinds
 from . import settings as _settings
 from .cardrules import PLAN_MAX, PLAN_MIN, PLAN_STEP_MAX
 
@@ -1881,12 +1881,12 @@ async def with_attachments(manager: Any, item: Dict[str, Any]) -> None:
         if sender and mail["to"] and all(not a for _, a in mail["to"]) and \
                 {n.casefold() for n, _ in mail["to"]} <= {str(n).casefold() for n, _ in sender}:
             mail["to"] = [list(p) for p in sender]      # the sender's address, as the original email gives it
-        d = {"text": resp["body"], "name": str((d or {}).get("name") or "Draft reply")}
+        d = {"text": resp["body"], "name": str((d or {}).get("name") or cardspec.DRAFT)}
     elif d and isinstance(orig.get("email"), dict):
         # A proposed reply to the email is laid out like an email (gate/emailcard.py): to its sender, Re: its subject.
         from . import emailcard
         mail = emailcard.reply_to(orig["email"], str(d.get("text") or ""))
-    draft = originals.draft(str(d.get("text") or ""), name=str(d.get("name") or "Draft reply"), email=mail) if d else None
+    draft = originals.draft(str(d.get("text") or ""), name=str(d.get("name") or cardspec.DRAFT), email=mail) if d else None
     where = originals.ref_folder(str((item.get("refs") or [""])[0] or it.get("key") or ""))
     item["attachments"] = originals.stored(originals.built(orig, draft), where)
 
@@ -2175,7 +2175,7 @@ async def _redraft(offer: Dict[str, Any], words: str, sid: int) -> None:
     offer["response"] = new
     to = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
     mail = replydraft.as_message(new, frm=to if isinstance(to, list) and len(to) == 1 else None)
-    draft = originals.draft(new["body"], name="Draft reply", email=mail)
+    draft = originals.draft(new["body"], name=cardspec.DRAFT, email=mail)
     kept = [a for a in atts if a.get("kind") != "draft"]
     if draft:
         at = 1 if kept and kept[0].get("kind") == "original" else 0
@@ -2230,7 +2230,7 @@ async def ensure_response(manager: Any, sid: int) -> bool:
     to = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
     from . import originals
     mail = replydraft.as_message(got, frm=to if isinstance(to, list) and len(to) == 1 else None)
-    draft = originals.draft(got["body"], name="Draft reply", email=mail)
+    draft = originals.draft(got["body"], name=cardspec.DRAFT, email=mail)
     kept = [a for a in atts if a.get("kind") != "draft"]
     if draft:
         at = 1 if kept and kept[0].get("kind") == "original" else 0

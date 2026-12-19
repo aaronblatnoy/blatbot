@@ -74,12 +74,14 @@ def test_each_construct_becomes_its_entity():
     got = {(e["type"], _seg(plain, e)) for e in ents}
     for want in [("bold", "Weekly summary"), ("bold", "bold"), ("italic", "italic"), ("bold", "also bold"),
                  ("italic", "also italic"), ("strikethrough", "gone"), ("code", "code_snake_case"),
-                 ("bold", "Lists"), ("bold", "Pick a date."), ("blockquote", "a short quote"),
+                 ("bold", "Lists"), ("bold", "Pick a date."),
                  ("bold", "tag bold"), ("italic", "tag italic")]:
         assert want in got, want
     link = next(e for e in ents if e["type"] == "text_link")
     assert _seg(plain, link) == "link" and link["url"] == "https://example.com/a_b?x=1"
-    assert any(e["type"] == "expandable_blockquote" and _seg(plain, e).startswith("line one") for e in ents)
+    # A quote's words stay, as plain lines: no quoted or collapsible block is ever sent (2026-12-18).
+    assert not any("blockquote" in e["type"] for e in ents)
+    assert "a short quote" in plain and "line one" in plain
     pre = [e for e in ents if e["type"] == "pre"]
     assert any(e.get("language") == "python" and "return x * 2" in _seg(plain, e) for e in pre)
     assert any(_seg(plain, e).startswith("Name  Status  Due\nBram  open    Wed") for e in pre)

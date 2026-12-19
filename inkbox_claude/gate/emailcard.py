@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
 BODY_MAX = 20_000          # characters of the newest body kept in a card's status (the whole is in its file)
-CUT_LINE = "The rest of this email is in the attached file."
+CUT_LINE = "…"           # the last line of a body cut to fit (no file carries the rest: gate/cardspec.py)
 
 
 # -- the message, as structured fields -------------------------------------------------------------------------
@@ -177,11 +177,6 @@ def render(msg: Dict[str, Any], where: str = "plain", *, draft: bool = False, ea
     tail: List[str] = []
     if cut:
         tail.append(CUT_LINE)
-    if earlier:
-        tail.append(f"{earlier} earlier message{'s' if earlier != 1 else ''} in this thread "
-                    f"{'are' if earlier != 1 else 'is'} in the attached file.")
-    elif folded:
-        tail.append("The earlier messages quoted in it are in the attached file.")
     parts = ["\n".join(heads)] if heads else []
     parts.append(body or "(no text)")
     if tail:
@@ -190,13 +185,9 @@ def render(msg: Dict[str, Any], where: str = "plain", *, draft: bool = False, ea
 
 
 def block(msg: Dict[str, Any], where: str, **kw: Any) -> str:
-    """The email as one card part: an expandable quote on Telegram (header names bold), plain text elsewhere with
-    the same lines and spacing."""
+    """The email as one card part, as plain lines (header names bold on Telegram): never a quoted block."""
     text, _ = render(msg, where, **kw)
-    if where != "telegram":
-        return text
-    from .. import telegram
-    return telegram.QUOTE_START + text + telegram.QUOTE_END
+    return text
 
 
 def file_text(msg: Dict[str, Any], earlier: Optional[List[Dict[str, Any]]] = None, *, draft: bool = False,

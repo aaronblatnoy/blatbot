@@ -814,6 +814,12 @@ def screen(store: Any, source: str, cards: List[Dict[str, Any]], now: float
             if unwanted is not None:
                 dropped.append((c, f"its family is not wanted ({unwanted['family']})"))
                 continue
+            waved = v.get("waved_off") or (d.get("work_first") or {}).get("waved_off")
+            if waved:
+                # A kind he waved off (prepare.avoided) decides whether a card goes at all; a direct ask always gets
+                # one, prepared as if nothing had been waved off.
+                dropped.append((c, str(waved)))
+                continue
         if c["offer"] is None:
             kept.append(c)
         else:

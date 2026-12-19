@@ -15,8 +15,8 @@ each {kind, name, title, text | path} with kind
 * `draft`: the words exactly as they will go out, when the card has them.
 * `file`: each file the work made.
 
-On the card each attachment is one line (a paperclip and its name, `lines`), and each goes with the card as a document
-(`files`: text as a .txt file with a readable name), in the same send, under one row of buttons.
+The original and the draft are shown on the card itself and kept here for the request's record (`stored`); only real
+files go with the card as documents (`files`), never a text file of words the card shows (gate/cardspec.py).
 """
 from __future__ import annotations
 
@@ -44,7 +44,9 @@ CLIP = "📎"
 COULD_NOT_READ = "Original email could not be read"
 
 DEAL_SOURCE = "deal_tasks"
-NAMES = {"email": "Original email", "chat": "Original message", "note": "Meeting note", "assignment": "Assignment",
+from .cardspec import DRAFT as _DRAFT, ORIGINAL as _ORIGINAL  # noqa: E402 - the labels, defined once
+
+NAMES = {"email": _ORIGINAL, "chat": "Original message", "note": "Meeting note", "assignment": "Assignment",
          "item": "Original item"}
 
 Reader = Callable[[str, Dict[str, Any]], Awaitable[str]]
@@ -466,7 +468,7 @@ def about_email(source: str, item: Dict[str, Any]) -> bool:
 
 # -- the card's attachments --------------------------------------------------------------------------------------
 
-def draft(text: str, *, name: str = "Draft reply", title: str = "", email: Optional[Dict[str, Any]] = None
+def draft(text: str, *, name: str = _DRAFT, title: str = "", email: Optional[Dict[str, Any]] = None
           ) -> Optional[Dict[str, Any]]:
     """The draft: the words exactly as they will go out. An email draft (`email`, its fields: gate/emailcard.py) is
     attached in the same layout the card shows it, From the account it goes out from and no Date."""
@@ -610,9 +612,11 @@ def stored(atts: List[Dict[str, Any]], where: str) -> List[Dict[str, Any]]:
 
 
 def files(atts: List[Dict[str, Any]], where: str = "") -> List[str]:
-    """The paths that go with the card as documents: every attachment that has (or is given) a file, in order."""
+    """The paths that go with the card as documents: every real file among its attachments, in order. Never the
+    original or the draft as a text file: the card shows them (the owner, 2026-12-18: "these txt files are useless,
+    stop sending them"; gate/cardspec.py)."""
     paths: List[str] = []
-    for a in stored(atts, where):
+    for a in stored([a for a in atts or [] if a.get("kind") not in ("original", "draft")], where):
         p = str(a.get("path") or "")
         if p and p not in paths and os.path.isfile(p):
             paths.append(p)

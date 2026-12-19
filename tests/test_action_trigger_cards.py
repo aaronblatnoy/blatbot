@@ -112,9 +112,11 @@ def test_agent_card_is_task_then_trigger_and_more_opens_the_brief(manager):
     assert telegram.visible(rest).count('Verify the activities-tab fix') == 1 and '…' not in telegram.visible(rest)
     assert _labels(markup) == ['Start', 'Edit', 'Skip', 'More']
     full_html = telegram.to_html(askcard.full_text(card))
-    # Opened: the same headline, then the brief from where the headline's sentence ends, in a quote.
+    # Opened: the same headline, then the brief from where the headline's sentence ends, as plain lines (no card
+    # carries a quoted block, gate/cardspec.py).
     assert full_html.startswith('<b>Build cobalt-crm — Verify the activities-tab fix worked for Bram.</b>')
-    assert '<blockquote expandable>Background: Long detail' in full_html and 'Definition of done' in full_html
+    assert '\n\nBackground: Long detail' in full_html and 'Definition of done' in full_html
+    assert '<blockquote' not in full_html
     # The one-line task is not repeated over the brief that starts with it.
     assert telegram.visible(askcard.full_text(card)).count('Verify the activities-tab fix') == 1
 
@@ -223,7 +225,7 @@ def test_more_tap_opens_and_hide_folds_as_html(cards, monkeypatch):
     out = asyncio.run(askcard.tap(m, tap_of(req.id, 'more')))
     assert out['result'] == 'opened'
     edit = [p for meth, p in calls if meth == 'editMessageText'][-1]
-    assert edit['parse_mode'] == 'HTML' and '<blockquote expandable>' in edit['text']
+    assert edit['parse_mode'] == 'HTML' and 'Definition of done' in edit['text'] and '<blockquote' not in edit['text']
     assert [b['text'] for b in edit['reply_markup']['inline_keyboard'][0]] == ['Start', 'Edit', 'Skip', 'Hide']
     out = asyncio.run(askcard.tap(m, tap_of(req.id, 'less')))
     assert out['result'] == 'folded'
@@ -247,7 +249,8 @@ def test_send_message_sends_a_card_as_html(monkeypatch):
     card = telegram.BOLD[0] + '💬 A & B' + telegram.BOLD[1] + '\n' + telegram.BLOCK[0] + '<x>' + telegram.BLOCK[1]
     asyncio.run(telegram.send_message('1', card, buttons=[[{'text': 'Approve', 'callback_data': 'ask:1:yes'}]]))
     assert calls[0]['parse_mode'] == 'HTML'
-    assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n<blockquote>&lt;x&gt;</blockquote>'   # the markup still renders
+    # The bold renders; an old quoted block's marks render as nothing (no quoted block is ever sent, 2026-12-18).
+    assert calls[0]['text'] == '<b>💬 A &amp; B</b>\n&lt;x&gt;'
     assert 'entities' not in calls[0]
 
 

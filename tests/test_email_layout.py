@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import askcard, emailcard, originals, prepare, suggestions as sg
+from inkbox_claude.gate import askcard, cardspec, emailcard, originals, prepare, replydraft, suggestions as sg
 
 ROW = {"id": "m-7", "thread_id": "t-7", "from": "Nora Vance <nora@example.com>",
        "to": "Sam Ortiz <sam@example.com>, Lee Park <lee@example.com>", "cc": "Ann Cole <ann@example.com>",
@@ -74,7 +74,7 @@ def test_a_long_email_is_cut_at_a_paragraph_and_the_file_holds_all_of_it():
     assert all(p.strip() in whole for p in paragraphs)
 
 
-def test_a_thread_shows_its_newest_message_and_how_many_earlier_ones_are_attached(monkeypatch):
+def test_a_thread_shows_its_newest_message_and_keeps_the_earlier_ones_on_record(monkeypatch):
     monkeypatch.setattr(prepare, "account_for", lambda item: ("example-google", "sam@example.com"))
     quoted = ROW["body"] + "\n\nOn Tue, Dec 16, 2026 at 9:00 AM Sam Ortiz <sam@example.com> wrote:\n> Any venue yet?"
 
@@ -89,9 +89,14 @@ def test_a_thread_shows_its_newest_message_and_how_many_earlier_ones_are_attache
                                {"id": "m-7", "from": ROW["from"], "body": quoted}])
         raise AssertionError(tool)
     att = asyncio.run(originals.read("mail", {"key": "example-google:m-7", "title": ROW["subject"]}, reader=reader))
-    card = telegram.visible(askcard.original_part(att, "imessage"))
-    assert "Any venue yet?" not in card and "Asking around." not in card
-    assert card.endswith("Thanks,\nNora\n\n2 earlier messages in this thread are in the attached file.")
+    # On the card (gate/cardspec.py): the newest message, labelled, and no line pointing at a file (none is sent).
+    resp = {"to": ["Nora Vance <nora@example.com>"], "cc": [], "subject": "Re: Venue", "body": "Hi Nora, thanks."}
+    card, _ = cardspec.email_card({"kind": "email ready", "rid": 3, "header": "Reply to Nora Vance is ready",
+                                   "source": "Nora Vance · email · 9:00 AM", "original": att["email"],
+                                   "response": replydraft.as_message(resp), "steps": [], "notes": [], "writes": []},
+                                  "imessage")
+    assert "Any venue yet?" not in card and "Asking around." not in card and "attached file" not in card
+    assert "Thanks,\nNora\n\nDraft reply" in card
     whole = originals.text_of(att)
     assert "Any venue yet?" in whole and "Asking around." in whole
     assert whole.index("Asking around.") < whole.index("From: Sam Ortiz <sam@example.com>\nDate: Tue, Dec 15")
@@ -113,13 +118,13 @@ def test_nothing_renders_as_one_run_on_block():
     assert len(head.split("\n")) == 5 and body.count("\n\n") == 3
 
 
-def test_on_telegram_the_email_is_one_expandable_quote_with_bold_header_names():
+def test_on_telegram_the_email_is_plain_lines_with_bold_header_names():
+    # No quoted or collapsible block (the owner, 2026-12-18: "i don't like these blue things in general").
     shown = emailcard.block(msg(), "telegram")
-    assert shown.startswith(telegram.QUOTE_START) and shown.endswith(telegram.QUOTE_END)
-    assert shown.count(telegram.QUOTE_START) == 1
+    assert telegram.QUOTE_START not in shown and telegram.QUOTE_END not in shown
     assert telegram.BOLD[0] + "From:" + telegram.BOLD[1] + " Nora Vance" in shown
     html = telegram.to_html(shown)
-    assert html.startswith("<blockquote expandable><b>From:</b> Nora Vance &lt;nora@example.com&gt;")
+    assert html.startswith("<b>From:</b> Nora Vance &lt;nora@example.com&gt;") and "blockquote" not in html
     plain = emailcard.block(msg(), "imessage")
     assert plain == emailcard.render(msg())[0] and "**" not in plain and "{" not in plain
 
@@ -150,11 +155,12 @@ def test_replay_a_card_for_an_arriving_email_shows_the_whole_email_not_a_one_lin
                  "Cc: Ann Cole <ann@example.com>", "Date: Wed, Dec 9, 5:37 PM", "Subject: Re: Venue for the offsite"):
         assert line + "\n" in text
     assert ROW["body"] in text                                   # the whole body, as written
-    # Order: header, trigger line, the original email, the plan, the attachment line; buttons name the write.
-    order = [text.index(x) for x in ("Reply to Nora Vance", "↩ Nora Vance", "From: Nora", "1. Read the email",
-                                     "📎 Original email")]
-    assert order == sorted(order)
-    assert [b["text"] for b in markup[0]] == ["Draft", "Edit", "Skip", "More"]
+    # Order: header, trigger line, the original email (labelled), the draft reply (labelled), the plan; no file line;
+    # the buttons name the write, then Edit and Skip.
+    order = [text.index(x) for x in ("Reply to Nora Vance", "↩ Nora Vance", "Original email\nFrom: Nora",
+                                     "Draft reply\n", "1. Read the email")]
+    assert order == sorted(order) and "📎" not in text
+    assert [b["text"] for b in markup[0]] == ["Draft", "Edit", "Skip"]
     assert askcard.card_problems(rest, markup) == []
 
 

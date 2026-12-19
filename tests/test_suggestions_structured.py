@@ -15,7 +15,7 @@ import logging
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import arrive, askcard, lookahead, notify, notwanted, ownerroute, settings, todos
+from inkbox_claude.gate import arrive, askcard, cardspec, lookahead, notify, notwanted, ownerroute, settings, todos
 from inkbox_claude.gate import suggestions as sg
 from tests.arrive_shape import Model, answer, decision, prompt_body
 from tests.suggest_shape import shaped
@@ -146,17 +146,17 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
-    # The response laid out as an email, the plan, then the attachment lines (no mailbox is reachable here, so the
-    # original says it could not be read; the response is attached as the draft reply).
+    # A card about an email (gate/cardspec.py): the response labelled and laid out as an email, the plan, then one
+    # line saying the original could not be shown (no mailbox is reachable here). No file, no paperclip line.
     plan_at = lines.index("1. " + WORK["plan"][0])
-    assert lines[2:5] == ["To: Dana Reyes <dana@example.org>", "Subject: Re: Next prospect batches", "Hi Dana,"]
+    assert lines[2:6] == ["Draft reply", "To: Dana Reyes <dana@example.org>", "Subject: Re: Next prospect batches",
+                          "Hi Dana,"]
     assert lines[plan_at:] == [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])] + [
-        "📎 Original email could not be read", "📎 Draft reply"]
-    # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip, More.
-    assert _buttons(meta) == ["Save", "Edit", "Skip", "More"]
+        "Could not be shown: the original email (it could not be read)"]
+    # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip; nothing is folded.
+    assert _buttons(meta) == ["Save", "Edit", "Skip"] and not meta.get("card_more")
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []
-    opened = telegram.visible(meta["card_more"])
-    assert "Healthcare first" in opened and "runs the partner desk" in opened and WORK["task"] in opened
+    assert cardspec.validate("email offer", text, meta["telegram_buttons"], []) == []
 
 
 @pytest.mark.asyncio
@@ -166,7 +166,7 @@ async def test_a_muted_reply_kind_does_not_mute_a_direct_ask(tmp_path, monkeypat
     as_reply = {**WORK, "kind": "reply", "title": "Draft the reply to Dana"}
     out = await _arrive(m, [MAIL], _asks(as_reply))
     assert out["outcome"] == "sent"
-    assert _buttons(_one_card(channel)[3]) == ["Draft", "Edit", "Skip", "More"]
+    assert _buttons(_one_card(channel)[3]) == ["Draft", "Edit", "Skip"]
 
 
 @pytest.mark.asyncio
@@ -191,7 +191,7 @@ async def test_nothing_offered_for_a_direct_ask_is_the_plain_card(tmp_path, monk
     assert shown.split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
     assert "1. Read the email from Dana Reyes" in shown
     assert "2. Draft the reply to Dana Reyes about the prospect batches" in shown
-    assert _buttons(meta) == ["Draft", "Edit", "Skip", "More"]
+    assert _buttons(meta) == ["Draft", "Edit", "Skip"]
     row = sg.get(m.store, out["sent"][0])
     assert row["kind"] == "reply" and "prospect batches" in row["task"]
 
@@ -204,7 +204,7 @@ async def test_a_direct_ask_by_email_with_no_reading_is_offered_as_a_drafted_rep
     out = await _arrive(m, [MAIL], [decision(KEY, "nothing", direct=True)])
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
-    assert _buttons(meta) == ["Draft", "Edit", "Skip", "More"]
+    assert _buttons(meta) == ["Draft", "Edit", "Skip"]
     assert telegram.visible(text).split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
 
 
@@ -245,19 +245,13 @@ async def test_a_to_do_for_a_direct_ask_is_never_screened(tmp_path, monkeypatch)
 # --- the buttons -------------------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_more_unfolds_the_source_and_hide_folds_it(tmp_path, monkeypatch):
+async def test_an_offer_about_an_email_shows_everything_at_rest_with_no_more(tmp_path, monkeypatch):
+    # A card about an email folds nothing (gate/cardspec.py): the reply and the plan are on it, More opens nothing.
     m, channel = _manager(tmp_path, monkeypatch)
-    said, edited = _taps(monkeypatch)
     out = await _arrive(m, [MAIL], _asks())
-    sid = out["sent"][0]
-    res = await askcard.tap(m, _tap(sid, "more"))
-    assert res["result"] == "opened", res
-    text, buttons = edited[-1]
-    assert "Healthcare first" in telegram.visible(text)
-    assert [b["text"] for row in buttons for b in row] == ["Save", "Edit", "Skip", "Hide"]
-    res = await askcard.tap(m, _tap(sid, "less"))
-    assert res["result"] == "folded"
-    assert [b["text"] for row in edited[-1][1] for b in row] == ["Save", "Edit", "Skip", "More"]
+    _, text, _, meta = _one_card(channel)
+    assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Save", "Edit", "Skip"]
+    assert "Draft reply" in telegram.visible(text) and out["sent"]
 
 
 @pytest.mark.asyncio
@@ -379,4 +373,5 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     cards = [c for c in channel.sent if c[3].get("ask_request_id")]
     assert len(cards) == 2
     assert [_buttons(c[3])[0] for c in cards] == ["Save", "Save"]
-    assert "Healthcare first" in telegram.visible(cards[0][3]["card_more"])
+    # Each a card about an email (gate/cardspec.py): nothing folded behind More, each labelled.
+    assert all("card_more" not in c[3] and "Draft reply" in telegram.visible(c[1]) for c in cards)

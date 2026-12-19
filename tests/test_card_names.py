@@ -352,12 +352,14 @@ def test_an_original_shown_whole_is_not_attached_and_a_long_one_or_an_email_is()
     assert originals.unless_whole(originals.missing("item", "no words")) is not None
 
 
-def test_a_ready_card_attaches_a_long_original_and_an_email_card_still_attaches_its_original(manager):
+def test_a_ready_card_shows_a_long_original_and_never_attaches_it_as_a_text_file(manager):
+    # The owner, 2026-12-18: "these txt files are useless, stop sending them". The item is on the card, as plain lines
+    # under its source line; no text file of it goes with the card.
     long_item = {**ITEM, "detail": "application; exited:unhealthy; " + "the health check failed again " * 40}
     req, _ = fix_request(manager, item=long_item)
-    assert [p.rsplit("/", 1)[-1] for p in files_of(manager, req)] == ["Original item - orders-api.txt"]
+    assert files_of(manager, req) == []
     rest, _ = readycard.card(req, where="telegram", manager=manager)
-    assert "📎 Original item" in telegram.visible(rest)
+    assert "📎" not in telegram.visible(rest) and "the health check failed again" in telegram.visible(rest)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -384,12 +386,12 @@ def test_no_card_kept_as_a_fixture_or_a_golden_card_shows_an_identifier():
     assert [c for c in cards if cardids.find(c)] == []
 
 
-def test_an_email_cards_short_original_is_still_attached():
+def test_an_email_cards_original_is_on_the_card_never_attached():
     mail = originals.original("email", "From: Dana Lee\n\nCan we talk Friday?", title="Friday")
     req = SimpleNamespace(id=9, state="pending", summary="", status={
         "feed_source": "mail", "confirm": {"tool": "mcp__example-google__send_gmail_message",
                                            "args": {"to": "dana@example.com", "body": "Yes, Friday works."}},
         "prepare": {"kind": "reply", "item": {"key": "mail:m-1", "title": "Friday"}, "original": mail,
                     readycard.MARK: {"ref": "mail:m-1"}}})
-    atts = readycard.card_attachments(req, content="Yes, Friday works.")
-    assert atts[0] is mail and atts[0]["of"] == "email"
+    assert readycard.card_attachments(req, content="Yes, Friday works.") == []
+    assert originals.files([mail]) == []

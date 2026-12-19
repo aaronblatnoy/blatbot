@@ -113,8 +113,8 @@ async def test_an_item_that_is_a_task_is_offered_at_once(tmp_path, monkeypatch):
     assert (target, mode) == (TG, "telegram")
     assert telegram.visible(text).split("\n")[0] == REPLY["title"]
     sid = out['sent'][0]
-    assert _buttons(meta) == [("Draft", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no"),
-                              ("More", f"ask:{sid}:more")]
+    # A card about an email: its write, Edit, Skip; everything is on it, so no More (gate/cardspec.py).
+    assert _buttons(meta) == [("Draft", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no")]
     # The same item again (a replay, a second poll): never decided twice, never offered twice.
     again = await _arrive(m, [MAIL], [REPLY])
     assert again["outcome"] == "quiet" and again["calls"] == [] and len(channel.sent) == 1
