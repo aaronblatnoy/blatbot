@@ -20,7 +20,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import cardspec, feedspecs, mailwork, originals, prepare, readycard, replydraft, workactions
+from inkbox_claude.gate import (cardspec, feedspecs, mailwork, originals, permhook, prepare, readycard, replydraft,
+                                workactions)
 from inkbox_claude.gate import scopes as scopes_mod
 from tests.test_askcard import OWNER_TG, cards  # noqa: F401
 from tests.test_card_spec import (ACCOUNT, DRAFT, HELD, READS, READY, RESPONSE, SEND, SERVER, card, finish, labels,
@@ -337,20 +338,18 @@ def test_a_proven_person_whose_role_does_not_carry_it_keeps_todays_set_and_gets_
     rec = req.status["prepare"][mailwork.KEY]
     assert rec["added"] == [] and rec["left_out"] == [SITE_WRITE, SITE_READ] and not rec["no_web"]
     assert "no work scopes: Dana Reyes's roles do not let them edit the Lakeside website" in caplog.text
-    refused = held_by_run(m, req, SITE_TOOL, SITE_ARGS)
-    assert refused[0] == "deny" and "outside this prepared task's scope" in refused[1]
+    # The site's write tool is outside the run's access: since 2026-12-18 (gate/blockedwrites.py) it is requested,
+    # held with its exact call for his tap, never refused in silence; the run's access is not widened.
+    assert m.store.note_prepared_why(req.id, "The title change Dana asked for.", ready=READY)
+    held = held_by_run(m, req, SITE_TOOL, SITE_ARGS)
+    assert held[0] == "deny" and held[1].startswith(permhook.HELD_PREFIX) and held[2] == "prepare_outside"
+    assert m.store.get_request(req.id).scopes == TODAY
     assert m.store.note_prepared_why(req.id, "Dana asked today.", ready=READY)
     assert held_by_run(m, req, SEND, HELD)[0] == "deny"
-    assert m.store.note_prepared_why(req.id, "The title change Dana asked for.", ready=READY)
-    brief = {"brief": "Change Riley Park's title on the club website to Commodore"}
-    assert check(m, m.store.get_request(req.id), workactions.START_AGENT, brief)[0] == "deny"
     req = finish(m, req)
-    assert [c["tool"] for c in req.status["prepare"][readycard.CARRIES]] == [workactions.START_AGENT]
+    assert [c["tool"] for c in req.status["prepare"][readycard.CARRIES]] == [SITE_TOOL]
     text, markup = card(m, req)
-    shown = telegram.visible(text)
-    assert labels(markup) == ["Start", "Send", "Draft", "Edit", "Skip"]
-    assert ("The work it asks for goes to an agent on Start: Dana Reyes's roles do not let them edit the Lakeside "
-            "website") in shown
+    assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate("email ready", text, markup, []) == []
     nothing_performed(m)
 

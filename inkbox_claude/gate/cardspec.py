@@ -94,6 +94,8 @@ DRAFT_HEADERS = ("From", "To", "Cc", "Subject")
 OPEN_EMAIL = "Open the email"
 COULD_NOT_SHOW = "Could not be shown: {what}"
 NOTES_MAX = 2
+SENDER_UNKNOWN = "The sender could not be confirmed."     # mailwork.SENDER_UNKNOWN, on the card
+NOT_PREPARED_OPENING = "One more change was not prepared"  # blockedwrites.NOT_PREPARED's opening, under Will do
 EDIT, SKIP = "Edit", "Skip"
 CLIP = "📎"
 # The one line under Will do when the item asks for work and no write for it was prepared (gate/suggestionrecord.py).
@@ -115,6 +117,7 @@ NOTE_STARTS = NO_WRITE_WHY + (
     "The work it asks for goes to an agent on Start:",   # mailwork.ON_START
     "A newer message from",                # readycard.thread_change
     "You already replied in this thread",
+    SENDER_UNKNOWN,                        # mailwork.SENDER_UNKNOWN: a write requested for an unconfirmed sender
 )
 
 # -- the specification, as data ---------------------------------------------------------------------------------
@@ -312,7 +315,9 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         line = guard(ownertext.one_line(str(n or "")))
         if line and line not in notes:
             notes.append(line)
-    notes = notes[:NOTES_MAX]
+    # The line saying the sender could not be confirmed is about the sender, not the draft: never one of the two.
+    sender = [n for n in notes if n == SENDER_UNKNOWN]
+    notes = [n for n in notes if n != SENDER_UNKNOWN][:NOTES_MAX] + sender
     label = SETTLED_LABEL.get(str(data.get("settled") or ""), DRAFT)
 
     orig = data.get("original") if isinstance(data.get("original"), dict) else None
@@ -495,7 +500,8 @@ def _quote_marks(text: str) -> bool:
 
 
 def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False,
-             record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None) -> List[str]:
+             record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None,
+             unconfirmed: bool = False) -> List[str]:
     """Every rule of SPECS[kind] the rendered card breaks ([] when it keeps them all), each named. Pure code: it
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
     channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram. `done`: the
@@ -504,7 +510,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     open write of the record has its button and no other write button is there, every write that is not the reply's
     Send or Draft has its own Will do block, the response shown is the record's, and a card for an item that asks
     for work with no write for it says why under Will do), and the record against its own rules (with `held`, the
-    calls held for the request, one to one)."""
+    calls held for the request, one to one). `unconfirmed`: the card is about work done first for an item whose sender
+    was not confirmed (gate/blockedwrites.py): a card that requests a write then says so."""
     from . import cardids, writekinds
     if str(kind or "") == ANSWER:
         return _answer_problems(str(text or ""), files)
@@ -530,6 +537,9 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     if buttons is not None and "at least one button" in spec["rules"] and not labels:
         out.append("no button")
     if not is_email_kind(kind):
+        if unconfirmed and kind in ("ready", "fix") and [lb for lb in labels if lb not in (EDIT, SKIP) and not lb.startswith(
+                ("More", "Hide"))] and not any(ln.strip() == SENDER_UNKNOWN for ln in lines):
+            out.append(f"a write requested for an unconfirmed item without {SENDER_UNKNOWN!r}")
         return out
     if tg and lines[0].strip() and not raw_lines[0].lstrip().startswith(_tg().BOLD[0]):
         out.append("header not bold")
@@ -544,6 +554,9 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
         out.append(f"no {DONE!r} block though an approved write was carried out")
     if spec["buttons"] != "none" and buttons is not None:
         out.extend(_email_buttons(labels, vis, found, will_do="a Will do block per write" in spec["rules"]))
+        if unconfirmed and [lb for lb in labels if lb not in (EDIT, SKIP)] and \
+                not any(ln.strip() == SENDER_UNKNOWN for ln in lines):
+            out.append(f"a write requested for an unconfirmed sender's email without {SENDER_UNKNOWN!r}")
     if record is not None:
         out.extend(_against_record(kind, buttons, found, record, held))
     return out
@@ -716,7 +729,8 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     while k >= 0 and stripped[k] and stripped[k].startswith(NOTE_STARTS):
         k -= 1
     if k < j and (k < 0 or not stripped[k]):
-        tail_notes = len([x for x in stripped[k + 1:j + 1] if not x.startswith("Could not be shown:")])
+        tail_notes = len([x for x in stripped[k + 1:j + 1] if not x.startswith("Could not be shown:")
+                          and x != SENDER_UNKNOWN])
         if tail_notes > NOTES_MAX:
             out.append(f"more than {NOTES_MAX} note lines")
         end = k + 1
@@ -741,7 +755,9 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     paras = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
     found["will_do_paras"] = paras                                                                   # type: ignore
     # The line saying why no write for the work was prepared is a Will do block of its own, for no button.
-    found["will_do_blocks"] = len([p for p in paras if not p[0].startswith(NOT_PREPARED_START)])    # type: ignore
+    # A plain line saying a change was not prepared (gate/blockedwrites.py) is no write's block either.
+    found["will_do_blocks"] = len([p for p in paras if not p[0].startswith(
+        (NOT_PREPARED_START, NOT_PREPARED_OPENING))])                                                 # type: ignore
     found["response_lines"] = [ln for ln in stripped[r + 1:stop(r)] if ln] if r is not None else []  # type: ignore
     found["could_not"] = could_not.lower()                                                           # type: ignore
     return found, out
@@ -912,9 +928,10 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         except Exception:  # noqa: BLE001
             data = {}
         data = dict(data or {"kind": kind, "rid": rid})
-        data["notes"] = [COULD_NOT_SHOW.format(what=what)]
+        # The line saying the sender could not be confirmed stays with it (gate/blockedwrites.py).
+        data["notes"] = [COULD_NOT_SHOW.format(what=what)] + [n for n in data.get("notes") or [] if n == SENDER_UNKNOWN]
         text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons, done=_carried_out(req)):
+        if not validate(kind, text, buttons, done=_carried_out(req), unconfirmed=_unconfirmed(req)):
             return text, buttons
         # Even that broke a rule (an identifier in the email, a body too long): the parts that cannot be shown go.
         data["original"] = None
@@ -923,7 +940,7 @@ def last_resort(manager: Any, req: Any, kind: str, where: str, problems: List[st
         data["steps"] = []
         data["earlier"] = []
         text, buttons = email_card(data, where, req=req)
-        if not validate(kind, text, buttons, done=_carried_out(req)):
+        if not validate(kind, text, buttons, done=_carried_out(req), unconfirmed=_unconfirmed(req)):
             return text, buttons
     head = ownertext.one_line(cardids.guard(getattr(req, "summary", "") or "", req, where="card") or "") or "A card"
     head = re.sub(r"#\d+", "", head).strip() or "A card"
@@ -948,6 +965,17 @@ def _record_of(manager: Any, req: Any, kind: str) -> Tuple[Optional[Dict[str, An
     except Exception:  # noqa: BLE001 - the card is checked against its specification alone
         logger.debug("[cards] #%s no suggestion record", getattr(req, "id", 0), exc_info=True)
         return None, None
+
+
+def _unconfirmed(req: Any) -> bool:
+    """Whether the card is about work done first for an item whose sender was not confirmed (gate/blockedwrites.py)."""
+    if req is None:
+        return False
+    try:
+        from . import blockedwrites
+        return blockedwrites.unconfirmed(req)
+    except Exception:  # noqa: BLE001 - no record read: the rule does not apply
+        return False
 
 
 def _carried_out(req: Any) -> bool:
@@ -980,7 +1008,8 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     marks = (buttons or []) if where == "telegram" else None
     done = _carried_out(req) if is_email_kind(kind) else False
     record, held = _record_of(manager, req, kind)
-    problems = validate(kind, text, marks, files, done=done, record=record, held=held)
+    unsure = _unconfirmed(req) if is_email_kind(kind) or kind in ("ready", "fix") else False
+    problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure)
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
@@ -990,7 +1019,7 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
         again = (_plain_parts(text), buttons if where == "telegram" else None)
     if again is not None:
         second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done,
-                          record=record, held=held)
+                          record=record, held=held, unconfirmed=unsure)
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second

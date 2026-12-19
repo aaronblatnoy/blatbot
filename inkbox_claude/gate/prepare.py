@@ -564,7 +564,10 @@ READY_LINE = (
     "Nothing you hold goes out until he taps one. When the work "
     "is for him alone and nothing goes out to anyone (a write-up, a lookup, a prep), make no write: call "
     "deliver_result with header, source, plan and the result, then end with nothing_to_send. Never message him "
-    "while you work.")
+    "while you work. A write tool you can see but were not given is held for his tap like any other write. When the "
+    "work needs a connection you cannot see at all, call request_access (this one ask overrides the rule above) with "
+    "access [the one exact name] and why (one sentence of what you would do with it). Code decides it; when it is "
+    "added, this work runs once more with it and its writes are held for his tap like any other.")
 
 
 # How a reply sounds: his voice and his sign-off (every prepared run, and the one direct draft, gate/replydraft.py).
@@ -754,6 +757,18 @@ GOAL_SOURCE = "goal"   # a goal heartbeat's check run (goalbeat.py)
 HANDOFF_SOURCE = "handoff"   # a coding run's finding carried on as a held data change (handoff.py)
 # Chats: banter is skipped, a run of messages is one item, a reply goes from his own account.
 CHAT_SOURCES = tuple(_private("prepare", "chat_sources", []) or []) + ("telegram",)
+# Who wrote an item, by its source (gate/blockedwrites.py): the one place it is said, every known source in exactly one.
+# Written by a person who could be someone else: its sender is confirmed only by the channel's own identity check in
+# code (today the mail system's), else its card says so and nothing outside the run's access is prepared for it.
+PERSON_SOURCES = MAIL_SOURCES + CHAT_SOURCES + (
+    "mac_messages", "calendar", "deal_comments", "deal_asks", "signatures") + tuple(
+    f"{form[0]}_contacts" for form in feedspecs._CLUB_FORMS)
+# Made by his own systems (coursework, fix cards for his own services, goal work, his note-taker, the task and review
+# feeds of his own work tools): there is no sender, so no sender line; never an added connection.
+OWN_SYSTEM_SOURCES = (
+    "coursework", "overdue", "crm_tasks", "linear_issues", DEAL_TASKS_SOURCE, "deal_reviews", "meetings",
+    "deal_meetings", "code", "github_reviews", "work_deploys", "runpod_pods", GOAL_SOURCE, HANDOFF_SOURCE) + tuple(
+    f"{inst[0]}_issues" for inst in feedspecs._COOLIFY)
 
 
 # --- one ask per piece of work --------------------------------------------------------------
@@ -1070,7 +1085,7 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
 
 
 async def finish(manager: Any, req: Any, status: dict) -> None:
-    from . import readycard
+    from . import blockedwrites, readycard
     fresh = manager.store.get_request(req.id) or req
     saved = {**(fresh.status or {}), **status}
     # The tool hook persists the call; never trust an executor's stale Request object.
@@ -1098,6 +1113,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         # What this run refused and requested: the reason a write the item asks for was not prepared comes from these
         # (gate/suggestionrecord.py), never from a guess.
         suggestionrecord.keep_run(p, status)
+    if await blockedwrites.continue_with_access(manager, fresh, saved):
+        return          # its access ask was granted by the rule: the work runs once more with it (gate/blockedwrites.py)
     asks = bool(p.get(readycard.MARK)) and readycard.email_card_kind(fresh) and status.get("ok", True) is not False
     if asks and _again_for_the_write(manager, fresh, saved, p):
         return
@@ -1219,8 +1236,8 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         manager.store.set_thread(req.chat_id, "idle")
         if p.get(readycard.MARK):
             # The run failed, timed out or ended with nothing to show: the offer goes out, saying so.
-            await readycard.fallback_offer(manager, fresh, "the run failed" if status.get("ok") is False else
-                                           "the run ended without a result")
+            await readycard.fallback_offer(manager, fresh, blockedwrites.fallback_why(fresh) or (
+                "the run failed" if status.get("ok") is False else "the run ended without a result"))
     if saved.get("feed_source") == GOAL_SOURCE:
         from . import goalbeat
         try:

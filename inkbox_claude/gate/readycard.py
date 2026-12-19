@@ -522,10 +522,10 @@ def laid_out(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "t
         found, will = fix_parts(f, lines, content, where)
         if where != "telegram":
             return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                             quote, found, will, clips) if x), ""
+                                             quote, found, will, notes, clips) if x), ""
         trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
         note = askcard._i(changed) if changed else ""
-        return "\n\n".join(x for x in (askcard._b(head), note, trig, quote, found, will, clips) if x), ""
+        return "\n\n".join(x for x in (askcard._b(head), note, trig, quote, found, will, notes, clips) if x), ""
     if where != "telegram":
         write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))
         return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
@@ -697,7 +697,11 @@ def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
     if draft_card(req):
         return [str(n) for n in (prepared(req).get(DRAFT_CARD) or {}).get("notes") or [] if str(n).strip()]
     if not email_item(req):
-        return []
+        # Not about an email: the sender line when it requests a write for an unconfirmed item, then what was not
+        # prepared (gate/blockedwrites.py).
+        from . import blockedwrites
+        c1 = confirm if confirm is not None else _confirm(req)
+        return blockedwrites.card_lines(req, bool(c1.get("tool")))
     item = prepared(req).get("item") or {}
     c0 = confirm if confirm is not None else _confirm(req)
     resp = held_response(c0) if own_email(req) else card_response(req, confirm)
@@ -1864,8 +1868,9 @@ async def replay_card(manager: Any, old: Any, source: str, item: Dict[str, Any],
     for stale in ("fallback", "fallback_key", "changed", "thread_seen"):
         mark.pop(stale, None)
     from . import mailwork
+    from . import blockedwrites
     extra = {k: v for k, v in op.items() if k not in ("item", "task", "kind", "original", MARK, CARRIES, "family",
-                                                       DONE, "why_next", mailwork.KEY)}
+                                                       DONE, "why_next", mailwork.KEY) + blockedwrites.NOT_COPIED}
     extra.update({MARK: mark, "original": original, EARLIER: earlier_of(old)})
     if not isinstance(who, dict):
         who = await mailwork.sender_of(manager, source, item)
@@ -1886,7 +1891,7 @@ async def replay_card(manager: Any, old: Any, source: str, item: Dict[str, Any],
     task_id = rows[0]["id"] if rows else manager.store.create_task("Prepared actions", [])["id"]
     new, result = manager.store.create_prepared_request(
         source=source, item=newer, task=str(op.get("task") or ""), kind=str(op.get("kind") or "reply"),
-        prompt=prompt, scopes=list(getattr(old, "scopes", None) or []),
+        prompt=prompt, scopes=[s for s in getattr(old, "scopes", None) or [] if s not in blockedwrites.added_scopes(old)],
         task_id=task_id, limit=10 ** 9, prepare_extra=extra)
     if new is None:
         logger.info("[ready] #%s its newer message could not be made a card (%s)", old.id, result)
