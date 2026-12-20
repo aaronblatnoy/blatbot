@@ -263,7 +263,7 @@ def test_one_review_arrives_in_the_session_exactly_as_it_entered_and_comes_back_
                                                 "change": CHANGE, "ask": ASK}))
     env.message_id = out["message_id"]
     env.keys = next(m[3]["telegram_buttons"] for m in reversed(env.sent) if "telegram_buttons" in m[3])
-    press(env, "Approve")
+    press(env, "Merge")
     entered = queued[-1]["meta"]["payload"]
     # What entered the inbox: the origin, the whole record, his verdict, the message he answered, ids and steps.
     assert entered["origin"] == {"surface": "session", "session_id": SID, "host": "laptop", "session": "laptop build",
@@ -360,7 +360,7 @@ def test_an_email_proof_enters_with_its_fields_and_shows_him_the_exact_email(env
     out = asyncio.run(localproof.accept(env.m, {"path": str(env.shot), "caption": "Draft to Dana", "from": SESSION,
                                                 "action": EMAIL}))
     proof_msg = next(m for m in env.sent if "telegram_buttons" in m[3])
-    assert "On Approve: send the email to dana@example.com (cc lee@example.com)" in proof_msg[1]
+    assert "On Send: send the email to dana@example.com (cc lee@example.com)" in proof_msg[1]
     shown = env.sent[-1]
     assert shown[3]["telegram_reply_to"] == out["message_id"]
     # The exact body, inner spaces and line breaks included (a chat message cannot end in a line break, so the one
@@ -385,7 +385,7 @@ def test_an_approved_email_arrives_exactly_and_comes_back_with_the_sent_ids(env,
                                                 "action": EMAIL, "ask": ASK}))
     env.message_id = out["message_id"]
     env.keys = next(m[3]["telegram_buttons"] for m in reversed(env.sent) if "telegram_buttons" in m[3])
-    press(env, "Approve")
+    press(env, "Send")
     entered = queued[-1]["meta"]["payload"]
     assert entered["proof"]["action"] == EMAIL and entered["stored"]["action"] == EMAIL
     env.m.execute = AsyncMock()

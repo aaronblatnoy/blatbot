@@ -134,11 +134,11 @@ def test_approve_with_no_action_is_a_done_event_in_the_inbox_and_starts_no_run(e
 def test_approve_with_a_box_ticks_it_when_the_inbox_reaches_it(env, queued, monkeypatch):
     monkeypatch.setattr(proofreview, "TAP_WAIT_S", 0.05)
     send(env, tick={"deliverable": DELIVERABLE, "box": BOX})
-    assert press(env, "Approve") == "ticking"
+    assert press(env, "Tick") == "ticking"
     assert env.runner.calls == [] and the_item(env)["status"] == "ticking"
     assert queued[0]["meta"]["proof"]["on_approve"]["kind"] == "tick"
     assert queued[0]["body"] == f"Approved: {CAPTION}. Tick: {BOX}."
-    assert press(env, "Approve") == "busy"                      # never started twice
+    assert press(env, "Tick") == "busy"                      # never started twice
     assert reach(env, queued[0]) == "done"
     assert env.runner.calls == [{"bot": "shoplist_bot", "deliverable": DELIVERABLE, "box": BOX, "mode": "tap"}]
     assert the_item(env)["status"] == "ticked" and shown(env) == [[f"Ticked: {BOX}"]]

@@ -535,7 +535,8 @@ def follow_proof(store: Any, row: Dict[str, Any], meta: Dict[str, Any]) -> int:
         words = " ".join(str(review.get("words") or "").split())
         line = f"He {verb} the proof (review {token})" + (f": {words}" if words else ".")
         if str(review.get("verdict")) == "approve" and item.get("on_approve"):
-            line += f" On Approve: {' '.join(str(item['on_approve']).split())}"
+            from . import proofreview
+            line += f" On {proofreview.labels(item)[0]}: {' '.join(str(item['on_approve']).split())}"
         steps.append((f"review:{n}", float(review.get("at") or time.time()), line))
     for n, c in enumerate(item.get("comments") or []):
         if isinstance(c, dict) and str(c.get("text") or "").strip():

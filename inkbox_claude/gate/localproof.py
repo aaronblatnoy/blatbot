@@ -26,6 +26,8 @@ is refused.
                            "tick": {"deliverable": "<title start>", "box": "<box start>"},
                            "on_approve": "<the one action his Approve consents to>"
                                          | {"action": "<words>", "call": {"tool": "<exact tool>", "args": {...}}},
+                           "write_name": "<the first button's name for that action: a verb first, one to three
+                                          words, letters only (Send, Publish note); its second is Don't ...>",
                            "from": {"request_id": 12} | {"task_id": 7}
                                    | {"session": "<session name>", "session_id": "<id>", "host": "<machine>"},
                            "fixes": "<review id of an earlier proof this one answers>"}
@@ -51,7 +53,9 @@ is refused.
                            the session that sent each proof, reports where each review went, and gets back
                            the reviews still waiting for its sessions (gate/proofreview.py)
 
-Every photo or clip proof on Telegram goes with Approve, Disapprove and Comment under it. Each tap goes on
+Every photo or clip proof on Telegram goes with Approve, Disapprove and Comment under it; when Approve does one
+specific write the first two are named by it (Send / Don't send, Merge / Don't merge, Tick / Don't tick, or the
+`write_name` its sender stated: proofreview.labels), and the line under the caption names that button. Each tap goes on
 the follow-up queue and from there into the event inbox (gate/proofreview.py). With a `tick` Approve ticks
 that box of that deliverable in the checklist bot as the owner's own account; with an `on_approve` action
 Approve is consent to that one action (named on the photo under the caption); with neither it only marks
@@ -66,6 +70,7 @@ From a shell (the replacement proof scripts call this):
 
     python localproof.py <file> "<caption>" [--about "<what it shows, and the work it belongs to>"] [--kind clip]
                          [--deliverable "<title start>" --box "<box start>"] [--on-approve "<action>"]
+                         [--write-name "<the button's verb: Send, Publish note>"]
                          [--request N | --task N | --session "<name>"] [--fixes <review id>]
                          [--more <file2> "<caption2>" ...] [--name "<deliverable>"]
     python localproof.py --json - [--dry-run] [--socket PATH] < {the whole proof as one JSON object}
@@ -162,7 +167,7 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
                on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                sock: Optional[str] = None, timeout: float = 120.0, live: bool = False,
                action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
-               dry_run: bool = False) -> Dict[str, Any]:
+               dry_run: bool = False, write_name: str = "") -> Dict[str, Any]:
     """Ask the running gateway to send one proof file to the owner. Never raises: the answer says.
     With dry_run it only validates and says what it would send."""
     payload: Dict[str, Any] = {"path": str(Path(path).expanduser().resolve()), "caption": caption or "",
@@ -171,6 +176,8 @@ def send_local(path: str, caption: str, *, about: str = "", kind: str = "", tick
         payload["tick"] = dict(tick)
     if on_approve:
         payload["on_approve"] = on_approve
+    if write_name:
+        payload["write_name"] = write_name
     sender = sender if sender is not None else sender_from_env()
     if sender:
         payload["from"] = dict(sender)
@@ -195,7 +202,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
                     on_approve: str = "", sender: Optional[Dict[str, Any]] = None, fixes: str = "",
                     sock: Optional[str] = None, timeout: float = 300.0, live: bool = False,
                     action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
-                    dry_run: bool = False) -> Dict[str, Any]:
+                    dry_run: bool = False, write_name: str = "") -> Dict[str, Any]:
     """Ask the gateway to send several pictures or clips of one deliverable as one review item: the pictures in
     order, each with its caption, then one message with the deliverable's name and the one Approve / Disapprove /
     Comment row. One file is sent exactly as send_local sends it. Never raises: the answer says."""
@@ -204,7 +211,7 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         one = files[0]
         return send_local(one.get("path", ""), one.get("caption", ""), about=about, kind=one.get("kind", ""),
                           tick=tick, on_approve=on_approve, sender=sender, fixes=fixes, sock=sock, timeout=timeout,
-                          live=live, action=action, ask=ask, dry_run=dry_run)
+                          live=live, action=action, ask=ask, dry_run=dry_run, write_name=write_name)
     payload: Dict[str, Any] = {
         "files": [{"path": str(Path(f.get("path") or "").expanduser().resolve()) if f.get("path") else "",
                    "caption": f.get("caption") or "", "kind": f.get("kind") or ""} for f in files],
@@ -213,6 +220,8 @@ def send_local_many(files: List[Dict[str, str]], *, name: str = "", about: str =
         payload["tick"] = dict(tick)
     if on_approve:
         payload["on_approve"] = on_approve
+    if write_name:
+        payload["write_name"] = write_name
     sender = sender if sender is not None else sender_from_env()
     if sender:
         payload["from"] = dict(sender)
@@ -314,6 +323,9 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--deliverable", default="", help="start of the checklist deliverable's title")
     parser.add_argument("--box", default="", help="start of the box's text; with --deliverable, Approve ticks that box")
     parser.add_argument("--on-approve", default="", help="the one action his Approve consents to")
+    parser.add_argument("--write-name", default="",
+                        help="with --on-approve: the write's name the first button shows (a verb first, one to three "
+                             "words, letters only: Send, Publish note); the second is that write refused")
     parser.add_argument("--request", default="", help="the Blatbot request this proof belongs to")
     parser.add_argument("--task", default="", help="the Blatbot task this proof belongs to")
     parser.add_argument("--session", default="", help="the session outside Blatbot that sends it (and reads its reviews)")
@@ -439,12 +451,13 @@ def main(argv: Optional[list] = None) -> int:
         files += [{"path": f, "caption": c, "kind": ""} for f, c in args.more]
         out = send_local_many(files, name=args.name, about=args.about, tick=tick, on_approve=args.on_approve,
                               sender=sender or None, fixes=args.fixes, sock=args.socket or None, live=args.live,
-                              action=action or None, ask=ask or None, dry_run=args.dry_run)
+                              action=action or None, ask=ask or None, dry_run=args.dry_run,
+                              write_name=args.write_name)
     else:
         out = send_local(args.path, args.caption, about=args.about, kind=args.kind, tick=tick,
                          on_approve=args.on_approve, sender=sender or None, fixes=args.fixes,
                          sock=args.socket or None, live=args.live, action=action or None, ask=ask or None,
-                         dry_run=args.dry_run)
+                         dry_run=args.dry_run, write_name=args.write_name)
     if args.dry_run:
         print(json.dumps(out, indent=1, ensure_ascii=False))
         return 0 if out.get("ok") else 1
@@ -557,7 +570,7 @@ async def _post_to_groups(manager: Any, token: str, where: Dict[str, Any], *, te
         target, thread = f"tg:{chat}", f"tg:{chat}"
         base = {"telegram_chat_id": chat, "_build_proof": True, "_reply_shaped": True, "_prepared_exact": True,
                 "proof_about": about, "proof_source": "local", "proof_tick": token, "proof_posting": n}
-        keyboard = proofreview.buttons(token, {"status": "open"})
+        keyboard = proofreview.open_buttons(manager.store, token)
         shot: List[str] = []
         try:
             if pictures is None:
@@ -663,6 +676,11 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     live = bool(payload.get("live"))
     if live and action:
         raise Refused("a proof is either already live or names what Approve will do, not both")
+    try:
+        proofreview.check_write_name(extra.get("write_name", ""), action=action, live=live)
+    except proofreview.Refused as exc:
+        raise Refused(str(exc)) from exc
+    named = proofreview.write_label({**(tick or {}), "on_approve": action, "live": live, **extra})
     if (tick is not None or action) and kind not in ("photo", "clip"):
         raise Refused("a tick target goes with a photo or a clip" if tick is not None
                       else "an on-approve action goes with a photo or a clip")
@@ -690,13 +708,14 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise Refused("Approve and Disapprove need the owner's Telegram chat with the bot")
     # Every photo or clip carries Approve / Disapprove / Comment (Telegram only), with or without an action.
     review = tick is not None or bool(action) or (kind in ("photo", "clip") and mode == "telegram")
-    line = proofreview.caption_line(action, call)
+    line = proofreview.caption_line(action, call, named)
     shown = (f"{caption}\n\n{line}" if line and (call or action.lower() not in caption.lower())
              else caption)
+    names = proofreview.button_names({**(tick or {}), "on_approve": action, "live": live, **extra})
     if dry:
         return _dry_answer(manager, received, {
             "channel": mode, "kind": kind, "text": shown if review else caption, "about": about,
-            "buttons": ["Approve", "Disapprove", "Comment"] if review else [], "on_approve": action or None,
+            "buttons": names if review else [], "on_approve": action or None,
             "live": live, "from": sender, **_dry_destinations(manager, where)})
     meta.update({
         {"photo": "generated_images", "clip": "generated_videos", "file": "generated_files"}[kind]: [kept],
@@ -709,7 +728,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
                                      chat=str(meta.get("telegram_chat_id") or target.removeprefix("tg:")),
                                      source=sender, on_approve=action, on_approve_call=call, live=live, **extra,
                                      **_item_where(where))
-        meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "photo_buttons": True,
+        meta.update({"telegram_buttons": proofreview.open_buttons(manager.store, token), "photo_buttons": True,
                      "proof_tick": token})
     try:
         result = await manager.send(target, shown if review else caption, mode, meta, chat_id=OWNER_THREAD,
@@ -738,7 +757,7 @@ async def send(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
                            text=shown, media=True)
         out["postings"] = await _post_to_groups(manager, token, where, text=shown, about=about, kind=kind, kept=kept)
     if token:
-        out["buttons"] = ["Approve", "Disapprove", "Comment"]
+        out["buttons"] = names
         out["review_id"] = token
         fixed = await _entered_from_session(manager, token, str(payload.get("fixes") or ""))
         if fixed is not None:
@@ -857,6 +876,12 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     live = bool(payload.get("live"))
     if live and action:
         raise Refused("a proof is either already live or names what Approve will do, not both")
+    try:
+        proofreview.check_write_name(extra.get("write_name", ""), action=action, live=live)
+    except proofreview.Refused as exc:
+        raise Refused(str(exc)) from exc
+    named = proofreview.write_label({**(tick or {}), "on_approve": action, "live": live, **extra})
+    names = proofreview.button_names({**(tick or {}), "on_approve": action, "live": live, **extra})
     target, mode, meta = _owner_chat(manager)
     if mode != "telegram":
         raise Refused("several pictures as one deliverable need the owner's Telegram chat with the bot")
@@ -896,10 +921,10 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not went:
             return {"ok": False, "dry_run": True, "sent": False, "error": "no picture of the deliverable could be sent",
                     "pictures": listed}
-        line = proofreview.caption_line(action, call)
+        line = proofreview.caption_line(action, call, named)
         out = _dry_answer(manager, payload, {
             "channel": mode, "kind": "deliverable", "name": name, "about": about, "pictures": listed,
-            "text": f"{name}\n\n{line}" if line else name, "buttons": ["Approve", "Disapprove", "Comment"],
+            "text": f"{name}\n\n{line}" if line else name, "buttons": names,
             "on_approve": action or None, "live": live, "from": sender, **_dry_destinations(manager, where)})
         return out
     chat = str(meta.get("telegram_chat_id") or target.removeprefix("tg:"))
@@ -916,10 +941,10 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     if not went:
         proofreview.failed_to_send(manager.store, token)
         return {"ok": False, "error": "no picture of the deliverable could be sent", "pictures": listed}
-    line = proofreview.caption_line(action, call)
+    line = proofreview.caption_line(action, call, named)
     text = f"{name}\n\n{line}" if line else name
     row_meta = dict(meta)
-    row_meta.update({"telegram_buttons": proofreview.buttons(token, {"status": "open"}), "_build_proof": True,
+    row_meta.update({"telegram_buttons": proofreview.open_buttons(manager.store, token), "_build_proof": True,
                      "_prepared_exact": True, "_reply_shaped": True, "proof_about": about, "proof_source": "local",
                      "proof_kind": "deliverable", "proof_tick": token, "proof_part": "buttons"})
     try:
@@ -938,7 +963,7 @@ async def send_many(manager: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
     proofreview.sent(manager.store, token, short_id or "", (row or {}).get("id"))
     await _show_email(manager, token, extra.get("action"), short_id or "")
     out = {"ok": True, "message_id": short_id, "outbox_id": (row or {}).get("id"), "review_id": token,
-           "buttons": ["Approve", "Disapprove", "Comment"], "pictures": listed}
+           "buttons": names, "pictures": listed}
     if len(where["postings"]) > 1:
         proofreview.posted(manager.store, token, 0, message_id=short_id or "", outbox_id=(row or {}).get("id"),
                            text=text, media=False, pictures=[p["message_id"] for p in went])

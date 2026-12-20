@@ -218,19 +218,19 @@ def the_item(env):
     return proofreview.items(env.m.store)[0]
 
 
-def test_a_proof_with_a_box_goes_out_with_approve_and_disapprove_on_the_photo(env):
+def test_a_proof_with_a_box_goes_out_with_tick_and_dont_tick_on_the_photo(env):
     out = send_proof(env)
     target, text, mode, meta = env.sent[-1]
     assert (target, text, mode) == (f"tg:{OWNER}", CAPTION, "telegram")
     assert meta["photo_buttons"] and meta["generated_images"]
-    assert [[b["text"] for b in r] for r in meta["telegram_buttons"]] == [["Approve", "Disapprove", "Comment"]]
+    assert [[b["text"] for b in r] for r in meta["telegram_buttons"]] == [["Tick", "Don't tick", "Comment"]]
     for row in meta["telegram_buttons"]:
         for b in row:
             assert len(b["callback_data"].encode()) <= 64 and BOX not in b["callback_data"]
     item = the_item(env)
     assert item["status"] == "open" and item["deliverable"] == DELIVERABLE and item["box"] == BOX
     assert item["bot"] == "shoplist_bot" and item["message_id"] == out["message_id"]
-    assert out["buttons"] == ["Approve", "Disapprove", "Comment"]
+    assert out["buttons"] == ["Tick", "Don't tick", "Comment"]
 
 
 def test_a_file_without_a_box_is_sent_exactly_as_before(env):
@@ -288,7 +288,7 @@ def test_disapprove_without_a_target_asks_what_to_change_and_keeps_the_reply(env
 def test_the_tick_path_is_unchanged_with_a_target(env):
     env.message_id = send_proof(env)["message_id"]
     assert proofreview.has_target(the_item(env))
-    assert press(env, "Approve") == "ticked"
+    assert press(env, "Tick") == "ticked"
     assert env.runner.calls and env.runner.calls[0]["box"] == BOX
     assert shown(env) == [[f"Ticked: {BOX}"]]
 
@@ -312,7 +312,7 @@ def test_a_tick_target_is_refused_when_it_cannot_work(env, tmp_path):
 
 def test_approve_ticks_the_box_once_and_shows_it_on_the_photo(env):
     env.message_id = send_proof(env)["message_id"]
-    assert press(env, "Approve") == "ticked"
+    assert press(env, "Tick") == "ticked"
     assert env.runner.calls == [{"bot": "shoplist_bot", "deliverable": DELIVERABLE, "box": BOX, "mode": "tap"}]
     assert answered(env) == f"Ticked: {BOX}"
     assert shown(env) == [[f"Ticked: {BOX}"]]
@@ -332,9 +332,9 @@ def test_approve_ticks_the_box_once_and_shows_it_on_the_photo(env):
 def test_no_matching_box_ticks_nothing_and_offers_try_again(env):
     env.runner.results = [{"result": "no_deliverable", "boxes": []}]
     env.message_id = send_proof(env, deliverable="TEST ONLY no such deliverable", box=BOX)["message_id"]
-    assert press(env, "Approve") == "failed"
+    assert press(env, "Tick") == "failed"
     assert answered(env) == "Not ticked: no checklist starts with “TEST ONLY no such deliverable”."
-    assert shown(env) == [["Not ticked: no such checklist"], ["Try again", "Disapprove", "Comment"]]
+    assert shown(env) == [["Not ticked: no such checklist"], ["Try again", "Don't tick", "Comment"]]
     assert the_item(env)["status"] == "failed"
     keys = proofreview.buttons(the_item(env)["id"], the_item(env))
     env.runner.results = [{"result": "several_boxes", "boxes": ["Payment form", "Payment form copy"]}]
@@ -348,16 +348,16 @@ def test_a_tick_that_fails_outright_is_shown_never_lost(env):
         raise RuntimeError("no network")
     proofreview.set_runner(broken)
     env.message_id = send_proof(env)["message_id"]
-    assert press(env, "Approve") == "failed"
+    assert press(env, "Tick") == "failed"
     assert answered(env) == "Not ticked: the Telegram account could not be reached."
-    assert shown(env) == [["Not ticked: could not reach it"], ["Try again", "Disapprove", "Comment"]]
+    assert shown(env) == [["Not ticked: could not reach it"], ["Try again", "Don't tick", "Comment"]]
 
 
 def test_only_the_owners_own_tap_counts(env):
     env.message_id = send_proof(env)["message_id"]
     for who in ({"from_id": "555"}, {"chat_type": "group", "chat_id": "-100200"}, {"is_bot": True}):
-        assert press(env, "Approve", **who) == "refused"
-        assert press(env, "Disapprove", **who) == "refused"
+        assert press(env, "Tick", **who) == "refused"
+        assert press(env, "Don't tick", **who) == "refused"
     assert answered(env) == "Only the owner can answer this."
     assert env.runner.calls == [] and telegram.edit_buttons.call_count == 0
     assert the_item(env)["status"] == "open" and len(env.sent) == 1
@@ -367,7 +367,7 @@ def test_a_tap_on_another_message_or_an_unknown_item_does_nothing(env):
     env.message_id = send_proof(env)["message_id"]
     keys = keyboard(env)
     env.message_id = "999"
-    assert press(env, "Approve", keys=keys) == "unknown"
+    assert press(env, "Tick", keys=keys) == "unknown"
     env.message_id = the_item(env)["message_id"]
     assert press(env, "Approve", keys=[[{"text": "Approve", "callback_data": "tick:00000000:a"}]]) == "unknown"
     assert env.runner.calls == []
@@ -386,9 +386,9 @@ def say(env, text, **extra):
 
 def disapprove(env):
     env.message_id = send_proof(env)["message_id"]
-    assert press(env, "Disapprove") == "disapproved"
-    assert answered(env) == "Disapproved. Nothing was ticked."
-    assert shown(env) == [["Disapproved"]]
+    assert press(env, "Don't tick") == "disapproved"
+    assert answered(env) == "Chosen: Don't tick. Nothing was ticked."
+    assert shown(env) == [["Chosen: Don't tick"]]
     target, question, mode, meta = env.sent[-1]
     assert question == f"What should change in {BOX} before it is ticked?"
     assert meta["telegram_reply_to"] == env.message_id and target == f"tg:{OWNER}"
@@ -411,7 +411,7 @@ def test_disapprove_ticks_nothing_asks_once_and_keeps_his_answer(env):
     assert [t for _c, t, _m, _meta in out] == ["On it."]
     assert len(the_item(env)["comments"]) == 1
     # Approve after Disapprove is not offered; a stale tap says where it stands.
-    assert press(env, "Approve") == "already" and env.runner.calls == []
+    assert press(env, "Tick") == "already" and env.runner.calls == []
 
 
 def _age_the_question(env):
@@ -485,9 +485,9 @@ def test_the_gateway_sends_the_buttons_on_the_photo_only_when_asked(monkeypatch,
 def test_an_unconfirmed_tap_then_no_open_box_is_ticked(env):
     env.runner.results = [{"result": "unconfirmed", "box": BOX, "boxes": [BOX]}]
     env.message_id = send_proof(env)["message_id"]
-    assert press(env, "Approve") == "failed"
+    assert press(env, "Tick") == "failed"
     assert answered(env) == ("Not ticked: the tap went in but the checklist does not show it ticked yet.")
-    assert shown(env) == [["Not ticked: not confirmed"], ["Try again", "Disapprove", "Comment"]]
+    assert shown(env) == [["Not ticked: not confirmed"], ["Try again", "Don't tick", "Comment"]]
     env.runner.results = [{"result": "no_box", "boxes": ["Receipt email"]}]
     assert press(env, "Try again", keys=proofreview.buttons(the_item(env)["id"], the_item(env))) == "ticked"
     assert answered(env) == f"Ticked: {BOX}" and shown(env) == [[f"Ticked: {BOX}"]]
@@ -498,6 +498,6 @@ def test_a_tick_cut_off_by_a_restart_can_be_tried_again(env):
     item = the_item(env)
     token = item.pop("id")
     proofreview._save(env.m.store, token, dict(item, status="ticking"))
-    assert press(env, "Approve") == "ticked"
+    assert press(env, "Tick") == "ticked"
     assert len(env.runner.calls) == 1 and the_item(env)["status"] == "ticked"
     assert [h["what"] for h in the_item(env)["history"]] == ["interrupted", "approve"]

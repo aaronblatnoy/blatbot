@@ -461,7 +461,7 @@ def test_the_tool_server_lists_exactly_one_tool_named_proof_send():
     assert tool["name"] == "proof_send"
     props = tool["inputSchema"]["properties"]
     assert set(props) == {"pictures", "shows", "on_approve", "live", "name", "fixes", "dry_run",
-                          "to", "owner_said", "approvers", "workstream", "code"}
+                          "to", "owner_said", "approvers", "workstream", "code", "write_name"}
     assert tool["inputSchema"]["required"] == ["pictures", "shows"]
     assert props["pictures"]["items"]["required"] == ["path", "caption"]
 
