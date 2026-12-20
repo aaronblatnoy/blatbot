@@ -57,6 +57,8 @@ DIRECTIONS = {
     "edit": f"{_OWNER_FIRST} asked for a change. Revise the request with his words and ask again. Carry nothing out.",
     "answer": f"{_OWNER_FIRST} answered the question. Continue with his answer. Carry out no write he has not approved.",
     "draft": f"{_OWNER_FIRST} asked for the held email to be saved to his drafts. Send nothing.",
+    "code_proof": (f"{_OWNER_FIRST} asked for the build's missing proof first. Capture it and show it to him. "
+                   "Merge nothing."),
 }
 
 # Choices that approve the write, and those that ignore it (gate/cardanswer.py's choice words and held-work buttons).

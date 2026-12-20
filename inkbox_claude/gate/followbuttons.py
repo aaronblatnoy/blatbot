@@ -27,7 +27,7 @@ async def tap(manager, tap):
             or tap.get("chat_type") != "private" or str(tap.get("chat_id")) != owner):
         await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
         return {"result": "refused"}
-    match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|edit|stop|keep|model|update|skip)",
+    match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|edit|stop|keep|model|update|skip|proof)",
                          tap.get("data", ""))
     row = manager.store.outbox_by_provider_id(f"tg:{owner}:{tap['message_id']}")
     try:
@@ -81,6 +81,13 @@ async def tap(manager, tap):
                 return await dead("This action is no longer available.", "stale", _gone(kind, rid, data))
             manager.store.set_setting(used, "1")
             done = await _answered(manager, req, tap, "agent_model")
+        elif action == "proof":
+            # Capture proof, on a merge card whose proof is missing: its own answer event; the merge card stays as
+            # it is, Merge still on it (codework.capture_proof).
+            if not codework.can_capture(req):
+                return await dead("This action is no longer available.", "stale", lambda b: b.get("callback_data") == data)
+            manager.store.set_setting(used, "1")
+            done = await _answered(manager, req, tap, "code_proof")
         elif action in ("update", "skip"):
             # Under an approved merge refused for a conflict (gate/failedwrite.py): Update and merge, or Skip, each
             # its own answer event; the button carries nothing out.
