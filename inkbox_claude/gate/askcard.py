@@ -3789,7 +3789,9 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             return {"result": "already"}
         manager.store.put_status(req.id, "card_edit_at", time.time())
         await say("Editing")
-        await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
+        # The card stays exactly as it is; the question goes as its own reply on it (gate/editanswer.py).
+        from . import editanswer
+        await editanswer.ask(manager, req, t)
         return {"result": "editing"}
     from . import readycard
     ready = readycard.marked(req)
@@ -3802,7 +3804,10 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
             req = manager.store.get_request(rid) or req
         manager.store.set_state(req.id, "pending", status={**(req.status or {}), "card_edit_at": time.time()})
         await say("Editing")
-        await telegram.edit_message(t["chat_id"], t["message_id"], "Changes?", buttons=[])
+        # The card stays exactly as it is, text and buttons; the question goes as its own reply on it, so his answer
+        # is read with the card still in front of him (gate/editanswer.py).
+        from . import editanswer
+        await editanswer.ask(manager, req, t)
         return {"result": "editing"}
     if choice == "draft":
         if ready and req.state == "pending":

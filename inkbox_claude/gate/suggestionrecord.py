@@ -327,7 +327,7 @@ def _write(req: Any, w: Dict[str, Any], manager: Any) -> Dict[str, Any]:
 def card_kind(req: Any) -> str:
     from . import readycard
     if readycard.email_item(req) and not readycard.schoolwork_of(req) and not readycard.is_fix(req):
-        if readycard.own_email(req) and not readycard.draft_card(req):
+        if readycard.reply_only_if_held(req) and not readycard.draft_card(req):
             return "email own"
         return "email draft" if readycard.draft_card(req) else "email ready"
     return "fix" if readycard.is_fix(req) else "ready"

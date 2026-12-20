@@ -92,7 +92,9 @@ NOTHING_TO_SEND_DESCRIPTION = (
     "check found nothing new). It is recorded on the task with your reason and nothing is sent. Then stop."
 )
 NOTHING_TO_SEND_SCHEMA = {"type": "object", "required": ["reason"], "properties": {
-    "reason": {"type": "string", "description": "one plain sentence: why nothing needs to be sent"}}}
+    "reason": {"type": "string", "description": "one plain sentence: why nothing needs to be sent"},
+    "no_reply": {"type": "boolean", "description": (
+        f"true only when {_OWNER_FIRST}'s own change for this work says no reply is to be written (gate/editanswer.py)")}}}
 WHERE_TO_REACH_DESCRIPTION = (
     "WHERE CAN SOMEONE BE REACHED: lists the surfaces on record for a person or group chat (iMessage, text "
     "message, email, Telegram, WhatsApp) and which one send_message would use. Read-only."
@@ -793,6 +795,10 @@ def nothing_to_send(args: Dict[str, Any], manager: Any, request: Any,
     reason = " ".join(str(args.get("reason") or "").split()) or "nothing new to report"
     if log is not None:
         log["quiet"] = reason
+    if args.get("no_reply") is True and "prepare" in ((getattr(request, "status", None) or {})):
+        # His words after Edit said not to reply: kept on the request, so no reply is added for it (gate/editanswer.py).
+        from . import editanswer
+        editanswer.keep_no_reply(manager, request)
     try:
         tid = _task_id(manager, request)
         if tid:

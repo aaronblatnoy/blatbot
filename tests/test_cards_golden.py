@@ -418,7 +418,8 @@ def test_golden_result_card():
 def test_the_write_table():
     assert writekinds.LABELS == {"draft": "Draft", "send": "Send", "post": "Post", "merge": "Merge",
                                  "open_pr": "Open PR", "save": "Save", "create": "Create", "submit": "Submit",
-                                 "delete": "Delete", "pay": "Pay", "start": "Start"}
+                                 "delete": "Delete", "archive": "Archive", "label": "Label",
+                                 "mark_read": "Mark read", "pay": "Pay", "start": "Start"}
     assert writekinds.SOFT == ("draft", "save")
     assert set(writekinds.HARD) == set(writekinds.KINDS) - {"draft", "save"}
 

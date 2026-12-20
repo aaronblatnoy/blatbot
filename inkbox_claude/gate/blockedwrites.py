@@ -131,6 +131,10 @@ def outside_why(req: Any, name: str, args: Dict[str, Any], *, owner_handle: Any 
         return None
     if authored_by_person(req) and not sender_confirmed(req):
         return WHY_SENDER                # his own systems' items: held with the exact call, like any write
+    if item_change(req, name, args):
+        # A change to the item's own email in its own mailbox (Trash, archive, a label, read): requested on the card
+        # with its exact call, whether or not any scope lists the tool (gate/writekinds.py MAILBOX_KINDS).
+        return ""
     scope = scope_for_tool(name)
     if name.startswith(("mcp__host__", "mcp__inkbox__")) or scope is None or scope in mailwork.fetching_scopes():
         return WHY_NOT_CARDED
@@ -139,6 +143,55 @@ def outside_why(req: Any, name: str, args: Dict[str, Any], *, owner_handle: Any 
     if scope in OWNER_ONLY_SCOPES and not readycard.own_email(req):
         return WHY_NO_ACCESS
     return ""
+
+
+_ID_KEYS = ("message_id", "message_ids", "messageId", "messageIds", "id", "ids", "thread_id", "thread_ids", "threadId")
+
+
+def _item_ids(req: Any) -> set:
+    """The identifiers of the item's own email in its mailbox: its message (the key's second part) and its thread."""
+    item = _prepared(req).get("item") or {}
+    key = str(item.get("key") or "")
+    out = {key.split(":", 1)[1]} if ":" in key else set()
+    for k in ("message_id", "id", "thread_id", "threadId"):
+        if isinstance(item.get(k), str) and item[k].strip():
+            out.add(item[k].strip())
+    mail = item.get("mail") if isinstance(item.get("mail"), dict) else {}
+    for k in ("message_id", "thread_id"):
+        if isinstance(mail.get(k), str) and mail[k].strip():
+            out.add(mail[k].strip())
+    return {x for x in out if x}
+
+
+def _call_ids(args: Dict[str, Any]) -> set:
+    out = set()
+    for k in _ID_KEYS:
+        v = (args or {}).get(k)
+        for x in v if isinstance(v, (list, tuple)) else [v] if v else []:
+            if isinstance(x, (str, int)) and str(x).strip():
+                out.add(str(x).strip())
+    return out
+
+
+def item_change(req: Any, name: str, args: Dict[str, Any]) -> str:
+    """The change a call makes to this item's own email in its own mailbox (writekinds.MAILBOX_KINDS: Trash, archive,
+    a label, read), or "": a call on another server, on other emails, or of any other kind is not one."""
+    from . import readycard, replydraft, writekinds
+    try:
+        if not readycard.email_item(req):
+            return ""
+        kind = writekinds.mailbox_kind(name, args)
+        if kind not in writekinds.MAILBOX_KINDS:
+            return ""
+        source = str((getattr(req, "status", None) or {}).get("feed_source") or "")
+        server = replydraft._server_of(source, _prepared(req).get("item") or {})
+        parts = str(name or "").split("__")
+        if not server or len(parts) < 3 or parts[1] != server:
+            return ""
+        ids, own = _call_ids(args), _item_ids(req)
+        return kind if ids and own and ids <= own else ""
+    except Exception:  # noqa: BLE001 - unsure: not a change a card requests on these grounds
+        return ""
 
 
 def describe(req: Any, tool: str, args: Dict[str, Any], manager: Any = None) -> str:
@@ -150,6 +203,11 @@ def describe(req: Any, tool: str, args: Dict[str, Any], manager: Any = None) -> 
         connection = ", ".join(LABELS.get(n) or n for n in names) or "a connection"
         why = " ".join(str((args or {}).get("why") or "").split()).rstrip(".")
         return ownertext.one_line(f"access to {connection}" + (f" to {why[0].lower() + why[1:]}" if why else ""), 160)
+    from . import writekinds
+    kind = writekinds.mailbox_kind(tool, args)
+    if kind in writekinds.MAILBOX_KINDS and not item_change(req, tool, args):
+        # A change to an email that is not this item's own: what it does, never a raw id.
+        return writekinds.mailbox_sentence(kind, "another email")
     try:
         lines = readycard.will_lines(req, {"tool": tool, "args": dict(args or {})}, manager)
     except Exception:  # noqa: BLE001

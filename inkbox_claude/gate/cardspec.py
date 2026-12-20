@@ -1805,7 +1805,7 @@ def kind_of(req: Any) -> str:
     try:
         from . import readycard
         if readycard.marked(req) and readycard.email_item(req) and not readycard.schoolwork_of(req):
-            if readycard.own_email(req) and not readycard.draft_card(req):
+            if readycard.reply_only_if_held(req) and not readycard.draft_card(req):
                 return "email own"
             return "email draft" if readycard.draft_card(req) else "email ready"
         from . import askcard as _ac
@@ -2142,7 +2142,7 @@ def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
                 return _offer_reply(offer)
             return None
         from . import readycard
-        if not readycard.marked(req) or readycard.schoolwork_of(req) or readycard.own_email(req):
+        if not readycard.marked(req) or readycard.schoolwork_of(req) or readycard.reply_only_if_held(req):
             return None
         # Work done first for an email or a person's message, or whose held write is a reply to a person by email. A
         # chat's ready card is not one: its held write is the exact message he would send, shown as it will go.

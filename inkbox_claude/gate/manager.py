@@ -5432,7 +5432,8 @@ class GateSessionManager:
                         older.get("sent_at") or 0):
                     # The same ask asked again (revised, or new messages folded in): the older card
                     # loses its buttons, so only the newest one can be tapped.
-                    await askcard.settle(self, int(ask), "Replaced by the newer card below.")
+                    from . import editanswer
+                    await askcard.settle(self, int(ask), editanswer.replaced_line(req))
                 if held and held_call.get("compact"):
                     # At rest only the verb, Skip and More; Edit and Always allow sit behind More.
                     compact = askcard.compact_buttons(markup)
@@ -7559,7 +7560,11 @@ class GateSessionManager:
                     p["work_edit"] = note.strip()
                 status["prepare"] = p
                 status.pop("confirm", None)
-                await self.card_outcome(req.id, "Revised. The new card follows.")
+                # Nothing is said on the card yet: what became of it is said once it is known, and only what is true
+                # (a newer card replaces it, his skip, or why it was not done: gate/editanswer.py).
+                from . import editanswer
+                if not editanswer.marked(req):
+                    status[editanswer.KEY] = editanswer.entry_for(self.store, req, note)
                 if str(actor).strip().lower() == _OWNER_FIRST.lower():
                     learned.stash_edit(status, previous, note)       # his words, kept for when he approves
                 notes = learned.select(self.store, status["feed_source"], p["kind"], prepare.item_who(p["item"], status["feed_source"]))
@@ -7765,7 +7770,8 @@ class GateSessionManager:
             if (req.status or {}).get("confirm") and str(actor).strip().lower() == _OWNER_FIRST.lower():
                 # A held send he asked for: keep his change, so approving it can teach.
                 self.store.set_state(req.id, "pending", status=learned.stash_edit(dict(req.status), req.status["confirm"], note))
-            await self.card_outcome(req.id, "Revised. The new card follows.")
+            # The revised card goes out now; as it goes, the older card says it was replaced (send_to_approver). Nothing
+            # is said on the older card before that, so it never promises a card that does not come.
             base = req.prompt.split(f"\n\n{EDIT_MARK}")[0]
             new_req = self.store.revise_prompt(req.id, f"{base}\n\n{EDIT_MARK}\n{note.strip()}")
             await self.send_approval_text(new_req, revised=True)
@@ -7919,6 +7925,10 @@ class GateSessionManager:
         out: Dict[str, int] = {}
         if stamp.get("ask_request_id"):
             out["request"] = int(stamp["ask_request_id"])
+        elif stamp.get("card_edit_question") and not meta.get("reaction"):
+            # The question after an Edit tap hangs off its card: a reply on it (never a tapback) is a reply on that
+            # card (gate/editanswer.py).
+            out["request"] = int(stamp["card_edit_question"])
         if stamp.get("ask_schedule_id"):
             out["schedule"] = int(stamp["ask_schedule_id"])
         return out
@@ -8081,8 +8091,12 @@ class GateSessionManager:
         the inbox as one event with his words (gate/cardanswer.py), whose Decide step revises the card with them
         (decide_request "edit") and lays out the new card. The tap's mark is cleared first. A suggestion's task
         changes by them; a request to save the draft of an email card is that card's draft, made by referent, never
-        an edit note that re-runs it (2026-12-12)."""
-        from . import cardanswer
+        an edit note that re-runs it (2026-12-12). His words are his own instruction about the card's matter, and he
+        is told once what became of it, by the outcome itself (gate/editanswer.py): the floor under his message waits
+        for that outcome instead of a holding line."""
+        from . import cardanswer, editanswer
+        editanswer.begin(self, session, req, text)
+        req = self.store.get_request(req.id) or req
         if not ((req.status or {}).get("suggestion_id") and req.state == "suggested"):
             status = dict(req.status or {})
             status.pop("card_edit_at", None)
@@ -9463,6 +9477,14 @@ class GateSessionManager:
                     dmfloor.fresh_task(floor)
                 else:
                     await floor
+                # A run his words after Edit started: what became of the card he answered is said now that it is
+                # known, and the floor under his message hears the end (gate/editanswer.py).
+                from . import editanswer
+                told = editanswer.after_run(self, req.id)
+                if sys.exc_info()[0] is not None:
+                    dmfloor.fresh_task(told)
+                else:
+                    await told
 
     async def stop_request(self, req: Request, *, by: str = _OWNER_FIRST.lower()) -> str:
         """The owner said stop. Mark it cancelled first (every later send or write for it is
