@@ -1131,6 +1131,9 @@ async def _proof_feedback(session: Any, body: str, ref: Any, record: Any) -> str
     if who:
         if line:
             await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
+        else:
+            from . import dmfloor       # its one line follows under the proof (gate/reviewsend.py): nothing now
+            dmfloor.owe_later(session, f"proof:{token}")
         return "delivered"
     return "kept"
 

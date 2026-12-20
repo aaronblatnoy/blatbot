@@ -234,10 +234,11 @@ def test_delivery_does_not_depend_on_what_the_session_is_doing(tmp_path, monkeyp
     sock.write_text("")
     monkeypatch.setattr(ccsend, "_live_record", lambda sid: {"sessionId": sid, "status": status,
                                                              "messagingSocketPath": str(sock)})
-    monkeypatch.setattr(ccsend, "_permission_mode", lambda sid: "manual")
+    monkeypatch.setattr(ccsend, "mode_class", lambda sid, pid: "prompting")
     calls = []
-    monkeypatch.setattr(ccsend, "_run_relay", lambda s, m, mode: calls.append((s, m)) or {"ok": True, "reason": "x"})
-    assert ccsend.deliver_local(SID, "hello")["ok"] and calls == [(str(sock), "hello")]
+    monkeypatch.setattr(ccsend, "hand_off", lambda rec, sid, m, mode: calls.append((rec["messagingSocketPath"], m, mode))
+                        or {"ok": True, "reason": "x"})
+    assert ccsend.deliver_local(SID, "hello")["ok"] and calls == [(str(sock), "hello", "prompting")]
 
 
 def test_a_session_here_is_sent_to_directly_and_one_on_the_machine_over_its_link(monkeypatch):
@@ -322,6 +323,17 @@ def test_relay_fails_then_the_job_carries_it_once(env, queued, relay):
     assert run(reviewsend.retry_due(env.m, now=time.time() + 10 ** 6)) == 0   # the job carries it: no second send
     sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "wake", "to": {"session_id": SID}}])
     assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 1 and told(env) == []
+
+
+def test_every_failed_try_logs_its_reason(env, queued, relay, caplog):
+    relay.answers = [{"ok": False, "reason": "That session's message socket did not answer (Connection refused), so "
+                                             "nothing was sent."}]
+    commented(env, queued)
+    with caplog.at_level("INFO", logger="inkbox_claude.gate.reviewsend"):
+        decided(env, queued[-1])
+    [line] = [r.getMessage() for r in caplog.records if "not delivered yet" in r.getMessage()]
+    assert line.startswith("[reviewsend] a review was not delivered yet (try 1 of 6): ")
+    assert "did not answer (Connection refused)" in line
 
 
 def test_relay_fails_for_good_and_he_is_told_once_under_the_proof(env, queued, relay):
@@ -530,30 +542,67 @@ def test_delivered_at_once_he_is_told_it_reached_the_session_and_nothing_more(en
     assert _lines(env, "It reached") == []
 
 
-def test_delayed_then_delivered_he_is_told_not_yet_then_once_that_it_arrived(env, queued, relay):
+def _after_wait(env, seconds=reviewsend.KEPT_WAIT_S + 1):
+    """The wait after his words runs out (the retry round is the backstop for its timer)."""
+    return run(reviewsend.retry_due(env.m, now=time.time() + seconds))
+
+
+def test_delivered_within_the_wait_he_gets_exactly_one_line(env, queued, relay):
+    commented(env, queued)
+    assert _his_lines(env) == []                                # nothing at once: the outcome is awaited
+    decided(env, queued[-1])                                    # delivered two seconds later
+    _after_wait(env)
+    assert _his_lines(env) == [f"Saved, and it reached {WHO}."]
+    line = _his_lines(env)[0]
+    assert next(m[3] for m in env.sent if m[1] == line).get("telegram_reply_to") == the_item(env)["message_id"]
+
+
+def test_delivered_after_the_wait_he_gets_not_yet_then_once_that_it_arrived(env, queued, relay):
     relay.answers = [{"ok": False, "reason": "Claude Code refused the delivery: the session is busy elsewhere"}]
     commented(env, queued)
-    assert _lines(env, "Saved") == [f"Saved. Not delivered to {WHO} yet."]
-    assert not any("being passed" in str(m[1]) for m in env.sent)
     decided(env, queued[-1])
     [row] = session_rows(env)
-    assert row["status"] == "queued" and _lines(env, "It reached") == []
+    assert row["status"] == "queued" and _his_lines(env) == []  # within the wait: nothing yet
+    _after_wait(env)
+    assert _his_lines(env) == [f"Saved. Not delivered to {WHO} yet: Claude Code refused it."]
+    assert not any("being passed" in str(m[1]) for m in env.sent)
     # The machine's own job carries it in the end: he is told once, short, under the proof.
     rid = int(row["id"])
     sync(env, reports=[{"outbox_id": rid, "state": "sent", "to": {"session_id": SID}}])
     sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "wake", "to": {"session_id": SID}}])
     sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "again", "to": {"session_id": SID}}])
-    [line] = _lines(env, "It reached")
-    assert line == f"It reached {WHO}."
-    assert next(m[3] for m in env.sent if m[1] == line).get("telegram_reply_to") == the_item(env)["message_id"]
+    assert _his_lines(env) == [f"Saved. Not delivered to {WHO} yet: Claude Code refused it.", f"It reached {WHO}."]
     assert proofreview.kept_line(env.m.store, the_item(env)["id"]) == f"Saved, and it reached {WHO}."
+
+
+def test_a_session_that_has_ended_gets_the_one_failure_line_and_no_not_yet(env, queued, relay):
+    relay.answers = [{"ok": False, "reason": "That session is not open right now (no running Claude Code process), "
+                                             "so nothing was sent."}]
+    commented(env, queued)
+    decided(env, queued[-1])
+    _after_wait(env)
+    assert _his_lines(env) == [f"Not delivered to {WHO}: the session has ended."]
+
+
+def test_the_mac_not_connected_gets_the_waiting_line_once_after_the_wait_then_the_arrival(env, queued, relay):
+    relay.online, relay.answers = False, [OFFLINE]
+    commented(env, queued)
+    decided(env, queued[-1])
+    assert _his_lines(env) == []                                # not at once
+    _after_wait(env)
+    _after_wait(env, 3600)
+    assert _his_lines(env) == [WAITING]                         # once
+    relay.online, relay.answers = True, [{"ok": True, "reason": "in its inbox"}]
+    assert run(reviewsend.retry_due(env.m)) == 1
+    assert _his_lines(env) == [WAITING, f"It reached {WHO}."]
 
 
 def test_failed_for_good_he_is_told_not_yet_then_once_that_it_could_not_be_delivered(env, queued, relay):
     relay.answers = [{"ok": False, "reason": "Claude Code refused the delivery: the session is busy elsewhere"}]
     commented(env, queued)
-    assert _lines(env, "Saved") == [f"Saved. Not delivered to {WHO} yet."]
     decided(env, queued[-1])
+    _after_wait(env)
+    assert _his_lines(env) == [f"Saved. Not delivered to {WHO} yet: Claude Code refused it."]
     later = time.time()
     for _ in range(reviewsend.RELAY_TRIES):
         later += 10 ** 5
@@ -566,6 +615,11 @@ def test_failed_for_good_he_is_told_not_yet_then_once_that_it_could_not_be_deliv
 
 @pytest.mark.parametrize("why", ["The hand-off changed the wording on the way; the session got an altered message.",
                                  "The hand-off timed out, so it is not known whether the message arrived.",
+                                 "That session holds the message for its user's approval (it was sent in a different "
+                                 "permission mode than the session is in now), so it has not reached Claude there; it "
+                                 "arrives if he approves it there.",
+                                 "The message was written to that session's socket, but the session had not recorded "
+                                 "it after 10 seconds; it may or may not have arrived.",
                                  "The Mac took the message but did not confirm delivery in time; it may or may not "
                                  "have arrived."])
 def test_a_send_that_may_have_arrived_is_never_sent_again_and_he_is_told_once(env, queued, relay, why):
