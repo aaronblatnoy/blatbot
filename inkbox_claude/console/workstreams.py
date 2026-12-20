@@ -265,3 +265,4 @@ def task_workstreams(store: Any, task_ids: List[int]) -> Dict[int, str]:
     rows = _rows(store, f"SELECT t.id, w.name FROM tasks t JOIN workstreams w ON w.id = t.workstream_id WHERE t.id IN ({_in(task_ids)})",
                  tuple(int(t) for t in task_ids))
     return {int(r["id"]): str(r["name"]) for r in rows}
+

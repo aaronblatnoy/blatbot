@@ -188,3 +188,4 @@ def test_conversations_are_the_workstreams_the_owner_made_by_hand(tmp_path, rule
     with pytest.raises(ValidationError):
         console_ws.create(store, {"name": "Misc"})
     assert t["id"]
+
