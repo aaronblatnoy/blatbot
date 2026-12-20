@@ -271,7 +271,9 @@ async def test_edit_changes_the_task_before_yes_runs_it(tmp_path, monkeypatch):
     out = await _arrive(m, [MAIL], _asks())
     sid = out["sent"][0]
     res = await askcard.tap(m, _tap(sid, "edit"))
-    assert res["result"] == "editing" and edited[-1][0] == "Changes?"
+    assert res["result"] == "editing" and edited == []          # the card is left exactly as it is
+    asked = [c for c in channel.sent if c[3].get("card_edit_question") == sid]
+    assert len(asked) == 1 and asked[0][1] == "Changes?" and asked[0][3]["telegram_reply_to"] == "101"
     req = m.store.get_request(sid)
     assert req.state == sg.SUGGESTED and req.status.get("card_edit_at")
     from inkbox_claude.gate import cardedit
@@ -280,6 +282,8 @@ async def test_edit_changes_the_task_before_yes_runs_it(tmp_path, monkeypatch):
     assert "only healthcare, and cap it at 40 names" in sg.get(m.store, sid)["task"]
     cards = [c for c in channel.sent if c[3].get("ask_request_id") == sid]
     assert len(cards) == 2 and "only healthcare" in telegram.visible(cards[-1][1])
+    # The card he tapped Edit on now says it was replaced, true because the new card went out.
+    assert edited and edited[-1][0].rstrip().endswith("Replaced by the newer card below.")
     assert not m.store.get_request(sid).status.get("card_edit_at")
     res = await askcard.tap(m, _tap(sid, "yes", msg_id=str(100 + channel.sent.index(cards[-1]) + 1)))
     await asyncio.sleep(0)

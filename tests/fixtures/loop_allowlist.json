@@ -5,8 +5,8 @@
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
-      "count": 3,
-      "body": "75e7447f6e36c3c56def9a07ac3827e17e8c8f1499285b72dd9bbc902980dc15"
+      "count": 1,
+      "body": "6f9337b95e06bcedd481a5b51abaa86568a5f1faec4dc3ab2b3bc2c4968e2664"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
@@ -207,7 +207,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.decide_request -> <definition>": {
-      "body": "f64fe2d877371ed209e85ce404d81d18363db9af5f9d40d2399bd096c15ffe3a",
+      "body": "c713bf3bcbf2f74d63db7a31725d81d2801e424b646f5a78e0420f194dcfcf13",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {

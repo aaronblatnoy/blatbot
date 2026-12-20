@@ -755,7 +755,7 @@ def card_notes(req: Any, confirm: Optional[Dict[str, Any]] = None) -> List[str]:
         return blockedwrites.card_lines(req, bool(c1.get("tool")))
     item = prepared(req).get("item") or {}
     c0 = confirm if confirm is not None else _confirm(req)
-    resp = held_response(c0) if own_email(req) else card_response(req, confirm)
+    resp = held_response(c0) if reply_only_if_held(req) else card_response(req, confirm)
     out = replydraft.notes_for(resp, work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
     # The work's write is the generic hand-off because nothing could be added for who sent it (gate/mailwork.py).
     from . import mailwork
@@ -1043,6 +1043,13 @@ def own_email(req: Any) -> bool:
     return marked(req) and email_item(req) and mailwork.owner_asked(prepared(req))
 
 
+def reply_only_if_held(req: Any) -> bool:
+    """A card about an email that shows a reply only when the run held one: his own email (own_email), or one his own
+    words after Edit said not to reply to (gate/editanswer.py no_reply). No reply is added by code for it."""
+    from . import editanswer
+    return own_email(req) or (marked(req) and email_item(req) and editanswer.no_reply(prepared(req)))
+
+
 def replaced_header(header: str) -> str:
     return header if "replaces the earlier card" in header else REPLACED_HEADER.format(header=header)
 
@@ -1156,6 +1163,11 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
     if tool == writekinds.CALL_TOOL:
         return [f"Call {call_who(req, args, manager)} by phone" + (f": {_gist(args.get('purpose'))}"
                                                                   if _gist(args.get("purpose")) else "")]
+    from . import blockedwrites
+    change = blockedwrites.item_change(req, tool, args)
+    if change:
+        # A change to this item's own email (Trash, archive, a label, read): which email, in words.
+        return [writekinds.mailbox_sentence(change, item_email_words(req))]
     try:
         d = heldcall.describe(tool, args, getattr(manager, "store", None), req)
     except Exception:  # noqa: BLE001 - its button already names it
@@ -1165,6 +1177,14 @@ def will_lines(req: Any, write: Dict[str, Any], manager: Any = None) -> List[str
                for c in ((write.get(READY) or {}).get("changes") or []) if isinstance(c, dict) and _sets(args, c.get("to"))]
     changes = [x for x in changes if x]
     return (said[:1] + changes) if changes else said[:4]
+
+
+def item_email_words(req: Any) -> str:
+    """The item's own email in words: "the email from Dana Lee about Budget" (whose, and its subject)."""
+    item = prepared(req).get("item") or {}
+    subject = ownertext.one_line(str(item.get("title") or item.get("subject") or ""), 80)
+    who = "" if own_email(req) else ownertext.one_line(_who(req), 60)
+    return "the email" + (f" from {who}" if who else "") + (f" about {subject}" if subject else "")
 
 
 def call_who(req: Any, args: Dict[str, Any], manager: Any = None) -> str:
@@ -1441,8 +1461,9 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     from datetime import datetime
     suggestions._ensure(manager.store)
     fresh = manager.store.get_request(int(req.id)) or req
-    if own_email(fresh) and not schoolwork_of(fresh):
-        # His own email: never a reply to himself drafted in its place; one short notice says it could not be done.
+    if reply_only_if_held(fresh) and not schoolwork_of(fresh):
+        # His own email, or no reply at his word: never a reply drafted in its place; one notice says it could not
+        # be done, why, and the next step (gate/notdone.py).
         await _not_done_for_him(manager, fresh, why)
         return None
     if email_item(fresh) and not schoolwork_of(fresh):
@@ -1672,25 +1693,14 @@ async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: 
 
 
 NOT_DRAFTED = "Reply to {who} about {what} could not be drafted"
-NOT_DONE = "What your email about {what} asked for could not be done"
-
-
 async def _not_done_for_him(manager: Any, req: Any, why: str) -> None:
-    """His own email's work could not be done and nothing was carried out: one short notice says so."""
+    """The work an email asked for (his own email's, or what his words after Edit asked) could not be done and
+    nothing was carried out: one notice says so, with the reason and the next step (gate/notdone.py)."""
+    from . import notdone
     p = prepared(req)
-    item = p.get("item") or {}
-    what = ownertext.one_line(str(item.get("title") or item.get("subject") or "this"), 80)
-    line = NOT_DONE.format(what=what)
-    logger.warning("[ready] #%s %s (%s)", getattr(req, "id", 0), line, why)
-    _record_item(manager.store, p, "failed", f"his own email's work could not be done ({why})", None)
-    try:
-        from . import askcard, cardtemplates
-        await manager.send_to_approver(askcard._b(line) + "\n\n" + askcard._i(f"{cardtemplates.TRIGGER_MARK} "
-                                                                                f"{code_source(req)}"),
-                                       kind="proactive", channel="telegram",
-                                       extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {})})
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[ready] #%s the notice could not be sent (%s)", getattr(req, "id", 0), type(exc).__name__)
+    logger.warning("[ready] #%s %s (%s)", getattr(req, "id", 0), notdone.header(req), why)
+    _record_item(manager.store, p, "failed", f"the work it asked for could not be done ({why})", None)
+    await notdone.send(manager, req, why, origin=(p.get(MARK) or {}).get("origin"))
 
 
 async def _not_drafted(manager: Any, req: Any, why: str) -> None:
