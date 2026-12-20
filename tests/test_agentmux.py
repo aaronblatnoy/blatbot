@@ -254,3 +254,20 @@ def test_he_can_ask_in_chat_which_sessions_are_running(monkeypatch):
     assert "blatbot-code-931: running" in text and "#931 club-org/tail-api" in text
     assert "tmux attach -t" in text
     assert agentmux.for_requests(max_age=0) == {931: "blatbot-code-931"}
+
+
+def test_the_proof_folders_parent_is_marked_trusted_and_both_start_questions_are_known(tmp_path, monkeypatch):
+    """The miss (2026-12-20): a folder added with --add-dir is asked about at start ("Adding a new directory", "No,
+    exit" first); only the question about the starting folder was known, so every coding session was given up on."""
+    import json
+    import re
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    agentmux.ensure_trusted(tmp_path / "wt" / "r1")
+    agentmux.ensure_trusted(tmp_path / "proof" / "r1")
+    projects = json.loads((tmp_path / ".claude.json").read_text())["projects"]
+    assert projects[str((tmp_path / "wt").resolve())]["hasTrustDialogAccepted"] is True
+    assert projects[str((tmp_path / "proof").resolve())]["hasTrustDialogAccepted"] is True
+    for screen in ("Trust this folder?\n No, exit\n Yes, I trust this folder",
+                   "Adding a new directory:\n /x/proof/r1\n No, exit\n Yes, add it"):
+        assert re.search(agentmux.TRUST_QUESTION, screen, re.I)
+    assert not re.search(agentmux.TRUST_QUESTION, "bypass permissions on", re.I)
