@@ -1102,9 +1102,9 @@ def _saved_title_key(title: str) -> str:
     return " ".join(str(title or "").split()).lower()
 
 
-# Where a task started: the surface of its first inbound (task_origins), else of its first request. Bind one value.
-TASK_STARTED_FROM_SQL = ("COALESCE((SELECT o.mode FROM task_origins o WHERE o.task_id=tasks.id), "
-                         "(SELECT r.mode FROM requests r WHERE r.task_id=tasks.id ORDER BY r.created_at, r.id LIMIT 1))=?")
+# Where a task started: the surface of the first message someone typed into it (task_origins). A request alone does
+# not count: code changes and other work started over the console's API by a program carry mode "console" too.
+TASK_STARTED_FROM_SQL = "(SELECT o.mode FROM task_origins o WHERE o.task_id=tasks.id)=?"
 
 class Store:
     def __init__(self, path: str):

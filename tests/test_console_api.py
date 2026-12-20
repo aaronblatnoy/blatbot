@@ -470,7 +470,10 @@ def test_tasks_started_from_console_only_lists_tasks_first_asked_in_the_console(
                              original_message="x", summary="x", scopes=[], prompt="x", state="done", task_id=task_id)
 
     from_console = store.create_task("Typed in the console")["id"]
+    store.task_event(from_console, "inbound", "typed", chat_id="owner", mode="console")
     ask(from_console, "console")
+    program_made = store.create_task("Code change started over the console API")["id"]
+    ask(program_made, "console")  # a request alone is not a chat typed in the console
     ask(from_console, "telegram")
     from_telegram = store.create_task("Asked on Telegram")["id"]
     ask(from_telegram, "telegram")
