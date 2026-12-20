@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS workstreams (
 );
 """
 SCHEMA_PG = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY").replace(" REAL", " DOUBLE PRECISION")
-_COLUMNS = (("tasks", "workstream_id", "BIGINT"), ("tasks", "workstream_by", "TEXT"), ("goals", "workstream_id", "BIGINT"))
+_COLUMNS = (("tasks", "workstream_id", "BIGINT"), ("tasks", "workstream_by", "TEXT"), ("goals", "workstream_id", "BIGINT"),
+            ("workstreams", "manual", "INTEGER NOT NULL DEFAULT 0"))   # manual: the owner made it in the console (a conversation)
 BANNED = {"misc", "miscellaneous", "general", "other", "others", "stuff", "various", "uncategorized", "unsorted", "inbox"}
 MAX_NAME = 32
 
@@ -134,6 +135,14 @@ def by_id(store: Any, ws_id: Any) -> Optional[Dict[str, Any]]:
         return None
     rows = _rows(store, "SELECT * FROM workstreams WHERE id = ?", (int(ws_id),))
     return rows[0] if rows else None
+
+
+def create_manual(store: Any, name: str) -> Dict[str, Any]:
+    """A conversation the owner made by hand in the console: a workstream marked manual (an existing one by that
+    name becomes his conversation)."""
+    ws = get_or_create(store, name)
+    _write(store, "UPDATE workstreams SET manual = 1, updated_at = ? WHERE id = ?", (time.time(), ws["id"]))
+    return by_id(store, ws["id"])  # type: ignore[return-value]
 
 
 def get_or_create(store: Any, name: str) -> Dict[str, Any]:
