@@ -28,8 +28,9 @@ The path, as built:
   session surface (gate/sessionloop.py), then performs the event's call exactly as written, by code, the way a
   pressed card's held call and the on-approve merge are performed: no model words it. `start` takes the item for the
   relay and sends it in the background, so his chat is never held up by a delivery.
-* The delivery. One send through Claude Code's own cross-session messaging (gate/ccsend.py): straight into a
-  session on the server, over the machine's link for a session on the machine. An idle session starts on it at once;
+* The delivery. One send through Claude Code's own cross-session messaging (gate/ccsend.py), written by code with
+  no model in the hand-off and confirmed from the session's own transcript: straight into a session on the server,
+  over the machine's link for a session on the machine. An idle session starts on it at once;
   one resting on background work ("waiting", "shell", or any name but "busy") does too; a busy one reads it at its
   next tool round. The words are the ones the machine's hooks would give (proofinbox.render of the payload, with the
   whole payload under them), so a review reads the same whichever way it arrives.
@@ -52,7 +53,9 @@ carried it, it fails for good and he is told once, short, under the proof (sessi
 session that has ended is failed at once with that reason, as before, and taken again if it runs again. A send whose
 outcome is not known (it went through with its words altered, or its answer never came) may be in the session
 already: it is failed at once, told once ("it may have arrived, but the hand-off could not confirm it"), and never
-sent again by anyone. His own ask to send a failed review again queues it once more.
+sent again by anyone; so is one the session holds for its user's approval (sent in a permission mode it has since
+left), and one written to its socket that it never recorded. His own ask to send a failed review again queues it
+once more. Every try that fails puts its reason in the gateway log line.
 """
 from __future__ import annotations
 
@@ -181,7 +184,7 @@ def send_once(host: str, session_id: str, text: str) -> Dict[str, Any]:
 # Answers after which the message may already be in the session (the send went through altered, or its answer never
 # came): such an item is not sent again by anyone, so it is never given twice.
 _UNCERTAIN = ("changed the wording", "more than the one call", "addressed a different session", "timed out",
-              "did not confirm delivery in time")
+              "did not confirm delivery in time", "may or may not have arrived", "holds the message for its user")
 # Answers that mean the machine is not connected right now (its link's heartbeat is stale, or the hand-down was never
 # picked up): nothing was sent, and this is waiting, not failing.
 _OFFLINE = ("is not connected right now", "did not pick the message up in time")
@@ -213,6 +216,13 @@ def short_reason(raw: str) -> str:
     text = " ".join(str(raw or "").split())
     plain = (("is not connected right now", "the machine it runs on is not connected right now"),
              ("cannot take messages", "that session cannot take messages"),
+             ("holds the message for its user", "that session holds it for its user's approval (its permission mode "
+                                                "changed)"),
+             ("dropped the message at its inbox", "that session dropped it at its inbox"),
+             ("refuses cross-session messages", "that session refuses cross-session messages"),
+             ("message socket is gone", "that session's message socket is gone"),
+             ("message socket did not answer", "that session's message socket did not answer"),
+             ("belongs to another process", "that session's address belongs to another process"),
              ("timed out", "the hand-off did not confirm in time"),
              ("did not pick the message up in time", "the machine did not pick it up in time"),
              ("did not confirm delivery in time", "the machine did not confirm it in time"),
@@ -327,6 +337,7 @@ async def _relay(manager: Any, rid: int, by: str) -> Dict[str, Any]:
     if out.get("skip"):
         # Nothing the relay can reach: the machine's own job carries it, as before; nothing is told.
         _set_relay(store, rid, until=0, skip=True, reason=short_reason(detail), detail=detail)
+        logger.info("[reviewsend] a review is left to the machine's own job: %s", detail)
         return {"ok": False, "delivered": False, "reason": short_reason(detail), "outbox_id": rid, "fallback": True}
     if out.get("offline") or (not out.get("uncertain") and any(w in detail for w in _OFFLINE)):
         # Not connected: waiting, not failing. No try is counted; it goes when the machine is back (retry_due, or
@@ -338,29 +349,32 @@ async def _relay(manager: Any, rid: int, by: str) -> Dict[str, Any]:
                                                      "reason": "the machine is not connected"},
                                error="the machine it runs on is not connected right now")
             await _tell_waiting(manager, item.get("payload"))
+        logger.info("[reviewsend] a review waits for its machine: %s", detail)
         return {"ok": False, "delivered": False, "reason": f"your {LINK_WORD} is not connected", "outbox_id": rid,
                 "waiting": True}
     if out.get("uncertain") or any(w in detail for w in _UNCERTAIN):
         reason = "it may have arrived, but the hand-off could not confirm it"
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail, done=now)
         await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
+        logger.info("[reviewsend] a review's hand-off could not be confirmed, so it is not sent again: %s", detail)
         return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid, "final": True}
     if out.get("ended") or detail.startswith("That session is not open right now"):
         reason = f"the session has ended (no running Claude Code process for it on {host or 'its machine'})"
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail)
         await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
+        logger.info("[reviewsend] a review was not delivered, its session has ended: %s", detail)
         return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid}
     reason = short_reason(detail)
     status = str((sessionloop._row(store, rid) or {}).get("status") or "")
     if tries >= RELAY_TRIES and status == "queued":
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail, done=now)
         await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
-        logger.info("[reviewsend] a review could not be delivered after %d tries", tries)
+        logger.info("[reviewsend] a review could not be delivered after %d tries: %s", tries, detail)
         return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid, "final": True}
     nxt = now + RETRY_BASE_S * (2 ** (tries - 1))
     _set_relay(store, rid, until=0, tries=tries, next=nxt, last=reason, detail=detail)
     await sessionloop.report(manager, {"outbox_id": rid, "state": "retry", "reason": reason, "at": now, "to": to})
-    logger.info("[reviewsend] a review was not delivered yet (try %d of %d)", tries, RELAY_TRIES)
+    logger.info("[reviewsend] a review was not delivered yet (try %d of %d): %s", tries, RELAY_TRIES, detail)
     return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid, "queued": True}
 
 
@@ -492,6 +506,9 @@ async def retry_due(manager: Any, now: Optional[float] = None) -> int:
         since = now - sessionloop.KEEP_DAYS * 86400
         for row in manager.store.session_outbox(statuses=("queued",), since=since):
             got = sessionloop.item_of(row)
+            ids = (got.get("payload") or {}).get("ids") or {}
+            if ids.get("proof"):
+                await kept_due(manager, str(ids["proof"]), int(ids.get("review") or 0), now)
             relay = _relay_of(got)
             if relay.get("waiting"):
                 # Waiting for the machine: tried the moment it is connected again, never counted as a try.
@@ -541,50 +558,143 @@ def where_now(store: Any, token: str, n: int) -> Dict[str, str]:
 
 def _note_pending(store: Any, token: str, n: int) -> None:
     """He was told it has not arrived yet: one short line follows when it does (`reached`)."""
+    _mark(store, token, n, "told_pending")
+
+
+def _mark(store: Any, token: str, n: int, key: str, value: Any = None) -> None:
     from . import proofreview
     item = proofreview._load(store, token)
     review = proofreview._review_of(item or {}, n)
-    if item is not None and review is not None and not review.get("told_pending"):
-        review["told_pending"] = time.time()
+    if item is not None and review is not None and not review.get(key):
+        review[key] = time.time() if value is None else value
         proofreview._save(store, token, item)
 
 
+# After his words (or his tap) on a session's proof nothing is said until the send's outcome is known or this wait
+# has passed (the owner, 2026-12-20: "we don't need the it hasn't reached if it's gna reach in five seconds"). It
+# arrives within the wait: one line, "Saved, and it reached ..." (nothing for a bare tap). It fails for good within
+# the wait: only the failure line. Still on its way after the wait: the "not yet" line with its plain reason (or the
+# line that his machine is not connected), and later the one line when it arrives or fails. Never two lines when one
+# will do. The wait runs in the background (a timer, and the retry round as its backstop), never in his chat.
+KEPT_WAIT_S = 20
+_timers: Dict[Any, Any] = {}
+
+
+def await_outcome(store: Any, token: str, n: int, words: bool) -> None:
+    """Review n of this proof waits for its outcome before anything is said to him."""
+    _mark(store, token, n, "kept_wait", {"at": time.time(), "words": bool(words)})
+
+
 def kept_words(store: Any, token: str, n: int, who: str) -> str:
-    """The line after his words on a session's proof are kept: that it reached the session, or that it has not yet
-    and why, or that it could not be delivered. Never that it is on its way because it was queued."""
+    """The line after his words on a session's proof are kept, when the outcome is already known: that it reached
+    the session, or that it could not be delivered. "" while it is on its way: then one line follows, when it arrives
+    or once KEPT_WAIT_S has passed (`arm`). Never that it is on its way because it was queued."""
     now = where_now(store, token, n)
     if now["state"] == "delivered":
         return f"Saved, and it reached {who}."
     if now["state"] == "failed":
         return f"Saved, but not delivered to {who}: {now['reason'] or 'it could not be reached'}."
-    _note_pending(store, token, n)
-    if now.get("offline"):
-        return waiting_line()
-    return f"Saved. Not delivered to {who} yet" + (f": {now['reason']}." if now["reason"] else ".")
+    await_outcome(store, token, n, True)
+    return ""
+
+
+def arm(manager: Any, token: str) -> None:
+    """Start the wait (in the background) for every review of this proof that awaits its outcome. Never raises."""
+    from . import proofreview
+    try:
+        loop = asyncio.get_running_loop()
+        for review in (proofreview._load(manager.store, token) or {}).get("reviews") or []:
+            n, wait = int(review.get("n") or 0), review.get("kept_wait")
+            if not isinstance(wait, dict) or review.get("kept_told") or (token, n) in _timers:
+                continue
+            delay = max(0.0, float(wait.get("at") or 0) + KEPT_WAIT_S - time.time())
+            task = loop.create_task(_after_wait(manager, token, n, delay), name="review-kept-wait")
+            _timers[(token, n)] = task
+            task.add_done_callback(lambda _t, key=(token, n): _timers.pop(key, None))
+    except Exception as exc:  # noqa: BLE001 -- the retry round is the backstop
+        logger.warning("[reviewsend] the wait after his words did not start: %s", type(exc).__name__)
+
+
+async def _after_wait(manager: Any, token: str, n: int, delay: float) -> None:
+    await asyncio.sleep(delay)
+    await kept_due(manager, token, n)
+
+
+def _settle_floor(token: str) -> None:
+    from . import dmfloor
+    dmfloor.settle_later(f"proof:{token}")
+
+
+def _stop_wait(token: str, n: int) -> None:
+    task = _timers.pop((token, n), None)
+    if task is not None and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def kept_due(manager: Any, token: str, n: int, now: Optional[float] = None) -> None:
+    """The wait after his words or tap is over: if it has neither arrived nor failed, the one "not yet" line (for a
+    bare tap only when his machine is not connected). Once per review. Never raises."""
+    from . import proofreview, sessionloop
+    now = now if now is not None else time.time()
+    try:
+        rec = proofreview.record_of(manager.store, token) if _TOKEN.fullmatch(token or "") else None
+        review = proofreview._review_of(rec or {}, n) or {}
+        wait = review.get("kept_wait")
+        if rec is None or not isinstance(wait, dict) or review.get("kept_told") or \
+                now - float(wait.get("at") or 0) < KEPT_WAIT_S:
+            return
+        state = where_now(manager.store, token, n)
+        _mark(manager.store, token, n, "kept_told", now)
+        _settle_floor(token)
+        if state["state"] != "pending":
+            return                     # its one line is the arrival or the failure, told by that outcome
+        if state.get("offline"):
+            line, key = waiting_line(), f"waiting:{n}"
+        elif wait.get("words"):
+            who = proofreview._sender_of(rec)
+            line, key = f"Saved. Not delivered to {who} yet" + (f": {state['reason']}." if state["reason"] else "."), \
+                f"pending:{n}"
+        else:
+            return
+        _note_pending(manager.store, token, n)
+        await sessionloop.tell(manager, token, key, line)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[reviewsend] the line after the wait did not go: %s", type(exc).__name__)
 
 
 async def _tell_waiting(manager: Any, payload: Any) -> None:
-    """His machine is not connected: he is told once that it is saved and goes when it is back, unless he was
-    already told it has not arrived (then only the line when it arrives follows)."""
-    from . import proofreview, sessionloop
+    """His machine is not connected: after the wait he is told once that it is saved and goes when it is back
+    (`kept_due`), unless he was already told it has not arrived (then only the line when it arrives follows)."""
+    from . import proofreview
     ids = (payload or {}).get("ids") or {}
     token, n = str(ids.get("proof") or ""), int(ids.get("review") or 0)
     rec = proofreview.record_of(manager.store, token) if _TOKEN.fullmatch(token) else None
     review = proofreview._review_of(rec or {}, n) or {}
     if rec is None or review.get("told_pending"):
         return
-    _note_pending(manager.store, token, n)
-    await sessionloop.tell(manager, token, f"waiting:{n}", waiting_line())
+    await_outcome(manager.store, token, n, bool(review.get("words")))
+    arm(manager, token)
 
 
 async def reached(manager: Any, payload: Any) -> None:
-    """A review he was told had not arrived yet has now reached its session: one short line under the proof."""
+    """A review reached its session. Within the wait after his words: the one line "Saved, and it reached ...".
+    After he was told it had not arrived yet: one short line under the proof."""
     from . import proofreview, sessionloop
     ids = (payload or {}).get("ids") or {}
     token, n = str(ids.get("proof") or ""), int(ids.get("review") or 0)
     rec = proofreview.record_of(manager.store, token) if _TOKEN.fullmatch(token) else None
     review = proofreview._review_of(rec or {}, n) or {}
-    if rec is None or not review.get("told_pending"):
+    if rec is None:
+        return
+    wait = review.get("kept_wait")
+    if isinstance(wait, dict) and not review.get("kept_told"):
+        _mark(manager.store, token, n, "kept_told")
+        _stop_wait(token, n)
+        _settle_floor(token)
+        if wait.get("words"):
+            await sessionloop.tell(manager, token, f"reached:{n}", f"Saved, and it reached {proofreview._sender_of(rec)}.")
+        return
+    if not review.get("told_pending"):
         return
     await sessionloop.tell(manager, token, f"reached:{n}", f"It reached {proofreview._sender_of(rec)}.")
 

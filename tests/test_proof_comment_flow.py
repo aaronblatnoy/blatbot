@@ -151,9 +151,13 @@ def test_nothing_he_reads_names_the_session_its_id_or_its_machine(env):
 
 def test_the_kept_line_names_the_work_not_the_session(env):
     send_plain(env, **{"from": SESSION})
-    line = proofreview.kept_line(env.m.store, the_item(env)["id"])
-    assert line.startswith("Saved. Not delivered to the session that sent “Checkout page")
-    assert SESSION["session"] not in line
+    token = the_item(env)["id"]
+    assert proofreview.kept_line(env.m.store, token) == ""       # on its way: its one line follows on its own
+    from inkbox_claude.gate import reviewsend
+    rec = proofreview.record_of(env.m.store, token) or {}
+    assert reviewsend.waiting_line() not in proofreview._sender_of(rec)
+    assert proofreview._sender_of(rec).startswith("the session that sent “Checkout page")
+    assert SESSION["session"] not in proofreview._sender_of(rec)
 
 
 # --- words are whole -----------------------------------------------------------------------------------

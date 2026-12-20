@@ -62,7 +62,7 @@ _answered: Set[int] = set()          # requests the floor already spoke for (in 
 # Held calls his message approved that were still being carried out when his turn ended: the turn's answer is their
 # outcome (after_held_call), so the floor waits for it instead of saying "I'll come back to you". By request id: the
 # chat, channel and record to answer in, and when his message arrived.
-_owed: Dict[int, Dict[str, Any]] = {}
+_owed: Dict[Any, Dict[str, Any]] = {}   # request id, or "proof:<id>" for a line that follows on its own
 _carrying: Set[int] = set()          # held calls being carried out right now (manager.perform_confirmed)
 
 
@@ -392,6 +392,23 @@ def answer_carried(session: Any, rid: int) -> None:
         logger.info("[dm] %s: the work his answer to #%s started answers it when it ends", session.chat_id, rid)
     except Exception:  # noqa: BLE001 - the floor then speaks as before
         logger.debug("[dm] an answer's outcome could not be owed", exc_info=True)
+
+
+def owe_later(session: Any, key: str) -> None:
+    """His message in this turn is answered by a line that follows on its own (his words on a session's proof: the
+    one line when they reach the session, or after a short wait that they have not yet; gate/reviewsend.py), so the
+    floor says nothing now. `settle_later(key)` forgets it once that line is decided."""
+    try:
+        _owed[str(key)] = {"chat": str(session.chat_id), "mode": str(getattr(session, "mode", "") or ""),
+                           "meta": dict(getattr(session, "reply_meta", None) or {}),
+                           "record": str(getattr(session, "record_id", "") or ""),
+                           "inbound": getattr(session, "inbound_id", None), "since": time.time() - 1.0}
+    except Exception:  # noqa: BLE001 - the floor then speaks as before
+        logger.debug("[dm] a later line could not be owed", exc_info=True)
+
+
+def settle_later(key: str) -> None:
+    _owed.pop(str(key), None)
 
 
 def _answer_owed(session: Any) -> bool:
