@@ -155,3 +155,23 @@ def test_a_session_read_names_its_workstream(tmp_path, rules):
     store = Store(str(tmp_path / "g.db"))
     t = store.create_task("Book Lakeside coffee chat with Dana")
     assert api.task(store, t["id"])["workstream"] == "Lakeside"
+
+
+def test_console_thread_started_from_console_keeps_only_sessions_first_asked_there(tmp_path, rules):
+    store = Store(str(tmp_path / "g.db"))
+
+    def ask(task_id, mode):
+        store.create_request(chat_id="c", sender="owner", sender_name="Owner", mode=mode, subject="",
+                             original_message="x", summary="x", scopes=[], prompt="x", state="done", task_id=task_id)
+
+    typed = store.create_task("Book Lakeside coffee chat with Dana")
+    ask(typed["id"], "console")
+    store.task_event(typed["id"], "inbound", "Typed in the console", chat_id="owner")
+    elsewhere = store.create_task("Lakeside coffee chat follow up")
+    ask(elsewhere["id"], "telegram")
+    store.task_event(elsewhere["id"], "inbound", "Asked on Telegram", chat_id="tg:1")
+
+    th = console_ws.thread(store, "Lakeside", "console")
+    assert [s["id"] for s in th["sessions"]] == [typed["id"]]
+    assert [i["text"] for i in th["items"]] == ["Typed in the console"]
+    assert len(console_ws.thread(store, "Lakeside")["sessions"]) == 2

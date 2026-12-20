@@ -460,3 +460,21 @@ def test_person_can_hold_two_roles(tmp_path):
     by_name2.pop("commander", None)
     by_name2.pop("general", None)
     assert by_name2 == {"ops": 0, "club": 1}
+
+
+def test_tasks_started_from_console_only_lists_tasks_first_asked_in_the_console(tmp_path):
+    store = make_store(tmp_path)
+
+    def ask(task_id, mode):
+        store.create_request(chat_id="c", sender="owner", sender_name="Owner", mode=mode, subject="",
+                             original_message="x", summary="x", scopes=[], prompt="x", state="done", task_id=task_id)
+
+    from_console = store.create_task("Typed in the console")["id"]
+    ask(from_console, "console")
+    ask(from_console, "telegram")
+    from_telegram = store.create_task("Asked on Telegram")["id"]
+    ask(from_telegram, "telegram")
+    ask(from_telegram, "console")  # continued in the console later: still started elsewhere
+
+    assert [t["id"] for t in api.tasks(store, "console")] == [from_console]
+    assert {t["id"] for t in api.tasks(store)} >= {from_console, from_telegram}

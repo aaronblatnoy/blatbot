@@ -6717,6 +6717,17 @@ class Store:
             ).fetchall()
         return [self.get_task(int(r["id"])) for r in rows]  # type: ignore[misc]
 
+    def tasks_started_from(self, mode: str, limit: int = 50) -> List[Dict[str, Any]]:
+        """Tasks whose first request came in on `mode` (e.g. "console"), most recently touched first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT t.id FROM tasks t WHERE t.state<>'closed' AND "
+                "(SELECT r.mode FROM requests r WHERE r.task_id=t.id ORDER BY r.created_at, r.id LIMIT 1)=? "
+                "ORDER BY t.updated_at DESC LIMIT ?",
+                (mode, limit),
+            ).fetchall()
+        return [self.get_task(int(r["id"])) for r in rows]  # type: ignore[misc]
+
     def query_tasks(self, *, text: str = "", participant: str = "", states: Optional[List[str]] = None,
                     touched_within_days: Optional[float] = None, created_within_days: Optional[float] = None,
                     has_participants: Optional[bool] = None, chat_id: str = "", ids: Optional[List[int]] = None,

@@ -376,7 +376,8 @@ async def post_request_dismiss(request: web.Request) -> web.StreamResponse:
 
 
 async def get_tasks(request: web.Request) -> web.StreamResponse:
-    return _json(api.tasks(_manager(request).store))
+    started_from = "".join(c for c in request.query.get("from", "") if c.isalnum())[:32]
+    return _json(api.tasks(_manager(request).store, started_from))
 
 
 async def get_schedules(request: web.Request) -> web.StreamResponse:
@@ -457,7 +458,8 @@ async def get_workstream(request: web.Request) -> web.StreamResponse:
     name = str(request.query.get("name") or "").strip()
     if not name:
         raise api.ValidationError("name the workstream")
-    row = workstreams.thread(_manager(request).store, name)
+    started_from = "".join(c for c in request.query.get("from", "") if c.isalnum())[:32]
+    row = workstreams.thread(_manager(request).store, name, started_from)
     return _json(row) if row else _json({"error": "no such workstream"}, status=404)
 
 
