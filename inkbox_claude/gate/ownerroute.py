@@ -305,6 +305,31 @@ def request_channel(manager: Any, req: Any) -> str:
     return moved if moved in CHANNELS else start
 
 
+def asked_on(manager: Any, req: Any) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    """The owner, 2026-12-20: wherever the question is from, that is where the answer goes, unless told
+    otherwise. For a request he asked for himself on a surface that is not one of his two private chats
+    (the console, WhatsApp, any surface added later: no list is kept here), the (target, mode, meta) to
+    answer it on: the chat it came in on and that chat's stored route. None when the request is not his
+    own message, came from his private chats (request_channel keeps those), was a call (a call's
+    follow-up has its own rule) or has no route to answer on."""
+    req = _request(manager, req)
+    if req is None or is_automatic(req):
+        return None
+    mode = str(getattr(req, "mode", "") or "")
+    chat = str(getattr(req, "chat_id", "") or "")
+    if not mode or not chat or mode in CHANNELS or mode == "voice":
+        return None
+    try:
+        if not manager._owner_message(req):
+            return None
+        route = manager.store.thread_route(chat)
+    except Exception:
+        return None
+    if not route or str(route.get("mode") or "") != mode:
+        return None
+    return chat, mode, dict(route.get("meta") or {})
+
+
 def note_wrote(manager: Any, req: Any) -> None:
     """He wrote about this request in the message being handled now (an answer to its question, an
     addition to its run): when that was on his other chat, the conversation about it is there now."""
