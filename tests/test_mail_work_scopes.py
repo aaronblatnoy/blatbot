@@ -256,7 +256,7 @@ def test_the_incident_his_proven_address_gets_the_sites_real_write_and_no_web(m,
     text, markup = card(m, req)
     assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
     assert markup[0][0]["callback_data"] == f"ask:{carried[0]['id']}:yes"
-    assert cardspec.validate("email ready", text, markup, []) == []
+    assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     assert mailwork.ON_START_OPENING not in telegram.visible(text)
     nothing_performed(m)
     assert m.store.get_request(carried[0]["id"]).state == "pending"
@@ -308,7 +308,7 @@ def test_a_proven_role_member_gets_their_roles_part_and_no_web(m, caplog):
     req = finish(m, req)
     text, markup = card(m, req)
     assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
-    assert cardspec.validate("email ready", text, markup, []) == []
+    assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
 
@@ -350,7 +350,7 @@ def test_a_proven_person_whose_role_does_not_carry_it_keeps_todays_set_and_gets_
     assert [c["tool"] for c in req.status["prepare"][readycard.CARRIES]] == [SITE_TOOL]
     text, markup = card(m, req)
     assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
-    assert cardspec.validate("email ready", text, markup, []) == []
+    assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
 
@@ -373,7 +373,7 @@ def test_work_that_needs_the_web_is_not_widened_and_says_so(m, caplog):
     text, markup = card(m, req)
     assert labels(markup) == ["Start", "Send", "Draft", "Edit", "Skip"]
     assert "The work it asks for goes to an agent on Start: the work needs the web" in telegram.visible(text)
-    assert cardspec.validate("email ready", text, markup, []) == []
+    assert cardspec.validate(cardspec.kind_of(m.store.get_request(req.id)), text, markup, []) == []
     nothing_performed(m)
 
 

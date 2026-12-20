@@ -3310,6 +3310,8 @@ def _offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any
         d = offer_data(rec, rid, where, req=None)
         d["actions"] = [a for a in d["actions"] if a] + [offer_title(SimpleNamespace(
             status={}, summary=f"Suggestion: {o.get('text') or ''}"))]
+        # More unfolds each one's steps and what it would do (an offer on such a card keeps no task of its own).
+        d["more"] = d.get("more") or ownertext.one_line(str(o.get("text") or ""), 600)
         datas.append(d)
     titles = [cardspec.task_header(d, req).split(": ", 1)[-1] for d in datas]
 

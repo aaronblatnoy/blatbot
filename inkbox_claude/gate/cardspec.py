@@ -106,6 +106,7 @@ NOTE = "Note"
 FILE = "File"
 WHAT = "What"
 DETAIL = "Detail"
+RUNS = "Runs"                         # behind More: what the action runs, as Edit would change it
 SHORT_LABELLED = 80                   # content this short, on one line, goes on its label's own line
 SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
 ARROW = "→"
@@ -934,7 +935,7 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
     label = WHAT_I_DID if data.get("done") else WHAT_I_WOULD_DO
     more = [p for p in (
         "\n".join([_bold(label, where)] + [f"{i}. {s}" for i, s in enumerate(steps, 1)]) if steps else "",
-        ("▶ " + one(data["more"])) if str(data.get("more") or "").strip() else "") if p]
+        labelled(RUNS, one(data["more"]), where) if str(data.get("more") or "").strip() else "") if p]
     full = (text + "\n\n" + "\n\n".join(more)) if more else ""
     if full and _size(full) > askcard.CARD_ROOM:
         full = "\n\n".join(top + more)

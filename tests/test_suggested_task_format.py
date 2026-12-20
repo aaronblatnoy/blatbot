@@ -360,7 +360,7 @@ def test_an_offer_whose_work_is_not_done_has_no_work_product_and_its_steps_behin
     assert cardspec.WHAT_I_WOULD_DO not in shown
     assert [b["text"] for row in markup for b in row] == ["Draft", "Edit", "Skip", "More"]
     opened = visible(full)
-    assert f"{cardspec.WHAT_I_WOULD_DO}\n1. Read the last three emails" in opened and "▶ Prep a one-page" in opened
+    assert f"{cardspec.WHAT_I_WOULD_DO}\n1. Read the last three emails" in opened and "Runs: Prep a one-page" in opened
     assert cardspec.validate("suggestion", text, markup, [], task=dict(OFFER)) == []
 
 
