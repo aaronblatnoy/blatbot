@@ -37,15 +37,18 @@ The path, as built:
 Given once. The item stays an Outbox item with the states every outgoing message has (queued, sent, delivered,
 failed with its reason, retried), listed in the console's Outbox. While the relay holds it (`relay.until`), the
 machine's sync does not hand it to the machine's job (sessionloop.work_for). The relay takes only an item that is
-still queued and that no machine's job was handed in the last HANDED_STALE_S; an item a job carries (sent) is left to
-it. A relay that confirmed delivery closes the item (delivered); the machine's job then withdraws any copy it had
+still queued and that no machine's job was ever handed; an item a machine's job was handed is left to it, since
+it may hold a copy there. A relay that confirmed delivery closes the item (delivered); the machine's job then withdraws any copy it had
 written for it, which is no longer listed.
 
-When the relay cannot deliver right now (the machine's link is down, Claude Code refused, the hand-off timed out),
+When the relay cannot deliver right now (the machine's link is down, Claude Code refused it),
 the item stays queued with its reason, is retried with a back-off, and the machine's job may carry it meanwhile
 (the inbox folder, hooks and watcher are only that fallback now). After RELAY_TRIES failed tries with no one having
 carried it, it fails for good and he is told once, short, under the proof (sessionloop.report -> _decide_failed). A
-session that has ended is failed at once with that reason, as before, and taken again if it runs again.
+session that has ended is failed at once with that reason, as before, and taken again if it runs again. A send whose
+outcome is not known (it went through with its words altered, or its answer never came) may be in the session
+already: it is failed at once, told once ("it may have arrived, but the hand-off could not confirm it"), and never
+sent again by anyone. His own ask to send a failed review again queues it once more.
 """
 from __future__ import annotations
 
@@ -64,7 +67,6 @@ TOOL = f"mcp__host__{NAME}"
 DO = "pass this review to this session"
 REACH_KEYS = ("session_id", "host", "session", "agent", "cwd")
 HOLD_S = 300                  # how long the relay holds an item it is sending (longer than the machine's wait)
-HANDED_STALE_S = 300          # an item a machine's job was handed within this is left to that job
 RETRY_BASE_S = 60             # the back-off between failed tries: 1, 2, 4, 8, 16 minutes
 RELAY_TRIES = 6
 WORDS_MAX = 4000
@@ -164,9 +166,18 @@ def send_once(host: str, session_id: str, text: str) -> Dict[str, Any]:
     else:
         return {"ok": False, "skip": True, "reason": "the machine it runs on is not one the relay reaches"}
     out = dict(out or {})
-    if not out.get("ok") and str(out.get("reason") or "").startswith("That session is not open right now"):
+    why = str(out.get("reason") or "")
+    if not out.get("ok") and why.startswith("That session is not open right now"):
         out["ended"] = True
+    elif not out.get("ok") and any(w in why for w in _UNCERTAIN):
+        out["uncertain"] = True            # it may be in the session already: never sent a second time
     return out
+
+
+# Answers after which the message may already be in the session (the send went through altered, or its answer never
+# came): such an item is not sent again by anyone, so it is never given twice.
+_UNCERTAIN = ("changed the wording", "more than the one call", "addressed a different session", "timed out",
+              "did not confirm delivery in time")
 
 
 deliver = send_once           # what the relay calls; tests put a stand-in here, so no test reaches a real session
@@ -214,7 +225,7 @@ def _set_relay(store: Any, rid: int, **fields: Any) -> Dict[str, Any]:
 
 
 def note_handed(store: Any, row: Dict[str, Any], host: str, now: float) -> None:
-    """A machine's sync was handed this queued item: the relay leaves it to that job for HANDED_STALE_S."""
+    """A machine's sync was handed this queued item: from now on that job carries it, and the relay leaves it."""
     from . import sessionloop
     meta = sessionloop._meta(row)
     item = meta.setdefault("session_item", {})
@@ -243,8 +254,8 @@ def why_not(store: Any, rid: int, now: Optional[float] = None) -> str:
         return relay.get("reason") or "the relay does not reach it"
     if holds(item, now):
         return "it is being sent right now"
-    handed = item.get("handed") if isinstance(item.get("handed"), dict) else {}
-    if handed and now - float(handed.get("last") or 0) < HANDED_STALE_S:
+    if item.get("handed"):
+        # Once a machine's job was handed it, it may have a copy there: that job carries it, and nobody else does.
         return "the machine's own job already carries it"
     return ""
 
@@ -292,6 +303,11 @@ async def _relay(manager: Any, rid: int, by: str) -> Dict[str, Any]:
         # Nothing the relay can reach: the machine's own job carries it, as before; nothing is told.
         _set_relay(store, rid, until=0, skip=True, reason=short_reason(detail), detail=detail)
         return {"ok": False, "delivered": False, "reason": short_reason(detail), "outbox_id": rid, "fallback": True}
+    if out.get("uncertain") or any(w in detail for w in _UNCERTAIN):
+        reason = "it may have arrived, but the hand-off could not confirm it"
+        _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail, done=now)
+        await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
+        return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid, "final": True}
     if out.get("ended"):
         reason = f"the session has ended (no running Claude Code process for it on {host or 'its machine'})"
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail)
@@ -358,6 +374,8 @@ async def perform(manager: Any, args: Any, *, by: str = "event") -> Dict[str, An
     except Refused as exc:
         return {"ok": False, "delivered": False, "reason": str(exc)}
     rid = got["rid"]
+    if by == "owner":
+        _again(manager.store, rid)
     if not take(manager.store, rid, by=by):
         why = why_not(manager.store, rid)
         return {"ok": why == "the session already has it", "delivered": why == "the session already has it",
@@ -365,9 +383,30 @@ async def perform(manager: Any, args: Any, *, by: str = "event") -> Dict[str, An
     return await _relay(manager, rid, by)
 
 
+def _again(store: Any, rid: int) -> None:
+    """His own ask to send a review again: an item that failed (not one whose send may have arrived) is queued again,
+    with a fresh count of tries."""
+    from . import sessionloop
+    row = sessionloop._row(store, rid)
+    item = sessionloop.item_of(row)
+    if (row or {}).get("status") != "failed" or _relay_of(item).get("last", "").startswith("it may have arrived"):
+        return
+    sessionloop._state(store, rid, "queued", {"state": "retried", "at": time.time(), "how": "asked again"},
+                       error="", attempt=True, ended=False, handed=None)
+    _set_relay(store, rid, until=0, tries=0, done=None, next=None, skip=None)
+
+
 def start(manager: Any, args: Any, *, by: str = "event") -> Dict[str, Any]:
     """perform, with the hold taken now and the send itself in the background (his chat's events are never held up
-    by a delivery). {started, reason}."""
+    by a delivery). {started, reason}. Never raises."""
+    try:
+        return _start(manager, args, by)
+    except Exception as exc:  # noqa: BLE001 -- the item stays queued for the retry and the machine's job
+        logger.warning("[reviewsend] a send did not start: %s", type(exc).__name__)
+        return {"started": False, "reason": "it did not start"}
+
+
+def _start(manager: Any, args: Any, by: str) -> Dict[str, Any]:
     try:
         got = checked(manager.store, args)
     except Refused as exc:
@@ -383,7 +422,16 @@ def start(manager: Any, args: Any, *, by: str = "event") -> Dict[str, Any]:
 
 def after_decide(manager: Any, token: str, n: int, event: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The runner's step after Decide queued a review for its session: the event's call, exactly as it carries it
-    (built from the record the same way when the review was decided without an event)."""
+    (built from the record the same way when the review was decided without an event). Never raises: the review is
+    decided and its item queued already, so a failure here leaves it to the retry and the machine's job."""
+    try:
+        return _after_decide(manager, token, n, event)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[reviewsend] the send after Decide did not start: %s", type(exc).__name__)
+        return {"started": False, "reason": "it did not start"}
+
+
+def _after_decide(manager: Any, token: str, n: int, event: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     from . import proofreview
     rec = proofreview.record_of(manager.store, token) or {}
     review = proofreview._review_of(rec, n) or {}
