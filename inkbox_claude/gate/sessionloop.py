@@ -553,11 +553,27 @@ async def _decide_failed(manager: Any, ev: Dict[str, Any], event: Dict[str, Any]
     return "done"
 
 
+_BRACKETED = re.compile(r"\s*\([^()]*\)")
+_RAW_ID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?<![\w.])/(?:[\w.-]+/)+[\w.-]*", re.I)
+
+
+def plain(text: str, *, reason: bool = False) -> str:
+    """A line he reads, with none of the backend's details: no session id and no folder path, and in a failure's
+    reason no bracketed detail (where it names the machine or the process). Those stay in the record the message points to (2026-12-19, the
+    owner: "in the message itself i don't want to actually 'see' the ids and metadata and stuff. but it should be
+    there on the backend.")."""
+    text = str(text or "")
+    text = _RAW_ID.sub("", _BRACKETED.sub("", text) if reason else text)
+    return " ".join(text.replace(" .", ".").replace(" :", ":").split())
+
+
 async def tell(manager: Any, token: str, key: str, text: str) -> Optional[int]:
-    """One short line to him through the normal Outbox, as a reply under the proof; never twice for one key."""
+    """One short line to him through the normal Outbox, as a reply under the proof; never twice for one key. Never
+    an id, a machine or a path in it (`plain`)."""
     from . import localproof, proofreview
     from .manager import OWNER_THREAD
     store = manager.store
+    text = plain(text, reason=key.startswith("failed:"))
     if not proofreview.first_tell(store, token, key):
         return None
     item = proofreview.record_of(store, token) or {}

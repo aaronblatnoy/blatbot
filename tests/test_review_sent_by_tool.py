@@ -456,3 +456,51 @@ def test_a_send_cut_off_by_a_restart_is_tried_again_once_its_hold_runs_out(env, 
     assert reviewsend.take(env.m.store, rid, by="event", now=long_ago)        # taken, then the gateway restarted
     assert run(reviewsend.retry_due(env.m)) == 1
     assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 1
+
+
+# --- what he reads carries none of it; the backend record carries all of it ---------------------------------
+
+def _his_texts(env):
+    """Every text he reads: each message and caption sent to him, each tap answer, each button label shown."""
+    from inkbox_claude import telegram
+    texts = [str(m[1] or "") for m in env.sent]
+    texts += [str((m[3] or {}).get("caption") or "") for m in env.sent]
+    texts += [str(c.args[1]) for c in telegram.answer_tap.call_args_list if len(c.args) > 1]
+    for c in telegram.edit_buttons.call_args_list:
+        texts += [b["text"] for row in c.args[2] for b in row]
+    for m in env.sent:
+        texts += [b["text"] for row in (m[3] or {}).get("telegram_buttons") or [] for b in row]
+    return texts
+
+
+@pytest.mark.parametrize("outcome", ["ended", "fails for good", "delivered"])
+def test_he_never_sees_the_reach_or_any_id_while_the_backend_record_keeps_all_of_it(env, queued, relay, outcome):
+    if outcome == "ended":
+        relay.answers = [{"ok": False, "ended": True, "reason": "That session is not open right now (no running "
+                                                                "Claude Code process), so nothing was sent."}]
+    elif outcome == "fails for good":
+        relay.answers = [{"ok": False, "reason": "The hand-off timed out, so it is not known whether it arrived."}]
+    token = commented(env, queued)
+    decided(env, queued[-1])
+    if outcome == "fails for good":
+        later = time.time()
+        for _ in range(reviewsend.RELAY_TRIES):
+            later += 10 ** 5
+            run(reviewsend.retry_due(env.m, now=later))
+    [row] = session_rows(env)
+    texts = _his_texts(env)
+    assert texts and (outcome == "delivered" or told(env))
+    secret = [SID, SID[:8], token, "laptop", "worker-2", "/work/example-app", "example-app", "laptop build",
+              f"ob{row['id']}", f"#{row['id']}", "outbox", "session id", "session_id"]
+    for text in texts:
+        for s in secret:
+            assert s not in text, (s, text)
+    # The backend keeps every field: on the proof's record, on its own Outbox row, and on the review's item.
+    item = the_item(env)
+    assert item["from"] == REACH
+    assert json.loads(env.m.store.get_outbox(int(item["outbox_id"]))["meta_json"])["proof_review"]["reach"] == REACH
+    origin = sessionloop.item_of(env.m.store.get_outbox(int(row["id"])))["payload"]["origin"]
+    assert {k: origin[k] for k in REACH} == REACH
+    # The session itself still reads the whole payload.
+    if relay.sends:
+        assert SID in relay.sends[0]["text"] and "/work/example-app" in relay.sends[0]["text"]
