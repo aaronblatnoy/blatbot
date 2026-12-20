@@ -6,6 +6,7 @@ opens the PR, and the merge alone waits for the owner's yes.
 """
 import asyncio
 import json
+import os
 import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -369,21 +370,157 @@ def test_the_tmux_line_goes_only_on_its_own_requests_reply(manager, monkeypatch)
     assert other == 'Something else entirely.' and own.endswith(line)
 
 
-def test_visible_build_without_proof_holds_completion(manager, monkeypatch):
+# -- a finished, ready pull request always reaches him as its merge card -----------------------------------------
+# 2026-12-19: a session ended with an open, mergeable pull request; he got a button-less "Build proof / The screenshot
+# is still missing." and a generic failure line, and never the merge card. Made-up repos, people and files below.
+
+PR = 'https://github.com/club-org/tail-web/pull/9'
+
+
+def _png(path):
+    from PIL import Image
+    Image.new('RGB', (24, 16), (20, 90, 160)).save(path)
+    return str(path)
+
+
+def _mp4(path):
+    path.write_bytes(b'\x00\x00\x00\x18ftypmp42' + b'\x00' * 64)
+    return str(path)
+
+
+def _ready(manager, monkeypatch, proof_evidence, text='Build the Donors dashboard panel animation'):
     owner_is(manager, OWNER)
-    req = group_request(manager, text='Build the Donors dashboard animation')
+    req = group_request(manager, text=text)
     manager.store.set_state(req.id, 'done')
     sender = AsyncMock()
-    manager.get = lambda *a: SimpleNamespace(send_to_sender=sender)
+    manager.get = lambda *a: SimpleNamespace(send_to_sender=sender, typing_stop=lambda: None)
     monkeypatch.setattr(devwork, 'run', AsyncMock(return_value=devwork.DevResult(
-        True, pr_url='https://github.com/club-org/tail-web/pull/9', summary='adding the dashboard')))
-    merge = AsyncMock()
-    monkeypatch.setattr(manager, 'ask_confirmation', merge)
-    asyncio.run(codework.run_change(manager, req.id, 'club-org/tail-web', 'Build the Donors dashboard animation'))
-    assert not merge.called
-    assert manager.store.get_request(req.id).state == 'pending'
-    assert 'screenshot' in sender.call_args.args[0]
-    assert sender.call_args.kwargs['extra_meta']['telegram_buttons'][0][0]['text'] == 'Capture proof'
+        True, pr_url=PR, summary='adding the donors panel', branch='blatbot-dev-1', opened=True,
+        session='code-1', proof=proof_evidence)))
+    manager._ask_who = lambda r: 'You'
+    manager._ask_words = lambda r: text
+    manager._ask_group = lambda r: 'Club Quant'
+    asyncio.run(codework.run_change(manager, req.id, 'club-org/tail-web', text))
+    return manager.store.get_request(req.id), sender
+
+
+def _card(manager, req):
+    from inkbox_claude.gate import askcard
+    call = manager.send_to_approver.call_args
+    text, markup, _, _ = askcard.render_card(call.args[0], req.id, 'telegram', edit=True, req=req, manager=manager)
+    return call, text, [b for row in markup or [] for b in row]
+
+
+def test_a_ready_change_with_its_proof_is_one_merge_card_with_the_proof_attached(manager, monkeypatch, tmp_path):
+    shot, clip = _png(tmp_path / 'panel.png'), _mp4(tmp_path / 'panel.mp4')
+    req, sender = _ready(manager, monkeypatch, {'images': [shot], 'videos': [clip], 'refused': []})
+    assert manager.send_to_approver.await_count == 1 and not sender.called
+    call, text, buttons = _card(manager, req)
+    assert call.kwargs['ask'] == req.id and call.kwargs['images'] == [shot]
+    assert call.kwargs['extra_meta'] == {'generated_videos': [clip]}
+    assert 'missing' not in telegram_visible(text).lower()
+    assert [b['text'] for b in buttons][:1] == ['Merge'] and 'Capture proof' not in [b['text'] for b in buttons]
+    assert req.state == 'pending' and req.status['confirm']['tool'] == codework.MERGE_TOOL
+    assert sorted(req.status['proof']['shown']) == sorted([shot, clip])
+
+
+def telegram_visible(text):
+    from inkbox_claude import telegram
+    return telegram.visible(text)
+
+
+def test_a_ready_change_without_proof_is_still_its_merge_card_saying_what_is_missing(manager, monkeypatch):
+    req, sender = _ready(manager, monkeypatch, {})
+    assert manager.send_to_approver.await_count == 1 and not sender.called     # one message, no button-less notice
+    call, text, buttons = _card(manager, req)
+    shown = telegram_visible(text)
+    assert 'Screenshot missing: the coding session saved none.' in shown
+    labels = [b['text'] for b in buttons]
+    assert labels[:2] == ['Merge', 'Capture proof'] and 'Skip' in labels
+    assert next(b for b in buttons if b['text'] == 'Capture proof')['callback_data'] == f'code:{req.id}:proof'
+    # Nothing was started: a capture run waits for his press.
+    assert not [r for r in manager.store.recent_requests() if (r.status or {}).get('proof_capture')]
+
+
+def test_a_refused_proof_file_is_named_on_the_card(manager, monkeypatch, tmp_path):
+    shot = _png(tmp_path / 'panel.png')
+    req, _ = _ready(manager, monkeypatch, {'images': [shot], 'videos': [], 'refused': [
+        {'name': 'toggle.mp4', 'why': 'Video proof must be MP4', 'video': True}]})
+    _, text, buttons = _card(manager, req)
+    assert 'Short video missing: toggle.mp4 was not usable (Video proof must be MP4).' in telegram_visible(text)
+    assert 'Capture proof' in [b['text'] for b in buttons]
+
+
+def test_capture_proof_starts_only_on_its_press_and_reads_only_the_sessions_proof_folder(manager, monkeypatch, tmp_path):
+    from inkbox_claude.gate import cardanswer, ownerdelivery
+    folder = tmp_path / 'devwork' / 'proof' / 'run-1'
+    folder.mkdir(parents=True)
+    _png(folder / 'panel.png')
+    req, _ = _ready(manager, monkeypatch, {'folder': str(folder), 'refused': []})
+    assert not [r for r in manager.store.recent_requests() if (r.status or {}).get('proof_capture')]
+    ran = []
+    async def run_action(m, child):
+        ran.append(child.id)
+    monkeypatch.setattr(ownerdelivery, '_run_action', run_action)
+
+    async def press():
+        out = await cardanswer._held_work(manager, manager.store.get_request(req.id), cardanswer.CODE_PROOF)
+        await asyncio.sleep(0)
+        return out
+    assert asyncio.run(press())['ok']
+    child = next(r for r in manager.store.recent_requests() if (r.status or {}).get('proof_capture'))
+    assert ran == [child.id] and child.state == 'approved'
+    assert child.status['action_parent_id'] == req.id and str(folder) in child.prompt
+    dirs = workactions.read_dirs(child)
+    assert dirs == [os.path.realpath(str(folder))]
+    assert permhook.reads_own_output('Read', {'file_path': str(folder / 'panel.png')}, dirs)
+    assert permhook.reads_own_output('Glob', {'path': str(folder), 'pattern': '*.png'}, dirs)
+    assert not permhook.reads_own_output('Read', {'file_path': str(tmp_path / 'other.txt')}, dirs)
+    assert not permhook.reads_own_output('Glob', {'path': str(tmp_path), 'pattern': '*'}, dirs)
+    # No other run is widened, and a folder outside the proof folders is never granted.
+    assert workactions.read_dirs(manager.store.get_request(req.id)) == []
+    assert workactions.read_dirs(SimpleNamespace(status={'proof_capture': True, 'action_parent_id': 1,
+                                                         'proof_dir': str(tmp_path)})) == []
+
+
+def test_a_conflicting_pr_is_brought_up_to_date_before_its_card(manager, monkeypatch, fake_github):
+    async def gh(args, timeout=60.0):
+        fake_github.append(args)
+        if args[:2] == ['pr', 'view'] and 'mergeable,mergeStateStatus' in args:
+            return 0, json.dumps({'mergeable': 'CONFLICTING', 'mergeStateStatus': 'DIRTY'})
+        return 0, '{}'
+    monkeypatch.setattr(codework, '_gh', gh)
+    launched = []
+    monkeypatch.setattr(codework, 'launch', lambda m, rid, slug, change, **kw: launched.append(kw))
+    from inkbox_claude.gate import agentmux
+    monkeypatch.setattr(agentmux, 'reserve', lambda *a: 'code-2')
+    req, _ = _ready(manager, monkeypatch, {'nonvisual': 'Backend only; no visible surface.'}, text='Fix the members API')
+    assert not manager.send_to_approver.called                       # no merge card that cannot work
+    assert launched and launched[0]['note'] == codework.UPDATE_NOTE and launched[0]['branch'] == 'blatbot-dev-1'
+    assert req.status[codework.BEFORE_CARD_KEY]['pr'] == PR and 'confirm' not in req.status
+    # The update session ends and the pull request still conflicts: the card says so and offers the update.
+    asyncio.run(codework.run_change(manager, req.id, 'club-org/tail-web', 'Fix the members API', branch='blatbot-dev-1'))
+    fresh = manager.store.get_request(req.id)
+    assert fresh.state == 'pending' and codework.BEFORE_CARD_KEY not in fresh.status
+    _, text, buttons = _card(manager, fresh)
+    assert 'Conflicts with the default branch' in telegram_visible(text)
+    labels = [b['text'] for b in buttons]
+    assert labels[0] == 'Update and merge' and 'Merge' not in labels and 'Skip' in labels
+    assert codework.can_update(fresh)
+
+
+def test_the_session_record_says_ready_until_the_merge_happens(manager, monkeypatch, tmp_path, fake_github):
+    from inkbox_claude.gate import agentmux
+    result = devwork.DevResult(True, pr_url=PR, summary='adding the donors panel', opened=True)
+    assert 'Merged' not in result.line() and 'Ready to merge' in result.line()
+    assert devwork.DevResult(True, pr_url=PR, summary='x').line().startswith('Merged')   # the dev command merges
+    agentmux._save({'name': 'code-7', 'state': 'finished', 'result': result.line()})
+    req = group_request(manager)
+    manager.store.set_state(req.id, 'pending', status={'code': {'tmux': 'code-7', 'summary': 'adding the donors panel'}})
+    out = asyncio.run(codework.perform_merge(manager, manager.store.get_request(req.id),
+                                             {'repo': 'club-org/tail-web', 'pr': PR}))
+    assert out['ok']
+    assert agentmux.load('code-7')['result'] == f'Merged: {PR} adding the donors panel'
 
 
 # -- a change that did not reach a PR: named by its request, with Try again ---------------------------------
@@ -574,3 +711,23 @@ def test_work_kept_from_a_session_that_ended_early_is_named_and_try_again_starts
         await codework._tasks[req.id]
     asyncio.run(again())
     assert calls[1]['kept'] == 'blatbot/dev-r9' and not calls[1].get('branch')
+
+
+def test_the_capture_proof_press_is_an_answer_event_and_nothing_more(manager, monkeypatch):
+    from inkbox_claude.gate import followbuttons
+    req, _ = _ready(manager, monkeypatch, {})
+    _Telegram(monkeypatch)
+    manager.approver_telegram_id = OWNER_TG
+    row = manager.store.add_outbox('owner', f'tg:{OWNER_TG}', 'telegram', 'card',
+                                   {'telegram_buttons': [[{'text': 'Capture proof',
+                                                           'callback_data': f'code:{req.id}:proof'}]]}, 'approval')
+    manager.store.set_outbox_state(row, 'sent', provider_message_id=f'tg:{OWNER_TG}:77')
+    answered = []
+
+    async def answer(m, r, tap, choice, **kw):
+        answered.append((r.id, choice))
+        return True
+    monkeypatch.setattr(followbuttons, '_answered', answer)
+    asyncio.run(followbuttons.tap(manager, _tap(f'code:{req.id}:proof', 77)))
+    assert answered == [(req.id, 'code_proof')]
+    assert not [r for r in manager.store.recent_requests() if (r.status or {}).get('proof_capture')]

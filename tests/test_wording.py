@@ -102,7 +102,7 @@ def test_unrecognized_error_is_generic():
 def test_failure_message_shape_has_no_raw_text():
     status = {"ok": False, "error": BUFFER_ERROR, "final_status": "", "tool_calls": []}
     msg = wording.failure_message("pull the Q3 numbers", status)
-    assert msg == "Pull the Q3 numbers didn't go through — input too large."
+    assert msg == "Pull the Q3 numbers didn't go through: input too large."
     assert "Traceback" not in msg and "JSON" not in msg and "Exception" not in msg
     assert "bytes" not in msg and "scope" not in msg
     assert not any(c in msg for c in "*_`#")

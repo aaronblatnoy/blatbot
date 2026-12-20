@@ -108,7 +108,8 @@ LIMIT_RUN, LIMIT_DROP = "limit_run", "limit_drop"
 LIMIT_RELEASE, LIMIT_DROP_ALL = "limit_release", "limit_drop_all"
 AGENT_MODEL, CODE_RETRY = "agent_model", "code_retry"
 CODE_UPDATE, CODE_SKIP = "code_update", "code_skip"
-HELD_WORK = (LIMIT_RUN, LIMIT_DROP, AGENT_MODEL, CODE_RETRY, CODE_UPDATE, CODE_SKIP)
+CODE_PROOF = "code_proof"       # Capture proof on a merge card whose proof is missing (codework.capture_proof)
+HELD_WORK = (LIMIT_RUN, LIMIT_DROP, AGENT_MODEL, CODE_RETRY, CODE_UPDATE, CODE_SKIP, CODE_PROOF)
 NOTICE = 0                      # the request id of an answer that is about every held request, not one
 NOTHING_GOES_OUT = ("no", LIMIT_DROP, LIMIT_DROP_ALL, CODE_SKIP)   # taken even when late: nothing goes out
 
@@ -639,6 +640,9 @@ async def _held_work(manager: Any, req: Any, choice: str) -> Dict[str, Any]:
     elif choice == CODE_SKIP:
         from . import codework
         done = bool(codework.skip_update(manager, req))
+    elif choice == CODE_PROOF:
+        from . import codework
+        done = bool(codework.capture_proof(manager, req))
     else:
         from . import codework
         done = bool(codework.retry(manager, req))

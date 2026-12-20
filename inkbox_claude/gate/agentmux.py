@@ -276,6 +276,9 @@ def _script(meta: Dict[str, Any], env: Dict[str, str], model: str) -> str:
             "--mcp-config", str(folder / "mcp.json"), "--strict-mcp-config"]
     if model:
         argv += ["--model", model]
+    if meta.get("proof_dir"):
+        # The one folder outside its worktree the session writes to: its proof (devwork.proof_dir).
+        argv += ["--add-dir", str(meta["proof_dir"])]
     return ("#!/bin/sh\n"
             f"# {meta['name']}: {meta.get('title', '')[:120]!r}\n"
             f"cd {shlex.quote(meta['cwd'])} || exit 1\n"
@@ -715,6 +718,18 @@ async def finish(meta: Dict[str, Any], result: str) -> None:
     logger.info("[agentmux] %s finished: %s", meta["name"], meta.get("result", ""))
 
 
+def note_result(name: str, result: str) -> bool:
+    """What became of a finished session's work since it ended (its pull request merged after his yes): the record
+    line says what is true now. False when there is no such session."""
+    meta = load(name) if name else None
+    if not meta:
+        return False
+    meta["result"] = " ".join(str(result or "").split())[:300]
+    _save(meta)
+    logger.info("[agentmux] %s now: %s", name, meta["result"])
+    return True
+
+
 def kill(name: str) -> None:
     """Remove one of our sessions (only one marked as ours)."""
     mark = live_sessions().get(name)
@@ -735,6 +750,8 @@ def _forget_folder(meta: Dict[str, Any]) -> None:
         except (OSError, subprocess.SubprocessError):
             pass
     shutil.rmtree(_folder(meta["name"]), ignore_errors=True)
+    if meta.get("proof_dir"):
+        shutil.rmtree(str(meta["proof_dir"]), ignore_errors=True)    # its proof goes with it (devwork.proof_dir)
 
 
 def sweep(now: Optional[float] = None, timeout: Optional[float] = None) -> List[str]:

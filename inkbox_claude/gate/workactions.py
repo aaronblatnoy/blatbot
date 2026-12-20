@@ -108,11 +108,20 @@ async def unconfirmed_agent(args: dict, *a: Any, **kw: Any) -> str:
 
 def read_dirs(req: Any) -> list[str]:
     """Exact files only; naming one output never grants access to its siblings."""
-    p = (getattr(req, "status", None) or {}).get("prepare") or {}
+    status = getattr(req, "status", None) or {}
+    p = status.get("prepare") or {}
     files = list(p.get("download_files") or [])
     work = p.get("work") or {}
     if work.get("state") == "done":
         files += work.get("files") or []
+    if status.get("proof_capture") and status.get("action_parent_id") and status.get("proof_dir"):
+        # A capture of a build's missing proof (codework.capture_proof) reads the coding session's own proof
+        # folder and what is in it, and nothing wider: that one folder, set by code when the capture was started.
+        from . import devwork
+        folder = os.path.realpath(str(status["proof_dir"]))
+        root = os.path.realpath(str(devwork.base_dir() / "proof"))
+        if folder.startswith(root + os.sep) and os.path.isdir(folder):
+            files.append(folder)
     return files
 
 

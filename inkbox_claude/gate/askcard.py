@@ -434,6 +434,7 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
             fields.append(summary)
         if args.get("deploy"):
             fields.append("then deploy")
+        fields += merge_lines(req)
         return {"kind": "merge", "who": who, "fields": fields, "content": url}
     if tool == "mcp__host__start_agent":
         brief = str(args.get("brief") or "").strip()
@@ -3111,7 +3112,59 @@ def _render_card(text: str, rid: int, where: str, *, edit: bool = True, always: 
     markup = option_rows(rid, options) + buttons(rid, always, more=more_label(shown) if opens else "",
                                                  decide=True, verb=action_verb(req, shown, held=held), edit=edit,
                                                  draft=offers_draft(req), no=no, person=_person_access(req))
+    markup = merge_buttons(req, rid, markup)
     return shown, (markup or None), more, follow
+
+
+def merge_lines(req: Any) -> List[str]:
+    """The plain lines a merge card carries about what stands in its way: that its branch conflicts with the default
+    branch, and what proof is missing and why (proof.card_line). Each leads to its button (merge_buttons)."""
+    if req is None:
+        return []
+    from . import failedwrite, proof
+    status = getattr(req, "status", None) or {}
+    out = []
+    if status.get(failedwrite.CONFLICT):
+        out.append("Conflicts with the default branch: it cannot merge until the branch is brought up to date.")
+    try:
+        line = proof.card_line(req)
+    except Exception:  # noqa: BLE001 - a card is never held back for its proof line
+        line = ""
+    if line:
+        out.append(line)
+    return out
+
+
+def merge_buttons(req: Any, rid: int, markup: list) -> list:
+    """A merge card's buttons by what its request says: Update and merge in place of Merge when its branch
+    conflicts (codework.update_and_merge), and Capture proof right after it when its proof is missing
+    (codework.capture_proof). Everything else on the card as it was."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    from . import codework, failedwrite, proof
+    if (status.get("confirm") or {}).get("tool") != codework.MERGE_TOOL or getattr(req, "state", "") != "pending":
+        return markup
+    yes = f"ask:{int(rid)}:yes"
+    out = [list(r) for r in markup or []]
+    if status.get(failedwrite.CONFLICT):
+        for row in out:
+            for i, b in enumerate(row):
+                if b.get("callback_data") == yes:
+                    row[i] = {"text": failedwrite.UPDATE_LABEL, "callback_data": codework.UPDATE_DATA.format(int(rid))}
+        yes = codework.UPDATE_DATA.format(int(rid))
+    try:
+        wanted = bool(proof.missing(req)) and not status.get(codework.CAPTURING_KEY)
+    except Exception:  # noqa: BLE001
+        wanted = False
+    if wanted:
+        button = {"text": codework.PROOF_LABEL, "callback_data": codework.PROOF_DATA.format(int(rid))}
+        for row in out:
+            at = next((i for i, b in enumerate(row) if b.get("callback_data") == yes), None)
+            if at is not None:
+                row.insert(at + 1, button)
+                break
+        else:
+            out.insert(0, [button])
+    return out
 
 
 def _person_access(req: Any) -> bool:
