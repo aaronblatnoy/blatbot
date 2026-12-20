@@ -15,7 +15,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ..gate import cleantext, workstreams as ws_store
-from ..gate.store import TASK_WAITING_OWNER
+from ..gate.store import TASK_STARTED_FROM_SQL as STARTED_FROM_SQL, TASK_WAITING_OWNER
 
 THREAD_CAP = 600
 _OPEN_TASK = ("open", TASK_WAITING_OWNER, "running")
@@ -137,16 +137,20 @@ def waiting_text(request: Dict[str, Any], task_waiting_on: str = "") -> str:
     return "" if summary == "[withheld]" else summary
 
 
-def thread(store: Any, name: str) -> Optional[Dict[str, Any]]:
+
+
+def thread(store: Any, name: str, started_from: str = "") -> Optional[Dict[str, Any]]:
     """One workstream's thread: its sessions, and every message in and out, ask and answer of
-    those sessions in time order, each with the name of the chat it came through."""
+    those sessions in time order, each with the name of the chat it came through. With started_from
+    (e.g. "console"), only the sessions whose first request came in there."""
     ws = ws_store.by_name(store, name)
     if not ws:
         return None
     from . import api
     label = api._chat_labeler(store)
-    tasks = _rows(store, "SELECT id, title, summary, display_title, state, updated_at, created_at FROM tasks WHERE workstream_id = ? "
-                         "ORDER BY updated_at DESC", (int(ws["id"]),))
+    only = f" AND {STARTED_FROM_SQL}" if started_from else ""
+    tasks = _rows(store, "SELECT id, title, summary, display_title, state, updated_at, created_at FROM tasks WHERE workstream_id = ?"
+                         f"{only} ORDER BY updated_at DESC", (int(ws["id"]),) + ((started_from,) if started_from else ()))
     store.fill_display_titles(tasks)
     ids = [int(t["id"]) for t in tasks]
     waiting = _waiting_by_task(store, ids)

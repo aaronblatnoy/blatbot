@@ -1155,9 +1155,11 @@ def _task_runs(requests_: List[Request]) -> List[Dict[str, Any]]:
              "outcome": run_outcome(r)} for r in requests_]
 
 
-def tasks(store: Store) -> List[Dict[str, Any]]:
+def tasks(store: Store, started_from: str = "") -> List[Dict[str, Any]]:
+    """The console's sessions. With started_from (e.g. "console"), only tasks whose first request came in there."""
     from ..gate import deps as _deps
-    rows = [dict(row) for row in store.recent_tasks(limit=50) if row]
+    source = store.tasks_started_from(started_from, limit=50) if started_from else store.recent_tasks(limit=50)
+    rows = [dict(row) for row in source if row]
     store.fill_display_titles(rows)
     by_task = store.console_task_requests([row.get("id") for row in rows])
     for row in rows:
