@@ -249,6 +249,6 @@ def test_a_held_message_is_marked_in_the_inbox_view(tmp_path):
 
 def test_a_derived_session_name_never_carries_profanity():
     from inkbox_claude.gate import cleantext
-    assert cleantext.clean_title("Nigga i don't read this technical shit @xy_blatbot") == ""
+    assert cleantext.clean_title("Bro i don't read this technical shit @xy_blatbot") == ""
     assert cleantext.clean_title("fuck bro blatbot youre selling") == ""
     assert cleantext.clean_title("Push the prospecting email batch live") == "Push the prospecting email batch live"

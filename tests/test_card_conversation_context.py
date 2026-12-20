@@ -524,7 +524,7 @@ def test_words_that_only_point_back_are_not_demanded(said):
 # the exchange is the piece of work the card is about, not the last six messages of the chat
 # ---------------------------------------------------------------------------------------------
 
-INVITE_SAYS = 'You said to invite Ben Shar and find Philip\'s email from the roster for the invite on the 19th.'
+INVITE_SAYS = 'You said to invite Ben Hale and find Felix\'s email from the roster for the invite on the 19th.'
 
 
 def invite_chat(m):
@@ -535,11 +535,11 @@ def invite_chat(m):
     say(m, 'owner', 'outbound', 'Which message of mine - the one about the tab, the one about the site, or something '
         'else?', T0 - 1190, task=None)                               # on no task: the record cannot place it
     invite = m.store.create_task('Calendar invite for the 19th', [])['id']
-    first = say(m, 'owner', 'inbound', 'Send a calendar invite to Ben and Philip for the 19th', T0 - 60, task=None)
-    ask_req(m, 'Send a calendar invite to Ben and Philip for the 19th', task=invite, inbound_id=first, at=T0 - 58)
-    say(m, 'owner', 'outbound', 'What time on the 19th, and which Ben and Philip (their emails)?', T0 - 50,
+    first = say(m, 'owner', 'inbound', 'Send a calendar invite to Ben and Felix for the 19th', T0 - 60, task=None)
+    ask_req(m, 'Send a calendar invite to Ben and Felix for the 19th', task=invite, inbound_id=first, at=T0 - 58)
+    say(m, 'owner', 'outbound', 'What time on the 19th, and which Ben and Felix (their emails)?', T0 - 50,
         task=None, reply_to=first)
-    answer = "Ben Shar. Find Philip's email from the roster"
+    answer = "Ben Hale. Find Felix's email from the roster"
     mid = say(m, 'owner', 'inbound', answer, T0, task=invite)
     return ask_req(m, answer, task=invite, inbound_id=mid)
 
@@ -552,12 +552,12 @@ def test_the_exchange_holds_only_the_piece_of_work_the_card_is_about(tmp_path, m
     rest, more, _ = sent_card(sent)
     lines = [ln for ln in more.split('\n') if re.match(rf'(↩ )?(You|{bot()}): ', ln)]
     assert [re.sub(r' · .*$', '', ln) for ln in lines] == [
-        'You: Send a calendar invite to Ben and Philip for the 19th',
-        f'{bot()}: What time on the 19th, and which Ben and Philip (their emails)?',
-        "↩ You: Ben Shar. Find Philip's email from the roster"], more
+        'You: Send a calendar invite to Ben and Felix for the 19th',
+        f'{bot()}: What time on the 19th, and which Ben and Felix (their emails)?',
+        "↩ You: Ben Hale. Find Felix's email from the roster"], more
     for other in ('that you had just sent', 'Got it, adding that.', 'the one about the tab'):
         assert other not in more and other not in calls[0][1]          # nor in what the sentence is written from
-    assert 'Send a calendar invite to Ben and Philip' in calls[0][1]
+    assert 'Send a calendar invite to Ben and Felix' in calls[0][1]
     assert rest.rpartition('\n\n')[2].startswith('↩ ' + INVITE_SAYS.rstrip('.'))
 
 

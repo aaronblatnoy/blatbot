@@ -255,10 +255,10 @@ def test_thread_view_names_days_not_times_and_never_clips():
 def test_no_internal_id_reaches_robin():
     from inkbox_claude.gate import ownertext
     said = ("Draft a reply from my Messages to Maple and Cedar Podcast (chat Maple and Cedar Podcast, chat id "
-            "5e1c942bcec54d9bbb16bd10ffcfd9b3). They want: who records.")
+            "5e1c942b0aaa4bbb8ccc0ddd1eee2fff). They want: who records.")
     out = ownertext.strip_ids(said)
     assert "5e1c942b" not in out and "chat id" not in out and out.startswith("Draft a reply")
-    for raw, gone in (("conversation_id=90321a75-f1ef-4740-b180-48d0e4aa9e2b done", "90321a75"),
+    for raw, gone in (("conversation_id=90321a75-aaaa-4aaa-8aaa-aaaaaaaa0007 done", "90321a75"),
                       ("the group -1001234567890 said hi", "-100"),
                       ("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 here", "9f86d0"),
                       ("message id 6184 was sent", "6184")):

@@ -112,7 +112,7 @@ def test_a_goals_choices_are_kept_whole(tmp_path, monkeypatch):
     ('Fixed — #12.', 'Fixed.'),
     ('#12 - tidy the board', 'tidy the board'),
     ('Ship #12 #13 now.', 'Ship #12 #13 now.'),
-    ('chat id 5e1c942bcec54d9bbb16bd10ffcfd9b3 said hello', 'said hello'),
+    ('chat id 5e1c942b0aaa4bbb8ccc0ddd1eee2fff said hello', 'said hello'),
 ])
 def test_an_id_taken_out_leaves_the_sentence_as_a_person_would_write_it(said, reads):
     out = ownertext.strip_ids(said)

@@ -314,10 +314,10 @@ async def test_a_notice_delivered_on_one_chat_is_not_repeated_on_the_other(tmp_p
 @pytest.mark.asyncio
 async def test_a_telegram_notice_is_in_the_record_the_next_turn_reads(tmp_path, monkeypatch):
     m, channel = build(tmp_path, monkeypatch)
-    await m.send_to_approver("Rob replied about the CRM export.", kind="proactive")
+    await m.send_to_approver("Reed replied about the CRM export.", kind="proactive")
     hist = m.store.history(OWNER_THREAD)
     assert [(h["kind"], h["mode"], h["text"]) for h in hist] == [
-        ("outbound", "telegram", "Rob replied about the CRM export.")]
+        ("outbound", "telegram", "Reed replied about the CRM export.")]
     assert m.store.history(TG) == []
     # His iMessage turn reads that record (session.record_id), so the notice is in its view.
     s = m.get("robin")

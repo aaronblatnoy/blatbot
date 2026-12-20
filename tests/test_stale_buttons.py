@@ -355,13 +355,13 @@ def pending(m, text):
 def which_message(m, one, two, mid="19"):
     put(m, "Yes to which?", {"telegram_buttons": [
         [{"text": "Donors tab", "callback_data": f"which:{one.id}:yes"}],
-        [{"text": "Doug note", "callback_data": f"which:{two.id}:yes"}]]}, mid=mid)
+        [{"text": "Dale note", "callback_data": f"which:{two.id}:yes"}]]}, mid=mid)
 
 
 def test_a_chosen_option_takes_the_whole_question_off(tmp_path, monkeypatch):
     m, _ = owner_manager(tmp_path)
     tg = Telegram(monkeypatch)
-    one, two = pending(m, "Donors tab"), pending(m, "Doug note")
+    one, two = pending(m, "Donors tab"), pending(m, "Dale note")
     which_message(m, one, two)
     decide = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(m, "decide_request", decide)
@@ -374,7 +374,7 @@ def test_a_chosen_option_takes_the_whole_question_off(tmp_path, monkeypatch):
 def test_a_typed_name_takes_the_question_off(tmp_path, monkeypatch):
     m, _ = owner_manager(tmp_path)
     tg = Telegram(monkeypatch)
-    one, two = pending(m, "Donors tab"), pending(m, "Doug note")
+    one, two = pending(m, "Donors tab"), pending(m, "Dale note")
     which_message(m, one, two)
     decide = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr(m, "decide_request", decide)
@@ -388,7 +388,7 @@ def test_a_typed_name_takes_the_question_off(tmp_path, monkeypatch):
 def test_an_option_that_was_decided_another_way_goes_alone(tmp_path, monkeypatch):
     m, _ = owner_manager(tmp_path)
     tg = Telegram(monkeypatch)
-    one, two = pending(m, "Donors tab"), pending(m, "Doug note")
+    one, two = pending(m, "Donors tab"), pending(m, "Dale note")
     which_message(m, one, two)
     m.store.set_state(two.id, "done")              # decided by "#N yes" or an ask card meanwhile
     decide = AsyncMock(return_value={"ok": True})
@@ -403,7 +403,7 @@ def test_an_option_that_was_decided_another_way_goes_alone(tmp_path, monkeypatch
 def test_a_newer_which_question_replaces_the_older(tmp_path, monkeypatch):
     m, _ = owner_manager(tmp_path)
     tg = Telegram(monkeypatch)
-    one, two = pending(m, "Donors tab"), pending(m, "Doug note")
+    one, two = pending(m, "Donors tab"), pending(m, "Dale note")
     which_message(m, one, two)
     m._which_choice = {"decision": "yes", "ids": [one.id, two.id], "at": time.time(), "chat": "tg:42", "schedules": []}
     session = GateSession("tg:42", m)

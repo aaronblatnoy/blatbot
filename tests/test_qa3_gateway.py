@@ -17,19 +17,19 @@ from inkbox_claude.gate.store import Store
 
 def test_a_tool_result_is_one_plain_sentence():
     raw = ("Respond to the invite -> WRITES PERFORMED: manage_event({\"action\": \"rsvp\", \"response\": \"accepted\"})\n"
-           "- manage_event:\nSuccessfully updated RSVP for 'HVC: Startup Bootcamp IV' (ID: vfq4qerj8gndu8pvkr38ka8nmk) "
+           "- manage_event:\nSuccessfully updated RSVP for 'HVC: Startup Bootcamp IV' (ID: abc4defghij8klmno9pqrs0tuv) "
            "to 'accepted' for someone@example.edu.\nSTATUS: OK")
     assert c.clean_text(raw) == "Respond to the invite -> Accepted HVC: Startup Bootcamp IV."
     assert c.plain_write_result(raw).endswith("Accepted HVC: Startup Bootcamp IV.")
-    bare = "Successfully updated RSVP for 'HVC: Startup Bootcamp IV' (ID: vfq4qerj8gndu8pvkr38ka8nmk) to 'accepted' for someone@example.edu."
+    bare = "Successfully updated RSVP for 'HVC: Startup Bootcamp IV' (ID: abc4defghij8klmno9pqrs0tuv) to 'accepted' for someone@example.edu."
     assert c.clean_text(bare) == "Accepted HVC: Startup Bootcamp IV."
-    assert "vfq4" not in c.clean_text("Created the event (ID: vfq4qerj8gndu8pvkr38ka8nmk) id=abc123def and token 9f3k2j8x7q1m4n5b6v7c8z")
+    assert "abc4" not in c.clean_text("Created the event (ID: abc4defghij8klmno9pqrs0tuv) id=abc123def and token 9f3k2j8x7q1m4n5b6v7c8z")
 
 
 def test_the_run_result_of_a_confirmed_call_is_stored_plain():
     from inkbox_claude.gate.manager import _clean_result
     raw = ("WRITES PERFORMED: manage_event({\"action\": \"rsvp\"})\n- manage_event:\nSuccessfully updated RSVP for "
-           "'HVC: Startup Bootcamp IV' (ID: vfq4qerj8gndu8pvkr38ka8nmk) to 'accepted' for a@b.example.edu.\nSTATUS: OK")
+           "'HVC: Startup Bootcamp IV' (ID: abc4defghij8klmno9pqrs0tuv) to 'accepted' for a@b.example.edu.\nSTATUS: OK")
     assert _clean_result(raw) == "Accepted HVC: Startup Bootcamp IV."
 
 
@@ -49,11 +49,11 @@ def test_raw_failure_shapes_become_plain_sentences():
 
 def test_an_attachment_line_is_a_photo_handle_never_a_file_name():
     raw = ("@blatbot, where is this?\n[Attachments received — saved locally. Use the Read tool to view images/files:]\n"
-           "- /home/user/.inkbox-claude/media/whatsapp-75c23f08-0cdb-46ce-8210-3d77d3b8fe95-0.jpg (image/jpeg)\n"
+           "- /home/user/.inkbox-claude/media/whatsapp-75c20000-aaaa-4aaa-8aaa-aaaaaaaa0004-0.jpg (image/jpeg)\n"
            "- /home/user/.inkbox-claude/media/notes.pdf (application/pdf)\n")
     out = c.clean_text(raw)
     assert "whatsapp" not in out and "image/jpeg" not in out and ".jpg" not in out and "notes.pdf" not in out
-    ref = c.photo_ref("/home/user/.inkbox-claude/media/whatsapp-75c23f08-0cdb-46ce-8210-3d77d3b8fe95-0.jpg")
+    ref = c.photo_ref("/home/user/.inkbox-claude/media/whatsapp-75c20000-aaaa-4aaa-8aaa-aaaaaaaa0004-0.jpg")
     assert f"[photo {ref}]" in out and "[attachment]" in out
     # a second pass over the same text keeps the handle (the response middleware runs the cleaner again)
     assert c.clean_text(out, ids=True) == out

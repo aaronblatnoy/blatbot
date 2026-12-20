@@ -125,18 +125,18 @@ def test_email_trigger_shows_its_source_line_and_subject(manager):
     req, _ = make_request(manager)
     status = dict(req.status)
     status['prepare'] = {**status['prepare'], 'email': {
-        'key': status['prepare']['item']['key'], 'from': 'Rob Lane <rob@example.org>',
+        'key': status['prepare']['item']['key'], 'from': 'Reed Lane <reed@example.org>',
         'when': '2026-12-08T17:24:00+00:00', 'subject': 'Thursday deck', 'body': 'Can you send the deck tonight?'}}
     manager.store.set_state(req.id, 'pending', status=status)
     req = manager.store.get_request(req.id)
     card = _card(manager, req, 'mcp__example-mail__send_email',
-                 {'to': ['rob@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Rob,\n\nHere it is.'})
+                 {'to': ['reed@example.org'], 'subject': 'Re: Thursday deck', 'body': 'Hi Reed,\n\nHere it is.'})
     rest, _ = askcard.deliverable(card, req.id, 'telegram')
     shown = telegram.visible(rest)
-    assert shown.startswith('Reply to Rob Lane\n\nRe: Thursday deck\n\nHi Rob,\n\nHere it is.')
-    assert '↩ Rob Lane: Can you send the deck tonight?' in shown
+    assert shown.startswith('Reply to Reed Lane\n\nRe: Thursday deck\n\nHi Reed,\n\nHere it is.')
+    assert '↩ Reed Lane: Can you send the deck tonight?' in shown
     assert '…' not in shown
-    assert '↩ Rob Lane: Can you send the deck tonight?' in telegram.visible(askcard.full_text(card))
+    assert '↩ Reed Lane: Can you send the deck tonight?' in telegram.visible(askcard.full_text(card))
     assert 'from your' not in shown and 'same thread' not in shown and 'Why' not in shown
 
 

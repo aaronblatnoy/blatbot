@@ -16,7 +16,7 @@ from inkbox_claude.gate import ccsend, hosttools, macfiles
 def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
     (h / "Desktop").mkdir(parents=True)
-    (h / "Desktop" / "notes.md").write_text("Pick up the deck from Cole.\nCall Doug about RBC.")
+    (h / "Desktop" / "notes.md").write_text("Pick up the deck from Cole.\nCall Dale about the lease.")
     (h / "Downloads").mkdir()
     (h / "Downloads" / "fax_patient_intake.pdf").write_text("x")
     (h / "Downloads" / "Q3 plan.txt").write_text("plan")
@@ -34,7 +34,7 @@ def home(tmp_path, monkeypatch):
 
 def test_read_list_and_find_work_inside_home(home):
     out = macfiles.handle({"op": "read", "args": {"path": "~/Desktop/notes.md"}})
-    assert out["ok"] and "Call Doug about RBC." in out["text"] and out["text"].startswith("~/Desktop/notes.md")
+    assert out["ok"] and "Call Dale about the lease." in out["text"] and out["text"].startswith("~/Desktop/notes.md")
     listed = macfiles.handle({"op": "list", "args": {"path": "~/Downloads"}})
     assert listed["ok"] and "Q3 plan.txt" in listed["text"]
     assert "fax_patient_intake" not in listed["text"] and "1 item(s) not listed" in listed["text"]

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from inkbox_claude.gate import permhook
 from inkbox_claude.gate.scopes import tools_for
 
-SESSION = "591a37c7-d388-47c2-8dbc-00f1b5640ca3"
+SESSION = "591a0000-aaaa-4aaa-8aaa-aaaaaaaa0006"
 
 
 def _decide(name, args, scopes, hook_input):

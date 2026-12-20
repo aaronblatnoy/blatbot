@@ -265,14 +265,14 @@ def test_a_run_that_outran_the_live_budget_reads_still_working_not_could_not_fin
 
 
 def test_a_stop_names_what_already_went_out_never_a_chat_id():
-    line = gm.wording.stopped_line(843, ["iMessage to 8a931c27-94bb-485e-8e8a-6b4fa08f32f6"])
+    line = gm.wording.stopped_line(843, ["iMessage to 8a930000-aaaa-4aaa-8aaa-aaaaaaaa0002"])
     assert line == "Stopped. Already sent before the stop: iMessage to someone."
 
 
 def test_a_session_made_after_a_restart_starts_on_the_threads_own_channel(tmp_path):
     # After a restart, a group's notice still goes out on the group's own channel (2026-12-07).
     m, _ = make_manager(tmp_path)
-    meta = {"conversation_id": "1090be7c-dd97-4044-baf9-a6038443c874", "conversation_kind": "group"}
+    meta = {"conversation_id": "10900000-aaaa-4aaa-8aaa-aaaaaaaa0003", "conversation_kind": "group"}
     m.store.set_thread("whatsapp:group-9", "idle", "whatsapp", meta)
     fresh = m.get("whatsapp:group-9")
     assert fresh.mode == "whatsapp" and fresh.reply_meta["conversation_kind"] == "group"

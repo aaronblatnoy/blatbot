@@ -35,14 +35,14 @@ Zoom: https://us05web.zoom.us/j/1?pwd=x
 MAIL = """Found 2 messages matching 'in:inbox':
 
 \U0001f4e7 MESSAGES:
-  1. Message ID: 1a23bee0dd3b55d4
+  1. Message ID: 1a23000000000001
      Subject: Re: Student interested in Acme Law's work
      From: Sam Lee <sam@example.com>
      Date: Thu, 3 Dec 2026 07:42:53 -0500
      Labels: UNREAD, IMPORTANT, CATEGORY_PERSONAL, INBOX
-     Thread ID: 1a22cbf73a467672
+     Thread ID: 1a22000000000002
 
-  2. Message ID: 1a239b29880eb6b6
+  2. Message ID: 1a23000000000003
      Subject: Office hours moved
      From: Prof X <x@marlow.example.edu>
      Date: Wed, 2 Dec 2026 21:18:42 -0500

@@ -2439,9 +2439,9 @@ def test_voice_result_is_phrased_for_speech_not_raw(tmp_path):
     }
     m.router.next = RouterOutput(reply=None, task="new", task_title="Tomorrow's chats",
                                  request=RouterRequest(prompt="List tomorrow", scopes=["marlow_calendar"], summary="Tomorrow's chats"))
-    m.router.next_note = RouterOutput(reply="Two chats tomorrow: Owen at five and Philip at six.", request=None)
+    m.router.next_note = RouterOutput(reply="Two chats tomorrow: Owen at five and Felix at six.", request=None)
     out = asyncio.run(m.get("p1").voice_consult("what chats do I have tomorrow", voice_meta()))
-    assert out == "Two chats tomorrow: Owen at five and Philip at six."
+    assert out == "Two chats tomorrow: Owen at five and Felix at six."
     assert "Done via Jev agent" not in out
     spoken = [r for r in m.store.history(OWNER_THREAD, limit=20) if r["kind"] == "outbound" and r["mode"] == "voice"]
     assert spoken and spoken[-1]["text"] == out

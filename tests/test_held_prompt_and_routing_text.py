@@ -14,13 +14,13 @@ from inkbox_claude.gate.manager import HANDOFF_LINE
 
 from test_gate import make_manager
 
-GROUP = "whatsapp:3c5b6491-8adc-4f8c-9757-c883a32b09dc"
+GROUP = "whatsapp:3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"
 GROUP_META = {"conversation_kind": "group", "group_title": "Presidents of Lakeside & Entourage",
-              "conversation_id": "3c5b6491-8adc-4f8c-9757-c883a32b09dc"}
+              "conversation_id": "3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"}
 MARKED = (
-    "[inkbox:group_whatsapp conversation_id=3c5b6491-8adc-4f8c-9757-c883a32b09dc from=+14075550101 "
+    "[inkbox:group_whatsapp conversation_id=3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001 from=+14075550101 "
     "group='Presidents of Lakeside & Entourage' participants=+12015550102,+14075550101 "
-    "reply_mode=conversation_id | contact_id=8a931c27-94bb-485e-8e8a-6b4fa08f32f6 contact_phones=['+14075550101']]\n"
+    "reply_mode=conversation_id | contact_id=8a930000-aaaa-4aaa-8aaa-aaaaaaaa0002 contact_phones=['+14075550101']]\n"
     "Group WhatsApp response policy: you receive every message in this group so you can track context.\n"
     "Reply only when the latest message clearly addresses this Inkbox agent, asks it to act, or a visible "
     "answer would be expected from the agent.\n"
@@ -76,7 +76,7 @@ def test_a_long_held_message_is_whole_on_imessage(tmp_path):
 
 def test_recipient_without_a_name_never_shows_a_uuid(tmp_path):
     m, _ = make_manager(tmp_path)
-    assert m._recipient_label(GROUP, {"conversation_id": "3c5b6491-8adc-4f8c-9757-c883a32b09dc"}) == "someone"
+    assert m._recipient_label(GROUP, {"conversation_id": "3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"}) == "someone"
     assert m._recipient_label("whatsapp:+14075550199", {"to": "+14075550199"}) == "+14075550199"
     assert m._recipient_label("x", {"contact": {"name": "Bruno Fairley"}}) == "Bruno Fairley"
 

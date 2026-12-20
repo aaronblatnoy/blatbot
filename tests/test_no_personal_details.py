@@ -5,7 +5,9 @@ example.edu and the .example, .test, .invalid and .localhost names are not real)
 555 range on a line about phones, a private or tailnet IP address, or a home folder path with a real-looking
 user name; and, when a private term list exists on this machine (BLATBOT_PERSONAL_TERMS, default
 ~/.config/blatbot/personal-terms.txt: one regular expression per line), a line that matches any of its terms.
-A failure names the file, the line number and the kind, never what matched.
+A key or token in a real provider's shape fails unless it says it is made up (FAKE, TESTONLY, a run of the
+alphabet), and so does a machine name on a private network (a tailnet name). File and folder names are held
+to the same rules as lines. A failure names the file, the line number and the kind, never what matched.
 
 A third-party line that only looks like one of these (a hash in the lock file, a path in an upstream README,
 an action version in CI) is listed in personal_details_allowlist.txt by file, kind and a hash of the line.
@@ -31,6 +33,13 @@ PHONE = re.compile(r"(?<![\d.])(?:\+?1[ .-]?)?\(?([2-9]\d{2})\)?[ .-]?(\d{3})[ .
 ABOUT_PHONES = re.compile(r"phone|tel|sms|\+1|call|text|whatsapp|imessage|number", re.I)
 IP = re.compile(r"\b(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|192\.168|10\.\d{1,3})\.\d{1,3}\.\d{1,3}\b")
 HOME = re.compile(r"/(?:Users|home)/(?!USER\b|user\b|you\b|me\b|runner\b|example\b|\$|\{|<|\*|~)[A-Za-z0-9._-]+")
+# A key or token in the shape a real provider issues; a made-up one says so (FAKE, TESTONLY, a run of the alphabet).
+SECRET = re.compile(r"(?<![A-Za-z0-9])(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+                    r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}"
+                    r"|\d{8,10}:AA[A-Za-z0-9_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+MADE_UP = re.compile(r"fake|testonly|example|abcdefgh|1234567890|0000000000|x{8}", re.I)
+# A machine's name on a private network (a tailnet name).
+HOST = re.compile(r"\b[a-z0-9-]+\.(?:tail[0-9a-f]{4,}\.)?ts\.net\b", re.I)
 
 
 def _terms() -> list:
@@ -72,6 +81,10 @@ def kinds(line: str, terms: list) -> list:
         out.append("ip")
     if HOME.search(line):
         out.append("home-path")
+    if any(not MADE_UP.search(m.group(0)) for m in SECRET.finditer(line)):
+        out.append("secret")
+    if HOST.search(line):
+        out.append("host")
     return out
 
 
@@ -97,6 +110,13 @@ def test_no_tracked_file_holds_a_personal_detail():
     assert not found, "personal details in tracked files:\n" + "\n".join(found)
 
 
+def test_no_tracked_file_name_holds_a_personal_detail():
+    # A file or folder name is published like a line of text: a person's name in a path fails the same way.
+    terms = _terms()
+    found = [f"{rel}: {kind}" for rel in _tracked() for kind in kinds(rel, terms)]
+    assert not found, "personal details in tracked file names:\n" + "\n".join(found)
+
+
 def test_the_rules_catch_what_they_are_for():
     # Made-up values only; each built from parts so this file holds none of them whole.
     at = "@"
@@ -108,6 +128,11 @@ def test_the_rules_catch_what_they_are_for():
     assert kinds("cwd /" + "Users/sam/project", []) == ["home-path"]
     assert kinds("cwd /" + "Users/user/project", []) == []
     assert kinds("hello\\nSam Rivera", [re.compile(r"(?<![A-Za-z])Sam Rivera")]) == ["term"]
+    assert kinds("key sk-ant-" + "api03-Q7vR2mLk9TzW4pXs8NbY1cHd", []) == ["secret"]
+    assert kinds("key sk-ant-" + "FAKEfakeFAKEfake0000", []) == []
+    assert kinds("token 71234" + "56789:AAH3kq9ZtLm2Xw8RvB7nP4sY1cD6fG0jKeQ", []) == ["secret"]
+    assert kinds("ssh sam-mini.tail1a2b3c" + ".ts" + ".net", []) == ["host"]
+    assert kinds("Areas/People/Sam Rivera.md", [re.compile(r"(?<![A-Za-z])Sam Rivera")]) == ["term"]
 
 
 def test_every_allowlisted_line_still_exists():

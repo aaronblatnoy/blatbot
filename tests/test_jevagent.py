@@ -389,7 +389,7 @@ def test_error_text_results_count_as_failures():
     assert not _looks_like_error('{"success": true, "count": 0, "data": []}')
     assert not _looks_like_error("Found 10 messages matching 'error report'")
     assert _looks_like_error("### Page\n- Page URL: https://www.linkedin.com/authwall?trk=x\n- Page Title: Sign Up | LinkedIn")
-    assert not _looks_like_error("### Page\n- Page URL: https://www.nyulakeside.org/our-board\n- Page Title: Executive Board")
+    assert not _looks_like_error("### Page\n- Page URL: https://lakeside-club.example.org/our-board\n- Page Title: Executive Board")
 
 
 def test_error_result_makes_agent_retry_with_other_args(agent, monkeypatch):
@@ -562,7 +562,7 @@ def test_browser_search_reads_results_off_the_search_page():
     snap = ('### Page\n- Page URL: http://127.0.0.1:8888/search?q=x&format=json\n### Snapshot\n```yaml\n- generic [active] [ref=e1]: ' + json.dumps(json.dumps({"results": [
         {"title": "Sam Parker - Student at New York University | LinkedIn", "url": "https://www.linkedin.com/in/samparker",
          "content": "Sam Parker. Student at New York University.  Lakeside at HVC Co-President."},
-        {"title": "Executive Board - Lakeside Group at HVC", "url": "https://www.nyulakeside.org/our-board", "content": ""}]})) + '\n```')
+        {"title": "Executive Board - Lakeside Group at HVC", "url": "https://lakeside-club.example.org/our-board", "content": ""}]})) + '\n```')
     class Box(ToolBox):
         def __init__(self): self.calls = []
         async def call(self, name, args):
@@ -591,10 +591,10 @@ def test_choose_accepts_a_clear_leader_among_many_options():
 
 def test_ids_are_found_under_camelcase_and_json_keys():
     from inkbox_claude.gate.jevagent import _candidate_values
-    blob = ('{"formId": "1OGQhnPoO9OzdYqzUgdtBcxYdeEdeLjYGTzE7", "responses": [{"responseId": "ACYDBNhX0m9vQ", "respondentEmail": "a@hvc.example.edu"}]}'
-            ' spreadsheet_id=18FY8UeEMQsKqYUHlrm7 Event ID: evt_abc123def456')
+    blob = ('{"formId": "1FormIdMadeUpAbCdEfGhIjKlMnOpQrSt7", "responses": [{"responseId": "ACYDBmadeUp1Q", "respondentEmail": "a@hvc.example.edu"}]}'
+            ' spreadsheet_id=18MadeUpSheetIdAbc7 Event ID: evt_abc123def456')
     ids = _candidate_values("response_id", "", "string", {"request": "x"}, [{"result": blob}])
-    assert "ACYDBNhX0m9vQ" in ids and "1OGQhnPoO9OzdYqzUgdtBcxYdeEdeLjYGTzE7" in ids and "18FY8UeEMQsKqYUHlrm7" in ids and "evt_abc123def456" in ids
+    assert "ACYDBmadeUp1Q" in ids and "1FormIdMadeUpAbCdEfGhIjKlMnOpQrSt7" in ids and "18MadeUpSheetIdAbc7" in ids and "evt_abc123def456" in ids
 
 
 
