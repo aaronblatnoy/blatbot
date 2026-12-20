@@ -5332,6 +5332,15 @@ class GateSessionManager:
             # (an approval card) keeps to ASKS_CHANNEL unless that is "start".
             from . import askcard as _askcard
             card = not _askcard.wants_words(concerns)
+        origin = None if (channel or unprompted or card or update_key) else ownerroute.asked_on(self, concerns)
+        if origin is not None:
+            # Wherever the question is from, that is where the answer goes (ownerroute.asked_on): a result, a
+            # status line or a question answered in words, about a request he asked for in the console, on
+            # WhatsApp or on any other surface of his. An approval card keeps to the asks channel.
+            o_target, o_mode, o_meta = origin
+            o_extra = {k: v for k, v in extra.items() if k not in _TELEGRAM_ONLY_META}
+            await self.send(o_target, text, o_mode, {**o_meta, **o_extra}, kind=kind, hold_exempt=True)
+            return
         where = ownerroute.pick(self, ask=bool(ask), channel=channel, unprompted=unprompted,
                                 req=concerns, card=card)
         on_telegram_too = False
