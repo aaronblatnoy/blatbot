@@ -187,8 +187,8 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._handle_inbound -> <definition>": {
-      "body": "94590be05413455168854053a4e8bc9c5fc5f9a2bb2d5fa7e1c54406846c2c0c",
-      "count": 1
+      "count": 1,
+      "body": "de566f2c0a3a64491aea70f48fda120fe89f677bab41c3760ce3837bb5bfe80a"
     },
     "inkbox_claude/gate/manager.py::GateSession._maybe_stop_running -> <definition>": {
       "body": "b380bf85861cf6375b07bdc34e793df17e2475b857dbb152efce39e462c9e9cf",
@@ -667,8 +667,8 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.voice_consult -> self.m.router.route": {
-      "body": "4599313404890220d52f6bf5a2131be3b02b964d0397602239e97f0ae4d55951",
-      "count": 1
+      "count": 1,
+      "body": "c0f7fbc1dbe5cfd8d5875d5de966a67f04eee85e719d6ec16635999d31822374"
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._findings_answer_the_goal -> picker.judge_grounded": {
       "body": "9517d7fded603345c7bd85b64acabf7c55677b3e484aa819ab3ebaad676e0085",
