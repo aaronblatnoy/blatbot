@@ -527,12 +527,15 @@ def seed(store: Any, *, tools: Optional[List[str]] = None, dry_run: bool = False
             continue
         if not dry_run:
             store.upsert_tool_class({**row, "set_by": by})
-            store.log_tool_class_change({"by": by, "what": "class", "target": name,
-                                         "before": toolclass._public_row(old), "after": toolclass._public_row(row)})
+            # The fill is recorded on the row itself (set_by, set_at), never in the change list: that list is for
+            # changes someone made.
         report["written"] += 1
     if not dry_run:
         report["always_rules"] = migrate_always_rules(store, by=by)
         toolclass.invalidate()
+        import logging
+        logging.getLogger(__name__).info("[toolclass] seed: %s rows written or changed, %s unchanged, %s kept as set by the "
+                                         "owner", report["written"], report["unchanged"], len(report["kept"]))
     return report
 
 
@@ -562,7 +565,7 @@ def migrate_always_rules(store: Any, *, by: str = toolclass.SEEDED) -> Dict[str,
             dropped.append(tool)
             continue
         try:
-            toolclass.set_override(tool, value, by=f"{by} (from an always rule)", store=store)
+            toolclass.set_override(tool, value, by=f"{by} (from an always rule)", store=store, record=False)
             moved.append(tool)
         except ValueError:
             dropped.append(tool)
