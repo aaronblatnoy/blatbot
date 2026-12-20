@@ -425,7 +425,7 @@ def test_the_tool_is_the_owners_only_and_an_approve_is_only_his_button(env, rela
     token = the_item(env)["id"]
     assert run(reviewsend.run_tool({"proof": token, "words": "ship it"}, env.m, Request(), False)) == reviewsend.REFUSAL
     line = run(reviewsend.run_tool({"proof": token, "words": "ship it", "verdict": "approve"}, env.m, Request(), True))
-    assert "only with the Approve button" in line
+    assert "only with the button under the proof" in line
     assert relay.sends == [] and the_item(env)["reviews"] == []
     monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "0")
     assert "not switched on" in run(reviewsend.run_tool({"proof": token, "words": "x"}, env.m, Request(), True))
@@ -674,3 +674,37 @@ def test_a_tap_with_no_words_is_told_once_that_it_waits_for_the_machine(env, que
     decided(env, queued[-1])
     run(reviewsend.retry_due(env.m, now=time.time() + 10 ** 5))
     assert _his_lines(env) == [WAITING]
+
+
+# --- its class in the one table of tools ------------------------------------------------------------------
+
+def test_the_tool_is_seeded_as_a_write_and_the_owners_own_request_runs_it_without_asking(tmp_path, real_tool_table,
+                                                                                          monkeypatch):
+    from inkbox_claude.gate import permhook, settings, toolclass, toolseed
+    from inkbox_claude.gate.store import Store
+    from test_toolclass import _Manager, _kw, _req
+    row = toolseed.propose(reviewsend.TOOL)
+    assert row["cls"] == toolclass.WRITE and row["sure"]
+    store = Store(str(tmp_path / "gate.db"))
+    toolclass.bind(store)
+    monkeypatch.setattr(settings, "_store", store)
+    settings.invalidate()
+    toolseed.seed(store, tools=[reviewsend.TOOL])
+    assert toolclass.class_of(reviewsend.TOOL).cls == toolclass.WRITE
+    tool = reviewsend.TOOL
+    assert permhook.decide(_req(), tool, {"proof": "0a1b2c3d", "words": "x"}, [tool],
+                           **_kw(_Manager(store)))[0] == "allow"
+    settings.invalidate()
+
+
+def test_the_event_paths_call_is_made_by_code_and_never_held_or_refused_by_the_permission_hook(
+        env, queued, relay, real_tool_table, monkeypatch):
+    from inkbox_claude.gate import permhook
+
+    def no_hook(*a, **k):
+        raise AssertionError("the event path asked the permission hook")
+    monkeypatch.setattr(permhook, "decide", no_hook)
+    commented(env, queued)
+    decided(env, queued[-1])                            # an empty table: every tool unclassified, and still it goes
+    [row] = session_rows(env)
+    assert row["status"] == "delivered" and len(relay.sends) == 1

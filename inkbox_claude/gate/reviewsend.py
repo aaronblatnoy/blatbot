@@ -81,7 +81,7 @@ DESCRIPTION = (
     "PASS HIS WORDS ON A PROOF TO THE CLAUDE CODE SESSION THAT SENT THE PROOF, as that session's next message. Use it "
     "when he says, about a proof whose record is in your context, to tell or pass something to the session (or the "
     "work) that sent it. proof = the proof id from its record; words = his words as given, nothing added; verdict = "
-    "comment (the default) or disapprove. An Approve is only his Approve button. It says whether the session got it "
+    "comment (the default) or disapprove. An approval is only his tap on the proof's own button. It says whether the session got it "
     "and, if not, why. The owner only.")
 SCHEMA = {"type": "object", "required": ["proof"], "properties": {
     "proof": {"type": "string", "description": "the proof id from the proof's record in your context"},
@@ -629,7 +629,7 @@ async def run_tool(args: Dict[str, Any], manager: Any, request: Any, owner_asked
         return _line(manager.store, token, out, int(args.get("review") or 0))
     verdict = str(args.get("verdict") or "comment")
     if verdict not in ("comment", "disapprove"):
-        return "ERROR: an Approve is given only with the Approve button under the proof. Nothing was sent."
+        return "ERROR: an approval is given only with the button under the proof. Nothing was sent."
     words = " ".join(str(args.get("words") or "").split())
     if not words:
         return "ERROR: there are no words to pass on. Nothing was sent."
