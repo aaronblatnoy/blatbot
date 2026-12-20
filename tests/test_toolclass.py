@@ -592,3 +592,14 @@ def test_over_the_whole_registry_no_read_of_the_hook_is_seeded_otherwise_and_not
         if hook_read != seeded_read:
             wrong.append(f"{tool}: hook {'read' if hook_read else 'not a read'}, seeded {toolseed.propose(tool)['cls']}")
     assert not wrong, "\n".join(wrong[:20])
+
+
+def test_a_label_change_on_the_items_email_waits_for_his_press_in_a_work_first_run(table):
+    label = "mcp__acme-mail__modify_gmail_message_labels"
+    toolclass.set_class(label, WRITE, by="test", store=table)          # a sure write in the table
+    r = _work_first(table)
+    m = _Manager(table, owner=False)
+    args = {"message_id": "m-1", "add_label_ids": ["Done"]}
+    held = permhook.decide(r, label, args, [label], **_kw(m, from_owner=False))
+    assert held[0] == "deny" and held[1].startswith(permhook.HELD_PREFIX)
+    assert [h["tool"] for h in prepare.holds_of(table.get_request(r.id).status["prepare"])] == [label]

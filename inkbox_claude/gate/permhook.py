@@ -967,6 +967,8 @@ def _prepared_by_table(req: Any, name: str, args: Dict[str, Any], verdict: Any, 
         card_write = writekinds.of_call(name, args)
         if card_write and not writekinds.is_soft(card_write):
             return None         # the card's own write (Open PR, Create): requested on the card, as the card table says
+        if writekinds.mailbox_kind(name, args) in writekinds.MAILBOX_KINDS:
+            return None         # a change to an email in its mailbox (a label, archive, read, Trash): waits for his press
         return "allow", "", ""
     return None
 
