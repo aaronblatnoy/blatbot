@@ -62,7 +62,8 @@ _DEAL_SERVER = private("feedspecs", "deal_app_server", "deal-app")      # the de
 _DEAL_SYSTEM = private("feedspecs", "deal_app_system", "deal_app")      # its account (a scope system)
 _WORK_VERCEL = private("feedspecs", "work_vercel", ["vercel-work", "work_vercel"])          # server, system
 _COOLIFY = [tuple(x) for x in private("feedspecs", "coolify_instances", [["coolify", "Coolify", "coolify", "coolify"]])]
-_CLUB_FORMS = [tuple(x) for x in private("feedspecs", "club_contact_forms", [])]           # key, server, tool
+# key, server, tool, and optionally the form's own name (where its messages are sent: their To line)
+_CLUB_FORMS = [tuple(x) for x in private("feedspecs", "club_contact_forms", [])]
 # A tool whose name carries one of these words may change something; specs may not use it.
 WRITE_WORD = re.compile(
     r"(?:^|[_-])(?:create|update|delete|remove|write|send|reply|forward|post|publish|submit|accept|decline|"
@@ -133,17 +134,43 @@ class Spec:
     # (gate/originals.py), never the row's worker, vendor, company or subject. Rows of any other kind are named by
     # their subject when no person is found (an automation run is its own name).
     no_sender_kinds: Optional[tuple] = None
+    # The items are messages people sent through this source (a contact form): each carries where it was sent
+    # (SENT_TO), the source's own plain name (place_name): `to_name` when the instance gives it one, else the name its
+    # connection goes by. Never invented: a source with neither carries none.
+    to_place: bool = False
+    to_name: str = ""
 
 
-def contact_spec(key: str, server: str, tool: str) -> Spec:
+SENT_TO = "sent_to"     # item field: where a person's message on a source that is not a mailbox was sent (its To)
+
+
+def place_name(spec: Spec) -> str:
+    """The plain name of the place a source's messages are sent to, as the instance configures it: the name it gives
+    the source (`to_name`), else the name its connection goes by (cardtemplates.connection_title, the name the card's
+    source line uses for the system), else the source's title. "" for a source whose items are not sent to it."""
+    if not spec.to_place:
+        return ""
+    named = " ".join(str(spec.to_name or "").split())
+    if named:
+        return named[:120]
+    try:
+        from . import cardtemplates
+        named = " ".join(str(cardtemplates.connection_title(f"mcp__{spec.server}__{spec.tool}") or "").split())
+    except Exception:  # noqa: BLE001 - the source's own title stands in
+        named = ""
+    return (named or " ".join(str(spec.title or "").split()))[:120]
+
+
+def contact_spec(key: str, server: str, tool: str, name: str = "") -> Spec:
     """A website's contact form as a source: each message a person sent through it, carrying who wrote it by name
     (first and last name joined: never "An update"), their own address, when, and their words whole, so it is answered
-    like an email (replydraft.person_message)."""
+    like an email (replydraft.person_message), and where it was sent (SENT_TO: `name`, the form's own name as the
+    instance gives it, else the name its connection goes by)."""
     return Spec(f"{key}_contacts", f"Site contacts ({server})", "Clubs", "people", server, tool,
                 lists=("data",), empty_ok=True, id=("id",), title_f=("message",), when_f=("createdAt",),
                 detail_f=("firstName", "lastName", "email", "company"), name_f=("firstName", "lastName"),
                 address_f=("email",), says_f=("message",), carry=(("message", "message"),),
-                interval=1800, systems=("club_websites",))
+                interval=1800, systems=("club_websites",), to_place=True, to_name=str(name or ""))
 
 
 @dataclass(frozen=True)
@@ -256,7 +283,7 @@ SPECS: tuple = (
            interval=1800, systems=(system,))
       for key, title, server, system in _COOLIFY),
     # Messages sent through club websites' contact forms.
-    *(contact_spec(key, server, tool) for key, server, tool in _CLUB_FORMS),
+    *(contact_spec(*form[:4]) for form in _CLUB_FORMS),
     # GPU pods left running (there is a small spend cap): a pod that is running is news once per start.
     Spec("runpod_pods", "Running pods", "Compute", "system", "runpod", "list-pods", args={"limit": 100},
          lists=("pods",), empty_ok=True, id=("id",), version=("lastStartedAt", "desiredStatus"),
@@ -531,6 +558,9 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
         _name, addr = parseaddr(text(pick(row, spec.address_f)))
         if "@" in addr:
             out["from_address"] = addr.strip()[:200]
+    place = place_name(spec)
+    if place:
+        out[SENT_TO] = place          # where the message was sent: the To line of its original
     deal = " ".join(text(pick(row, spec.deal_f)).split()) if spec.deal_f else ""
     if deal:
         out["subject"] = f"{title[:150]} ({deal[:60]})"

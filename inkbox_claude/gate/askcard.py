@@ -2671,6 +2671,9 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
                                      frm=frm if isinstance(frm, list) and len(frm) == 1 else None)
     resp = replydraft.from_message(mail) if mail else None
     replydraft.require(resp, "offer card", ",".join(str(r) for r in offer.get("rests_on") or [])[:200])
+    # The original's To: its own, else where it was sent (originals.with_recipient). Named after the response is laid
+    # out, so the reply's From is never the place a message was sent through.
+    original = originals.with_recipient(original, *offer_place(offer))
     actions = offer_actions(offer)
     writes = [{"label": b["text"], "data": b["callback_data"]} for b in writekinds.action_buttons(rid, actions)]
     notes = replydraft.notes_for(resp)
@@ -2684,6 +2687,17 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
     return {"kind": "email offer", "rid": int(rid), "header": head, "source": source, "original": original,
             "missing": missing, "link": readycard.email_link_of(item), "response": mail, "steps": plan,
             "notes": notes, "writes": writes, "original_label": label, "partial": partial}
+
+
+def offer_place(offer: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """(the source, the item) an offer about a message rests on first: where its original was sent is read from them
+    (originals.sent_to)."""
+    first = next((f for f in offer.get("sources") or [] if isinstance(f, dict)), {})
+    froms = [f for f in offer.get("from_items") or [] if isinstance(f, dict) and isinstance(f.get("item"), dict)]
+    source = str((froms[0].get("source") if froms else "") or first.get("source") or "")
+    if not source and ":" in str(first.get("key") or ""):
+        source = str(first["key"]).split(":", 1)[0]
+    return source, (dict(froms[0]["item"]) if froms else {})
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
