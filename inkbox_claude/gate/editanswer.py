@@ -72,19 +72,11 @@ async def ask(manager: Any, req: Any, t: Dict[str, Any]) -> bool:
         manager.store.put_status(rid, CARD_KEY, card_ref(t["chat_id"], t["message_id"]))
     except Exception:  # noqa: BLE001 - the tap's mark is what ties his words to the card
         logger.debug("[edit] #%s the card he tapped was not kept", rid, exc_info=True)
-    meta: Dict[str, Any] = {}
-    target = str(t.get("chat_id") or "")
     try:
-        from . import ownerroute
-        got = ownerroute.targets(manager).get("telegram")
-        if got:
-            target, meta = str(got[0]), dict(got[1] or {})
-    except Exception:  # noqa: BLE001 - the chat the card is in
-        pass
-    meta.update({"_prepared_exact": True, "telegram_reply_to": str(t.get("message_id") or ""), QUESTION_META: rid})
-    try:
-        from .manager import OWNER_THREAD
-        await manager.send(target, QUESTION, "telegram", meta, chat_id=OWNER_THREAD, kind="reply", hold_exempt=True)
+        # Through the one routing function to his chats (ownerroute.pick): the card's own chat, as a reply on it.
+        await manager.send_to_approver(QUESTION, kind="reply", channel="telegram", exact=True, about=req,
+                                       extra_meta={"telegram_reply_to": str(t.get("message_id") or ""),
+                                                   QUESTION_META: rid})
         return True
     except Exception as exc:  # noqa: BLE001 - the card is still there; his words still answer it
         logger.warning("[edit] #%s the question after Edit did not go (%s)", rid, type(exc).__name__)

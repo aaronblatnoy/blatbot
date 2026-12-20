@@ -115,14 +115,15 @@ def told(m):
 def test_a_tap_on_edit_leaves_the_card_byte_for_byte_and_asks_in_a_reply_on_it(e):
     req, body = own_card(e)
     row = e.store.newest_card(req.id)
-    e.send.reset_mock()
+    e.send_to_approver.reset_mock()
     req = tap_edit(e, req)
     assert e.calls["edits"] == []                                  # the card he reads is never touched
     assert e.store.newest_card(req.id)["text"] == row["text"] == body
-    (target, text, mode, meta), kw = e.send.call_args.args, e.send.call_args.kwargs
-    assert text == editanswer.QUESTION and mode == "telegram"
+    (text,), kw = e.send_to_approver.call_args.args, e.send_to_approver.call_args.kwargs
+    assert text == editanswer.QUESTION and kw["channel"] == "telegram" and kw["kind"] == "reply"
+    meta = kw["extra_meta"]
     assert meta["telegram_reply_to"] == "55" and meta[editanswer.QUESTION_META] == req.id
-    assert kw["kind"] == "reply"
+    assert not kw.get("ask")                                       # not a card of its own: it hangs off the card
     assert req.status[editanswer.CARD_KEY] == f"tg:{OWNER_TG}:55" and req.status.get("card_edit_at")
 
 
