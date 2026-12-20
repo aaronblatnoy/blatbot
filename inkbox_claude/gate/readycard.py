@@ -289,7 +289,15 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
         # arrive decision's title, else the work it was given, else the run's own header when it names an action,
         # else the task it was given (cardtemplates.task_header). A result (nothing to approve) keeps its header.
         own = header if not cardtemplates.task_action(header).startswith("Review ") else ""
-        header = cardtemplates.task_header(ownertext.one_line(str(offer.get("title") or "")),
+        # The work's own held write, said by the held-call describer ("Change Riley Park's title on the club site"):
+        # when the card carries one, it is the card's main write, and the header names it (cardspec.main_write).
+        work = ""
+        try:
+            first = next(iter(carried(req)), None)
+            work = ownertext.one_line(str((will_lines(req, first) or [""])[0])) if first else ""
+        except Exception:  # noqa: BLE001 - the header is named by the next candidate
+            work = ""
+        header = cardtemplates.task_header(ownertext.one_line(str(offer.get("title") or "")), work,
                                            ownertext.one_line(str(p.get("action") or "")), own,
                                            ownertext.one_line(str(p.get("task") or "")), header, req=req)
     if (p.get(MARK) or {}).get(REPLACES):

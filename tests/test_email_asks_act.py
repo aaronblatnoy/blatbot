@@ -148,10 +148,12 @@ def test_incident_a_his_own_email_requests_the_send_and_sends_nothing(a):
     assert labels(markup) == ["Send on iMessage", "Edit", "Skip"]
     assert cardspec.kind_of(a.store.get_request(req.id)) == "email own"
     assert cardspec.REPLY_HEADING not in shown and cardspec.DONE + "\n" not in shown
-    will = shown.split(cardspec.WILL_DO + "\n", 1)[1]
+    head, lines, _reply = cardspec.blocks_of(text)[0]
+    will = "\n".join(lines)
+    assert head == "I would send"                         # his own card's main write, under its own phrase
     assert will.startswith("What: Send to you on iMessage: The fall interview files you asked for.")
     assert f"Files: {NAMES}" in will and "fall-interviews/" not in shown
-    assert shown.index(cardspec.ORIGINAL) < shown.index(cardspec.WHAT_I_DID) < shown.index(cardspec.WILL_DO)
+    assert shown.index(cardspec.ORIGINAL) < shown.index(cardspec.WHAT_I_DID) < shown.index(head)
     assert cardspec.validate("email own", text, markup, []) == []
     assert sends(a) == []
 
@@ -282,8 +284,9 @@ def test_incident_b_the_cards_buttons_will_do_and_reply(m):
     assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
     # The steps stay in the record, not on the card at rest (the owner, 2026-12-19).
     assert cardspec.WHAT_I_DID not in shown and "1. Read Dana Reyes's email" not in shown
-    will = shown.split(cardspec.WILL_DO + "\n", 1)[1].split("\n\n", 1)[0]
-    assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in will
+    head, lines, _reply = next(b for b in cardspec.blocks_of(text) if not b[2])
+    assert head == "I would change" and cardspec.blocks_of(text)[0][0] == head        # the main write first
+    assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in lines
     assert "being changed" in shown and "checks out" not in shown
     assert cardspec.validate("email ready", text, markup, []) == []
     child = req.status["prepare"][readycard.CARRIES][0]["id"]
@@ -453,23 +456,27 @@ def _b(x):
     return f"{telegram.BOLD[0]}{x}{telegram.BOLD[1]}"
 
 
+REPLY_AT = _b(cardspec.WILL_DO) + "\n" + _b("From:")        # the reply, under "I would also" (the work is main)
+
+
 def _drop_block(text, label):
     start = text.index(_b(label))
-    end = text.index("\n\n" + _b(cardspec.REPLY_HEADING))
+    end = text.index("\n\n" + REPLY_AT)
     return text[:start].rstrip("\n") + text[end:]
 
 
 def _move_will_do_after_reply(text):
-    start = text.index(_b(cardspec.WILL_DO))
-    end = text.index("\n\n" + _b(cardspec.REPLY_HEADING))
+    start = text.index(_b("I would change"))
+    end = text.index("\n\n" + REPLY_AT)
     block = text[start:end]
     return text[:start].rstrip("\n") + text[end:] + "\n\n" + block
 
 
 NEW_RULES = [
-    ("no Will do for a write", lambda t, mk: (_drop_block(t, cardspec.WILL_DO), mk, False),
+    ("no block for a write", lambda t, mk: (_drop_block(t, "I would change"), mk, False),
      "a write button with no 'I would also' block"),
-    ("Will do after the reply", lambda t, mk: (_move_will_do_after_reply(t), mk, False), "sections out of order"),
+    ("the main write after the reply", lambda t, mk: (_move_will_do_after_reply(t), mk, False),
+     "the first work block is 'I would also'"),
     ("a reply with no Send or Draft", lambda t, mk: (t, [[b for b in mk[0] if b["text"] not in ("Send", "Draft")]
                                                          + [b for row in mk[1:] for b in row]], False),
      "a Draft reply with no Send or Draft and no line saying why"),

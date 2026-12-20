@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, cardtemplates, mailquote, outcomes, prepare, readycard,
+from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, cardspec, cardtemplates, mailquote, outcomes, prepare, readycard,
                                 replydraft, settings, suggestions as sg)
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import KEY, MAIL, WORK, _body, _cards, _manager, _recorded, _run, _world  # noqa: F401
@@ -274,7 +274,10 @@ def test_the_ready_card_for_a_code_change(manager):
     assert shown.split('\n')[0].startswith('Suggested task: ') and not cardrules.header_problem(shown.split('\n')[0])
     # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button and
     # its block, then the email's reply labelled; the plan stays in the record.
-    assert shown.index('I would also\nWhat: ') < shown.index('I would reply') and 'What I did' not in shown
+    blocks = cardspec.blocks_of(shown)
+    # The main write first, under its own phrase (the one the header names), the other after it under I would also.
+    assert blocks and blocks[0][0] != cardspec.WILL_DO and blocks[-1][0] == cardspec.WILL_DO
+    assert [r for _h, _l, r in blocks].count(True) == 1 and 'What I did' not in shown
     assert readycard.options_for(req) == ['open_pr']
 
 

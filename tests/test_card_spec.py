@@ -197,9 +197,13 @@ def test_the_incident_card_carries_the_works_write_send_draft_edit_skip(held_rep
     lines = shown.split("\n")
     assert lines[0].startswith("Suggested task: ") and not cardrules.header_problem(lines[0])
     assert lines[2] == "↩ Riley Park · email · 5:21 PM"
-    o, d = lines.index(cardspec.ORIGINAL), lines.index(cardspec.REPLY_HEADING)
+    # The header names the work: its write is the main block, under its own phrase; the reply follows under
+    # "I would also", whole and labelled.
+    blocks = cardspec.blocks_of(text)
+    assert [(h, r) for h, _l, r in blocks] == [("I would change", False), (cardspec.WILL_DO, True)]
+    o, d = lines.index(cardspec.ORIGINAL), cardspec._response_heading(lines)
     assert o < d and lines[o + 1].startswith("From: Riley Park") and lines[d + 1] == f"From: {ACCOUNT}"
-    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.REPLY_HEADING}{B1}" in text
+    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.WILL_DO}{B1}" in text
     assert "Sent:" not in shown and "📎" not in shown and no_quotes(text)
     assert cardspec.validate("email ready", text, markup, readycard.attachments(req, manager=m)) == []
     assert readycard.attachments(req, manager=m) == []
@@ -322,6 +326,7 @@ def spec_data(**kw):
     orig = originals.email_of(ROW)
     resp = replydraft.as_message(RESPONSE, frm=ACCOUNT)
     data = {"kind": "email ready", "rid": 7, "header": READY["header"], "source": READY["source"],
+            "actions": ["Change Riley Park's title on the club site"],          # the header names the work
             "original": orig, "link": "", "response": resp, "steps": READY["plan"], "notes": [],
             "will_do": [["Change Riley Park's title on the club site",
                          cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]],
@@ -345,10 +350,19 @@ def _drop_line(text, line):
     return "\n".join(x for x in text.split("\n") if x != line)
 
 
+REPLY_AT = _b(cardspec.WILL_DO) + "\n" + _b("From:")        # the reply, under "I would also" (the work is main)
+MAIN_AT = _b("I would change")
+
+
 def _swap_blocks(text):
     o = text.index(_b(cardspec.ORIGINAL))
-    d = text.index(_b(cardspec.REPLY_HEADING))
+    d = text.index(MAIN_AT)
     return text[:o] + text[d:].rstrip() + "\n\n" + text[o:d].rstrip()
+
+
+def _reply_first(text):
+    w, r = text.index(MAIN_AT), text.index(REPLY_AT)
+    return text[:w] + text[r:].rstrip() + "\n\n" + text[w:r].rstrip()
 
 
 def _btn(markup, drop=(), add=(), order=None):
@@ -362,7 +376,7 @@ BROKEN = [
     ("no Original email label", lambda t, m, f: (_drop_line(t, _b(cardspec.ORIGINAL)), m, f), "no 'Original email' label"),
     ("misspelt label", lambda t, m, f: (t.replace(_b(cardspec.ORIGINAL), _b("Original Email")), m, f),
      "no 'Original email' label"),
-    ("no Draft reply label", lambda t, m, f: (t.replace(_b(cardspec.REPLY_HEADING), _b("Draft")), m, f),
+    ("no Draft reply label", lambda t, m, f: (t.replace(REPLY_AT, _b("Draft") + "\n" + _b("From:")), m, f),
      "no 'I would reply' label"),
     ("sections out of order", lambda t, m, f: (_swap_blocks(t), m, f), "sections out of order"),
     ("header lines split", lambda t, m, f: (t.replace("\n" + _b("To:"), "\n\n" + _b("To:"), 1), m, f),
@@ -370,7 +384,7 @@ BROKEN = [
     ("Sent used", lambda t, m, f: (t.replace(_b("Date:"), _b("Sent:"), 1), m, f), "'Sent' used"),
     ("an unknown header", lambda t, m, f: (t.replace(_b("Date:"), _b("Reply-To:"), 1), m, f), "an unknown header line"),
     ("no To on the draft", lambda t, m, f: (_drop_line(t, f"{_b('To:')} Riley Park <riley@example.net>"), m, f),
-     "no 'To' line in the 'I would reply' block"),
+     "no 'To' line in the 'I would also' block"),
     ("a quoted block", lambda t, m, f: (t.replace("Thanks for the note.", telegram.QUOTE_START + "Thanks for the note."
                                                   + telegram.QUOTE_END), m, f), "a quoted block"),
     ("a clip line", lambda t, m, f: (t + "\n\n📎 Draft reply", m, f), "a 📎 line"),
@@ -383,8 +397,10 @@ BROKEN = [
                                        m, f), "an identifier"),
     ("header not bold", lambda t, m, f: (t.replace(B0, "", 1).replace(B1, "", 1), m, f),
      "header not bold"),
-    ("label not bold", lambda t, m, f: (t.replace(_b(cardspec.REPLY_HEADING), cardspec.REPLY_HEADING), m, f),
-     "the 'I would reply' label not bold"),
+    ("label not bold", lambda t, m, f: (t.replace(REPLY_AT, cardspec.WILL_DO + "\n" + _b("From:")), m, f),
+     "the 'I would also' label not bold"),
+    ("the main write not first", lambda t, m, f: (_reply_first(t), m, f),
+     "the first work block is 'I would also'"),
     ("the header of an older card", lambda t, m, f: (t.replace(B0 + "Suggested task: ", B0, 1), m, f),
      "the header is not 'Suggested task: ' and the action"),
     ("steps on the card at rest", lambda t, m, f: (t.replace("\n\n" + _b(cardspec.WILL_DO), "\n\n" + _b(

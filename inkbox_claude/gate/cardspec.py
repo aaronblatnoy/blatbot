@@ -49,6 +49,11 @@ nothing said what the card is. So:
       buttons: every suggested write, named by the write, then Edit, then Skip. A reply always has its Send and
       Draft, unless one note says why not ("This mailbox allows no send from here", a blank to fill).
 
+  The first work block is the card's main write, the one the header's action names (main_write), under that write's
+  own phrase ("I would change", "I would reply"); every further write follows under "I would also" (the reply too,
+  laid out the same way, when the work is the main write). A card whose first work block is "I would also" fails,
+  and the main write's button comes first.
+
   Every piece has a label ("Things should honestly be labelled. Bare text doesn't make a huge amount of sense."):
   words under "Message:", a note as "Note: ...", a further write's lines under "What:". The phrase over what the
   work would do is the write table's (gate/writekinds.py WOULD). Every other suggested task is laid out the same way
@@ -108,7 +113,8 @@ WHAT = "What"
 DETAIL = "Detail"
 RUNS = "Runs"                         # behind More: what the action runs, as Edit would change it
 SHORT_LABELLED = 80                   # content this short, on one line, goes on its label's own line
-SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
+SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (
+    RESULT,) + tuple(WOULD.values())
 ARROW = "→"
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
 # The lines every original on a card has, under either heading (the owner, 2026-12-19, of a card whose original read
@@ -424,11 +430,21 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         for block in blocks or []:
             lines = [guard(ownertext.one_line(str(x))) for x in (block if isinstance(block, (list, tuple)) else [block])
                      if str(x or "").strip()]
-            if title == WILL_DO:
-                lines = write_lines(lines)
             if lines:
                 out.append("\n".join(lines))
         return "\n".join([_bold(title, where)] + ["\n\n".join(out)]) if out else ""
+
+    def write_block(title: str, block: Any) -> str:
+        lines = write_lines([guard(ownertext.one_line(str(x))) for x in (
+            block if isinstance(block, (list, tuple)) else [block]) if str(x or "").strip()])
+        return "\n".join([_bold(title, where)] + lines) if lines else ""
+
+    all_writes = [w for w in (data.get("writes") or []) if isinstance(w, dict) and w.get("label") and w.get("data")]
+    work_writes = [w for w in all_writes if not _reply_write(w)]
+    will_blocks = [b for b in (data.get("will_do") or []) if b]
+    # The card's main write is the one its header's action names (main_write): its block comes first, under its own
+    # phrase; every further write follows under "I would also" (the owner's rule, 2026-12-19).
+    main = main_write(head, work=bool(work_writes and will_blocks), reply=resp is not None)
 
     top = [_bold(head, where)]
     if source:
@@ -439,8 +455,14 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
     steps_part = "\n".join([_bold(WHAT_I_WOULD_DO if kind == "email offer" else WHAT_I_DID, where), numbered]) \
         if numbered else ""
     done_part = blocks_part(DONE, data.get("done"))
-    will_part = blocks_part(WILL_DO, data.get("will_do"))
-    middle = [x for x in (steps_part, done_part, will_part) if x]
+    if main == "work":
+        work_parts = [write_block(phrase_of(str(work_writes[0].get("kind") or ""), str(work_writes[0].get("label")
+                                                                                       or "")), will_blocks[0])] + \
+            [write_block(WILL_DO, b) for b in will_blocks[1:]]
+    else:
+        work_parts = [write_block(WILL_DO, b) for b in will_blocks]
+    work_parts = [x for x in work_parts if x]
+    middle = [x for x in (steps_part, done_part) if x] + work_parts
     tail = ["\n".join(_italic(note_line(n), where) for n in notes)] if notes else []
 
     def response_part(room: int) -> str:
@@ -457,7 +479,8 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
             if rest and isinstance(data.get("follow"), list):
                 data["follow"].append(rest)
             body += "\n…"
-        return "\n".join([_bold(label, where)] + heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where)
+        title = label if (main != "work" or label != REPLY_HEADING) else WILL_DO
+        return "\n".join([_bold(title, where)] + heads) + "\n\n" + labelled(MESSAGE, body or "(no text)", where)
 
     def one_email(msg: Dict[str, Any], room: int, more_link: bool) -> str:
         heads = _header_block(msg, HEADERS, where, guard)
@@ -512,10 +535,17 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         # What could not be shown is its own line, beside the notes about the draft (it is not one of them).
         tail_notes = notes + [COULD_NOT_SHOW.format(what=" and ".join(missing))]
         tail = ["\n".join(_italic(note_line(n), where) for n in tail_notes)]
-    text = "\n\n".join(p for p in top + [quote] + middle + [reply, result_part] + tail if p)
+    if main == "work":
+        # The main write first, then the reply under "I would also", then every further write.
+        blocks = [x for x in (steps_part, done_part) if x] + work_parts[:1] + [reply] + work_parts[1:]
+    else:
+        blocks = [x for x in (steps_part, done_part) if x] + [reply] + work_parts
+    text = "\n\n".join(p for p in top + [quote] + blocks + [result_part] + tail if p)
     if where != "telegram":
         return text, None
-    writes = [w for w in (data.get("writes") or []) if isinstance(w, dict) and w.get("label") and w.get("data")]
+    # The main write's button first (the reply's Send and Draft when the reply is the main write).
+    writes = work_writes + [w for w in all_writes if _reply_write(w)] if main == "work" else \
+        [w for w in all_writes if _reply_write(w)] + work_writes
     row = [{"text": guard(str(w["label"])), "callback_data": str(w["data"])} for w in writes]
     if kind not in ("email settled", "email result", "email own result"):
         row.append({"text": EDIT, "callback_data": f"ask:{rid}:edit"})
@@ -601,6 +631,7 @@ PRODUCTS: Dict[str, Dict[str, Any]] = {
     WOULD["change"]: {"headers": ("Record", "On"), "must": (), "words": "", "body": True},
 }
 TASK_NOTE_STARTS = NOTE_STARTS + ("Nothing to send yet", "Could not be shown:")
+WORK_PHRASES = tuple(v for k, v in WOULD.items() if k not in ("reply", "also"))
 STEPS_LABELS = (WHAT_I_DID, WHAT_I_WOULD_DO)
 
 from .cardrules import SUGGESTED_TASK as SUGGESTED_TASK_OPENING  # noqa: E402 - the header's opening, defined once
@@ -862,7 +893,13 @@ def _task_text(data: Dict[str, Any], where: str, *, req: Any = None, room: int =
         lines = [one(x) for x in (block if isinstance(block, (list, tuple)) else [block]) if str(x or "").strip()]
         if lines:
             blocks.append("\n".join(write_lines(lines)))
-    will_part = "\n".join([_bold(WILL_DO, where), "\n\n".join(blocks)]) if blocks else ""
+    # Each further write under its own "I would also"; with no work product, the first is the main write, under its
+    # own phrase (never "also" to nothing).
+    waiting = [w for w in data.get("writes") or [] if isinstance(w, dict) and not w.get("own")]
+    first_title = WILL_DO if isinstance(data.get("product"), dict) else phrase_of(
+        str((waiting[0] if waiting else {}).get("kind") or ""), str((waiting[0] if waiting else {}).get("label") or ""))
+    will_part = "\n\n".join(((_bold(first_title, where) + "\n\n") if i == 0 and first_title != WILL_DO else (
+        _bold(WILL_DO, where) + "\n")) + b for i, b in enumerate(blocks))
     notes: List[str] = []
     for n in data.get("notes") or []:
         line = one(_unnote(n))
@@ -962,6 +999,52 @@ def offers_card(datas: Sequence[Dict[str, Any]], rid: int, where: str = "telegra
     return text, [list(r) for r in rows or []] + [last], full
 
 
+# -- which write is a card's main one --------------------------------------------------------------------------
+#
+# The owner, 2026-12-19, of a card whose first work block was "I would also": the first work block is the card's
+# main write, under that write's own phrase; every further write follows it under "I would also". The main write is
+# the one the header's action names: a reply when the action is a reply, else the work.
+
+_REPLY_ACTION_RE = re.compile(r"^(?:reply|answer|respond|write back|email back|get back|"
+                              r"draft (?:the |a |an )?(?:reply|answer|response))\b", re.I)
+# A write kind's phrase (writekinds.WOULD): the key of its phrase there.
+_PHRASE_OF = {"send": "message", "post": "post", "merge": "merge", "open_pr": "merge", "save": "save",
+              "draft": "save", "create": "create", "submit": "submit", "delete": "delete", "pay": "pay",
+              "start": "start", "share": "share"}
+
+
+def phrase_of(kind: str, label: str = "") -> str:
+    """The phrase over a write of this kind (writekinds.WOULD), else of the write its button names ("Send on
+    iMessage": a send); a change to a record for any other."""
+    key = _PHRASE_OF.get(str(kind or ""), "")
+    if not key:
+        first = (str(label or "").split() or [""])[0].casefold()
+        key = _PHRASE_OF.get({"add": "create", "book": "create", "open": "open_pr"}.get(first, first), "")
+    return WOULD.get(key, WOULD["change"])
+
+
+def _reply_write(w: Dict[str, Any]) -> bool:
+    """A reply's own write (its Send or Draft), by its kind when the record gives it, else by its label."""
+    from . import writekinds
+    kind = str(w.get("kind") or "")
+    if kind:
+        return kind in ("send", "draft") and str(w.get("label") or "") in (writekinds.LABELS["send"],
+                                                                          writekinds.LABELS["draft"])
+    return str(w.get("label") or "") in (writekinds.LABELS["send"], writekinds.LABELS["draft"])
+
+
+def main_write(header: str, *, work: bool, reply: bool) -> str:
+    """Which write a card's first work block is: "reply" or "work" ("" when it has neither). The one the header's
+    action names: the reply when the action is a reply (or there is no other write), else the work."""
+    from . import cardrules
+    if not work:
+        return "reply" if reply else ""
+    if not reply:
+        return "work"
+    action = cardrules.task_action(header) or cardrules._plain(header)
+    return "reply" if _REPLY_ACTION_RE.match(action.strip()) else "work"
+
+
 def change_line(what: str, before: str, after: str) -> str:
     """What a change changes, from and to, in one line ("Your position on the club site: Co-President → Grand
     Admiral")."""
@@ -1001,8 +1084,12 @@ def settled(text: str, outcome: str, line: str = "") -> str:
     out = str(text or "").rstrip()
     if label:
         t = _tg()
-        out = out.replace(t.BOLD[0] + REPLY_HEADING + t.BOLD[1], t.BOLD[0] + label + t.BOLD[1], 1)
-        out = re.sub(rf"(?m)^{re.escape(REPLY_HEADING)}$", label, out, count=1)
+        lines = out.split("\n")
+        at = _response_heading(lines)
+        if at is not None:
+            was = t.visible(lines[at]).strip()
+            lines[at] = lines[at].replace(was, label, 1)
+        out = "\n".join(lines)
     return out + ("\n\n" + ownertext.one_line(line) if line else "")
 
 
@@ -1206,6 +1293,46 @@ def _unlabel_message(lines: List[str]) -> List[str]:
     return got
 
 
+def blocks_of(text: str) -> List[Tuple[str, List[str], bool]]:
+    """A card's work blocks in order, read from its text: (the heading, its lines, whether it is the reply). The reply
+    is the block whose header lines stand right under its heading (I would reply, Reply sent, Draft saved, or I would
+    also over From / To); every other block is a write's."""
+    vis = [_tg().visible(str(ln)).strip() for ln in str(text or "").split("\n")]
+    heads = WORK_PHRASES + (WILL_DO,) + RESPONSE_LABELS
+    out: List[Tuple[str, List[str], bool]] = []
+    cur: Optional[List[Any]] = None
+    for i, ln in enumerate(vis):
+        if ln in heads and (i == 0 or not vis[i - 1]):
+            reply = ln in RESPONSE_LABELS or (ln == WILL_DO and i + 1 < len(vis) and _draft_head(vis[i + 1]))
+            cur = [ln, [], reply]
+            out.append(cur)                                                              # type: ignore[arg-type]
+            continue
+        if cur is None:
+            continue
+        if ln.startswith((NOTE + ": ", "Could not be shown:")) or ln in (RESULT, DONE):
+            cur = None
+            continue
+        cur[1].append(ln)
+    return [(h, [x for x in lines if x], r) for h, lines, r in out]
+
+
+def _draft_head(line: str) -> bool:
+    m = _HEADER_LINE_RE.match(str(line or "").strip())
+    return bool(m) and m.group(1) in DRAFT_HEADERS
+
+
+def _response_heading(lines: Sequence[str]) -> Optional[int]:
+    """Where a card's reply stands: its own heading (I would reply, Reply sent, Draft saved), or "I would also" with
+    the reply's header lines right under it (a card whose main write is the work)."""
+    vis = [_tg().visible(str(ln)).strip() for ln in lines]
+    for i, ln in enumerate(vis):
+        if ln in RESPONSE_LABELS:
+            return i
+        if ln == WILL_DO and i + 1 < len(vis) and _draft_head(vis[i + 1]):
+            return i
+    return None
+
+
 def _bold_line(raw: str, label: str) -> bool:
     t = _tg()
     return raw.strip() == t.BOLD[0] + label + t.BOLD[1]
@@ -1256,19 +1383,32 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
         out.append("no source line")
     steps_label = sections["steps"]["label"]
     o, o_bold = _heading(stripped, raw_lines, tg, ORIGINAL_LABELS)
-    r, r_bold = _heading(stripped, raw_lines, tg, RESPONSE_LABELS)
     w, w_bold = _heading(stripped, raw_lines, tg, (steps_label,) if sections["steps"]["required"] else STEPS_LABELS)
     after = max(x for x in (o, w, -1) if x is not None) + 1
-    before = r if r is not None and r >= after else n
-    dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), after, before)
-    wd, wd_bold = _heading(stripped, raw_lines, tg, (WILL_DO,), (dn + 1) if dn is not None else after, before)
-    if dn is None and r is not None:
-        # One out of its place (after the reply) is still that section: the order rule names it.
-        dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), r + 1)
-    if wd is None and r is not None:
-        wd, wd_bold = _heading(stripped, raw_lines, tg, (WILL_DO,), r + 1)
-    res, res_bold = _heading(stripped, raw_lines, tg, (RESULT,), (r + 1) if r is not None else after)
-    found = {"original": o, "steps": w, "done": dn, "will_do": wd, "response": r, "result": res}
+    # The work blocks: each write's own heading (its phrase, or "I would also"); the reply is the one whose header
+    # lines stand right under it (I would reply, Reply sent, Draft saved, or "I would also" over From / To).
+    phrases = WORK_PHRASES + (WILL_DO,)
+    blocks: List[Tuple[int, bool]] = []
+    for i in range((src + 1) if src is not None else 1, n):
+        if stripped[i] in phrases + RESPONSE_LABELS and (not tg or _bold_line(raw_lines[i], stripped[i]) or (
+                stripped[i] in RESPONSE_LABELS + (WILL_DO,) and (i == 0 or not stripped[i - 1]))):
+            blocks.append((i, not tg or _bold_line(raw_lines[i], stripped[i])))
+    reply_at = [(i, b) for i, b in blocks if stripped[i] in RESPONSE_LABELS or (
+        stripped[i] == WILL_DO and i + 1 < n and _draft_head(stripped[i + 1]))]
+    r, r_bold = reply_at[0] if reply_at else (None, True)
+    work = [(i, b) for i, b in blocks if (i, b) not in reply_at]
+    wd, wd_bold = work[0] if work else (None, True)
+    first_block = blocks[0][0] if blocks else None
+    dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), after, first_block if first_block is not None else n)
+    if dn is None and first_block is not None:
+        # One out of its place (after the work) is still that section: the order rule names it.
+        dn, dn_bold = _heading(stripped, raw_lines, tg, (DONE,), first_block + 1)
+    last_block = blocks[-1][0] if blocks else after
+    res, res_bold = _heading(stripped, raw_lines, tg, (RESULT,), last_block + 1)
+    if first_block is not None and stripped[first_block] == WILL_DO:
+        out.append(task_rule("also first"))
+    found = {"original": o, "steps": w, "done": dn, "will_do": wd, "response": r, "result": res,
+             "main": ("reply" if first_block == r else "work") if first_block is not None else ""}
     could_not = " ".join(ln for ln in stripped if ln.startswith("Could not be shown:"))
     if o is None and "original email" not in could_not and "original message" not in could_not:
         out.append(f"no {ORIGINAL!r} label")
@@ -1277,19 +1417,18 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     if w is None and sections["steps"]["required"] and not could_not:
         out.append(f"no {steps_label!r} heading over the steps")
     want = spec["response_label"]
-    allowed = (want,) if kind != "email settled" else (SENT, SAVED)
+    allowed = ((want,) if kind != "email settled" else (SENT, SAVED)) + (WILL_DO,)
     if r is not None and stripped[r] not in allowed:
         out.append(f"the response labelled {stripped[r]!r}, not {' or '.join(repr(a) for a in allowed)}")
-    bolds = [i for i in range(n) if stripped[i] in ORIGINAL_LABELS + RESPONSE_LABELS and (
-        not tg or _bold_line(raw_lines[i], stripped[i]))]
-    if len([i for i in bolds if stripped[i] in ORIGINAL_LABELS]) > 1 or len(
-            [i for i in bolds if stripped[i] in RESPONSE_LABELS]) > 1:
+    bolds = [i for i in range(n) if stripped[i] in ORIGINAL_LABELS and (not tg or _bold_line(raw_lines[i],
+                                                                                            stripped[i]))]
+    if len(bolds) > 1 or len(reply_at) > 1:
         out.append("a section said twice")
-    for at, bold in ((o, o_bold), (r, r_bold), (w, w_bold), (dn, dn_bold), (wd, wd_bold), (res, res_bold)):
+    for at, bold in [(o, o_bold), (w, w_bold), (dn, dn_bold), (res, res_bold)] + blocks:
         if at is not None and not bold:
             out.append(f"the {stripped[at]!r} label not bold")
     order = [(name, at) for name, at in (("source", src), ("original", o), ("steps", w), ("done", dn),
-                                          ("will_do", wd), ("response", r), ("result", res)) if at is not None]
+                                          ("work", first_block), ("result", res)) if at is not None]
     if [at for _, at in order] != sorted(at for _, at in order):
         out.append("sections out of order")
     # the notes at the end
@@ -1306,7 +1445,7 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
         if tail_notes > NOTES_MAX:
             out.append(f"more than {NOTES_MAX} note lines")
         end = k + 1
-    heads = sorted(at for _, at in order if at is not None and at != src)
+    heads = sorted({at for _, at in order if at is not None and at != src} | {i for i, _b in blocks})
 
     def stop(at: int) -> int:
         return next((h for h in heads if h > at), end)
@@ -1315,9 +1454,9 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
         nums = [int(_STEP_RE.match(ln).group(1)) for ln in rows if _STEP_RE.match(ln)]
         if not rows or len(nums) != len(rows) or nums != list(range(1, len(nums) + 1)):
             out.append(f"the {steps_label!r} section is not numbered steps")
-    for at, name in ((dn, DONE), (wd, WILL_DO)):
+    for at in [dn] + [i for i, _b in work]:
         if at is not None and not _paragraphs(stripped, at + 1, stop(at)):
-            out.append(f"no words under the {name!r} heading")
+            out.append(f"no words under the {stripped[at]!r} heading")
     if res is not None and not any(stripped[res + 1:stop(res)]):
         out.append(f"no words under the {RESULT!r} label")
     if o is not None:
@@ -1327,7 +1466,7 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
         out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, sections["response"]["must"], stripped[r],
                           tg))
         out.extend(_content_problems(stripped, r, stop(r), MESSAGE, stripped[r]))
-    paras = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
+    paras = [p for i, _b in work for p in _paragraphs(stripped, i + 1, stop(i))]
     found["will_do_paras"] = paras                                                                   # type: ignore
     # The line saying why no write for the work was prepared is a Will do block of its own, for no button.
     # A plain line saying a change was not prepared (gate/blockedwrites.py) is no write's block either.
@@ -1389,9 +1528,12 @@ def _email_buttons(labels: List[str], vis: str, found: Optional[Dict[str, Any]] 
         mail = [lb for lb in writes if lb in (send, draft)]
         if mail != [x for x in (send, draft) if x in mail]:
             out.append("Send not before Draft")
-        last_other = max((i for i, lb in enumerate(writes) if lb not in (send, draft)), default=-1)
-        first_mail = min(i for i, lb in enumerate(writes) if lb in (send, draft))
-        if last_other > first_mail:
+        others = [i for i, lb in enumerate(writes) if lb not in (send, draft)]
+        mails = [i for i, lb in enumerate(writes) if lb in (send, draft)]
+        if found.get("main") == "reply":
+            if others and max(mails) > min(others):
+                out.append("the reply's Send and Draft not before the work's write, though the reply is the main write")
+        elif others and max(others) > min(mails):
             out.append("the work's write not before Send and Draft")
     if any(lb.startswith(("More", "Hide")) for lb in labels):
         out.append("a More button on a card that shows everything")
@@ -1424,6 +1566,7 @@ TASK_RULES: Dict[str, str] = {
     "edit skip": "buttons not ending in Edit, Skip",
     "skip": "no Skip button",
     "no write or why": "no write among the buttons and no line saying why",
+    "also first": "the first work block is 'I would also': it must be the main write under its own phrase",
     "free text": "free text between blocks, under no heading",
     "no label": "the content of the {block!r} block has no label ({want!r})",
     "unlabelled line": "a line in the {block!r} block with no label ({line!r})",
@@ -1456,7 +1599,7 @@ def _is_original_label(line: str) -> bool:
 
 
 def _is_product_label(line: str) -> bool:
-    return line in PRODUCTS
+    return line in PRODUCTS or line in WORK_PHRASES
 
 
 def _task_problems(kind: str, lines: List[str], raw_lines: List[str], tg: bool, buttons: Any, labels: List[str],
@@ -1522,6 +1665,9 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
     o, o_bold = _task_heading(stripped, raw_lines, tg, _is_original_label, after, n)
     p, p_bold = _task_heading(stripped, raw_lines, tg, _is_product_label, (o + 1) if o is not None else after, n)
     wd, wd_bold = _task_heading(stripped, raw_lines, tg, lambda ln: ln == WILL_DO, after, n)
+    also = [i for i in range(after, n) if stripped[i] == WILL_DO and (not tg or _bold_line(raw_lines[i], WILL_DO))]
+    if wd is not None and (p is None or wd < p):
+        out.append(task_rule("also first"))
     st, _st_bold = _task_heading(stripped, raw_lines, tg, lambda ln: ln in STEPS_LABELS, after, n)
     if st is not None:
         out.append(task_rule("steps", label=stripped[st]))
@@ -1550,14 +1696,14 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
                 and x != SENDER_UNKNOWN]) > NOTES_MAX:
             out.append(f"more than {NOTES_MAX} note lines")
         end = k + 1
-    heads = sorted(at for at in (o, p, wd, st) if at is not None)
+    heads = sorted({at for at in (o, p, wd, st) if at is not None} | set(also))
 
     def stop(at: int) -> int:
         return next((h for h in heads if h > at), end)
     if o is not None:
         out.extend(_original_block(stripped, raw_lines, o, stop(o), tg, task))
     if p is not None:
-        spec = PRODUCTS[stripped[p]]
+        spec = PRODUCTS.get(stripped[p]) or {"headers": (), "must": (), "words": "", "body": True}
         got = _block(stripped, raw_lines, p, stop(p), spec["headers"], spec["must"], stripped[p], tg,
                      body=spec["body"]) if spec["must"] or spec["body"] else []
         out.extend(got)
@@ -1567,12 +1713,14 @@ def _task_block_problems(stripped: List[str], raw_lines: List[str], tg: bool,
     first_head = min([h for h in (o, p, wd) if h is not None], default=end)
     if any(stripped[(src + 1) if src is not None else 1:first_head]):
         out.append(task_rule("free text"))
-    blocks = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
-    if wd is not None and not blocks:
+    blocks = [b for i in also for b in _paragraphs(stripped, i + 1, stop(i))]
+    if any(not _paragraphs(stripped, i + 1, stop(i)) for i in also):
         out.append(f"no words under the {WILL_DO!r} heading")
     if task is not None:
         want = len([b for b in task.get("will_do") or [] if b])
         waiting = len([x for x in task.get("writes") or [] if isinstance(x, dict) and not x.get("own")])
+        if not isinstance(task.get("product"), dict) and want:
+            want, waiting = want - 1, max(0, waiting - 1)        # the first is the main write, under its own phrase
         if len(blocks) != want or len(blocks) < waiting:
             out.append(task_rule("will do", writes=waiting, blocks=len(blocks)))
     return out
@@ -1602,11 +1750,15 @@ def _note_label_problems(noted: List[str], starts: Sequence[str]) -> List[str]:
     j = len(noted) - 1
     while j >= 0 and not noted[j].strip():
         j -= 1
+    run: List[str] = []
     while j >= 0 and noted[j].strip() and _unnote(noted[j]).strip().startswith(tuple(starts)):
-        line = noted[j].strip()
+        run.append(noted[j].strip())
+        j -= 1
+    if j >= 0 and noted[j].strip():
+        return []               # the lines are a block's own (under its heading), not the notes at the card's end
+    for line in run:
         if not line.startswith((NOTE + ": ", "Could not be shown:")):
             out.append(task_rule("note label", line=line[:60]))
-        j -= 1
     return out
 
 
@@ -2125,7 +2277,9 @@ def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
         first = _norm_words(_first_line(_body_lines(original)))[:60]
         if first and first not in _norm_words(" ".join(block)):
             out.append(reply_rule("original words"))
-    r, r_end = _section(lines, RESPONSE_LABELS)
+    r = _response_heading(lines)
+    r_end = next((j for j in range(r + 1, len(lines)) if lines[j] in set(SECTION_LABELS)), len(lines)) \
+        if r is not None else len(lines)
     if r is None:
         out.append(reply_rule("no draft shown"))
     elif body.strip():

@@ -54,6 +54,10 @@ WOULD: Dict[str, str] = {
     "share": "I would share",          # a document or file, shared
     "create": "I would add",           # a calendar event
     "change": "I would change",        # a change to a record
+    "post": "I would post",            # a post to a discussion or a site
+    "delete": "I would delete",        # a deletion
+    "pay": "I would pay",              # a payment
+    "start": "I would start",          # work handed to an agent on his Start
     "also": "I would also",            # any further hard write on the same card
 }
 # Words no button that starts or approves a write may carry.

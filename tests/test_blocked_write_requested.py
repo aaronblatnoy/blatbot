@@ -78,7 +78,8 @@ def prepared_of(m, rid):
 
 
 def will_do(text):
-    return visible(text).split(cardspec.WILL_DO + "\n", 1)[1].split(cardspec.REPLY_HEADING + "\n", 1)[0]
+    """The lines of the card's writes that are not the reply (the main one first: the header names it)."""
+    return "\n".join(ln for _h, lines, reply in cardspec.blocks_of(text) if not reply for ln in lines)
 
 
 def run_call(m, req, tool, args):
