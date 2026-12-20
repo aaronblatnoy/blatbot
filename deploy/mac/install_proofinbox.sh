@@ -24,7 +24,7 @@ CLAUDE_BIN="$(command -v claude || echo /opt/homebrew/bin/claude)"
 SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 mkdir -p "$DIR"
 cp "$HERE/../../inkbox_claude/gate/proofinbox.py" "$DIR/proofinbox.py"
-cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"          # the checked relay that wakes an idle session
+cp "$HERE/../../inkbox_claude/gate/ccsend.py" "$DIR/ccsend.py"          # the checked hand-off (no model) that wakes an idle session
 cp "$HERE/../../inkbox_claude/gate/ccsessions.py" "$DIR/ccsessions.py"
 mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/proof-inbox" && chmod 700 "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/proof-inbox"
 

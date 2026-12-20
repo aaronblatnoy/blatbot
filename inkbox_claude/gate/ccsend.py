@@ -4,12 +4,13 @@ How a message gets in. Claude Code (2.1.3xx) has cross-session messaging: every 
 session registers a messaging socket in ~/.claude/sessions/<pid>.json (`messagingSocketPath`), and its
 SendMessage tool delivers to another session addressed as `uds:<socket path>`. The receiving session
 takes the message as its next user turn, wrapped in <cross-session-message>: an idle session starts
-working on it, a busy one reads it at its next tool round. There is no CLI command that sends one, so
-a short headless relay (`claude -p`, Haiku, only the SendMessage tool, no settings, no MCP servers, no
-transcript) makes exactly that one SendMessage call. The relay runs in the target session's own
-permission mode, because a session holds messages from a peer in a different mode for its user's
-approval. The relay's call is checked: one SendMessage, to that socket, with the text exactly as given;
-anything else is reported as a failure, never as delivered.
+working on it, a busy one reads it at its next tool round. There is no CLI command that sends one, so this
+file writes the same exchange the SendMessage tool writes, itself, with no model anywhere in the hand-off
+(see "the hand-off" below for the wire, worked out from the installed CLI and live exchanges). Every check
+is code: the session is live, the socket is that session's (the process on the other end is the session's
+own process), the words go exactly as given, and the outcome is confirmed from the session's own transcript
+(it records the message the moment it takes it) or reported as not known. A session that holds the message
+for its user's approval, refuses it or drops it says so on a reply socket, and that is reported as such.
 
 What it cannot reach: a session with no running process (closed, or a background job whose daemon has
 exited), a session without a messaging socket (older Claude Code, Claude Desktop or cloud sessions that
@@ -28,14 +29,19 @@ Every send is logged on the server in <state dir>/sends.jsonl (time, machine, se
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import socket
+import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -55,17 +61,15 @@ except ImportError:   # run as a script (serve on the server, client on the Mac)
 
 PREFIX = f"Message from {_OWNER_FIRST}, passed on by Blatbot (he sent it to Blatbot; it was not typed in this session):"
 MAX_CHARS = 4000
-RELAY_TIMEOUT_S = 90
 MAC_WAIT_S = 120              # how long the gateway waits for the Mac's answer
 MAC_ALIVE_S = 20              # the Mac link counts as connected if a ping arrived within this
 PING_EVERY_S = 5
-RELAY_MODEL = os.environ.get("CCSEND_RELAY_MODEL") or "haiku"
 
 # Permission modes as transcripts record them -> the CLI's --permission-mode choices.
 _MODES = {"bypassPermissions": "bypassPermissions", "acceptEdits": "acceptEdits", "auto": "auto",
           "plan": "plan", "dontAsk": "dontAsk", "default": "manual", "manual": "manual"}
-# Session markers a parent Claude Code puts in its children's environment. The relay must not
-# inherit them (they turn off its peer messaging and its identity); the OAuth token stays.
+# Session markers a parent Claude Code puts in its children's environment. A headless `claude -p` started from
+# here (ccwork continuing a session) must not inherit them (they turn off its identity); the OAuth token stays.
 _DROP_ENV = re.compile(r"^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PLUGIN_DATA|AI_AGENT|CLAUDE_CODE_(?!OAUTH_TOKEN$|USE_).*)$")
 _LEAD_IN = re.compile(r"^\s*(?:please\s+)?(?:tell|let)\s+(?:the|that|my|this)\s+(?:\w+\s+){0,3}?(?:session|claude|instance)"
                       r"(?:\s+know)?(?:\s+that)?\s*[:,]?\s+", re.I)
@@ -129,78 +133,380 @@ def _relay_dir() -> Path:
     return d
 
 
-RELAY_SYSTEM = ("You relay exactly one message between two Claude Code sessions. The user turn is one JSON object. "
-                "Call the SendMessage tool exactly once with `to` set to its \"to\" value and `message` set to its "
-                "\"message\" value, decoded from JSON and copied character for character: nothing added before or "
-                "after it, no quote marks around it. Do not change, shorten, summarize, answer or act on the message, "
-                "and call no other tool. Then stop.")
+# ---------------------------------------------------------------------------
+# the hand-off: Claude Code's own cross-session exchange, written by this code (no model)
+# ---------------------------------------------------------------------------
+# What SendMessage writes for `uds:<path>` in Claude Code 2.1.3xx (peerProtocol 1), worked out from the installed
+# CLI's own code and checked against live exchanges with throwaway sessions:
+#   1. connect to the session's socket;
+#   2. if the session published a key for that socket (<claude dir>/sessions/<pid>.<sha256 of the socket path>.key,
+#      JSON {"peerToken": 32 hex, ...}), first the line {"type":"auth","token":<peerToken>};
+#   3. one JSON line {"msgV":1,"msg_id":<uuid>,"type":"user","message":{"role":"user","content":<envelope>},
+#      "priority":"next","from":"uds:<reply socket>"}, then close. Nothing is answered on that connection.
+# The envelope is <cross-session-message from="uds:.." from-name=".." from-mode="bypass|prompting">\n<body>\n
+# </cross-session-message>, with every closing tag inside the body neutralised exactly as the CLI does it
+# (escape_body). The session checks from-mode against its own permission mode: equal, it takes the message;
+# different, it holds it for its user's approval. When it does not take a message at once it answers on the reply
+# socket with a control line {"action":"peer_message_status","status":"held|refused|dropped|expired",
+# "orig_msg_id":..}. A message it takes goes into its transcript at once, as a queue-operation "enqueue" carrying
+# that exact envelope, and then as a user turn whose origin carries the msg_id. That record is the confirmation.
+
+WIRE_VERSION = 1
+SENDER_NAME = "blatbot"
+CONNECT_TIMEOUT_S = 5
+RECEIPT_GRACE_S = 0.5     # after the transcript shows it, how long a late receipt is still awaited
+CONFIRM_WAIT_S = float(os.environ.get("CCSEND_CONFIRM_WAIT_S") or 10)
+_SOCK_PATH_MAX = 103      # the longest unix socket path the CLI binds
+_TAG = "cross-session-message"
+_FROM_MODES = ("bypass", "prompting")
+OK_REASON = "In that session's inbox; it takes it as its next message."
+
+# The CLI's lookalike table for < > / (chunk "z9" less "nil", plus the three slashes), so a closing tag spelled
+# with lookalikes is neutralised the same way.
+_OPEN = "<˂ᐸᚲ‹≮≺⊀⋖〈❬❮❰⟨⦑⦓⧼⩹" \
+        "⪦〈︿﹤＜\U0001d236≪⋘⪡⫷⟪︽"
+_CLOSE = ">˃ᐳ›≯≻⊁⋗〉❭❯❱⟩⧽〉﹀﹥＞" \
+         "\U00016f3f\U0001d237"
+_SLASH = "/／∕⁄"
+# [A-Za-z0-9_-] under JavaScript's /iu also takes the long s and the Kelvin sign.
+_WORD = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-ſK")
+_INVISIBLE_RANGES = (   # what may sit between the tag's letters: format, combining and control characters
+    (0x0600, 0x0605), (0x06DD, 0x06DD), (0x070F, 0x070F), (0x0890, 0x0891), (0x08E2, 0x08E2), (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD), (173, 173), (847, 847), (1564, 1564), (4447, 4448), (6068, 6069), (6155, 6159),
+    (8203, 8207), (8234, 8238), (8288, 8303), (12644, 12644), (65024, 65039), (65279, 65279), (65440, 65440),
+    (65520, 65531), (69759, 69759), (78896, 78911), (94180, 94180), (113824, 113827), (119155, 119162),
+    (917504, 921599), (0x0300, 0x0344), (0x0346, 0x036F), (0x0483, 0x0489), (0x0591, 0x05BD), (0x05BF, 0x05BF),
+    (0x05C1, 0x05C2), (0x05C4, 0x05C5), (0x05C7, 0x05C7), (0x0610, 0x061A), (0x064B, 0x065F), (0x0670, 0x0670),
+    (0x06D6, 0x06DC), (0x06DF, 0x06E4), (0x06E7, 0x06E8), (0x06EA, 0x06ED), (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF),
+    (0x20D0, 0x20FF), (0x3099, 0x309A), (0xFE20, 0xFE2F), (0x00, 0x08), (0x0B, 0x0C), (0x0E, 0x1F), (0x7F, 0x9F),
+    (0x2028, 0x2029))
+_DASHES = frozenset("_‗ˍߺـ−⁻₋˗➖⁃ーｰ")
 
 
-def _relay_prompt(sock: str, message: str) -> str:
-    return json.dumps({"to": f"uds:{sock}", "message": message}, ensure_ascii=False)
+def _invisible(ch: str) -> bool:
+    o = ord(ch)
+    return any(lo <= o <= hi for lo, hi in _INVISIBLE_RANGES)
 
 
-def _run_relay(sock: str, message: str, mode: str) -> Dict[str, Any]:
-    """Run the headless relay and check what it actually did. Returns {ok, reason}."""
-    exe = _claude_bin()
-    if not exe:
-        return {"ok": False, "reason": "Claude Code is not installed where that session runs, so nothing was sent."}
-    cmd = [exe, "-p", "-n", "blatbot", "--model", RELAY_MODEL, "--permission-mode", mode,
-           "--setting-sources", "", "--strict-mcp-config", "--tools", "SendMessage", "--disable-slash-commands",
-           "--no-session-persistence", "--max-turns", "3", "--system-prompt", RELAY_SYSTEM,
-           "--output-format", "stream-json", "--verbose", _relay_prompt(sock, message)]
+def _dash(ch: str) -> bool:
+    return ch in _DASHES or unicodedata.category(ch) in ("Pd", "Pc")
+
+
+def _letter(ch: str, want: str) -> bool:
+    return ch == want or ch == want.upper() or (want == "s" and ch == "ſ")
+
+
+def _closes_tag(text: str, i: int, tag: str = _TAG) -> bool:
+    """Whether text[i] (a < or a lookalike) starts a closing tag of `tag` as the CLI's pattern reads it."""
+    n, j = len(text), i + 1
+    if j < n and text[j] == "\\":
+        return False
+    while j < n and text[j] not in _WORD and text[j] not in _OPEN and text[j] not in _CLOSE and text[j] not in _SLASH:
+        j += 1
+    if j >= n or text[j] not in _SLASH:
+        return False
+    j += 1
+    while j < n and text[j] not in _WORD and text[j] not in _OPEN and text[j] not in _CLOSE:
+        j += 1
+    for k, want in enumerate(tag):
+        if k:
+            while j < n and _invisible(text[j]):
+                j += 1
+        if j >= n or not (_dash(text[j]) if want == "-" else _letter(text[j], want)):
+            return False
+        j += 1
+    return j >= n or text[j] not in _WORD
+
+
+def escape_body(text: str) -> str:
+    """The body as Claude Code's SendMessage puts it inside the envelope: each opening bracket of a closing
+    <cross-session-message> tag (lookalikes included) becomes '<\\', so the words cannot end the envelope early.
+    Nothing else changes."""
+    return "".join("<\\" if ch in _OPEN and _closes_tag(text, i) else ch for i, ch in enumerate(text))
+
+
+def _address(path: str) -> str:
+    return "uds:" + re.sub(r"[^A-Za-z0-9:_/.\\-]", lambda m: "".join(f"%{b:02X}" for b in m.group(0).encode()), path)
+
+
+def envelope(body: str, mode: str, reply: Optional[str] = None, name: str = SENDER_NAME) -> str:
+    """The message content exactly as Claude Code's SendMessage builds it."""
+    attrs = []
+    if reply:
+        attrs.append(f'from="{_address(reply)}"')
+    clean = re.sub(r"[\x00-\x1f\x7f-\x9f  ]", "", name.replace('"', "").replace("<", "").replace(">", "")).strip()
+    if clean:
+        attrs.append(f'from-name="{clean[:64]}"')
+    if mode in _FROM_MODES:
+        attrs.append(f'from-mode="{mode}"')
+    head = f"<{_TAG}" + (" " + " ".join(attrs) if attrs else "") + ">"
+    return f"{head}\n{escape_body(body)}\n</{_TAG}>"
+
+
+def frame(content: str, msg_id: str, reply: Optional[str] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"msgV": WIRE_VERSION, "msg_id": msg_id, "type": "user",
+                           "message": {"role": "user", "content": content}, "priority": "next"}
+    if reply:
+        out["from"] = _address(reply)
+    return out
+
+
+def _line(obj: Dict[str, Any]) -> bytes:
+    return (json.dumps(obj, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def peer_token(pid: Any, sock: str) -> Optional[str]:
+    """The key the session published for its socket, which the CLI sends first ('auth'); None when there is none."""
+    path = ccsessions._claude_dir() / "sessions" / f"{pid}.{hashlib.sha256(sock.encode()).hexdigest()}.key"
     try:
-        proc = subprocess.run(cmd, cwd=str(_relay_dir()), env=_relay_env(), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=RELAY_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "reason": "The hand-off timed out, so it is not known whether the message arrived."}
-    except OSError as exc:
-        return {"ok": False, "reason": f"The hand-off could not start ({exc}), so nothing was sent."}
-    calls: List[Dict[str, Any]] = []
-    results: Dict[str, str] = {}
-    for line in proc.stdout.splitlines():
+        tok = json.loads(path.read_text()).get("peerToken")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return tok if isinstance(tok, str) and re.fullmatch(r"[0-9a-f]{32}", tok) else None
+
+
+def _peer_pid(conn: socket.socket) -> Optional[int]:
+    """The pid of the process on the other end of a connected unix socket, from the kernel."""
+    try:
+        if sys.platform == "darwin":
+            return int(conn.getsockopt(0, 2))     # SOL_LOCAL, LOCAL_PEERPID
+        if hasattr(socket, "SO_PEERCRED"):
+            pid, _uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                                  struct.calcsize("3i")))
+            return int(pid)
+    except (OSError, struct.error, ValueError):
+        return None
+    return None
+
+
+def _process_args(pid: Any) -> str:
+    try:
+        return subprocess.run(["ps", "-o", "args=", "-p", str(int(pid))], capture_output=True, text=True,
+                              timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def _recorded_mode(session_id: str) -> Optional[str]:
+    path = _transcript(session_id)
+    if path is not None:
+        for raw in reversed(ccsessions._lines(path, True, 400_000)):
+            m = re.search(r'"permissionMode":\s*"([A-Za-z]+)"', raw)
+            if m:
+                return m.group(1)
+    return None
+
+
+def _default_mode() -> str:
+    """The mode a session starts in when nothing on its command line says: the user settings' defaultMode."""
+    try:
+        got = json.loads((ccsessions._claude_dir() / "settings.json").read_text()).get("permissions", {}).get("defaultMode")
+    except (OSError, ValueError, AttributeError):
+        got = None
+    return got if isinstance(got, str) and got else "default"
+
+
+def mode_class(session_id: str, pid: Any) -> str:
+    """The class of the session's permission mode as the session itself reckons it ("bypass" or "prompting"): the
+    message is sent in that class, because a session holds a message sent in the other class for its user."""
+    mode = _recorded_mode(session_id)
+    args = ""
+    if mode is None or mode == "plan":
+        args = _process_args(pid)
+    bypass_ok = bool(re.search(r"--(?:allow-)?dangerously-skip-permissions\b|--permission-mode[ =]bypassPermissions\b",
+                               args))
+    if mode is None:
+        m = re.search(r"--permission-mode[ =](\w+)", args)
+        mode = (m.group(1) if m else "bypassPermissions" if "--dangerously-skip-permissions" in args
+                else _default_mode())
+    if mode == "bypassPermissions" or (mode == "plan" and bypass_ok):
+        return "bypass"
+    return "prompting"
+
+
+class _Receipts:
+    """The reply socket: the session's answers about one message (held, refused, dropped, expired)."""
+
+    def __init__(self, directory: str) -> None:
+        self.path: Optional[str] = None
+        self.lines: List[Dict[str, Any]] = []
+        self._srv: Optional[socket.socket] = None
+        path = os.path.join(directory, f"{os.getpid()}-{uuid.uuid4().hex[:8]}.sock")
+        if len(path.encode()) > _SOCK_PATH_MAX:
+            return
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            o = json.loads(line)
+            srv.bind(path)
+            os.chmod(path, 0o600)
+            srv.listen(8)
+        except OSError:
+            srv.close()
+            return
+        srv.settimeout(0.1)
+        self._srv, self.path = srv, path
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()   # type: ignore[union-attr]
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            buf = b""
+            conn.settimeout(2)
+            try:
+                while len(buf) < 1 << 20:
+                    got = conn.recv(65536)
+                    if not got:
+                        break
+                    buf += got
+            except OSError:
+                pass
+            finally:
+                conn.close()
+            for raw in buf.decode("utf-8", "replace").splitlines():
+                try:
+                    obj = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    self.lines.append(obj)
+
+    def status(self, msg_id: str) -> Optional[Dict[str, Any]]:
+        for obj in list(self.lines):
+            if obj.get("action") == "peer_message_status" and obj.get("orig_msg_id") == msg_id:
+                return obj
+            if obj.get("action") == "peer_message_status" and msg_id in (obj.get("dropped_msg_ids") or []):
+                return obj
+        return None
+
+    def close(self) -> None:
+        if self._srv is None:
+            return
+        self._stop.set()
+        self._thread.join(1)
+        self._srv.close()
+        try:
+            os.unlink(self.path)   # type: ignore[arg-type]
+        except OSError:
+            pass
+
+
+def _recorded(path: Optional[Path], start: int, content: str, msg_id: str) -> str:
+    """"taken" when the transcript (from byte `start` on) shows the session took this exact message, else ""."""
+    if path is None:
+        return ""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            data = fh.read()
+    except OSError:
+        return ""
+    for raw in data.decode("utf-8", "replace").splitlines():
+        if msg_id not in raw and '"queue-operation"' not in raw:
+            continue
+        try:
+            o = json.loads(raw)
         except ValueError:
             continue
-        for b in ((o.get("message") or {}).get("content") or []) if o.get("type") in ("assistant", "user") else []:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use":
-                calls.append(b)
-            elif b.get("type") == "tool_result":
-                c = b.get("content")
-                results[b.get("tool_use_id", "")] = c if isinstance(c, str) else " ".join(
-                    x.get("text", "") for x in (c or []) if isinstance(x, dict))
-    sends = [c for c in calls if c.get("name") == "SendMessage"]
-    if not sends:
-        tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no tool call was made"]
-        return {"ok": False, "reason": f"The hand-off made no send ({tail[0][:200]}), so nothing was sent."}
-    first = sends[0]
-    inp = first.get("input") or {}
-    out = results.get(first.get("id", ""), "")
+        if o.get("type") == "queue-operation" and o.get("operation") == "enqueue" and o.get("content") == content:
+            return "taken"
+        origin = o.get("origin") if isinstance(o.get("origin"), dict) else {}
+        if o.get("type") == "user" and origin.get("msg_id") == msg_id:
+            return "taken"
+    return ""
+
+
+_ANSWERS = {
+    "held": "That session holds the message for its user's approval (it was sent in a different permission mode "
+            "than the session is in now), so it has not reached Claude there; it arrives if he approves it there.",
+    "refused": "That session refuses cross-session messages (a setting or policy there), so nothing was delivered.",
+    "denied": "That session's user declined the message, so nothing was delivered.",
+    "expired": "That session let the message expire without taking it, so nothing was delivered.",
+}
+
+
+def hand_off(rec: Dict[str, Any], session_id: str, message: str, mode: str,
+             confirm_s: Optional[float] = None) -> Dict[str, Any]:
+    """Write the message into the session's socket the way SendMessage does, and confirm it from the session's
+    own record. {ok, reason, msg_id?, how, uncertain?}."""
+    confirm_s = CONFIRM_WAIT_S if confirm_s is None else confirm_s
+    sock = str(rec.get("messagingSocketPath") or "")
+    pid = rec.get("pid")
     try:
-        parsed = json.loads(out)
-    except ValueError:
-        parsed = {}
-    if len(calls) > 1:
-        note = "The hand-off made more than the one call it is allowed; check that session."
-    elif inp.get("to") != f"uds:{sock}":
-        note = "The hand-off addressed a different session than the one named; check that session."
-    elif (inp.get("message") or "").strip() != message.strip():
-        note = "The hand-off changed the wording on the way; the session got an altered message."
-    else:
-        note = ""
-    if not parsed.get("success"):
-        reason = str(parsed.get("error") or parsed.get("message") or out or "no answer")[:300]
-        return {"ok": False, "reason": f"Claude Code refused the delivery: {reason}"}
-    if note:
-        return {"ok": False, "reason": note}
-    return {"ok": True, "reason": "In that session's inbox; it takes it as its next message."}
+        st = os.lstat(sock)
+    except OSError:
+        return {"ok": False, "reason": "That session's message socket is gone (it may have just restarted), so nothing was sent."}
+    if not stat.S_ISSOCK(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+        return {"ok": False, "reason": "That session's message socket is not a socket of this user's, so nothing was sent."}
+    path = _transcript(session_id)
+    try:
+        start = path.stat().st_size if path is not None else 0
+    except OSError:
+        start = 0
+    receipts = _Receipts(os.path.dirname(sock))
+    msg_id = str(uuid.uuid4())
+    content = envelope(message, mode, receipts.path)
+    token = peer_token(pid, sock)
+    data = (_line({"type": "auth", "token": token}) if token else b"") + _line(frame(content, msg_id, receipts.path))
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.settimeout(CONNECT_TIMEOUT_S)
+        try:
+            conn.connect(sock)
+        except OSError as exc:
+            conn.close()
+            return {"ok": False, "reason": f"That session's message socket did not answer ({exc.strerror or exc}), so nothing was sent."}
+        try:
+            other = _peer_pid(conn)
+            if other is not None and pid is not None and other != int(pid):
+                return {"ok": False, "reason": "The socket at that session's address belongs to another process, so nothing was sent."}
+            try:
+                conn.sendall(data)
+                time.sleep(0.15)               # as the CLI does on macOS: let the line be read before closing
+                conn.shutdown(socket.SHUT_WR)
+                conn.settimeout(2)
+                while conn.recv(4096):
+                    pass
+            except socket.timeout:
+                pass
+            except OSError as exc:
+                return {"ok": False, "uncertain": True, "msg_id": msg_id,
+                        "reason": f"The hand-off was cut off while writing ({exc.strerror or exc}); it may or may not have arrived."}
+        finally:
+            conn.close()
+        deadline = time.time() + confirm_s
+        taken_at = None
+        while True:
+            got = receipts.status(msg_id)
+            if got is not None:
+                status = str(got.get("status") or "")
+                if status == "dropped":
+                    why = str(got.get("drop_reason") or got.get("reason") or "rate limit, duplicate or a full queue")
+                    return {"ok": False, "msg_id": msg_id, "reason": f"That session dropped the message at its inbox ({why[:120]}), so nothing was delivered."}
+                reason = _ANSWERS.get(status, f"That session did not take the message ({status or 'no reason given'}).")
+                return {"ok": False, "msg_id": msg_id, "uncertain": status == "held", "status": status, "reason": reason}
+            if path is None:                   # a session that had written nothing yet starts its transcript now
+                path = _transcript(session_id)
+            if taken_at is None and _recorded(path, start, content, msg_id):
+                taken_at = time.time()
+            if taken_at is not None and time.time() - taken_at >= RECEIPT_GRACE_S:
+                return {"ok": True, "msg_id": msg_id, "how": "direct", "reason": OK_REASON}
+            if time.time() > deadline:
+                return {"ok": False, "uncertain": True, "msg_id": msg_id,
+                        "reason": (f"The message was written to that session's socket, but the session had not "
+                                   f"recorded it after {int(confirm_s)} seconds; it may or may not have arrived.")}
+            time.sleep(0.1)
+    finally:
+        receipts.close()
 
 
 def deliver_local(session_id: str, message: str) -> Dict[str, Any]:
-    """Deliver into a session on this machine. Never resumes, never starts a session."""
+    """Deliver into a session on this machine. Never resumes, never starts a session, never runs a model."""
     rec = _live_record(session_id)
     if not rec:
         return {"ok": False, "reason": "That session is not open right now (no running Claude Code process), so nothing was sent."}
@@ -208,7 +514,11 @@ def deliver_local(session_id: str, message: str) -> Dict[str, Any]:
     if not sock or not os.path.exists(sock):
         return {"ok": False, "reason": ("That session is running but cannot take messages (it has no message socket: "
                                         "an older Claude Code, the desktop app or a cloud session), so nothing was sent.")}
-    return _run_relay(sock, message, _permission_mode(session_id))
+    try:
+        return hand_off(rec, session_id, message, mode_class(session_id, rec.get("pid")))
+    except Exception as exc:   # report, never swallow
+        return {"ok": False, "uncertain": True,
+                "reason": f"The hand-off failed ({type(exc).__name__}); it may or may not have arrived."}
 
 
 # ---------------------------------------------------------------------------

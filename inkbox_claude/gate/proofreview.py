@@ -1641,7 +1641,11 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
     await _enter(manager, token, kind, words, reply_to=reply_to, tap=tap_record)
     if mark:
         await _show_commented(manager, token)
-    return kept_line(store, token, kind)
+    line = kept_line(store, token, kind)
+    if not line:
+        from . import reviewsend      # its one line follows: when it arrives, or after the wait if it has not
+        reviewsend.arm(manager, token)
+    return line
 
 
 async def _show_commented(manager: Any, token: str) -> None:
@@ -1748,7 +1752,11 @@ async def comment(manager: Any, session: Any, text: str) -> bool:
     item = _load(store, token) or chosen
     kind = (_asking(item) or {}).get("kind") or "comment"
     line = await keep_comment(manager, token, words, kind, reply_to=replied.rsplit(":", 1)[-1] if replied else "")
-    await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
+    if line:
+        await session.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
+    else:
+        from . import dmfloor           # its one line follows under the proof: nothing now, not even the floor's
+        dmfloor.owe_later(session, f"proof:{token}")
     return True
 
 
@@ -2276,7 +2284,9 @@ async def run_comment(args: Dict[str, Any], manager: Any, request: Any) -> str:
         return "ERROR: his message has no words to keep."
     if any(own_words(c.get("text")) == words for c in item.get("comments") or []):
         return "Already kept with the proof. Nothing changed."
-    return await keep_comment(manager, token, words, "comment")
+    return (await keep_comment(manager, token, words, "comment")
+            or "Kept with the proof. He is told under the proof, in one line, when it reaches the session (or that it "
+               "has not yet, if it has not after a short wait); say nothing more about it.")
 
 
 # --- reading them back ----------------------------------------------------------------------------
@@ -2669,8 +2679,15 @@ async def posting_comment(manager: Any, chat: str, from_id: str, words: str, rep
         await _notice(manager, token, "comment", who, closed=(item.get("status") in ("approved", "disapproved")))
     await _enter(manager, token, kind, words, reply_to=reply_to, tap=dict(asking.get("tap") or {}), who=who)
     line = kept_line(store, token, kind) if who.get("owner") else "Saved with the proof."
+    if not line:
+        from . import dmfloor, reviewsend
+        reviewsend.arm(manager, token)
+        if reply is not None:
+            dmfloor.owe_later(reply, f"proof:{token}")
     try:
-        if reply is not None and who.get("owner"):
+        if not line:
+            pass                      # its one line follows under the proof (reviewsend.kept_due / reached)
+        elif reply is not None and who.get("owner"):
             await reply.send_to_sender(line, role="answer", extra_meta={"_prepared_exact": True})
         elif not who.get("owner"):
             await manager.send(f"tg:{chat}", line, "telegram", {"telegram_chat_id": chat, "_prepared_exact": True},
