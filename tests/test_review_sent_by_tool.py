@@ -34,6 +34,7 @@ class Relay:
 
     def __init__(self, *answers):
         self.sends, self.answers = [], list(answers) or [{"ok": True, "reason": "in its inbox"}]
+        self.online = True                       # whether the machine's link is connected right now
 
     def __call__(self, host, session_id, text):
         self.sends.append({"host": host, "session_id": session_id, "text": text})
@@ -46,6 +47,7 @@ def relay(monkeypatch):
     monkeypatch.setenv("REVIEWSEND_LINK_HOSTS", "laptop")
     r = Relay()
     monkeypatch.setattr(reviewsend, "deliver", r)
+    monkeypatch.setattr(reviewsend, "connected", lambda host: r.online)
     return r
 
 
@@ -305,13 +307,12 @@ def test_job_first_then_relay_the_relay_leaves_it_to_the_job(env, queued, relay,
 
 
 def test_relay_fails_then_the_job_carries_it_once(env, queued, relay):
-    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep, offline or its link is not "
-                                             "running), so nothing was sent."}]
+    relay.answers = [{"ok": False, "reason": "Claude Code refused the delivery: the session is busy elsewhere"}]
     commented(env, queued)
     decided(env, queued[-1])
     [row] = session_rows(env)
     rid = int(row["id"])
-    assert row["status"] == "queued" and row["last_error"] == "the machine it runs on is not connected right now"
+    assert row["status"] == "queued" and row["last_error"] == "Claude Code refused it"
     relay_rec = sessionloop.item_of(row)["relay"]
     assert relay_rec["tries"] == 1 and relay_rec["next"] > time.time() and not relay_rec.get("until")
     assert [s["state"] for s in sessionloop.item_of(row)["states"]] == ["queued", "retried"]
@@ -432,11 +433,15 @@ def test_the_tool_is_the_owners_only_and_an_approve_is_only_his_button(env, rela
 
 def test_the_tool_says_plainly_when_it_could_not_arrive(env, relay, monkeypatch):
     monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "1")
-    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep), so nothing was sent."}]
+    relay.answers = [{"ok": False, "reason": "Claude Code refused the delivery: the session is busy elsewhere"}]
     send(env, **{"from": REACH})
     token = the_item(env)["id"]
     line = run(reviewsend.run_tool({"proof": token, "words": "bigger heading"}, env.m, Request(), True))
-    assert line.endswith("the machine it runs on is not connected right now. It stays queued and is tried again.")
+    assert line.endswith("Claude Code refused it. It stays queued and is tried again.")
+    relay.online = False
+    relay.answers = [OFFLINE]
+    line = run(reviewsend.run_tool({"proof": token, "words": "and the logo"}, env.m, Request(), True))
+    assert line == reviewsend.waiting_line()
 
 
 def test_the_tool_is_registered_where_the_session_tools_are():
@@ -526,7 +531,7 @@ def test_delivered_at_once_he_is_told_it_reached_the_session_and_nothing_more(en
 
 
 def test_delayed_then_delivered_he_is_told_not_yet_then_once_that_it_arrived(env, queued, relay):
-    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep), so nothing was sent."}]
+    relay.answers = [{"ok": False, "reason": "Claude Code refused the delivery: the session is busy elsewhere"}]
     commented(env, queued)
     assert _lines(env, "Saved") == [f"Saved. Not delivered to {WHO} yet."]
     assert not any("being passed" in str(m[1]) for m in env.sent)
@@ -600,3 +605,72 @@ def test_an_item_a_machine_was_handed_stays_with_that_machine(env, queued, relay
     assert out["reason"] == "the machine's own job already carries it"
     assert reviewsend.why_not(env.m.store, handed["outbox_id"], later) == "the machine's own job already carries it"
     assert relay.sends == []
+
+
+# --- a machine that is not connected: waiting, never failing ---------------------------------------------------
+
+OFFLINE = {"ok": False, "reason": "The Mac is not connected right now (asleep, offline or its link is not running), "
+                                  "so nothing was sent."}
+WAITING = "Saved. Not delivered yet: your Mac is not connected. It will be passed on when it is."
+
+
+def _his_lines(env):
+    return [str(m[1]) for m in env.sent if str(m[1]).startswith(("Saved", "It reached", "Not delivered"))]
+
+
+def _offline_comment(env, queued, relay):
+    relay.online, relay.answers = False, [OFFLINE]
+    commented(env, queued)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    relay_rec = sessionloop.item_of(row)["relay"]
+    assert row["status"] == "queued" and relay_rec["waiting"] and not relay_rec.get("tries")
+    # Hours pass with the machine asleep: nothing is tried, nothing fails, nothing more is said.
+    later = time.time()
+    for _ in range(12):
+        later += 3600
+        assert run(reviewsend.retry_due(env.m, now=later)) == 0
+    assert env.m.store.get_outbox(int(row["id"]))["status"] == "queued" and len(relay.sends) == 1
+    assert _his_lines(env) == [WAITING]
+    return int(row["id"])
+
+
+def test_offline_for_hours_then_back_it_is_delivered_once_with_two_lines_to_him(env, queued, relay):
+    rid = _offline_comment(env, queued, relay)
+    relay.online, relay.answers = True, [{"ok": True, "reason": "in its inbox"}]
+    assert run(reviewsend.retry_due(env.m)) == 1
+    assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 2
+    assert run(reviewsend.retry_due(env.m)) == 0
+    assert _his_lines(env) == [WAITING, f"It reached {WHO}."]
+
+
+def test_offline_then_the_session_has_ended_when_it_is_back_fails_once_with_that_reason(env, queued, relay):
+    rid = _offline_comment(env, queued, relay)
+    relay.online = True
+    relay.answers = [{"ok": False, "reason": "That session is not open right now (no running Claude Code process), "
+                                             "so nothing was sent."}]
+    run(reviewsend.retry_due(env.m))
+    assert env.m.store.get_outbox(rid)["status"] == "failed"
+    assert _his_lines(env) == [WAITING, f"Not delivered to {WHO}: the session has ended."]
+
+
+def test_offline_and_the_machines_job_reaches_it_first_after_reconnecting_it_is_given_once(env, queued, relay):
+    rid = _offline_comment(env, queued, relay)
+    relay.online = True
+    [handed] = sync(env)["items"]                    # the machine's job syncs the moment it is back
+    assert handed["outbox_id"] == rid
+    assert run(reviewsend.retry_due(env.m)) == 0     # the relay leaves it to that job
+    sync(env, reports=[{"outbox_id": rid, "state": "sent", "to": {"session_id": SID}}])
+    sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "wake", "to": {"session_id": SID}}])
+    assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 1
+    assert _his_lines(env) == [WAITING, f"It reached {WHO}."]
+
+
+def test_a_tap_with_no_words_is_told_once_that_it_waits_for_the_machine(env, queued, relay):
+    relay.online, relay.answers = False, [OFFLINE]
+    send(env, **{"from": REACH, "on_approve": "merge PR #12 and deploy"})
+    press(env, "Approve")
+    env.m.execute = AsyncMock()
+    decided(env, queued[-1])
+    run(reviewsend.retry_due(env.m, now=time.time() + 10 ** 5))
+    assert _his_lines(env) == [WAITING]

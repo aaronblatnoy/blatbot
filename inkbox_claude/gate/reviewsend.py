@@ -41,8 +41,12 @@ still queued and that no machine's job was ever handed; an item a machine's job 
 it may hold a copy there. A relay that confirmed delivery closes the item (delivered); the machine's job then withdraws any copy it had
 written for it, which is no longer listed.
 
-When the relay cannot deliver right now (the machine's link is down, Claude Code refused it),
-the item stays queued with its reason, is retried with a back-off, and the machine's job may carry it meanwhile
+When the machine is not connected right now (its link's heartbeat is stale, or the hand-down was never picked up),
+that is waiting, not failing: the item stays queued, no try is counted, and it goes the moment the machine is back
+(retry_due sends it once the link is connected again; the machine's own job may carry it at its next sync first,
+whichever takes it, once). He is told once "Saved. Not delivered yet: your Mac is not connected. It will be passed on
+when it is.", then one line when it arrives, however long it takes. When the relay ran on a connected machine and
+was refused or failed, the item stays queued with its reason, is retried with a back-off, and the machine's job may carry it meanwhile
 (the inbox folder, hooks and watcher are only that fallback now). After RELAY_TRIES failed tries with no one having
 carried it, it fails for good and he is told once, short, under the proof (sessionloop.report -> _decide_failed). A
 session that has ended is failed at once with that reason, as before, and taken again if it runs again. A send whose
@@ -178,6 +182,27 @@ def send_once(host: str, session_id: str, text: str) -> Dict[str, Any]:
 # came): such an item is not sent again by anyone, so it is never given twice.
 _UNCERTAIN = ("changed the wording", "more than the one call", "addressed a different session", "timed out",
               "did not confirm delivery in time")
+# Answers that mean the machine is not connected right now (its link's heartbeat is stale, or the hand-down was never
+# picked up): nothing was sent, and this is waiting, not failing.
+_OFFLINE = ("is not connected right now", "did not pick the message up in time")
+LINK_WORD = os.getenv("REVIEWSEND_LINK_WORD") or "Mac"     # what he calls the machine the link reaches
+
+
+def waiting_line() -> str:
+    """What he reads while his machine is not connected: once, then one line when it arrives."""
+    return f"Saved. Not delivered yet: your {LINK_WORD} is not connected. It will be passed on when it is."
+
+
+def connected(host: str) -> bool:
+    """Whether a send to this machine can go through right now (the server always; the machine while its link's
+    heartbeat is fresh)."""
+    where = machine_of(host)
+    if where == "here":
+        return True
+    if where != "machine":
+        return False
+    from . import ccsend
+    return ccsend.mac_connected()
 
 
 deliver = send_once           # what the relay calls; tests put a stand-in here, so no test reaches a real session
@@ -303,12 +328,24 @@ async def _relay(manager: Any, rid: int, by: str) -> Dict[str, Any]:
         # Nothing the relay can reach: the machine's own job carries it, as before; nothing is told.
         _set_relay(store, rid, until=0, skip=True, reason=short_reason(detail), detail=detail)
         return {"ok": False, "delivered": False, "reason": short_reason(detail), "outbox_id": rid, "fallback": True}
+    if out.get("offline") or (not out.get("uncertain") and any(w in detail for w in _OFFLINE)):
+        # Not connected: waiting, not failing. No try is counted; it goes when the machine is back (retry_due, or
+        # the machine's own job at its next sync, whichever takes it first, once).
+        first = not _relay_of(item).get("waiting")
+        _set_relay(store, rid, until=0, waiting=_relay_of(item).get("waiting") or now, last="offline", detail=detail)
+        if first:
+            sessionloop._state(store, rid, "queued", {"state": "waiting", "at": now,
+                                                     "reason": "the machine is not connected"},
+                               error="the machine it runs on is not connected right now")
+            await _tell_waiting(manager, item.get("payload"))
+        return {"ok": False, "delivered": False, "reason": f"your {LINK_WORD} is not connected", "outbox_id": rid,
+                "waiting": True}
     if out.get("uncertain") or any(w in detail for w in _UNCERTAIN):
         reason = "it may have arrived, but the hand-off could not confirm it"
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail, done=now)
         await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
         return {"ok": False, "delivered": False, "reason": reason, "outbox_id": rid, "final": True}
-    if out.get("ended"):
+    if out.get("ended") or detail.startswith("That session is not open right now"):
         reason = f"the session has ended (no running Claude Code process for it on {host or 'its machine'})"
         _set_relay(store, rid, until=0, tries=tries, last=reason, detail=detail)
         await sessionloop.report(manager, {"outbox_id": rid, "state": "failed", "reason": reason, "at": now, "to": to})
@@ -454,11 +491,18 @@ async def retry_due(manager: Any, now: Optional[float] = None) -> int:
     try:
         since = now - sessionloop.KEEP_DAYS * 86400
         for row in manager.store.session_outbox(statuses=("queued",), since=since):
-            relay = _relay_of(sessionloop.item_of(row))
-            # A failed try whose back-off is over, or a send cut off before it finished (a restart): its hold ran out.
-            cut_off = relay.get("taken") and not relay.get("done") and float(relay.get("until") or 0) <= now
-            if not (relay.get("tries") or cut_off) or relay.get("skip") or float(relay.get("next") or 0) > now:
-                continue
+            got = sessionloop.item_of(row)
+            relay = _relay_of(got)
+            if relay.get("waiting"):
+                # Waiting for the machine: tried the moment it is connected again, never counted as a try.
+                host = str(((got.get("payload") or {}).get("origin") or {}).get("host") or "")
+                if not connected(host):
+                    continue
+            else:
+                # A failed try whose back-off is over, or a send cut off before it finished (a restart).
+                cut_off = relay.get("taken") and not relay.get("done") and float(relay.get("until") or 0) <= now
+                if not (relay.get("tries") or cut_off) or relay.get("skip") or float(relay.get("next") or 0) > now:
+                    continue
             rid = int(row["id"])
             if take(manager.store, rid, by="retry", now=now):
                 work = asyncio.get_running_loop().create_task(_relay(manager, rid, "retry"), name="review-send")
@@ -487,8 +531,12 @@ def where_now(store: Any, token: str, n: int) -> Dict[str, str]:
         return {"state": "delivered", "reason": ""}
     if rows and all(r.get("status") == "failed" for r in rows):
         return {"state": "failed", "reason": sessionloop.plain(rows[-1].get("last_error") or "", reason=True)}
-    last = _relay_of(sessionloop.item_of(rows[-1])).get("last") if rows else ""
-    return {"state": "pending", "reason": sessionloop.plain(str(last or ""), reason=True)}
+    relay = _relay_of(sessionloop.item_of(rows[-1])) if rows else {}
+    host = str(((proofreview.record_of(store, token) or {}).get("from") or {}).get("host") or "")
+    if relay.get("waiting") or (host and machine_of(host) == "machine" and not connected(host)):
+        return {"state": "pending", "reason": "", "offline": "yes"}
+    last = relay.get("last") or ""
+    return {"state": "pending", "reason": sessionloop.plain(str(last), reason=True)}
 
 
 def _note_pending(store: Any, token: str, n: int) -> None:
@@ -510,7 +558,23 @@ def kept_words(store: Any, token: str, n: int, who: str) -> str:
     if now["state"] == "failed":
         return f"Saved, but not delivered to {who}: {now['reason'] or 'it could not be reached'}."
     _note_pending(store, token, n)
+    if now.get("offline"):
+        return waiting_line()
     return f"Saved. Not delivered to {who} yet" + (f": {now['reason']}." if now["reason"] else ".")
+
+
+async def _tell_waiting(manager: Any, payload: Any) -> None:
+    """His machine is not connected: he is told once that it is saved and goes when it is back, unless he was
+    already told it has not arrived (then only the line when it arrives follows)."""
+    from . import proofreview, sessionloop
+    ids = (payload or {}).get("ids") or {}
+    token, n = str(ids.get("proof") or ""), int(ids.get("review") or 0)
+    rec = proofreview.record_of(manager.store, token) if _TOKEN.fullmatch(token) else None
+    review = proofreview._review_of(rec or {}, n) or {}
+    if rec is None or review.get("told_pending"):
+        return
+    _note_pending(manager.store, token, n)
+    await sessionloop.tell(manager, token, f"waiting:{n}", waiting_line())
 
 
 async def reached(manager: Any, payload: Any) -> None:
@@ -533,6 +597,9 @@ def _line(store: Any, token: str, out: Dict[str, Any], n: int) -> str:
     if out.get("delivered"):
         return f"Delivered to {who}: it takes his words as its next message."
     reason = str(out.get("reason") or "it could not be reached")
+    if out.get("waiting"):
+        _note_pending(store, token, n)
+        return waiting_line()
     if out.get("queued"):
         _note_pending(store, token, n)       # a short line follows when it arrives
         return f"Not delivered to {who} yet: {reason}. It stays queued and is tried again."
