@@ -356,6 +356,9 @@ def fields_of(payload: Any) -> Dict[str, Any]:
         if len(str(ask.get("words") or "")) > 4000:
             raise Refused("the ask's words are at most 4000 characters")
         out["ask"] = ask
+    name = write_name_of(payload)
+    if name:
+        out["write_name"] = name        # the first button's name, as its sender states it
     return out
 
 
@@ -388,7 +391,7 @@ def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, ki
              on_approve_call: Optional[Dict[str, Any]] = None, live: bool = False,
              action: Optional[Dict[str, Any]] = None, ask: Optional[Dict[str, Any]] = None,
              postings: Optional[List[Dict[str, Any]]] = None, owner_said: str = "",
-             approvers: Optional[List[Dict[str, str]]] = None, workstream: str = "") -> str:
+             approvers: Optional[List[Dict[str, str]]] = None, workstream: str = "", write_name: str = "") -> str:
     """A new review item. `postings` (gate/proofdest.py resolve) is given only when the proof goes to more than his
     own chat: the first is his own chat, each other one a group; an item with one posting is stored exactly as
     before."""
@@ -401,6 +404,7 @@ def new_item(store: Any, target: Dict[str, str], *, caption: str, about: str, ki
                          "on_approve": on_approve or "", "on_approve_call": on_approve_call or None,
                          **({"live": True} if live else {}), **({"action": dict(action)} if action else {}),
                          **({"ask": dict(ask)} if ask else {}),
+                         **({"write_name": write_name} if write_name else {}),
                          **(_multi_fields(postings, str(chat), owner_said, approvers, workstream)
                             if postings and len(postings) > 1 else {})})
     return token
@@ -467,14 +471,115 @@ def _pictures_line(item: Dict[str, Any]) -> str:
     return f"{len(pics)} pictures: {shown}"
 
 
-def caption_line(action: str, call: Optional[Dict[str, Any]] = None) -> str:
+def caption_line(action: str, call: Optional[Dict[str, Any]] = None, label: str = "") -> str:
     """The line under the caption that names what Approve does, so his tap is consent to exactly that: the action,
-    and for a declared call who it reaches and when."""
+    and for a declared call who it reaches and when. `label`: the first button's name when the buttons are named by
+    the write ("On Send: ..."); the sender's action words are kept as given."""
     if not action:
         return ""
     from . import approvedcall
     words = approvedcall.card_words(call) if call else ""
-    return f"On Approve: {action}" + (f" · {words}" if words else "")
+    return f"On {label or APPROVE}: {action}" + (f" · {words}" if words else "")
+
+
+# --- the buttons named by the write -----------------------------------------------------------------
+#
+# The owner, 2026-12-19, on a proof of an email draft: "i'd prefer for approve/disapprove to be changed to the
+# specific writes." A proof whose Approve does one specific write has its two buttons named by that write: the
+# write's own label from the one table of writes (gate/writekinds.py: Send, Merge, ...), then that write refused
+# (REFUSE). Comment stays. The name comes from the proof's structured fields (an unsent email is Send, or Draft when
+# it is saved as a draft; a code change is Merge; a box to tick is Tick), else from the name its sender stated
+# (`write_name`, checked here), never from its free words; with neither, and on a proof sent as live, the buttons
+# stay Approve and Disapprove. Only the words change: the callback data, the verdicts recorded (approve /
+# disapprove / comment) and everything a tap does stay exactly as they are.
+
+APPROVE, DISAPPROVE = "Approve", "Disapprove"
+REFUSE = "Don't {write}"          # the second button: the write refused, in the same words (wording chosen here)
+CHOSEN = "Chosen: {label}"        # a settled button, and the line after his tap
+CHOSEN_BY = "{label}, chosen by"  # a posting's line in a chat: "Send, chosen by <name>"
+TICK = "Tick"
+WRITE_NAME_MAX = 30
+_WRITE_NAME_RE = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,2}")
+_NOT_A_WRITE = {"a", "an", "the", "this", "that", "it", "my", "his", "her", "your", "our", "their", "to", "for", "on",
+                "and", "or", "not", "no", "dont", "do", "yes", "ok", "okay"}
+
+
+def write_name_of(payload: Any) -> str:
+    """The write's name a sender states for the first button (`write_name`: a verb first, one to three words, letters
+    and spaces only), checked; "" when none."""
+    raw = payload.get("write_name") if isinstance(payload, dict) else None
+    if raw in (None, ""):
+        return ""
+    if not isinstance(raw, str):
+        raise Refused("write_name is the button's word, as text (for example Send or Publish note)")
+    name = " ".join(raw.split())
+    if not name:
+        return ""
+    if len(name) > WRITE_NAME_MAX or not _WRITE_NAME_RE.fullmatch(name):
+        raise Refused("write_name is one to three words of letters only, a verb first (for example Send, Merge or "
+                      "Publish note)")
+    from . import writekinds
+    first = name.split()[0]
+    if first.lower() in _NOT_A_WRITE or first.capitalize() in writekinds.BANNED + (APPROVE, DISAPPROVE):
+        raise Refused("write_name names the write itself with a verb first (for example Send, Merge or Publish "
+                      "note), not Yes, No, Approve or a word that is not a verb")
+    return name[:1].upper() + name[1:]
+
+
+def check_write_name(name: str, *, action: str, live: bool) -> None:
+    """A stated write name goes with an on-approve action in words, never with a proof sent as live."""
+    if not name:
+        return
+    if live:
+        raise Refused("a proof sent as live has nothing left to do, so it names no write (drop write_name)")
+    if not action:
+        raise Refused("write_name names the button for the on-approve action; give on_approve too")
+
+
+def write_label(item: Dict[str, Any]) -> str:
+    """The first button's name for this proof ("" when its buttons stay Approve and Disapprove)."""
+    if not isinstance(item, dict) or item.get("live"):
+        return ""
+    if has_target(item):
+        return TICK
+    from . import writekinds
+    act = item.get("action") if isinstance(item.get("action"), dict) else {}
+    if act.get("kind") == "email":
+        return writekinds.label("draft" if act.get("does") == "draft" else "send")
+    if act.get("kind") == "code" and (act.get("pr") or act.get("commit")):
+        ships = act.get("ships") or []
+        if not ships or "merge" in ships:
+            return writekinds.label("merge")
+    stated = " ".join(str(item.get("write_name") or "").split())
+    return stated if stated and item.get("on_approve") else ""
+
+
+def refuse_label(label: str) -> str:
+    return REFUSE.format(write=label[:1].lower() + label[1:]) if label else DISAPPROVE
+
+
+def labels(item: Dict[str, Any]) -> Tuple[str, str]:
+    """The proof's two buttons: (the write, the write refused), or (Approve, Disapprove)."""
+    label = write_label(item)
+    return (label, refuse_label(label)) if label else (APPROVE, DISAPPROVE)
+
+
+def button_names(item: Dict[str, Any]) -> List[str]:
+    """The three buttons under an open proof, as he sees them."""
+    return [*labels(item), "Comment"]
+
+
+def open_buttons(store: Any, token: str) -> list:
+    """An open proof's buttons, named from its stored item."""
+    return buttons(token, dict(_load(store, token) or {}, status="open"))
+
+
+def chosen(item: Dict[str, Any], verdict: str) -> str:
+    """The settled words for his tap on a proof whose buttons are named by the write ("" when they are not)."""
+    label = write_label(item)
+    if not label:
+        return ""
+    return CHOSEN.format(label=label if verdict == "approve" else refuse_label(label))
 
 
 # --- the buttons ----------------------------------------------------------------------------------
@@ -498,19 +603,20 @@ def _short(text: str, limit: int = 40) -> str:
 
 def buttons(token: str, item: Dict[str, Any]) -> list:
     status = item.get("status")
+    yes, no = labels(item)
     if status == "ticked":
         return [[_b(f"Ticked: {_short(item.get('box'))}", token, "s")]]
     if status == "approved":
-        return [[_b("Approved", token, "s")]]
+        return [[_b(chosen(item, "approve") or "Approved", token, "s")]]
     if status == "ticking":
         return [[_b("Ticking", token, "s")]]
     if status == "disapproved":
-        return [[_b("Disapproved", token, "s")]]
+        return [[_b(chosen(item, "disapprove") or "Disapproved", token, "s")]]
     if status == "failed":
         short = REASONS.get(str(item.get("result") or ""), REASONS["error"])[0]
         return [[_b(f"Not ticked: {short}", token, "s")],
-                [_b("Try again", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
-    return [[_b("Approve", token, "a"), _b("Disapprove", token, "d"), _b("Comment", token, "c")]]
+                [_b("Try again", token, "a"), _b(no, token, "d"), _b("Comment", token, "c")]]
+    return [[_b(yes, token, "a"), _b(no, token, "d"), _b("Comment", token, "c")]]
 
 
 def reason(item: Dict[str, Any]) -> str:
@@ -550,16 +656,18 @@ def question_for(item: Dict[str, Any], kind: str = "disapprove") -> str:
 def status_line(item: Dict[str, Any]) -> str:
     status = item.get("status")
     if status == "approved":
-        return "Approved."
+        return f"{chosen(item, 'approve') or 'Approved'}."
     if status == "ticked":
         return f"Already ticked: {item.get('box')}."
     if status == "ticking":
         return f"Ticking {item.get('box')}."
     if status == "disapproved":
-        return "Disapproved. Nothing was ticked."
+        said = chosen(item, "disapprove")
+        return f"{said}." + (" Nothing was ticked." if has_target(item) else "") if said \
+            else "Disapproved. Nothing was ticked."
     if status == "failed":
         return reason(item)
-    return "Waiting for Approve or Disapprove."
+    return "Waiting for {} or {}.".format(*labels(item))
 
 
 def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None) -> None:
@@ -621,10 +729,11 @@ def _body(item: Dict[str, Any], review: Dict[str, Any]) -> str:
         caption = f"{caption} ({_pictures_line(item)})"
     verdict = review.get("verdict")
     by = _by_words(review)
+    label = write_label(item)
     if verdict == "approve":
         act = on_approve(item)
         then = (f" Tick: {item.get('box')}." if act.get("kind") == "tick"
-                else f" On Approve: {act['action']}." if act.get("kind") == "run" else "")
+                else f" On {label or APPROVE}: {act['action']}." if act.get("kind") == "run" else "")
         return f"Approved{by}: {caption}.{then}"
     head = ("Disapproved" if verdict == "disapprove" else "Comment") + by
     words = review.get("words") or ("No detail." if verdict == "disapprove" else "")
@@ -652,7 +761,7 @@ def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
     proof = {"id": token, "n": review["n"], "verdict": review["verdict"], "comment": review.get("words") or "",
              "caption": item.get("caption") or "", "about": item.get("about") or "",
              "deliverable": item.get("deliverable") or "", "box": item.get("box") or "",
-             "on_approve": on_approve(item), "from": dict(item.get("from") or {})}
+             "on_approve": on_approve(item), "from": dict(item.get("from") or {}), "buttons": button_names(item)}
     if item.get("pictures"):
         proof["pictures"] = _pictures_of(item)
     return {"proof": proof, **({"payload": payload} if payload else {})}, _body(item, review)
@@ -1137,7 +1246,7 @@ async def _approve(manager: Any, token: str) -> Dict[str, Any]:
 
 def _answer(item: Dict[str, Any]) -> str:
     if item.get("status") == "approved":
-        return "Approved"
+        return chosen(item, "approve") or "Approved"
     if item.get("status") == "ticked":
         return f"Ticked: {item.get('box')}"
     if item.get("status") == "failed":
@@ -1260,8 +1369,12 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         _record(item, "comment asked")
         await _ask(manager, token, item, "comment")
         return {"result": "comment"}
+    said = chosen(item, "approve" if status == "approved" else "disapprove")
     if status == "approved":
-        await say("Already approved. Nothing changed." if action == "a" else "Already approved; it stays approved.")
+        await say((f"Already {said[:1].lower()}{said[1:]}. Nothing changed." if said else
+                   "Already approved. Nothing changed.") if action == "a" else
+                  (f"Already {said[:1].lower()}{said[1:]}; it stays that way." if said else
+                   "Already approved; it stays approved."))
         await _show(manager, token, item)
         return {"result": "already"}
     if status == "ticked":
@@ -1272,18 +1385,18 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         await say(f"Ticking {item.get('box')}.")
         return {"result": "busy"}
     if status == "disapproved":
-        await say("Already disapproved. Nothing was ticked.")
+        await say(f"Already {said[:1].lower()}{said[1:]}." if said else "Already disapproved. Nothing was ticked.")
         await _show(manager, token, item)
         return {"result": "already"}
     if action == "d":
-        await say("Disapproved. Nothing was ticked.")
+        await say(status_line(dict(item, status="disapproved")))
         await _disapprove(manager, token, item)
         return {"result": "disapproved"}
     # Approve with no box to tick has no outcome to wait for: the tap is answered first (the spinner stops), then
     # the work (writes, the review's send) is done.
     early = not has_target(item)
     if early:
-        await say("Approved.")
+        await say(status_line(dict(item, status="approved")))
     work = asyncio.create_task(_approve(manager, token), name="proof-tick")
     _tasks.add(work)
     work.add_done_callback(_tasks.discard)
@@ -1851,7 +1964,9 @@ def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict
     proof = {"id": token, "kind": item.get("kind") or "", "caption": item.get("caption") or "",
              "about": item.get("about") or "", "deliverable": item.get("deliverable") or "",
              "box": item.get("box") or "", "name": (item.get("caption") or "") if item.get("kind") == "deliverable" else "",
-             "on_approve": act, "on_approve_line": caption_line(act.get("action") or "", act.get("call")),
+             "on_approve": act, "on_approve_line": caption_line(act.get("action") or "", act.get("call"),
+                                                                write_label(item)),
+             "buttons": button_names(item),
              "approve_ships": bool(_session_sent(item) and not item.get("live") and act.get("kind") != "tick"),
              "live": bool(item.get("live")), "fixes": item.get("fixes") or "",
              "message_id": str(item.get("message_id") or ""), "outbox_id": item.get("outbox_id"),
@@ -1958,13 +2073,17 @@ def _answers_line(store: Any, item: Dict[str, Any], token: str) -> str:
 
 def _review_line(item: Dict[str, Any]) -> str:
     status = str(item.get("status") or "")
+    yes, no = labels(item)
     if status in ("ticked", "failed", "ticking"):
         state = _answer(item) if status != "ticking" else status_line(item)
+    elif write_label(item) and status in ("open", "approved", "disapproved"):
+        state = (f"waiting for his {yes}, {no} or Comment" if status == "open"
+                 else chosen(item, "approve" if status == "approved" else "disapprove"))
     else:
         state = _STATUS_WORDS.get(status, status or "unknown")
     asking = _asking(item)
     if asking:
-        state += f"; a {'Disapprove' if asking.get('kind') == 'disapprove' else 'Comment'} question waits for his words"
+        state += f"; a {no if asking.get('kind') == 'disapprove' else 'Comment'} question waits for his words"
     parts = [f"review: {state.rstrip('.')}"]
     if _session_sent(item):
         # Each review of a session's proof, with whether it reached that session, is its own line (sentcontext).
@@ -1977,19 +2096,22 @@ def _review_line(item: Dict[str, Any]) -> str:
         last = reviews[-1]
         where = (f"open for {_sender_of(item)}" if last.get("state") == "open" and last.get("for")
                  else _REVIEW_STATE_WORDS.get(str(last.get("state")), str(last.get("state") or "")))
-        parts.append(f"his last review: {_RECORD_VERDICTS.get(str(last.get('verdict')), last.get('verdict'))}"
+        verdict = str(last.get("verdict") or "")
+        said = chosen(item, verdict) if verdict in ("approve", "disapprove") else ""
+        parts.append(f"his last review: {said or _RECORD_VERDICTS.get(verdict, verdict)}"
                      + (f", {where}" if where else ""))
     return " · ".join(parts)
 
 
 def _on_approve_line(item: Dict[str, Any]) -> str:
     act = on_approve(item)
+    yes = labels(item)[0]
     if act.get("kind") == "tick":
-        return f"on Approve: ticks the box “{item.get('box')}” of the checklist “{item.get('deliverable')}”"
+        return f"on {yes}: ticks the box “{item.get('box')}” of the checklist “{item.get('deliverable')}”"
     if act.get("kind") == "run":
-        return f"on Approve: {act.get('action')}" + (" (one exact call)" if act.get("call") else "")
+        return f"on {yes}: {act.get('action')}" + (" (one exact call)" if act.get("call") else "")
     if _session_sent(item) and not item.get("live"):
-        return "on Approve: the session that sent it ships what it shows (merge, deploy) and reports it live"
+        return f"on {yes}: the session that sent it ships what it shows (merge, deploy) and reports it live"
     return "on Approve: nothing more; it only marks the proof approved"
 
 
@@ -2236,10 +2358,13 @@ def _who(manager: Any, t: Dict[str, Any], posting: Dict[str, Any]) -> Dict[str, 
             "roles": roles, "role": ", ".join(roles)}
 
 
-def _verdict_line(kind: str, who: Dict[str, Any], happened: Dict[str, Any], viewer: Dict[str, Any]) -> str:
-    """The line a posting's card shows: "Approved by <name>", plus where when it happened in another chat. In his own
-    chat the place is always said."""
+def _verdict_line(kind: str, who: Dict[str, Any], happened: Dict[str, Any], viewer: Dict[str, Any],
+                  item: Optional[Dict[str, Any]] = None) -> str:
+    """The line a posting's card shows: "Approved by <name>" ("Merge, chosen by <name>" when the buttons are named by
+    the write), plus where when it happened in another chat. In his own chat the place is always said."""
     head = {"approve": "Approved by", "disapprove": "Disapproved by", "comment": "Comment from"}[kind]
+    if kind != "comment" and write_label(item or {}):
+        head = CHOSEN_BY.format(label=labels(item or {})[0 if kind == "approve" else 1])
     line = f"{head} {who.get('name') or 'someone'}"
     if str(happened.get("chat")) == str(viewer.get("chat")):
         return line + (" in this chat" if viewer.get("owner_chat") else "")
@@ -2256,7 +2381,7 @@ async def _edit_posting(manager: Any, token: str, item: Dict[str, Any], p: Dict[
     text = str(p.get("text") or "")
     lines = [str(x) for x in p.get("lines") or []]
     shown = (text + "\n\n" + "\n".join(lines)).strip() if lines else text
-    keyboard = [] if closed else buttons(token, {"status": "open"})
+    keyboard = [] if closed else buttons(token, dict(item, status="open"))
     edit: Dict[str, Any] = {"message_id": str(p["message_id"]), "media": bool(p.get("media")), "buttons": keyboard}
     if p.get("media") and len(shown) > telegram.CAPTION_MAX:
         # A caption Telegram cannot hold with the line: the line goes on the card as its one button instead.
@@ -2284,7 +2409,7 @@ async def _notice(manager: Any, token: str, kind: str, who: Dict[str, Any], *, c
         return
     happened = _posting_by_n(item, who.get("posting")) or {}
     for p in item["postings"]:
-        p.setdefault("lines", []).append(_verdict_line(kind, who, happened, p))
+        p.setdefault("lines", []).append(_verdict_line(kind, who, happened, p, item))
     _save(store, token, item)
     for p in list(item["postings"]):
         await _edit_posting(manager, token, item, p, closed=closed)
@@ -2292,6 +2417,9 @@ async def _notice(manager: Any, token: str, kind: str, who: Dict[str, Any], *, c
 
 def _closed_line(item: Dict[str, Any]) -> str:
     by = (item.get("closed_by") or {}).get("name") or "someone"
+    said = chosen(item, "approve" if item.get("status") == "approved" else "disapprove")
+    if said:
+        return f"Already chosen by {by}: {said.split(': ', 1)[-1]}."
     return f"Already {'approved' if item.get('status') == 'approved' else 'disapproved'} by {by}."
 
 
@@ -2345,7 +2473,7 @@ async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, s
         return {"result": "refused"}
     status = item.get("status")
     if action == "s" or status in ("approved", "disapproved"):
-        await say(_closed_line(item) if status in ("approved", "disapproved") else "Waiting for Approve or Disapprove.")
+        await say(_closed_line(item) if status in ("approved", "disapproved") else status_line(dict(item, status="open")))
         return {"result": "already" if status in ("approved", "disapproved") else "status"}
     button = "comment" if action == "c" else "approve"
     approvers = item.get("approvers") or []
@@ -2353,7 +2481,9 @@ async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, s
         rule = "owner" if p.get("owner_chat") else proofdest.rule_for(p, button)
         words = proofdest.who_words(rule, approvers=approvers)
         logger.info("[proofreview] a tap on a proof by someone its chat does not let %s was refused", button)
-        await say(f"Only {words} can {'comment on' if button == 'comment' else 'approve'} this.")
+        await say(f"Only {words} can {'comment on' if button == 'comment' else 'approve'} this." if
+                  button == "comment" or not write_label(item) else
+                  "Only {} can press {} or {} on this.".format(words, *labels(item)))
         return {"result": "refused"}
     who["allowed_to_approve"] = proofdest.allows(store, "approve", who, p, approvers)
     now = time.time()
@@ -2376,7 +2506,7 @@ async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, s
         _record(item, verdict, by=who.get("name"), chat=who.get("chat_name"))
         _save(store, token, item)
     logger.info("[proofreview] %s on a proof in several chats", verdict)
-    await say("Approved." if verdict == "approve" else "Disapproved.")
+    await say(f"{chosen(item, verdict) or ('Approved' if verdict == 'approve' else 'Disapproved')}.")
     await _notice(manager, token, verdict, who, closed=True)
     _to_outbox(store, _load(store, token) or item)
     if verdict == "approve":
