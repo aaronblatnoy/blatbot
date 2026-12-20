@@ -581,6 +581,20 @@ DOING_WHY = ("the work it asks for is prepared on the same card: the reply says 
              "take a look, look into it or do it if it checks out")
 
 
+# His words after Edit on a card (gate/editanswer.py) are his own instruction about the item, not only a change to the
+# reply's wording: a changed reply, no reply, a change to the email itself, or both.
+EDIT_LINE = (
+    f"\n{_OWNER_FIRST}'s change above is his own instruction about this item, not only a change to the wording. When "
+    "it asks for a different reply, hold the changed reply. When it says no reply is to be written (do not reply, "
+    "skip it, leave it), hold no reply. When it asks for something done with the email itself (delete it or move it "
+    "to Trash, archive it, label it, mark it read, forward it), make that one call on the email's own mailbox tool, "
+    "with the email's own message id; it is held for his tap like any write. When it asks for both, do both. When no "
+    "reply is written because his words said so, end with nothing_to_send with no_reply true, and a reason that says "
+    "in one or two plain sentences what was done and what was not.")
+# prepare status: the run's own closing words (its nothing_to_send reason, else its RESULT line), for what he is told.
+CLOSING = "closing_words"
+
+
 # Work done first for an item that arrived on its own (gate/readycard.py): its one card is built from what the run
 # declares, and the buttons are the ways its write may leave.
 READY_LINE = (
@@ -744,6 +758,8 @@ def prompt_for(source: str, item: dict, task: str, previous: dict | None = None,
         text += "\nPreviously held call (not performed): " + json.dumps(previous, ensure_ascii=False)
     if note:
         text += f"\n{_OWNER_FIRST}'s change: " + note
+        if ready:
+            text += EDIT_LINE
     if followup and source in MAIL_SOURCES:
         text += followup_text(followup)
     if update:
@@ -1153,9 +1169,16 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         # What this run refused and requested: the reason a write the item asks for was not prepared comes from these
         # (gate/suggestionrecord.py), never from a guess.
         suggestionrecord.keep_run(p, status)
+        said = " ".join(str(status.get("quiet_reason") or status.get("result_line") or "").split())
+        if said:
+            p[CLOSING] = said[:600]                     # the run's own words, for what he is told (gate/notdone.py)
     if await blockedwrites.continue_with_access(manager, fresh, saved):
         return          # its access ask was granted by the rule: the work runs once more with it (gate/blockedwrites.py)
-    asks = bool(p.get(readycard.MARK)) and readycard.email_card_kind(fresh) and status.get("ok", True) is not False
+    from . import editanswer
+    # No reply at his word (gate/editanswer.py): no reply is added by code, and the work is not asked for again.
+    his_no = editanswer.no_reply(p)
+    asks = (bool(p.get(readycard.MARK)) and readycard.email_card_kind(fresh) and status.get("ok", True) is not False
+            and not his_no)
     if asks and _again_for_the_write(manager, fresh, saved, p):
         return
     if work and not work.get("continued"):
@@ -1181,7 +1204,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             log.info("[prepare] #%s failed the check twice (%s); ending quietly", req.id, verdict["why"])
             reply = readycard.held_reply(p) or replydraft.stored(p)
             if p.get(readycard.MARK) and reply is not None and readycard.email_card_kind(fresh) and \
-                    not readycard.own_email(fresh):
+                    not readycard.reply_only_if_held(fresh):
                 # The run wrote the reply: that is the draft. A failed check never throws it away; the card says in one
                 # line what could not be verified (gate/readycard.py draft_card_after).
                 manager.store.set_state(req.id, "running", status=saved)
@@ -1200,7 +1223,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 # Work done first for an arriving item that could not be done: its offer instead, never silence.
                 await readycard.fallback_offer(manager, fresh, "its write did not do the work, twice")
         else:
-            if p.get(readycard.MARK) and readycard.email_card_kind(fresh) and not readycard.own_email(fresh):
+            if p.get(readycard.MARK) and readycard.email_card_kind(fresh) and not readycard.reply_only_if_held(fresh):
                 # The work's write is on the card: the reply goes with it, built by code when the run held none, and
                 # it never says he will look into what the card already does (DOING_WHY).
                 if await _reply_with_work(manager, fresh, saved, p) == "again":
@@ -1224,7 +1247,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 # (gate/replydraft.py); a card that would show none is not made (readycard.card refuses it).
                 p.pop(readycard.DRAFT_CARD, None)
                 readycard.keep_held_response(p, held)
-                if readycard.email_item(fresh) and not readycard.own_email(fresh) and \
+                if readycard.email_item(fresh) and not readycard.reply_only_if_held(fresh) and \
                         readycard.card_response(fresh, saved["confirm"]) is None:
                     import logging
                     logging.getLogger(__name__).warning("[prepare] #%s an email card with no response to show", req.id)
@@ -1280,6 +1303,10 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
             record(manager.store, req.id, "done")
             manager.store.set_thread(req.chat_id, "idle")
             await readycard.fallback_offer(manager, fresh, "its result could not be sent")
+    elif p.get(readycard.MARK) and his_no and not blockedwrites.not_prepared(fresh) and status.get("ok", True) is not False:
+        # His words said not to reply and nothing else was asked: closed as his Skip closes it (gate/editanswer.py).
+        manager.store.set_state(req.id, "running", status=saved)
+        await editanswer.skip(manager, fresh)
     else:
         manager.store.set_state(req.id, "done", status=saved)
         record(manager.store, req.id, "done")
