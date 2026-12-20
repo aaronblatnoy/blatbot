@@ -603,9 +603,24 @@ def _short(text: str, limit: int = 40) -> str:
     return out or text[:limit]
 
 
+# His comment saved on a proof that is still open (2026-12-20, the owner: "something here should indicate that i had
+# actually already clicked the comment button", then "like the other buttons shld prob disappear"): the row becomes one
+# button, COMMENTED, which still asks for another comment. A comment means a change is wanted and its answer is a new
+# proof, so the proof can no longer be settled by a button; a stale tap on an old copy says so and changes nothing.
+COMMENTED = "Commented"
+COMMENTED_TAP = "Commented on, so it waits for a new proof. Nothing changed."
+
+
+def commented(item: Dict[str, Any]) -> bool:
+    """Whether his comment is saved on this proof while it is still open (not settled by a button)."""
+    return bool(isinstance(item, dict) and item.get("commented_at") and item.get("status") in ("open", "failed"))
+
+
 def buttons(token: str, item: Dict[str, Any]) -> list:
     status = item.get("status")
     yes, no = labels(item)
+    if commented(item):
+        return [[_b(COMMENTED, token, "c")]]
     if status == "ticked":
         return [[_b(f"Ticked: {_short(item.get('box'))}", token, "s")]]
     if status == "approved":
@@ -667,6 +682,8 @@ def status_line(item: Dict[str, Any]) -> str:
         said = chosen(item, "disapprove")
         return f"{said}." + (" Nothing was ticked." if has_target(item) else "") if said \
             else "Disapproved. Nothing was ticked."
+    if commented(item):
+        return "Commented. A new proof answers it."
     if status == "failed":
         return reason(item)
     return "Waiting for {} or {}.".format(*labels(item))
@@ -1408,6 +1425,10 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         _record(item, "comment asked")
         await _ask(manager, token, item, "comment")
         return {"result": "comment"}
+    if action in ("a", "d") and commented(item):
+        await say(COMMENTED_TAP)
+        await _show(manager, token, item)              # an old copy's buttons: the screen matches the item again
+        return {"result": "commented"}
     said = chosen(item, "approve" if status == "approved" else "disapprove")
     if status == "approved":
         await say((f"Already {said[:1].lower()}{said[1:]}. Nothing changed." if said else
@@ -1611,11 +1632,30 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
                                             **({"tap": tap_record} if tap_record else {})})
     item["asking"] = False if asking else item.get("asking")
     _record(item, "comment")
+    mark = kind == "comment" and item.get("status") in ("open", "failed")
+    if mark:
+        item["commented_at"] = time.time()
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] his words on a proof were kept (%s)", kind)
     await _enter(manager, token, kind, words, reply_to=reply_to, tap=tap_record)
+    if mark:
+        await _show_commented(manager, token)
     return kept_line(store, token, kind)
+
+
+async def _show_commented(manager: Any, token: str) -> None:
+    """The proof's buttons become the one Commented button (every posting of an item in several chats). A failed
+    edit is logged; the comment is already kept and sent on."""
+    try:
+        item = _load(manager.store, token) or {}
+        if is_multi(item):
+            for p in list(item["postings"]):
+                await _edit_posting(manager, token, item, p, closed=False)
+        else:
+            await _show(manager, token, item)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[proofreview] the Commented button was not shown: %s", type(exc).__name__)
 
 
 def _takes_next(store: Any, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
@@ -2131,7 +2171,9 @@ def _answers_line(store: Any, item: Dict[str, Any], token: str) -> str:
 def _review_line(item: Dict[str, Any]) -> str:
     status = str(item.get("status") or "")
     yes, no = labels(item)
-    if status in ("ticked", "failed", "ticking"):
+    if commented(item):
+        state = "he commented; its only button is Commented, and a new proof from its sender answers it"
+    elif status in ("ticked", "failed", "ticking"):
         state = _answer(item) if status != "ticking" else status_line(item)
     elif write_label(item) and status in ("open", "approved", "disapproved"):
         state = (f"waiting for his {yes}, {no} or Comment" if status == "open"
@@ -2532,6 +2574,9 @@ async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, s
     if action == "s" or status in ("approved", "disapproved"):
         await say(_closed_line(item) if status in ("approved", "disapproved") else status_line(dict(item, status="open")))
         return {"result": "already" if status in ("approved", "disapproved") else "status"}
+    if action in ("a", "d") and commented(item):
+        await say(COMMENTED_TAP)
+        return {"result": "commented"}
     button = "comment" if action == "c" else "approve"
     approvers = item.get("approvers") or []
     if not proofdest.allows(store, button, who, p, approvers):
@@ -2556,6 +2601,9 @@ async def _tap_multi(manager: Any, t: Dict[str, Any], token: str, action: str, s
         if item.get("status") in ("approved", "disapproved"):
             await say(_closed_line(item))
             return {"result": "already"}
+        if commented(item):
+            await say(COMMENTED_TAP)
+            return {"result": "commented"}
         verdict = "approve" if action == "a" else "disapprove"
         item.update(status="approved" if verdict == "approve" else "disapproved",
                     closed_by=reviewer_record(who), closed_at=now,
@@ -2611,6 +2659,8 @@ async def posting_comment(manager: Any, chat: str, from_id: str, words: str, rep
                                             "by": {k: who.get(k) for k in ("name", "role", "owner", "chat_name")},
                                             "tap": dict(asking.get("tap") or {})})
     _record(item, "comment", by=who.get("name"), chat=who.get("chat_name"))
+    if kind == "comment" and item.get("status") in ("open", "failed"):
+        item["commented_at"] = now
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] words on a proof in several chats were kept (%s)", kind)
