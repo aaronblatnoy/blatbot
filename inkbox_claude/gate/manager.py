@@ -4606,6 +4606,17 @@ class GateSessionManager:
                     and not sendpress.passes_hold(self.store, origin.id, mode)):
                 await self.hold_message(origin, target, text, mode, meta, chat_id=chat_id, kind=kind)
                 return HELD_FOR_OWNER
+        if self._is_owner_target(target, meta) and meta.get("ask_request_id"):
+            # THE reply rules, once more, on the very words that go out (gate/cardspec.py reply_gate): every card to
+            # him passes here, so no path can send one that suggests a reply without its draft and its original.
+            from . import cardspec
+            refused = cardspec.reply_gate(self, text, mode, meta)
+            if refused:
+                from . import replynotice
+                req = self.store.get_request(int(meta["ask_request_id"]))
+                if req is not None:
+                    await replynotice.refused(self, req, refused)
+                return {"suppressed": True, "refused": refused}
         result = None
         if not self._outbox_enabled() or mode == "voice":
             result = await self.send_fn(target, text, mode, meta)
@@ -5266,7 +5277,7 @@ class GateSessionManager:
             # newest thing said, and nothing reshapes them as a reply) but no buttons, go as exact
             # words (no Markdown read into them), and each falls back to iMessage on its own.
             target, tmeta = chats["telegram"]
-            base = {**tmeta, "ask_request_id": int(ask or 0), "_prepared_exact": True}
+            base = {**tmeta, "ask_request_id": int(ask or 0), "_prepared_exact": True, "card_piece": True}
             if silent:
                 base["telegram_silent"] = True
             if reply_to:
@@ -5400,8 +5411,15 @@ class GateSessionManager:
                 # THE check every card passes before it is sent (gate/cardspec.py): a card that breaks a rule of its
                 # kind is built again from the request's stored data, else the card built from what data there is.
                 from . import cardspec
-                text, markup, _kept = cardspec.checked(self, req, text, markup, files, where=where)
-                plain_text = cardspec.checked(self, req, plain_text, None, None, where="imessage")[0]
+                try:
+                    text, markup, _kept = cardspec.checked(self, req, text, markup, files, where=where)
+                    plain_text = cardspec.checked(self, req, plain_text, None, None, where="imessage")[0]
+                except cardspec.ReplyRefused as exc:
+                    # A card that suggests a reply without its draft or its original is never sent (logged and kept
+                    # on the request by cardspec.refuse); he gets the plain notice once instead (gate/replynotice.py).
+                    from . import replynotice
+                    await replynotice.refused(self, req, exc.problems)
+                    return
                 if not markup:
                     full, follow = "", []
                 if markup:

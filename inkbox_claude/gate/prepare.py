@@ -116,6 +116,11 @@ def is_read(tool: str, args: dict) -> bool:
         return False
     if verdict.read:
         return True
+    if callclass.browser_read_step(tool, args or {}):
+        # A browser step that only goes to a page or reads it is a read, as everywhere reads never ask
+        # (permhook.unmarked_read). Without this a page visit in work done first was held as its write, took the
+        # card's place ahead of the reply, and the check judged it (2026-12-19).
+        return True
     if is_destructive(tool, args) or is_outbound_message(tool, args):
         return False
     action = str(args.get("action") or args.get("operation") or "").lower()
@@ -499,6 +504,37 @@ def max_holds(prepared: dict) -> int:
 def holds_of(prepared: dict) -> list:
     """Every write a prepared run held, in the order it made them."""
     return ([prepared["held"]] + list(prepared.get("more") or [])) if prepared.get("held") else []
+
+
+def drop_held_reads(prepared: dict) -> list:
+    """A read is never a held call: any hold of a prepared run that is a read (is_read) is dropped, logged, and the
+    writes keep their order (held, then more). Returns the reads dropped."""
+    import logging
+    holds = holds_of(prepared)
+    reads = [h for h in holds if is_read(str(h.get("tool") or ""), h.get("args") or {})]
+    if not reads:
+        return []
+    writes = [h for h in holds if not any(h is r for r in reads)]
+    logging.getLogger(__name__).info("[prepare] a read was held as a write and is dropped: %s",
+                                     ", ".join(str(h.get("tool") or "").rsplit("__", 1)[-1] for h in reads))
+    prepared.pop("more", None)
+    if writes:
+        prepared["held"] = writes[0]
+        if writes[1:]:
+            prepared["more"] = writes[1:]
+    else:
+        prepared.pop("held", None)
+    return reads
+
+
+def task_call(prepared: dict) -> "dict | None":
+    """The held call that does the task, the one the check judges: the reply to the person when the run held one
+    (readycard.held_response), in whichever slot it is, else the held call."""
+    from . import readycard
+    for h in holds_of(prepared):
+        if readycard.held_response(h) is not None:
+            return h
+    return prepared.get("held")
 
 
 # The card's Why comes from the run itself, said when it makes the call (askcard.py).
@@ -1085,13 +1121,17 @@ async def ask_text(manager: Any, req: Any, confirm: dict) -> str:
 
 
 async def finish(manager: Any, req: Any, status: dict) -> None:
-    from . import blockedwrites, readycard
+    from . import blockedwrites, readycard, replydraft
     fresh = manager.store.get_request(req.id) or req
     saved = {**(fresh.status or {}), **status}
     # The tool hook persists the call; never trust an executor's stale Request object.
     p = (fresh.status or {})["prepare"]
     saved["prepare"] = p
     saved["feed_source"] = fresh.status["feed_source"]
+    if p.get(readycard.MARK):
+        drop_held_reads(p)
+        # The reply the run held is the response so far, whatever the check finds next: never thrown away.
+        replydraft.keep(p, readycard.held_reply(p))
     held = p.get("held")
     work = p.get("work") or {}
     source = saved["feed_source"]
@@ -1124,7 +1164,7 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
         req.status = saved
         workactions.launch_prepared(manager, req)
     elif held:
-        verdict = await check(source, p, held)
+        verdict = await check(source, p, (task_call(p) or held) if p.get(readycard.MARK) else held)
         if not verdict["ok"]:
             import logging
             log = logging.getLogger(__name__)
@@ -1139,6 +1179,16 @@ async def finish(manager: Any, req: Any, status: dict) -> None:
                 _reprepare(manager, fresh, saved, check_note=verdict["why"])
                 return
             log.info("[prepare] #%s failed the check twice (%s); ending quietly", req.id, verdict["why"])
+            reply = readycard.held_reply(p) or replydraft.stored(p)
+            if p.get(readycard.MARK) and reply is not None and readycard.email_card_kind(fresh) and \
+                    not readycard.own_email(fresh):
+                # The run wrote the reply: that is the draft. A failed check never throws it away; the card says in one
+                # line what could not be verified (gate/readycard.py draft_card_after).
+                manager.store.set_state(req.id, "running", status=saved)
+                suggestions._ensure(manager.store)
+                await readycard.draft_card_after(manager, fresh, "its write did not pass the check, twice",
+                                                 response=reply, checked=True, unverified=verdict["why"])
+                return
             if source == HANDOFF_SOURCE:
                 from . import handoff
                 await handoff.finished_without_hold(manager, fresh, saved)

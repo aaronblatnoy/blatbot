@@ -55,7 +55,9 @@ def _model(items, quiet=""):
 IDEA = {"kind": "deadline", "text": "Your orgcomm deliverable is due Friday; I can outline it in a Google Doc on your Marlow Drive.",
         "task": "Outline the orgcomm deliverable in a Google Doc on my Marlow Drive and send me the link.",
         "why": "he asked for the doc", "refs": ["message 2h ago"]}
-IDEA2 = {"kind": "reply", "text": "I can draft the reply to Bruno about the NDA he asked for Tuesday.",
+# An offer to reply rests on the message it answers (gate/cardspec.py reply rules): an idea of the sweep with no message
+# under it is a follow-up he set, not a reply.
+IDEA2 = {"kind": "followup", "text": "I can draft the reply to Bruno about the NDA he asked for Tuesday.",
          "task": "Draft a reply to Bruno Fairley with the NDA he asked for and show it to me.", "why": "open thread",
          "refs": []}
 

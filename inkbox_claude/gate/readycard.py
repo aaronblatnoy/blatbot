@@ -151,9 +151,10 @@ def options_for(req: Any, confirm: Optional[Dict[str, Any]] = None, *, more: boo
     if draft_card(req):
         return draft_card_options(req, c)
     from . import outcomes
-    if email_card_kind(req) and str(c.get("tool") or "") == outcomes.SEND_TOOL:
+    if email_card_kind(req) and str(c.get("tool") or "") == outcomes.SEND_TOOL and held_response(c) is None:
         # The assistant's own send on a card about an email is the work's write, not the reply's Send: its button is
-        # named by the write table ("Send on iMessage", card_writes).
+        # named by the write table ("Send on iMessage", card_writes). One that IS the reply (an email to the person
+        # who wrote, held_response) is the reply's Send.
         return []
     own = option_of_call(str(c.get("tool") or ""), c.get("args") or {}, str(c.get("kind") or ""))
     can = {own} - {""}
@@ -625,6 +626,36 @@ def draft_card_options(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Li
     return out
 
 
+NO_ACCOUNT = "No account is set for replies to this source"
+
+
+def original_label(req: Any) -> str:
+    """The heading of the original on this request's card: "Original email" for mail, "Original message" for a
+    person's message from any other source (gate/cardspec.py)."""
+    from . import cardspec, originals, prepare
+    source = str(_status(req).get("feed_source") or "")
+    item = prepared(req).get("item") or {}
+    mail = source in prepare.MAIL_SOURCES or originals.about_email(source, item)
+    return cardspec.ORIGINAL if mail else cardspec.ORIGINAL_MESSAGE
+
+
+def reply_from(req: Any, confirm: Optional[Dict[str, Any]] = None) -> Any:
+    """Who the reply on this card goes out from, as a value: the assistant's own mailbox for its own email
+    (own_email_reply), else the account of the item's source (_account, the one rule: never guessed); for a person's
+    message on a source no account is set for, NO_ACCOUNT says so."""
+    from inkbox_claude.instance import ASSISTANT_EMAIL
+    from . import replydraft
+    c = confirm if confirm is not None else _confirm(req)
+    if own_email_reply(c):
+        return str(ASSISTANT_EMAIL or "")
+    account = _account(req)
+    if account:
+        return account
+    source = str(_status(req).get("feed_source") or "")
+    item = prepared(req).get("item") or {}
+    return NO_ACCOUNT if replydraft.person_message(source, item) else ""
+
+
 def _account(req: Any) -> Any:
     """Who a response goes out from: the item's account, else the one mailbox its original was sent to (never
     guessed: nothing when it went to more than one)."""
@@ -640,11 +671,31 @@ def _account(req: Any) -> Any:
     return to if isinstance(to, list) and len(to) == 1 else ""
 
 
+def own_email_reply(held: Optional[Dict[str, Any]]) -> bool:
+    """A held call of the assistant's own send (outcomes.SEND_TOOL) that is an email to a person by their address: a
+    reply, sent from the assistant's own mailbox (the run's own choice when the item came from no mailbox of his)."""
+    from email.utils import getaddresses
+    from . import outcomes
+    if str((held or {}).get("tool") or "") != outcomes.SEND_TOOL:
+        return False
+    args = (held or {}).get("args") or {}
+    if str(args.get("surface") or "").strip().lower() != "email":
+        return False
+    to = str(args.get("to") or "")
+    addrs = [a.strip().lower() for _n, a in getaddresses([to]) if "@" in a]
+    if not addrs or to.strip().lower() in ("owner", "requester", "me"):
+        return False
+    from . import originals
+    mine = {str(a).strip().lower() for a in originals.owner_addresses() if a}
+    return any(a not in mine for a in addrs)          # an email to himself (files he asked for) is no reply
+
+
 def held_response(held: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """A held email (a send or its draft) as a response, or None for any other write."""
+    """A held email (a send or its draft, or the assistant's own email to the person: own_email_reply) as a response,
+    or None for any other write."""
     from . import askcard, emailcard, replydraft
     tool = str((held or {}).get("tool") or "")
-    if not tool or not (replydraft.is_send_tool(tool) or askcard.mail_draft(tool)):
+    if not tool or not (replydraft.is_send_tool(tool) or askcard.mail_draft(tool) or own_email_reply(held)):
         return None
     got = replydraft.from_message(emailcard.from_call((held or {}).get("args") or {}))
     return replydraft.clean(got) if got and replydraft.valid(got) else got
@@ -679,7 +730,7 @@ def call_of(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = N
         resp = dc.get("response") or {}
         args = {"to": list(resp.get("to") or []), "cc": list(resp.get("cc") or []),
                 "subject": str(resp.get("subject") or ""), "body": str(resp.get("body") or "")}
-        account = _account(req)
+        account = reply_from(req, {})
         if isinstance(account, str) and account:
             args["user_google_email"] = account
         elif account:
@@ -790,15 +841,44 @@ def original_email(req: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     """(the original email as its fields, why it is not there when it is not)."""
     from . import emailcard, originals
     att = original_of(req)
+    item = prepared(req).get("item") or {}
     if isinstance(att, dict) and isinstance(att.get("email"), dict):
-        return att["email"], ""
+        msg = dict(att["email"])
+        if not msg.get("date") and item.get("when"):
+            msg["date"] = str(item["when"])            # when it was sent, from the item it came as
+        return msg, ""
     if isinstance(att, dict) and not att.get("missing") and originals.text_of(att).strip():
         _head, words = originals.opening(att)
-        return emailcard.message(frm=_who(req), subject=(prepared(req).get("item") or {}).get("title") or "",
+        item = prepared(req).get("item") or {}
+        return emailcard.message(frm=_who(req), subject=item.get("title") or "", date=item.get("when") or "",
                                  body=originals.text_of(att) or words), ""
-    if isinstance(att, dict) and att.get("missing"):
-        return None, str(att.get("reason") or "it could not be read")
-    return None, "it was not read when the work started"
+    why = str(att.get("reason") or "it could not be read") if isinstance(att, dict) and att.get("missing") else \
+        "it was not read when the work started"
+    opening = _opening_of(req)
+    if opening is not None:
+        # The original could not be read whole: its opening as the decision read it, the rest said (PARTIAL).
+        return opening, why
+    return None, why
+
+
+PARTIAL = "the rest of it ({why})"
+
+
+def _opening_of(req: Any) -> Optional[Dict[str, Any]]:
+    """The original's opening as the decision read it (the facts its offer rests on), as a message, or None."""
+    from . import emailcard
+    offer = (prepared(req).get(MARK) or {}).get("offer") or {}
+    first = next((f for f in offer.get("sources") or [] if isinstance(f, dict)), {})
+    words = str(first.get("says") or "").strip()
+    if not words:
+        return None
+    item = prepared(req).get("item") or {}
+    sender = str(first.get("from") or _who(req))
+    addr = str(first.get("from_address") or item.get("from_address") or "")
+    if sender and addr and "@" not in sender:
+        sender = f"{sender} <{addr}>"
+    return emailcard.message(frm=sender, subject=first.get("subject") or item.get("title") or "",
+                             date=first.get("when") or item.get("when") or "", body=words)
 
 
 def carried(req: Any, manager: Any = None) -> List[Dict[str, Any]]:
@@ -891,6 +971,9 @@ def no_write_line(req: Any, confirm: Optional[Dict[str, Any]] = None) -> str:
     if draft_card(req):
         dc = prepared(req).get(DRAFT_CARD) or {}
         tools = dc.get("tools") if isinstance(dc.get("tools"), dict) else {}
+        if not (tools or {}).get("send") and not (tools or {}).get("draft") and reply_from(req, {}) == NO_ACCOUNT:
+            # A person's message on a source no account is set for (a website's contact form): said, never guessed.
+            return NO_WRITE.format(why=NO_ACCOUNT[0].lower() + NO_ACCOUNT[1:])
         if not (tools or {}).get("send") and not (tools or {}).get("draft"):
             writes = replydraft.mailbox_writes(str(_status(req).get("feed_source") or ""), prepared(req).get("item") or {})
             return replydraft.not_allowed_line(writes) or NO_WRITE.format(
@@ -911,9 +994,9 @@ def card_mail(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], *, own: 
     if mail is None and not own:
         # A write that is not the email (an agent's start, the work's own change) for an email: its response.
         resp = card_response(req, c)
-        mail = replydraft.as_message(resp, frm=_account(req)) if resp else None
+        mail = replydraft.as_message(resp, frm=reply_from(req, c)) if resp else None
     elif mail is not None and not mail.get("from"):
-        mail["from"] = emailcard._person(_account(req))
+        mail["from"] = emailcard._person(reply_from(req, c))
     if not own:
         # No card about an email without its response (gate/replydraft.py): MissingResponse, logged, no card.
         replydraft.require(replydraft.from_message(mail) if mail else None, "ready card",
@@ -1395,10 +1478,20 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
         f"-r{int(req.id)}"
     sent: List[int] = []
     try:
+        from . import replydraft
         out_offer = offer_with_note(offer)
         if original_of(fresh) is not None and out_offer.get("attachments") is None:
             # The original read when the work started goes on the offer as it is (never read twice).
             out_offer["attachments"] = [dict(original_of(fresh))]
+        if replydraft.suggests_reply(out_offer):
+            # An offer to reply is a reply, drafted, never a plan to write one (the owner, 2026-12-19): no step saying
+            # the work could not be prepared, and the reply the run wrote, when it wrote one, is its draft. One with
+            # none gets the direct draft where it is sent (suggestions._deliver), or the plain notice.
+            out_offer["plan"] = [s for s in out_offer.get("plan") or [] if s != COULD_NOT_PREPARE] or list(
+                offer.get("plan") or [])
+            kept = replydraft.stored(p) or held_reply(p)
+            if kept is not None and not replydraft.valid(out_offer.get(replydraft.FIELD)):
+                out_offer[replydraft.FIELD] = kept
         sent = await suggestions._deliver(manager, slot, [out_offer], together=True,
                                           origin=mark.get("origin") or None)
     except Exception as exc:  # noqa: BLE001
@@ -1410,6 +1503,17 @@ async def fallback_offer(manager: Any, req: Any, why: str) -> Optional[int]:
     _record_item(manager.store, p, "card" if card_id else "failed",
                  "the work could not be prepared first: its offer instead", card_id)
     return card_id
+
+
+def held_reply(p: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The reply a prepared run held (its send or draft of the reply, or the assistant's own email to the person),
+    whichever slot it is in (held or more), when it holds: the run's own words are the draft."""
+    from . import prepare, replydraft
+    for h in prepare.holds_of(p) + [h for h in [p.get("previous")] if isinstance(h, dict)]:
+        got = held_response(h)
+        if got is not None and replydraft.valid(got):
+            return replydraft.clean(got)
+    return None
 
 
 def schoolwork_of(req: Any) -> bool:
@@ -1424,7 +1528,7 @@ def _log_not_first(p: Dict[str, Any], rid: int, why: str) -> None:
 
 async def draft_card_after(manager: Any, req: Any, why: str, *, response: Optional[Dict[str, Any]] = None,
                            checked: bool = False, ready: Optional[Dict[str, Any]] = None,
-                           log: bool = True) -> Optional[int]:
+                           log: bool = True, unverified: str = "") -> Optional[int]:
     """An email's work that could not end in a held write (the run failed, timed out, held nothing usable, its write
     failed the check, its mailbox allows no draft or send, or it was never run): the one card still carries the
     reply. The reply is the run's own when it made one (`response`, `checked`: it read the records), else the one
@@ -1453,25 +1557,35 @@ async def draft_card_after(manager: Any, req: Any, why: str, *, response: Option
                     ownertext.one_line(why, 200))
     if resp is None:
         checked = False
-        resp = replydraft.stored(p)
+        resp = replydraft.stored(p) or held_reply(p)
         if resp is not None and replydraft.work_asked(p) and replydraft.promises_work(resp):
             # The draft card carries no write for the work: its reply must not promise it (gate/replydraft.py).
             logger.info("[ready] #%s the reply drafted so far promised the work; drafted again", fresh.id)
             resp = None
     if resp is None:
-        resp = await replydraft.direct(replydraft.email_of_original(original_of(fresh), {}),
-                                       ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
-                                       work_asked=replydraft.work_asked(p))
+        resp = await replydraft.drafted(replydraft.email_of_original(original_of(fresh), _item_facts(fresh)),
+                                        ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
+                                        work_asked=replydraft.work_asked(p))
     if resp is None:
         await _not_drafted(manager, fresh, why)
         return None
-    card_id = await send_draft_card(manager, fresh, resp, why=why, checked=checked, ready=ready)
+    card_id = await send_draft_card(manager, fresh, resp, why=why, checked=checked, ready=ready,
+                                    unverified=unverified)
     mark = dict(prepared(manager.store.get_request(int(fresh.id)) or fresh).get(MARK) or mark)
     mark["fallback"] = int(card_id or 0)
     p2 = dict(prepared(manager.store.get_request(int(fresh.id)) or fresh))
     p2[MARK] = mark
     manager.store.put_status(int(fresh.id), "prepare", p2)
     return card_id
+
+
+def _item_facts(req: Any) -> Dict[str, Any]:
+    """Who wrote and when, from the prepared item, for a direct draft of the reply."""
+    item = prepared(req).get("item") or {}
+    out = {"from": _who(req), "when": str(item.get("when") or ""), "subject": str(item.get("subject") or "")}
+    if item.get("from_address"):
+        out["from_address"] = str(item["from_address"])
+    return {k: v for k, v in out.items() if v}
 
 
 def _ask_model() -> Any:
@@ -1483,7 +1597,7 @@ DRAFT_PLAN = ("Read {who}'s email", "Drafted the reply below from the email alon
 
 
 async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: str, checked: bool,
-                          ready: Optional[Dict[str, Any]] = None) -> Optional[int]:
+                          ready: Optional[Dict[str, Any]] = None, unverified: str = "") -> Optional[int]:
     """The draft card: the request waits on him, its reply kept on it (DRAFT_CARD, and the item's response so far),
     and its one card goes out with the original and the reply attached: header, source line, the original and the
     reply laid out as emails, what was done, its one-line notes (the write its mailbox does not allow, records not
@@ -1503,6 +1617,9 @@ async def send_draft_card(manager: Any, req: Any, resp: Dict[str, Any], *, why: 
     writes = replydraft.mailbox_writes(source, item)
     notes = replydraft.notes_for(resp, writes=writes, checked=checked,
                                  work_not_done=str(item.get(replydraft.WORK_KEY) or ""))
+    if unverified:
+        # The run's own reply, though its check did not pass: one plain line says what could not be verified.
+        notes = [replydraft.UNVERIFIED.format(why=ownertext.one_line(unverified, 120).rstrip("."))] + notes
     fields_ = dict(ready or {})
     if not fields_.get("plan"):
         fields_["plan"] = [DRAFT_PLAN[0].format(who=_who(fresh)), DRAFT_PLAN[1] if not checked else
@@ -1577,23 +1694,18 @@ async def _not_done_for_him(manager: Any, req: Any, why: str) -> None:
 
 
 async def _not_drafted(manager: Any, req: Any, why: str) -> None:
-    """Neither the run nor the one direct draft gave a reply that holds: one short notice says so (never an email
-    card without its reply), and the item's record says why."""
+    """Neither the run nor the direct draft (asked twice) gave a reply that holds: one plain notice says so (never a
+    card that suggests a reply without it: gate/replynotice.py), and the item's record says why."""
+    from . import replynotice
     p = prepared(req)
     item = p.get("item") or {}
-    what = ownertext.one_line(str(item.get("title") or item.get("subject") or "the email"), 80)
-    line = NOT_DRAFTED.format(who=_who(req), what=what)
-    logger.warning("[ready] #%s %s (%s)", getattr(req, "id", 0), line, why)
+    what = ownertext.one_line(str(item.get("title") or item.get("subject") or "the message"), 80)
+    logger.warning("[ready] #%s %s (%s)", getattr(req, "id", 0), NOT_DRAFTED.format(who=_who(req), what=what), why)
     manager.store.set_state(int(req.id), "done")
     _record_item(manager.store, p, "failed", f"the reply could not be drafted ({why})", None)
-    try:
-        from . import askcard, cardtemplates
-        await manager.send_to_approver(askcard._b(line) + "\n\n" + askcard._i(f"{cardtemplates.TRIGGER_MARK} "
-                                                                                f"{code_source(req)}"),
-                                       kind="proactive", channel="telegram",
-                                       extra_meta={"origin": dict((p.get(MARK) or {}).get("origin") or {})})
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[ready] #%s the notice could not be sent (%s)", getattr(req, "id", 0), type(exc).__name__)
+    msg, _missing = original_email(req)
+    await replynotice.send(manager, who=_who(req), what=what, source=code_source(req), original=msg,
+                           label=original_label(req), why=why, origin=(p.get(MARK) or {}).get("origin"))
 
 
 async def draft_card_for_item(manager: Any, source: str, d: Dict[str, Any], *, why: str,
@@ -1644,12 +1756,23 @@ async def not_drafted_notice(manager: Any, source: str, d: Dict[str, Any], *,
     line = NOT_DRAFTED.format(who=who, what=what)
     logger.warning("[ready] %s: %s", d.get("ref"), line)
     when = askcard.short_when(item.get("when")) if item.get("when") else ""
-    trig = " · ".join(x for x in (who, "email", when) if x)
+    from . import originals, replynotice
+    surface = askcard._surface_of(source) or "email"
+    trig = " · ".join(x for x in (who, surface, when) if x)
     try:
-        await manager.send_to_approver(askcard._b(line) + "\n\n" + askcard._i(f"{cardtemplates.TRIGGER_MARK} {trig}"),
-                                       kind="proactive", channel="telegram", extra_meta={"origin": dict(origin or {})})
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[ready] %s: the notice could not be sent (%s)", d.get("ref"), type(exc).__name__)
+        att = await originals.read(source, item, store=manager.store, facts=f)
+    except Exception:  # noqa: BLE001 - read() never raises; the notice still names who wrote
+        att = None
+    msg = att.get("email") if isinstance(att, dict) and isinstance(att.get("email"), dict) else None
+    if msg is None and isinstance(att, dict) and not att.get("missing") and originals.text_of(att).strip():
+        from . import emailcard
+        msg = emailcard.message(frm=who, date=item.get("when") or "", subject=f.get("subject") or "",
+                                body=originals.text_of(att))
+    mail = source in prepare.MAIL_SOURCES or originals.about_email(source, item)
+    from . import cardspec
+    await replynotice.send(manager, who=who, what=what, source=trig, original=msg,
+                           label=cardspec.ORIGINAL if mail else cardspec.ORIGINAL_MESSAGE,
+                           why="the reply could not be drafted", origin=origin)
 
 
 # -- the tap ----------------------------------------------------------------------------------------------------

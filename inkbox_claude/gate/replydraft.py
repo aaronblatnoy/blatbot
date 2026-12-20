@@ -47,8 +47,10 @@ SUBJECT_MAX = 200
 RESPONSE_TYPE = ("response object {\"to\": [names or addresses, at least one], \"cc\": [names or addresses], "
                  "\"subject\": string, \"body\": string} (REQUIRED when the offer rests on an email; null otherwise)")
 GUIDE = (
-    "response: REQUIRED when the offer rests on an email (any item it rests on is mail), whatever its kind (a reply, "
-    "work the email asks for, a follow-up, a deadline it mentions); null when it rests on no email. It is the response "
+    "response: REQUIRED when the offer rests on an email (any item it rests on is mail, or a person's message that "
+    "gives their address), whatever its kind (a reply, work the email asks for, a follow-up, a deadline it mentions), "
+    "and given for every offer whose kind is reply or whose writes include send (one without it is drafted before its "
+    "card is made); null otherwise. It is the response "
     f"{_OWNER_FIRST} would send to that email, complete and ready to send as written, in his voice: to (the people it "
     "goes to, at least one, usually the sender), cc (a list, may be empty), subject (Re: the email's subject), body "
     "(the whole email from greeting to sign-off). When the right response is a short acknowledgement, that is the "
@@ -71,6 +73,13 @@ _RESTATES = re.compile(
     r"\b(?:I would (?:reply|respond|answer|write back|tell (?:him|her|them))\b|"
     r"the reply (?:should|would|will) (?:say|tell|confirm|explain))", re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+# A body that is a plan to write the reply, or a card's step, instead of the reply (the owner, 2026-12-19: a card that
+# said it would draft the reply and show it later).
+_PLAN = re.compile(
+    r"^\s*(?:\d+[.)]\s*)?(?:(?:Draft|Write|Prepare|Compose|Send)\s+(?:an?|the|your|my)\s+(?:\w+\s+){0,2}"
+    r"(?:reply|response|answer|email|message|note)\b|Show you the draft\b|Tried to prepare\b)|"
+    r"\bnothing goes out without your (?:approval|yes)\b|\b(?:draft|reply) (?:is|will be) (?:shown|ready) later\b",
+    re.I)
 
 
 # A reply that promises work or an approval: allowed only when the work's own write is on the same card.
@@ -158,6 +167,8 @@ def problems(resp: Any, name: str = FIELD) -> List[str]:
                    "only for what needs his words)")
     if _RESTATES.search(text):
         out.append(f"{name}.body describes the reply: write the reply itself, as it will be sent")
+    if _PLAN.search(text):
+        out.append(f"{name}.body is a plan to write the reply: write the reply itself, as it will be sent")
     return out
 
 
@@ -180,13 +191,32 @@ def blank_of(resp: Optional[Dict[str, Any]]) -> str:
 
 # -- what rests on an email ------------------------------------------------------------------------------------
 
+def person_message(source: str, item: Optional[Dict[str, Any]] = None,
+                   facts: Optional[Dict[str, Any]] = None) -> bool:
+    """A message a person wrote on a source that is not a mailbox or a chat (a website's contact form), naming who
+    they are and giving their own address: it is answered like an email, and every rule of an email's card holds for
+    it (the owner, 2026-12-19, of a contact-form message whose card offered to write the reply later)."""
+    from . import prepare
+    source = str(source or "")
+    if source in prepare.MAIL_SOURCES or source in prepare.CHAT_SOURCES:
+        return False
+    it = item if isinstance(item, dict) else {}
+    f = facts if isinstance(facts, dict) else {}
+    addr = str(it.get("from_address") or f.get("from_address") or "")
+    name = " ".join(str(it.get("from") or f.get("from") or "").split())
+    return "@" in addr and bool(name) and name != prepare.NO_ONE
+
+
 def about_email(source: str, item: Optional[Dict[str, Any]] = None, facts: Optional[Dict[str, Any]] = None) -> bool:
-    """An item that is an email: from a mail source, a deal-team reply row, or one whose facts say it is an email."""
+    """An item that is an email: from a mail source, a deal-team reply row, one whose facts say it is an email, or a
+    person's message with their own address on any other source (person_message), answered the same way."""
     from . import originals, prepare
     source = str(source or "")
     if source in prepare.MAIL_SOURCES:
         return True
     if originals.about_email(source, item or {}):
+        return True
+    if person_message(source, item, facts):
         return True
     f = facts if isinstance(facts, dict) else {}
     return str(f.get("source") or "") in prepare.MAIL_SOURCES or isinstance(f.get("mail"), dict) or \
@@ -208,6 +238,50 @@ def offer_rests_on_email(offer: Dict[str, Any]) -> bool:
             return True
     return any(isinstance(f, dict) and about_email(str(f.get("source") or ""), None, f)
                for f in offer.get("sources") or [])
+
+
+def offer_on_mail(offer: Dict[str, Any]) -> bool:
+    """An offer whose original is an email (it rests on mail, a deal-team reply row, or its draft is an email), not a
+    person's message from another source or a chat: its original is labelled "Original email"."""
+    for f in offer.get("from_items") or []:
+        if isinstance(f, dict) and person_message(str(f.get("source") or ""), f.get("item") if isinstance(
+                f.get("item"), dict) else {}):
+            return False
+    for f in offer.get("sources") or []:
+        if isinstance(f, dict) and person_message(str(f.get("source") or ""), None, f):
+            return False
+    if offer_rests_on_email(offer):
+        return True
+    return any(isinstance(a, dict) and a.get("kind") == "draft" and isinstance(a.get("email"), dict)
+               for a in offer.get("attachments") or [])
+
+
+REPLY_KINDS = ("reply",)          # an offer of this kind suggests answering someone
+REPLY_WRITES = ("send",)          # an offer that ends in one of these writes puts words in front of someone
+
+
+def _from_a_person(offer: Dict[str, Any]) -> bool:
+    """Any fact the offer rests on names a person who wrote it (not a system's report, not nobody)."""
+    from . import prepare
+    for f in offer.get("sources") or []:
+        who = " ".join(str((f or {}).get("from") or "").split()) if isinstance(f, dict) else ""
+        if who and who != prepare.NO_ONE:
+            return True
+    return False
+
+
+def suggests_reply(offer: Any) -> bool:
+    """An offer that suggests answering a person, decided from its structure and never from its words: its kind is a
+    reply, it rests on an email or a person's message (offer_rests_on_email), or it ends in a send and rests on what a
+    person wrote. Every such offer carries the complete response (FIELD), and its card shows it (gate/cardspec.py
+    reply rules)."""
+    if not isinstance(offer, dict):
+        return False
+    kind = str(offer.get("kind") or "").strip().lower()
+    writes = [str(w).strip().lower() for w in (offer.get("writes") or []) if str(w).strip()]
+    if kind in REPLY_KINDS or offer_rests_on_email(offer):
+        return True
+    return any(w in REPLY_WRITES for w in writes) and _from_a_person(offer)
 
 
 # -- the response as an email -----------------------------------------------------------------------------------
@@ -323,10 +397,26 @@ async def direct(email: Dict[str, Any], *, ask: Optional[Callable[[str, str], Aw
     return clean(resp)
 
 
+DIRECT_TRIES = 2        # the direct draft is asked this many times before there is no reply
+
+
+async def drafted(email: Dict[str, Any], **kw: Any) -> Optional[Dict[str, Any]]:
+    """The one direct draft (`direct`), asked once more when the call fails or its answer does not hold: a reply to a
+    message whose words are in hand can always be written. None only when both fail."""
+    for n in range(DIRECT_TRIES):
+        got = await direct(email, **kw)
+        if got is not None:
+            return got
+        if n + 1 < DIRECT_TRIES:
+            logger.info("[response] %s: the direct draft gave nothing that holds; asked once more",
+                        kw.get("where") or "an email")
+    return None
+
+
 def email_of_facts(facts: Dict[str, Any], body: str = "") -> Dict[str, Any]:
     """The email a direct draft is written from, out of an arriving item's facts (and its body when it was read)."""
     f = facts if isinstance(facts, dict) else {}
-    out = {k: f.get(k) for k in ("from", "who_they_are", "when", "subject", "mailbox") if f.get(k)}
+    out = {k: f.get(k) for k in ("from", "from_address", "who_they_are", "when", "subject", "mailbox") if f.get(k)}
     out["words"] = str(body or f.get("says") or "")[:12000]
     if f.get("proposed_draft"):
         out["proposed_reply"] = str(f["proposed_draft"])[:4000]
@@ -485,6 +575,7 @@ def call_args(resp: Dict[str, Any], *, account: str, thread: str = "",
 
 NOT_ALLOWED = "This mailbox allows no {what} from here"
 NOT_CHECKED = "The records were not checked: drafted from the email alone"
+UNVERIFIED = "Could not be verified: {why}"     # the run's own reply, kept though its check did not pass
 BLANK_LINE = "Left blank: {what}"
 WORK_NOT_DONE = "The work it asks for was not prepared: {why}"
 
