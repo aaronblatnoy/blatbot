@@ -106,16 +106,16 @@ def test_a_sync_keeps_what_an_unreached_server_had(tmp_path, monkeypatch):
 
 # ---- a destructive hint always holds -------------------------------------------------------------
 
-def test_a_destructive_hint_never_holds_a_read_and_holds_a_write_in_others_and_background_work(hints):
-    # The tool table (gate/toolclass.py): a read is never held, whoever asked and whatever its server marks; the
-    # mark still holds a write in other people's and background work.
+def test_a_destructive_hint_holds_a_call_whose_name_reads_in_others_and_background_work(hints):
+    # Seeded as the permission hook decides today (gate/toolseed.py): a write only because of its server's mark,
+    # held in other people's and background work, run in his own request (in a group too) as before.
     hints["mcp__crm__list_people"] = DESTRUCTIVE
-    hints["mcp__crm__update_note"] = DESTRUCTIVE
-    assert callclass.classify("mcp__crm__list_people", {}).cls == READ
-    assert decide("mcp__crm__list_people", {}, from_owner=False) == ("allow", "", "")
-    assert decide("mcp__crm__list_people", {}, schedule_id=3) == ("allow", "", "")
-    assert decide("mcp__crm__update_note", {}, from_owner=False)[0] == "defer"
-    assert decide("mcp__crm__update_note", {}, schedule_id=3)[0] == "defer"
+    v = callclass.classify("mcp__crm__list_people", {})
+    assert v.cls == STEP and v.kind == "write" and not v.sure
+    from inkbox_claude.gate import toolclass
+    assert toolclass.class_of("mcp__crm__list_people").kind == "marked"
+    assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
+    assert decide("mcp__crm__list_people", {}, schedule_id=3)[0] == "defer"
     # The owner's own request in a group: marks still hold its changes (below), but never a read
     # (2026-12-15: "any read i want you should never ask for permission"; tests/test_reads_never_ask.py).
     assert decide("mcp__crm__list_people", {}, group=True) == ("allow", "", "")
@@ -155,8 +155,7 @@ def test_a_feed_never_runs_a_tool_marked_destructive(hints):
     hints["mcp__crm__update_note"] = DESTRUCTIVE
     hints["mcp__crm__list_people"] = DESTRUCTIVE
     assert decide("mcp__crm__update_note", {}, status={"feed_source": "mail"})[0] == "deny"
-    # A read its server marks destructive is still a read (the tool table): a feed may make it.
-    assert decide("mcp__crm__list_people", {}, status={"feed_source": "mail"}) == ("allow", "", "")
+    assert decide("mcp__crm__list_people", {}, status={"feed_source": "mail"})[0] == "deny"
     assert decide("mcp__crm__list_more", {}, status={"feed_source": "mail"}) == ("allow", "", "")
 
 

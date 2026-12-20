@@ -1002,7 +1002,10 @@ def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, 
     c = toolclass.class_of(name, args, owner_only=owner_only)
     own = name.startswith(("mcp__host__", "mcp__inkbox__"))
     mark_holds = (c.write and not own and marked_destructive(name) and marks_apply(req, manager, from_owner)
-                  and not (callclass.is_draft_save(name, args) and owner_own(req, manager, from_owner)))
+                  and not (callclass.is_draft_save(name, args) and owner_own(req, manager, from_owner))
+                  # A write only because of its server's mark (the table's kind "marked"): his own request and a
+                  # request his roles cover run it, as before (reads never ask), anywhere.
+                  and not (c.kind == "marked" and reads_never_ask(req, name, manager, from_owner)))
     # Its server marks a write destructive: held in other people's and background work, as before (2026-12-14:
     # "Only others' and background"). Saving an email draft in a task he started himself is never held.
     verdict = callclass.Verdict(callclass.HELD, "marked", c.why) if mark_holds else callclass.verdict_of(c)

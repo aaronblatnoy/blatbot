@@ -553,3 +553,42 @@ def test_the_suite_never_seeds_by_itself():
     # Under the suite's stand-in (tests/conftest.py) every gate start would otherwise seed thousands of rows.
     assert toolclass._seeded_stand_in is not None
     assert toolseed.seed_if_empty(object()) is None
+
+
+# ---------------------------------------------------------------------------------------------
+# seeding never changes what stops for his yes: where today's deciders disagree, the permission hook decides
+# ---------------------------------------------------------------------------------------------
+
+def test_a_list_deployments_read_stays_a_read_and_is_flagged_not_sure():
+    tool = "mcp__acme-deploy__list_deployments"
+    said = toolseed.todays_answers(tool)
+    assert said["permission hook"] == "read" and said["confirm-first test"] == "hard write"
+    row = toolseed.propose(tool)
+    assert row["cls"] == READ and not row["sure"] and "disagree" in row["why"]
+    assert toolclass.class_of(tool, {}).read
+
+
+def test_a_tool_the_hook_holds_stays_held_though_most_deciders_call_it_a_read(monkeypatch):
+    from inkbox_claude.gate import scopes
+    tool = "mcp__acme-leads__agent_find_prospects"
+    monkeypatch.setitem(scopes.TOOL_HINTS, tool, {"destructiveHint": True})
+    said = toolseed.todays_answers(tool)
+    assert said["permission hook"] != "read" and said["Jev engine write test"] == "read"
+    row = toolseed.propose(tool)
+    assert row["cls"] != READ and not row["sure"] and "disagree" in row["why"]
+    toolseed._cached.cache_clear()
+    others = permhook.decide(_req(), tool, {}, [tool], **_kw(_Manager(None, owner=False), from_owner=False))
+    assert others[0] == "defer"                                  # held for other people's work, as today
+    assert permhook.decide(_req(), tool, {}, [tool], **_kw(_Manager(None)))[0] == "allow"   # his own: runs, as today
+
+
+def test_over_the_whole_registry_no_read_of_the_hook_is_seeded_otherwise_and_nothing_it_holds_is_a_read():
+    wrong = []
+    for tool in toolseed.instance_tools():
+        if tool in toolseed.BUILTINS or tool.startswith(("mcp__host__", "mcp__inkbox__")) or toolseed._content_kind(tool):
+            continue
+        hook_read = toolseed.hook_today(tool)[0] == READ
+        seeded_read = toolseed.propose(tool)["cls"] == READ
+        if hook_read != seeded_read:
+            wrong.append(f"{tool}: hook {'read' if hook_read else 'not a read'}, seeded {toolseed.propose(tool)['cls']}")
+    assert not wrong, "\n".join(wrong[:20])

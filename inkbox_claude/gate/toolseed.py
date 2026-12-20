@@ -331,6 +331,30 @@ def propose(tool: str) -> Dict[str, Any]:
             if odd[0] != READ:
                 rules.append({**_rule("action_not_a_read", {"arg": "action", "matches": _NOT_A_READ_ACTION}, odd),
                               "guard": True})
+    judged = not (content or tool in BUILTINS or tool.startswith(("mcp__host__", "mcp__inkbox__")))
+    disputed = _disputed(tool) if judged else ""
+    hook = hook_today(tool) if judged else default
+    if disputed or (hook[0] == READ) != (default[0] == READ):
+        # Today's deciders disagree, or the probes would move a read across the line: the seeded class is what the
+        # live permission hook decides today, so seeding changes nothing about what stops for his yes. The row is not
+        # sure, with the reason kept.
+        why = (f"today's deciders disagree ({disputed}); seeded as the permission hook decides today" if disputed
+               else "seeded as the permission hook decides today; its arguments' rules were guessed")
+        sure = False
+        if hook[0] == READ and default[0] != READ:
+            rules = [r for r in rules if not str(r.get("id", "")).startswith("no_")]
+            if guessed_actions:
+                # Its action rules stay; an action they do not name is not a read (a guard, as for any read).
+                rules.append({**_rule("action_not_a_read", {"arg": "action", "matches": _NOT_A_READ_ACTION},
+                                      _strictest(today(tool, {"action": v}) for v in ("delete", "send", "update"))),
+                              "guard": True})
+            default = (READ, "", why, False, False)
+            guessed_actions = False
+        elif hook[0] != READ and default[0] == READ:
+            rules = [r for r in rules if not (str(r.get("id", "")).startswith("no_") and r.get("class") == READ)]
+            default = (hook[0], hook[1], why, False, hook[4])
+        else:
+            default = (default[0], default[1], why, False, default[4])
     if default[0] == READ and not content and not guessed_actions:
         # A read whose arguments today's code was wary of (marking mail read, guests on an event, a named Submit):
         # those calls keep today's class, but the tool itself is a read (toolclass.can_change).
@@ -346,6 +370,36 @@ def propose(tool: str) -> Dict[str, Any]:
 
 
 CLASS_ID = {READ: "read", WRITE: "write", HARD: "hard"}
+
+
+def hook_today(tool: str) -> Guess:
+    """What the live permission hook decides today for a call of this tool with no arguments: the class code with the
+    server's recorded mark (callclass.guess), where a browser step that only goes to a page or reads it is a read
+    (permhook.unmarked_read and prepare.is_read on the live branch). A hold that comes only from the server's mark is a
+    write of kind "marked": the mark holds it in other people's and background work, and his own runs and reads his
+    roles cover run it, exactly as today (permhook.decide_step)."""
+    from . import callclass
+    from .jevagent import guess_outbound_message
+    if callclass.guess_browser_read_step(tool, {}):
+        return READ, "browser", f"{callclass.short_name(tool)} only opens or reads a page", True, False
+    if tool in _DOWNLOAD_READS:
+        return READ, "download", f"{callclass.short_name(tool)} fetches inputs into its own download folder", True, False
+    v = callclass.guess(tool, {}, read_scope_tools=callclass.registry_read_tools())
+    cls, kind, why, sure = _cc_map(v)
+    if cls == HARD and kind == "marked":
+        return WRITE, "marked", why, False, False
+    return cls, kind, why, sure, cls == HARD and kind == "reach" and guess_outbound_message(tool, {})
+
+
+def _disputed(tool: str) -> str:
+    """The line naming the deciders that disagree on whether the tool reads ("" when none do)."""
+    said = todays_answers(tool)
+    reads = {k for k, v in said.items() if v == "read"}
+    quiet = {"browser read list", "registry read scope", "connection read scope split"}
+    strong_not = {k for k, v in said.items() if v in ("not a read", "write", "hard write")} - quiet
+    if reads and strong_not:
+        return f"{', '.join(sorted(reads))} say read; {', '.join(sorted(strong_not))} say not"
+    return ""
 
 
 # ---------------------------------------------------------------------------------------------
@@ -365,8 +419,8 @@ def guess_prepare_read(tool: str, args: dict) -> bool:
     verdict = callclass.guess(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
     if verdict.held:
         return False
-    if verdict.read:
-        return True
+    if verdict.read or callclass.guess_browser_read_step(tool, args or {}):
+        return True             # a browser page read is a read (the live branch, since pull request 131)
     if guess_destructive(tool, args) or guess_outbound_message(tool, args):
         return False
     action = str(args.get("action") or args.get("operation") or "").lower()
@@ -395,7 +449,8 @@ def todays_answers(tool: str) -> Dict[str, str]:
     out: Dict[str, str] = {}
     if tool in BUILTINS:
         return {"built in": "read"}
-    marked = _cc_map(callclass.guess(tool, {}, read_scope_tools=callclass.registry_read_tools()))[0]
+    marked = hook_today(tool)[0] if not hosttools.own_tool(tool) else READ
+    marked = HARD if marked == WRITE and hook_today(tool)[1] == "marked" else marked
     unmarked = _cc_map(callclass.guess(tool, {}, read_scope_tools=callclass.registry_read_tools(),
                                        hints=_unmarked_hints(tool)))[0]
     word = {READ: "read", WRITE: "write", HARD: "hard write"}
