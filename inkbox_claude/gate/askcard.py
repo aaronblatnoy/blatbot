@@ -2316,10 +2316,11 @@ def offer_title(req: Any) -> str:
 
 
 def _offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[str, Optional[list], str, List[str]]:
-    """An offer as it goes out (the "suggestion" template): its task as the headline, the one sentence
-    of what would be done, one ↩ line of what prompted it, and Yes / No. On a channel with no buttons,
-    the same parts as one text (a tapback or an inline reply answers it)."""
-    from . import cardtemplates
+    """An offer as it goes out: a suggested task, laid out by the one builder of those (gate/cardspec.py task_card)
+    from its record: an offer's validated fields (suggestion_card), several offers that came up together
+    (offers_card), or an offer kept with no fields (a proposed standing goal, an older offer: plain_offer_data). On a
+    channel with no buttons, the same parts as one text (a tapback or an inline reply answers it)."""
+    from . import cardspec
     status = (getattr(req, "status", None) or {}) if req is not None else {}
     together = [b for b in (status.get("suggestion_bundle") or []) if isinstance(b, dict)]
     if len(together) > 1:
@@ -2327,20 +2328,33 @@ def _offer_card(text: str, rid: int, where: str, *, req: Any = None) -> Tuple[st
     if isinstance(status.get("offer"), dict) and status.get("suggestion_id"):
         return suggestion_card(status["offer"], rid, where, req=req)
     words = ownertext.one_line(telegram_visible(_HANDLE_RE.sub("", str(text or ""))), 1200)
-    head = cardtemplates.fill("suggestion", {"task": offer_title(req)}) or ""
-    head = cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get())
-    if _norm(words) == _norm(head):
+    shown, markup, full = cardspec.task_card(plain_offer_data(req, rid, words), where, req=req)
+    return shown, (markup if where == "telegram" else None), full, []
+
+
+def plain_offer_data(req: Any, rid: int, words: str = "") -> Dict[str, Any]:
+    """The record of an offer kept with no fields (a proposed standing goal, an offer from before offers had fields),
+    for the one builder (cardspec.task_card): its title as the action, what prompted it as the source line, its one
+    sentence as what it would do, and its one write (Take on for a standing goal) then Skip. It rests on nothing that
+    came in: no original."""
+    from . import cardrules, cardtemplates
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    title = offer_title(req)
+    words = ownertext.one_line(cardrules.plain_value(words or ""), 600)
+    if not words and req is not None:
+        words = ownertext.one_line(str(getattr(req, "original_message", "") or ""), 600)
+    if _norm(words) == _norm(title):
         words = ""
     why = ownertext.one_line(str(status.get(OFFER_WHY) or ""), 300)
-    if where != "telegram":
-        parts = [head] + [p for p in (words, (cardtemplates.TRIGGER_MARK + " " + why) if why else "") if p]
-        return "\n\n".join(parts), None, "", []
-    body = [_b(head)] + ([words] if words else []) + (
-        [ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}")] if why else [])
-    action = cardtemplates.TAKE_ON if status.get("goal_proposal") else cardtemplates.verb("suggestion")
-    markup = [[{"text": action, "callback_data": f"ask:{int(rid)}:yes"},
-               {"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"}]]
-    return "\n\n".join(body), markup, "", []
+    goal = bool(status.get("goal_proposal"))
+    action = cardtemplates.TAKE_ON if goal else cardtemplates.verb("suggestion")
+    steps = [f"Take on the standing goal: {words}" if goal and words else (words or title)]
+    return {"kind": "suggestion", "rid": int(rid), "actions": [title, cardtemplates.checked(
+                title, req=req, kind="suggestion", log=False, body=words)],
+            "source": why or ("A standing goal I would keep for you" if goal else "Something I noticed for you"),
+            "rests_on": False, "original": None, "done": False, "steps": [s for s in steps if s],
+            "writes": [{"label": action, "data": f"ask:{int(rid)}:yes", "own": True}], "edit": False,
+            "more": words or title}
 
 
 _SURFACE_WORD = {"mail": "email", "calendar": "invite", "coursework": "coursework", "telegram": "Telegram"}
@@ -2505,100 +2519,94 @@ def _att_text(att: Optional[Dict[str, Any]]) -> str:
 
 def _suggestion_card(offer: Dict[str, Any], rid: int, where: str, *, req: Any = None
                     ) -> Tuple[str, Optional[list], str, List[str]]:
-    """A suggestion's card, built only from its validated structure (suggestions.OFFER_FIELDS) and the attachments
-    code built for it (gate/originals.py), in one fixed order with the same marks as every card: the header (the
-    action named), the source line (↩ who, where, when), the original's opening as plain lines (who and when on its
-    first line), the draft as normal text when there is one, the plan as numbered lines, one line per file that goes
-    with it, then the buttons: the soft writes a tap performs (Draft, Save), Edit, Skip, More. An offer about an email
-    is a card about an email, built by the one builder of those (gate/cardspec.py). An offer kept from before plans existed shows its would_do
-    sentence under the header as it always did. More unfolds what it rests on and what the action runs. On iMessage
-    the same parts as one text. Checked against the card contract before it goes out (card_problems): raw data is
-    rebuilt from the structure, a part said twice goes, an id goes, a headline that names nothing is rebuilt; the
-    card still goes out, logged. Too long for one card: steps are dropped from the end, never cut."""
-    from . import cardrules, cardtemplates, originals
-    head = cardtemplates.fill("suggestion", {"task": ownertext.one_line(str(offer.get("title") or ""))}) or ""
-    head = no_ids(cardtemplates.checked(head, req=req, kind="suggestion", log=not _READ_ONLY.get(),
-                                        body=str(offer.get("would_do") or "")))
-    plan = [no_ids(ownertext.one_line(cardrules.plain_value(x))) for x in (offer.get("plan") or []) if str(x).strip()]
-    words = "" if plan else no_ids(ownertext.one_line(cardrules.plain_value(offer.get("would_do") or "")))
-    if _norm(words) == _norm(head):
-        words = ""
-    edits = [] if plan else [no_ids(ownertext.one_line(str(e), 300)) for e in (offer.get("edits") or [])
-                             if str(e).strip()]
-    sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
-    trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
-    if _norm(trig.lstrip(cardtemplates.TRIGGER_MARK + " ")) in (_norm(words), _norm(head)):
-        trig = ""
-    actions = offer_actions(offer)
-    can_run = bool(actions)
+    """A suggestion's card: a suggested task, laid out by the one builder of those (gate/cardspec.py task_card) from
+    its record (offer_data: its validated fields, suggestions.OFFER_FIELDS, and the attachments code built for it,
+    gate/originals.py). An offer about an email is a card about an email, built by the one builder of those
+    (cardspec.email_card). More unfolds its steps and what the action runs. On iMessage the same parts as one text."""
+    from . import cardspec
     if offer_is_email(offer):
         # An offer about an email is a card about an email: built by the one builder (gate/cardspec.py) from its
         # data (offer_email_data), which refuses one with no response (replydraft.MissingResponse).
-        from . import cardspec
         shown, markup = cardspec.email_card(offer_email_data(offer, rid, where, req=req), where, req=req)
         return shown, (markup if where == "telegram" else None), "", []
+    shown, markup, full = cardspec.task_card(offer_data(offer, rid, where, req=req), where, req=req)
+    return shown, (markup if where == "telegram" else None), full, []
+
+
+def offer_task_data(req: Any, where: str = "telegram") -> Optional[Dict[str, Any]]:
+    """The record a suggestion's card is laid out from (offer_data, or plain_offer_data for an offer kept with no
+    fields), None for an offer about an email (its card is a card about an email)."""
+    status = (getattr(req, "status", None) or {}) if req is not None else {}
+    offer = status.get("offer")
+    if isinstance(offer, dict) and status.get("suggestion_id"):
+        return None if offer_is_email(offer) else offer_data(offer, int(req.id), where, req=req)
+    return plain_offer_data(req, int(getattr(req, "id", 0) or 0))
+
+
+def _product_of_draft(att: Optional[Dict[str, Any]], fact: Dict[str, Any], surface: str) -> Optional[Dict[str, Any]]:
+    """An offer's draft that is not an email, as its card's work product: the message it would send to who it
+    answers (writekinds.WOULD "message"), or the text it would save."""
+    from . import originals, writekinds
+    if not att or att.get("missing"):
+        return None
+    words = originals.text_of(att).strip()
+    if not words:
+        return None
+    who = ownertext.one_line(str(fact.get("from") or ""))
+    if who:
+        lines = [("To", who)] + ([("On", surface)] if surface else [])
+        return {"heading": writekinds.WOULD["message"], "lines": lines, "body": words}
+    return {"heading": writekinds.WOULD["save"], "lines": [("On", surface)] if surface else [],
+            "items": [f"Draft: {ownertext.one_line(words, 300)}"]}
+
+
+def your_change(offer: Dict[str, Any]) -> List[str]:
+    """His last change to an offer (Edit), as its card's note: the steps it changed are behind More or in the record,
+    so what he changed is said on the card at rest."""
+    from . import cardspec
+    edits = [ownertext.one_line(str(e), 200) for e in (offer.get("edits") or []) if str(e or "").strip()]
+    return [cardspec.YOUR_CHANGE.format(words=edits[-1])] if edits else []
+
+
+def offer_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *, req: Any = None) -> Dict[str, Any]:
+    """The record of a suggestion that is not about an email, for the one builder of suggested tasks
+    (cardspec.task_card): its title as the action, what prompted it (who, where, when; else why now), the original it
+    rests on with its own header lines (cardspec.original_of), its draft as the work product when it carries one, its
+    plan (behind More), its soft writes (Draft, Save: the product's own), and what the action runs (More)."""
+    from . import cardrules, cardspec, cardtemplates, readycard
+    title = ownertext.one_line(str(offer.get("title") or ""))
+    plan = [no_ids(ownertext.one_line(cardrules.plain_value(x))) for x in (offer.get("plan") or []) if str(x).strip()]
+    would = no_ids(ownertext.one_line(cardrules.plain_value(offer.get("would_do") or "")))
+    if not plan and would:
+        plan = [would]
+    sources = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
+    trig = no_ids(offer_trigger(sources, str(offer.get("why_now") or "")))
+    source = trig[len(cardtemplates.TRIGGER_MARK):].strip() if trig.startswith(cardtemplates.TRIGGER_MARK) else trig
     atts = [a for a in (offer.get("attachments") or []) if isinstance(a, dict)]
     orig = next((a for a in atts if a.get("kind") == "original"), None)
     draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
-    # One line per file that goes with the card; the original and the draft are on the card, never sent as files.
-    clips = "\n".join(originals.lines([a for a in atts if a.get("kind") == "file"]))
-    notes = ""
-    if plan:
-        fixed = len(head) + len(trig) + 16
-        steps = cardrules.numbered(plan, room=max(200, CARD_ROOM - fixed - len(clips) - OPENING_ROOM))
-        draft_full = _att_text(draft_att)
-        room = email_room(head, trig, steps, clips, shares=1)
-
-        def parts_for(w: str) -> Tuple[str, str]:
-            return original_part(orig, w, limit=room), draft_part(draft_full, w)
-        if where != "telegram":
-            q, dr = parts_for(where)
-            parts = (head, trig, q, dr, steps, notes, clips)
-            return "\n\n".join(_derawed(p) for p in parts if p), None, "", []
-        quote, draft_ = parts_for(where)
-        trig_ = (ownertext.TRIGGER + _i(trig)) if trig else ""
-        rest = "\n\n".join(p for p in (_b(head), trig_, quote, draft_, steps, notes, clips) if p)
-        task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
-        if orig is not None and not orig.get("missing"):
-            # What it rests on is on the card already (the original's quote, its file): More adds what the action
-            # runs, and the whole draft.
-            whole_draft = draft_part(draft_full, where, whole=True)
-            top = [_b(head), trig_, quote, whole_draft if whole_draft and whole_draft != draft_ else draft_, steps,
-                   notes, clips]
-        else:
-            unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
-            top = [_b(head)] + (unfolded or [trig_]) + [steps, notes, clips]
-        if task:
-            top.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
-        full = "\n\n".join(p for p in top if p)
-        if _norm(full) == _norm(rest):
-            full = ""
-        markup = suggestion_buttons(rid, can_run=can_run, more=bool(full), actions=actions)
-        problems = card_problems(rest, markup)
-        if "raw data" in problems:
-            rest, full = _derawed(rest), _derawed(full)
-        if problems and not _READ_ONLY.get():
-            logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
-        return rest, markup, full, []
-    if where != "telegram":
-        parts = [head] + [p for p in (words, *(f"✏️ {e}" for e in edits), trig, clips) if p]
-        return "\n\n".join(parts), None, "", []
-    body = [_b(head)] + ([words] if words else []) + [f"✏️ {e}" for e in edits]
-    rest = "\n\n".join(body + ([ownertext.TRIGGER + _i(trig)] if trig else []) + ([clips] if clips else []))
-    unfolded = offer_sources(sources, str(offer.get("more") or "") if len(sources) == 1 else "")
-    if not unfolded and trig:
-        unfolded = [ownertext.TRIGGER + _i(trig)]
-    task = no_ids(ownertext.one_line(str(offer.get("task") or "")))
-    if task and _norm(task) not in (_norm(words), _norm(head)):
-        unfolded.append(_q(f"▶ {task}", expandable=len(task) > 300))    # what the action runs, as Edit would change it
-    full = "\n\n".join(body + unfolded) if unfolded else ""
-    if full and _norm(full) == _norm(rest):
-        full = ""
-    markup = suggestion_buttons(rid, can_run=can_run, more=bool(full), actions=actions)
-    problems = card_problems(rest, markup)
-    if problems and not _READ_ONLY.get():
-        logger.warning("[cards] #%s suggestion card: %s", rid, ", ".join(problems))
-    return rest, markup, full, []
+    fact = sources[0] if sources else {}
+    first = next((f for f in offer.get("from_items") or [] if isinstance(f, dict)), {})
+    item = first.get("item") if isinstance(first.get("item"), dict) else {}
+    src = str(first.get("source") or fact.get("source") or "")
+    rests = orig is not None or bool(first)
+    original = cardspec.original_of(src, item, orig, fact, thing=str(offer.get("thing") or ""),
+                                    link_=readycard.email_link_of(item)) if (rests or fact.get("says")) else None
+    missing = str((orig or {}).get("missing") or "") if original is None else ""
+    actions = offer_actions(offer)
+    from . import writekinds
+    writes = [{"label": b["text"], "data": b["callback_data"], "own": True}
+              for b in writekinds.action_buttons(rid, actions)]
+    notes = ([] if writes else [NEEDS_WORDS]) + your_change(offer)
+    return {"kind": "suggestion", "rid": int(rid),
+            "actions": [title, cardtemplates.checked(title, req=req, kind="suggestion", log=not _READ_ONLY.get(),
+                                                     body=would), offer_title(req) if req is not None else ""],
+            "source": source or ("Something I noticed for you" if not rests else ""), "rests_on": rests,
+            "original": original, "missing": missing or ("it was not read" if rests and original is None else ""),
+            "done": False, "steps": plan,
+            "product": _product_of_draft(draft_att, fact, _surface_of(src) if src else ""),
+            "will_do": [], "notes": notes, "writes": writes, "edit": True,
+            "more": no_ids(ownertext.one_line(str(offer.get("task") or ""))), "quiet": _READ_ONLY.get()}
 
 
 OPENING_ROOM = 800       # what the original's quote and the draft may take on a card at rest
@@ -2676,6 +2684,7 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
     notes = replydraft.notes_for(resp)
     if not writes and not any(n.startswith(("Left blank:",)) for n in notes):
         notes = [NEEDS_WORDS] + notes
+    notes = notes + your_change(offer)
     item = next((f.get("item") for f in offer.get("from_items") or [] if isinstance(f, dict) and
                  isinstance(f.get("item"), dict)), None) or {}
     from . import cardspec
@@ -3273,64 +3282,35 @@ def _saved_text_kind(req: Any) -> bool:
 
 def _offers_card(offers: List[Dict[str, Any]], rid: int, where: str, *, req: Any = None,
                 open_ids: Optional[set] = None) -> Tuple[str, Optional[list], str, List[str]]:
-    """Several offers that came up together, as one card: every offer's task named in the headline, each
-    offer's sentence on its own line, one ↩ line of why, then a Yes button per offer (named by its task) and
-    one No for all of them. `open_ids`: only those offers keep a button (after a Yes on one of them). An offer
-    about an email is never on it: its response is in its own card's body (suggestions._deliver sends it alone)."""
-    from . import cardrules, cardtemplates, replydraft, replystyle
+    """Several offers that came up together, as one card: each a suggested task laid out by the one builder
+    (cardspec.offers_card: its own header, source line and original), then a button per offer (named by its write
+    and its task) and one Skip for all of them, and More for each one's steps. `open_ids`: only those offers keep a
+    button (after a tap on one of them). An offer about an email is never on it: its response is in its own card's
+    body (suggestions._deliver sends it alone)."""
+    from . import cardspec, cardtemplates, replydraft, replystyle, writekinds
     if any(replydraft.offer_rests_on_email(o) for o in offers):
         replydraft.require(None, "offers card", ",".join(str(o.get("id") or "") for o in offers))
-    titles = [ownertext.one_line(o.get("title") or "", 90) or offer_title(SimpleNamespace(
-        status={}, summary=f"Suggestion: {o.get('text') or ''}")) for o in offers]
-    # Each offer's title is held to the header rule on its own (the joined headline names them all).
-    titles = [cardtemplates.checked(t, req=req, kind="suggestion", log=not _READ_ONLY.get(),
-                                    body=str(o.get("text") or "")) for t, o in zip(titles, offers)]
-    head = " · ".join(t for t in titles if t)
-    # Each offer's plan, numbered, under its title; an offer kept from before plans: its sentence.
-    lines = [(f"{t}\n" + cardrules.numbered([no_ids(ownertext.one_line(str(x))) for x in o["plan"]]))
-             if o.get("plan") else ownertext.one_line(o.get("text") or "", 600) for o, t in zip(offers, titles)]
-    planned = any(o.get("plan") for o in offers)
-    whys: List[str] = []
+    datas = []
     for o in offers:
-        why = ownertext.one_line(o.get("why") or "", 200)
-        if why and why not in whys:
-            whys.append(why)
-    why = "; ".join(whys)
-    every = [f for o in offers for f in (o.get("sources") or []) if isinstance(f, dict)]
-    if every:
-        why = offer_trigger(every).lstrip(cardtemplates.TRIGGER_MARK).strip() or why
-    listed = ("\n\n".join(line for line in lines if line) if planned else
-              "\n".join(f"• {line}" for line in lines if line))
-    if where != "telegram":
-        parts = [head] + ([f"{cardtemplates.TRIGGER_MARK} {why}"] if why and planned else []) + [listed]
-        if why and not planned:
-            parts.append(f"{cardtemplates.TRIGGER_MARK} {why}")
-        return "\n\n".join(p for p in parts if p), None, "", []
-    trig_line = ownertext.TRIGGER + _i(f"{cardtemplates.TRIGGER_MARK} {why}") if why else ""
-    body = [_b(head)] + ([trig_line] if trig_line and planned else []) + [listed]
-    if trig_line and not planned:
-        body.append(trig_line)
-    from . import writekinds
+        rec = {**o, "would_do": o.get("would_do") or o.get("text") or "", "why_now": o.get("why_now") or o.get("why")}
+        d = offer_data(rec, rid, where, req=None)
+        d["actions"] = [a for a in d["actions"] if a] + [offer_title(SimpleNamespace(
+            status={}, summary=f"Suggestion: {o.get('text') or ''}"))]
+        datas.append(d)
+    titles = [cardspec.task_header(d, req).split(": ", 1)[-1] for d in datas]
 
     def action_of(o: Dict[str, Any]) -> str:
         kinds = offer_actions({"task": "run", **o})
         return writekinds.label(kinds[0]) if kinds else cardtemplates.verb("suggestion")
-    rows = [[{"text": f"{action_of(o)}: {replystyle.short_label(t)}",
-              "callback_data": f"ask:{int(rid)}:o{i}"}]
+    rows = [[{"text": f"{action_of(o)}: {replystyle.short_label(t)}", "callback_data": f"ask:{int(rid)}:o{i}"}]
             for i, (o, t) in enumerate(zip(offers, titles))
             if (open_ids is None or int(o.get("id") or 0) in open_ids) and o.get("needs") != "words"]
-    # More unfolds each offer's source (the facts it rests on), in place; Hide folds it again.
-    unfolded: List[str] = []
-    for o, t in zip(offers, titles):
-        srcs = offer_sources([f for f in (o.get("sources") or []) if isinstance(f, dict)])
-        if srcs:
-            unfolded.append(_b(t) + "\n" + "\n".join(srcs))
-    full = "\n\n".join([_b(head), *unfolded]) if unfolded else ""
-    last = [{"text": cardtemplates.SKIP, "callback_data": f"ask:{int(rid)}:no"}]
-    if full:
-        last.append({"text": cardtemplates.MORE, "callback_data": f"ask:{int(rid)}:more"})
-    markup = rows + [last] if rows or open_ids is None else []
-    return "\n\n".join(body), (markup or None), full, []
+    shown, markup, full = cardspec.offers_card(datas, rid, where, req=req, rows=rows)
+    if where != "telegram":
+        return shown, None, "", []
+    if not rows and open_ids is not None:
+        markup = None
+    return shown, markup, full, []
 
 
 # -- the guard: no identifier on any card (gate/cardids.py) --------------------------------------------------------

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from inkbox_claude import telegram
-from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, mailquote, outcomes, prepare, readycard,
+from inkbox_claude.gate import (alwaysrules, arrive, askcard, cardrules, cardtemplates, mailquote, outcomes, prepare, readycard,
                                 replydraft, settings, suggestions as sg)
 from tests.arrive_shape import Model, answer, decision
 from tests.test_arrive import KEY, MAIL, WORK, _body, _cards, _manager, _recorded, _run, _world  # noqa: F401
@@ -225,19 +225,18 @@ def test_the_ready_card_for_an_email_reply(held_reply):
     assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
     assert [b['callback_data'] for b in markup[0]] == [f'ask:{req.id}:{c}' for c in ('yes', 'draft', 'edit', 'no')]
     lines = shown.split('\n')
-    assert lines[0] == READY['header']
-    # One fixed order on every card: header, source line, the original, the write (who, then its words), the plan,
-    # one line per attachment. The draft is laid out like an email (gate/emailcard.py).
+    head = cardtemplates.task_header(READY['header'])
+    assert lines[0] == head == 'Suggested task: Reply to Dana Lee about the vendor rating'
     # A card about an email (gate/cardspec.py): header, source line, the original (here not read: one line says so),
-    # the draft reply labelled and laid out like an email, the plan. No paperclip line: the file goes as a document.
-    order = [shown.index(x) for x in (READY['header'], '↩ Dana Lee · email · 12:05 PM', 'What I did\n1. Read Dana Lee',
-                                       '2. Checked how vendors', '3. Wrote the reply below', 'Draft reply\n',
-                                       'To: Dana Lee', 'Hi Dana,', 'Could not be shown: the original email')]
-    assert order == sorted(order) and '📎' not in shown
+    # the reply I would send labelled and laid out like an email. The plan stays in the record, not on the card at
+    # rest. No paperclip line: the file goes as a document.
+    order = [shown.index(x) for x in (head, '↩ Dana Lee · email · 12:05 PM', 'I would reply\n',
+                                       'To: Dana Lee', 'Message:', 'Hi Dana,', 'Could not be shown: the original email')]
+    assert order == sorted(order) and '📎' not in shown and 'What I did' not in shown
     assert BODY in shown and '/work/' not in shown and 'thread-vendor-1' not in shown
     # The text he would get on a channel with no buttons: the same parts, in the same order.
     plain = telegram.visible(askcard.render_card('', req.id, 'imessage', req=req, manager=m)[0])
-    assert plain.split('\n')[0] == READY['header'] and BODY in plain
+    assert plain.split('\n')[0] == head and BODY in plain
     # It passes the header rule and the plan rule.
     assert cardrules.header_problem(lines[0]) == ''
     assert cardrules.plan_problems(READY['plan'], title=READY['header']) == []
@@ -255,7 +254,7 @@ def test_a_long_reply_goes_on_under_the_card_and_stays_at_five_buttons(held_repl
     labels = [[b['text'] for b in row] for row in markup]
     assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
     assert sum(len(r) for r in labels) <= readycard.MAX_BUTTONS
-    body = telegram.visible(text).split('Subject: Re: Vendor rating\n\n', 1)[1].split('\n…', 1)[0]
+    body = telegram.visible(text).split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1].split('\n…', 1)[0]
     assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
 
 
@@ -272,11 +271,10 @@ def test_the_ready_card_for_a_code_change(manager):
     shown, labels, markup, _ = laid_out(manager, req)
     # Merge was declared, but the held call opens a pull request: Merge is dropped, never invented.
     assert labels == [['Open PR', 'Edit', 'Skip']]
-    assert shown.split('\n')[0] == ready['header']
-    # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button, the
-    # email's reply labelled under the original's place, then the plan.
-    assert shown.index('What I did\n1. Read Dana Lee') < shown.index('3. Wrote the pull request') < \
-        shown.index('Will do\n') < shown.index('Draft reply')
+    assert shown.split('\n')[0].startswith('Suggested task: ') and not cardrules.header_problem(shown.split('\n')[0])
+    # The work is about an email: a card about an email (gate/cardspec.py), the work's write its first button and
+    # its block, then the email's reply labelled; the plan stays in the record.
+    assert shown.index('I would also\nWhat: ') < shown.index('I would reply') and 'What I did' not in shown
     assert readycard.options_for(req) == ['open_pr']
 
 
@@ -297,8 +295,10 @@ def test_an_option_list_the_run_did_not_declare_is_what_the_call_itself_can_do(h
     assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
     # Made by code, the header and the plan still keep the card rules.
     head = shown.split('\n')[0]
-    assert cardrules.header_problem(head) == '' and head.endswith('is ready')
-    assert '1. Read Dana Lee' in shown and '2. Wrote the reply shown above' in shown
+    assert cardrules.header_problem(head) == '' and head.startswith('Suggested task: ')
+    plan = readycard.fields(m.store.get_request(req.id))['plan']        # in the record, not on the card at rest
+    assert plan[0].startswith('Read Dana Lee') and plan[1].startswith('Wrote the ')
+    assert '1. Read Dana Lee' not in shown
 
 
 def test_state_why_refuses_card_fields_that_break_the_rules(manager):
@@ -451,7 +451,7 @@ def test_edit_asks_for_the_change_and_the_card_comes_again_with_the_same_buttons
     asyncio.run(prepare.finish(m, m.store.get_request(req.id), {'ok': True}))
     again = m.store.get_request(req.id)
     shown, labels, _, _ = laid_out(m, again)
-    assert 'Shorter now.' in shown and shown.split('\n')[0] == READY['header']
+    assert 'Shorter now.' in shown and shown.split('\n')[0] == cardtemplates.task_header(READY['header'])
     assert labels == [['Send', 'Draft', 'Edit', 'Skip']]
 
 

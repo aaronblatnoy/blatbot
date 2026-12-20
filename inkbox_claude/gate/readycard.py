@@ -266,14 +266,15 @@ def _write_word(req: Any, d: Optional[Dict[str, Any]]) -> str:
     return {"merge": "merge", "agent": "agent brief", "Telegram": "reply"}.get(kind, "change")
 
 
-def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[str, Any]] = None, *,
+           task: bool = True) -> Dict[str, Any]:
     """{header, source, plan}: the run's declared fields where they keep the card rules, each one made by code
     from the item and the held call where they do not."""
-    from . import cardrules, schoolwork
+    from . import cardrules, cardtemplates, schoolwork
     got = ready_fields(req, confirm)
     p = prepared(req)
     if schoolwork.school_of(req).get("kind") in (schoolwork.ASSIGNMENT, schoolwork.PLAN):
-        return school_fields(req, got, confirm)
+        return school_fields(req, got, confirm, task=task)
     offer = (p.get(MARK) or {}).get("offer") or {}
     word = _write_word(req, d)
     header = ownertext.one_line(str(got.get("header") or ""))
@@ -283,6 +284,14 @@ def fields(req: Any, confirm: Optional[Dict[str, Any]] = None, d: Optional[Dict[
                                                     f"Your {word} for {system_label(str(_status(req).get('feed_source') or ''))} is ready")
         header = cardrules.fixed_header(made, summary=title or str(p.get("task") or ""), outcome="is ready",
                                         kind="ready", where="ready card")
+    if task and suggested_task(req):
+        # Work done first for an arriving item is a suggested task: "Suggested task: " and the action, from the
+        # arrive decision's title, else the work it was given, else the run's own header when it names an action,
+        # else the task it was given (cardtemplates.task_header). A result (nothing to approve) keeps its header.
+        own = header if not cardtemplates.task_action(header).startswith("Review ") else ""
+        header = cardtemplates.task_header(ownertext.one_line(str(offer.get("title") or "")),
+                                           ownertext.one_line(str(p.get("action") or "")), own,
+                                           ownertext.one_line(str(p.get("task") or "")), header, req=req)
     if (p.get(MARK) or {}).get(REPLACES):
         header = replaced_header(header)
     source = ownertext.one_line(str(got.get("source") or "")) or code_source(req)
@@ -307,6 +316,12 @@ CAUSE_NOT_FOUND = "Cause not found"
 FOUND, WILL_DO = "Found", "Will do"
 
 
+def suggested_task(req: Any) -> bool:
+    """Work done first for an arriving item is a suggested task (nobody asked for it), except a card about his own
+    email (he asked: gate/mailwork.py owner_asked), which keeps its own header."""
+    return marked(req) and not (own_email(req) and not draft_card(req))
+
+
 def is_fix(req: Any) -> bool:
     return str(prepared(req).get("kind") or "") == "fix"
 
@@ -321,12 +336,13 @@ def fix_found(got: Dict[str, Any]) -> str:
 _PAGES_RE = re.compile(r"\b\d+(?:\s*(?:-|to)\s*\d+)?\s*-?\s*pages?\b", re.I)
 
 
-def school_fields(req: Any, got: Dict[str, Any], confirm: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def school_fields(req: Any, got: Dict[str, Any], confirm: Optional[Dict[str, Any]] = None, *,
+                  task: bool = True) -> Dict[str, Any]:
     """{header, source, plan} of a school card (gate/schoolwork.py), made by code from the item: "<assignment> for
     <course> is ready to submit" or "Study plan for <exam> in <course> is ready", the course with the due date or
     the exam's date, and the run's plan with its last step the file made, its page count read from the file."""
     import os
-    from . import askcard, cardrules, schoolwork
+    from . import askcard, cardrules, cardtemplates, schoolwork
     s = schoolwork.school_of(req)
     plan_card = s.get("kind") == schoolwork.PLAN
     item = prepared(req).get("item") or {}
@@ -347,8 +363,12 @@ def school_fields(req: Any, got: Dict[str, Any], confirm: Optional[Dict[str, Any
         c = confirm if confirm is not None else _confirm(req)
         files = schoolwork.submission_files(c.get("args") or {}) or promised_files(req, c)
         first = f"Read the directions and the rubric for {title}"
-    header = next((h for h in heads if not cardrules.header_problem(h)), "") or \
-        cardrules.fixed_header(heads[0], kind="ready", where="school card")
+    actions = ([f"Review the study plan for {title} in {course}"] if course else []) + \
+        [f"Review the study plan for {title}"] if plan_card else \
+        ([f"Submit {title} for {course}"] if course else []) + [f"Submit {title}"]
+    header = cardtemplates.task_header(*actions, *heads, req=req) if task else \
+        (next((h for h in heads if not cardrules.header_problem(h)), "") or
+         cardrules.fixed_header(heads[0], kind="ready", where="school card"))
     made = ""
     if files:
         name = os.path.basename(files[0])
@@ -479,70 +499,132 @@ def card(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "teleg
             cardids.guard(full, req, tool=tool, args=args, where="ready card") if full else "")
 
 
-def fix_parts(f: Dict[str, Any], lines: List[str], content: str, where: str) -> Tuple[str, str]:
-    """A prepared fix's Found and Will do (what the held call does, said by code; the run's own words only when
-    code has nothing to say)."""
-    from . import askcard
-    found = f"{FOUND}: {f.get('found') or CAUSE_NOT_FOUND}"
-    will = list(lines) or ([str(f.get("will_do"))] if f.get("will_do") else [])
-    if content and not lines:
-        will.append(askcard.draft_part(content, where))
-    if not will:
-        return found, ""
-    return found, "\n".join([f"{WILL_DO}: {will[0]}"] + will[1:])
-
-
 def laid_out(req: Any, confirm: Optional[Dict[str, Any]] = None, where: str = "telegram",
              manager: Any = None) -> Tuple[str, str]:
-    """(the card at rest, the card opened for More or "") of a ready write, built only from its fields, the held
-    call and the attachments code built, in the one order every card keeps: the header, the source line, the
-    original's opening as plain lines, the write exactly as it will go out (who it is to, then its words as normal
-    text, shortened at a sentence end and whole behind More), the numbered plan, its one-line notes, one line per
-    file the work made. A card about an email is built by the one builder of such cards (gate/cardspec.py)."""
-    from . import askcard, cardrules, cardtemplates, originals
-    c, d = call_of(req, confirm, manager)
+    """(the card at rest, the card opened for More or "") of a ready write. A card about an email is built by the one
+    builder of such cards (cardspec.email_card); any other work done first is a suggested task, built by the one
+    builder of those (cardspec.task_card) from its record (task_data)."""
+    from . import cardspec
+    c, _d = call_of(req, confirm, manager)
     if email_card_kind(req):
         # A card about an email: the one builder lays it out from its data (gate/cardspec.py).
-        from . import cardspec
         text_, _buttons = cardspec.email_card(email_data(req, c, manager), where, req=req)
         return text_, ""
-    f = fields(req, c, d)
-    head = askcard.no_ids(f["header"])
-    source = askcard.no_ids(f["source"])
-    steps = cardrules.numbered([askcard.no_ids(ownertext.one_line(s)) for s in f["plan"]], room=askcard.CARD_ROOM // 2)
-    lines, content, _clip = _write_lines(req, c, d)
-    lines = [x for x in lines if not (x.startswith("Subject: ") and _subject_in(head, x[len("Subject: "):]))]
-    atts = card_attachments(req, c, content, head)
-    clips = "\n".join(originals.lines(atts))
-    changed = ownertext.one_line(str((prepared(req).get(MARK) or {}).get("changed") or ""))
-    if clips and promised_files(req, c) and where not in FILE_CHANNELS + ("plain",):
-        clips += NO_FILES_NOTE
-    notes = "\n".join(askcard._i(n) if where == "telegram" else n for n in card_notes(req, c))
-    quote = askcard.original_part(original_of(req), where)
-    if is_fix(req):
-        found, will = fix_parts(f, lines, content, where)
-        if where != "telegram":
-            return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                             quote, found, will, notes, clips) if x), ""
-        trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
-        note = askcard._i(changed) if changed else ""
-        return "\n\n".join(x for x in (askcard._b(head), note, trig, quote, found, will, notes, clips) if x), ""
-    if where != "telegram":
-        write = "\n".join(lines + ([askcard.draft_part(content, where, whole=True)] if content else []))
-        return "\n\n".join(x for x in (head, changed, f"{cardtemplates.TRIGGER_MARK} {source}" if source else "",
-                                       quote, write, steps, notes, clips) if x), ""
-    trig = (ownertext.TRIGGER + askcard._i(f"{cardtemplates.TRIGGER_MARK} {source}")) if source else ""
-    short = askcard.draft_part(content, where) if content else ""
+    text_, _buttons, full = cardspec.task_card(task_data(req, c, manager, where=where), where, req=req)
+    return text_, full
 
-    def write_part(whole: bool) -> str:
-        words = short
-        if whole and content and askcard.draft_part(content, where, whole=True) != short:
-            words = askcard._q(askcard.draft_part(content, where, whole=True), expandable=True)
-        return "\n".join(lines + ([words] if words else []))
-    note = askcard._i(changed) if changed else ""
-    rest = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(False), steps, notes, clips) if x)
-    full = "\n\n".join(x for x in (askcard._b(head), note, trig, quote, write_part(True), steps, notes, clips) if x)
-    return rest, (full if full != rest else "")
+
+def _product(req: Any, c: Dict[str, Any], d: Optional[Dict[str, Any]], option: str) -> Optional[Dict[str, Any]]:
+    """What the held write would do, as a suggested task's work product (cardspec.PRODUCTS), headed by what I would
+    do with it (writekinds.WOULD), from the held call and its description, never from a model's words."""
+    import os
+    from . import askcard, emailcard, heldcall, schoolwork, writekinds
+    would = writekinds.WOULD
+    args = c.get("args") or {}
+    kind = str((d or {}).get("kind") or "")
+    who = ownertext.one_line(askcard._unmark(str((d or {}).get("who") or "")))
+    content = askcard._unmark(str((d or {}).get("content") or "")).strip()
+    files = list(dict.fromkeys(prepare_names(args) + [os.path.basename(f) for f in promised_files(req, c)]))
+    if schoolwork_of(req) or kind in ("school", "submit"):
+        item = prepared(req).get("item") or {}
+        sub = schoolwork.submission_files(args) or promised_files(req, c)
+
+        def named(path: str) -> str:
+            pages = schoolwork.page_count(path) if os.path.exists(path) else 0
+            return os.path.basename(path) + (f" ({pages} page{'s' if pages != 1 else ''})" if pages else "")
+        names = list(dict.fromkeys([named(f) for f in sub] + [f for f in files if f not in
+                                                               {os.path.basename(x) for x in sub}]))
+        return {"heading": would["submit"],
+                "lines": [("Course", ownertext.one_line(str(item.get("course_name") or item.get("detail") or ""), 80)),
+                          ("Assignment", ownertext.one_line(str(item.get("title") or item.get("name") or ""), 90)),
+                          ("Due", askcard.when_text(schoolwork.due_at(item) or "")),
+                          ("On", system_label(str(_status(req).get("feed_source") or "")) or "the course site")],
+                "items": [f"File: {n}" for n in names] or [f"Answers: {ownertext.one_line(content, 300)}"]
+                if (names or content) else []}
+    if kind == "email":
+        msg = draft_email(req, c, d, askcard.email_body(d.get("content"))) or emailcard.from_call(args)
+        return {"heading": would["reply"], "lines": [(n, emailcard.people(msg.get(k) or [])) for n, k in
+                                                       (("From", "from"), ("To", "to"), ("Cc", "cc"))] +
+                [("Subject", ownertext.one_line(str(msg.get("subject") or "")))], "body": str(msg.get("body") or "")}
+    if kind in askcard._MESSAGE_KINDS:
+        return {"heading": would["message"], "lines": [("To", who), ("On", kind if kind != "message" else "")],
+                "body": content}
+    if kind == "merge":
+        fields_ = [ownertext.one_line(str(x)) for x in (d or {}).get("fields") or [] if str(x).strip()]
+        return {"heading": would["merge"], "lines": [("Repository", who), ("Pull request", content)],
+                "body": "; ".join(fields_)}
+    if kind == "agent":
+        return {"heading": would["merge"], "lines": [("Repository", who)], "body": content}
+    if kind == "calendar":
+        return {"heading": would["create"],
+                "lines": [("Event", ownertext.one_line(str((d or {}).get("title") or args.get("summary") or who))),
+                          ("When", askcard._span(args.get("start") or args.get("start_time"),
+                                                 args.get("end") or args.get("end_time"))),
+                          ("Where", ownertext.one_line(str(args.get("location") or ""))),
+                          ("Guests", askcard._names(args.get("attendees")))], "body": content}
+    if option == "save" or files:
+        return {"heading": would["save"], "lines": [("To", who)],
+                "items": [f"File: {n}" for n in files] + ([f"Text: {ownertext.one_line(content, 300)}"]
+                                                          if content and not files else [])}
+    from . import cardspec
+    long_key = next((k for k in _WORDS_ARGS if isinstance(args.get(k), str) and args[k].strip()), "")
+    said = [ownertext.one_line(str(y)) for y in heldcall.plain_lines(
+        str(c.get("tool") or ""), {k: v for k, v in args.items() if k != long_key}, req) if str(y).strip()]
+    if not d and long_key:
+        content = askcard._unmark(str(args.get(long_key) or "")).strip()
+    items = cardspec.write_lines(said)
+    if content:
+        items.append(f"Text: {ownertext.one_line(content, 300)}")
+    found = [f"Found: {fix_found(ready_fields(req, c))}"] if is_fix(req) else []
+    return {"heading": would["change"], "lines": [("Record", who)] if who and d else [],
+            "items": found + (items or [f"What: {ownertext.one_line(str((d or {}).get('kind') or 'the change'))}"])}
+
+
+def prepare_names(args: Dict[str, Any]) -> List[str]:
+    from . import prepare
+    return list(prepare.attachment_names(args or {}))
+
+
+def task_data(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = None,
+              where: str = "telegram") -> Dict[str, Any]:
+    """The record of work done first for an arriving item that is not about an email (a suggested task), for the one
+    builder of those (cardspec.task_card): its header and source line (fields), the original it rests on with its
+    own header lines (cardspec.original_of), its steps (behind More), what the held write would do (_product), its
+    writes (the held call's own: no Will do block), its notes, and the files that go with it."""
+    from . import askcard, cardspec
+    c, d = call_of(req, confirm, manager)
+    f = fields(req, c, d)
+    p = prepared(req)
+    item = p.get("item") or {}
+    source = str(_status(req).get("feed_source") or "")
+    who = "" if _no_person(req) else _who(req)
+    fact = {"from": who, "when": item.get("when"), "subject": item.get("title")}
+    original = cardspec.original_of(source, item, original_of(req), fact, link_=email_link_of(item))
+    rid = int(getattr(req, "id", 0) or 0)
+    opts = options_for(req, c)
+    writes = [{"label": LABELS[o], "data": f"ask:{rid}:{CHOICE[o]}", "own": True} for o in opts]
+    if not opts and c.get("tool"):
+        writes = [{"label": askcard.action_verb(req, "", held=True), "data": f"ask:{rid}:yes", "own": True}]
+    option = opts[0] if opts else perform_option(req)
+    steps = list(f["plan"])
+    if is_fix(req):
+        steps = [read_step(req)]
+    notes = [str(n) for n in card_notes(req, c) if str(n).strip()]
+    changed = ownertext.one_line(str((p.get(MARK) or {}).get("changed") or ""))
+    if changed:
+        notes.append(changed)
+    product = _product(req, c, d, option) if (c.get("tool") or d) else None
+    files = []
+    if product is None or not any(str(x).startswith("File:") for x in product.get("items") or []):
+        import os
+        files = [os.path.basename(x) for x in promised_files(req, c)]
+    if files and where not in FILE_CHANNELS + ("plain",):
+        notes.append("The files go with this card on Telegram or iMessage; this channel carries no files")
+    return {"kind": "school" if schoolwork_of(req) else ("fix" if is_fix(req) else "ready"), "rid": rid,
+            "header": f["header"], "source": f["source"], "rests_on": original is not None or bool(item),
+            "original": original, "missing": str((original_of(req) or {}).get("missing") or ""),
+            "done": True, "steps": steps, "product": product, "will_do": [], "notes": notes, "writes": writes,
+            "edit": True, "files": files, "call": {"tool": str(c.get("tool") or ""), "args": c.get("args") or {}}}
 
 
 # -- an email's card: its response, and the card with no held write ----------------------------------------------
@@ -789,21 +871,17 @@ def render(req: Any, rid: int, where: str, manager: Any = None) -> Tuple[str, Op
         shown, markup = cardspec.email_card(data, where, req=req)
         follow = [x for rest in data["follow"] for x in pieces(rest)] if where == "telegram" else []
         return shown, (markup if where == "telegram" else None), "", follow
-    if where != "telegram":
-        shown, _ = card(req, c, where, manager=manager)
-        if getattr(req, "state", "") == "drafted":
-            from .referent import DRAFTED_LINE
-            shown += "\n\n" + DRAFTED_LINE
-        return shown, None, "", []
-    rest, full = card(req, c, "telegram", manager=manager)
+    # Any other work done first is a suggested task: text, buttons and More from the one builder (gate/cardspec.py).
+    from . import cardids, cardspec
+    data = task_data(req, c, manager, where=where)
+    data["follow"] = []
+    shown, markup, full = cardspec.task_card(data, where, req=req)
+    shown = cardids.guard(shown, req, where="ready card")
     if getattr(req, "state", "") == "drafted":
         from .referent import DRAFTED_LINE
-        return rest + "\n\n" + DRAFTED_LINE, None, "", []
-    more = askcard.more_label(rest) if full else ""
-    opts = options_for(req, c, more=bool(more))
-    # A draft card's buttons are only the writes its mailbox allows (draft_card_options): never a verb of its own.
-    verb = "" if opts or draft_card(req) else askcard.action_verb(req, rest, held=True)
-    return rest, buttons(rid, opts, verb=verb, more=more), full, []
+        return shown + "\n\n" + DRAFTED_LINE, None, "", []
+    follow = [x for rest in data["follow"] for x in pieces(rest)] if where == "telegram" else []
+    return shown, (markup if where == "telegram" else None), (full if where == "telegram" else ""), follow
 
 
 # -- a card about an email: its data, for the one builder (gate/cardspec.py) --------------------------------------
@@ -1313,7 +1391,7 @@ def result_text(req: Any, result: Dict[str, Any], *, whole: Optional[List[str]] 
     with the result's words under it."""
     from .. import telegram
     from . import askcard, cardids, cardrules, cardtemplates, emailcard, originals
-    f = fields(req, {READY: result})
+    f = fields(req, {READY: result}, task=False)
     body = cardids.guard(result_words(result), req, where="result card")
     if own_email(req):
         # A result for his own email: no reply to himself; what was done and the result, through the one builder.

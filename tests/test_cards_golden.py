@@ -95,7 +95,7 @@ def email_offer():
     return sg.offer_record(offer)
 
 
-EMAIL_OFFER = """Reply to Dana Lee about Vendor rating
+EMAIL_OFFER = """Suggested task: Reply to Dana Lee about Vendor rating
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
@@ -106,6 +106,7 @@ Cc: Ann Cole <ann@example.com>
 Date: Tue, Dec 8, 12:05 PM
 Subject: Re: Vendor rating
 
+Message:
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -113,16 +114,12 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
-What I would do
-1. Read the email from Dana Lee
-2. Draft the reply to Dana Lee with a one-page scope
-3. Show you the draft here; nothing is sent without your yes
-
-Draft reply
+I would reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
 
+Message:
 Hi Dana,
 
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
@@ -161,7 +158,7 @@ def ready_request(*, original=True):
                            status={"feed_source": "mail", "confirm": confirm, "prepare": prepared}), confirm
 
 
-EMAIL_READY = """Reply to Dana Lee about the vendor rating is ready
+EMAIL_READY = """Suggested task: Reply to Dana Lee about the vendor rating
 
 ↩ Dana Lee · email · Tue 12/8 12:05 PM
 
@@ -172,6 +169,7 @@ Cc: Ann Cole <ann@example.com>
 Date: Tue, Dec 8, 12:05 PM
 Subject: Re: Vendor rating
 
+Message:
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -179,16 +177,12 @@ Could we rate vendors in the tracker? A one-page scope would help before Friday.
 Thanks,
 Dana
 
-What I did
-1. Read Dana Lee's email in your work mailbox
-2. Checked how vendors are kept in the tracker
-3. Wrote the reply with a one-page scope
-
-Draft reply
+I would reply
 From: sam@example.com
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
 
+Message:
 Hi Dana,
 
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.
@@ -196,7 +190,7 @@ Yes, a rating fits as one more column in the tracker. The one-page scope is atta
 Best,
 Sam
 
-The sender could not be confirmed."""
+Note: The sender could not be confirmed."""
 
 
 def test_golden_email_ready_card(monkeypatch):
@@ -210,8 +204,8 @@ def test_golden_email_ready_card(monkeypatch):
     assert cardspec.validate("email ready", rest, markup, []) == []
     # Both emails are laid out like emails: every header line, one blank line, the paragraphs as written; the draft
     # goes out from his account and has no Date.
-    assert "Draft reply\nFrom: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\nHi Dana," \
-        in shown(rest)
+    assert "I would reply\nFrom: sam@example.com\nTo: Dana Lee <dana@example.com>\nSubject: Re: Vendor rating\n\n" \
+        "Message:\nHi Dana," in shown(rest)
 
 
 def test_a_ready_card_about_an_email_whose_original_was_not_read_says_so():
@@ -228,7 +222,7 @@ def deal_offer(monkeypatch, to="lee@example.com"):
     return facts
 
 
-DEAL_REPLY = """Reply to Priya Shah about Q3 numbers
+DEAL_REPLY = """Suggested task: Reply to Priya Shah about Q3 numbers
 
 ↩ Priya Shah · email in Lee Park's mailbox · Tue 12/8 10:00 AM
 
@@ -238,22 +232,19 @@ To: Lee Park <lee@example.com>
 Date: Tue, Dec 8, 10:00 AM
 Subject: Fw: Q3 numbers
 
+Message:
 Hi Lee,
 
 Forwarding the Q3 numbers for the Harbor deal. Can you confirm the revenue line by Thursday?
 
 Priya
 
-What I would do
-1. Read the email from Priya Shah
-2. Check the application's proposed reply against the email and improve it
-3. Show you the draft here; nothing is sent without your yes
-
-Draft reply
+I would reply
 From: Lee Park <lee@example.com>
 To: Priya Shah <priya@example.com>
 Subject: Re: Q3 numbers
 
+Message:
 Hi Priya,
 
 Thanks for sending the Q3 numbers. We will check the revenue line and come back by Thursday.
@@ -297,24 +288,20 @@ def meeting_offer():
     return sg.offer_record(offer)
 
 
-MEETING = """Send the buyer list to Dana Lee
+MEETING = """Suggested task: Send the buyer list to Dana Lee
 
 ↩ Dana Lee · Tue 12/8 2:00 PM
 
-Harbor weekly · Tue 12/8 2:00 PM
+Original meeting note
 Meeting: Harbor weekly
-When: 2026-12-08T19:00:00+00:00
-Attendees: Sam Ortiz, Dana Lee
+Date: Tue 12/8 2:00 PM
 
+Note:
 Next steps:
 - Sam to send the buyer list to Dana by Friday
 - Dana to book the site visit
 
-Link: https://notes.example.com/n-4
-
-1. Read the Harbor weekly note and its next steps
-2. Build the buyer list from the Harbor deal notes
-3. Keep it as a file and show it to you here"""
+Link: https://notes.example.com/n-4"""
 
 
 def test_golden_meeting_note_task_card():
@@ -344,22 +331,25 @@ def assignment_request(tmp_path):
                            status={"feed_source": "coursework", "confirm": confirm, "prepare": prepared}), confirm
 
 
-ASSIGNMENT = """Memo 3 for Pricing Strategy is ready to submit
+ASSIGNMENT = """Suggested task: Submit Memo 3 for Pricing Strategy
 
 ↩ Pricing Strategy · due Thu 12/10 11:59 PM
 
-Pricing Strategy · Thu 12/10 11:59 PM
-Assignment: Memo 3
+Original assignment
 Course: Pricing Strategy
-Due: 2026-12-11T04:59:00+00:00
+Assignment: Memo 3
+Due: Thu 12/10 11:59 PM
 
+Instructions:
 Write a two-page memo recommending a price for the new plan. Use the case data; cite every number.
 
-1. Read the directions and the rubric for Memo 3
-2. Wrote the memo from the case data
-3. Made Memo 3 - Pricing.pdf
+I would submit
+Course: Pricing Strategy
+Assignment: Memo 3
+Due: Thu 12/10 11:59 PM
+On: Coursework
 
-📎 Memo 3 - Pricing.pdf"""
+File: Memo 3 - Pricing.pdf"""
 
 
 def test_golden_assignment_card(tmp_path):
@@ -382,6 +372,7 @@ Cc: Ann Cole <ann@example.com>
 Date: Tue, Dec 8, 12:05 PM
 Subject: Re: Vendor rating
 
+Message:
 Hi Sam,
 
 Could we rate vendors in the tracker? A one-page scope would help before Friday.
@@ -393,11 +384,12 @@ What I did
 1. Read your last five emails with Dana Lee
 2. Wrote a one-page prep with three questions
 
-Draft reply
+I would reply
 From: Sam Ortiz <sam@example.com>
 To: Dana Lee <dana@example.com>
 Subject: Re: Vendor rating
 
+Message:
 Hi Dana,
 
 Yes, a rating fits as one more column in the tracker. The one-page scope is attached.

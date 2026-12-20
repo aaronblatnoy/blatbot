@@ -91,7 +91,7 @@ def test_a_site_change_carries_what_it_changes_from_and_to(m):
     assert send["does"] == [] and draft["does"] == []
     text, markup = card(m, req)
     will = visible(text).split(cardspec.WILL_DO + "\n", 1)[1].split("\n\n", 1)[0]
-    assert will.split("\n") == change["does"]
+    assert will.split("\n") == cardspec.write_lines(change["does"])       # each line labelled (What:, then its own)
     assert cardspec.validate("email ready", text, markup, [], record=rec, held=held(m, req)) == []
 
 
@@ -182,7 +182,7 @@ def test_still_no_write_the_card_says_why_under_will_do(asked):
     assert sr.problems(rec, held(m, req)) == []
     text, markup = card(m, req)
     shown = visible(text)
-    assert f"{cardspec.WILL_DO}\n{rec['not_prepared']}\n\n{cardspec.DRAFT}" in shown
+    assert f"{cardspec.WILL_DO}\n{rec['not_prepared']}\n\n{cardspec.REPLY_HEADING}" in shown
     assert shown.count(rec["not_prepared"]) == 1                        # never also a note
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate("email ready", text, markup, [], record=rec, held=held(m, req)) == []

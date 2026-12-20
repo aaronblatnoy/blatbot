@@ -144,18 +144,17 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     target, text, mode, meta = _one_card(channel)
     assert (target, mode) == (TG, "telegram")
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
-    assert lines[0] == WORK["title"]
+    assert lines[0] == "Suggested task: " + WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
     # A card about an email (gate/cardspec.py): the original under its heading (no mailbox is reachable here, so its
     # opening as the decision read it, From who wrote it), the plan under its heading, the response labelled and laid
     # out as an email, then one line saying the rest of the original could not be shown. No file, no paperclip line.
-    n = len(WORK["plan"])
     assert lines[2] == "Original email" and lines[3].startswith("From: Dana Reyes")
-    at = lines.index("What I would do")
+    at = lines.index("I would reply")
     assert "two more batches of prospects" in " ".join(lines[3:at])
-    assert lines[at:at + 1 + n] == ["What I would do"] + [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
-    assert lines[at + 1 + n:at + 5 + n] == ["Draft reply", "To: Dana Reyes <dana@example.org>",
-                                            "Subject: Re: Next prospect batches", "Hi Dana,"]
+    assert "What I would do" not in lines            # the plan stays in the record, not on the card at rest
+    assert lines[at:at + 5] == ["I would reply", "To: Dana Reyes <dana@example.org>",
+                                "Subject: Re: Next prospect batches", "Message:", "Hi Dana,"]
     assert lines[-1] == "Could not be shown: the rest of it (it could not be read)"
     # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip; nothing is folded.
     assert _buttons(meta) == ["Save", "Edit", "Skip"] and not meta.get("card_more")
@@ -192,9 +191,9 @@ async def test_nothing_offered_for_a_direct_ask_is_the_plain_card(tmp_path, monk
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     shown = telegram.visible(text)
-    assert shown.split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
-    assert "1. Read the email from Dana Reyes" in shown
-    assert "2. Draft the reply to Dana Reyes about the prospect batches" in shown
+    assert shown.split("\n")[0] == "Suggested task: Reply to Dana Reyes about Next prospect batches"
+    assert "1. Read the email from Dana Reyes" not in shown           # the steps: in the record, not at rest
+    assert "2. Draft the reply to Dana Reyes about the prospect batches" not in shown
     assert _buttons(meta) == ["Draft", "Edit", "Skip"]
     row = sg.get(m.store, out["sent"][0])
     assert row["kind"] == "reply" and "prospect batches" in row["task"]
@@ -209,7 +208,7 @@ async def test_a_direct_ask_by_email_with_no_reading_is_offered_as_a_drafted_rep
     assert out["outcome"] == "sent"
     _, text, _, meta = _one_card(channel)
     assert _buttons(meta) == ["Draft", "Edit", "Skip"]
-    assert telegram.visible(text).split("\n")[0] == "Reply to Dana Reyes about Next prospect batches"
+    assert telegram.visible(text).split("\n")[0] == "Suggested task: Reply to Dana Reyes about Next prospect batches"
 
 
 def test_a_direct_ask_that_is_not_an_email_with_no_step_to_take_has_no_action():
@@ -255,7 +254,7 @@ async def test_an_offer_about_an_email_shows_everything_at_rest_with_no_more(tmp
     out = await _arrive(m, [MAIL], _asks())
     _, text, _, meta = _one_card(channel)
     assert [b["text"] for row in meta["telegram_buttons"] for b in row] == ["Save", "Edit", "Skip"]
-    assert "Draft reply" in telegram.visible(text) and out["sent"]
+    assert "I would reply" in telegram.visible(text) and out["sent"]
 
 
 @pytest.mark.asyncio
@@ -378,4 +377,4 @@ async def test_several_offers_on_one_card_keep_one_yes_each(tmp_path, monkeypatc
     assert len(cards) == 2
     assert [_buttons(c[3])[0] for c in cards] == ["Save", "Save"]
     # Each a card about an email (gate/cardspec.py): nothing folded behind More, each labelled.
-    assert all("card_more" not in c[3] and "Draft reply" in telegram.visible(c[1]) for c in cards)
+    assert all("card_more" not in c[3] and "I would reply" in telegram.visible(c[1]) for c in cards)

@@ -147,9 +147,9 @@ def test_incident_a_his_own_email_requests_the_send_and_sends_nothing(a):
     # His own email: no reply to himself; the send is the card's first button, said in Will do.
     assert labels(markup) == ["Send on iMessage", "Edit", "Skip"]
     assert cardspec.kind_of(a.store.get_request(req.id)) == "email own"
-    assert cardspec.DRAFT not in shown and cardspec.DONE + "\n" not in shown
+    assert cardspec.REPLY_HEADING not in shown and cardspec.DONE + "\n" not in shown
     will = shown.split(cardspec.WILL_DO + "\n", 1)[1]
-    assert will.startswith("Send to you on iMessage: The fall interview files you asked for.")
+    assert will.startswith("What: Send to you on iMessage: The fall interview files you asked for.")
     assert f"Files: {NAMES}" in will and "fall-interviews/" not in shown
     assert shown.index(cardspec.ORIGINAL) < shown.index(cardspec.WHAT_I_DID) < shown.index(cardspec.WILL_DO)
     assert cardspec.validate("email own", text, markup, []) == []
@@ -280,7 +280,8 @@ def test_incident_b_the_cards_buttons_will_do_and_reply(m):
     text, markup = card(m, req)
     shown = visible(text)
     assert labels(markup) == ["Update member", "Send", "Draft", "Edit", "Skip"]
-    assert f"{cardspec.WHAT_I_DID}\n1. Read Dana Reyes's email" in shown
+    # The steps stay in the record, not on the card at rest (the owner, 2026-12-19).
+    assert cardspec.WHAT_I_DID not in shown and "1. Read Dana Reyes's email" not in shown
     will = shown.split(cardspec.WILL_DO + "\n", 1)[1].split("\n\n", 1)[0]
     assert "Dana Reyes's position on the club site: Co-President → Grand Admiral" in will
     assert "being changed" in shown and "checks out" not in shown
@@ -325,7 +326,7 @@ def test_incident_b_from_his_own_address_no_reply_to_himself(m):
     assert held_by_run(m, req, SITE_TOOL, SITE_ARGS)[1].startswith(permhook.HELD_PREFIX)
     req = finish(m, req)
     text, markup = card(m, req)
-    assert labels(markup) == ["Update member", "Edit", "Skip"] and cardspec.DRAFT not in visible(text)
+    assert labels(markup) == ["Update member", "Edit", "Skip"] and cardspec.REPLY_HEADING not in visible(text)
     assert cardspec.validate("email own", text, markup, []) == []
 
 
@@ -420,7 +421,7 @@ def test_incident_c_a_second_email_from_the_same_confirmed_sender_replaces_the_c
     shown = visible(sent[-1][1])
     assert "replaces the earlier card" in shown.split("\n")[0]
     assert shown.index(cardspec.ORIGINAL) < shown.index("please make it Admiral") < \
-        shown.index("from captain to commodore") < shown.index(cardspec.WHAT_I_DID)
+        shown.index("from captain to commodore") < shown.index(cardspec.REPLY_HEADING)
     assert "edit that card" not in " ".join(visible(c[1]) for c in channel.sent)
     assert new.status["prepare"][mailwork.KEY]["sender"] == "riley@example.net"
 
@@ -454,24 +455,20 @@ def _b(x):
 
 def _drop_block(text, label):
     start = text.index(_b(label))
-    end = text.index("\n\n" + _b(cardspec.DRAFT))
+    end = text.index("\n\n" + _b(cardspec.REPLY_HEADING))
     return text[:start].rstrip("\n") + text[end:]
 
 
 def _move_will_do_after_reply(text):
     start = text.index(_b(cardspec.WILL_DO))
-    end = text.index("\n\n" + _b(cardspec.DRAFT))
+    end = text.index("\n\n" + _b(cardspec.REPLY_HEADING))
     block = text[start:end]
     return text[:start].rstrip("\n") + text[end:] + "\n\n" + block
 
 
 NEW_RULES = [
-    ("no What I did heading", lambda t, mk: (t.replace(_b(cardspec.WHAT_I_DID) + "\n", ""), mk, False),
-     "no 'What I did' heading"),
-    ("What I did not bold", lambda t, mk: (t.replace(_b(cardspec.WHAT_I_DID), cardspec.WHAT_I_DID), mk, False),
-     "the 'What I did' label not bold"),
     ("no Will do for a write", lambda t, mk: (_drop_block(t, cardspec.WILL_DO), mk, False),
-     "a write button with no 'Will do' block"),
+     "a write button with no 'I would also' block"),
     ("Will do after the reply", lambda t, mk: (_move_will_do_after_reply(t), mk, False), "sections out of order"),
     ("a reply with no Send or Draft", lambda t, mk: (t, [[b for b in mk[0] if b["text"] not in ("Send", "Draft")]
                                                          + [b for row in mk[1:] for b in row]], False),
@@ -498,9 +495,9 @@ def test_a_draft_reply_with_no_buttons_passes_when_one_line_says_why():
 
 def test_the_specification_text_names_every_heading_in_order():
     doc = cardspec.__doc__
-    order = [doc.index(f"<bold>{x}</bold>") for x in (cardspec.ORIGINAL, cardspec.WHAT_I_DID, cardspec.DONE,
-                                                       cardspec.WILL_DO, cardspec.DRAFT)]
-    assert order == sorted(order)
+    order = [doc.index(f"<bold>{x}</bold>") for x in (cardspec.ORIGINAL, cardspec.DONE, cardspec.WILL_DO,
+                                                       cardspec.REPLY_HEADING)]
+    assert order == sorted(order) and f"<bold>{cardspec.WHAT_I_DID}</bold>" not in doc
     assert SPEC_READY["options"] == ["send", "draft"] and ROW["id"] and original()
 
 
