@@ -43,6 +43,29 @@ KINDS = tuple(WRITES)
 SOFT = tuple(k for k, (_, soft) in WRITES.items() if soft)
 HARD = tuple(k for k, (_, soft) in WRITES.items() if not soft)
 LABELS = {k: label for k, (label, _) in WRITES.items()}
+# What the assistant would do with the work on his yes: the heading of a suggested task's work product
+# (gate/cardspec.py), one fixed phrase per kind of write, never a model's words. The owner, 2026-12-19: "Soften the
+# language for the actual work, like 'Finished work' with 'I would submit' or 'I would draft', etc." "also": every
+# further hard write on the same card that is not the main one. The states after his answer keep their own words
+# (cardspec.SENT, cardspec.SAVED).
+WOULD: Dict[str, str] = {
+    "reply": "I would reply",          # a reply by email
+    "message": "I would send",         # a message on a chat or by text
+    "submit": "I would submit",        # school work
+    "merge": "I would merge",          # a code change
+    "save": "I would save",            # a document or file
+    "share": "I would share",          # a document or file, shared
+    "create": "I would add",           # a calendar event
+    "change": "I would change",        # a change to a record
+    "post": "I would post",            # a post to a discussion or a site
+    "delete": "I would delete",        # a deletion
+    "pay": "I would pay",              # a payment
+    "start": "I would start",          # work handed to an agent on his Start
+    "archive": "I would archive",      # a change to an email itself: out of the inbox
+    "label": "I would label",          # a label on an email
+    "mark_read": "I would mark it read",   # an email marked read
+    "also": "I would also",            # any further hard write on the same card
+}
 # Words no button that starts or approves a write may carry.
 BANNED = ("Yes", "No", "Approve", "Reject", "Allow")
 # A card's other buttons.

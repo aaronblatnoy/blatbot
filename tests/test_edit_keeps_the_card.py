@@ -237,6 +237,11 @@ def test_someone_elses_email_dont_reply_archive_it_gets_no_reply_added_by_code(e
     text, markup = card(e, req)
     assert labels(markup) == ["Archive", "Edit", "Skip"]
     assert "Archive the email from Riley Park about Club" in telegram.visible(text)
+    # What he asked for on Edit: its card keeps its own header (not a suggested task) and is laid out by the one
+    # spec, its write under its own phrase.
+    assert not telegram.visible(text).startswith("Suggested task: ")
+    assert cardspec.blocks_of(text)[0][0] == "I would archive"
+    assert cardspec.validate(cardspec.kind_of(e.store.get_request(req.id)), text, markup, []) == []
 
 
 # ---------------------------------------------------------------------------------------------
@@ -258,6 +263,7 @@ def test_a_change_to_another_email_is_not_prepared_and_the_notice_says_why_with_
     shown = telegram.visible(text)
     assert "↩ " in shown and " · email · " in shown              # the source line keeps its separators
     assert said.split(". ")[1] in shown                            # the reason: the run's own words
+    assert "Why:" in shown                                         # labelled, never bare
     assert kw["exact"] is True                                     # sent as laid out, its marks kept
     buttons = [b["text"] for row in kw["buttons"] for b in row]
     assert len(buttons) == 2 and buttons[1] == "Not now" and kw["extra_meta"]["reply_action"]

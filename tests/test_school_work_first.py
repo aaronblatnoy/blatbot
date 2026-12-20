@@ -296,13 +296,15 @@ def test_the_assignment_card_attaches_the_file_and_offers_submit(manager, monkey
     shown, rows, _ = labels(manager, req)
     assert rows == [['Submit', 'Edit', 'Skip']]                                    # one row of buttons, on the card
     lines = shown.split('\n')
-    assert lines[0] == 'Memo 2 for Widgets 101 is ready to submit'
+    assert lines[0] == 'Suggested task: Submit Memo 2 for Widgets 101'
     when = askcard.when_text(schoolwork.due_at(item))
-    order = [shown.index(x) for x in (lines[0], f'↩ {COURSE} · due {when}',
-                                      '1. Read the directions and the four-part rubric for Memo 2',
-                                      '2. Covered thesis, evidence', '3. Made Memo 2.pdf (2 pages)',
-                                      '📎 Memo 2.pdf')]
-    assert order == sorted(order)
+    # A suggested task (gate/cardspec.py): the assignment under its own header lines, then what I would submit and
+    # where, the file by name with its page count read from the file; the steps stay in the record.
+    order = [shown.index(x) for x in (lines[0], f'↩ {COURSE} · due {when}', 'I would submit', 'On: ',
+                                      'File: Memo 2.pdf (2 pages)', 'Could not be shown: the original')]
+    assert order == sorted(order) and '1. Read the directions' not in shown and '📎' not in shown
+    assert readycard.fields(req)['plan'][0] == 'Read the directions and the four-part rubric for Memo 2'
+
     assert '3 pages' not in shown and '/out/' not in shown                       # the page count is read from the file
     row = schoolwork.row(manager.store, schoolwork.ident(item))
     assert row['state'] == schoolwork.CARDED and row['request_id'] == req.id
@@ -410,7 +412,7 @@ def test_edit_revises_the_file_and_the_card_comes_again_with_the_same_buttons(ma
     again = manager.store.get_request(req.id)
     assert manager.send_to_approver.call_args.kwargs['files'] == [second]
     shown, rows, _ = labels(manager, again)
-    assert rows == [['Submit', 'Edit', 'Skip']] and '3. Made Memo 2.pdf (3 pages)' in shown
+    assert rows == [['Submit', 'Edit', 'Skip']] and 'File: Memo 2.pdf (3 pages)' in shown
     manager.caller.perform.assert_not_awaited()
 
 
@@ -582,7 +584,7 @@ def test_a_long_email_reply_goes_on_under_the_card_and_never_as_a_text_file(held
     text, markup, _full, follow = askcard.render_card('', req.id, 'telegram', req=m.store.get_request(req.id),
                                                       manager=m)
     shown = telegram.visible(text)
-    body = shown.split('Subject: Re: Vendor rating\n\n', 1)[1].split('\n…', 1)[0]
+    body = shown.split('Subject: Re: Vendor rating\n\nMessage:\n', 1)[1].split('\n…', 1)[0]
     assert follow and ' '.join((body + ' ' + ' '.join(follow)).split()) == ' '.join(long_body.split())
     assert [b['text'] for row in markup for b in row] == ['Send', 'Draft', 'Edit', 'Skip']
 

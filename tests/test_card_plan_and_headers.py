@@ -87,34 +87,32 @@ def _card(offer, where="telegram"):
     return askcard.suggestion_card(rec, 7, where)
 
 
-def test_the_card_is_header_source_then_numbered_steps_and_no_would_do():
+def test_the_card_is_header_source_then_the_original_and_the_reply_with_no_steps():
     rest, markup, full, _ = _card(OFFER)
     lines = [ln for ln in telegram.visible(rest).split("\n") if ln.strip()]
-    assert lines[0] == OFFER["title"]
+    assert lines[0] == "Suggested task: " + OFFER["title"]
     assert lines[1].startswith("↩ Sam Ortiz · ")
     # A card about an email (gate/cardspec.py): the original was not read here, so its opening as the decision read
-    # it under its heading (From who wrote it), then the numbered plan under its heading, then the response labelled
-    # and laid out as an email; one line says the rest of the original could not be shown. Everything is on it: no More.
+    # it under its heading (From who wrote it), then the reply he would send, labelled and laid out as an email; one
+    # line says the rest of the original could not be shown. The plan stays in the record, never on the card at rest.
     assert lines[2] == "Original email" and lines[3].startswith("From: Sam Ortiz")
-    at = lines.index("What I would do")
-    assert lines[at + 1] == "1. " + PLAN[0]
-    reply = lines.index("Draft reply")
-    assert lines[reply + 1] == "To: Sam Ortiz <sam@example.org>" and "Hi Sam," in lines
-    steps = [ln for ln in lines if re.match(r"^\d+\. ", ln)]
-    assert steps == [f"{i + 1}. {s}" for i, s in enumerate(PLAN)]
+    assert "What I would do" not in lines and not [ln for ln in lines if re.match(r"^\d+\. ", ln)]
+    reply = lines.index("I would reply")
+    assert lines[reply + 1] == "To: Sam Ortiz <sam@example.org>" and "Message:" in lines and "Hi Sam," in lines
     assert lines[-1].startswith("Could not be shown: the rest of it")
     assert OFFER["would_do"] not in telegram.visible(rest)
     assert [b["text"] for b in markup[0]] == ["Save", "Edit", "Skip"] and full == ""
     assert askcard.card_problems(rest, markup) == []
+    assert askcard.offer_email_data(sg.offer_record(sg.normalize(OFFER)) | {"sources": [SOURCE]}, 7)["steps"] == PLAN
 
 
 def test_the_card_on_imessage_has_the_same_parts_in_order():
     text, markup, _, _ = _card(OFFER, where="imessage")
     parts = text.split("\n\n")
-    assert parts[0] == OFFER["title"] and parts[1].startswith("↩") and parts[2].startswith("Original email\nFrom: ")
-    steps = next(i for i, p in enumerate(parts) if p.startswith("What I would do\n1. "))
-    assert parts[steps + 1].startswith("Draft reply\nTo: ") and markup is None
-    assert text.index("1. " + PLAN[0]) < text.index("To: Sam Ortiz")
+    assert parts[0] == "Suggested task: " + OFFER["title"] and parts[1].startswith("↩")
+    assert parts[2].startswith("Original email\nFrom: ")
+    reply = next(i for i, p in enumerate(parts) if p.startswith("I would reply\nTo: "))
+    assert parts[reply + 1].startswith("Message:") and markup is None and "1. " + PLAN[0] not in text
 
 
 def test_a_long_plan_is_trimmed_by_whole_steps():
@@ -125,10 +123,12 @@ def test_a_long_plan_is_trimmed_by_whole_steps():
                                                      enumerate(x.split(". ", 1)[1] for x in shown.split("\n")))
 
 
-def test_an_offer_from_before_plans_keeps_its_sentence():
+def test_an_offer_from_before_plans_keeps_its_sentence_in_its_record():
     old = {k: v for k, v in OFFER.items() if k != "plan"}
     rest, _, _, _ = askcard.suggestion_card({**old, "sources": [SOURCE]}, 7, "telegram")
-    assert OFFER["would_do"] in telegram.visible(rest)
+    # Its one sentence is its step: kept in the record the card is laid out from, not on the card at rest.
+    assert OFFER["would_do"] not in telegram.visible(rest)
+    assert askcard.offer_email_data({**old, "sources": [SOURCE]}, 7)["steps"] == [OFFER["would_do"]]
 
 
 # --- offers built in code ----------------------------------------------------------------------------------

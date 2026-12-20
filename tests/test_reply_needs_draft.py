@@ -188,7 +188,7 @@ def test_the_card_with_its_original_and_its_draft_keeps_every_reply_rule():
     at = lines.index(cardspec.ORIGINAL_MESSAGE)
     assert lines[at + 1] == "From: Sam Ortiz <sam.ortiz@example.org>" and lines[at + 2] == f"To: {FORM}"
     assert lines[at + 3].startswith("Date: ")
-    assert lines.index(cardspec.DRAFT) > at
+    assert lines.index(cardspec.REPLY_HEADING) > at
 
 
 def test_the_original_must_be_there_named_by_its_writer_and_labelled():
@@ -206,7 +206,10 @@ def test_the_original_must_be_there_named_by_its_writer_and_labelled():
                                                        body=WORDS))
     assert cardspec.REPLY_RULES["no when"] in cardspec.reply_problems("email offer", no_date, _reply_facts())
     plan, _ = _good_card(steps=PLAN_STEPS)
-    assert cardspec.REPLY_RULES["could not prepare"] in cardspec.reply_problems("email offer", plan, _reply_facts())
+    # The steps are not on a suggested task's card at rest; a line saying the work could not be prepared still fails.
+    assert cardspec.REPLY_RULES["could not prepare"] not in cardspec.reply_problems("email offer", plan, _reply_facts())
+    said = plan + "\n\n" + PLAN_STEPS[0]
+    assert cardspec.REPLY_RULES["could not prepare"] in cardspec.reply_problems("email offer", said, _reply_facts())
 
 
 def test_a_reply_is_never_one_of_several_offers_on_one_card(tmp_path, monkeypatch):
@@ -365,7 +368,7 @@ def test_an_offer_with_no_draft_gets_one_before_it_is_sent(tmp_path, monkeypatch
     assert len(sent) == 1
     target, text, mode, meta = _cards(channel)[0]
     shown = _shown(text)
-    assert cardspec.DRAFT in shown and "Tuesday at six" in shown and cardspec.ORIGINAL_MESSAGE in shown
+    assert cardspec.REPLY_HEADING in shown and "Tuesday at six" in shown and cardspec.ORIGINAL_MESSAGE in shown
 
 
 def test_the_notice_is_never_built_by_the_suggestion_path():

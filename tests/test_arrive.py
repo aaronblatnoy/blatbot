@@ -193,7 +193,7 @@ def test_a_failed_model_call_gives_the_safe_default(tmp_path, monkeypatch):
     # the one direct draft (gate/replydraft.py).
     assert len(model.calls) == 3
     cards = _cards(channel)
-    assert len(cards) == 1 and "Read the email from Dana Reyes" in telegram.visible(cards[0][1])
+    assert len(cards) == 1 and "Read the email from Dana Reyes" not in telegram.visible(cards[0][1])  # in its record
     assert "I will pull the two batches split by sector" in telegram.visible(cards[0][1])
     rec = _recorded(m)
     assert rec[sg.item_key("mail", MAIL)]["outcome"] == "card"
