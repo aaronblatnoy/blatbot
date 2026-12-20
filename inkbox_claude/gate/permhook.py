@@ -12,7 +12,7 @@ from .jevagent import is_destructive, is_outbound_message, recipients_of
 from .scopes import blocks_requester_send, scope_for_tool
 from . import hosttools
 from . import outcomes
-from . import alwaysrules, callclass, carry
+from . import alwaysrules, callclass, carry, toolclass
 
 logger = logging.getLogger(__name__)
 
@@ -130,15 +130,14 @@ def owner_own(req: Any, manager: Any, from_owner: bool) -> bool:
 
 
 def unmarked_read(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = ()) -> bool:
-    """The call is a read by its own name and arguments, whatever a server's mark says: callclass's READ, or a
-    browser step that only goes to a page or reads it. Claude Code's file tools are never this (run_read_dirs)."""
+    """The tool table says the call is a read (gate/toolclass.py); a server's mark never makes a read anything else.
+    Claude Code's file tools are never this (run_read_dirs)."""
     if name in FILE_READ_TOOLS or name in HARNESS_TOOLS:
         return False
     try:
-        verdict = classify(name, args, owner_handle=owner_handle, protected=protected, hints={})
+        return classify(name, args, owner_handle=owner_handle, protected=protected).read
     except Exception:  # noqa: BLE001
         return False
-    return verdict.read or callclass.browser_read_step(name, args)
 
 
 def role_covers(req: Any, name: str, manager: Any) -> bool:
@@ -410,6 +409,23 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
     refusal = role_refusal(req, name, manager, from_owner)
     if refusal:
         return "deny", refusal, "role"
+    from . import toolchat
+    if name in toolchat.TOOLS:
+        # The tool table and its permissions: the owner only, in his own direct chat, never a group, someone else's
+        # message, a schedule, a feed or prepared item. A change that loosens a limit is a hard write: held for his
+        # press on a card naming the exact change. One that tightens is made at once.
+        if not toolchat.owner_direct(req, manager, from_owner):
+            return "deny", toolchat.REFUSAL, "commander_only"
+        if name == toolchat.CHANGE_TOOL and name in allowed_set:
+            change, problem = toolchat.change_of(args or {})
+            if change is None:
+                return "deny", problem, "tool_class"
+            if toolclass.change_loosens(change):
+                return ("defer", f"Ask {_OWNER_FIRST} first: this loosens a limit ({toolchat.change_words(change)}).",
+                        "destructive")
+            return "allow", "", ""
+        if name in allowed_set:
+            return "allow", "", ""
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD and not owner_own(req, manager, from_owner):
         # Letting a role read a text he asked to keep: his own request only, never a schedule, a goal, a timer,
         # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
@@ -501,6 +517,10 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         elif prepare.is_read(name, args):
             return "allow", "", ""
         verdict = classify(name, args, owner_handle=owner_handle, protected=protected)
+        by_table = _prepared_by_table(req, name, args, verdict, owner_handle=owner_handle, protected=protected,
+                                      work_first=done_first)
+        if by_table is not None:
+            return by_table
         if not done_first and not verdict.held and alwaysrules.covers(getattr(manager, "store", None), name,
                                                                       verdict, args):
             # The owner said "Always" for this tool and kind of call: it runs, and never for the held class. Never in
@@ -902,77 +922,125 @@ def owner_task(req: Any, manager: Any, from_owner: bool) -> bool:
     return bool(from_owner) or hosttools.owner_asked_request(manager, req)
 
 
-def _legacy_step(req: Any, name: str, args: Dict[str, Any], *, protected: list, confirm_sends: bool,
-                 owner_handle: Any) -> tuple[str, str, str]:
-    """The rule before the three classes: sends held under the send settings, deletes held."""
-    if name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS and (req.schedule_id or confirm_sends):
-        # His own settings, roles or access changed: asked under the send settings as before, as a change.
-        return "defer", f"Ask {_OWNER_FIRST} before changing this.", "destructive"
-    if is_outbound_message(name, args):
-        recips = recipients_of(args)
-        owner_only = bool(recips) and all(owner_handle(r, protected) for r in recips)
-        if (req.schedule_id or confirm_sends) and not owner_only:
-            who = ", ".join(recips) or "(no recipient in the call)"
+def _owner_only_fn(owner_handle: Any, protected: Any) -> Any:
+    def owner_only(recips: list) -> bool:
+        return bool(recips) and owner_handle is not None and all(owner_handle(r, list(protected or [])) for r in recips)
+    return owner_only
+
+
+def others_request(req: Any, manager: Any, from_owner: bool) -> bool:
+    """Someone else's request: not the owner's own, and not work the assistant started on its own. The owner's
+    permissions (always allow) never reach these: they get no more than they always got."""
+    try:
+        return not owner_task(req, manager, from_owner) and not proactive(req)
+    except Exception:  # noqa: BLE001 - who it is for unknown: someone else's
+        return True
+
+
+def marked_destructive(name: str) -> bool:
+    """The tool's own server marks it destructive (recorded at sync: scopes.TOOL_HINTS)."""
+    return callclass.tool_hints(name).get("destructiveHint") is True
+
+
+def never_reason(name: str, perm: Any) -> str:
+    what = "this tool" if perm.source == "override" else f"every {toolclass.CLASS_WORDS[perm.cls]}"
+    return (f"{_OWNER_FIRST} set {what} never to run ({callclass.short_name(name)}). Do not try another route; "
+            "finish with what you have and say what could not be done.")
+
+
+def _prepared_by_table(req: Any, name: str, args: Dict[str, Any], verdict: Any, *, owner_handle: Any,
+                       protected: Any, work_first: bool) -> Optional[tuple[str, str, str]]:
+    """A prepared run's call by its class and permission (gate/toolclass.py): in a suggested, work-first run a write
+    the owner allows runs, as in his own runs (it stays in his own workspace and can be undone), when its class is
+    sure (seeded with positive evidence, or set by him); a write or hard write he set to never is refused in any
+    prepared run. None for everything else: held for his tap as before. A hard
+    write is never carried out here: it is requested on the card."""
+    c = toolclass.class_of(name, args, owner_only=_owner_only_fn(owner_handle, protected))
+    if c.read:
+        return "allow", "", ""
+    perm = toolclass.permission_of(name, args, c)
+    if perm.value == toolclass.NEVER:
+        return "deny", never_reason(name, perm), "never"
+    if work_first and c.write and c.sure and perm.value == toolclass.ALLOW and not marked_destructive(name) \
+            and not name.startswith(("mcp__host__", "mcp__inkbox__")):
+        from . import writekinds
+        card_write = writekinds.of_call(name, args)
+        if card_write and not writekinds.is_soft(card_write):
+            return None         # the card's own write (Open PR, Create): requested on the card, as the card table says
+        return "allow", "", ""
+    return None
+
+
+def _own_hard(req: Any, name: str, args: Dict[str, Any], c: Any, *, protected: list, confirm_sends: bool,
+              owner_handle: Any) -> tuple[str, str, str]:
+    """A hard write of the assistant's own tools (host, inkbox), which carry their own checks above: a message to
+    someone, and a change to his own settings, roles or access, ask under the send settings as always; anything
+    else asks."""
+    if c.send:
+        if req.schedule_id or confirm_sends:
+            who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
             return "defer", f"Ask {_OWNER_FIRST} before sending to {who}.", "send"
-    if is_destructive(name, args):
-        return "defer", f"Ask {_OWNER_FIRST} before deleting, cancelling or replacing anything.", "destructive"
-    return "allow", "", ""
+        return "allow", "", ""
+    if c.kind == "account" and name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS:
+        if req.schedule_id or confirm_sends:
+            return "defer", f"Ask {_OWNER_FIRST} before changing this.", "destructive"
+        return "allow", "", ""
+    return "defer", f"Ask {_OWNER_FIRST} before deleting, cancelling or replacing anything.", "destructive"
 
 
 def decide_step(req: Any, name: str, args: Dict[str, Any], *, from_owner: bool, protected: list, manager: Any,
                 confirm_sends: bool, owner_handle: Any) -> tuple[str, str, str]:
-    """An in-scope call that no earlier rule settled, by its class (callclass.py):
+    """An in-scope call that no earlier rule settled, by its class in the tool table (gate/toolclass.py) and the
+    permission the owner set for it:
 
-    - a read runs, for anyone;
-    - the always-held class waits for the owner, whoever asked;
-    - in a task the owner started himself, every other step runs;
-    - for anyone else, the rule before the classes stands (no new freedom)."""
-    if name.startswith(("mcp__host__", "mcp__inkbox__")):
-        # The assistant's own tools carry their own checks above; their old rule stands. One that only reads, by
-        # its own declaration (hosttools.OWN_READ_ONLY_TOOLS), is never held, for anyone, in any chat.
-        if name in hosttools.OWN_READ_ONLY_TOOLS:
-            return "allow", "", ""
-        if name in hosttools.OWN_BOOKKEEPING_TOOLS:
-            # Its own follow-up timers: never held, never a card. Which follow-ups a request may change is the
-            # tool's own check (hosttools.cancel_followup: another task's only on his own request; refused, not asked).
-            return "allow", "", ""
-        return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
-                            owner_handle=owner_handle)
-    mine = owner_task(req, manager, from_owner)
-    verdict = classify(name, args, owner_handle=owner_handle, protected=protected, owner_task=mine,
-                       hints=hints_for(req, manager, from_owner))
-    if (verdict.held and verdict.kind == "marked"
-            and unmarked_read(name, args, owner_handle=owner_handle, protected=protected)
-            and reads_never_ask(req, name, manager, from_owner)):
-        # Held only because its server marks the tool destructive, and its own name and arguments read: the
-        # owner's own request (in a group too) or a read inside the requester's roles runs (reads never ask).
+    - a read runs, for anyone, in every kind of run;
+    - a write runs unless he set writes (or this tool) to ask or never; a tool its server marks destructive still
+      asks in other people's and background work, as before;
+    - a hard write asks (his yes on its card), runs when he set it to always allow (never for someone else's
+      request, never a merge, a deploy, a pull request or an agent), or never runs."""
+    owner_only = _owner_only_fn(owner_handle, protected)
+    c = toolclass.class_of(name, args, owner_only=owner_only)
+    own = name.startswith(("mcp__host__", "mcp__inkbox__"))
+    mark_holds = (c.write and not own and marked_destructive(name) and marks_apply(req, manager, from_owner)
+                  and not (callclass.is_draft_save(name, args) and owner_own(req, manager, from_owner)))
+    # Its server marks a write destructive: held in other people's and background work, as before (2026-12-14:
+    # "Only others' and background"). Saving an email draft in a task he started himself is never held.
+    verdict = callclass.Verdict(callclass.HELD, "marked", c.why) if mark_holds else callclass.verdict_of(c)
+    # One yes covers this request's browser steps; every page a step goes to is noted, reads included.
+    carried = False if own else carry.check(manager, req, name, args, verdict)
+    if c.read:
         return "allow", "", ""
-    if verdict.held and verdict.kind == "marked" and callclass.is_draft_save(name, args) \
-            and owner_own(req, manager, from_owner):
-        # Saving an email draft sends nothing and deleting the draft undoes it: in a task he started himself a
-        # server's destructive mark never holds it (2026-12-18: "[it] should have drafting permissions"). In
-        # proactive work, schedules, follow-ups, goals and anyone else's request it stays held for his Draft tap.
-        return "allow", "", ""
+    perm = toolclass.permission_of(name, args, c, owner_only=owner_only)
+    if perm.value == toolclass.NEVER:
+        return "deny", never_reason(name, perm), "never"
     refused = set((getattr(req, "status", None) or {}).get("refused_tools") or [])
-    if name in refused and not verdict.read:
+    if name in refused:
         # The hold stays on the real call: a no from the owner is not routed around with another version of it.
         return ("deny", f"{_OWNER_FIRST} said no to {callclass.short_name(name)} in this task. Do not try it again in "
                 "another form; finish with what you have and say what could not be done.", "refused")
-    carried = carry.check(manager, req, name, args, verdict)   # one yes covers this request's browser steps
-    if verdict.read:
+    if c.write:
+        if perm.value == toolclass.ASK:
+            return "defer", f"Ask {_OWNER_FIRST} first: he asks to see this change before it is made.", "destructive"
+        if carried:
+            return "allow", "", "carry"     # runs once carry.confirm's judgment says a clear yes (executor)
+        if mark_holds:
+            return "defer", f"Ask {_OWNER_FIRST} first: this {callclass.describe_kind('marked')}.", "destructive"
+        if c.unread and not owner_task(req, manager, from_owner):
+            # A script whose operations could not all be read: only his own task runs it unasked, as before.
+            return "defer", f"Ask {_OWNER_FIRST} first: what this changes could not be read in full.", "destructive"
         return "allow", "", ""
-    if verdict.held and not carried:
-        kind = "send" if verdict.kind == "reach" and is_outbound_message(name, args) else "destructive"
-        if kind == "send":
-            who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
-            return "defer", f"Ask {_OWNER_FIRST} before sending to {who}.", "send"
-        return "defer", f"Ask {_OWNER_FIRST} first: this {callclass.describe_kind(verdict.kind)}.", "destructive"
+    # A hard write.
+    if perm.value == toolclass.ALWAYS and not others_request(req, manager, from_owner):
+        return "allow", "", ""
+    if own:
+        return _own_hard(req, name, args, c, protected=protected, confirm_sends=confirm_sends,
+                         owner_handle=owner_handle)
     if carried:
         return "allow", "", "carry"     # runs once carry.confirm's judgment says a clear yes (executor)
-    if mine:
-        return "allow", "", ""
-    return _legacy_step(req, name, args, protected=protected, confirm_sends=confirm_sends,
-                        owner_handle=owner_handle)
+    if c.kind == "reach" and is_outbound_message(name, args):
+        who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
+        return "defer", f"Ask {_OWNER_FIRST} before sending to {who}.", "send"
+    return "defer", f"Ask {_OWNER_FIRST} first: this {callclass.describe_kind(verdict.kind)}.", "destructive"
 
 
 def hook_result(decision: str, reason: str) -> Dict[str, Any]:

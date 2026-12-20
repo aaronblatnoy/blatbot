@@ -107,18 +107,16 @@ def unconfirmed(req: Any) -> bool:
 # -- the call ------------------------------------------------------------------------------------------------------
 
 def hard_write(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = ()) -> bool:
-    """A hard write by the classifier the prepared block already uses: not a read by prepare.is_read, and not a read
-    by callclass (permhook.classify), nor a browser step that only goes to a page or reads it, nor a web search."""
-    from . import callclass, mailwork, permhook, prepare
-    if name in permhook.HARNESS_TOOLS or name in permhook.FILE_READ_TOOLS or name in mailwork._BUILTIN_FETCH:
-        return False
-    if prepare.is_read(name, args or {}):
+    """A write this module holds or shows as not prepared: anything the tool table does not call a read
+    (gate/toolclass.py; a write or a hard write, and any tool it does not hold). Claude Code's own harness and file
+    readers are never one."""
+    from . import permhook
+    if name in permhook.HARNESS_TOOLS or name in permhook.FILE_READ_TOOLS:
         return False
     try:
-        verdict = permhook.classify(name, args or {}, owner_handle=owner_handle, protected=protected)
+        return not permhook.classify(name, args or {}, owner_handle=owner_handle, protected=protected).read
     except Exception:  # noqa: BLE001 - unsure: it is treated as a write (requested, never run)
         return True
-    return not (verdict.read or callclass.browser_read_step(name, args or {}))
 
 
 def outside_why(req: Any, name: str, args: Dict[str, Any], *, owner_handle: Any = None,

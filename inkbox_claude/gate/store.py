@@ -4652,6 +4652,94 @@ class Store:
                 (name, str(value), time.time()))
             self._db.commit()
 
+    # -- the table of tool classes (gate/toolclass.py) ---------------------------
+    def _ensure_tool_classes(self) -> None:
+        if "tool_classes" in self._have_tables:
+            return
+        with self._lock:
+            self._db.execute("CREATE TABLE IF NOT EXISTS tool_classes ("
+                             "tool TEXT PRIMARY KEY, server TEXT NOT NULL DEFAULT '', cls TEXT NOT NULL, "
+                             "kind TEXT NOT NULL DEFAULT '', send INTEGER NOT NULL DEFAULT 0, "
+                             "rules TEXT NOT NULL DEFAULT '[]', "
+                             "why TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 1, "
+                             "set_by TEXT NOT NULL DEFAULT '', set_at DOUBLE PRECISION NOT NULL DEFAULT 0)")
+            self._db.execute("CREATE TABLE IF NOT EXISTS tool_class_changes ("
+                             "id TEXT PRIMARY KEY, at DOUBLE PRECISION NOT NULL, by_who TEXT NOT NULL DEFAULT '', "
+                             "what TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', "
+                             "before_value TEXT NOT NULL DEFAULT 'null', after_value TEXT NOT NULL DEFAULT 'null')")
+            self._db.commit()
+        self._have_tables.add("tool_classes")
+
+    def tool_classes(self) -> List[Dict[str, Any]]:
+        """Every row of the tool table: its class, kind, argument rules, and who set it and when."""
+        self._ensure_tool_classes()
+        with self._lock:
+            rows = self._db.execute("SELECT tool, server, cls, kind, send, rules, why, sure, set_by, set_at "
+                                    "FROM tool_classes").fetchall()
+        out = []
+        for r in rows:
+            try:
+                rules = json.loads(r["rules"] or "[]")
+            except Exception:
+                rules = []
+            out.append({"tool": str(r["tool"]), "server": str(r["server"] or ""), "cls": str(r["cls"]),
+                        "kind": str(r["kind"] or ""), "send": bool(r["send"]),
+                        "rules": rules if isinstance(rules, list) else [],
+                        "why": str(r["why"] or ""), "sure": bool(r["sure"]), "set_by": str(r["set_by"] or ""),
+                        "set_at": float(r["set_at"] or 0)})
+        return out
+
+    def upsert_tool_class(self, row: Dict[str, Any]) -> None:
+        self._ensure_tool_classes()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO tool_classes(tool,server,cls,kind,send,rules,why,sure,set_by,set_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(tool) DO UPDATE SET server=excluded.server, cls=excluded.cls, kind=excluded.kind, "
+                "send=excluded.send, "
+                "rules=excluded.rules, why=excluded.why, sure=excluded.sure, set_by=excluded.set_by, "
+                "set_at=excluded.set_at",
+                (str(row["tool"]), str(row.get("server") or ""), str(row["cls"]), str(row.get("kind") or ""),
+                 1 if row.get("send", str(row.get("kind") or "") == "reach" and row["cls"] == "hard_write") else 0,
+                 json.dumps(list(row.get("rules") or [])), str(row.get("why") or ""), 1 if row.get("sure", True) else 0,
+                 str(row.get("set_by") or ""), float(row.get("set_at") or time.time())))
+            self._db.commit()
+
+    def delete_tool_class(self, tool: str) -> None:
+        self._ensure_tool_classes()
+        with self._lock:
+            self._db.execute("DELETE FROM tool_classes WHERE tool=?", (str(tool),))
+            self._db.commit()
+
+    def log_tool_class_change(self, row: Dict[str, Any]) -> None:
+        """One change to the tool table or its permissions: who, when, what, from what to what."""
+        import uuid as _uuid
+        self._ensure_tool_classes()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO tool_class_changes(id,at,by_who,what,target,before_value,after_value) VALUES(?,?,?,?,?,?,?)",
+                (_uuid.uuid4().hex, float(row.get("at") or time.time()), str(row.get("by") or ""), str(row["what"]),
+                 str(row.get("target") or ""), json.dumps(row.get("before"), default=str),
+                 json.dumps(row.get("after"), default=str)))
+            self._db.commit()
+
+    def tool_class_changes(self, limit: int = 200) -> List[Dict[str, Any]]:
+        """The newest changes first."""
+        self._ensure_tool_classes()
+        with self._lock:
+            rows = self._db.execute("SELECT at, by_who, what, target, before_value, after_value FROM tool_class_changes "
+                                    "ORDER BY at DESC LIMIT ?", (int(limit),)).fetchall()
+        out = []
+        for r in rows:
+            def _j(v: Any) -> Any:
+                try:
+                    return json.loads(v)
+                except Exception:
+                    return v
+            out.append({"at": float(r["at"]), "by": str(r["by_who"] or ""), "what": str(r["what"]),
+                        "target": str(r["target"] or ""), "before": _j(r["before_value"]), "after": _j(r["after_value"])})
+        return out
+
     def clear_setting(self, name: str) -> None:
         """Hand one knob back to the environment, or to its built-in default."""
         self._ensure_settings()

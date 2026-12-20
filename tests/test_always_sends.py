@@ -554,16 +554,17 @@ def test_the_deployment_listing_is_not_held_anywhere():
     assert decide(tool, args, request=r, manager=m)[0] == 'allow'
 
 
-def test_a_read_offers_always_allow_for_that_one_tool():
+def test_a_read_needs_no_always_rule_it_is_always_allowed():
+    # The tool table (gate/toolclass.py): a read is always allowed, so no card asks about one, no Always button is
+    # offered for one and nothing is stored for one.
     store = FakeStore()
     tool = 'mcp__vercel-cobalt__vercel_list_deployments'
-    assert alwaysrules.offer(tool, {})
+    assert not alwaysrules.offer(tool, {})
     row = alwaysrules.add(store, tool, {})
     assert row['kind'] == 'read' and row['label'] == 'Vercel Cobalt vercel list deployments: reads'
-    read = callclass.classify(tool, {}, read_scope_tools=callclass.registry_read_tools())
-    assert alwaysrules.covers(store, tool, read)
-    other = 'mcp__vercel-cobalt__vercel_get_project'
-    assert not alwaysrules.covers(store, other, callclass.classify(other, {}, read_scope_tools=callclass.registry_read_tools()))
+    assert alwaysrules.rules(store) == []
+    from inkbox_claude.gate import toolclass
+    assert toolclass.permission_of(tool, {}).value == toolclass.ALLOW
     # The same tool asked to change something is not covered by a read rule.
     assert not alwaysrules.covers(store, tool, callclass.classify(tool, {'action': 'delete'}), {'action': 'delete'})
 

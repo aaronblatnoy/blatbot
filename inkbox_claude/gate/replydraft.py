@@ -386,10 +386,11 @@ def _server_of(source: str, item: Dict[str, Any]) -> str:
 
 
 def is_send_tool(tool: str) -> bool:
-    """An email send on a mail connection (the shapes askcard.describe lays out as an email), not a draft."""
-    from . import askcard
+    """An email send on a mail connection (the shapes askcard.describe lays out as an email), not a draft. Only a
+    tool the tool table holds as a hard write is ever laid out as a send (gate/toolclass.py)."""
+    from . import askcard, toolclass
     short = str(tool or "").rsplit("__", 1)[-1].lower()
-    if askcard.mail_draft(tool):
+    if askcard.mail_draft(tool) or not toolclass.class_of(str(tool or ""), {}).hard:
         return False
     return ("gmail" in short and ("send" in short or "reply" in short)) or short in (
         "inkbox_send_email", "send_email", "reply_email", "send_mail", "reply_to_email")

@@ -75,7 +75,10 @@ def script_calls(code: str) -> List[Tuple[str, Optional[str]]]:
 
 
 def is_read(operation: Optional[str]) -> bool:
-    return bool(operation) and str(operation).startswith(READ_PREFIXES)
+    """Whether one AWS operation of a script only reads: the same reader the tool table's script rule uses
+    (callclass.is_aws_read_op), so a card never calls an operation a read that the class did not."""
+    from . import callclass
+    return bool(operation) and callclass.is_aws_read_op(str(operation))
 
 
 def plain_call(service: str, operation: Optional[str]) -> str:
@@ -331,9 +334,11 @@ def describe(tool: str, args: Optional[Dict[str, Any]], store: Any = None, req: 
     if is_script(tool, args):
         return {"kind": "script", "action": "run 1 cloud script", "lines": script_lines(args),
                 "button": SCRIPT_ACTION}
-    from . import hosttools
+    from . import hosttools, toolchat
     if tool in hosttools.OWN_FOLLOWUP_TOOLS:
         return _followup(tool, args, store)
+    if tool == toolchat.CHANGE_TOOL:
+        return toolchat.describe(args)
     from . import cardtemplates
     verb, obj = cardtemplates.action_and_object(tool)
     d = call_said(tool, args, req)

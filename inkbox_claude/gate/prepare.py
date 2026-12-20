@@ -103,37 +103,11 @@ _CHANGE = re.compile(r"(?:^|_)(?:create|update|delete|remove|write|send|reply|fo
 
 
 def is_read(tool: str, args: dict) -> bool:
-    from .feeds import READ_TOOLS
-    from .jevagent import is_destructive, is_outbound_message
-    from .scopes import SCOPES
-    from .wording import truly_read_only
-    short = tool.rsplit("__", 1)[-1].lower()
-    if short in ("start_agent", "start_work"):
-        return False
-    from . import callclass
-    verdict = callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
-    if verdict.held:
-        return False
-    if verdict.read:
-        return True
-    if is_destructive(tool, args) or is_outbound_message(tool, args):
-        return False
-    action = str(args.get("action") or args.get("operation") or "").lower()
-    if action and not _READ.match(action):
-        return False
-    if any(args.get(k) for k in ("mark_as_read", "mark_read", "delete_after_read")):
-        return False
-    # Downloading assignment inputs changes only the tool's local download directory.
-    if tool in ("mcp__brightspace__bs_download_assignment_files", "mcp__brightspace__bs_my_submissions"):
-        return True
-    if _CHANGE.search(short):
-        return False
-    if tool in READ_TOOLS or tool == "WebSearch" or short == "query_freebusy":
-        return True
-    if _READ.match(short) or _READ.match(callclass.strip_server_word(short, callclass.server_of(tool))):
-        return True
-    return any(truly_read_only(scope) and scope not in ("web", "image_make", "browser_read")
-               and tool in spec.get("tools", []) for scope, spec in SCOPES.items())
+    """Whether the call only reads: the tool table says so (gate/toolclass.py), nothing else. A read is never held,
+    never asked about and never a prepared run's write. Today's name test is the seeding command's alone
+    (gate/toolseed.py)."""
+    from . import toolclass
+    return toolclass.class_of(tool, args or {}).read
 
 
 def record(store: Any, rid: int, outcome: str) -> None:

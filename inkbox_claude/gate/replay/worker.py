@@ -178,14 +178,13 @@ def _toolless(options: Any) -> bool:
 
 
 def is_read_call(name: str, args: Dict[str, Any]) -> bool:
-    """A call a replay may let a run make: a read by the gate's own write/send test, never a shell."""
-    if name in READ_BUILTINS:
-        return True
-    if not name.startswith("mcp__"):
-        return False
+    """A call a replay may let a run make: a read by the tool table (gate/toolclass.py), the same answer every
+    permission decision reads, so a new read route needs no second list here. Never a shell."""
+    if name not in READ_BUILTINS and not name.startswith("mcp__"):
+        return False                    # never a shell, never another built-in
     try:
-        from inkbox_claude.gate.jevagent import is_outbound_message, is_write_tool
-        return not is_write_tool(name) and not is_outbound_message(name, args or {})
+        from inkbox_claude.gate import toolclass
+        return toolclass.class_of(name, args or {}).read
     except Exception:  # noqa: BLE001 - when the code cannot say, it is not a read
         return False
 
