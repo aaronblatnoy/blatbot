@@ -1057,9 +1057,10 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
 #
 # * Whether a card suggests a reply is read from the request's structured record, never from the card's words
 #   (reply_of): an offer whose kind is a reply, that ends in a send, or that rests on an email or a person's message
-#   (replydraft.suggests_reply); work done first for an email or a person's message (readycard.email_card_kind), for
-#   an item whose decision was a reply, or whose held write is a reply to a person (readycard.held_response). His own
-#   email is not one (a reply to it only when he asked for it, under its own rules).
+#   (replydraft.suggests_reply); work done first for an email or a person's message (readycard.email_card_kind), or
+#   whose held write is a reply to a person by email (readycard.held_response). His own email is not one (a reply to
+#   it only when he asked for it, under its own rules), and neither is a chat's ready card, whose held write is the
+#   exact message as it will go.
 # * Such a card keeps every REPLY_RULES rule, whatever kind of card it is: the record carries the complete reply
 #   (replydraft.problems: real words, never empty, a placeholder or a plan to write it) and the original message
 #   whole; the card shows the original under its heading (Original email, or Original message for a message from
@@ -1157,10 +1158,10 @@ def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
         from . import readycard
         if not readycard.marked(req) or readycard.schoolwork_of(req) or readycard.own_email(req):
             return None
-        reply_kind = str((((readycard.prepared(req).get(readycard.MARK) or {}).get("offer")) or {}).get("kind")
-                         or "").lower() in replydraft.REPLY_KINDS
+        # Work done first for an email or a person's message, or whose held write is a reply to a person by email. A
+        # chat's ready card is not one: its held write is the exact message he would send, shown as it will go.
         held = [h for h in [status.get("confirm") or {}] if isinstance(h, dict) and h.get("tool")]
-        if not (readycard.email_card_kind(req) or reply_kind or any(readycard.held_response(h) for h in held)):
+        if not (readycard.email_card_kind(req) or any(readycard.held_response(h) for h in held)):
             return None
         return _prepared_reply(req)
     except Exception:  # noqa: BLE001 - read as a reply with nothing in it: refused, never sent bare

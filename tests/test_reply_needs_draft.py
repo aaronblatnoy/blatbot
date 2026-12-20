@@ -487,3 +487,19 @@ def test_a_new_unguarded_sender_is_found():
     from tests.test_loop_boundaries import unchanged
     with pytest.raises(AssertionError):
         unchanged({**{k: v for k, v in baseline.items()}, **{k: {"count": 1, "body": ""} for k in found}}, baseline)
+
+
+def test_a_chat_ready_card_is_not_held_to_the_email_layout(manager):
+    # Work done first for a chat message holds the exact message he would send: its card shows it as it will go, so
+    # the reply rules (which need the email layout) do not apply to it, whatever the decision's kind.
+    item = {"key": "tg-team:-1001:9", "title": "Rosa Vance: can you send me the venue address?",
+            "messages": [{"sender": "Rosa Vance", "text": "can you send me the venue address?"}]}
+    tid = manager.store.create_task("Prepared actions", [])["id"]
+    req, _ = manager.store.create_prepared_request(
+        source="telegram", item=item, task="Reply to Rosa with the venue address.", kind="reply",
+        prompt="p", scopes=[], task_id=tid, limit=100,
+        prepare_extra={"arrive": {"ref": "telegram:tg-team:-1001:9", "offer": {"kind": "reply"}, "direct": True}})
+    manager.store.set_state(req.id, "pending", status={**manager.store.get_request(req.id).status,
+                                                       "confirm": {"tool": "mcp__host__telegram_send",
+                                                                   "args": {"chat": "-1001", "text": "It is 12 Pine St."}}})
+    assert cardspec.reply_of(manager, manager.store.get_request(req.id)) is None
