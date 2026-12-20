@@ -33,7 +33,8 @@ delivers it, so an item is given once:
 * a busy session: the PostToolUse hook (main thread only; a subagent's tool calls leave it for the parent)
   gives it as added context at its next tool round, the Stop hook keeps the session going with it before it
   stops, and UserPromptSubmit adds it to his next message;
-* an idle session: the Stop hook also starts a watcher in the background (Claude Code's asyncRewake: a
+* a session at rest (no turn running: idle, or resting on background agents or a background command; any
+  status but "busy"): the Stop hook also starts a watcher in the background (Claude Code's asyncRewake: a
   background hook whose exit code 2 wakes the model with what it printed); while the session is idle and a
   review lands, the watcher takes it and wakes the session with it as a new turn. One watcher per session (a
   lock file); it ends when the session does;
@@ -109,7 +110,20 @@ PROOF_SEND = ("Send a proof with the proof_send tool (fields: pictures, shows, o
 STATE_IT = ("Say what his Approve will do with this proof, so the card under it names it: add "
             "--on-approve \"<exactly what Approve ships: e.g. merge PR #12 and deploy>\" when the work is not live yet, "
             "or --live when what it shows is already live (send.sh / send-video.sh take both before the file).")
-AT_REST = ("idle", "waiting")
+BUSY = "busy"                   # the one status Claude Code gives a session while a turn is running in it
+
+
+def at_rest(rec: Optional[Dict[str, Any]]) -> bool:
+    """No turn is running in this session, so nothing hands it a review unless it is woken.
+
+    Claude Code names a session's state in its own record: "busy" while a turn runs, and one of several names when
+    none does ("idle"; "waiting", its turn ended with background agents still going; "shell", its turn ended with a
+    background command still running). Only "busy" means a hook fires soon, so every other name is at rest, and a
+    name Claude Code adds later is woken rather than left waiting. The miss (2026-12-19): a session resting on a
+    background wait was listed "shell", a name this list did not have; neither its watcher nor the job woke it and
+    the owner's comment sat in its inbox. A record with no status at all is left to the hooks, as before."""
+    status = str((rec or {}).get("status") or "")
+    return bool(status) and status != BUSY
 # What Approve does, as fields (2026-12-15, the owner: "similar logic should apply for emails btw"). When the switch
 # is on (a file `require-fields` in the inbox folder, or PROOF_INBOX_REQUIRE_FIELDS=1; turned on once the gateway and
 # the server's scripts take the fields), a proof of an unsent email must carry the email as fields, and a proof of code
@@ -569,7 +583,7 @@ def _watch(sid: str) -> int:
         rec = registry().get(sid)
         if rec is None:
             return 0                      # the session ended
-        if rec.get("status") in AT_REST and any(n.endswith(".json") for n in _names(inbox_dir() / sid)):
+        if at_rest(rec) and any(n.endswith(".json") for n in _names(inbox_dir() / sid)):
             text = take(sid, "wake")
             if text:
                 sys.stderr.write(text + "\n")
@@ -780,7 +794,7 @@ def _wake_idle(reg: Dict[str, Dict[str, Any]], state: Dict[str, Any], relay: boo
     for folder in _dirs():
         sid = folder.name
         rec = reg.get(sid)
-        if rec is None or rec.get("status") not in AT_REST:
+        if rec is None or not at_rest(rec):
             continue
         for name in sorted(_names(folder)):
             if not name.endswith(".json") or not _KEY.fullmatch(name[:-5]):

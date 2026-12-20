@@ -374,6 +374,48 @@ def test_an_idle_sessions_watcher_wakes_it_with_the_review(mac, monkeypatch, cap
     assert code == 2 and "review 0a1b2c3d" in out.err
 
 
+@pytest.mark.parametrize("status", ["waiting", "shell", "a-name-added-later"])
+def test_a_session_resting_on_background_work_is_woken_whatever_its_rest_is_called(mac, monkeypatch, capsys, status):
+    """The miss (2026-12-19), on made-up data: a session ended its turn with a background command still running and
+    was listed "shell"; only "idle" and "waiting" were woken, so the review sat in its inbox until it next moved."""
+    mac.live(SID, status)
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    code, out = hook(monkeypatch, "watch", {"session_id": SID}, capsys)
+    assert code == 2 and "review 0a1b2c3d" in out.err
+    [ack] = [json.loads(x) for x in (mac.inbox / "acks.jsonl").read_text().splitlines()]
+    assert ack["state"] == "delivered" and ack["how"] == "wake"
+
+
+def test_the_job_itself_wakes_a_session_resting_on_a_background_command_that_has_no_watcher(mac, monkeypatch):
+    mac.live(SID, "shell")
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    path = mac.inbox / SID / "ob41.json"
+    entry = json.loads(path.read_text())
+    entry["written_at"] = time.time() - proofinbox.WAKE_AFTER_S - 5      # nobody took it in time
+    path.write_text(json.dumps(entry))
+    sent = []
+    monkeypatch.setattr(proofinbox, "_relay", lambda sid, text: sent.append((sid, text)) or {"ok": True})
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    assert [sid for sid, _ in sent] == [SID] and "review 0a1b2c3d" in sent[0][1]
+    assert (mac.inbox / SID / "ob41.taken").exists() and not path.exists()
+    rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
+    assert (41, "delivered", "message") in [(r["outbox_id"], r["state"], r.get("how")) for r in rounds[-1]["reports"]]
+
+
+def test_a_session_with_a_turn_running_is_never_woken_and_one_with_no_status_is_left_to_the_hooks(mac, monkeypatch):
+    for status in ("busy", ""):
+        mac.live(SID, status)
+        assert not proofinbox.at_rest(proofinbox.registry()[SID])
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    path = mac.inbox / SID / "ob41.json"
+    entry = json.loads(path.read_text())
+    entry["written_at"] = time.time() - 3600
+    path.write_text(json.dumps(entry))
+    monkeypatch.setattr(proofinbox, "_relay", lambda sid, text: pytest.fail("a session with no rest was woken"))
+    proofinbox.cycle(feed=_feed(mac, [item()]), out=mac.tmp / "out.jsonl")
+    assert path.exists()
+
+
 def test_an_ended_session_is_reported_failed_once(mac, monkeypatch):
     proofinbox.cycle(feed=_feed(mac, [item(sid=OTHER)]), out=mac.tmp / "out.jsonl")
     rounds = [json.loads(x) for x in (mac.tmp / "out.jsonl").read_text().splitlines()]
