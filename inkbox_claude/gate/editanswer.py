@@ -248,7 +248,8 @@ def outcome_line(req: Any) -> str:
 
 def notdone_why(req: Any) -> str:
     from . import notdone
-    return ownertext.one_line(notdone.reason_line(req), 160).rstrip(".")
+    why = ownertext.one_line(notdone.reason_line(req), 160).rstrip(".")
+    return why[:1].lower() + why[1:] if why[:2] != why[:2].upper() else why
 
 
 async def after_run(manager: Any, rid: int) -> None:

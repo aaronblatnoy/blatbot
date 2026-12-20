@@ -203,6 +203,11 @@ def describe(req: Any, tool: str, args: Dict[str, Any], manager: Any = None) -> 
         connection = ", ".join(LABELS.get(n) or n for n in names) or "a connection"
         why = " ".join(str((args or {}).get("why") or "").split()).rstrip(".")
         return ownertext.one_line(f"access to {connection}" + (f" to {why[0].lower() + why[1:]}" if why else ""), 160)
+    from . import writekinds
+    kind = writekinds.mailbox_kind(tool, args)
+    if kind in writekinds.MAILBOX_KINDS and not item_change(req, tool, args):
+        # A change to an email that is not this item's own: what it does, never a raw id.
+        return writekinds.mailbox_sentence(kind, "another email")
     try:
         lines = readycard.will_lines(req, {"tool": tool, "args": dict(args or {})}, manager)
     except Exception:  # noqa: BLE001

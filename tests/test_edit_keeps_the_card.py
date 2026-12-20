@@ -200,6 +200,10 @@ def test_dont_reply_and_delete_it_does_both_and_tells_him_once(e):
     tap_edit(e, req)
     req = answer(e, req, "don't reply to this email, delete it")
     e.send_to_approver.reset_mock()
+    # The run declares its card's fields before its held write, as every prepared run does (prepare.READY_LINE).
+    assert e.store.note_prepared_why(req.id, "He asked for the email to be deleted instead of a reply.", ready={
+        "header": "Your email about Club goes to Trash, with no reply", "source": READY["source"],
+        "plan": ["Read your change to the card", "Wrote no reply, as you asked", "Prepared moving the email to Trash"]})
     req = run_ends(e, req, no_reply=True, calls=[(LABELS_TOOL, trash_args(req))],
                    reason="You asked to delete the email instead of replying, so no reply was written.")
     assert req.state == "pending" and req.status["prepare"][editanswer.NO_REPLY]
@@ -208,6 +212,8 @@ def test_dont_reply_and_delete_it_does_both_and_tells_him_once(e):
     assert cardspec.validate("email own", text, markup, []) == []
     cards_ = [c for c in told(e) if c.kwargs.get("kind") == "approval" or c.kwargs.get("ask")]
     assert len(told(e)) == 1 and len(cards_) == 1                   # one message: the card
+    shown = telegram.visible(text)
+    assert "Your email about Club goes to Trash, with no reply" in shown and "Wrote no reply, as you asked" in shown
     line = e.replaced
     assert line.startswith("No reply was written, at your word.") and "move the email about Club to Trash" in line
     assert "new card follows" not in line.lower()
@@ -254,7 +260,8 @@ def test_a_change_to_another_email_is_not_prepared_and_the_notice_says_why_with_
     assert kw["exact"] is True                                     # sent as laid out, its marks kept
     buttons = [b["text"] for row in kw["buttons"] for b in row]
     assert len(buttons) == 2 and buttons[1] == "Not now" and kw["extra_meta"]["reply_action"]
-    assert e.calls["edits"][-1][2].split("\n")[-1].startswith("Not done:")
+    assert e.calls["edits"][-1][2].split("\n")[-1].startswith("Not done: no reply was written.")
+    assert buttons[0] == "Move another email to Trash"
 
 
 def test_a_not_done_notice_is_never_bare():
