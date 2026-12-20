@@ -72,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     scopes_p.add_argument("scopes_command", choices=["list", "check", "sync", "annotations"])
     scopes_p.add_argument("--host-only", action="store_true",
                           help="sync local host tools without contacting external servers")
+    tools_p = sub.add_parser("tools", help="the tool table: seed it from today's code (seed), or list it (list)")
+    tools_p.add_argument("tools_command", choices=["seed", "list"])
+    tools_p.add_argument("--dry-run", action="store_true", help="seed: report what would be written, write nothing")
+    tools_p.add_argument("--json", action="store_true", help="print the report or the table as JSON")
+    tools_p.add_argument("--unclassified", action="store_true", help="list: only the tools with no class")
+    tools_p.add_argument("--db", default="", help="the gate database (default: the gateway's own)")
     conn_p = sub.add_parser("connections", help="this bot's own connection registry: list, import, check, mac-sync")
     conn_p.add_argument("connections_command", choices=["list", "import", "check", "mac-sync"])
     conn_p.add_argument("names", nargs="*", help="import: only these servers")
@@ -130,6 +136,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scopes":
         from .scopes_cli import run as scopes_run
         return scopes_run(args)
+    if args.command == "tools":
+        from .gate import toolseed
+        return toolseed.cli(args)
     if args.command == "connections":
         from .connections_cli import run as connections_run
         return connections_run(args)

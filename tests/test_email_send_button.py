@@ -436,7 +436,7 @@ def marked_draft(monkeypatch):
 
 def test_put_it_in_my_drafts_saves_without_a_card(m, marked_draft):
     req = make_req(m, state='running')
-    assert callclass.classify(DRAFT, EMAIL).kind == 'marked'
+    assert callclass.guess(DRAFT, EMAIL).kind == 'marked'      # its server marks it (the seeding command's input)
     assert decide(req, DRAFT, EMAIL, m=m)[0] == 'allow'
     assert m.send_to_approver.await_count == 0 and not (m.store.get_request(req.id).status or {}).get('deferred')
 

@@ -172,11 +172,11 @@ def test_tool_refuses_for_non_owner_and_returns_link_for_owner():
 
 
 def test_tool_is_registered_on_the_host_server_and_not_destructive():
-    from inkbox_claude.gate import hosttools, jevagent
+    from inkbox_claude.gate import hosttools, jevagent, toolclass
     server = hosttools.sdk_server(is_commander=True)
     assert server is not None
     assert not jevagent.is_destructive("mcp__host__make_page", {})
-    assert not jevagent.is_write_tool("mcp__host__make_page")
+    assert toolclass.class_of("mcp__host__make_page").cls == toolclass.WRITE     # a page in its own folders
 
 
 def test_settings_registry_has_the_knobs():

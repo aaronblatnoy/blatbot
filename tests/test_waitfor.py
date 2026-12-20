@@ -109,7 +109,8 @@ def test_a_run_with_no_task_an_unknown_thing_or_a_loop_is_refused_with_a_usable_
 def test_wait_for_is_offered_beside_the_follow_up_tools_and_blocked_where_they_are(store, monkeypatch):
     offered = tools_for(["host_read"])
     assert waitfor.TOOL in offered and offered.index(waitfor.TOOL) == offered.index("mcp__host__cancel_followup") + 1
-    assert waitfor.TOOL in jevagent.VIRTUAL_TOOLS and not jevagent.is_write_tool(waitfor.TOOL)
+    # Recording a wait is the assistant's own bookkeeping: a write in the tool table, never a hard one.
+    assert waitfor.TOOL in jevagent.VIRTUAL_TOOLS and not jevagent.is_destructive(waitfor.TOOL, {})
     assert waitfor.TOOL in goalwork._BLOCKED_HOST and results.tool_kind(waitfor.TOOL) == ""
     m = SimpleNamespace(store=store)
     mine = _task(store, "A step of a goal")

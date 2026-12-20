@@ -131,8 +131,8 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     if _DRAFT_RE.search(short):
         return "draft"
     from . import cardtemplates, prepare
-    if kind == "send" and (cardtemplates.is_web(tool) or prepare._READ.match(short)):
-        kind = ""                       # a read or a browser step is never a send, whatever it was held as
+    if kind == "send" and (cardtemplates.is_web(tool) or prepare.is_read(tool, args)):
+        kind = ""                       # a read (the tool table) or a browser step is never a send, whatever it was held as
     own = readycard.option_of_call(tool, args, kind)
     if own:
         return own

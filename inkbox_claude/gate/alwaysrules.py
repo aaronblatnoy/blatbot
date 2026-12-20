@@ -25,7 +25,11 @@ Rules apply to work the owner started and to work the assistant started on its o
 from anyone else gets nothing from them. A rule says who may be written to, never what may be
 said: every content guard and the prepared-write check stay in front of it.
 
-Stored as one JSON list in the settings table (not a console knob), so both bots keep their own.
+A rule for one tool's step IS that tool's permission override in the tool table (gate/toolclass.py): tapping
+Always allow sets it (allow for a write), the Permissions page and chat list and remove it, and the permission hook
+reads it from there; there is no second store for it. A rule for a read is never needed: a read is always allowed.
+Rules for sends to exact people stay here, one JSON list in the settings table, so both bots keep their own: they
+are narrower than any per-tool override (one target, one channel) and the cards keep their own button for them.
 """
 
 from __future__ import annotations
@@ -78,7 +82,7 @@ def label(tool: str, kind: str) -> str:
     """A tool rule in plain words: the system and the tool, and which kind of call."""
     server = callclass.server_of(tool) or "built in"
     short = callclass.short_name(tool).replace("_", " ").replace("-", " ")
-    what = {"own": "changes in your own space", READ: "reads"}.get(kind, "changes")
+    what = {"own": "changes in your own space", READ: "reads", "hard": "hard writes"}.get(kind, "changes")
     return f"{server.replace('-', ' ').title()} {short}: {what}"
 
 
@@ -104,9 +108,32 @@ def _public(r: Dict[str, Any]) -> Dict[str, Any]:
     return row
 
 
-def rules(store: Any) -> List[Dict[str, Any]]:
-    """Every rule with its name; a send rule also says what kind of message and to whom, by name."""
+OVERRIDE_ID = "tool:"
+
+
+def _override_rules(store: Any) -> List[Dict[str, Any]]:
+    """The tool table's per-tool overrides that let a call run without a card, as rules."""
+    from . import toolclass
+    try:
+        rows = toolclass.stored_overrides(store)
+    except Exception:  # noqa: BLE001
+        return []
     out = []
+    for o in rows:
+        if o.get("permission") not in (toolclass.ALLOW, toolclass.ALWAYS):
+            continue
+        tool = str(o["tool"])
+        out.append({"id": OVERRIDE_ID + tool + (f"#{o['rule']}" if o.get("rule") else ""), "tool": tool,
+                    "kind": "write" if o.get("permission") == toolclass.ALLOW else "hard", "at": o.get("set_at"),
+                    "by": o.get("set_by"), "what": "step", "rule": o.get("rule") or "",
+                    "label": label(tool, "write" if o.get("permission") == toolclass.ALLOW else "hard")})
+    return out
+
+
+def rules(store: Any) -> List[Dict[str, Any]]:
+    """Every rule with its name; a send rule also says what kind of message and to whom, by name. A tool's rule is
+    its override in the tool table."""
+    out = _override_rules(store)
     for r in _load(store):
         row = _public(r)
         row["what"] = SEND if r.get("kind") == SEND else READ if r.get("kind") == READ else "step"
@@ -310,6 +337,8 @@ def offer(tool: str, args: Optional[Dict[str, Any]], verdict: Optional[callclass
     v = verdict or callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
     if v.held:
         return send_target(tool, args, req, manager) is not None
+    if v.read:
+        return False                    # a read is always allowed (the tool table): nothing to remember
     return bool(_tool_rule_kind(tool, v, args))
 
 
@@ -338,15 +367,26 @@ def add(store: Any, tool: str, args: Optional[Dict[str, Any]] = None, *, by: str
     kind = _tool_rule_kind(tool, v, args)
     if not kind:
         return None
-    for r in rows:
-        if r["tool"] == tool and r["kind"] == kind:
-            return {**r, "label": row_label(r)}
-    row = {"id": rid, "tool": tool, "kind": kind, "at": time.time(), "by": by}
-    _save(store, rows + [row])
+    row = {"id": OVERRIDE_ID + tool, "tool": tool, "kind": kind, "at": time.time(), "by": by}
+    if kind == READ:
+        return {**row, "label": row_label(row)}     # a read is always allowed: nothing to remember
+    from . import toolclass
+    try:
+        toolclass.set_override(tool, toolclass.ALLOW, by=f"always allow ({by})", store=store)
+    except Exception:  # noqa: BLE001 - not a tool the table can take an override for
+        return None
     return {**row, "label": row_label(row)}
 
 
-def remove(store: Any, rule_id: int) -> Optional[Dict[str, Any]]:
+def remove(store: Any, rule_id: Any) -> Optional[Dict[str, Any]]:
+    if str(rule_id).startswith(OVERRIDE_ID):
+        from . import toolclass
+        tool, _, rule = str(rule_id)[len(OVERRIDE_ID):].partition("#")
+        gone = next((r for r in _override_rules(store) if r["id"] == str(rule_id)), None)
+        if gone is None:
+            return None
+        toolclass.set_override(tool, None, rule=rule, by="always rule removed", store=store)
+        return gone
     rows = _load(store)
     gone = [r for r in rows if int(r.get("id") or 0) == int(rule_id)]
     if not gone:
@@ -363,16 +403,23 @@ def covers(store: Any, tool: str, verdict: callclass.Verdict, args: Optional[Dic
     kind = _tool_rule_kind(tool, verdict, args)
     if not kind:
         return False
-    return any(r["tool"] == tool and r["kind"] == kind for r in _load(store))
+    from . import toolclass
+    perm = toolclass.permission_of(tool, args or {}, store=store)
+    return perm.source == "override" and perm.value in (toolclass.ALLOW, toolclass.ALWAYS)
 
 
 def find(store: Any, words: str) -> List[Dict[str, Any]]:
     """Rules the owner's words point at: a number ("rule 2", "#2") or words of the name."""
     text = " ".join(str(words or "").lower().replace("_", " ").split())
     rows = rules(store)
+    exact = [r for r in rows if str(r["id"]).lower() == str(words or "").strip().lower()]
+    if exact:
+        return exact
     m = re.fullmatch(r"(?:rule\s*)?#?(\d{1,4})", text)
     if m:
-        return [r for r in rows if int(r["id"]) == int(m.group(1))]
+        # The number he sees on the list (list_text): its place, never a stored id.
+        n = int(m.group(1))
+        return [rows[n - 1]] if 1 <= n <= len(rows) else []
     if text in ("all", "everything", "all of them", "all rules", "them all"):
         return rows
     want = [w for w in re.split(r"[^a-z0-9]+", text)
@@ -384,7 +431,7 @@ def list_text(store: Any) -> str:
     rows = rules(store)
     if not rows:
         return "Always allowed: none."
-    return "Always allowed:\n" + "\n".join(f"{r['id']}. {r['label']}" for r in rows)
+    return "Always allowed:\n" + "\n".join(f"{i}. {r['label']}" for i, r in enumerate(rows, 1))
 
 
 def remove_text(store: Any, words: str) -> str:
@@ -392,7 +439,7 @@ def remove_text(store: Any, words: str) -> str:
     if not hits:
         return "No always rule matches that. " + list_text(store)
     for r in hits:
-        remove(store, int(r["id"]))
+        remove(store, r["id"])
     names = "; ".join(r["label"] for r in hits)
     return f"Asking again for: {names}."
 

@@ -128,8 +128,9 @@ def test_http_get_to_own_host_is_a_read_and_other_hosts_are_not():
     tool = "mcp__lms__bs_api_request"
     assert callclass.classify(tool, {"method": "GET", "path": "/d2l/api/lp/1.0/users/whoami"}).cls == READ
     assert callclass.classify(tool, {"method": "GET", "url": "https://elsewhere.example/x"}).cls == STEP
-    assert callclass.classify(tool, {"method": "GET", "url": "https://ok.example/x"},
-                              allowed_hosts=["ok.example"]).cls == READ
+    # A host already allowed is the content reader's own input (the seeding guess); no decision passes one.
+    assert callclass.guess(tool, {"method": "GET", "url": "https://ok.example/x"},
+                           allowed_hosts=["ok.example"]).cls == READ
     assert callclass.classify(tool, {"method": "DELETE", "path": "/x/1"}).cls == HELD
     assert callclass.classify(tool, {"method": "POST", "path": "/x/send"}).cls == HELD
 
@@ -309,7 +310,8 @@ def test_always_chat_commands():
     cmd = accesscmd.match("what do you always allow?", store)
     assert cmd and cmd["action"] == "always_list"
     assert "1." in accesscmd._handle(store, SimpleNamespace(**cmd))
-    cmd = accesscmd.match(f"stop always allowing rule {row['id']}", store)
+    assert row
+    cmd = accesscmd.match("stop always allowing rule 1", store)     # the number on his list, never a stored id
     assert cmd and cmd["action"] == "always_remove"
     assert accesscmd._handle(store, SimpleNamespace(**cmd)).startswith("Asking again for:")
     assert alwaysrules.rules(store) == []
@@ -378,7 +380,7 @@ def test_a_marked_script_tool_running_only_reads_is_a_read():
 
 
 def test_a_marked_script_tool_with_one_change_is_still_held():
-    v = callclass.classify(AWS, _script("ListBuckets", "DeleteBucket"), hints=MARKED)
+    v = callclass.guess(AWS, _script("ListBuckets", "DeleteBucket"), hints=MARKED)
     assert v.held and v.kind == "delete", v
 
 
@@ -387,7 +389,7 @@ def test_reads_gathered_together_are_a_read():
             '    call_boto3(service_name="s3", operation_name="ListBuckets"),\n'
             '    call_boto3(service_name="ec2", operation_name="DescribeInstances"),\n'
             '    return_exceptions=True)\nresult = {"n": len(res), "kind": type(res).__name__}\nresult\n')
-    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    v = callclass.guess(AWS, {"code": code}, hints=MARKED)
     assert v.read and v.sure, v
 
 
@@ -425,7 +427,7 @@ def test_reads_gathered_together_are_a_read():
 def test_a_script_that_cannot_be_read_in_full_is_never_released_by_its_reads(code):
     ops, readable = callclass._aws_operations(code)
     assert readable is False, (ops, code)
-    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    v = callclass.guess(AWS, {"code": code}, hints=MARKED)
     assert v.held, v
 
 
@@ -434,13 +436,13 @@ def test_searching_the_helper_module_keeps_a_read_script_readable():
             'r = await call_boto3(service_name="s3", operation_name="ListBuckets")\n')
     ops, readable = callclass._aws_operations(code)
     assert (ops, readable) == (["ListBuckets"], True)
-    assert callclass.classify(AWS, {"code": code}, hints=MARKED).read
+    assert callclass.guess(AWS, {"code": code}, hints=MARKED).read
 
 
 def test_a_mark_still_holds_tools_whose_content_is_not_a_script():
-    v = callclass.classify("mcp__db__run_sql", {"query": "select 1"}, hints=MARKED)
+    v = callclass.guess("mcp__db__run_sql", {"query": "select 1"}, hints=MARKED)
     assert v.held and v.kind == "marked", v
-    v = callclass.classify("mcp__crm__list_people", {}, hints=MARKED)
+    v = callclass.guess("mcp__crm__list_people", {}, hints=MARKED)
     assert v.held and v.kind == "marked", v
 
 
@@ -462,13 +464,13 @@ def test_reads_through_a_pass_through_helper_are_a_read():
                            ')\nresult = {"n": len(a)}\nresult\n')
     ops, readable = callclass._aws_operations(code)
     assert (sorted(ops), readable) == (["DescribeInstances", "GetCallerIdentity", "ListBuckets"], True)
-    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    v = callclass.guess(AWS, {"code": code}, hints=MARKED)
     assert v.read and v.sure, v
 
 
 def test_a_change_through_a_pass_through_helper_is_held():
     code = PASS_THROUGH + 'r = await safe(service_name="s3", operation_name="DeleteBucket", params={"Bucket": "b"})\n'
-    v = callclass.classify(AWS, {"code": code}, hints=MARKED)
+    v = callclass.guess(AWS, {"code": code}, hints=MARKED)
     assert v.held and v.kind == "delete", v
 
 
@@ -482,7 +484,7 @@ def test_reads_through_a_helper_that_takes_the_operation_as_a_parameter_are_a_re
             'c = await tolerant("efs", "DescribeFileSystems")\n')
     ops, readable = callclass._aws_operations(code)
     assert (sorted(ops), readable) == (["DescribeDBInstances", "DescribeFileSystems", "ListBuckets"], True)
-    assert callclass.classify(AWS, {"code": code}, hints=MARKED).read
+    assert callclass.guess(AWS, {"code": code}, hints=MARKED).read
 
 
 @pytest.mark.parametrize("tail", [
@@ -496,7 +498,7 @@ def test_reads_through_a_helper_that_takes_the_operation_as_a_parameter_are_a_re
 def test_a_helper_used_any_other_way_makes_the_script_unreadable(tail):
     ops, readable = callclass._aws_operations(PASS_THROUGH + tail)
     assert readable is False, ops
-    assert callclass.classify(AWS, {"code": PASS_THROUGH + tail}, hints=MARKED).held
+    assert callclass.guess(AWS, {"code": PASS_THROUGH + tail}, hints=MARKED).held
 
 
 @pytest.mark.parametrize("code", [
@@ -522,4 +524,4 @@ def test_a_helper_used_any_other_way_makes_the_script_unreadable(tail):
 def test_helpers_that_do_more_than_hand_the_call_on_are_unreadable(code):
     ops, readable = callclass._aws_operations(code)
     assert readable is False, (ops, code)
-    assert callclass.classify(AWS, {"code": code}, hints=MARKED).held
+    assert callclass.guess(AWS, {"code": code}, hints=MARKED).held

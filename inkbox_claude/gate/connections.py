@@ -428,7 +428,9 @@ def _hinted_read(short: str, server: str, hints: Dict[str, bool]) -> bool:
     if hints.get("readOnlyHint") is not True or hints.get("destructiveHint") is True:
         return False
     from . import callclass
-    verdict = callclass.classify(f"mcp__{server}__{short}", {}, hints=hints)
+    # Which scope a newly found tool joins (access) is decided here, when the connection is added; the tool's class
+    # is the tool table's alone (gate/toolclass.py): unclassified, a hard write, until it is seeded or set.
+    verdict = callclass.guess(f"mcp__{server}__{short}", {}, hints=hints)
     return verdict.read and verdict.kind == "hint"
 
 

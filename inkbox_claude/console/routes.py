@@ -671,14 +671,61 @@ async def post_always_rules_remove(request: web.Request) -> web.StreamResponse:
     """Take one Always rule back: that step is asked about again."""
     from ..gate import alwaysrules
     data = await _payload(request)
-    try:
-        rid = int(data.get("id"))
-    except (TypeError, ValueError):
-        raise api.ValidationError("id is required")
+    raw = str(data.get("id") or "")
+    if raw.startswith(alwaysrules.OVERRIDE_ID):
+        rid: Any = raw
+    else:
+        try:
+            rid = int(data.get("id"))
+        except (TypeError, ValueError):
+            raise api.ValidationError("id is required")
     gone = alwaysrules.remove(_manager(request).store, rid)
     if gone is None:
         raise api.ValidationError("no such rule")
     return web.json_response({"removed": gone, "rules": alwaysrules.rules(_manager(request).store)})
+
+
+def _tool_table_call(fn: Callable[..., Dict[str, Any]], *args: Any) -> web.Response:
+    from . import tools as tooltable
+    try:
+        return web.json_response(fn(*args))
+    except tooltable.ToolTableError as exc:
+        raise api.ValidationError(str(exc)) from exc
+
+
+async def get_tools(request: web.Request) -> web.StreamResponse:
+    """Every tool with its class, argument rules, who set it and when, and the permission that applies now and why."""
+    from . import tools as tooltable
+    q = request.rel_url.query
+    return _tool_table_call(lambda: tooltable.table(
+        _manager(request).store, tool=str(q.get("tool") or ""), cls=str(q.get("class") or ""),
+        unclassified_only=str(q.get("unclassified") or "").lower() in ("1", "true", "yes")))
+
+
+async def get_tool_changes(request: web.Request) -> web.StreamResponse:
+    from . import tools as tooltable
+    limit = str(request.rel_url.query.get("limit") or "200")
+    return _tool_table_call(tooltable.changes, _manager(request).store, int(limit) if limit.isdigit() else 200)
+
+
+async def post_tool_class(request: web.Request) -> web.StreamResponse:
+    from . import tools as tooltable
+    return _tool_table_call(tooltable.set_class, _manager(request).store, await _payload(request))
+
+
+async def post_tool_class_remove(request: web.Request) -> web.StreamResponse:
+    from . import tools as tooltable
+    return _tool_table_call(tooltable.remove_class, _manager(request).store, await _payload(request))
+
+
+async def post_tool_permission(request: web.Request) -> web.StreamResponse:
+    from . import tools as tooltable
+    return _tool_table_call(tooltable.set_permission, _manager(request).store, await _payload(request))
+
+
+async def post_tool_override(request: web.Request) -> web.StreamResponse:
+    from . import tools as tooltable
+    return _tool_table_call(tooltable.set_override, _manager(request).store, await _payload(request))
 
 
 async def get_meeting_links(request: web.Request) -> web.StreamResponse:
@@ -1171,6 +1218,12 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/goals/settings", _endpoint(post_goals_settings, mutation=True))
     app.router.add_post("/console/api/goals/heartbeat", _endpoint(post_goals_heartbeat, mutation=True))
     app.router.add_post("/console/api/goals/proposals/preview", _endpoint(post_goals_proposals_preview, mutation=True))
+    app.router.add_get("/console/api/tools", _endpoint(get_tools))
+    app.router.add_get("/console/api/tools/changes", _endpoint(get_tool_changes))
+    app.router.add_post("/console/api/tools/class", _endpoint(post_tool_class, mutation=True))
+    app.router.add_post("/console/api/tools/class/remove", _endpoint(post_tool_class_remove, mutation=True))
+    app.router.add_post("/console/api/tools/permission", _endpoint(post_tool_permission, mutation=True))
+    app.router.add_post("/console/api/tools/override", _endpoint(post_tool_override, mutation=True))
     app.router.add_get("/console/api/always-rules", _endpoint(get_always_rules))
     app.router.add_post("/console/api/always-rules/remove", _endpoint(post_always_rules_remove, mutation=True))
     app.router.add_get("/console/api/meeting-links", _endpoint(get_meeting_links))
@@ -1261,6 +1314,8 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/run/dry", "/console/api/owner/message",
         "/console/api/always-rules", "/console/api/always-rules/remove",
+        "/console/api/tools", "/console/api/tools/changes", "/console/api/tools/class",
+        "/console/api/tools/class/remove", "/console/api/tools/permission", "/console/api/tools/override",
         "/console/api/dreams", "/console/api/dreams/changes", "/console/api/dreams/undo", "/console/api/dreams/apply",
         "/console/api/dreams/dismiss", "/console/api/dreams/start", "/console/api/dreams/dry",
     ):

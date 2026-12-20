@@ -178,14 +178,13 @@ def _toolless(options: Any) -> bool:
 
 
 def is_read_call(name: str, args: Dict[str, Any]) -> bool:
-    """A call a replay may let a run make: a read by the gate's own write/send test, never a shell."""
-    if name in READ_BUILTINS:
-        return True
-    if not name.startswith("mcp__"):
-        return False
+    """A call a replay may let a run make: a read by the tool table (gate/toolclass.py), the same answer every
+    permission decision reads, so a new read route needs no second list here. Never a shell."""
+    if name not in READ_BUILTINS and not name.startswith("mcp__"):
+        return False                    # never a shell, never another built-in
     try:
-        from inkbox_claude.gate.jevagent import is_outbound_message, is_write_tool
-        return not is_write_tool(name) and not is_outbound_message(name, args or {})
+        from inkbox_claude.gate import toolclass
+        return toolclass.class_of(name, args or {}).read
     except Exception:  # noqa: BLE001 - when the code cannot say, it is not a read
         return False
 
@@ -741,7 +740,16 @@ def build_manager(recorder: sandbox.Recorder) -> Any:
     manager.directory_client = None
     manager.gateway = None
     recorder.owner_target = manager._is_owner_target
+    seed_copy(manager.store)
     return manager
+
+
+def seed_copy(store: Any) -> Any:
+    """The restored copy gets the tool table the live gateway would have (the same step a first start runs), before
+    any turn: is_read_call and every decision in the replayed gate read the same classes. Nothing when it has rows."""
+    from inkbox_claude.gate import toolclass, toolseed
+    toolclass.bind(store)
+    return toolseed.seed_if_empty(store, where="replay copy")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

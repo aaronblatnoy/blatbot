@@ -366,7 +366,9 @@ def test_one_yes_covers_the_rest_of_a_goal_steps_browser_work(ev):
     m.store.set_state(req.id, 'running', status=st)                       # his yes on it, as the card records it
     req = m.store.get_request(req.id)
     assert decide(m, req, click, {'element': 'Settings', 'ref': 'e20'}) == ('allow', '', 'carry')   # judged, then runs
-    assert decide(m, req, 'mcp__playwright__browser_navigate', {'url': 'https://elsewhere.example.com/'})[0] == 'defer'
+    # Going to another site is a read (the tool table): it runs; the yes does not follow it there.
+    assert decide(m, req, 'mcp__playwright__browser_navigate', {'url': 'https://elsewhere.example.com/'})[0] == 'allow'
+    assert decide(m, req, click, {'element': 'Settings', 'ref': 'e20'})[0] == 'defer'
     assert decide(m, req, WRITE, ARGS)[0] == 'defer'                     # an email still asks
 
 
