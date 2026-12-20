@@ -80,7 +80,8 @@ FIELDS: Dict[str, Dict[str, Any]] = {
 }
 SOURCE_FIELDS: Dict[str, str] = {
     "surface": "str", "from": "str", "confirmed": "bool", "when": "str", "line": "str", "open": "str"}
-ORIGINAL_FIELDS: Dict[str, str] = {"email": "message or null", "missing": "str", "earlier": "list[message]"}
+ORIGINAL_FIELDS: Dict[str, str] = {"email": "message or null", "missing": "str", "earlier": "list[message]",
+                                   "label": "str"}
 RESPONSE_FIELDS: Dict[str, str] = {"from": "people", "to": "people", "cc": "people", "subject": "str", "body": "str"}
 WRITE_FIELDS: Dict[str, Dict[str, Any]] = {
     "label": {"type": "str", "rule": "the button, from the one table of writes (gate/writekinds.py)"},
@@ -388,7 +389,8 @@ def build(req: Any, confirm: Optional[Dict[str, Any]] = None, manager: Any = Non
     blocked = [guard(x) for x in blockedwrites.not_prepared_lines(req)]
     sender_line = mailwork.SENDER_UNKNOWN if shown and blockedwrites.unconfirmed(req) else ""
     return {"about": guard(f["header"]), "source": source,
-            "original": {"email": orig, "missing": str(missing or ""), "earlier": readycard.earlier_emails(req)},
+            "original": {"email": orig, "missing": str(missing or ""), "earlier": readycard.earlier_emails(req),
+                         "label": readycard.original_label(req)},
             "asked": guard(asked), "work": work, "did": [guard(s) for s in f["plan"]], "writes": writes,
             "response": mail, "not_prepared": not_prepared, "blocked": blocked, "sender_line": sender_line,
             "done": done, "notes": notes, "open": open_,
@@ -451,11 +453,15 @@ def card_data(record: Dict[str, Any]) -> Dict[str, Any]:
     if record.get("not_prepared"):
         will.append([record["not_prepared"]])
     will += [[str(x)] for x in record.get("blocked") or [] if str(x or "").strip()]
+    from . import ownertext, readycard
     orig = record.get("original") or {}
     source = record.get("source") or {}
     return {"kind": record.get("card") or "email ready", "rid": int(record.get("request") or 0),
             "header": record.get("about") or "", "source": source.get("line") or "",
             "original": orig.get("email"), "missing": orig.get("missing") or "", "earlier": list(orig.get("earlier") or []),
+            "original_label": orig.get("label") or "",
+            "partial": readycard.PARTIAL.format(why=ownertext.one_line(str(orig["missing"]), 80))
+            if orig.get("email") and orig.get("missing") else "",
             "link": source.get("open") or "", "response": record.get("response"), "steps": list(record.get("did") or []),
             "done": [list(e.get("lines") or []) for e in record.get("done") or [] if isinstance(e, dict)],
             "will_do": will, "notes": list(record.get("notes") or []) + (

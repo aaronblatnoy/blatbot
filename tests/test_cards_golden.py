@@ -683,8 +683,12 @@ def test_a_deal_team_reply_whose_email_could_not_be_read_names_nobody_and_says_s
     assert offer["title"] == "Reply on Q3 numbers"
     asyncio.run(sg.with_attachments(SimpleNamespace(store=None), offer))
     rest, markup, _full, _ = askcard.suggestion_card(sg.offer_record(offer), 45, "telegram")
-    assert "Could not be shown: the original email" in shown(rest) and labels(markup)[0][0] == "Draft"
+    assert "Could not be shown: the rest of it" in shown(rest) and labels(markup)[0][0] == "Draft"
     assert "📎" not in shown(rest)
+    # It names nobody as its sender: the one check refuses it as a reply suggestion (gate/cardspec.py reply rules), so
+    # it never reaches him as it is.
+    reply = cardspec._offer_reply(sg.offer_record(offer))
+    assert any("sender" in p for p in cardspec.reply_problems("email offer", rest, reply))
 
 
 def test_a_thread_in_someone_elses_mailbox_is_ignored_by_rule(monkeypatch):

@@ -77,6 +77,8 @@ logger = logging.getLogger(__name__)
 # -- the labels ------------------------------------------------------------------------------------------------
 
 ORIGINAL = "Original email"
+ORIGINAL_MESSAGE = "Original message"  # a person's message from a source that is not a mailbox (a contact form)
+ORIGINAL_LABELS = (ORIGINAL, ORIGINAL_MESSAGE)
 DRAFT = "Draft reply"
 SENT = "Reply sent"
 SAVED = "Draft saved"
@@ -87,7 +89,7 @@ WHAT_I_DID = "What I did"             # the numbered steps of the work done
 WHAT_I_WOULD_DO = "What I would do"   # an offer's steps: its work is not done yet
 DONE = "Done"                         # an approved write, carried out (readycard.note_done); never before approval
 WILL_DO = "Will do"                   # one block per held write that is not the reply's Send or Draft
-SECTION_LABELS = (ORIGINAL, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
+SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
 ARROW = "→"
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
 DRAFT_HEADERS = ("From", "To", "Cc", "Subject")
@@ -113,6 +115,7 @@ NO_WRITE_WHY = (
 # Every note line a card about an email may carry under its steps (at most NOTES_MAX of them).
 NOTE_STARTS = NO_WRITE_WHY + (
     "The records were not checked:",       # replydraft.NOT_CHECKED
+    "Could not be verified:",              # replydraft.UNVERIFIED: the run's own reply, its check not passed
     "The work it asks for was not prepared:",   # replydraft.WORK_NOT_DONE
     "The work it asks for goes to an agent on Start:",   # mailwork.ON_START
     "A newer message from",                # readycard.thread_change
@@ -372,12 +375,14 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
             more = link(url, OPEN_EMAIL, where) if (url and more_link) else "…"
         return "\n".join(heads) + "\n\n" + (body or "(no text)") + ("\n\n" + more if more else "")
 
+    original_label = ORIGINAL_MESSAGE if data.get("original_label") == ORIGINAL_MESSAGE else ORIGINAL
+
     def original_part(room: int) -> str:
         if orig is None:
             return ""
         share = max(1, room // (1 + len(earlier))) if room else 0
         parts = [one_email(orig, share, True)] + [one_email(e, share, False) for e in earlier]
-        return _bold(ORIGINAL, where) + "\n" + "\n\n".join(parts)
+        return _bold(original_label, where) + "\n" + "\n\n".join(parts)
 
     result = guard(str(data.get("result") or "").strip())
     result_part = ""
@@ -402,9 +407,11 @@ def email_card(data: Dict[str, Any], where: str = "telegram", *, req: Any = None
         heads = _size(original_part(1)) - 1
         quote = original_part(max(200, left - heads - 40))
     missing = []
+    if orig is not None and str(data.get("partial") or "").strip():
+        missing.append(ownertext.one_line(str(data["partial"]), 120))
     if orig is None:
-        missing.append("the original email" + (f" ({ownertext.one_line(str(data['missing']), 80)})"
-                                               if data.get("missing") else ""))
+        missing.append("the " + original_label.lower() + (f" ({ownertext.one_line(str(data['missing']), 80)})"
+                                                          if data.get("missing") else ""))
     if resp is None and not own:
         missing.append("the draft reply")
     if missing and not any(n.startswith("Could not be shown:") for n in notes):
@@ -501,7 +508,7 @@ def _quote_marks(text: str) -> bool:
 
 def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, done: bool = False,
              record: Optional[Dict[str, Any]] = None, held: Optional[Sequence[Dict[str, Any]]] = None,
-             unconfirmed: bool = False) -> List[str]:
+             unconfirmed: bool = False, reply: Optional[Dict[str, Any]] = None) -> List[str]:
     """Every rule of SPECS[kind] the rendered card breaks ([] when it keeps them all), each named. Pure code: it
     parses the card's text (Telegram markup or plain), its buttons and the files that go with it. `buttons` None: a
     channel with no buttons (the button rules do not apply); [] or rows: the card's buttons on Telegram. `done`: the
@@ -511,7 +518,9 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
     Send or Draft has its own Will do block, the response shown is the record's, and a card for an item that asks
     for work with no write for it says why under Will do), and the record against its own rules (with `held`, the
     calls held for the request, one to one). `unconfirmed`: the card is about work done first for an item whose sender
-    was not confirmed (gate/blockedwrites.py): a card that requests a write then says so."""
+    was not confirmed (gate/blockedwrites.py): a card that requests a write then says so. `reply`: the reply the card
+    suggests, from the request's structured record (reply_of; None when it suggests none): the reply rules
+    (REPLY_RULES) then hold too, whatever kind of card it is."""
     from . import cardids, writekinds
     if str(kind or "") == ANSWER:
         return _answer_problems(str(text or ""), files)
@@ -533,6 +542,8 @@ def validate(kind: str, text: str, buttons: Any = None, files: Any = None, *, do
         out.append("an identifier")
     if _size(raw) > _tg().CARD_FIT:
         out.append("more than one message long")
+    if reply is not None:
+        out.extend(reply_problems(kind, raw, reply))
     labels = _labels(buttons)
     if buttons is not None and "at least one button" in spec["rules"] and not labels:
         out.append("no button")
@@ -683,7 +694,7 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     if src is None or not stripped[src].startswith("↩ "):
         out.append("no source line")
     steps_label = sections["steps"]["label"]
-    o, o_bold = _heading(stripped, raw_lines, tg, (ORIGINAL,))
+    o, o_bold = _heading(stripped, raw_lines, tg, ORIGINAL_LABELS)
     r, r_bold = _heading(stripped, raw_lines, tg, RESPONSE_LABELS)
     w, w_bold = _heading(stripped, raw_lines, tg, (steps_label,))
     after = max(x for x in (o, w, -1) if x is not None) + 1
@@ -698,7 +709,7 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     res, res_bold = _heading(stripped, raw_lines, tg, (RESULT,), (r + 1) if r is not None else after)
     found = {"original": o, "steps": w, "done": dn, "will_do": wd, "response": r, "result": res}
     could_not = " ".join(ln for ln in stripped if ln.startswith("Could not be shown:"))
-    if o is None and "original email" not in could_not:
+    if o is None and "original email" not in could_not and "original message" not in could_not:
         out.append(f"no {ORIGINAL!r} label")
     if r is None and sections["response"]["required"] and "draft reply" not in could_not:
         out.append(f"no {DRAFT!r} label")
@@ -708,9 +719,9 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     allowed = (want,) if kind != "email settled" else (SENT, SAVED)
     if r is not None and stripped[r] not in allowed:
         out.append(f"the response labelled {stripped[r]!r}, not {' or '.join(repr(a) for a in allowed)}")
-    bolds = [i for i in range(n) if stripped[i] in (ORIGINAL,) + RESPONSE_LABELS and (
+    bolds = [i for i in range(n) if stripped[i] in ORIGINAL_LABELS + RESPONSE_LABELS and (
         not tg or _bold_line(raw_lines[i], stripped[i]))]
-    if len([i for i in bolds if stripped[i] == ORIGINAL]) > 1 or len(
+    if len([i for i in bolds if stripped[i] in ORIGINAL_LABELS]) > 1 or len(
             [i for i in bolds if stripped[i] in RESPONSE_LABELS]) > 1:
         out.append("a section said twice")
     for at, bold in ((o, o_bold), (r, r_bold), (w, w_bold), (dn, dn_bold), (wd, wd_bold), (res, res_bold)):
@@ -749,7 +760,7 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     if res is not None and not any(stripped[res + 1:stop(res)]):
         out.append(f"no words under the {RESULT!r} label")
     if o is not None:
-        out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, "From", ORIGINAL, tg))
+        out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, "From", stripped[o], tg))
     if r is not None:
         out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, "To", stripped[r], tg))
     paras = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
@@ -1009,23 +1020,307 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
     done = _carried_out(req) if is_email_kind(kind) else False
     record, held = _record_of(manager, req, kind)
     unsure = _unconfirmed(req) if is_email_kind(kind) or kind in ("ready", "fix") else False
-    problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure)
+    reply = reply_of(manager, req)
+    problems = validate(kind, text, marks, files, done=done, record=record, held=held, unconfirmed=unsure,
+                        reply=reply)
     if not problems:
         return text, buttons, kept_files
     logger.warning("[cards] #%s card broke its rules (%s): built again", rid, "; ".join(problems))
     again = _rebuild(manager, req, kind, where) if req is not None else None
-    if again is None and not is_email_kind(kind):
+    if again is None and not is_email_kind(kind) and reply is None:
         # No builder for this kind yet: the parts every card refuses are taken out of it.
         again = (_plain_parts(text), buttons if where == "telegram" else None)
     if again is not None:
         second = validate(kind, again[0], (again[1] or []) if where == "telegram" else None, kept_files, done=done,
-                          record=record, held=held, unconfirmed=unsure)
+                          record=record, held=held, unconfirmed=unsure, reply=reply)
         if not second:
             return again[0], (again[1] if where == "telegram" else buttons), kept_files
         problems = second
     logger.warning("[cards] #%s: card refused: %s", rid, "; ".join(problems))
     text2, buttons2 = last_resort(manager, req, kind, where, problems)
+    if reply is not None:
+        # A card that suggests a reply goes with its draft and its original, or not at all: the card built from what
+        # data there is goes only when it still shows both and keeps every reply rule (never the plan to write it
+        # that once reached him in its place).
+        broken = reply_problems(kind, text2, reply)
+        if broken:
+            refuse(manager, req, broken, where=where)
     return text2, (buttons2 if where == "telegram" else None), kept_files
+
+
+# -- a card that suggests a reply ---------------------------------------------------------------------------------
+#
+# The owner, 2026-12-19, after a card about a contact-form message offered "Draft an email reply ... Show you the draft
+# here" behind a Draft button, with no draft on it: "When you suggest to reply to an email, the draft has to be in the
+# message. This needs to be a deterministic structured feature, that the bot is INCAPABLE of serving me a suggestion to
+# respond to an email without actually drafting the response." And: "And it doesn't say the original message." So:
+#
+# * Whether a card suggests a reply is read from the request's structured record, never from the card's words
+#   (reply_of): an offer whose kind is a reply, that ends in a send, or that rests on an email or a person's message
+#   (replydraft.suggests_reply); work done first for an email or a person's message (readycard.email_card_kind), for
+#   an item whose decision was a reply, or whose held write is a reply to a person (readycard.held_response). His own
+#   email is not one (a reply to it only when he asked for it, under its own rules).
+# * Such a card keeps every REPLY_RULES rule, whatever kind of card it is: the record carries the complete reply
+#   (replydraft.problems: real words, never empty, a placeholder or a plan to write it) and the original message
+#   whole; the card shows the original under its heading (Original email, or Original message for a message from
+#   any other source) with a From line naming who wrote it by their own name and a Date line (when its record says
+#   when it was sent, as every email and form message does), and the reply under
+#   Draft reply, in the record's words; no step says the work could not be prepared; it is never one of several
+#   offers on one card.
+# * A card that breaks one is built again by the one builder; if that breaks one too it is refused (refuse): logged
+#   "[cards] #<request>: reply suggestion refused: <rules>", kept on the request (REFUSED), and nothing is sent. The
+#   check runs where cards are made (checked: manager.send_to_approver, askcard.rerender) and once more at the one
+#   place every message to him is written out (reply_gate: manager._send), so no other path can send one
+#   (tests/test_reply_needs_draft.py holds every path to that place).
+
+REPLY_RULES: Dict[str, str] = {
+    "no draft": "a reply suggestion with no draft reply in its record",
+    "bad draft": "the draft reply is not a reply ({problem})",
+    "no original": "a reply suggestion with no original message in its record",
+    "bundled": "a reply suggestion on a card with other offers",
+    "not a reply card": "a reply suggestion laid out as a {kind!r} card, not with its original and its draft reply",
+    "no original shown": "the original is not shown under its heading",
+    "original label": "the original labelled {got!r}, not {want!r}",
+    "generic sender": "the original's sender is a generic word ({who!r}), not who wrote it",
+    "no sender": "the original's From line does not name {who!r}",
+    "no when": "the original does not say when it was sent, though its record does",
+    "original words": "the original's words are not under its heading",
+    "no draft shown": "the draft reply is not shown under its heading",
+    "draft words": "the draft reply on the card is not the record's",
+    "could not prepare": "a step saying the work could not be prepared, on a card that suggests a reply",
+}
+REFUSED = "reply_refused"        # request status: the rules the last refused reply card broke, and when
+# Words that name no one: a sender shown as one of these is not who wrote it.
+GENERIC_SENDERS = ("an update", "someone", "the sender", "sender", "unknown", "a person", "the organizer", "nobody",
+                   "message", "email", "contact form")
+COULD_NOT_PREPARE = "Tried to prepare this first"     # readycard.COULD_NOT_PREPARE's opening
+
+
+class ReplyRefused(ValueError):
+    """A card that suggests a reply broke a reply rule: it is not sent."""
+
+    def __init__(self, rid: int, problems: Sequence[str]):
+        super().__init__(f"#{rid}: " + "; ".join(problems))
+        self.rid = int(rid or 0)
+        self.problems = list(problems)
+
+
+def reply_rule(name: str, **kw: Any) -> str:
+    return REPLY_RULES[name].format(**kw)
+
+
+def _norm_words(text: Any) -> str:
+    return " ".join(re.findall(r"[\w'’@.-]+", str(text or "").casefold()))
+
+
+def _first_line(text: Any) -> str:
+    for ln in str(text or "").split("\n"):
+        if ln.strip():
+            return ln.strip()
+    return ""
+
+
+def _sender_name(value: Any) -> str:
+    """The name in a From value ("Sam Ortiz <sam@example.org>" gives "Sam Ortiz"; an address alone stays)."""
+    from email.utils import parseaddr
+    v = " ".join(str(value or "").split())
+    if "<" in v:
+        return v.split("<", 1)[0].strip().strip('"') or parseaddr(v)[1]
+    return v
+
+
+def generic_sender(who: Any) -> bool:
+    w = " ".join(str(who or "").split()).casefold()
+    return not w or w in GENERIC_SENDERS
+
+
+def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
+    """The reply a request's card suggests, read from its structured record (never from the card's words); None when
+    its card suggests no reply. {"label": the original's heading, "from": who wrote it, "when": when, "original": its
+    words, "response": the reply as the record keeps it (None when there is none), "bundled": it is one of several
+    offers on one card}. Never raises: a record that cannot be read is a reply with nothing in it, so its card is
+    refused rather than sent without its draft."""
+    if req is None:
+        return None
+    status = getattr(req, "status", None) or {}
+    try:
+        from . import replydraft
+        if status.get("suggestion_id"):
+            bundle = [b for b in status.get("suggestion_bundle") or [] if isinstance(b, dict)]
+            if len(bundle) > 1 and any(replydraft.suggests_reply(b) for b in bundle):
+                return {"label": ORIGINAL_MESSAGE, "from": "", "when": "", "original": "", "response": None,
+                        "bundled": True}
+            offer = status.get("offer")
+            if isinstance(offer, dict) and replydraft.suggests_reply(offer):
+                return _offer_reply(offer)
+            return None
+        from . import readycard
+        if not readycard.marked(req) or readycard.schoolwork_of(req) or readycard.own_email(req):
+            return None
+        reply_kind = str((((readycard.prepared(req).get(readycard.MARK) or {}).get("offer")) or {}).get("kind")
+                         or "").lower() in replydraft.REPLY_KINDS
+        held = [h for h in [status.get("confirm") or {}] if isinstance(h, dict) and h.get("tool")]
+        if not (readycard.email_card_kind(req) or reply_kind or any(readycard.held_response(h) for h in held)):
+            return None
+        return _prepared_reply(req)
+    except Exception:  # noqa: BLE001 - read as a reply with nothing in it: refused, never sent bare
+        logger.warning("[cards] #%s its reply could not be read from its record", getattr(req, "id", 0), exc_info=True)
+        return {"label": ORIGINAL, "from": "", "when": "", "original": "", "response": None, "bundled": False}
+
+
+def _offer_reply(offer: Dict[str, Any]) -> Dict[str, Any]:
+    from . import emailcard, originals, replydraft
+    atts = [a for a in offer.get("attachments") or [] if isinstance(a, dict)]
+    orig = next((a for a in atts if a.get("kind") == "original"), None)
+    first = next((f for f in offer.get("sources") or [] if isinstance(f, dict)), {})
+    msg = orig.get("email") if orig is not None and isinstance(orig.get("email"), dict) else None
+    words = ""
+    if msg is not None:
+        words = str(msg.get("body") or "")
+    elif orig is not None and not orig.get("missing"):
+        words = originals.text_of(orig)
+    if not words.strip():
+        words = str(first.get("says") or "")         # its opening, as the decision read it (askcard.offer_email_data)
+    who = _sender_name(emailcard.people(msg.get("from") or [])) if msg else ""
+    who = who or str(first.get("from") or offer.get("from") or "")
+    when = str((msg or {}).get("date") or first.get("when") or "")
+    resp = offer.get(replydraft.FIELD) if isinstance(offer.get(replydraft.FIELD), dict) else None
+    if not who.strip() and first.get("from"):
+        who = str(first["from"])
+    return {"label": ORIGINAL if replydraft.offer_on_mail(offer) else ORIGINAL_MESSAGE, "from": who, "when": when,
+            "original": words, "response": resp, "bundled": False}
+
+
+def _prepared_reply(req: Any) -> Dict[str, Any]:
+    from . import emailcard, originals, prepare, readycard
+    status = getattr(req, "status", None) or {}
+    source = str(status.get("feed_source") or "")
+    item = readycard.prepared(req).get("item") or {}
+    msg, _missing = readycard.original_email(req)
+    words = str((msg or {}).get("body") or "")
+    who = _sender_name(emailcard.people(msg.get("from") or [])) if msg else ""
+    who = who or prepare.item_who(item, source)
+    when = str((msg or {}).get("date") or item.get("when") or "")
+    resp = readycard.card_response(req)
+    mail = source in prepare.MAIL_SOURCES or originals.about_email(source, item)
+    return {"label": ORIGINAL if mail else ORIGINAL_MESSAGE, "from": who, "when": when, "original": words,
+            "response": resp, "bundled": False}
+
+
+def _section(lines: List[str], labels: Sequence[str]) -> Tuple[Optional[int], int]:
+    """(where one of `labels` stands as its own line, where its section ends: the next section heading or the end)."""
+    at = next((i for i, ln in enumerate(lines) if ln in labels), None)
+    if at is None:
+        return None, len(lines)
+    heads = set(SECTION_LABELS)
+    stop = next((j for j in range(at + 1, len(lines)) if lines[j] in heads), len(lines))
+    return at, stop
+
+
+def _body_lines(text: str) -> str:
+    from . import emailcard
+    body, _folded = emailcard.body_text(text, newest_only=True)
+    return body or str(text or "")
+
+
+def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
+    """Every reply rule (REPLY_RULES) a card that suggests a reply breaks, from its rendered text and the reply its
+    record carries (reply_of). Pure code."""
+    from . import replydraft
+    if reply.get("bundled"):
+        return [reply_rule("bundled")]
+    out: List[str] = []
+    resp = reply.get("response")
+    body = str((resp or {}).get("body") or "") if isinstance(resp, dict) else ""
+    if not body.strip():
+        out.append(reply_rule("no draft"))
+    else:
+        out.extend(reply_rule("bad draft", problem=p) for p in replydraft.problems(resp, name="draft"))
+    original = str(reply.get("original") or "")
+    if not original.strip():
+        out.append(reply_rule("no original"))
+    if not is_email_kind(kind):
+        out.append(reply_rule("not a reply card", kind=str(kind or "card")))
+        return out
+    lines = [ln.strip() for ln in _visible(str(text or "")).split("\n")]
+    if any(ln.lstrip("0123456789. ").startswith(COULD_NOT_PREPARE) for ln in lines):
+        out.append(reply_rule("could not prepare"))
+    o, o_end = _section(lines, ORIGINAL_LABELS)
+    want = str(reply.get("label") or ORIGINAL)
+    if o is None:
+        out.append(reply_rule("no original shown"))
+    else:
+        if lines[o] != want:
+            out.append(reply_rule("original label", got=lines[o], want=want))
+        block = lines[o + 1:o_end]
+        who = " ".join(str(reply.get("from") or "").split())
+        from_line = next((ln for ln in block if ln.startswith("From:")), "")
+        shown = _sender_name(from_line[len("From:"):]) if from_line else ""
+        if generic_sender(who) or (from_line and generic_sender(shown)):
+            out.append(reply_rule("generic sender", who=shown or who))
+        elif not from_line or _norm_words(who) not in _norm_words(from_line):
+            out.append(reply_rule("no sender", who=who))
+        if str(reply.get("when") or "").strip() and not any(ln.startswith("Date:") and ln[len("Date:"):].strip()
+                                                             for ln in block):
+            out.append(reply_rule("no when"))
+        first = _norm_words(_first_line(_body_lines(original)))[:60]
+        if first and first not in _norm_words(" ".join(block)):
+            out.append(reply_rule("original words"))
+    r, r_end = _section(lines, RESPONSE_LABELS)
+    if r is None:
+        out.append(reply_rule("no draft shown"))
+    elif body.strip():
+        first = _norm_words(_first_line(body))[:60]
+        if first and first not in _norm_words(" ".join(lines[r + 1:r_end])):
+            out.append(reply_rule("draft words"))
+    return out
+
+
+def refuse(manager: Any, req: Any, problems: Sequence[str], *, where: str = "") -> None:
+    """A card that suggests a reply and breaks a reply rule: logged, kept on the request, and never sent
+    (raises ReplyRefused)."""
+    rid = int(getattr(req, "id", 0) or 0)
+    logger.warning("[cards] #%s: reply suggestion refused%s: %s", rid, f" ({where})" if where else "",
+                   "; ".join(problems))
+    store = getattr(manager, "store", None) if manager is not None else None
+    if store is not None and rid:
+        try:
+            import time as _time
+            store.put_status(rid, REFUSED, {"rules": list(problems)[:12], "at": _time.time()})
+        except Exception:  # noqa: BLE001 - the refusal stands
+            logger.debug("[cards] #%s the refusal could not be kept", rid, exc_info=True)
+    raise ReplyRefused(rid, problems)
+
+
+def reply_gate(manager: Any, text: str, mode: str, meta: Dict[str, Any]) -> List[str]:
+    """THE reply rules at the one place every message to him is written out (manager._send): a card for a request
+    (meta's ask) whose record suggests a reply, checked on the very words that go out. [] when they keep every rule
+    or it suggests none; else the rules broken (logged and kept by refuse), and the caller sends nothing. Its iMessage
+    fallback, when it has one, is checked too and dropped when it breaks one. The pieces sent right under a card
+    (`card_piece`: the rest of a long email) are not cards."""
+    rid = int((meta or {}).get("ask_request_id") or 0)
+    if not rid or (meta or {}).get("card_piece") or manager is None:
+        return []
+    try:
+        req = manager.store.get_request(rid)
+    except Exception:  # noqa: BLE001
+        req = None
+    reply = reply_of(manager, req)
+    if reply is None:
+        return []
+    kind = kind_of(req)
+    problems = reply_problems(kind, text, reply)
+    if problems:
+        try:
+            refuse(manager, req, problems, where=f"{mode} send")
+        except ReplyRefused:
+            pass
+        return problems
+    fb = (meta or {}).get("_fallback")
+    if isinstance(fb, dict) and fb.get("text") and reply_problems(kind, str(fb["text"]), reply):
+        logger.warning("[cards] #%s its iMessage form broke a reply rule: no fallback", rid)
+        meta.pop("_fallback", None)
+    return []
 
 
 # -- an email shown in an answer --------------------------------------------------------------------------------

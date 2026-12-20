@@ -367,9 +367,12 @@ def test_a_write_that_fails_the_check_twice_gives_the_draft_card(manager, monkey
     fresh.status['prepare']['held'] = {'tool': SEND, 'args': HELD}
     manager.store.set_state(req.id, 'running', status=fresh.status)
     asyncio.run(prepare.finish(manager, manager.store.get_request(req.id), {'ok': True}))
-    assert manager.send_to_approver.await_count == 1             # the draft card, with the reply kept before
+    assert manager.send_to_approver.await_count == 1             # the draft card, with the run's own reply
     assert sg._rows(manager.store, 'SELECT id FROM suggestions') == []
-    assert replydraft.NOT_CHECKED in telegram.visible(manager.send_to_approver.call_args.args[0])
+    shown = telegram.visible(manager.send_to_approver.call_args.args[0])
+    # A failed check never throws the run's reply away: it is the draft, and one line says what was not verified.
+    assert replydraft.UNVERIFIED.format(why='it only promises') in shown
+    assert 'The tracker keeps each vendor as one row' in shown and replydraft.NOT_CHECKED not in shown
     manager.caller.perform.assert_not_awaited()
 
 

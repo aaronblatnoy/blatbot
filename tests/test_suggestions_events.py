@@ -39,7 +39,9 @@ PREP = {"kind": "prep", "title": "Prep for the budget review with Lee",
 # body (gate/replydraft.py). The cards of several offers are shown with calendar items.
 RSVP_ITEM = {"key": "example-cal:e-6", "title": "Lease walkthrough with Sam", "when": "Friday 10am",
              "detail": "Sam Rivera", "gist": "Walk through the renewed lease"}
-RSVP = {**REPLY, "refs": ["calendar:example-cal:e-6"]}
+# A reply is never one of several offers on one card either (gate/cardspec.py reply rules: it goes alone, with its
+# draft): the first offer of a card of several is work that ends in a draft of his own, not a reply to someone.
+RSVP = {**REPLY, "kind": "prep", "writes": ["draft"], "refs": ["calendar:example-cal:e-6"]}
 
 
 @pytest.fixture(autouse=True)

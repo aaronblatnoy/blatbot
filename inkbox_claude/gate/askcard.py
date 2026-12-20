@@ -2346,11 +2346,14 @@ _SURFACE_WORD = {"mail": "email", "calendar": "invite", "coursework": "coursewor
 
 
 def _surface_of(source: str) -> str:
-    from . import prepare
+    from . import feedspecs, prepare
     if source in prepare.MAIL_SOURCES:
         return "email"
     if source in prepare.CHAT_SOURCES:
         return "message"
+    spec = feedspecs.by_name().get(str(source or ""))
+    if spec is not None and spec.name_f:
+        return "contact form"        # a source whose items are messages people wrote through a form
     return _SURFACE_WORD.get(source, "")
 
 
@@ -2603,10 +2606,13 @@ NEEDS_WORDS = "Nothing to send yet: it needs your words"
 
 
 def offer_is_email(offer: Dict[str, Any]) -> bool:
-    """An offer whose card is a card about an email: it rests on an email, or its draft is an email (a deal-team
-    application's reply task)."""
+    """An offer whose card is a card about an email: it rests on an email (or a person's message), its draft is an
+    email (a deal-team application's reply task), or it suggests a reply and carries it (replydraft.suggests_reply):
+    every card that suggests a reply is laid out with its original and its draft reply (gate/cardspec.py)."""
     from . import replydraft
     if replydraft.offer_rests_on_email(offer):
+        return True
+    if replydraft.suggests_reply(offer) and replydraft.valid(offer.get(replydraft.FIELD)):
         return True
     return any(isinstance(a, dict) and a.get("kind") == "draft" and isinstance(a.get("email"), dict)
                for a in offer.get("attachments") or [])
@@ -2631,15 +2637,32 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
     draft_att = next((a for a in atts if a.get("kind") == "draft"), None)
     original, missing = None, ""
     if orig is not None and isinstance(orig.get("email"), dict):
-        original = orig["email"]
+        original = dict(orig["email"])
+        if not original.get("date") and sources and sources[0].get("when"):
+            original["date"] = str(sources[0]["when"])     # when it was sent, from what it rests on
     elif orig is not None and not orig.get("missing") and originals.text_of(orig).strip():
         first = sources[0] if sources else {}
-        original = emailcard.message(frm=first.get("from") or "", subject=first.get("subject") or "",
+        sender = str(first.get("from") or "")
+        if sender and first.get("from_address") and "@" not in sender:
+            sender = f"{sender} <{first['from_address']}>"
+        original = emailcard.message(frm=sender, subject=first.get("subject") or "",
                                      date=first.get("when") or "", body=originals.text_of(orig))
     elif orig is not None and orig.get("missing"):
         missing = str(orig.get("reason") or "it could not be read")
     else:
         missing = "it was not read"
+    partial = ""
+    if original is None and sources and str(sources[0].get("says") or "").strip():
+        # The original could not be read whole: its opening, as the decision read it, under its heading, and one line
+        # saying the rest could not be shown (a card that suggests a reply always shows what it answers).
+        first = sources[0]
+        sender = str(first.get("from") or "")
+        if sender and first.get("from_address") and "@" not in sender:
+            sender = f"{sender} <{first['from_address']}>"
+        original = emailcard.message(frm=sender, subject=first.get("subject") or "", date=first.get("when") or "",
+                                     body=str(first.get("says") or ""))
+        partial = f"the rest of it ({ownertext.one_line(missing, 80)})"
+        missing = ""
     mail = draft_att.get("email") if draft_att and isinstance(draft_att.get("email"), dict) else None
     if mail is None and replydraft.valid(offer.get(replydraft.FIELD)):
         frm = (original or {}).get("to")
@@ -2654,9 +2677,12 @@ def offer_email_data(offer: Dict[str, Any], rid: int, where: str = "telegram", *
         notes = [NEEDS_WORDS] + notes
     item = next((f.get("item") for f in offer.get("from_items") or [] if isinstance(f, dict) and
                  isinstance(f.get("item"), dict)), None) or {}
+    from . import cardspec
+    label = cardspec.ORIGINAL if replydraft.offer_on_mail(offer) or not replydraft.suggests_reply(offer) else \
+        cardspec.ORIGINAL_MESSAGE
     return {"kind": "email offer", "rid": int(rid), "header": head, "source": source, "original": original,
             "missing": missing, "link": readycard.email_link_of(item), "response": mail, "steps": plan,
-            "notes": notes, "writes": writes}
+            "notes": notes, "writes": writes, "original_label": label, "partial": partial}
 
 
 # Words a request's name cannot end on and still name something: it is the start of a longer message.
@@ -4130,7 +4156,11 @@ async def rerender(manager: Any, rid: int) -> Dict[str, Any]:
         logger.warning("[cards] #%s re-laid out; the rest of its email (%d message(s)) is not re-sent", rid, len(follow))
     # The same check as every card that is sent (gate/cardspec.py): a card laid out again in place is one sent.
     from . import cardspec
-    rest, markup, _files = cardspec.checked(manager, req, rest, markup, None)
+    try:
+        rest, markup, _files = cardspec.checked(manager, req, rest, markup, None)
+    except cardspec.ReplyRefused as exc:
+        # A card that suggests a reply without its draft or its original is never laid out (gate/cardspec.py).
+        return {"error": "reply suggestion refused", "rules": exc.problems}
     carried = cardspec.asks_of(markup, int(rid))
     if carried:
         meta["card_asks"] = carried

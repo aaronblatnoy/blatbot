@@ -460,11 +460,14 @@ def test_no_entry_point_renders_an_email_card_without_a_response(tmp_path, monke
             call()
     with pytest.raises(replydraft.MissingResponse):
         asyncio.run(prepare.ask_text(None, ready_req, ready_status["confirm"]))
-    # And the sender: an email offer with no response is never delivered.
+    # And the sender: an email offer with no response is never delivered; when the direct draft also gives none, he
+    # gets the plain notice alone, which is not a card for any request (gate/replynotice.py).
     m, channel = _manager(tmp_path, monkeypatch)
     bare = sg.normalize({**OFFER, "response": None})
     bare.update({"from_items": [{"source": "mail", "item": dict(MAIL)}]})
-    assert asyncio.run(sg._deliver(m, "test-slot", [bare])) == [] and channel.sent == []
+    assert asyncio.run(sg._deliver(m, "test-slot", [bare])) == []
+    assert [c for c in channel.sent if c[3].get("ask_request_id")] == []
+    assert len(channel.sent) == 1 and "could not be drafted" in telegram.visible(channel.sent[0][1])
 
 
 # ---------------------------------------------------------------------------------------------
