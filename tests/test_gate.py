@@ -1956,7 +1956,7 @@ def test_owner_requests_get_jev_scopes_plus_likely_writes_only(tmp_path):
     p.judge_scopes = judge_scopes
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
-        await m.get("robin").handle_inbound("cancel philip's edu interview", "imessage", approver_meta())
+        await m.get("robin").handle_inbound("cancel felix's edu interview", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go())
     scopes = set(m.store.get_request(1).scopes)
