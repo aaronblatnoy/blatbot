@@ -1010,7 +1010,8 @@ _REPLY_ACTION_RE = re.compile(r"^(?:reply|answer|respond|write back|email back|g
 # A write kind's phrase (writekinds.WOULD): the key of its phrase there.
 _PHRASE_OF = {"send": "message", "post": "post", "merge": "merge", "open_pr": "merge", "save": "save",
               "draft": "save", "create": "create", "submit": "submit", "delete": "delete", "pay": "pay",
-              "start": "start", "share": "share"}
+              "start": "start", "share": "share", "archive": "archive", "label": "label", "mark_read": "mark_read",
+              "trash": "delete"}
 
 
 def phrase_of(kind: str, label: str = "") -> str:

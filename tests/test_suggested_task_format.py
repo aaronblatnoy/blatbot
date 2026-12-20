@@ -166,6 +166,7 @@ def test_the_phrase_over_the_work_is_the_write_tables_one_per_kind():
                      "merge": "I would merge", "save": "I would save", "share": "I would share",
                      "create": "I would add", "change": "I would change", "post": "I would post",
                      "delete": "I would delete", "pay": "I would pay", "start": "I would start",
+                     "archive": "I would archive", "label": "I would label", "mark_read": "I would mark it read",
                      "also": "I would also"}
     assert cardspec.REPLY_HEADING == WOULD["reply"] and cardspec.WILL_DO == WOULD["also"]
     assert set(cardspec.PRODUCTS) <= set(WOULD.values())

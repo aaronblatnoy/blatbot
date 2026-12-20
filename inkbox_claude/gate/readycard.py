@@ -325,9 +325,11 @@ FOUND, WILL_DO = "Found", "Will do"
 
 
 def suggested_task(req: Any) -> bool:
-    """Work done first for an arriving item is a suggested task (nobody asked for it), except a card about his own
-    email (he asked: gate/mailwork.py owner_asked), which keeps its own header."""
-    return marked(req) and not (own_email(req) and not draft_card(req))
+    """Work done first for an arriving item is a suggested task (nobody asked for it), except the card of what he
+    himself asked for, which keeps its own header: a card about his own email (gate/mailwork.py owner_asked), and the
+    card after his own words on Edit said not to reply (gate/editanswer.py no_reply: the archive or delete he asked
+    for). Both are the "email own" kind (reply_only_if_held)."""
+    return marked(req) and not (reply_only_if_held(req) and not draft_card(req))
 
 
 def is_fix(req: Any) -> bool:

@@ -61,6 +61,9 @@ WOULD: Dict[str, str] = {
     "delete": "I would delete",        # a deletion
     "pay": "I would pay",              # a payment
     "start": "I would start",          # work handed to an agent on his Start
+    "archive": "I would archive",      # a change to an email itself: out of the inbox
+    "label": "I would label",          # a label on an email
+    "mark_read": "I would mark it read",   # an email marked read
     "also": "I would also",            # any further hard write on the same card
 }
 # Words no button that starts or approves a write may carry.
