@@ -83,9 +83,11 @@ async def test_a_suggestion_is_a_card_on_his_telegram_chat(tmp_path, monkeypatch
     assert (target, mode) == (TG, "telegram")              # his own chat with the bot, nowhere else
     shown = telegram.visible(text)
     lines = [line for line in shown.split("\n") if line.strip()]
-    assert lines[0] == "Prep for your 2pm with Dana"       # the task, named, is the headline
+    assert lines[0] == "Suggested task: Prep for your 2pm with Dana"   # the task, named, is the headline
     assert lines[1] == "↩ the 2pm with Dana on your calendar"   # why
-    assert lines[2:] == [f"{i + 1}. {s}" for i, s in enumerate(plan_for(IDEA))]   # the plan, numbered
+    assert len(lines) == 2                                   # it rests on nothing that came in: no original
+    opened = telegram.visible(meta.get("card_more") or "")
+    assert all(f"{i + 1}. {s}" in opened for i, s in enumerate(plan_for(IDEA)))   # the plan, numbered, behind More
     assert IDEA["text"] not in shown
     # The fixed row: the soft write it ends in (a prep is a file for him: Save), Edit, Skip, More (More unfolds
     # what it rests on and what the action would run).
@@ -145,9 +147,9 @@ async def test_imessage_only_when_telegram_cannot_reach_him(tmp_path, monkeypatc
     assert out["outcome"] == "sent"
     assert [(t, mode) for t, _, mode, _ in channel.sent] == [(IM, "imessage")]
     text = channel.sent[0][1]
-    # The same parts, as one text: the task, why, the plan. No buttons, no "#id" line.
-    assert text.split("\n\n") == ["Prep for your 2pm with Dana", "↩ the 2pm with Dana on your calendar",
-                                   "\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan_for(IDEA)))]
+    # The same parts, as one text: the task and why (the plan stays in the record). No buttons, no "#id" line.
+    assert text.split("\n\n") == ["Suggested task: Prep for your 2pm with Dana",
+                                   "↩ the 2pm with Dana on your calendar"]
     assert "telegram_buttons" not in channel.sent[0][3]
 
 
@@ -170,7 +172,7 @@ def test_the_headline_names_the_task_even_without_a_title(tmp_path, monkeypatch)
     head = text.split("\n\n")[0]
     assert head and not cardtemplates.problem(head)
     assert head != "Something I can do for you"
-    assert sg.card_for(7, IDEA, "imessage").split("\n\n")[0] == "Prep for your 2pm with Dana"
+    assert sg.card_for(7, IDEA, "imessage").split("\n\n")[0] == "Suggested task: Prep for your 2pm with Dana"
 
 
 def test_the_model_is_asked_for_the_cards_title():
@@ -209,9 +211,10 @@ async def test_a_proposed_standing_goal_is_a_yes_no_card_too(tmp_path, monkeypat
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
     lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
-    assert lines[0] == "Take on inbox under a day as a standing goal"
+    assert lines[0] == "Suggested task: Take on inbox under a day as a standing goal"
     assert lines[-1] == "↩ you asked about old emails twice this week"
-    assert _buttons(meta) == [("Take on", f"ask:{rid}:yes"), ("Skip", f"ask:{rid}:no")]
+    # Take on, Skip; More unfolds what taking it on means (its steps stay off the card at rest).
+    assert _buttons(meta) == [("Take on", f"ask:{rid}:yes"), ("Skip", f"ask:{rid}:no"), ("More", f"ask:{rid}:more")]
     res = await askcard.tap(m, _tap(rid, "yes", "101"))
     assert res["result"] == "approved", res
     g = goals.get(m.store, int(m.store.get_request(rid).status["goal_proposal"]))

@@ -218,6 +218,13 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
                    "what prompted it, with who and when",
              buttons=SUGGESTION_BUTTONS, note="the action is the offer's soft writes (writekinds.soft_actions); a "
                                                "proposed standing goal: Take on / Skip only (OFFER_BUTTONS)"),
+    # --- every suggested task: work nobody asked for (gate/cardspec.py task_card, email_card) ---------
+    # The owner, 2026-12-19: "I'd like for this to say 'Suggested task: {do X action}' each time." The header of a
+    # card from the arrive decision, the suggestion sweep, a goal, or work done first on an arriving item.
+    Template("suggested task", ("Suggested task: {action}",),
+             {"action": "the action named plainly, in the imperative, from the record's title (\"Reply to Dana Lee "
+                        "about the vendor rating\")"}, "Draft",
+             words="the card's sections (gate/cardspec.py TASK_SECTIONS)", buttons=SUGGESTION_BUTTONS),
     # --- requests the usage limit held that do not run on their own (gate/limithold.py) -----------
     Template("held", ("Held during the usage limit — {people}", "Held during the usage limit"),
              {"people": "who asked the held requests, by name, You for your own, each once"}, "Run",
@@ -665,6 +672,72 @@ def checked(headline: str, *, req: Any = None, call: Optional[Dict[str, Any]] = 
         logger.warning("[cards] #%s %s headline %r is %s; sent as %r (tool %s)", getattr(req, "id", "?"),
                        kind or "card", str(headline or ""), why, fixed, tool or "none")
     return fixed
+
+
+# -- a suggested task's header --------------------------------------------------------------------------------
+
+from .cardrules import SUGGESTED_TASK  # noqa: E402 - the fixed opening of every suggested task, defined once
+TASK_FALLBACK = "Review the work prepared for you"
+_READY_TAIL = (
+    (re.compile(r"\s+(?:is|are) ready to (?:be )?submit(?:ted)?$", re.I), "Submit"),
+    (re.compile(r"\s+(?:is|are) ready to (?:be )?sen[dt]$", re.I), "Send"),
+    (re.compile(r"\s+(?:is|are) ready for (?:your )?review$", re.I), "Review"),
+    (re.compile(r"\s+(?:is|are) ready to (?:be )?merged?$", re.I), "Merge"),
+    (re.compile(r"\s+(?:is|are) ready$", re.I), "Review"),
+)
+_SMALL_LEADS = frozenset("your the a an this that these those my our his her their its".split())
+
+
+def task_action(text: Any) -> str:
+    """The action a suggested task names, in the imperative, from a record's title or an older header: a fixed
+    opening already there is taken off, a trailing "is ready" becomes the verb it means ("<work> is ready to submit"
+    gives "Submit <work>"), and a phrase that does not open with a verb is what to review ("Review <it>"). "" when
+    there are no words."""
+    from . import cardrules
+    s = _one(re.sub(r"<[^>]+>", "", str(text or "")))
+    s = cardrules._REPLACES_RE.sub("", s)
+    s = re.sub(r"^(?:Suggested task|Suggestion|Goal proposal)\s*:\s*", "", s, flags=re.I).strip().rstrip(".!:;")
+    if not s:
+        return ""
+    lead = ""
+    for pattern, verb_ in _READY_TAIL:
+        if pattern.search(s):
+            lead, s = verb_, pattern.sub("", s).strip()
+            break
+    words = s.split()
+    if not words:
+        return ""
+    first = words[0].casefold().strip(".-'’,")
+    if lead == "Review" and cardrules._is_lead(first):
+        lead = ""                        # "<Reply to Dana> is ready": the action is already named
+    if not lead and not cardrules._is_lead(first):
+        lead = "Review"
+    if not lead:
+        return s[:1].upper() + s[1:]
+    if first in _SMALL_LEADS:
+        words[0] = words[0][:1].lower() + words[0][1:]
+    return lead + " " + " ".join(words)
+
+
+def task_header(*candidates: Any, req: Any = None, log: bool = True) -> str:
+    """THE header of a suggested task: "Suggested task: " and the action (task_action) of the first candidate whose
+    header keeps the header rule (cardrules.header_problem, held by the action), from the "suggested task" template.
+    When none does, the case is logged and the header names the work plainly (TASK_FALLBACK); never sent broken."""
+    from . import cardrules
+    tried: List[str] = []
+    for cand in candidates:
+        action = task_action(cand)
+        if not action or action in tried:
+            continue
+        tried.append(action)
+        head = fill("suggested task", {"action": action}, limit=HEADLINE_MAX + len(SUGGESTED_TASK))
+        if head and not problem(action) and not cardrules.header_problem(head):
+            return head
+    head = fill("suggested task", {"action": TASK_FALLBACK}, limit=HEADLINE_MAX + len(SUGGESTED_TASK))
+    if log and tried:
+        logger.warning("[cards] #%s suggested task header: no candidate keeps the header rule (%s); sent as %r",
+                       getattr(req, "id", "?"), "; ".join(repr(t) for t in tried), head)
+    return head
 
 
 def request_headline(req: Any) -> str:

@@ -164,12 +164,16 @@ def test_the_guard_names_what_it_can_and_counts_what_it_cannot(caplog):
 def test_the_reported_fix_card_names_the_apps_says_what_it_found_and_what_the_button_does(manager):
     req, sent = fix_request(manager)
     shown, labels, _ = laid_out(manager, req)
+    # A suggested task (gate/cardspec.py task_card): the alert under its own header lines, then what I would change,
+    # what was found and what the button does, each labelled; the steps are behind More.
     assert shown.split("\n\n") == [
-        "Four orders and billing apps are ready to redeploy",
+        "Suggested task: Bring the four orders and billing apps back up",
         "↩ Coolify · application stopped",
-        "orders-api\napplication; exited:unhealthy",
-        f"Found: {FOUND}",
-        "Will do: Redeploy 4 applications on Coolify\norders-api\norders-web\nbilling-api\nbilling-web"]
+        "Original alert\nSystem: Coolify\nWhat failed: orders-api · application stopped",
+        "Description:\norders-api\napplication; exited:unhealthy",
+        "I would change",
+        f"Found: {FOUND}\nWhat: Redeploy 4 applications on Coolify\nDetail: orders-api\n"
+        "Detail: orders-web\nDetail: billing-api\nDetail: billing-web"]
     assert labels[:3] == ["Redeploy 4 apps", "Edit", "Skip"]
     for word in IDS + ["Wait", "Timeout", "Tag or uuid", "An update", "Wrote the change", "1. ", "📎"]:
         assert word not in shown, word
@@ -180,8 +184,8 @@ def test_the_reported_fix_card_names_the_apps_says_what_it_found_and_what_the_bu
 def test_the_same_card_with_nothing_read_to_name_them_counts_them(manager):
     req, _ = fix_request(manager, results=False)
     shown, labels, _ = laid_out(manager, req)
-    assert "Will do: Redeploy 4 applications on Coolify" in shown
-    assert "orders-web" not in shown.split("Will do:")[1]
+    assert "What: Redeploy 4 applications on Coolify" in shown
+    assert "orders-web" not in shown.split("What:")[1]
     assert labels[0] == "Redeploy 4 apps"
     assert not cardids.find(shown) and not any(i in shown for i in IDS)
 

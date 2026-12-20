@@ -467,7 +467,7 @@ def card_data(record: Dict[str, Any]) -> Dict[str, Any]:
             "will_do": will, "notes": list(record.get("notes") or []) + (
                 [record["sender_line"]] if record.get("sender_line") else []),
             "writes": [{"label": w.get("label"), "data": w.get("press"), "kind": w.get("kind")} for w in writes],
-            RECORD: record}
+            "suggested": record.get("card") in ("email ready", "email draft"), RECORD: record}
 
 
 # -- the check --------------------------------------------------------------------------------------------------

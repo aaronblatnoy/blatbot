@@ -26,6 +26,7 @@ from . import ownertext
 logger = logging.getLogger(__name__)
 
 HEAD = "Email about {what}: could not be done"
+WHY = "Why"                     # the label over the reason
 _HEAD_WORDS = 6                 # the words of HEAD around the subject
 REASON_MAX = 3                  # sentences of the run's own words, one a line
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])")
@@ -82,7 +83,9 @@ def text(req: Any, why: str = "", *, where: str = "telegram") -> str:
     if source:
         line = f"{cardtemplates.TRIGGER_MARK} {ownertext.one_line(source, 200)}"
         parts.append((ownertext.TRIGGER + ital(line)) if where == "telegram" else line)
-    parts.append("\n".join(reason_lines(req, why)))
+    # Labelled, as every piece of a card is (gate/cardspec.py labelled): why it was not done.
+    from . import cardspec
+    parts.append(cardspec.labelled(WHY, "\n".join(reason_lines(req, why)), "telegram" if where == "telegram" else "plain"))
     return "\n\n".join(p for p in parts if p)
 
 

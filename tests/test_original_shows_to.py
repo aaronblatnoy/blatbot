@@ -118,7 +118,7 @@ def test_a_contact_form_card_shows_the_forms_name_as_to(manager, monkeypatch):
     reply = cardspec.reply_of(manager, fresh)
     assert reply["to"] == FORM and cardspec.reply_problems(cardspec.kind_of(fresh), shown, reply) == []
     # The reply still goes out from its own account, never from the form's name.
-    draft = lines[lines.index(cardspec.DRAFT) + 1]
+    draft = lines[lines.index(cardspec.REPLY_HEADING) + 1]
     assert draft.startswith("From: ") and FORM not in draft
 
 
