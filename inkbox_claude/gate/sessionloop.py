@@ -648,7 +648,9 @@ async def run_owed(manager: Any, row: Dict[str, Any], token: str, n: int) -> str
         store.finish_followup(int(row["id"]), "Reminded the session once more.")
         return "done"
     word = {"Sent": "sent", "Saved as a draft": "saved"}.get(_done_word(store, token), "live")
-    await tell(manager, token, f"stuck:{n}", f"Approved, not {word} yet: the session has not reported it done.")
+    said = proofreview.chosen(rec, "approve")      # "Chosen: Send" when the buttons are named by the write
+    await tell(manager, token, f"stuck:{n}", f"{said}. Not {word} yet: the session has not reported it done." if said
+               else f"Approved, not {word} yet: the session has not reported it done.")
     store.finish_followup(int(row["id"]), "Told him it is stuck.")
     return "done"
 

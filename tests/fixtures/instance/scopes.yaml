@@ -672,6 +672,13 @@ systems:
     always:
     - connections_manage
     leaves: {}
+  tool_classes:
+    description: 'Which of this assistant''s tools are reads, writes or hard writes, and what permission each has (runs,
+      asks Robin first, or never runs): look one up, list a class or the unclassified ones, or change a class or a
+      permission. Not using any of those tools, not its settings.'
+    always:
+    - tool_classes
+    leaves: {}
 scopes:
   connections_manage:
     description: 'add, list, test or remove this assistant''s own connections (MCP servers and services such as Notion
@@ -693,6 +700,24 @@ scopes:
     - mcp__host__connection_add
     - mcp__host__connection_test
     - mcp__host__disconnect_connection
+  tool_classes:
+    description: 'look up or change which of this assistant''s tools are reads, writes or hard writes and what
+      permission each has. A change that loosens a limit waits for Robin''s press on a card. Robin only, in his own
+      direct chat (never granted to anyone else).'
+    label: 'see and set what each tool may do'
+    ask: 'see and set what each tool may do'
+    synonyms:
+    - is this a read
+    - which tools ask first
+    - always allow this
+    - make this a hard write
+    - tool permissions
+    read: false
+    explicit_only: true
+    owner_only: true
+    tools:
+    - mcp__host__tool_class_lookup
+    - mcp__host__tool_class_change
   calendar:
     description: 'Lakeside calendar: read and write the club''s Google Calendar (org@example.org; interviews, club
       events; NOT Robin''s own calendar): list, free/busy, create/update events'

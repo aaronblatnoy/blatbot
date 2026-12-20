@@ -100,6 +100,8 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
     head = _plain(header).rstrip(".:!")
     if not head:
         return "empty"
+    if head.startswith(SUGGESTED_TASK.rstrip()):
+        return _task_problem(head[len(SUGGESTED_TASK.rstrip()):].strip())
     words = _words(head)
     if len(words) == 1:
         return "only one word" if not _SYSTEM_RE.match(words[0]) else "only a system name"
@@ -121,6 +123,36 @@ def header_problem(header: Any, *, short_ok: bool = False) -> str:
     if len(words) < HEADER_MIN_WORDS:
         return f"fewer than {HEADER_MIN_WORDS} words"
     return _shape_problem(head)
+
+
+# The header of every suggested task (work nobody asked for: gate/cardspec.py task_card): this fixed opening, then the
+# action named plainly, in the imperative. The owner, 2026-12-19, of the card he called perfect: "The top is in bold the
+# action (my one gripe is I'd like for this to say 'Suggested task: {do X action}') each time." The opening is a fixed
+# label; the rule is held by the action after it: it opens with its verb, names what it acts on, and keeps the shape.
+SUGGESTED_TASK = "Suggested task: "
+_REPLACES_RE = re.compile(r"\s*\(this replaces the earlier card\)$")
+
+
+def _task_problem(action: str) -> str:
+    action = _REPLACES_RE.sub("", action).strip().rstrip(".:!")
+    words = _words(action)
+    if not words:
+        return "a suggested task with no action"
+    if not _is_lead(words[0].casefold().strip(".-'’")):
+        return "its action does not open with a verb"
+    if len(words) < 2:
+        return "its action names nothing"
+    if len(words) > HEADER_MAX_WORDS:
+        return f"more than {HEADER_MAX_WORDS} words in its action"
+    return _shape_problem(action)
+
+
+def task_action(header: Any) -> str:
+    """The action a suggested task's header names (after SUGGESTED_TASK), "" when it is not one."""
+    head = _plain(header)
+    if not head.startswith(SUGGESTED_TASK.rstrip()):
+        return ""
+    return _REPLACES_RE.sub("", head[len(SUGGESTED_TASK.rstrip()):]).strip()
 
 
 # A header never ends on one of these (the owner, 2026-12-17, about "Answer Fw: <subject> about their"): it is the

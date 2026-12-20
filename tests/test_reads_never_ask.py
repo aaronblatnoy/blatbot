@@ -298,7 +298,8 @@ def test_a_non_members_read_outside_any_role_behaves_as_before(registry, store):
                                     allowed={"mcp__host__request_access"})
     assert (decision, kind) == ("deny", "scope") and "request_access" in reason
     assert "mailx_read" not in store.get_request(req.id).scopes
-    # A read the server marks destructive in a run approved for them is still held for the owner, as before.
+    # A read the server marks destructive in a run approved for them is still held for the owner, as before (seeded as
+    # the permission hook decides today: gate/toolseed.py).
     registry[HUB_GET] = DESTRUCTIVE
     req = make_request(store, ["hubx_read"], sender="telegram:999", chat_id="stranger")
     assert decide(req, HUB_GET, {}, m, from_owner=False, allowed=allowed_for(["hubx_read"]))[0] == "defer"
@@ -348,7 +349,7 @@ def test_the_hook_refuses_a_read_question_on_his_own_request_only(registry, stor
 # ---- the other engine, browser reads, and the run's own output ------------------------------------------------
 
 def test_the_other_engine_does_not_hold_a_read_whose_name_holds_a_delete_word():
-    assert jevagent.is_destructive("mcp__vercel__list_deployments", {})
+    assert not jevagent.is_destructive("mcp__vercel__list_deployments", {})     # the table says read
     assert jevagent._reads_only("mcp__vercel__list_deployments", {})
     assert not jevagent._reads_only("mcp__crm__delete_person", {})
 

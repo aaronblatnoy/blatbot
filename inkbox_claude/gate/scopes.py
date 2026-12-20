@@ -612,6 +612,8 @@ TOOL_PURPOSE.update(_savedtexts.PURPOSE)
 # A Telegram group's photo, set through the owner's account or the bot (gate/tgphoto.py).
 from . import tgphoto as _tgphoto  # noqa: E402
 TOOL_PURPOSE[_tgphoto.TOOL] = _tgphoto.PURPOSE
+from . import toolchat as _toolchat  # noqa: E402
+TOOL_PURPOSE.update(_toolchat.PURPOSE)
 
 # Deleting the assistant's own Telegram messages through its bot (gate/tgdelete.py).
 from . import tgdelete as _tgdelete  # noqa: E402

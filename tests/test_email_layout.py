@@ -96,7 +96,7 @@ def test_a_thread_shows_its_newest_message_and_keeps_the_earlier_ones_on_record(
                                    "response": replydraft.as_message(resp), "steps": [], "notes": [], "writes": []},
                                   "imessage")
     assert "Any venue yet?" not in card and "Asking around." not in card and "attached file" not in card
-    assert "Thanks,\nNora\n\nDraft reply" in card
+    assert "Thanks,\nNora\n\nI would reply" in card
     whole = originals.text_of(att)
     assert "Any venue yet?" in whole and "Asking around." in whole
     assert whole.index("Asking around.") < whole.index("From: Sam Ortiz <sam@example.com>\nDate: Tue, Dec 15")
@@ -155,11 +155,11 @@ def test_replay_a_card_for_an_arriving_email_shows_the_whole_email_not_a_one_lin
                  "Cc: Ann Cole <ann@example.com>", "Date: Wed, Dec 9, 5:37 PM", "Subject: Re: Venue for the offsite"):
         assert line + "\n" in text
     assert ROW["body"] in text                                   # the whole body, as written
-    # Order: header, trigger line, the original email (labelled), the plan under its heading, the draft reply
-    # (labelled); no file line; the buttons name the write, then Edit and Skip.
-    order = [text.index(x) for x in ("Reply to Nora Vance", "↩ Nora Vance", "Original email\nFrom: Nora",
-                                     "What I would do\n1. Read the email", "Draft reply\n")]
-    assert order == sorted(order) and "📎" not in text
+    # Order: header, trigger line, the original email (labelled), the reply I would send (labelled); no steps at rest
+    # (they stay in the record); no file line; the buttons name the write, then Edit and Skip.
+    order = [text.index(x) for x in ("Suggested task: Reply to Nora Vance", "↩ Nora Vance",
+                                     "Original email\nFrom: Nora", "I would reply\n")]
+    assert order == sorted(order) and "📎" not in text and "What I would do" not in text
     assert [b["text"] for b in markup[0]] == ["Draft", "Edit", "Skip"]
     assert askcard.card_problems(rest, markup) == []
 

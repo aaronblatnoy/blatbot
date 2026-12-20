@@ -113,7 +113,7 @@ async def test_an_item_that_is_a_task_is_offered_at_once(tmp_path, monkeypatch):
     assert "decide, ONCE" in system and "Lease renewal terms" in prompt
     target, text, mode, meta = channel.sent[0]
     assert (target, mode) == (TG, "telegram")
-    assert telegram.visible(text).split("\n")[0] == REPLY["title"]
+    assert telegram.visible(text).split("\n")[0] == "Suggested task: " + REPLY["title"]
     sid = out['sent'][0]
     # A card about an email: its write, Edit, Skip; everything is on it, so no More (gate/cardspec.py).
     assert _buttons(meta) == [("Draft", f"ask:{sid}:yes"), ("Edit", f"ask:{sid}:edit"), ("Skip", f"ask:{sid}:no")]
@@ -145,11 +145,12 @@ async def test_items_that_arrive_together_are_one_card_with_a_yes_for_each(tmp_p
     assert len(channel.sent) == 1                               # one card, not two
     target, text, mode, meta = channel.sent[0]
     lines = [line for line in telegram.visible(text).split("\n") if line.strip()]
-    assert lines[0] == f"{REPLY['title']} · {PREP['title']}"
-    # The source line, then each offer's title over its numbered plan.
-    assert lines[1].startswith("↩ ")
-    assert lines[2] == REPLY["title"] and lines[3] == f"1. {plan_for(REPLY)[0]}"
-    assert PREP["title"] in lines and f"1. {plan_for(PREP)[0]}" in lines
+    # Each offer a suggested task of its own (gate/cardspec.py offers_card): its header, its source line; the plans
+    # are behind More.
+    assert lines[0] == f"Suggested task: {REPLY['title']}" and lines[1].startswith("↩ ")
+    assert f"Suggested task: {PREP['title']}" in lines
+    assert f"1. {plan_for(REPLY)[0]}" not in lines
+    assert f"1. {plan_for(PREP)[0]}" in telegram.visible(meta.get("card_more") or "")
     labels = [label for label, _ in _buttons(meta)]
     assert labels[-2:] == ["Skip", "More"] and len(labels) == 4
     assert labels[0].startswith("Draft: ") and labels[1].startswith("Save: ")      # each offer's own soft write

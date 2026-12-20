@@ -4194,6 +4194,11 @@ class GateSessionManager:
         # Knobs read the database from here on, so a change in the console takes effect on
         # the next turn rather than the next restart.
         _settings.bind(self.store)
+        # Every tool's class (read, write, hard write) and its permission are read from this database's tool table.
+        from . import toolclass as _toolclass, toolseed as _toolseed
+        _toolclass.bind(self.store)
+        # A first start (a new instance, a replay's restored copy) seeds an empty table before anything is decided.
+        _toolseed.seed_if_empty(self.store, where="gate start")
         # Everything this sends is kept in the brain, with its files, after it is sent (gate/sentbrain.py).
         from . import sentbrain
         sentbrain.install(self.store)

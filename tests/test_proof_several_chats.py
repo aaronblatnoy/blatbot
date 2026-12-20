@@ -167,7 +167,7 @@ def test_a_tap_from_someone_not_allowed_changes_nothing_and_ships_nothing(chats,
     send(chats, to=[TEAM_NAME])
     before = len(chats.sent)
     assert tap(chats, "Approve", chat=TEAM, user=STRANGER) == "refused"
-    assert answered() == "Only the owner or people with the role builder can approve this."
+    assert answered() == "Only the owner or people with the role builder can press Merge or Don't merge on this."
     item = item_of(chats)
     assert item["status"] == "open" and item.get("reviews") == []
     assert queued == [] and len(chats.sent) == before and edits(chats) == []
@@ -179,8 +179,8 @@ def test_a_role_member_approves_in_the_group_and_every_posting_shows_who(chats, 
     item = item_of(chats)
     assert item["status"] == "approved" and item["closed_by"]["name"] == "Robin Vale"
     shown = {chat: (text.splitlines()[-1], buttons) for chat, text, buttons in edits(chats)}
-    assert shown[OWNER] == (f"Approved by Robin Vale in {TEAM_NAME}", [])
-    assert shown[TEAM] == ("Approved by Robin Vale", [])
+    assert shown[OWNER] == (f"Merge, chosen by Robin Vale in {TEAM_NAME}", [])
+    assert shown[TEAM] == ("Merge, chosen by Robin Vale", [])
     # The tap is a review with its origin, on its way into the event inbox, labelled as someone else's.
     review = item["reviews"][0]
     assert review["verdict"] == "approve" and review["tap"]["chat"] == TEAM and review["tap"]["tg_id"] == REVIEWER
@@ -196,7 +196,7 @@ def test_his_own_tap_in_a_group_posting_works(chats, queued):
     item = item_of(chats)
     assert item["status"] == "approved" and item["closed_by"]["owner"] is True
     shown = {chat: text.splitlines()[-1] for chat, text, _b in edits(chats)}
-    assert shown[OWNER] == f"Approved by {instance.OWNER_FIRST} in {TEAM_NAME}"
+    assert shown[OWNER] == f"Merge, chosen by {instance.OWNER_FIRST} in {TEAM_NAME}"
     assert item["reviews"][0]["payload"]["review"]["by_owner"] is True
 
 
@@ -205,7 +205,7 @@ def test_a_second_tap_after_closure_is_answered_and_changes_nothing(chats, queue
     assert tap(chats, "Disapprove", chat=OPEN, user=GUEST, name="Kit Marlow") == "disapproved"
     n_edits = len(edits(chats))
     assert tap(chats, "Approve", chat=TEAM, user=OWNER) == "already"
-    assert answered() == "Already disapproved by Kit Marlow."
+    assert answered() == "Already chosen by Kit Marlow: Don't merge."
     assert tap(chats, "Approve", chat=OWNER, user=OWNER, chat_type="private") == "already"
     item = item_of(chats)
     assert item["status"] == "disapproved" and len(edits(chats)) == n_edits and item["reviews"] == []
@@ -217,7 +217,7 @@ def test_anyone_in_a_members_chat_may_approve_and_gets_a_record(chats, queued):
     found = chats.m.store.resolve_handles([f"telegram:{GUEST}"])
     assert found["person"] == "Kit Marlow" and found["person_id"]
     assert {chat: text.splitlines()[-1] for chat, text, _b in edits(chats)}[OWNER] == \
-        f"Approved by Kit Marlow in {OPEN_NAME}"
+        f"Merge, chosen by Kit Marlow in {OPEN_NAME}"
 
 
 def test_a_tap_where_the_chat_was_turned_off_since_is_refused(chats, queued):
@@ -267,7 +267,7 @@ def test_his_own_review_still_reads_as_his(chats, queued):
 def test_a_disapprove_with_no_words_lapses_as_disapproved_by_that_person(chats, queued, monkeypatch):
     send(chats, to=[OPEN_NAME])
     assert tap(chats, "Disapprove", chat=OPEN, user=GUEST, name="Kit Marlow") == "disapproved"
-    assert {chat: text.splitlines()[-1] for chat, text, _b in edits(chats)}[OPEN] == "Disapproved by Kit Marlow"
+    assert {chat: text.splitlines()[-1] for chat, text, _b in edits(chats)}[OPEN] == "Don't merge, chosen by Kit Marlow"
     monkeypatch.setattr(proofreview, "ANSWER_WINDOW_S", -1)
     assert asyncio.run(proofreview.lapse(chats.m)) == 1
     review = item_of(chats)["reviews"][-1]

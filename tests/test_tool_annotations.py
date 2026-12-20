@@ -107,9 +107,13 @@ def test_a_sync_keeps_what_an_unreached_server_had(tmp_path, monkeypatch):
 # ---- a destructive hint always holds -------------------------------------------------------------
 
 def test_a_destructive_hint_holds_a_call_whose_name_reads_in_others_and_background_work(hints):
+    # Seeded as the permission hook decides today (gate/toolseed.py): a write only because of its server's mark,
+    # held in other people's and background work, run in his own request (in a group too) as before.
     hints["mcp__crm__list_people"] = DESTRUCTIVE
     v = callclass.classify("mcp__crm__list_people", {})
-    assert v.cls == HELD and v.kind == "marked"
+    assert v.cls == STEP and v.kind == "write" and not v.sure
+    from inkbox_claude.gate import toolclass
+    assert toolclass.class_of("mcp__crm__list_people").kind == "marked"
     assert decide("mcp__crm__list_people", {}, from_owner=False)[0] == "defer"
     assert decide("mcp__crm__list_people", {}, schedule_id=3)[0] == "defer"
     # The owner's own request in a group: marks still hold its changes (below), but never a read
@@ -148,7 +152,9 @@ def test_marks_apply_when_who_it_is_for_cannot_be_told(hints):
 
 
 def test_a_feed_never_runs_a_tool_marked_destructive(hints):
+    hints["mcp__crm__update_note"] = DESTRUCTIVE
     hints["mcp__crm__list_people"] = DESTRUCTIVE
+    assert decide("mcp__crm__update_note", {}, status={"feed_source": "mail"})[0] == "deny"
     assert decide("mcp__crm__list_people", {}, status={"feed_source": "mail"})[0] == "deny"
     assert decide("mcp__crm__list_more", {}, status={"feed_source": "mail"}) == ("allow", "", "")
 
@@ -161,7 +167,10 @@ def test_a_destructive_hint_keeps_the_names_own_held_kind(hints):
 
 def test_a_destructive_hint_is_never_released_by_a_read_only_hint(hints):
     hints["mcp__crm__people"] = {"destructiveHint": True, "readOnlyHint": True}
-    assert callclass.classify("mcp__crm__people", {}).cls == HELD
+    from inkbox_claude.gate import toolseed
+    assert toolseed.propose("mcp__crm__people")["cls"] != "read"           # never seeded as a read
+    assert callclass.classify("mcp__crm__people", {}).cls != READ
+    assert decide("mcp__crm__people", {}, from_owner=False)[0] == "defer"   # the mark holds it for others
 
 
 def test_without_hints_nothing_changes(hints):
@@ -174,7 +183,7 @@ def test_without_hints_nothing_changes(hints):
 def test_a_read_only_hint_makes_a_verbless_name_a_read(hints):
     hints["mcp__crm__people_overlap"] = READ_ONLY
     v = callclass.classify("mcp__crm__people_overlap", {})
-    assert v.cls == READ and v.kind == "hint"
+    assert v.cls == READ
     assert decide("mcp__crm__people_overlap", {}, from_owner=False)[0] == "allow"
 
 

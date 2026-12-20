@@ -151,6 +151,9 @@ if _ledgerfiles.registered():   # team instance: the ledger's files; otherwise e
     VIRTUAL_TOOLS[_ledgerfiles.SEARCH_TOOL] = {"description": _ledgerfiles.SEARCH_DESCRIPTION, "schema": _ledgerfiles.SEARCH_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.READ_TOOL] = {"description": _ledgerfiles.READ_DESCRIPTION, "schema": _ledgerfiles.READ_SCHEMA}
     VIRTUAL_TOOLS[_ledgerfiles.POST_TOOL] = {"description": _ledgerfiles.POST_DESCRIPTION, "schema": _ledgerfiles.POST_SCHEMA}
+from . import toolchat as _toolchat  # noqa: E402
+VIRTUAL_TOOLS[_toolchat.LOOKUP_TOOL] = {"description": _toolchat.LOOKUP_DESCRIPTION, "schema": _toolchat.LOOKUP_SCHEMA}
+VIRTUAL_TOOLS[_toolchat.CHANGE_TOOL] = {"description": _toolchat.CHANGE_DESCRIPTION, "schema": _toolchat.CHANGE_SCHEMA}
 VIRTUAL_TOOLS["mcp__host__connections_list"] = {"description": hosttools.CONNECTIONS_LIST_DESCRIPTION,
                                                 "schema": hosttools.CONNECTIONS_LIST_SCHEMA}
 VIRTUAL_TOOLS["mcp__host__connection_add"] = {"description": hosttools.CONNECTION_ADD_DESCRIPTION,
@@ -549,6 +552,13 @@ class ToolBox:
             return hosttools.skill_list(args, self._owner_asked())
         if name == "mcp__host__skill_read":
             return hosttools.skill_read(args, self._owner_asked())
+        if name in _toolchat.TOOLS:
+            # The owner only, in his own direct chat; a loosening only on the confirm path (perform sets _confirmed).
+            allowed = _toolchat.owner_direct(self._request, self._manager, self._owner_asked())
+            if name == _toolchat.LOOKUP_TOOL:
+                return await asyncio.to_thread(_toolchat.lookup, args, allowed=allowed)
+            return await asyncio.to_thread(_toolchat.apply, args, allowed=allowed,
+                                           approved=getattr(self, "_confirmed", False) is True)
         if name.startswith("mcp__host__admin_"):
             # Defense in depth: only ever actually runs for the verified commander,
             # whatever req.scopes said -- see ToolBox.__init__.
@@ -1808,18 +1818,26 @@ def _mentions(steps: List[Dict[str, Any]], args: Dict[str, Any]) -> List[str]:
 
 
 def _reads_only(name: str, args: Dict[str, Any]) -> bool:
-    """The call class code (callclass.py) shows the call only reads ("list_deployments": "deploy" inside a noun).
-    A read never waits for the owner's yes (2026-12-15), so this engine does not hold it either."""
+    """The tool table (gate/toolclass.py) says the call only reads. A read never waits for the owner's yes
+    (2026-12-15), so this engine does not hold it either."""
     try:
-        from . import callclass
-        return callclass.classify(name, args or {}, hints={}).read
+        from . import toolclass
+        return toolclass.class_of(name, args or {}).read
     except Exception:  # noqa: BLE001 - unsure: held as before
         return False
 
 
 def is_destructive(name: str, args: Dict[str, Any]) -> bool:
-    """A write the owner must confirm first: deleting, removing, cancelling, replacing.
-    Also manage_event/update with a delete-like action argument."""
+    """A hard write the owner must confirm first that is not a message to someone: what the tool table says
+    (gate/toolclass.py), never the tool's name. A tool the table does not hold is one."""
+    from . import toolclass
+    c = toolclass.class_of(name, args or {})
+    return c.hard and not c.send
+
+
+def guess_destructive(name: str, args: Dict[str, Any]) -> bool:
+    """Seeding only (gate/toolseed.py): today's name guess at a write the owner must confirm first: deleting,
+    removing, cancelling, replacing. Also manage_event/update with a delete-like action argument."""
     short = name.split("__")[-1]
     if short == "mac_files_write":
         # Nothing it does is lost: delete moves to the Trash, a write over a file moves the old one there
@@ -1895,7 +1913,15 @@ _PROOF_TOOL = "mcp__host__send_proof"       # the same name as gate/proof.py TOO
 
 
 def is_outbound_message(name: str, args: Dict[str, Any]) -> bool:
-    """Does this tool put words in front of another person? Mail, texts, chat messages,
+    """Does this call put words in front of another person? The tool table says so (gate/toolclass.py): a hard
+    write whose kind is "reach". Who the recipients are is not judged here (an owner-only rule needs the owner's
+    handles: callclass.classify with owner_only)."""
+    from . import toolclass
+    return toolclass.is_send(name, args or {})
+
+
+def guess_outbound_message(name: str, args: Dict[str, Any]) -> bool:
+    """Seeding only (gate/toolseed.py). Does this tool put words in front of another person? Mail, texts, chat messages,
     anything posted somewhere others read. Drafting is not sending; neither is reading.
 
     This is the one class of act that cannot be taken back once it happens, and the
@@ -1970,8 +1996,14 @@ def recipients_of(args: Dict[str, Any]) -> List[str]:
 
 
 def is_write_tool(name: str) -> bool:
-    """Whether a tool changes the world. A successful write must never be
-    retried by the Claude fallback (double email, duplicate event)."""
+    """Whether a tool can change the world (the tool table says some call of it is not a read). A successful write must
+    never be retried by the Claude fallback (double email, duplicate event)."""
+    from . import toolclass
+    return toolclass.can_change(name)
+
+
+def guess_write_tool(name: str) -> bool:
+    """Seeding only (gate/toolseed.py): today's name guess at whether a tool changes the world."""
     return bool(_WRITE_RE.search(name.split("__")[-1]))
 
 

@@ -184,8 +184,10 @@ def test_a_tool_marked_destructive_is_held_in_a_goals_step(monkeypatch):
     tool = 'mcp__example-notes__archive_page'
     monkeypatch.setattr(scopes, 'TOOL_HINTS', {tool: {'destructiveHint': True}})
     r = _goal_req({'origin': 'goal'})
-    verdict = permhook.classify(tool, {'page': 'x'}, hints=permhook.hints_for(r, _Manager(), True))
-    assert verdict.cls == callclass.HELD and verdict.kind == 'marked'
+    # The table says it is a write; its server's mark holds a write in a goal's step (background work).
+    verdict = permhook.classify(tool, {'page': 'x'})
+    assert verdict.cls == callclass.STEP
+    assert permhook.marked_destructive(tool) and permhook.marks_apply(r, _Manager(), True)
 
 
 def test_his_question_and_proposal_come_from_the_goal(ev):

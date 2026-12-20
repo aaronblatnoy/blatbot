@@ -1419,6 +1419,23 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
                                        f"request {getattr(request, 'id', '')}".strip())
         return {"content": [{"type": "text", "text": text}]}
 
+    from . import toolchat as _toolchat
+    _table_owner = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+
+    @tool("tool_class_lookup", _toolchat.LOOKUP_DESCRIPTION, _toolchat.LOOKUP_SCHEMA)
+    async def _tool_class_lookup(args: Dict[str, Any]) -> Dict[str, Any]:
+        allowed = _toolchat.owner_direct(request, manager, _table_owner)
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(
+            _toolchat.lookup, args or {}, allowed=allowed)}]}
+
+    @tool("tool_class_change", _toolchat.CHANGE_DESCRIPTION, _toolchat.CHANGE_SCHEMA)
+    async def _tool_class_change(args: Dict[str, Any]) -> Dict[str, Any]:
+        # A loosening runs only as the held call his press approved (the permission hook holds it); checked again here.
+        allowed = _toolchat.owner_direct(request, manager, _table_owner)
+        approved = request is not None and _toolchat.approved_call(request, args or {})
+        return {"content": [{"type": "text", "text": await asyncio.to_thread(
+            _toolchat.apply, args or {}, allowed=allowed, approved=approved)}]}
+
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
              _cancel_followup, _wait_for, _request_access,
@@ -1429,7 +1446,8 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _telegram_set_group_photo, _telegram_delete_own_messages,
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
-             _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access]
+             _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access,
+             _tool_class_lookup, _tool_class_change]
     from . import coderead
 
     def _code_tool(name: str) -> Any:

@@ -78,7 +78,8 @@ def prepared_of(m, rid):
 
 
 def will_do(text):
-    return visible(text).split(cardspec.WILL_DO + "\n", 1)[1].split(cardspec.DRAFT + "\n", 1)[0]
+    """The lines of the card's writes that are not the reply (the main one first: the header names it)."""
+    return "\n".join(ln for _h, lines, reply in cardspec.blocks_of(text) if not reply for ln in lines)
 
 
 def run_call(m, req, tool, args):
@@ -176,7 +177,7 @@ def test_from_an_unconfirmed_sender_nothing_outside_is_held_and_the_card_says_wh
     shown = visible(text)
     assert ("One more change was not prepared (the sender could not be confirmed): Update a member on the Lakeside "
             "website admin") in shown
-    assert mailwork.SENDER_UNKNOWN in shown.split("\n")
+    assert "Note: " + mailwork.SENDER_UNKNOWN in shown.split("\n")
     assert cardspec.validate("email ready", text, markup, [], unconfirmed=True) == []
     m.caller.perform.assert_not_awaited()
 
@@ -230,10 +231,10 @@ def test_an_unconfirmed_senders_card_that_requests_a_write_must_say_so(m):
     req = finish(m, req)
     text, markup = card(m, req)
     assert cardspec.validate("email ready", text, markup, [], unconfirmed=True) == []
-    cut = text.replace(mailwork.SENDER_UNKNOWN, "")
+    cut = text.replace("Note: " + mailwork.SENDER_UNKNOWN, "")
     assert any("unconfirmed" in p for p in cardspec.validate("email ready", cut, markup, [], unconfirmed=True))
     sent, _buttons, _files = cardspec.checked(m, m.store.get_request(req.id), cut, markup, [])
-    assert mailwork.SENDER_UNKNOWN in visible(sent).split("\n")
+    assert "Note: " + mailwork.SENDER_UNKNOWN in visible(sent).split("\n")
 
 
 def test_a_confirmed_senders_card_has_no_such_line(m):
@@ -374,9 +375,17 @@ def test_the_owners_own_email_may_get_a_connection_but_nothing_passes_without_hi
         run = ask_and_continue(m, req, scope)
         writes = [t for t in scopes_mod.SCOPES[scope]["tools"] if blockedwrites.hard_write(t, {})]
         assert writes
+        from inkbox_claude.gate import toolclass
+        args = {"to": "+15550100999", "body": "anything", "action": "enable"}
         for tool in writes:
-            got = run_call(m, run, tool, {"to": "+15550100999", "body": "anything", "action": "enable"})
-            assert got[0] != "allow", (scope, tool, got)
+            got = run_call(m, run, tool, args)
+            c = toolclass.class_of(tool, args)
+            if c.write and c.sure:
+                # A write the table is sure stays in his own workspace (a draft, a table's rows): a suggested
+                # work-first run makes it (gate/toolclass.py). Nothing else passes without his press.
+                assert got[0] == "allow", (scope, tool, got)
+            else:
+                assert got[0] != "allow", (scope, tool, got)
         m.caller.perform.assert_not_awaited()
 
 

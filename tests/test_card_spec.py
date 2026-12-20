@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from inkbox_claude import telegram, tgformat
-from inkbox_claude.gate import (arrive, askcard, cardspec, emailcard, originals, prepare, readycard, replydraft,
+from inkbox_claude.gate import (arrive, askcard, cardrules, cardspec, emailcard, originals, prepare, readycard, replydraft,
                                 settings, suggestions as sg)
 from inkbox_claude.gate import scopes as scopes_mod
 from tests.arrive_shape import Model, answer, decision
@@ -195,10 +195,15 @@ def test_the_incident_card_carries_the_works_write_send_draft_edit_skip(held_rep
     assert labels(markup) == [WORK_LABEL, "Send", "Draft", "Edit", "Skip"]
     assert markup[0][0]["callback_data"] == f"ask:{child.id}:yes"
     lines = shown.split("\n")
-    assert lines[0] == READY["header"] and lines[2] == "↩ Riley Park · email · 5:21 PM"
-    o, d = lines.index(cardspec.ORIGINAL), lines.index(cardspec.DRAFT)
+    assert lines[0].startswith("Suggested task: ") and not cardrules.header_problem(lines[0])
+    assert lines[2] == "↩ Riley Park · email · 5:21 PM"
+    # The header names the work: its write is the main block, under its own phrase; the reply follows under
+    # "I would also", whole and labelled.
+    blocks = cardspec.blocks_of(text)
+    assert [(h, r) for h, _l, r in blocks] == [("I would change", False), (cardspec.WILL_DO, True)]
+    o, d = lines.index(cardspec.ORIGINAL), cardspec._response_heading(lines)
     assert o < d and lines[o + 1].startswith("From: Riley Park") and lines[d + 1] == f"From: {ACCOUNT}"
-    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.DRAFT}{B1}" in text
+    assert f"{B0}{cardspec.ORIGINAL}{B1}" in text and f"{B0}{cardspec.WILL_DO}{B1}" in text
     assert "Sent:" not in shown and "📎" not in shown and no_quotes(text)
     assert cardspec.validate("email ready", text, markup, readycard.attachments(req, manager=m)) == []
     assert readycard.attachments(req, manager=m) == []
@@ -307,7 +312,7 @@ def test_the_works_button_does_the_work_and_the_reply_keeps_its_buttons(held_rep
 def test_after_send_the_response_is_labelled_reply_sent():
     text, _ = cardspec.email_card(spec_data())
     after = cardspec.settled(text, "sent", "Sent to Riley Park.")
-    assert f"{B0}{cardspec.SENT}{B1}" in after and cardspec.DRAFT not in telegram.visible(after)
+    assert f"{B0}{cardspec.SENT}{B1}" in after and cardspec.REPLY_HEADING not in telegram.visible(after)
     assert cardspec.validate("email settled", after, None, []) == []
     saved = cardspec.settled(text, cardspec.outcome_of("In your drafts. Not sent."), "In your drafts. Not sent.")
     assert cardspec.SAVED in telegram.visible(saved)
@@ -321,6 +326,7 @@ def spec_data(**kw):
     orig = originals.email_of(ROW)
     resp = replydraft.as_message(RESPONSE, frm=ACCOUNT)
     data = {"kind": "email ready", "rid": 7, "header": READY["header"], "source": READY["source"],
+            "actions": ["Change Riley Park's title on the club site"],          # the header names the work
             "original": orig, "link": "", "response": resp, "steps": READY["plan"], "notes": [],
             "will_do": [["Change Riley Park's title on the club site",
                          cardspec.change_line("Riley Park's title on the club site", "Captain", "Commodore")]],
@@ -344,10 +350,19 @@ def _drop_line(text, line):
     return "\n".join(x for x in text.split("\n") if x != line)
 
 
+REPLY_AT = _b(cardspec.WILL_DO) + "\n" + _b("From:")        # the reply, under "I would also" (the work is main)
+MAIN_AT = _b("I would change")
+
+
 def _swap_blocks(text):
     o = text.index(_b(cardspec.ORIGINAL))
-    d = text.index(_b(cardspec.DRAFT))
+    d = text.index(MAIN_AT)
     return text[:o] + text[d:].rstrip() + "\n\n" + text[o:d].rstrip()
+
+
+def _reply_first(text):
+    w, r = text.index(MAIN_AT), text.index(REPLY_AT)
+    return text[:w] + text[r:].rstrip() + "\n\n" + text[w:r].rstrip()
 
 
 def _btn(markup, drop=(), add=(), order=None):
@@ -361,15 +376,15 @@ BROKEN = [
     ("no Original email label", lambda t, m, f: (_drop_line(t, _b(cardspec.ORIGINAL)), m, f), "no 'Original email' label"),
     ("misspelt label", lambda t, m, f: (t.replace(_b(cardspec.ORIGINAL), _b("Original Email")), m, f),
      "no 'Original email' label"),
-    ("no Draft reply label", lambda t, m, f: (t.replace(_b(cardspec.DRAFT), _b("Draft")), m, f),
-     "no 'Draft reply' label"),
+    ("no Draft reply label", lambda t, m, f: (t.replace(REPLY_AT, _b("Draft") + "\n" + _b("From:")), m, f),
+     "no 'I would reply' label"),
     ("sections out of order", lambda t, m, f: (_swap_blocks(t), m, f), "sections out of order"),
     ("header lines split", lambda t, m, f: (t.replace("\n" + _b("To:"), "\n\n" + _b("To:"), 1), m, f),
      "header lines not consecutive"),
     ("Sent used", lambda t, m, f: (t.replace(_b("Date:"), _b("Sent:"), 1), m, f), "'Sent' used"),
     ("an unknown header", lambda t, m, f: (t.replace(_b("Date:"), _b("Reply-To:"), 1), m, f), "an unknown header line"),
     ("no To on the draft", lambda t, m, f: (_drop_line(t, f"{_b('To:')} Riley Park <riley@example.net>"), m, f),
-     "no 'To' line in the 'Draft reply' block"),
+     "no 'To' line in the 'I would also' block"),
     ("a quoted block", lambda t, m, f: (t.replace("Thanks for the note.", telegram.QUOTE_START + "Thanks for the note."
                                                   + telegram.QUOTE_END), m, f), "a quoted block"),
     ("a clip line", lambda t, m, f: (t + "\n\n📎 Draft reply", m, f), "a 📎 line"),
@@ -380,10 +395,20 @@ BROKEN = [
      "more than one message long"),
     ("an identifier", lambda t, m, f: (t.replace("Thanks for the note.", "Ref 3f2b9c1e-7a44-4c1b-9d2e-55aa0c1b2d3e."),
                                        m, f), "an identifier"),
-    ("header not bold", lambda t, m, f: (t.replace(B0 + READY["header"] + B1, READY["header"], 1), m, f),
+    ("header not bold", lambda t, m, f: (t.replace(B0, "", 1).replace(B1, "", 1), m, f),
      "header not bold"),
-    ("label not bold", lambda t, m, f: (t.replace(_b(cardspec.DRAFT), cardspec.DRAFT), m, f),
-     "the 'Draft reply' label not bold"),
+    ("label not bold", lambda t, m, f: (t.replace(REPLY_AT, cardspec.WILL_DO + "\n" + _b("From:")), m, f),
+     "the 'I would also' label not bold"),
+    ("the main write not first", lambda t, m, f: (_reply_first(t), m, f),
+     "the first work block is 'I would also'"),
+    ("the header of an older card", lambda t, m, f: (t.replace(B0 + "Suggested task: ", B0, 1), m, f),
+     "the header is not 'Suggested task: ' and the action"),
+    ("steps on the card at rest", lambda t, m, f: (t.replace("\n\n" + _b(cardspec.WILL_DO), "\n\n" + _b(
+        cardspec.WHAT_I_DID) + "\n1. Read Riley Park's email\n\n" + _b(cardspec.WILL_DO), 1), m, f),
+     "a steps section ('What I did') on the card at rest"),
+    ("the reply's words with no label", lambda t, m, f: (t.replace(_b("Message:") + "\nHi Riley", "Hi Riley", 1), m, f),
+     "has no label ('Message:')"),
+    ("a note with no label", lambda t, m, f: (t + "\n\n" + replydraft.NOT_CHECKED, m, f), "a note with no 'Note:' label"),
     ("header name not bold", lambda t, m, f: (t.replace(_b("Subject:") + " Club", "Subject: Club"), m, f),
      "the 'Subject' header not bold"),
     ("no source line", lambda t, m, f: (_drop_line(t, ownertext_trigger() + telegram.ITALIC[0] + "↩ " + READY["source"]
@@ -428,8 +453,12 @@ def test_every_card_kind_is_registered_with_the_rules_every_card_keeps():
         names = [s["name"] for s in cardspec.SPECS[kind]["sections"]]
         assert names[:7] == ["header", "source", "original", "steps", "done", "will_do", "response"]
         labels_ = [s.get("label") for s in cardspec.SPECS[kind]["sections"] if s.get("label")]
-        steps = cardspec.WHAT_I_WOULD_DO if kind == "email offer" else cardspec.WHAT_I_DID
-        assert labels_[:5] == [cardspec.ORIGINAL, steps, cardspec.DONE, cardspec.WILL_DO, cardspec.DRAFT]
+        assert labels_[:5] == [cardspec.ORIGINAL, cardspec.WHAT_I_DID, cardspec.DONE, cardspec.WILL_DO,
+                               cardspec.REPLY_HEADING]
+        steps = next(s for s in cardspec.SPECS[kind]["sections"] if s["name"] == "steps")
+        # A suggested task's steps are never on its card at rest (they stay in its record).
+        assert steps["required"] is (kind in ("email own", "email own result", "email result"))
+    assert cardspec.WILL_DO == "I would also" and cardspec.REPLY_HEADING == "I would reply"
     assert cardspec.validate("held", "", [], []) == ["no header", "no button"]
     assert cardspec.validate("held", telegram.QUOTE_START + "x" + telegram.QUOTE_END, [[{"text": "Run"}]], []) == \
         ["a quoted block"]
@@ -461,7 +490,7 @@ def test_the_send_path_refuses_a_hand_made_card_and_sends_the_rebuilt_one(held_r
     assert kept == []
     assert labels(markup) == ["Send", "Draft", "Edit", "Skip"]
     assert cardspec.validate("email ready", text, markup, kept) == [] and no_quotes(text)
-    assert cardspec.ORIGINAL in telegram.visible(text) and cardspec.DRAFT in telegram.visible(text)
+    assert cardspec.ORIGINAL in telegram.visible(text) and cardspec.REPLY_HEADING in telegram.visible(text)
     assert any("broke its rules" in r.message for r in caplog.records)
 
 
@@ -625,16 +654,16 @@ def test_no_function_other_than_the_builder_produces_an_email_card():
         assert not hasattr(askcard, name), name
     offenders = []
     for path in sorted(GATE.rglob("*.py")):
-        if path.name in ("cardspec.py", "emailcard.py"):
+        if path.name in ("cardspec.py", "emailcard.py", "writekinds.py"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in LAYOUT \
                     and isinstance(node.func.value, ast.Name) and node.func.value.id == "emailcard":
                 offenders.append(f"{path.name}:{node.lineno} emailcard.{node.func.attr}")
-            if isinstance(node, ast.Constant) and node.value in (cardspec.ORIGINAL, cardspec.DRAFT, cardspec.SENT,
+            if isinstance(node, ast.Constant) and node.value in (cardspec.ORIGINAL, cardspec.REPLY_HEADING, cardspec.SENT,
                                                                  cardspec.SAVED):
                 offenders.append(f"{path.name}:{node.lineno} {node.value!r}")
-    # One label elsewhere is not a card about an email: an iMessage brief's own button that starts a reply.
-    # And the console's name for the kind of result a saved draft is ("Draft saved", gate/results.py).
-    assert offenders == ["imsgbrief.py:256 'Draft reply'", "results.py:71 'Draft saved'"], offenders
+    # One label elsewhere is not a card about an email: the console's name for the kind of result a saved draft is
+    # ("Draft saved", gate/results.py). The heading of a reply he would send is the write table's (writekinds.WOULD).
+    assert offenders == ["results.py:71 'Draft saved'"], offenders
