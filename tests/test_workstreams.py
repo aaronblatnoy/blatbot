@@ -166,7 +166,7 @@ def test_console_thread_started_from_console_keeps_only_sessions_first_asked_the
 
     typed = store.create_task("Book Lakeside coffee chat with Dana")
     ask(typed["id"], "console")
-    store.task_event(typed["id"], "inbound", "Typed in the console", chat_id="owner")
+    store.task_event(typed["id"], "inbound", "Typed in the console", chat_id="owner", mode="console")
     elsewhere = store.create_task("Lakeside coffee chat follow up")
     ask(elsewhere["id"], "telegram")
     store.task_event(elsewhere["id"], "inbound", "Asked on Telegram", chat_id="tg:1")
