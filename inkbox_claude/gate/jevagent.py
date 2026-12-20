@@ -170,6 +170,8 @@ if _ccsessions.enabled():   # per instance: registered only where CLAUDE_SESSION
                                                    "schema": hosttools.CLAUDE_SESSIONS_SCHEMA}
     VIRTUAL_TOOLS["mcp__host__claude_session_send"] = {"description": hosttools.CLAUDE_SESSION_SEND_DESCRIPTION,
                                                        "schema": hosttools.CLAUDE_SESSION_SEND_SCHEMA}
+    from . import reviewsend as _reviewsend
+    VIRTUAL_TOOLS[_reviewsend.TOOL] = {"description": _reviewsend.DESCRIPTION, "schema": _reviewsend.SCHEMA}
 if hosttools.mac_files_enabled():   # per instance (same switch)
     VIRTUAL_TOOLS["mcp__host__mac_files"] = {"description": hosttools.MAC_FILES_DESCRIPTION,
                                              "schema": hosttools.MAC_FILES_SCHEMA}
@@ -487,6 +489,9 @@ class ToolBox:
             return await hosttools.claude_sessions(args, self._is_commander)
         if name == "mcp__host__claude_session_send":
             return await hosttools.claude_session_send(args, self._owner_asked())
+        if name == "mcp__host__session_review_send":
+            from . import reviewsend
+            return await reviewsend.run_tool(args, self._manager, self._request, self._owner_asked())
         if name == "mcp__host__mac_files":
             return await hosttools.mac_files(args, self._is_commander)
         if name == hosttools.MAC_FILES_WRITE_TOOL:

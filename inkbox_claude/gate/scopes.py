@@ -619,6 +619,10 @@ TOOL_PURPOSE.update(_toolchat.PURPOSE)
 from . import tgdelete as _tgdelete  # noqa: E402
 TOOL_PURPOSE[_tgdelete.TOOL] = _tgdelete.PURPOSE
 
+# A review of a proof, sent as a message into the session that sent the proof (gate/reviewsend.py).
+from . import reviewsend as _reviewsend  # noqa: E402
+TOOL_PURPOSE[_reviewsend.TOOL] = _reviewsend.PURPOSE
+
 # A file the course site downloaded is read with the bot's own reader (gate/coursefiles.py).
 from . import coursefiles as _coursefiles  # noqa: E402
 TOOL_PURPOSE[_coursefiles.TOOL] = (

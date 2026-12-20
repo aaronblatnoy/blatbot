@@ -1248,6 +1248,7 @@ scopes:
     owner_only: true
     tools:
     - mcp__host__claude_session_send
+    - mcp__host__session_review_send
   mac_work_change:
     description: 'change something Robin made with Claude on his Mac (a deck, document, sheet or PDF) from his words
       alone: find the file among what his Claude sessions made or changed lately, pass his words to the session that

@@ -10082,7 +10082,8 @@ class GateSessionManager:
             row = self.store.get_followup(int(meta["followup_id"]))
             if row is None:
                 raise ValueError("follow-up is missing")
-            return await self._run_followup(row, raise_errors=True)
+            # A proof review's event carries what it is for (pass this review to this session) for its runner.
+            return await self._run_followup(row, raise_errors=True, event=meta)
         elif meta.get("goal_id"):
             from . import goalwork          # a step of a goal, on the normal path
             await goalwork.run_event(self, meta, raise_errors=True)
@@ -10120,6 +10121,8 @@ class GateSessionManager:
                                 asyncio.create_task(self._run_followup(row))
             except Exception as exc:
                 logger.warning("[gate] follow-up loop failed: %s", exc)
+            from . import reviewsend        # a review the relay could not send yet: its next try, when due
+            await reviewsend.retry_due(self)
 
     # -- the gate's own follow-ups ------------------------------------------------
     def _auto_followups_on(self) -> bool:
@@ -10263,11 +10266,12 @@ class GateSessionManager:
                    f"{wording.plain_title(self.store, req)}. Ask me again and I will start it over.")
         await self._deliver_followup_text(row, req, message, kind="proactive")
 
-    async def _run_followup(self, row: Dict[str, Any], *, raise_errors: bool = False) -> Optional[str]:
+    async def _run_followup(self, row: Dict[str, Any], *, raise_errors: bool = False,
+                            event: Optional[Dict[str, Any]] = None) -> Optional[str]:
         from .hosttools import followup_time
         if row.get("kind") == "proof":
             from . import proofreview       # a review of a proof: Approve, Disapprove or Comment
-            return await proofreview.run_review(self, row, raise_errors=raise_errors)
+            return await proofreview.run_review(self, row, raise_errors=raise_errors, event=event)
         if row.get("kind") == "goal":
             from . import goalwork          # a goal's timer: a reply's expected time or a set time
             await goalwork.timer_fired(self, row)

@@ -1090,7 +1090,7 @@ class Executor:
                     f"Held: this email to {who} goes out only when {_OWNER_FIRST} presses Send on its card. Do not "
                     "try another tool or another route to send it. Put the whole email in your final status, exactly "
                     "as you would send it: every recipient, every cc, the subject, and the full text, then stop."))
-            if tool_name == "mcp__host__claude_session_send" and not owner_asked:
+            if tool_name in ("mcp__host__claude_session_send", "mcp__host__session_review_send") and not owner_asked:
                 denied_steps.append({"tool": tool_name, "args": dict(input_data or {}), "ok": False, "denied": "commander_only"})
                 return PermissionResultDeny(message=f"Only {_OWNER_FIRST}, as the verified commander, can pass messages into his Claude Code sessions.")
             if tool_name in hosttools.CONNECTION_TOOLS and not owner_asked:

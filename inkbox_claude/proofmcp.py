@@ -28,9 +28,12 @@ What the server does with them, on the machine the session runs on:
      input: the captions, `shows`, the action, `fixes` and the sender. The ssh command line holds no text a session
      wrote;
   4. one ssh with fixed words that removes the folder (the gateway keeps its own copies).
-The sender is attached here, not typed: the session's own id and name from Claude Code's own record of its sessions
-(~/.claude/sessions/<pid>.json of the process that started this server, or CLAUDE_CODE_SESSION_ID) and the machine's
-name, so his review comes back to the session that sent it.
+The sender is attached here, not typed: how to reach the session (its reach): the session's own id, its name and the
+folder it runs in from Claude Code's own record of its sessions (~/.claude/sessions/<pid>.json of the process that
+started this server, or CLAUDE_CODE_SESSION_ID), the machine's name, and the agent inside it when Claude Code names
+the subagent that called the tool. His review is sent back into that session by that reach (gate/reviewsend.py); a
+session that cannot say who it is sends nothing. Its messaging socket is never attached: it changes when the session
+restarts, so the gateway looks it up from the session id at delivery time.
 
 Standard library only; it runs as a plain script (`python proofmcp.py`, or `python -m inkbox_claude.proofmcp`).
 
@@ -62,6 +65,9 @@ TOOL = "proof_send"
 MAX_PICTURES = 40
 SHOWS_MIN = 25                      # the same floor send.sh has: say what it shows and the work it answers
 SESSION_NAME_MAX = 80
+CWD_MAX = 400
+_AGENT_KEYS = ("agentId", "agent_id", "agent", "subagentId", "subagent_id")
+_call_meta: Dict[str, Any] = {}     # the `_meta` of the tools/call being answered (who inside the session called it)
 FIELD_MAX = 20000
 
 def old_way(host: str) -> str:
@@ -203,7 +209,21 @@ def identify_session(start_pid: Optional[int] = None) -> Dict[str, str]:
     name = " ".join(str((rec or {}).get("name") or "").split())[:SESSION_NAME_MAX]
     if name:
         out["session"] = name
+    cwd = str((rec or {}).get("cwd") or "").strip()
+    if cwd and len(cwd) <= CWD_MAX:
+        out["cwd"] = cwd                # the folder it runs in, from the session's own record
     return out
+
+
+def calling_agent(meta: Any) -> str:
+    """The subagent that called the tool, when Claude Code names it in the call's `_meta` ("" otherwise)."""
+    if not isinstance(meta, dict):
+        return ""
+    for key, val in meta.items():
+        leaf = str(key).rsplit("/", 1)[-1]
+        if leaf in _AGENT_KEYS and isinstance(val, str) and val.strip():
+            return " ".join(val.split())[:SESSION_NAME_MAX]
+    return ""
 
 
 # --- the fields ------------------------------------------------------------------------------------------------
@@ -491,7 +511,10 @@ def proof_send(args: Any) -> Tuple[str, bool]:
     try:
         fields = read_fields(args)
         sender = identify_session()
-        if not sender.get("session_id"):
+        agent = calling_agent(_call_meta)
+        if agent and sender.get("session_id"):
+            sender["agent"] = agent
+        if not sender.get("session_id") or not sender.get("host"):
             raise ToolError("this session could not be identified (no record of it in Claude Code's session "
                             "folder, no CLAUDE_CODE_SESSION_ID), so his review could not come back to it; nothing "
                             "was sent")
@@ -533,7 +556,12 @@ def handle(message: Any, call: Optional[Callable[[Any], Tuple[str, bool]]] = Non
     if method == "tools/call":
         if not isinstance(params, dict) or params.get("name") != TOOL:
             return _error(msg_id, -32602, f"unknown tool: {params.get('name') if isinstance(params, dict) else ''}")
-        text, is_error = call(params.get("arguments") or {})
+        _call_meta.clear()
+        _call_meta.update(params.get("_meta") if isinstance(params.get("_meta"), dict) else {})
+        try:
+            text, is_error = call(params.get("arguments") or {})
+        finally:
+            _call_meta.clear()
         return _result(msg_id, {"content": [{"type": "text", "text": text}], "isError": is_error})
     return _error(msg_id, -32601, f"method not found: {method}")
 

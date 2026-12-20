@@ -166,6 +166,11 @@ def _own_today(tool: str, args: Dict[str, Any], owner_only: Optional[Callable[[L
         return HARD, "delete", f"{short} deletes its own messages", True
     if tool in (tgphoto.TOOL,):
         return HARD, "reach", f"{short} changes what every member of a group sees", True
+    from . import reviewsend
+    if tool == reviewsend.TOOL:
+        # His review, or his own words, into his own Claude Code session: his tap or his request is the consent, so
+        # it runs without asking in his own request and on the event path (gate/reviewsend.py).
+        return WRITE, "own", f"{short} passes his review into his own Claude Code session", True
     if tool in hosttools.OWN_BOOKKEEPING_TOOLS:
         return WRITE, "own", f"{short} is its own bookkeeping", True
     if tool in hosttools.OWN_CHANGES_ASKED_WITH_SENDS:

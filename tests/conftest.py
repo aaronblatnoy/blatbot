@@ -265,6 +265,18 @@ def _memory_origin_bridge():
 _memory_origin_bridge()
 
 
+@_pytest.fixture(autouse=True)
+def _no_real_session_relay(monkeypatch):
+    """No test ever passes a message into a real Claude Code session: the review relay (gate/reviewsend.py) is
+    replaced by one that reaches nothing, so an item is left to the machine's job as before. A test of the relay
+    sets its own stand-in."""
+    from inkbox_claude.gate import reviewsend
+
+    def _unreachable(host, session_id, text):
+        return {"ok": False, "skip": True, "reason": "the relay is not reachable in tests"}
+    monkeypatch.setattr(reviewsend, "deliver", _unreachable)
+
+
 # The tool table (inkbox_claude/gate/toolclass.py) is what every permission decision reads. A live instance holds it in
 # its database, written by `inkbox-claude tools seed` (gate/toolseed.py). The suite's tests make up their own tools by
 # the hundred and most never seed a table: for those, a tool with no row is answered by the very row the seeding
