@@ -203,6 +203,11 @@ CREATE TABLE IF NOT EXISTS task_events (
   created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, id);
+CREATE TABLE IF NOT EXISTS task_origins (
+  task_id BIGINT PRIMARY KEY,    -- the surface a task's first inbound came in on (console, telegram, email ...)
+  mode TEXT NOT NULL,
+  created_at DOUBLE PRECISION NOT NULL
+);
 CREATE TABLE IF NOT EXISTS schedules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id TEXT NOT NULL,
@@ -510,6 +515,11 @@ CREATE TABLE IF NOT EXISTS task_events (
   created_at DOUBLE PRECISION NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, id);
+CREATE TABLE IF NOT EXISTS task_origins (
+  task_id BIGINT PRIMARY KEY,    -- the surface a task's first inbound came in on (console, telegram, email ...)
+  mode TEXT NOT NULL,
+  created_at DOUBLE PRECISION NOT NULL
+);
 CREATE TABLE IF NOT EXISTS schedules (
   id BIGSERIAL PRIMARY KEY,
   chat_id TEXT NOT NULL,
@@ -1091,6 +1101,10 @@ def _saved_words(query: str) -> List[str]:
 def _saved_title_key(title: str) -> str:
     return " ".join(str(title or "").split()).lower()
 
+
+# Where a task started: the surface of its first inbound (task_origins), else of its first request. Bind one value.
+TASK_STARTED_FROM_SQL = ("COALESCE((SELECT o.mode FROM task_origins o WHERE o.task_id=tasks.id), "
+                         "(SELECT r.mode FROM requests r WHERE r.task_id=tasks.id ORDER BY r.created_at, r.id LIMIT 1))=?")
 
 class Store:
     def __init__(self, path: str):
@@ -6718,12 +6732,11 @@ class Store:
         return [self.get_task(int(r["id"])) for r in rows]  # type: ignore[misc]
 
     def tasks_started_from(self, mode: str, limit: int = 50) -> List[Dict[str, Any]]:
-        """Tasks whose first request came in on `mode` (e.g. "console"), most recently touched first."""
+        """Tasks started on `mode` (e.g. "console"), most recently touched first."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT t.id FROM tasks t WHERE t.state<>'closed' AND "
-                "(SELECT r.mode FROM requests r WHERE r.task_id=t.id ORDER BY r.created_at, r.id LIMIT 1)=? "
-                "ORDER BY t.updated_at DESC LIMIT ?",
+                f"SELECT tasks.id FROM tasks WHERE tasks.state<>'closed' AND {TASK_STARTED_FROM_SQL} "
+                "ORDER BY tasks.updated_at DESC LIMIT ?",
                 (mode, limit),
             ).fetchall()
         return [self.get_task(int(r["id"])) for r in rows]  # type: ignore[misc]
@@ -7242,7 +7255,8 @@ class Store:
 
     def task_event(self, task_id: int, kind: str, text: str, *, chat_id: str = "",
                    request_id: Optional[int] = None, state: Optional[str] = None,
-                   title: Optional[str] = None) -> int:
+                   title: Optional[str] = None, mode: str = "") -> int:
+        """mode: on an inbound, the surface it came in on; the first one a task hears is kept as where it started."""
         # Whole, always. The ledger is the only record of what happened on a task, and a
         # cut here is permanent: no later reader can recover what was removed.
         text = (text or "").strip()
@@ -7253,6 +7267,9 @@ class Store:
                 (task_id, kind, chat_id, request_id, text, now),
             )
             event_id = int(cur.lastrowid)
+            if kind == "inbound" and mode:
+                self._db.execute("INSERT INTO task_origins(task_id, mode, created_at) VALUES(?,?,?) "
+                                 "ON CONFLICT(task_id) DO NOTHING", (task_id, str(mode), now))
             sets, args = ["updated_at=?"], [now]
             if state:
                 sets.append("state=?"); args.append(state)

@@ -476,5 +476,12 @@ def test_tasks_started_from_console_only_lists_tasks_first_asked_in_the_console(
     ask(from_telegram, "telegram")
     ask(from_telegram, "console")  # continued in the console later: still started elsewhere
 
-    assert [t["id"] for t in api.tasks(store, "console")] == [from_console]
+    answered_directly = store.create_task("A quick question typed in the console")["id"]
+    store.task_event(answered_directly, "inbound", "quick question", chat_id="owner", mode="console")  # no run, no request
+    on_telegram_first = store.create_task("Telegram first, console later")["id"]
+    store.task_event(on_telegram_first, "inbound", "hi", chat_id="owner", mode="telegram")
+    store.task_event(on_telegram_first, "inbound", "more", chat_id="owner", mode="console")
+    ask(on_telegram_first, "console")
+
+    assert sorted(t["id"] for t in api.tasks(store, "console")) == sorted([from_console, answered_directly])
     assert {t["id"] for t in api.tasks(store)} >= {from_console, from_telegram}

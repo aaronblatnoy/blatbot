@@ -15,7 +15,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ..gate import cleantext, workstreams as ws_store
-from ..gate.store import TASK_WAITING_OWNER
+from ..gate.store import TASK_STARTED_FROM_SQL as STARTED_FROM_SQL, TASK_WAITING_OWNER
 
 THREAD_CAP = 600
 _OPEN_TASK = ("open", TASK_WAITING_OWNER, "running")
@@ -137,7 +137,6 @@ def waiting_text(request: Dict[str, Any], task_waiting_on: str = "") -> str:
     return "" if summary == "[withheld]" else summary
 
 
-STARTED_FROM_SQL = "(SELECT r.mode FROM requests r WHERE r.task_id=tasks.id ORDER BY r.created_at, r.id LIMIT 1)=?"
 
 
 def thread(store: Any, name: str, started_from: str = "") -> Optional[Dict[str, Any]]:

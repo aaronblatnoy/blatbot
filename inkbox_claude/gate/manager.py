@@ -668,7 +668,7 @@ class GateSession:
         """The inbound was logged on the person's most recent open task at the top of the
         turn. If the router routed this turn to a different (or new) task, log it there."""
         if self._turn_task_id != task["id"]:
-            self.m.store.task_event(task["id"], "inbound", body, chat_id=self.record_id)
+            self.m.store.task_event(task["id"], "inbound", body, chat_id=self.record_id, mode=self.mode)
             self._turn_task_id = task["id"]
 
     async def jev_event(self, task: Dict[str, Any], body: str, history: List[Dict[str, Any]],
@@ -1727,7 +1727,7 @@ class GateSession:
             t = self.task()
             self._turn_task_id = t["id"] if t is not None else None
             if t is not None:
-                self.m.store.task_event(t["id"], "inbound", body, chat_id=self.record_id)
+                self.m.store.task_event(t["id"], "inbound", body, chat_id=self.record_id, mode=self.mode)
             # Later messages from the same sender that join this turn before its answer goes out
             # (hold_answer_for_later_messages) are reported back to the inbox through its meta.
             self._fold_meta, self._fold_body, self._folds = meta, body, 0
@@ -1943,7 +1943,7 @@ class GateSession:
         self._fold_task_id = self._turn_resolved_task_id or self._fold_task_id
         t = self.m.store.get_task(int(self._fold_task_id)) if self._fold_task_id else self.task()
         if t is not None:
-            self.m.store.task_event(t["id"], "inbound", added, chat_id=self.record_id)
+            self.m.store.task_event(t["id"], "inbound", added, chat_id=self.record_id, mode=self.mode)
             self._turn_task_id = t["id"]
         return added
 
@@ -2241,7 +2241,7 @@ class GateSession:
             t = self.task()
             self._turn_task_id = t["id"] if t is not None else None
             if t is not None:
-                self.m.store.task_event(t["id"], "inbound", f"(phone) {body}", chat_id=self.record_id)
+                self.m.store.task_event(t["id"], "inbound", f"(phone) {body}", chat_id=self.record_id, mode="voice")
             from . import sentcontext
             self.sent_context, sent_judge = sentcontext.views_for_session(self)
             sent_token = sentcontext.enter(self.sent_context, sent_judge)
