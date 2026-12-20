@@ -82,7 +82,7 @@ def test_separate_questions_in_a_group_run_in_parallel(setup):
         assert call["in_group"] is True
         await finish(m)
     asyncio.run(go())
-    assert m.store.get_request(2).original_message.startswith("re our call with alex")
+    assert m.store.get_request(2).original_message.startswith("re our call with sam")
 
 
 def test_amendment_steers_the_run_it_amends(setup):
