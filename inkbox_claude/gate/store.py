@@ -4740,6 +4740,19 @@ class Store:
                         "target": str(r["target"] or ""), "before": _j(r["before_value"]), "after": _j(r["after_value"])})
         return out
 
+    def claim_setting(self, name: str, value: str, *, stale_after: float = 0.0) -> bool:
+        """Write `value` under `name` only if nothing is there yet (or what is there was written more than
+        `stale_after` seconds ago, when that is given): True for the one caller whose value is then stored."""
+        self._ensure_settings()
+        now = time.time()
+        with self._lock:
+            if stale_after:
+                self._db.execute("DELETE FROM settings WHERE name=? AND updated_at < ?", (name, now - stale_after))
+            self._db.execute("INSERT OR IGNORE INTO settings(name,value,updated_at) VALUES(?,?,?)", (name, str(value), now))
+            self._db.commit()
+            row = self._db.execute("SELECT value FROM settings WHERE name=?", (name,)).fetchone()
+        return row is not None and str(row["value"]) == str(value)
+
     def clear_setting(self, name: str) -> None:
         """Hand one knob back to the environment, or to its built-in default."""
         self._ensure_settings()

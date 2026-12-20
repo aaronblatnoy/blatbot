@@ -477,3 +477,79 @@ def test_every_tool_the_instance_has_is_listed_for_seeding():
     assert "mcp__host__send_message" in tools and "Read" in tools
     assert toolseed.propose(toolchat.CHANGE_TOOL)["cls"] == HARD
     assert toolseed.propose(toolchat.LOOKUP_TOOL)["cls"] == READ
+
+
+# ---------------------------------------------------------------------------------------------
+# a first start seeds an empty table by itself (a new instance, the replay's restored copy)
+# ---------------------------------------------------------------------------------------------
+
+SEARCH = "mcp__acme-mail__search_messages"
+MADE_UP_REGISTRY = [SEARCH, "mcp__acme-mail__send_email", "mcp__acme__create_widget", "Read"]
+
+
+@pytest.fixture
+def empty(tmp_path, real_tool_table, monkeypatch):
+    store = Store(str(tmp_path / "fresh.db"))
+    toolclass.bind(store)
+    monkeypatch.setattr(settings, "_store", store)
+    monkeypatch.setattr(toolseed, "_registry_tools", lambda: list(MADE_UP_REGISTRY))
+    settings.invalidate()
+    yield store
+
+
+def test_a_start_with_an_empty_table_seeds_it_and_a_read_is_a_read(empty, caplog):
+    assert toolclass.class_of(SEARCH).unclassified
+    with caplog.at_level("INFO"):
+        rep = toolseed.seed_if_empty(empty, where="gate start")
+    assert rep and rep["written"] == len(MADE_UP_REGISTRY)
+    assert toolclass.class_of(SEARCH).cls == READ
+    assert toolclass.class_of("mcp__acme-mail__send_email", {"to": SOMEONE}).cls == HARD
+    line = next(r.getMessage() for r in caplog.records if "tool table was empty" in r.getMessage())
+    assert "seeded 4 tools" in line and "read" in line and "hard write" in line
+    assert empty.settings().get(toolseed.SEEDING_CLAIM) is None        # the claim is handed back
+
+
+def test_a_start_with_any_row_changes_nothing(empty):
+    toolclass.set_class(SEARCH, HARD, by="the owner", store=empty)
+    assert toolseed.seed_if_empty(empty) is None
+    assert [r["tool"] for r in empty.tool_classes()] == [SEARCH]
+    assert toolclass.class_of(SEARCH).cls == HARD
+    assert toolclass.class_of("mcp__acme__create_widget").unclassified
+
+
+def test_only_one_start_seeds_one_database(empty):
+    assert empty.claim_setting(toolseed.SEEDING_CLAIM, "another start")
+    assert toolseed.seed_if_empty(empty) is None and empty.tool_classes() == []
+    # A claim left by a start that died goes stale; the next start seeds.
+    empty._db.execute("UPDATE settings SET updated_at=0 WHERE name=?", (toolseed.SEEDING_CLAIM,))
+    empty._db.commit()
+    assert toolseed.seed_if_empty(empty)["written"] == len(MADE_UP_REGISTRY)
+
+
+def test_the_replay_set_up_seeds_its_copy_so_a_search_is_a_read(empty):
+    assert not worker.is_read_call(SEARCH, {"query": "invoice"})
+    worker.seed_copy(empty)
+    assert worker.is_read_call(SEARCH, {"query": "invoice"})
+    assert not worker.is_read_call("mcp__acme-mail__send_email", {"to": SOMEONE, "text": "hi"})
+
+
+def test_with_no_registry_nothing_is_seeded_and_nothing_raises(tmp_path, real_tool_table, monkeypatch, caplog):
+    from inkbox_claude.gate import scopes
+    store = Store(str(tmp_path / "no-registry.db"))
+    monkeypatch.setattr(scopes, "SCOPES", {})
+    with caplog.at_level("WARNING"):
+        assert toolseed.seed_if_empty(store) is None
+    assert store.tool_classes() == []
+    assert any("registry could not be read" in r.getMessage() for r in caplog.records)
+
+    class Broken:
+        def tool_classes(self):
+            raise RuntimeError("no database")
+    assert toolseed.seed_if_empty(Broken()) is None
+    assert toolseed.seed_if_empty(None) is None
+
+
+def test_the_suite_never_seeds_by_itself():
+    # Under the suite's stand-in (tests/conftest.py) every gate start would otherwise seed thousands of rows.
+    assert toolclass._seeded_stand_in is not None
+    assert toolseed.seed_if_empty(object()) is None

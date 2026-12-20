@@ -740,7 +740,16 @@ def build_manager(recorder: sandbox.Recorder) -> Any:
     manager.directory_client = None
     manager.gateway = None
     recorder.owner_target = manager._is_owner_target
+    seed_copy(manager.store)
     return manager
+
+
+def seed_copy(store: Any) -> Any:
+    """The restored copy gets the tool table the live gateway would have (the same step a first start runs), before
+    any turn: is_read_call and every decision in the replayed gate read the same classes. Nothing when it has rows."""
+    from inkbox_claude.gate import toolclass, toolseed
+    toolclass.bind(store)
+    return toolseed.seed_if_empty(store, where="replay copy")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

@@ -517,6 +517,70 @@ def migrate_always_rules(store: Any, *, by: str = toolclass.SEEDED) -> Dict[str,
 
 
 # ---------------------------------------------------------------------------------------------
+# the first start: an empty table is seeded by itself
+# ---------------------------------------------------------------------------------------------
+
+SEEDING_CLAIM = "GATE_TOOL_TABLE_SEEDING"
+SEEDING_STALE_S = 600.0         # a claim older than this, on a table still empty, was left by a start that died
+
+
+def seed_if_empty(store: Any, *, where: str = "start") -> Optional[Dict[str, Any]]:
+    """Fill the tool table with `seed` when it has no rows at all, so a first start (a new instance, the replay's
+    restored copy) never treats every read as an unclassified hard write. A table with any row is never touched:
+    his settings and earlier seeds stay, and a tool added later stays unclassified until `tools seed` or he sets it.
+    Only one process seeds one database (a claim in its settings); a start whose registry cannot be read seeds
+    nothing and says so. Never raises. Returns the seed's report, or None when nothing was written."""
+    import logging
+    log = logging.getLogger(__name__)
+    if store is None or toolclass._seeded_stand_in is not None:
+        return None             # no database, or the suite answers missing rows itself (tests/conftest.py)
+    try:
+        if store.tool_classes():
+            return None
+        tools = _registry_tools()
+        if not tools:
+            log.warning("[toolclass] %s: the tool table is empty and the registry could not be read; nothing seeded "
+                        "(every tool is an unclassified hard write until `inkbox-claude tools seed` runs)", where)
+            return None
+        import uuid
+        mine = f"{uuid.uuid4().hex}:{where}"
+        if not store.claim_setting(SEEDING_CLAIM, mine, stale_after=SEEDING_STALE_S):
+            log.info("[toolclass] %s: another start is seeding this tool table", where)
+            return None
+        try:
+            if store.tool_classes():
+                return None     # seeded between the first look and the claim
+            rep = seed(store, tools=tools, by=toolclass.SEEDED)
+        finally:
+            try:
+                store.clear_setting(SEEDING_CLAIM)
+            except Exception:  # noqa: BLE001 - a claim left behind goes stale on its own
+                pass
+        c = rep["classes"]
+        log.info("[toolclass] %s: the tool table was empty: seeded %s tools (%s read, %s write, %s hard write); "
+                 "%s not sure, %s where today's deciders disagreed (inkbox-claude tools seed --dry-run lists them)",
+                 where, rep["written"], c[READ], c[WRITE], c[HARD], len(rep["unsure"]), len(rep["disagreements"]))
+        return rep
+    except Exception as exc:  # noqa: BLE001 - a start never fails on this
+        log.warning("[toolclass] %s: could not seed the empty tool table: %s", where, type(exc).__name__)
+        return None
+
+
+def _registry_tools() -> List[str]:
+    """Every tool the instance has, or [] when its registry of scopes cannot be read."""
+    try:
+        from . import scopes
+        if not scopes.SCOPES:
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        return instance_tools()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# ---------------------------------------------------------------------------------------------
 # the suite's stand-in for a seeded table (tests/conftest.py)
 # ---------------------------------------------------------------------------------------------
 
