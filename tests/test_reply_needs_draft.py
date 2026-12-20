@@ -30,12 +30,13 @@ from tests.test_owner_channel import build
 from tests.test_prepare import manager  # noqa: F401
 
 SOURCE = "site_contacts"
+FORM = "Example Club contact form"     # where the form's messages are sent (feedspecs.SENT_TO): its To line
 WHEN = "2026-12-19T00:50:00+00:00"
 WORDS = ("Hi, I am a first-year student and would love to get involved. Is there an application, or can I come to "
          "the next meeting? Thanks, Sam")
 ITEM = {"key": f"{SOURCE}:c-1", "title": WORDS[:240], "when": WHEN,
         "detail": "Sam; Ortiz; sam.ortiz@example.org; Example College", "from": "Sam Ortiz",
-        "from_address": "sam.ortiz@example.org", "gist": WORDS[:400], "message": WORDS}
+        "from_address": "sam.ortiz@example.org", "gist": WORDS[:400], "message": WORDS, feedspecs.SENT_TO: FORM}
 REPLY = ("Hi Sam,\n\nThanks for reaching out. There is no application: come to our next meeting on Tuesday at six "
          "and we will get you set up.\n\nBest,\nAlex")
 SEND_REPLY = {"tool": outcomes.SEND_TOOL,
@@ -71,6 +72,11 @@ OFFER = {"kind": "reply", "title": "Reply to Sam Ortiz about getting involved", 
 def _world(monkeypatch):
     monkeypatch.setenv("GATE_SUGGESTIONS", "1")
     monkeypatch.setenv("PREPARE_CHECK", "1")
+    # The site's contact form, as the instance configures it: where its messages are sent is its own name.
+    real = feedspecs.by_name
+    form = feedspecs.contact_spec("site", "site-admin", "site_list_contact_requests", FORM)
+    assert form.name == SOURCE
+    monkeypatch.setattr(feedspecs, "by_name", lambda: {**real(), form.name: form})
     settings.invalidate()
     yield
     settings.invalidate()
@@ -96,7 +102,7 @@ def _shown(text):
 
 
 def _reply_facts(**kw):
-    out = {"label": cardspec.ORIGINAL_MESSAGE, "from": "Sam Ortiz", "when": WHEN, "original": WORDS,
+    out = {"label": cardspec.ORIGINAL_MESSAGE, "from": "Sam Ortiz", "to": FORM, "when": WHEN, "original": WORDS,
            "response": dict(OFFER["response"]), "bundled": False}
     out.update(kw)
     return out
@@ -107,7 +113,7 @@ def _good_card(**kw):
     from inkbox_claude.gate import emailcard
     data = {"kind": "email offer", "rid": 5, "header": "Reply to Sam Ortiz about getting involved",
             "source": "Sam Ortiz · contact form · Fri 12/18 7:50 PM",
-            "original": emailcard.message(frm="Sam Ortiz <sam.ortiz@example.org>", date=WHEN, body=WORDS),
+            "original": emailcard.message(frm="Sam Ortiz <sam.ortiz@example.org>", to=FORM, date=WHEN, body=WORDS),
             "original_label": cardspec.ORIGINAL_MESSAGE,
             "response": replydraft.as_message(dict(OFFER["response"])), "steps": OFFER["plan"], "notes": [],
             "writes": [{"label": "Draft", "data": "ask:5:yes"}]}
@@ -180,7 +186,8 @@ def test_the_card_with_its_original_and_its_draft_keeps_every_reply_rule():
     assert cardspec.validate("email offer", text, buttons, [], reply=_reply_facts()) == []
     lines = [ln for ln in _shown(text).split("\n") if ln.strip()]
     at = lines.index(cardspec.ORIGINAL_MESSAGE)
-    assert lines[at + 1] == "From: Sam Ortiz <sam.ortiz@example.org>" and lines[at + 2].startswith("Date: ")
+    assert lines[at + 1] == "From: Sam Ortiz <sam.ortiz@example.org>" and lines[at + 2] == f"To: {FORM}"
+    assert lines[at + 3].startswith("Date: ")
     assert lines.index(cardspec.REPLY_HEADING) > at
 
 
@@ -191,11 +198,12 @@ def test_the_original_must_be_there_named_by_its_writer_and_labelled():
     generic = cardspec.reply_problems("email offer", text, _reply_facts(**{"from": prepare.NO_ONE}))
     assert any("generic word" in p for p in generic)
     from inkbox_claude.gate import emailcard
-    nameless, _ = _good_card(original=emailcard.message(frm=prepare.NO_ONE, date=WHEN, body=WORDS))
+    nameless, _ = _good_card(original=emailcard.message(frm=prepare.NO_ONE, to=FORM, date=WHEN, body=WORDS))
     assert any("generic word" in p for p in cardspec.reply_problems("email offer", nameless, _reply_facts()))
     as_email, _ = _good_card(original_label=cardspec.ORIGINAL)
     assert any("labelled" in p for p in cardspec.reply_problems("email offer", as_email, _reply_facts()))
-    no_date, _ = _good_card(original=emailcard.message(frm="Sam Ortiz <sam.ortiz@example.org>", body=WORDS))
+    no_date, _ = _good_card(original=emailcard.message(frm="Sam Ortiz <sam.ortiz@example.org>", to=FORM,
+                                                       body=WORDS))
     assert cardspec.REPLY_RULES["no when"] in cardspec.reply_problems("email offer", no_date, _reply_facts())
     plan, _ = _good_card(steps=PLAN_STEPS)
     # The steps are not on a suggested task's card at rest; a line saying the work could not be prepared still fails.

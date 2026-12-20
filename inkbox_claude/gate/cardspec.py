@@ -18,8 +18,9 @@ nothing said what the card is. So:
       <bold>Suggested task: <the action></bold>     (a suggested task; a card about his own email: what it is about
       ↩ <who> · email · <when>                       and what happened)
 
-      <bold>Original email</bold>
-      From: / To: / Cc: (only when there is one) / Date: / Subject:     (consecutive, labels bold, never "Sent")
+      <bold>Original email</bold>                ("Original message" for a message from a source that is not a mailbox)
+      From: / To: / Cc: (only when there is one) / Date: / Subject:     (consecutive, labels bold, never "Sent";
+                                                 From and To always: To is who or where it was sent)
 
       Message:
       <the body as written; cut at a paragraph end when it does not fit, then a link "Open the email">
@@ -109,6 +110,10 @@ SHORT_LABELLED = 80                   # content this short, on one line, goes on
 SECTION_LABELS = (ORIGINAL, ORIGINAL_MESSAGE, WHAT_I_DID, WHAT_I_WOULD_DO, DONE, WILL_DO) + RESPONSE_LABELS + (RESULT,)
 ARROW = "→"
 HEADERS = ("From", "To", "Cc", "Date", "Subject")
+# The lines every original on a card has, under either heading (the owner, 2026-12-19, of a card whose original read
+# From and Date with nothing between: "Needs to be a 'To' under the from and above date."): who wrote it, and who or
+# where it was sent to (an email's own To; a message from any other source, where it was sent: originals.sent_to).
+ORIGINAL_MUST = ("From", "To")
 DRAFT_HEADERS = ("From", "To", "Cc", "Subject")
 OPEN_EMAIL = "Open the email"
 COULD_NOT_SHOW = "Could not be shown: {what}"
@@ -151,9 +156,10 @@ def sections_of(steps_label: str = WHAT_I_DID, *, steps: bool = True, response: 
     return (
         {"name": "header", "required": True, "rule": "the first line, bold: what it is about and what happened"},
         {"name": "source", "required": True, "starts": "↩ ", "rule": "who · email · when"},
-        {"name": "original", "required": True, "label": ORIGINAL, "headers": HEADERS, "must": ("From",),
-         "rule": "the header lines right under the label, then one blank line, then the body as written; an earlier "
-                 "email this card replaces the card about goes under it, laid out the same way"},
+        {"name": "original", "required": True, "label": ORIGINAL, "headers": HEADERS, "must": ORIGINAL_MUST,
+         "rule": "the header lines right under the label (From, then To: who or where it was sent, then Cc when there "
+                 "is one, then Date), then one blank line, then the body as written; an earlier email this card "
+                 "replaces the card about goes under it, laid out the same way"},
         {"name": "steps", "required": steps, "label": steps_label, "rule": "numbered lines of what was done"},
         {"name": "done", "required": "when the record says an approved write was carried out", "label": DONE,
          "rule": "one block per approved write carried out: what, to whom, on which channel, the files or records "
@@ -713,8 +719,9 @@ def original_of(source: str, item: Optional[Dict[str, Any]] = None, att: Optiona
              "To": emailcard.people((msg or {}).get("to") or []) if msg else "",
              "Date": emailcard.date_line((msg or {}).get("date") or when),
              "Subject": " ".join(str((msg or {}).get("subject") or fact.get("subject") or "").split())}
-        if kind == "form" or not v["To"]:
-            v["To"] = v["To"] or (str(fact.get("mailbox") or "") if kind == "email" else "") or system
+        if not v["To"]:
+            # Who or where it was sent: originals.sent_to (the item's own place, the form's name, his account).
+            v["To"] = originals.sent_to(source, item) or str(fact.get("mailbox") or "") or system
     elif kind == "chat":
         v = {"From": who, "In": askcard._chat_title(item, source) if item else "", "Date": askcard.short_when(when)}
         if not v["In"] or v["In"] == who:
@@ -1313,10 +1320,11 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
     if res is not None and not any(stripped[res + 1:stop(res)]):
         out.append(f"no words under the {RESULT!r} label")
     if o is not None:
-        out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, "From", stripped[o], tg))
+        out.extend(_block(stripped, raw_lines, o, stop(o), HEADERS, sections["original"]["must"], stripped[o], tg))
         out.extend(_content_problems(stripped, o, stop(o), MESSAGE, stripped[o]))
     if r is not None:
-        out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, "To", stripped[r], tg))
+        out.extend(_block(stripped, raw_lines, r, stop(r), DRAFT_HEADERS, sections["response"]["must"], stripped[r],
+                          tg))
         out.extend(_content_problems(stripped, r, stop(r), MESSAGE, stripped[r]))
     paras = _paragraphs(stripped, wd + 1, stop(wd)) if wd is not None else []
     found["will_do_paras"] = paras                                                                   # type: ignore
@@ -1331,8 +1339,8 @@ def _email_sections(kind: str, lines: List[str], raw_lines: List[str], tg: bool
 
 def _block(stripped: List[str], raw_lines: List[str], start: int, stop: int, names: Sequence[str], must: Any,
            name: str, tg: bool, *, body: bool = True) -> List[str]:
-    """One email block: the header lines right under its label, consecutive, known, bold, then a blank line, then
-    a body."""
+    """One block: the header lines right under its label, consecutive, known, bold, each of `must` there, then a
+    blank line, then a body (`body`: required)."""
     out: List[str] = []
     i = start + 1
     seen: List[str] = []
@@ -1885,7 +1893,10 @@ def checked(manager: Any, req: Any, text: str, buttons: Any = None, files: Optio
 #   (replydraft.problems: real words, never empty, a placeholder or a plan to write it) and the original message
 #   whole; the card shows the original under its heading (Original email, or Original message for a message from
 #   any other source) with a From line naming who wrote it by their own name and a Date line (when its record says
-#   when it was sent, as every email and form message does), and the reply under
+#   when it was sent, as every email and form message does), a To line right under From and above Date naming who or
+#   where it was sent to (an email's own To; a message from any other source, where it was sent: originals.sent_to;
+#   a record that names no recipient is refused, "no recipient", never shown without the line or with a made-up one),
+#   and the reply under
 #   Draft reply, in the record's words; no step says the work could not be prepared; it is never one of several
 #   offers on one card.
 # * A card that breaks one is built again by the one builder; if that breaks one too it is refused (refuse): logged
@@ -1905,6 +1916,8 @@ REPLY_RULES: Dict[str, str] = {
     "generic sender": "the original's sender is a generic word ({who!r}), not who wrote it",
     "no sender": "the original's From line does not name {who!r}",
     "no when": "the original does not say when it was sent, though its record does",
+    "no recipient": "the original does not say who or where it was sent to, and its record names no one",
+    "to line": "the original's To line is not right under its From line and above its Date line",
     "original words": "the original's words are not under its heading",
     "no draft shown": "the draft reply is not shown under its heading",
     "draft words": "the draft reply on the card is not the record's",
@@ -1957,8 +1970,8 @@ def generic_sender(who: Any) -> bool:
 
 def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
     """The reply a request's card suggests, read from its structured record (never from the card's words); None when
-    its card suggests no reply. {"label": the original's heading, "from": who wrote it, "when": when, "original": its
-    words, "response": the reply as the record keeps it (None when there is none), "bundled": it is one of several
+    its card suggests no reply. {"label": the original's heading, "from": who wrote it, "to": who or where it was sent
+    to ("" when its record names no one), "when": when, "original": its words, "response": the reply as the record keeps it (None when there is none), "bundled": it is one of several
     offers on one card}. Never raises: a record that cannot be read is a reply with nothing in it, so its card is
     refused rather than sent without its draft."""
     if req is None:
@@ -1969,7 +1982,7 @@ def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
         if status.get("suggestion_id"):
             bundle = [b for b in status.get("suggestion_bundle") or [] if isinstance(b, dict)]
             if len(bundle) > 1 and any(replydraft.suggests_reply(b) for b in bundle):
-                return {"label": ORIGINAL_MESSAGE, "from": "", "when": "", "original": "", "response": None,
+                return {"label": ORIGINAL_MESSAGE, "from": "", "to": "", "when": "", "original": "", "response": None,
                         "bundled": True}
             offer = status.get("offer")
             if isinstance(offer, dict) and replydraft.suggests_reply(offer):
@@ -1986,7 +1999,8 @@ def reply_of(manager: Any, req: Any) -> Optional[Dict[str, Any]]:
         return _prepared_reply(req)
     except Exception:  # noqa: BLE001 - read as a reply with nothing in it: refused, never sent bare
         logger.warning("[cards] #%s its reply could not be read from its record", getattr(req, "id", 0), exc_info=True)
-        return {"label": ORIGINAL, "from": "", "when": "", "original": "", "response": None, "bundled": False}
+        return {"label": ORIGINAL, "from": "", "to": "", "when": "", "original": "", "response": None,
+                "bundled": False}
 
 
 def _offer_reply(offer: Dict[str, Any]) -> Dict[str, Any]:
@@ -2008,8 +2022,10 @@ def _offer_reply(offer: Dict[str, Any]) -> Dict[str, Any]:
     resp = offer.get(replydraft.FIELD) if isinstance(offer.get(replydraft.FIELD), dict) else None
     if not who.strip() and first.get("from"):
         who = str(first["from"])
-    return {"label": ORIGINAL if replydraft.offer_on_mail(offer) else ORIGINAL_MESSAGE, "from": who, "when": when,
-            "original": words, "response": resp, "bundled": False}
+    from . import askcard
+    to = emailcard.people((originals.with_recipient(msg or {}, *askcard.offer_place(offer)) or {}).get("to") or [])
+    return {"label": ORIGINAL if replydraft.offer_on_mail(offer) else ORIGINAL_MESSAGE, "from": who, "to": to,
+            "when": when, "original": words, "response": resp, "bundled": False}
 
 
 def _prepared_reply(req: Any) -> Dict[str, Any]:
@@ -2024,7 +2040,8 @@ def _prepared_reply(req: Any) -> Dict[str, Any]:
     when = str((msg or {}).get("date") or item.get("when") or "")
     resp = readycard.card_response(req)
     mail = source in prepare.MAIL_SOURCES or originals.about_email(source, item)
-    return {"label": ORIGINAL if mail else ORIGINAL_MESSAGE, "from": who, "when": when, "original": words,
+    to = emailcard.people((msg or {}).get("to") or []) or originals.sent_to(source, item)
+    return {"label": ORIGINAL if mail else ORIGINAL_MESSAGE, "from": who, "to": to, "when": when, "original": words,
             "response": resp, "bundled": False}
 
 
@@ -2044,6 +2061,21 @@ def _body_lines(text: str) -> str:
     return body or str(text or "")
 
 
+def _to_under_from(block: List[str]) -> bool:
+    """Whether an original's header lines have a To line with a value right under its From line, and its Date line
+    (when there is one) below it (a Cc line may stand between To and Date)."""
+    heads: List[str] = []
+    for ln in block:
+        m = _HEADER_LINE_RE.match(ln)
+        if not m:
+            break
+        heads.append(m.group(1) if ln[len(m.group(1)) + 1:].strip() else "")
+    if "From" not in heads or "To" not in heads:
+        return False
+    f, t = heads.index("From"), heads.index("To")
+    return t == f + 1 and ("Date" not in heads or heads.index("Date") > t)
+
+
 def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
     """Every reply rule (REPLY_RULES) a card that suggests a reply breaks, from its rendered text and the reply its
     record carries (reply_of). Pure code."""
@@ -2060,6 +2092,9 @@ def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
     original = str(reply.get("original") or "")
     if not original.strip():
         out.append(reply_rule("no original"))
+    recipient = " ".join(str(reply.get("to") or "").split())
+    if not recipient:
+        out.append(reply_rule("no recipient"))
     if not is_email_kind(kind):
         out.append(reply_rule("not a reply card", kind=str(kind or "card")))
         return out
@@ -2084,6 +2119,8 @@ def reply_problems(kind: str, text: str, reply: Dict[str, Any]) -> List[str]:
         if str(reply.get("when") or "").strip() and not any(ln.startswith("Date:") and ln[len("Date:"):].strip()
                                                              for ln in block):
             out.append(reply_rule("no when"))
+        if recipient and not _to_under_from(block):
+            out.append(reply_rule("to line"))
         first = _norm_words(_first_line(_body_lines(original)))[:60]
         if first and first not in _norm_words(" ".join(block)):
             out.append(reply_rule("original words"))

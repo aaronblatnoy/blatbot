@@ -483,6 +483,51 @@ def person_original(item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None
     return att
 
 
+def sent_to(source: str, item: Optional[Dict[str, Any]] = None) -> str:
+    """Who or where a message was sent to, by structure and never invented, for the To line of its original: where
+    the item says it was sent (feedspecs.SENT_TO, put on it at the source), else the source's own plain name when its
+    items are messages sent through it (a contact form: feedspecs.place_name; an item stored before it carried one),
+    else the owner's own account the source received it on (prepare.account_for), else, for a mailbox the instance
+    reads, that mailbox by its own name (feedspecs.LEGACY: an email whose headers were not read arrived there). ""
+    when none can be named."""
+    from . import feedspecs, prepare
+    it = item if isinstance(item, dict) else {}
+    named = " ".join(str(it.get(feedspecs.SENT_TO) or "").split())
+    if named:
+        return named[:120]
+    spec = feedspecs.by_name().get(str(source or ""))
+    if spec is not None and feedspecs.place_name(spec):
+        return feedspecs.place_name(spec)
+    try:
+        account = str(prepare.account_for(it)[1] or "").strip()
+    except Exception:  # noqa: BLE001 - none named rather than a guessed one
+        account = ""
+    if account:
+        return account
+    if str(source or "") in prepare.MAIL_SOURCES:
+        meta = next((m for m in feedspecs.LEGACY if m.name == str(source)), None)
+        return " ".join(str(getattr(meta, "title", "") or "").split())
+    return ""
+
+
+def with_recipient(msg: Optional[Dict[str, Any]], source: str, item: Optional[Dict[str, Any]] = None
+                   ) -> Optional[Dict[str, Any]]:
+    """An original as a card shows it, its To named: its own To when it has one (an email's To header), else where
+    it was sent (sent_to). A copy; None stays None, and a message whose recipient cannot be named keeps no To (its card
+    is then refused: gate/cardspec.py REPLY_RULES "no recipient")."""
+    from . import emailcard
+    if not isinstance(msg, dict):
+        return msg
+    if msg.get("to"):
+        return msg
+    to = sent_to(source, item)
+    if not to:
+        return msg
+    out = dict(msg)
+    out["to"] = emailcard.message(to=to)["to"]
+    return out
+
+
 def is_deal_reply(item: Dict[str, Any]) -> bool:
     """A deal-team task that answers an email (kind reply; verbs "Draft reply" or "Do it")."""
     return str(item.get("task_kind") or "").lower() == "reply"

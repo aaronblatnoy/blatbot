@@ -916,7 +916,15 @@ def email_link_of(item: Dict[str, Any]) -> str:
 
 
 def original_email(req: Any) -> Tuple[Optional[Dict[str, Any]], str]:
-    """(the original email as its fields, why it is not there when it is not)."""
+    """(the original email as its fields, its To named (originals.with_recipient), why it is not there when it is
+    not)."""
+    from . import originals
+    msg, why = _original_email(req)
+    return originals.with_recipient(msg, str(_status(req).get("feed_source") or ""),
+                                    prepared(req).get("item") or {}), why
+
+
+def _original_email(req: Any) -> Tuple[Optional[Dict[str, Any]], str]:
     from . import emailcard, originals
     att = original_of(req)
     item = prepared(req).get("item") or {}
