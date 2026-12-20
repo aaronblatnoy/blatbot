@@ -1,7 +1,9 @@
 """The question a card asks after its Edit button is tapped, and whose words answer it.
 
-Tapping Edit on a card turns the card's message into the question "Changes?" and marks the request
-(status["card_edit_at"] = the moment of the tap). His next message there is what to change in that card. It used to
+Tapping Edit on a card leaves the card exactly as it is and asks "Changes?" in a message of its own, a reply on the
+card (gate/editanswer.py), and marks the request (status["card_edit_at"] = the moment of the tap). That question is
+the tap's own words: it never counts as something said after the tap. His next message there is what to change in
+that card; a reply on the question is a reply on the card. It used to
 be judged: a separate yes-or-no judgment scored the message against "what should I change in this", and a clear no
 (2026-12-16: "draft, don't send." scored 0.17, six seconds after the tap) made the message an ordinary new one, which
 the older chain then dropped without a word.
@@ -74,8 +76,9 @@ def last_said(store: Any, session: Any, req: Any) -> bool:
     try:
         from . import convrecord
         targets = convrecord._here_targets(session)
+        from . import editanswer
         for row in store.sent_outbox_since(at, limit=60):
-            if str(row.get("target") or "") in targets:
+            if str(row.get("target") or "") in targets and not editanswer.is_question(_meta(row), req.id):
                 return False
         mine = getattr(session, "inbound_id", None)
         mode = str(getattr(session, "mode", "") or "")
@@ -87,6 +90,14 @@ def last_said(store: Any, session: Any, req: Any) -> bool:
         logger.debug("[cardedit] could not tell whether the question is the last thing said", exc_info=True)
         return False
     return True
+
+
+def _meta(row: Any) -> Any:
+    import json
+    try:
+        return json.loads((row or {}).get("meta_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
 
 
 def takes_next(manager: Any, session: Any) -> Optional[Any]:

@@ -349,6 +349,12 @@ async def take(manager: Any, event: Dict[str, Any]) -> Dict[str, Any]:
         waiter.set_result(out)
     else:
         await _unwaited(manager, event, out)
+    ev = _meta(event).get(FIELD) or {}
+    if str(ev.get("choice") or "") == "edit" and ev.get("request_id"):
+        # His words after Edit: what they settled at once (a suggestion's new card, a draft) is their outcome now;
+        # work they started tells its end when its run ends (gate/editanswer.py after_run).
+        from . import editanswer
+        await editanswer.after_run(manager, int(ev["request_id"]))
     return out
 
 

@@ -111,6 +111,27 @@ def test_a_reply_on_the_cards_own_message_is_the_edit_even_when_other_things_wer
     assert edits_made(owner)[0].args[0] == req.id
 
 
+def test_the_question_after_the_tap_is_never_something_said_after_it(owner):
+    # The tap asks "Changes?" in its own message, a reply on the card (gate/editanswer.py): his next message is still
+    # the edit, with no judgment.
+    req = card_waiting_for_its_change(owner)
+    sent_row(owner, "owner", f"tg:{OWNER_TG}", "Changes?", ago=3, meta={"card_edit_question": req.id},
+             pid=f"tg:{OWNER_TG}:56")
+    owner.answer_judge = Judge(0.1)
+    assert handle(owner, owner_session(owner), "make it shorter")
+    assert owner.answer_judge.calls == [] and edits_made(owner)[0].args[0] == req.id
+
+
+def test_a_reply_on_the_question_is_the_edit_even_when_other_things_were_said(owner):
+    req = card_waiting_for_its_change(owner)
+    sent_row(owner, "owner", f"tg:{OWNER_TG}", "Changes?", ago=4, meta={"card_edit_question": req.id},
+             pid=f"tg:{OWNER_TG}:56")
+    sent_row(owner, "owner", f"tg:{OWNER_TG}", "Something else came in.", ago=2)
+    s = owner_session(owner, reply_to=f"tg:{OWNER_TG}:56")
+    assert handle(owner, s, "draft, don't send.")
+    assert edits_made(owner)[0].args[0] == req.id
+
+
 def test_something_sent_after_the_tap_means_the_message_is_judged_again(owner):
     req = card_waiting_for_its_change(owner)
     sent_row(owner, "owner", f"tg:{OWNER_TG}", "Pulled the numbers you asked for.", ago=2)

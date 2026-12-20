@@ -587,8 +587,9 @@ def build(session: Any, body: str, *, now: Optional[float] = None, since_s: floa
                              kind="tap", text=" ".join(str(ev.get("text") or "").split()),
                              request_id=int(ev["request_id"]) if ev.get("request_id") else None))
     rec.sources["decisions"] = len(events)
-    # A card he tapped Edit on asks "Changes?" in its own message, edited in place: it is said at the moment of the
-    # tap, so what was said after it (and whether his message follows it at once) reads in order.
+    # A card he tapped Edit on asks "Changes?" in a message of its own, a reply on the card that stays as it was
+    # (gate/editanswer.py): it is said at the moment of the tap, so what was said after it (and whether his message
+    # follows it at once) reads in order.
     try:
         from . import cardedit
         mine = set(_owner_chats(session))
