@@ -220,6 +220,11 @@ def _claude_home() -> Path:
     return Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home())
 
 
+# What Claude Code asks before it starts in a folder it has not been told to trust: about the folder it starts in,
+# and about each folder added with --add-dir. Both put "No, exit" first and the yes on the second line.
+TRUST_QUESTION = r"trust this folder|adding a new directory"
+
+
 def ensure_trusted(folder: Path) -> None:
     """Claude Code asks whether to trust a new folder before it starts; the agents' worktrees all
     sit under one parent, which is marked trusted once (Claude Code honours a trusted parent).
@@ -531,6 +536,9 @@ def _start_sync(meta: Dict[str, Any], prompt: str, env: Dict[str, str], model: s
         json.dump({"mcpServers": meta.pop("_connections", {})}, fh)
     (folder / "run.sh").write_text(_script(meta, env, model))
     ensure_trusted(Path(meta["cwd"]))
+    if meta.get("proof_dir"):
+        # A folder given with --add-dir is asked about as well ("Adding a new directory"), with "No, exit" first.
+        ensure_trusted(Path(str(meta["proof_dir"])))
     _save(meta)
     binary = tmux_bin()
     if not binary:
@@ -615,7 +623,7 @@ async def start(*, name: str, cwd: str, prompt: str, env: Dict[str, str], model:
             await asyncio.to_thread(kill, name)
             _mark(meta, "failed")
             raise UsageLimit(limit)
-        if not answered and re.search(r"trust this folder", screen, re.I):
+        if not answered and re.search(TRUST_QUESTION, screen, re.I):
             # The folder's trust mark was lost: the same answer a person would give, once.
             await asyncio.to_thread(_tmux, "send-keys", "-t", f"={name}:", "Down")
             await asyncio.sleep(0.4)
