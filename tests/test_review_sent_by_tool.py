@@ -504,3 +504,56 @@ def test_he_never_sees_the_reach_or_any_id_while_the_backend_record_keeps_all_of
     # The session itself still reads the whole payload.
     if relay.sends:
         assert SID in relay.sends[0]["text"] and "/work/example-app" in relay.sends[0]["text"]
+
+
+# --- what he is told after his words is what happened --------------------------------------------------------
+
+WHO = f"the session that sent “{CAPTION}”"
+
+
+def _lines(env, start):
+    return [str(m[1]) for m in env.sent if str(m[1]).startswith(start)]
+
+
+def test_delivered_at_once_he_is_told_it_reached_the_session_and_nothing_more(env, relay, monkeypatch):
+    monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "1")
+    send(env, **{"from": REACH})
+    token = the_item(env)["id"]
+    line = run(reviewsend.run_tool({"proof": token, "words": "bigger heading"}, env.m, Request(), True))
+    assert line == f"Delivered to {WHO}: it takes his words as its next message."
+    assert proofreview.kept_line(env.m.store, token) == f"Saved, and it reached {WHO}."
+    assert _lines(env, "It reached") == []
+
+
+def test_delayed_then_delivered_he_is_told_not_yet_then_once_that_it_arrived(env, queued, relay):
+    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep), so nothing was sent."}]
+    commented(env, queued)
+    assert _lines(env, "Saved") == [f"Saved. Not delivered to {WHO} yet."]
+    assert not any("being passed" in str(m[1]) for m in env.sent)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    assert row["status"] == "queued" and _lines(env, "It reached") == []
+    # The machine's own job carries it in the end: he is told once, short, under the proof.
+    rid = int(row["id"])
+    sync(env, reports=[{"outbox_id": rid, "state": "sent", "to": {"session_id": SID}}])
+    sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "wake", "to": {"session_id": SID}}])
+    sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "again", "to": {"session_id": SID}}])
+    [line] = _lines(env, "It reached")
+    assert line == f"It reached {WHO}."
+    assert next(m[3] for m in env.sent if m[1] == line).get("telegram_reply_to") == the_item(env)["message_id"]
+    assert proofreview.kept_line(env.m.store, the_item(env)["id"]) == f"Saved, and it reached {WHO}."
+
+
+def test_failed_for_good_he_is_told_not_yet_then_once_that_it_could_not_be_delivered(env, queued, relay):
+    relay.answers = [{"ok": False, "reason": "The hand-off timed out, so it is not known whether it arrived."}]
+    commented(env, queued)
+    assert _lines(env, "Saved") == [f"Saved. Not delivered to {WHO} yet."]
+    decided(env, queued[-1])
+    later = time.time()
+    for _ in range(reviewsend.RELAY_TRIES):
+        later += 10 ** 5
+        run(reviewsend.retry_due(env.m, now=later))
+    assert told(env) == [f"Not delivered to {WHO}: the hand-off did not confirm in time."]
+    assert _lines(env, "It reached") == []
+    assert proofreview.kept_line(env.m.store, the_item(env)["id"]) == (
+        f"Saved, but not delivered to {WHO}: the hand-off did not confirm in time.")

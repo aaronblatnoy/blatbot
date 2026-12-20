@@ -428,18 +428,69 @@ async def settle() -> None:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
 
 
+# --- what he is told about his words: only what happened ------------------------------------------------
+
+def where_now(store: Any, token: str, n: int) -> Dict[str, str]:
+    """Where review n stands on its way to its session: {"state": "delivered" | "failed" | "pending", "reason"}."""
+    from . import proofreview, sessionloop
+    rows = [sessionloop._row(store, r) for r in proofreview.review_outbox_ids(store, token, n)]
+    rows = [r for r in rows if r]
+    if any(r.get("status") == "delivered" for r in rows):
+        return {"state": "delivered", "reason": ""}
+    if rows and all(r.get("status") == "failed" for r in rows):
+        return {"state": "failed", "reason": sessionloop.plain(rows[-1].get("last_error") or "", reason=True)}
+    last = _relay_of(sessionloop.item_of(rows[-1])).get("last") if rows else ""
+    return {"state": "pending", "reason": sessionloop.plain(str(last or ""), reason=True)}
+
+
+def _note_pending(store: Any, token: str, n: int) -> None:
+    """He was told it has not arrived yet: one short line follows when it does (`reached`)."""
+    from . import proofreview
+    item = proofreview._load(store, token)
+    review = proofreview._review_of(item or {}, n)
+    if item is not None and review is not None and not review.get("told_pending"):
+        review["told_pending"] = time.time()
+        proofreview._save(store, token, item)
+
+
+def kept_words(store: Any, token: str, n: int, who: str) -> str:
+    """The line after his words on a session's proof are kept: that it reached the session, or that it has not yet
+    and why, or that it could not be delivered. Never that it is on its way because it was queued."""
+    now = where_now(store, token, n)
+    if now["state"] == "delivered":
+        return f"Saved, and it reached {who}."
+    if now["state"] == "failed":
+        return f"Saved, but not delivered to {who}: {now['reason'] or 'it could not be reached'}."
+    _note_pending(store, token, n)
+    return f"Saved. Not delivered to {who} yet" + (f": {now['reason']}." if now["reason"] else ".")
+
+
+async def reached(manager: Any, payload: Any) -> None:
+    """A review he was told had not arrived yet has now reached its session: one short line under the proof."""
+    from . import proofreview, sessionloop
+    ids = (payload or {}).get("ids") or {}
+    token, n = str(ids.get("proof") or ""), int(ids.get("review") or 0)
+    rec = proofreview.record_of(manager.store, token) if _TOKEN.fullmatch(token) else None
+    review = proofreview._review_of(rec or {}, n) or {}
+    if rec is None or not review.get("told_pending"):
+        return
+    await sessionloop.tell(manager, token, f"reached:{n}", f"It reached {proofreview._sender_of(rec)}.")
+
+
 # --- the host tool, for a run of his own --------------------------------------------------------------------
 
-def _line(store: Any, token: str, out: Dict[str, Any]) -> str:
+def _line(store: Any, token: str, out: Dict[str, Any], n: int) -> str:
     from . import proofreview
     who = proofreview._sender_of(proofreview.record_of(store, token) or {})
     if out.get("delivered"):
         return f"Delivered to {who}: it takes his words as its next message."
     reason = str(out.get("reason") or "it could not be reached")
     if out.get("queued"):
+        _note_pending(store, token, n)       # a short line follows when it arrives
         return f"Not delivered to {who} yet: {reason}. It stays queued and is tried again."
     if out.get("fallback"):
-        return f"Not sent by the relay: {reason}. The machine's own job delivers it to {who}."
+        _note_pending(store, token, n)
+        return f"Not delivered to {who} yet: {reason}."
     return f"Not delivered to {who}: {reason}."
 
 
@@ -460,7 +511,7 @@ async def run_tool(args: Dict[str, Any], manager: Any, request: Any, owner_asked
         return "ERROR: that proof names no session to pass it to. Nothing was sent."
     if args.get("review") not in (None, "", 0):
         out = await perform(manager, args, by="owner")
-        return _line(manager.store, token, out)
+        return _line(manager.store, token, out, int(args.get("review") or 0))
     verdict = str(args.get("verdict") or "comment")
     if verdict not in ("comment", "disapprove"):
         return "ERROR: an Approve is given only with the Approve button under the proof. Nothing was sent."
@@ -475,7 +526,7 @@ async def run_tool(args: Dict[str, Any], manager: Any, request: Any, owner_asked
     review = proofreview._review_of(proofreview.record_of(manager.store, token) or {}, n) or {}
     out = await perform(manager, call_args(token, proofreview.record_of(manager.store, token) or {}, review),
                         by="owner")
-    return _line(manager.store, token, out)
+    return _line(manager.store, token, out, n)
 
 
 __all__: List[str] = ["TOOL", "NAME", "DESCRIPTION", "SCHEMA", "PURPOSE", "reach_of", "instruction", "call_args",

@@ -272,6 +272,8 @@ async def report(manager: Any, rep: Any) -> Dict[str, Any]:
     elif state == "delivered":
         _state(store, rid, "delivered", record, delivered={"at": at, "how": how})
         _mirror(store, got, "delivered", at=at, how=how)
+        from . import reviewsend
+        await reviewsend.reached(manager, got.get("payload"))      # the one line he was promised, if he was
     elif state == "retry":
         if status not in ("queued", "sent"):
             return unchanged

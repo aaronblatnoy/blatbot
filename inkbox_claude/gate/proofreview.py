@@ -1474,7 +1474,8 @@ def kept_line(store: Any, token: str, kind: str = "comment") -> str:
     elif who == "its task":
         line = "Saved. It goes to the work on this next."
     elif _session_sent(item):
-        line = f"Saved, and being passed to {who} now."
+        from . import reviewsend      # what actually happened to it, never "being passed now" on a queue alone
+        line = reviewsend.kept_words(store, token, int(review.get("n") or 0), who)
     elif who:
         line = f"Saved for {who}. It has not reached it yet."
     else:

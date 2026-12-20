@@ -254,7 +254,7 @@ def test_the_acknowledgment_says_what_happened_to_his_words(env):
     # A proof a Claude Code session sent (its id and machine named) goes back to that session by itself.
     send(env, **{"from": {"session": "deck build", "session_id": "a1b2c3d4e5", "host": "laptop"}})
     out = reply_on_photo(env, FEEDBACK)
-    assert [t for _c, t, _m, _meta in out] == [f"Saved, and being passed to {WORK} now."]
+    assert [t for _c, t, _m, _meta in out] == [f"Saved. Not delivered to {WORK} yet."]
     assert not any(t == "Noted." for _c, t, _m, _meta in env.sent)
 
 
@@ -287,7 +287,7 @@ def test_feedback_typed_right_after_a_proof_is_a_comment_on_that_proof(run_env):
     assert [c["text"] for c in item["comments"]] == [ANIMATION]
     assert item["reviews"][-1]["verdict"] == "comment" and item["reviews"][-1]["words"] == ANIMATION
     assert env.m.answer_judge.calls == [{"message": ANIMATION, "caption": CAPTION, "shows": ABOUT, "threaded": False}]
-    assert [t for _c, t, _m, _meta in out] == [f"Saved, and being passed to {WORK} now."]
+    assert [t for _c, t, _m, _meta in out] == [f"Saved. Not delivered to {WORK} yet."]
     # Not linked to the older task that shares a word: no turn, no new request.
     assert env.routed == [] and len(requests(env)) == before
 
