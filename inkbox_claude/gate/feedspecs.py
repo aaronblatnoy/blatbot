@@ -105,6 +105,10 @@ class Spec:
     # What an item carries for its facts (suggestions.item_facts): who it is from, its subject (title with the
     # mandate or company it belongs to), what it says, its due date, and whether it is his by construction.
     from_f: tuple = ()           # field paths of the person (or automation) it comes from
+    # A person whose name is kept in parts (a form's first and last name): the parts, joined in this order, are the
+    # name the item carries as its sender (`from`). Never "An update" for an item a person wrote.
+    name_f: tuple = ()
+    address_f: tuple = ()        # field paths of the sender's own address (a form's email field): `from_address`
     deal_f: tuple = ()           # field paths of the mandate or company the item belongs to
     says_f: tuple = ()           # field paths of what it says (the opening of the description or comment)
     due_f: tuple = ()            # field paths of its due date
@@ -129,6 +133,17 @@ class Spec:
     # (gate/originals.py), never the row's worker, vendor, company or subject. Rows of any other kind are named by
     # their subject when no person is found (an automation run is its own name).
     no_sender_kinds: Optional[tuple] = None
+
+
+def contact_spec(key: str, server: str, tool: str) -> Spec:
+    """A website's contact form as a source: each message a person sent through it, carrying who wrote it by name
+    (first and last name joined: never "An update"), their own address, when, and their words whole, so it is answered
+    like an email (replydraft.person_message)."""
+    return Spec(f"{key}_contacts", f"Site contacts ({server})", "Clubs", "people", server, tool,
+                lists=("data",), empty_ok=True, id=("id",), title_f=("message",), when_f=("createdAt",),
+                detail_f=("firstName", "lastName", "email", "company"), name_f=("firstName", "lastName"),
+                address_f=("email",), says_f=("message",), carry=(("message", "message"),),
+                interval=1800, systems=("club_websites",))
 
 
 @dataclass(frozen=True)
@@ -241,10 +256,7 @@ SPECS: tuple = (
            interval=1800, systems=(system,))
       for key, title, server, system in _COOLIFY),
     # Messages sent through club websites' contact forms.
-    *(Spec(f"{key}_contacts", f"Site contacts ({server})", "Clubs", "people", server, tool,
-           lists=("data",), empty_ok=True, id=("id",), title_f=("message",), when_f=("createdAt",),
-           detail_f=("firstName", "lastName", "email", "company"), interval=1800, systems=("club_websites",))
-      for key, server, tool in _CLUB_FORMS),
+    *(contact_spec(key, server, tool) for key, server, tool in _CLUB_FORMS),
     # GPU pods left running (there is a small spend cap): a pod that is running is news once per start.
     Spec("runpod_pods", "Running pods", "Compute", "system", "runpod", "list-pods", args={"limit": 100},
          lists=("pods",), empty_ok=True, id=("id",), version=("lastStartedAt", "desiredStatus"),
@@ -504,6 +516,9 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
     out: dict = {}
     no_sender = spec.no_sender_kinds is not None and str(row.get("kind") or "") in spec.no_sender_kinds
     who = " ".join(text(pick(row, spec.from_f)).split()) if spec.from_f and not no_sender else ""
+    if not who and spec.name_f:
+        # A name kept in parts (first, last): joined, so the item names the person who wrote it.
+        who = " ".join(" ".join(text(_value(row, p)).split()) for p in spec.name_f if text(_value(row, p)).strip())
     if not who and spec.no_sender_kinds is not None and not no_sender:
         who = " ".join(text(row.get("subject")).split())
     if who:
@@ -511,6 +526,11 @@ def _facts_of(spec: Spec, row: dict, title: str) -> dict:
         name, address = parseaddr(who)
         who = name or (address.split("@", 1)[0].replace(".", " ").title() if "@" in address else who)
         out["from"] = who[:80]
+    if spec.address_f:
+        from email.utils import parseaddr
+        _name, addr = parseaddr(text(pick(row, spec.address_f)))
+        if "@" in addr:
+            out["from_address"] = addr.strip()[:200]
     deal = " ".join(text(pick(row, spec.deal_f)).split()) if spec.deal_f else ""
     if deal:
         out["subject"] = f"{title[:150]} ({deal[:60]})"

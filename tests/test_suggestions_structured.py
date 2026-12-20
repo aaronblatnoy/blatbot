@@ -146,14 +146,17 @@ async def test_a_direct_ask_for_work_reaches_the_step_as_facts_and_comes_out_as_
     lines = [ln for ln in telegram.visible(text).split("\n") if ln.strip()]
     assert lines[0] == WORK["title"]
     assert lines[1].startswith("↩ Dana Reyes · email")
-    # A card about an email (gate/cardspec.py): the plan under its heading, the response labelled and laid out as an
-    # email, then one line saying the original could not be shown (no mailbox is reachable here). No file, no
-    # paperclip line.
+    # A card about an email (gate/cardspec.py): the original under its heading (no mailbox is reachable here, so its
+    # opening as the decision read it, From who wrote it), the plan under its heading, the response labelled and laid
+    # out as an email, then one line saying the rest of the original could not be shown. No file, no paperclip line.
     n = len(WORK["plan"])
-    assert lines[2:3 + n] == ["What I would do"] + [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
-    assert lines[3 + n:7 + n] == ["Draft reply", "To: Dana Reyes <dana@example.org>",
-                                  "Subject: Re: Next prospect batches", "Hi Dana,"]
-    assert lines[-1] == "Could not be shown: the original email (it could not be read)"
+    assert lines[2] == "Original email" and lines[3].startswith("From: Dana Reyes")
+    at = lines.index("What I would do")
+    assert "two more batches of prospects" in " ".join(lines[3:at])
+    assert lines[at:at + 1 + n] == ["What I would do"] + [f"{i + 1}. {s}" for i, s in enumerate(WORK["plan"])]
+    assert lines[at + 1 + n:at + 5 + n] == ["Draft reply", "To: Dana Reyes <dana@example.org>",
+                                            "Subject: Re: Next prospect batches", "Hi Dana,"]
+    assert lines[-1] == "Could not be shown: the rest of it (it could not be read)"
     # Work for him ends in a saved file: its action is the soft write Save, then Edit, Skip; nothing is folded.
     assert _buttons(meta) == ["Save", "Edit", "Skip"] and not meta.get("card_more")
     assert askcard.card_problems(text, meta["telegram_buttons"]) == []

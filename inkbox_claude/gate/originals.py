@@ -438,6 +438,8 @@ async def read(source: str, item: Dict[str, Any], *, store: Any = None, facts: O
             att = note_original(store, source, item, facts)
         elif schoolwork.is_coursework_source(source):
             att = assignment_original(item)
+        elif _person_item(source, item, facts):
+            att = person_original(item, facts)
         else:
             # Any other source: what its item carries is all there is of it.
             from . import cardrules
@@ -454,6 +456,31 @@ async def read(source: str, item: Dict[str, Any], *, store: Any = None, facts: O
     if att.get("missing"):
         logger.warning("[originals] %s %s: the original could not be read: %s", source, item.get("key"), att["missing"])
     return _keep(key, att)
+
+
+def _person_item(source: str, item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None) -> bool:
+    from . import replydraft
+    return replydraft.person_message(source, item, facts)
+
+
+def person_original(item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A person's message on a source that is not a mailbox (a website's contact form), read whole from what its item
+    carries: their words as written (the whole message when the source carries it, never the 240-character title), and
+    the message laid out like an email (gate/emailcard.py), From the person by name and address, Date when it was
+    sent, so its card shows it under its heading like an email."""
+    from . import cardrules, emailcard
+    f = facts if isinstance(facts, dict) else {}
+    words = cardrules.plain_value(item.get("message") or item.get("gist") or item.get("title") or f.get("says") or "")
+    words = str(words or "").strip()
+    if not words:
+        return missing("item", "the message carries no words", title=str(item.get("title") or ""))
+    name = " ".join(str(item.get("from") or f.get("from") or "").split())
+    addr = str(item.get("from_address") or f.get("from_address") or "").strip()
+    when = str(item.get("when") or f.get("when") or "")
+    att = original("item", words, title=str(item.get("title") or ""), head=_head(name, when))
+    att["email"] = emailcard.message(frm=f"{name} <{addr}>" if name and addr else (name or addr), date=when,
+                                     subject="", body=words)
+    return att
 
 
 def is_deal_reply(item: Dict[str, Any]) -> bool:

@@ -13,7 +13,7 @@
       "body": "339f05efd074645fd2b64e79d74355af68943175d707f084e08cfa8f900e9031"
     },
     "inkbox_claude/gate/askcard.py::rerender -> .telegram.edit_message": {
-      "body": "1a57f572473f3e0f039657d8c8e8aa9356806b5761fcb07f2afc4fb487d04109",
+      "body": "33b8c7be7e16983d8b69b31a6d53b88405c423eb3ebc4dd5d0faee7fc96282c7",
       "count": 1
     },
     "inkbox_claude/gate/askcard.py::settle -> .telegram.edit_message": {
@@ -41,7 +41,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager._send -> self.send_fn": {
-      "body": "8294e3693663df7144a0c2da1021383ff66fa61d56df0ed81b43d5ee02c50c3b",
+      "body": "3e80f570b2003b74623c5b59b43153c74d86ae8ac7d48c251e67e0c653b1d99d",
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {

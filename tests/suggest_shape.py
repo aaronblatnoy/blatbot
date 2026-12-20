@@ -35,4 +35,5 @@ def shaped(idea: Dict[str, Any]) -> Dict[str, Any]:
             "kind": kind, "title": idea.get("title", ""), "would_do": idea.get("text", ""),
             "task": idea.get("task", ""), "why_now": idea.get("why", ""), "needs": idea.get("needs", "yes"),
             "deadline": idea.get("deadline", ""), "more": idea.get("more", ""),
-            "plan": list(idea.get("plan") or plan_for(idea))}
+            "plan": list(idea.get("plan") or plan_for(idea)), **({"writes": list(idea["writes"])} if idea.get("writes")
+                                                                  else {})}
