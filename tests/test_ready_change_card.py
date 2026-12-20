@@ -46,6 +46,25 @@ def test_the_session_may_write_its_proof_folder(tmp_path):
     assert f"--add-dir {tmp_path / 'proof' / 'r1'}" in script
 
 
+def test_an_option_that_takes_several_values_never_stands_right_before_the_prompt(tmp_path):
+    """--add-dir and --mcp-config each take several values: one of them as the last option takes the prompt for one
+    more value, and the session starts with nothing to do. Whatever is set, the word before the prompt is an option
+    that takes none (--strict-mcp-config) or the one value of an option that takes exactly one (--model)."""
+    import shlex
+    for model in ('', 'big-model'):
+        for proof_dir in ('', str(tmp_path / 'proof' / 'r1')):
+            meta = {'dir': str(tmp_path), 'cwd': str(tmp_path / 'wt'), 'name': 'code-1', 'session_id': 'abc',
+                    'proof_dir': proof_dir}
+            line = [l for l in agentmux._script(meta, {}, model).splitlines() if l.startswith('exec ')][0]
+            words = shlex.split(line.split('"$(cat')[0])
+            last, before = words[-1], words[-2]
+            assert last == '--strict-mcp-config' or (before == '--model' and last == model), words[-4:]
+            for several in ('--add-dir', '--mcp-config'):
+                if several in words:
+                    after = words[words.index(several) + 2]
+                    assert after.startswith('--'), (several, after)
+
+
 def test_proof_is_collected_from_the_folder_the_worktree_and_its_own_scratch_and_nothing_else(tmp_path, monkeypatch):
     monkeypatch.setattr(imagetool, 'GENERATED_DIR', tmp_path / 'kept')
     sid = '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b'

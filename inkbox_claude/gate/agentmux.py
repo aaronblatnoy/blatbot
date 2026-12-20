@@ -270,15 +270,18 @@ def _script(meta: Dict[str, Any], env: Dict[str, str], model: str) -> str:
     assigns = " ".join(f"{k}={shlex.quote(v)}" for k, v in sorted(keep.items()))
     passed = " ".join(f'{k}="${k}"' for k in _PASS_ENV if env.get(k))
     from . import devwork
-    argv = [devwork._bin("claude"), "--session-id", meta["session_id"], "--settings", str(folder / "settings.json"),
-            # Only the connections this task needs (profilehold.connections_for); none of the others load.
-            # --mcp-config takes several values: the flag after it ends the list, so the prompt stays a prompt.
-            "--mcp-config", str(folder / "mcp.json"), "--strict-mcp-config"]
+    argv = [devwork._bin("claude"), "--session-id", meta["session_id"]]
+    if meta.get("proof_dir"):
+        # The one folder outside its worktree the session writes to: its proof (devwork.proof_dir). --add-dir takes
+        # several values, so it is never the last option: put last, it took the prompt for one more folder and the
+        # session started with nothing to do (2026-12-19: no coding session started). An option always follows it.
+        argv += ["--add-dir", str(meta["proof_dir"])]
+    argv += ["--settings", str(folder / "settings.json"),
+             # Only the connections this task needs (profilehold.connections_for); none of the others load.
+             # --mcp-config takes several values: the flag after it ends the list, so the prompt stays a prompt.
+             "--mcp-config", str(folder / "mcp.json"), "--strict-mcp-config"]
     if model:
         argv += ["--model", model]
-    if meta.get("proof_dir"):
-        # The one folder outside its worktree the session writes to: its proof (devwork.proof_dir).
-        argv += ["--add-dir", str(meta["proof_dir"])]
     return ("#!/bin/sh\n"
             f"# {meta['name']}: {meta.get('title', '')[:120]!r}\n"
             f"cd {shlex.quote(meta['cwd'])} || exit 1\n"
