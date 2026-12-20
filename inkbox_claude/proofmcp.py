@@ -9,6 +9,8 @@ typed fields; nothing a session writes in a field is ever part of a command line
     shows       what the pictures show (plain words)
     on_approve  the one action his Approve will do        } exactly one of the two
     live        true when what the pictures show is live  }
+    write_name  with on_approve: the write's name its button shows ("Send", "Publish note"); the second button is
+                that write refused ("Don't send") (optional; without it the buttons stay Approve / Disapprove)
     name        the deliverable's name (optional)
     fixes       the review id of the earlier proof this one answers (optional)
     dry_run     check everything the real send checks and say what would go; nothing is sent (optional)
@@ -64,7 +66,7 @@ FIELD_MAX = 20000
 
 def old_way(host: str) -> str:
     return (f"The old way still works: ssh {host} '~/proof-shots/send.sh <file> \"<caption>\" \"<what it shows>\" "
-            "--on-approve \"<what Approve does>\" (or --live) --session-id <id> --session-host <machine> "
+            "--on-approve \"<what Approve does>\" --write-name \"<its button: Send, Merge>\" (or --live) --session-id <id> --session-host <machine> "
             "--session \"<name>\"' (send.sh's own usage line has the rest).")
 
 
@@ -73,7 +75,10 @@ DESCRIPTION = (
     "Put every word in its field as it is; nothing needs escaping. Several pictures of one change are ONE "
     "deliverable: send them in one call. `shows` says what the pictures show and the work they belong to (it never "
     "quotes his message back). Give exactly one of `on_approve` (the one action his Approve will do, e.g. merge a pull "
-    "request and deploy) or `live` true (what the pictures show is already live). `fixes` is the review id of the "
+    "request and deploy) or `live` true (what the pictures show is already live). Whenever you give `on_approve`, "
+    "also give `write_name`: the write it does, as its button should read (a verb first, one to three words, letters "
+    "only: Send, Merge, Submit, Publish note); the buttons then read that write and that write refused (Send / "
+    "Don't send) instead of Approve / Disapprove. `fixes` is the review id of the "
     "earlier proof this one answers. Your own session is attached by the tool. `dry_run` checks everything and "
     "returns the texts that would go, sending nothing.")
 
@@ -93,6 +98,9 @@ INPUT_SCHEMA: Dict[str, Any] = {
                                                    f"words (at least {SHOWS_MIN} characters)."},
         "on_approve": {"type": "string", "description": "The one action his Approve will do, in words."},
         "live": {"type": "boolean", "description": "true when what the pictures show is already live."},
+        "write_name": {"type": "string", "description": "With on_approve: the write it does, as its button reads "
+                                                        "(a verb first, one to three words, letters only: Send, "
+                                                        "Merge, Publish note). Give it whenever you give on_approve."},
         "name": {"type": "string", "description": "The deliverable's name (optional)."},
         "fixes": {"type": "string", "description": "The review id of the earlier proof this one answers (optional)."},
         "dry_run": {"type": "boolean", "description": "Check everything and return what would be sent; send nothing."},
@@ -248,9 +256,11 @@ def read_fields(args: Any) -> Dict[str, Any]:
         out["on_approve"] = on_approve
     else:
         out["live"] = True
-    for key in ("name", "fixes", "owner_said", "workstream"):
+    for key in ("name", "fixes", "owner_said", "workstream", "write_name"):
         if args.get(key) not in (None, ""):
             out[key] = _text(args[key], key)
+    if out.get("write_name") and "live" in out:
+        raise ToolError("write_name goes with on_approve; a proof sent as live names no write")
     for key in ("to", "approvers"):
         val = args.get(key)
         if val in (None, []):
@@ -277,7 +287,7 @@ def build_proof(fields: Dict[str, Any], remote_paths: List[str], sender: Dict[st
         proof["on_approve"] = fields["on_approve"]
     if fields.get("live"):
         proof["live"] = True
-    for key in ("name", "fixes", "to", "owner_said", "approvers", "workstream"):
+    for key in ("name", "fixes", "to", "owner_said", "approvers", "workstream", "write_name"):
         if key in fields:
             proof[key] = fields[key]
     if fields.get("code"):

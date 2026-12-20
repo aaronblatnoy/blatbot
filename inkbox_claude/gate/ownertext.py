@@ -302,8 +302,11 @@ _KEY_ID_RE = re.compile(r"\b(?:conversation_id|contact_id|chat_id|message_id|thr
 
 # The line of a proof's card that says what his Approve will do ("On Approve: merge PR #12, then deploy"). It
 # is the sender's own words for the action he consents to, so it is shown exactly as written, references and
-# all: taking "PR #12" out of it would leave "merge, then deploy", which no longer says what is merged.
-_ON_APPROVE_LINE_RE = re.compile(r"^[ \t]*on approve:", re.I)
+# all: taking "PR #12" out of it would leave "merge, then deploy", which no longer says what is merged. A proof whose
+# buttons are named by its write says that button instead ("On Send: ...", "On Merge: ..."; gate/proofreview.py): the
+# table's write labels and Tick are kept the same way.
+_ON_APPROVE_LINE_RE = re.compile(r"^[ \t]*on (?:approve|tick|draft|send|post|merge|open pr|save|create|submit|delete|"
+                                 r"pay|start)(?: [a-z]+){0,2}:", re.I)
 
 
 def strip_ids(text: object) -> str:
