@@ -427,7 +427,7 @@ def test_home_recent_contacts_excludes_people_never_seen(tmp_path):
 def test_thread_counterparts_are_senders_not_conversation_ids(tmp_path):
     from inkbox_claude.gate.store import Store
     store = Store(str(tmp_path / "gate.db"))
-    store.set_thread("9b9bd364-1b71-4cf2-b3e5-2e747793ce25", "idle", mode="imessage", meta={"sender": "+15551230000"})
+    store.set_thread("9b9b0000-aaaa-4aaa-8aaa-aaaaaaaa0005", "idle", mode="imessage", meta={"sender": "+15551230000"})
     store.set_thread("owner", "idle", mode="imessage", meta={})
     handles = {row["handle"] for row in store.thread_counterparts()}
     assert handles == {"+15551230000"}

@@ -68,11 +68,11 @@ def test_separate_questions_in_a_group_run_in_parallel(setup):
     """01:07 and 01:11 in the founders group: same sender, same subject, two asks."""
     m, _ = setup
     async def go():
-        await say(m, "how does brightpath as a product compare to docketwise", "group", GROUP)
+        await say(m, "how does brightpath as a product compare to fileworth", "group", GROUP)
         await wait_for(lambda: 1 in m.executor.started)
         m.task_picker.choice = f"T{m.store.task_id_for_request(1)}"   # same task by subject
         m.task_picker.parallel()
-        await say(m, "re our call with alex, what was docketwise 'missing' / what were gaps?", "group", GROUP)
+        await say(m, "re our call with sam, what was fileworth 'missing' / what were gaps?", "group", GROUP)
         await wait_for(lambda: 2 in m.executor.started)
         assert m.executor.steers == []
         call = m.task_picker.steer_calls[-1]
@@ -82,7 +82,7 @@ def test_separate_questions_in_a_group_run_in_parallel(setup):
         assert call["in_group"] is True
         await finish(m)
     asyncio.run(go())
-    assert m.store.get_request(2).original_message.startswith("re our call with alex")
+    assert m.store.get_request(2).original_message.startswith("re our call with sam")
 
 
 def test_amendment_steers_the_run_it_amends(setup):
@@ -256,7 +256,7 @@ def _client(payload=None, error=None, seen=None):
     return C
 
 
-RUN = {"id": 7, "asked": "how does brightpath compare to docketwise", "summary": "Compare to Docketwise",
+RUN = {"id": 7, "asked": "how does brightpath compare to fileworth", "summary": "Compare to Fileworth",
        "asked_by": "Robin", "started": True, "asked_seconds_ago": 240, "seconds_since_last_message": 240,
        "doing_now": "Working on it."}
 

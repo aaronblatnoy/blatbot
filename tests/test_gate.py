@@ -1956,7 +1956,7 @@ def test_owner_requests_get_jev_scopes_plus_likely_writes_only(tmp_path):
     p.judge_scopes = judge_scopes
     m.router.next = RouterOutput(reply="On it.", task="new", task_title="x")
     async def go():
-        await m.get("robin").handle_inbound("cancel philip's edu interview", "imessage", approver_meta())
+        await m.get("robin").handle_inbound("cancel felix's edu interview", "imessage", approver_meta())
         await asyncio.sleep(0.05)
     asyncio.run(go())
     scopes = set(m.store.get_request(1).scopes)
@@ -2439,9 +2439,9 @@ def test_voice_result_is_phrased_for_speech_not_raw(tmp_path):
     }
     m.router.next = RouterOutput(reply=None, task="new", task_title="Tomorrow's chats",
                                  request=RouterRequest(prompt="List tomorrow", scopes=["marlow_calendar"], summary="Tomorrow's chats"))
-    m.router.next_note = RouterOutput(reply="Two chats tomorrow: Owen at five and Philip at six.", request=None)
+    m.router.next_note = RouterOutput(reply="Two chats tomorrow: Owen at five and Felix at six.", request=None)
     out = asyncio.run(m.get("p1").voice_consult("what chats do I have tomorrow", voice_meta()))
-    assert out == "Two chats tomorrow: Owen at five and Philip at six."
+    assert out == "Two chats tomorrow: Owen at five and Felix at six."
     assert "Done via Jev agent" not in out
     spoken = [r for r in m.store.history(OWNER_THREAD, limit=20) if r["kind"] == "outbound" and r["mode"] == "voice"]
     assert spoken and spoken[-1]["text"] == out

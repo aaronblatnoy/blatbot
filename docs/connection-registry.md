@@ -18,7 +18,7 @@ An env value whose name looks like a credential, every header value, token-like 
 with a query string or a password are stored as references. Paths, ports, regions and plain URLs
 stay in `servers.json`, so the file reads as a description of the bot's connections.
 
-Patient-data servers (AdvancedMD, Availity, the ODC Google Workspace) are never imported and
+Patient-data servers (AdvancedMD, Availity, the clinic's Google Workspace) are never imported and
 never loaded, even if written into `servers.json` by hand.
 
 ## How a harness reads it

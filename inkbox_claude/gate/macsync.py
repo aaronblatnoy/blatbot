@@ -23,7 +23,7 @@ Rules:
     start here and offer every tool the hand-set one offered, or the hand-set one is kept as it
     is. The tools it gains are scoped like any synced server's (owner-only `conn_<name>_*`).
     A hand-set server the Mac adds nothing to is reported as kept.
-  - Patient-data servers (AdvancedMD, Availity, the ODC Google Workspace) are never taken in.
+  - Patient-data servers (AdvancedMD, Availity, the clinic's Google Workspace) are never taken in.
   - Mac paths are mapped to this machine's home. A server whose command, file or app only exists on
     the Mac is skipped with the reason, and tried again whenever its definition changes.
   - A server is connected only after it was started here and answered with its tools.

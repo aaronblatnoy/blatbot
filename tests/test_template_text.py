@@ -37,9 +37,9 @@ def test_confirmation_saves_and_runs_exact_request(tmp_path, answer):
         original_prompt = req.prompt
         assert m.executor.ran == []
         # An unrelated, newer pending request must not steal the answer.
-        task = m.store.create_task('Doug note')
+        task = m.store.create_task('Dale note')
         other = m.store.create_request(chat_id='other', sender='someone', sender_name='Someone', mode='email',
-            subject='', original_message='Doug note', summary='Doug note', scopes=['web'], prompt='wrong request',
+            subject='', original_message='Dale note', summary='Dale note', scopes=['web'], prompt='wrong request',
             state='pending', task_id=task['id'])
         await m.get('robin').handle_inbound(answer, 'imessage', approver_meta())
         await asyncio.sleep(.05)
@@ -79,13 +79,13 @@ def test_which_buttons_have_clean_names(tmp_path):
             subject='', original_message=summary, summary=summary, scopes=['web'], prompt=summary,
             state='pending', task_id=task['id'])
     items = [request('--- THE MESSAGE THIS REPLIES TO: Robin ---\nold words\n--- END OF THE REPLIED-TO MESSAGE ---\nDonors tab build'),
-             request('"Doug note"')]
+             request('"Dale note"')]
     asyncio.run(m._ask_which(session, items, 'yes'))
     call = session.send_to_sender.call_args
     assert call.args[0] == 'Yes to which?'
     buttons = call.kwargs['extra_meta']['telegram_buttons']
     labels = [r[0]['text'] for r in buttons]
-    assert labels == ['Donors tab build', 'Doug note']
+    assert labels == ['Donors tab build', 'Dale note']
     assert all('---' not in label and '"' not in label for label in labels)
 
 
@@ -304,12 +304,12 @@ def test_old_more_card_never_redisplays_prompt_trigger(tmp_path, monkeypatch):
     from inkbox_claude.gate import ownertext
     m, _ = make_manager(tmp_path)
     m.approver_telegram_id = '42'
-    req = ask(m, text='Doug note')
-    m.store.set_state(req.id, 'pending', status={'confirm': {'tool': 'send_email', 'args': {'to': 'Doug', 'body': 'Actual draft'}}})
+    req = ask(m, text='Dale note')
+    m.store.set_state(req.id, 'pending', status={'confirm': {'tool': 'send_email', 'args': {'to': 'Dale', 'body': 'Actual draft'}}})
     req = m.store.get_request(req.id)
-    row = m.store.add_outbox('tg:42', 'tg:42', 'telegram', 'Email Doug', {
+    row = m.store.add_outbox('tg:42', 'tg:42', 'telegram', 'Email Dale', {
         'ask_request_id': req.id, 'card_hash': askcard.card_hash(req),
-        'card_more': 'Email Doug\nActual draft' + ownertext.TRIGGER + '--- THE MESSAGE THIS REPLIES TO: Robin --- raw prompt',
+        'card_more': 'Email Dale\nActual draft' + ownertext.TRIGGER + '--- THE MESSAGE THIS REPLIES TO: Robin --- raw prompt',
         'telegram_buttons': [[{'text': 'More', 'callback_data': f'ask:{req.id}:more'}]]}, 'approval')
     m.store.set_outbox_state(row, 'sent', provider_message_id='tg:42:20')
     edit = AsyncMock()
@@ -318,7 +318,7 @@ def test_old_more_card_never_redisplays_prompt_trigger(tmp_path, monkeypatch):
     tap = {'id': 'tap', 'data': f'ask:{req.id}:more', 'chat_id': '42', 'from_id': '42',
            'chat_type': 'private', 'is_bot': False, 'message_id': '20'}
     assert asyncio.run(askcard.tap(m, tap))['result'] == 'opened'
-    assert edit.call_args.args[2] == 'Email Doug\nActual draft'
+    assert edit.call_args.args[2] == 'Email Dale\nActual draft'
 
 
 def test_explicit_retry_keeps_its_request_after_newer_chat_messages(tmp_path):

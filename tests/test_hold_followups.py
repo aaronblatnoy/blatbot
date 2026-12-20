@@ -15,9 +15,9 @@ from inkbox_claude.gate import outcomes, permhook, runguard
 from test_gate import approver_meta, make_manager
 
 ROBIN = "+15550100001"
-GROUP = "whatsapp:3c5b6491-8adc-4f8c-9757-c883a32b09dc"
+GROUP = "whatsapp:3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"
 GROUP_META = {"conversation_kind": "group", "group_title": "Presidents of Lakeside & Entourage",
-              "conversation_id": "3c5b6491-8adc-4f8c-9757-c883a32b09dc"}
+              "conversation_id": "3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001"}
 
 
 @pytest.fixture(autouse=True)

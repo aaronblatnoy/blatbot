@@ -18,7 +18,7 @@ instance lives in, as CONN_<NAME>_SECRET. A run never sees it: the server is sta
 gate/mcplaunch.py, which reads it at launch.
 
 Hard rules (enforced here, whatever surface asked):
-  - AdvancedMD, Availity and the ODC google-workspace account are never added: patient data
+  - AdvancedMD, Availity and the clinic's google-workspace account are never added: patient data
     never enters this harness.
   - Only the verified owner may add, change or remove a connection (the callers check
     owner_asked / tailnet; every entry point here takes `by_owner` and refuses without it).

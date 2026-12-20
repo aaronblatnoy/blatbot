@@ -20,7 +20,7 @@ BLOB = (
     "address, worth a reply.\n"
     "- Sam's Dec 9 vendor call-prep email and the related calendar invite, both from before that "
     "call already happened.\n\n"
-    "So \"from emails\" folds right into item 1/2 from before: Rob's email is the actual source, and it's a "
+    "So \"from emails\" folds right into item 1/2 from before: Reed's email is the actual source, and it's a "
     "direct ask for Teams + a branded Acme email address, not just a vague preference."
 )
 

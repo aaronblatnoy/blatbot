@@ -23,7 +23,7 @@ def store(tmp_path):
 
 def _desmond(store, **kw):
     return store.index_person(display="Desmond Pruitt",
-                              handles=[("telegram", "8805550117"), ("telegram_username", "@stanrab")],
+                              handles=[("telegram", "8805550117"), ("telegram_username", "@despruitt")],
                               met_in=kw.pop("met_in", ROOM), **kw)
 
 
@@ -37,7 +37,7 @@ def test_someone_new_gets_a_record_with_every_handle_and_nothing_to_do(store):
     assert res["action"] == "added"
     p = store.get_person(res["person"]["id"])
     assert p["display"] == "Desmond Pruitt"
-    assert _kinds(p) == {("telegram", "8805550117"), ("telegram_username", "@stanrab")}
+    assert _kinds(p) == {("telegram", "8805550117"), ("telegram_username", "@despruitt")}
     assert p["met_in"] == [ROOM] and p["first_seen"] > 0 and p["note"] == "Lakeside senior advisor"
     # A directory entry only: no role, no scope, so a message from him grants nothing.
     assert p["role"] == "general" and p["scopes"] == []
@@ -134,12 +134,12 @@ def told(head, *lines):
 def test_the_notice_states_the_record_once_and_never_again(tmp_path):
     m, sent = make_manager(tmp_path)
     m.index_person_seen(display="Desmond Pruitt",
-                        handles=[("telegram", "8805550117"), ("telegram_username", "@stanrab")],
+                        handles=[("telegram", "8805550117"), ("telegram_username", "@despruitt")],
                         met_in=ROOM, note="Robin's Lakeside senior advisor.")
     assert asyncio.run(m.flush_people_notices()) == 1
     assert _owner_texts(sent) == [told(
         "Added Desmond Pruitt to People",
-        "Desmond Pruitt is in People: Telegram @stanrab, met in Lantern Crew Chat. "
+        "Desmond Pruitt is in People: Telegram @despruitt, met in Lantern Crew Chat. "
         "Note: Robin's Lakeside senior advisor.")]
     # Indexed again, flushed again, after a restart: nothing more.
     m.index_person_seen(display="Desmond Pruitt", handles=[("telegram", "8805550117")], met_in=ROOM)
@@ -246,8 +246,8 @@ def test_mailboxes_nobody_writes_from():
 def test_telegram_updates_carry_the_username_and_new_members():
     u = telegram.parse_update({"update_id": 1, "message": {
         "message_id": 2, "text": "hi", "chat": {"id": -100, "type": "group", "title": ROOM},
-        "from": {"id": 8805550117, "first_name": "Desmond", "last_name": "Pruitt", "username": "stanrab"}}})
-    assert u["username"] == "stanrab" and u["is_bot"] is False
+        "from": {"id": 8805550117, "first_name": "Desmond", "last_name": "Pruitt", "username": "despruitt"}}})
+    assert u["username"] == "despruitt" and u["is_bot"] is False
     joined = telegram.parse_new_members({"update_id": 3, "message": {
         "message_id": 4, "chat": {"id": -100, "type": "group", "title": ROOM},
         "new_chat_members": [{"id": 1, "first_name": "Lee", "username": "leekim"},
@@ -272,11 +272,11 @@ def gw(tmp_path, monkeypatch):
 def test_a_telegram_group_sender_is_indexed_whether_or_not_blatbot_answers(gw):
     g, calls = gw
     g._index_telegram_people({"chat_id": "-100", "from_id": "8805550117", "name": "Desmond Pruitt",
-                              "username": "stanrab", "text": "how did you make that dashboard",
+                              "username": "despruitt", "text": "how did you make that dashboard",
                               "is_group": True, "group_title": ROOM, "addressed": False},
                              is_commander=False)
     assert calls == [("seen", {"display": "Desmond Pruitt", "met_in": ROOM, "handles": [
-        ("telegram", "8805550117"), ("telegram_username", "@stanrab")]})]
+        ("telegram", "8805550117"), ("telegram_username", "@despruitt")]})]
 
 
 def test_robin_in_a_group_is_read_for_an_introduction_never_indexed(gw):

@@ -1,7 +1,7 @@
 from inkbox_claude.gate import ownertext, schedprop, wording
 
 RAW = (
-    "[inkbox:group_whatsapp conversation_id=3c5b6491-8adc-4f8c-9757-c883a32b09dc from=+16515550197 "
+    "[inkbox:group_whatsapp conversation_id=3c5b0000-aaaa-4aaa-8aaa-aaaaaaaa0001 from=+16515550197 "
     "group='Presidents of Lakeside & Entourage' participants=+12015550185,+14075550171 "
     "reply_mode=conversation_id | contact=unknown_in_inkbox]\n"
     "Group WhatsApp response policy: you receive every message in this group so you can track context.\n"
