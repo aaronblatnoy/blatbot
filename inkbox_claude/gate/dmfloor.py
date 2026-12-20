@@ -21,6 +21,10 @@ places where every one of them ends, so a new path cannot slip past:
   call's outcome is the answer. When the call ends with nothing said to him about it since his message (a merge
   whose outcome was only written into its card, which is an edit and sends nothing), its outcome is said then. A
   failed approved write is said by gate/failedwrite.py; the floor then has nothing to add.
+* the end of the work his typed answer to an open card started (his words after Edit: gate/editanswer.py;
+  answer_carried, after_answer): the same rule. His turn ends while that work runs, so the floor says nothing then;
+  the work's outcome (a new card, his skip, the notice of what could not be done) is the answer. When it ends with
+  nothing said to him since his message, its outcome is said then.
 
 The floor speaks only when nothing was said, once, and logs `[dm] <chat>: nothing was said; the floor answered`.
 
@@ -37,6 +41,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import time
 import weakref
 from typing import Any, Dict, Iterable, List, Optional, Set
 
@@ -284,6 +289,8 @@ async def after_inbound(manager: Any, session: Any, body: str, arrived: float) -
             return ""
         if _carried(manager.store, session) is not None:
             return ""                   # a run under way answers it, and that run's end is told (after_request)
+        if _answer_owed(session):
+            return "owed"               # his answer to a card: the work it started answers it (after_answer)
         held = _held_call_approved(manager.store, session, arrived)
         if held is not None:
             if int(held.id) in _carrying or held.state not in ENDED:
@@ -370,6 +377,51 @@ def _said_to_owner_since(manager: Any, chat_id: str, record_id: str, since: floa
 def carrying(rid: int) -> None:
     """A held call is being carried out from now (manager.perform_confirmed's start)."""
     _carrying.add(int(rid))
+
+
+def answer_carried(session: Any, rid: int) -> None:
+    """His message in this turn answers request `rid`'s open card and starts its work (his words after Edit,
+    gate/editanswer.py): the turn's answer is that work's outcome, said when it ends (after_answer), never a holding
+    line now."""
+    try:
+        _carrying.add(int(rid))
+        _owed[int(rid)] = {"chat": str(session.chat_id), "mode": str(getattr(session, "mode", "") or ""),
+                           "meta": dict(getattr(session, "reply_meta", None) or {}),
+                           "record": str(getattr(session, "record_id", "") or ""),
+                           "inbound": getattr(session, "inbound_id", None), "since": time.time() - 1.0}
+        logger.info("[dm] %s: the work his answer to #%s started answers it when it ends", session.chat_id, rid)
+    except Exception:  # noqa: BLE001 - the floor then speaks as before
+        logger.debug("[dm] an answer's outcome could not be owed", exc_info=True)
+
+
+def _answer_owed(session: Any) -> bool:
+    """This turn's message is owed the outcome of the work it started (answer_carried)."""
+    inbound = getattr(session, "inbound_id", None)
+    return bool(inbound) and any(e.get("inbound") == inbound for e in list(_owed.values()))
+
+
+async def after_answer(manager: Any, rid: int) -> str:
+    """The work his answer to a card started is over (gate/editanswer.py after_run). When nothing was said to him
+    since his message, its outcome is said now, once, where he wrote. Returns what the floor did ("" when it said
+    nothing). Never raises."""
+    _carrying.discard(int(rid))
+    try:
+        entry = _owed.pop(int(rid), None)
+        if entry is None:
+            return ""
+        req = manager.store.get_request(int(rid))
+        if req is None or _said_to_owner_since(manager, entry["chat"], entry["record"], entry["since"]):
+            return ""
+        _answered.add(int(rid))
+        from . import wording
+        text = _held_outcome_line(req) if req.state in ENDED else wording.dm_floor_line("taken")
+        logger.warning("[dm] %s: nothing was said; the floor answered (#%s %s)", entry["chat"], rid, req.state)
+        await _say(manager, entry["chat"], entry["mode"], entry["meta"], text, record_id=entry["record"],
+                   inbound_id=entry["inbound"])
+        return req.state
+    except Exception:  # noqa: BLE001
+        logger.exception("[dm] the floor under the answer to #%s failed", rid)
+        return ""
 
 
 async def after_held_call(manager: Any, rid: int) -> str:

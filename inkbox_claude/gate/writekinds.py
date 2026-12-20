@@ -33,6 +33,9 @@ WRITES: Dict[str, Tuple[str, bool]] = {
     "create": ("Create", False),
     "submit": ("Submit", False),
     "delete": ("Delete", False),
+    "archive": ("Archive", False),
+    "label": ("Label", False),
+    "mark_read": ("Mark read", False),
     "pay": ("Pay", False),
     "start": ("Start", False),
 }
@@ -120,6 +123,75 @@ _PAY_RE = re.compile(r"(?:^|_)(?:pay|charge|transfer|refund|payment)(?:_|$)")
 _DRAFT_RE = re.compile(r"(?:^|_)(?:draft|create_draft|save_draft)(?:_|$)")
 
 
+# -- a change to one email in its mailbox -----------------------------------------------------------------------
+#
+# What a run can hold for a mailbox item, beside a reply: move it to Trash, archive it, label it, mark it read, forward
+# it. A forward is a send (it goes to someone), so it is the send kind and its button is Send: no email goes out without
+# his press of Send (gate/sendpress.py). Each of the others is its own kind with its own button. Read from the call's
+# own shape: the tool's verb, or the labels a label change adds or removes (Gmail's system labels).
+
+MAILBOX_KINDS = ("delete", "archive", "label", "mark_read")
+_MAIL_TOOL_RE = re.compile(r"(?:gmail|mail|message|thread|email|inbox)", re.I)
+_TRASH_VERB_RE = re.compile(r"(?:^|_)trash(?:_|$)")
+_ARCHIVE_VERB_RE = re.compile(r"(?:^|_)archive(?:_|$)")
+_READ_VERB_RE = re.compile(r"(?:^|_)mark_(?:as_)?read(?:_|$)")
+_FORWARD_VERB_RE = re.compile(r"(?:^|_)forward(?:_|$)")
+_LABEL_VERB_RE = re.compile(r"(?:^|_)(?:modify|batch_modify|label|add_label|change)(?:_\w*)?_?labels?(?:_|$)|"
+                            r"(?:^|_)label_(?:message|thread)s?(?:_|$)")
+# Gmail's system labels: added or removed, what that change is.
+LABEL_ADDED = {"TRASH": "delete"}
+LABEL_REMOVED = {"INBOX": "archive", "UNREAD": "mark_read"}
+_ADD_KEYS = ("add_label_ids", "addLabelIds", "add_labels", "labels_to_add", "label_ids", "labels")
+_REMOVE_KEYS = ("remove_label_ids", "removeLabelIds", "remove_labels", "labels_to_remove")
+
+
+def _labels(args: Dict[str, Any], keys: Tuple[str, ...]) -> List[str]:
+    out: List[str] = []
+    for key in keys:
+        value = args.get(key)
+        for v in value if isinstance(value, (list, tuple)) else [value] if value else []:
+            if isinstance(v, str) and v.strip():
+                out.append(v.strip().upper())
+    return out
+
+
+def mailbox_kind(tool: str, args: Optional[Dict[str, Any]] = None) -> str:
+    """The change a call makes to an email in its mailbox, as this table names it ("delete" for a move to Trash,
+    "archive", "label", "mark_read", "send" for a forward), "" when the call is not one."""
+    tool = str(tool or "")
+    short = tool.rsplit("__", 1)[-1].lower()
+    if not _MAIL_TOOL_RE.search(short):
+        return ""
+    args = args or {}
+    if _FORWARD_VERB_RE.search(short):
+        return "send"
+    if _TRASH_VERB_RE.search(short):
+        return "delete"
+    if _ARCHIVE_VERB_RE.search(short):
+        return "archive"
+    if _READ_VERB_RE.search(short):
+        return "mark_read"
+    if not _LABEL_VERB_RE.search(short):
+        return ""
+    added, removed = _labels(args, _ADD_KEYS), _labels(args, _REMOVE_KEYS)
+    for label_id in added:
+        if label_id in LABEL_ADDED:
+            return LABEL_ADDED[label_id]
+    for label_id in removed:
+        if label_id in LABEL_REMOVED and not added:
+            return LABEL_REMOVED[label_id]
+    return "label" if added or removed else ""
+
+
+MAILBOX_SAID = {"delete": "Move {what} to Trash", "archive": "Archive {what}", "label": "Label {what}",
+                "mark_read": "Mark {what} read", "send": "Forward {what}"}
+
+
+def mailbox_sentence(kind: str, what: str) -> str:
+    """What a change to one email does, in plain words ("Move the email about Budget to Trash")."""
+    return MAILBOX_SAID.get(kind, "Change {what}").format(what=what or "the email")
+
+
 def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") -> str:
     """The write kind a held call IS ("" when the table has none for it)."""
     from . import readycard, workactions
@@ -130,6 +202,9 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
         return "start"
     if _DRAFT_RE.search(short):
         return "draft"
+    mail = mailbox_kind(tool, args)
+    if mail:
+        return mail                     # a change to one email in its mailbox: its own kind (a forward is a send)
     from . import cardtemplates, prepare
     if kind == "send" and (cardtemplates.is_web(tool) or prepare.is_read(tool, args)):
         kind = ""                       # a read (the tool table) or a browser step is never a send, whatever it was held as
