@@ -134,6 +134,35 @@ def short_of(tool: str) -> str:
     return tool.split("__", 2)[-1] if tool.startswith("mcp__") and tool.count("__") >= 2 else tool
 
 
+def tool_name(tool: str) -> str:
+    """A tool's own readable name, never its id: "List deployments" for mcp__vercel__vercel_list_deployments (its
+    connection's own words in front are left out). Never empty."""
+    from . import callclass
+    tool = str(tool or "")
+    short = short_of(tool)
+    server = server_of(tool)
+    if server and server not in ("host", "inkbox"):
+        short = callclass.strip_server_word(short, server)
+    if server == "inkbox" and short.startswith("inkbox_"):
+        short = short[len("inkbox_"):]
+    words = " ".join(w for w in short.replace("-", "_").split("_") if w)
+    if not words:
+        return "A tool"
+    return words[:1].upper() + words[1:]
+
+
+CONNECTION_WORDS = {"host": "The assistant", "inkbox": "The assistant's mail and phone", "": "Built in"}
+
+
+def connection_name(tool: str) -> str:
+    """The connection a tool belongs to, in words ("Vercel cobalt" for mcp__vercel-cobalt__...). Never empty."""
+    server = server_of(tool)
+    if server in CONNECTION_WORDS:
+        return CONNECTION_WORDS[server]
+    words = " ".join(w for w in server.replace("-", " ").replace("_", " ").split() if w)
+    return (words[:1].upper() + words[1:]) if words else "Built in"
+
+
 # ---------------------------------------------------------------------------------------------
 # where the table is read from
 # ---------------------------------------------------------------------------------------------
@@ -530,13 +559,16 @@ def _store_or(store: Any) -> Any:
     return store
 
 
-def _record(store: Any, by: str, what: str, target: str, before: Any, after: Any) -> Dict[str, Any]:
+def _record(store: Any, by: str, what: str, target: str, before: Any, after: Any, *,
+            record: bool = True) -> Dict[str, Any]:
+    """One change someone made, kept in the change list (store.tool_class_changes). `record` False: the change is made
+    but not listed (the seeding command's fill: each row already says it was seeded, and when)."""
     row = {"at": time.time(), "by": by, "what": what, "target": target, "before": before, "after": after}
     log = getattr(store, "log_tool_class_change", None)
-    if callable(log):
+    if record and callable(log):
         log(row)
     invalidate()
-    return row
+    return shown_change(row)
 
 
 def set_class(tool: str, cls: Optional[str] = None, *, rules: Optional[List[Dict[str, Any]]] = None,
@@ -609,7 +641,8 @@ def override_choices(tool: str, rule: str = "", store: Any = None) -> Tuple[str,
     return tuple(out)
 
 
-def set_override(tool: str, value: Optional[str], *, rule: str = "", by: str, store: Any = None) -> Dict[str, Any]:
+def set_override(tool: str, value: Optional[str], *, rule: str = "", by: str, store: Any = None,
+                 record: bool = True) -> Dict[str, Any]:
     """Set (value) or clear (None) the permission for one tool, or one tool's argument rule."""
     store = _store_or(store)
     tool = str(tool or "").strip()
@@ -628,7 +661,7 @@ def set_override(tool: str, value: Optional[str], *, rule: str = "", by: str, st
     keep = [o for o in stored_overrides(store) if (str(o["tool"]), str(o.get("rule") or "")) != (tool, rule)]
     if value is None:
         _save_overrides(store, keep)
-        return _record(store, by, "override", tool + (f"#{rule}" if rule else ""), before, None)
+        return _record(store, by, "override", tool + (f"#{rule}" if rule else ""), before, None, record=record)
     classes.discard(READ)
     if not classes:
         raise ValueError("a read is always allowed; it takes no override")
@@ -639,7 +672,7 @@ def set_override(tool: str, value: Optional[str], *, rule: str = "", by: str, st
         raise ValueError("a merge, a deploy, a pull request or an agent is never always allowed")
     _save_overrides(store, keep + [{"tool": tool, "rule": rule, "permission": value, "set_by": by,
                                     "set_at": time.time()}])
-    return _record(store, by, "override", tool + (f"#{rule}" if rule else ""), before, value)
+    return _record(store, by, "override", tool + (f"#{rule}" if rule else ""), before, value, record=record)
 
 
 def change_loosens(change: Dict[str, Any], store: Any = None) -> bool:
@@ -702,7 +735,8 @@ def listing(tools: Optional[List[str]] = None, *, store: Any = None) -> List[Dic
             o = overrides.get((name, str(r.get("id"))))
             rule_perms.append({**r, "override": (o or {}).get("permission")})
         out.append({
-            "tool": name, "server": (row or {}).get("server") or server_of(name), "name": short_of(name),
+            "tool": name, "server": (row or {}).get("server") or server_of(name), "name": tool_name(name),
+            "connection": connection_name(name),
             "purpose": purpose(name), "class": c.cls, "kind": c.kind, "rules": rule_perms,
             "unclassified": row is None, "sure": bool((row or {}).get("sure", True)) if row else False,
             "set_by": (row or {}).get("set_by") or "", "set_at": float((row or {}).get("set_at") or 0),
@@ -732,6 +766,25 @@ def class_settings() -> Dict[str, Dict[str, Any]]:
                   "default": DEFAULT_PERMISSION[cls]} for cls in CLASSES}
 
 
+def shown_change(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A change as it is shown: `tool` (the tool's id, for keys; "" for a whole class's permission), `target` (the
+    tool's own readable name, exactly the Tools list's `name`; or the class's name), `server`, `connection` (the
+    connection's name, as the Tools list gives it), and `rule` (the argument rule an override is for). No display
+    field is ever empty or a raw id."""
+    out = dict(row)
+    what = str(row.get("what") or "")
+    raw = str(row.get("target") or "")
+    if what == "permission":
+        name = CLASS_WORDS.get(raw, raw.replace("_", " "))
+        out.update(tool="", target=name[:1].upper() + name[1:] if name else "A class", server="",
+                   connection="", rule="")
+        return out
+    tool, _, rule = raw.partition("#")
+    out.update(tool=tool, target=tool_name(tool), server=server_of(tool), connection=connection_name(tool), rule=rule)
+    return out
+
+
 def changes(limit: int = 200, store: Any = None) -> List[Dict[str, Any]]:
+    """The newest changes first, each named by its tool (shown_change)."""
     store = _store_or(store)
-    return store.tool_class_changes(limit)
+    return [shown_change(r) for r in store.tool_class_changes(limit)]

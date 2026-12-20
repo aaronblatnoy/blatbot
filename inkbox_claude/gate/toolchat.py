@@ -83,14 +83,9 @@ def owner_direct(req: Any, manager: Any, from_owner: bool) -> bool:
 # ---------------------------------------------------------------------------------------------
 
 def plain(tool: str) -> str:
-    """"Vercel: list deployments" for mcp__vercel__list_deployments; never the raw name."""
-    server = toolclass.server_of(tool)
-    short = toolclass.short_of(tool).replace("_", " ").replace("-", " ")
-    if not server:
-        return short
-    where = {"host": "the assistant", "inkbox": "the assistant's own mail and phone"}.get(
-        server, server.replace("-", " ").replace("_", " ").title())
-    return f"{where}: {short}"
+    """"Vercel: List deployments" for mcp__vercel__list_deployments: the connection and the tool's own name, exactly as
+    the Tools list gives them (toolclass.connection_name, toolclass.tool_name); never the raw id."""
+    return f"{toolclass.connection_name(tool)}: {toolclass.tool_name(tool)}"
 
 
 def _words(text: str) -> List[str]:
