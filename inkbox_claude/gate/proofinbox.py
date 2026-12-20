@@ -45,6 +45,13 @@ delivers it, so an item is given once:
   the owner once). The server lists such items back as `ended`; when that session is running again, the job
   reports "requeue" and the item comes back to be carried again.
 
+Since 2026-12-19 the gateway sends each item into its session itself, at once, through the same relay
+(gate/reviewsend.py); this job and its hooks are the fallback for when that cannot deliver right now. An item the
+relay is sending is not handed to this job, and a copy this job wrote for an item the server no longer lists (the
+relay delivered it, or it closed otherwise) is withdrawn unread (`.withdrawn`), so an item is given once. An Approve
+the relay delivered is still held at Stop until it is acted on: the server lists it as owed and given, and the job
+keeps its `.owed` file here (an Approve acted on leaves `.acted`, so it is not raised again).
+
 A wake that fails is reported "retry" with why, and after WAKE_MAX_TRIES "failed". Until the server runs the loop
 version of the sync (it answers `items`), the job also takes the older answer (`pending`, with the words to give) the
 way it did before, so nothing is lost while the two halves change over.
@@ -412,7 +419,7 @@ def _settle_owed(sid: str, review_id: str) -> None:
     for path in _owed(sid):
         if path.name.startswith(review_id + "."):
             try:
-                path.unlink()
+                os.replace(path, path.with_suffix(".acted"))     # kept, so the job does not raise it again
             except OSError:
                 pass
 
@@ -561,6 +568,9 @@ def _claim(data: Dict[str, Any], sid: str) -> None:
         who["session"] = " ".join(str(rec["name"]).split())[:80]
     if data.get("agent_id"):
         who["agent"] = str(data["agent_id"])[:80]
+    cwd = str(rec.get("cwd") or data.get("cwd") or "").strip()
+    if cwd and len(cwd) <= 400:
+        who["cwd"] = cwd                      # the folder it runs in: part of how its reviews reach it
     for mid in ids:
         _append(inbox_dir() / "claims.jsonl", {"message_id": mid, "from": who, "at": time.time()})
     for path in later:
@@ -857,7 +867,7 @@ def _tidy() -> None:
         for name in _names(folder):
             path = folder / name
             try:
-                if name.endswith((".taken", ".tmp")) and path.stat().st_mtime < cutoff:
+                if name.endswith((".taken", ".tmp", ".acted", ".withdrawn")) and path.stat().st_mtime < cutoff:
                     path.unlink()
             except OSError:
                 pass
@@ -1012,6 +1022,7 @@ def cycle(*, feed: Optional[Path] = None, out: Optional[Path] = None, relay: boo
                         path.unlink()
                     except OSError:
                         pass
+        _owe_given(answer.get("given"), reg)
     _wake_idle(reg, state, relay, report)
     _tidy()
     keep = time.time() - KEEP_TAKEN_DAYS * 86400
@@ -1079,6 +1090,50 @@ def _carry(answer: Dict[str, Any], reg: Dict[str, Dict[str, Any]], me: str, gone
             _ack({"outbox_id": rid}, "requeue", sid, reason="the session is running again")
             gone.pop(f"ob{rid}", None)
             report.append({"outbox_id": rid, "requeue": sid})
+    _withdraw(answer, report)
+
+
+def _withdraw(answer: Dict[str, Any], report: List[Dict[str, Any]]) -> None:
+    """A copy written here for an item the server no longer lists as waiting (the gateway's relay delivered it, or it
+    closed otherwise): withdrawn unread, so a session is never given one item twice."""
+    listed = set()
+    for item in list(answer.get("items") or []) + list(answer.get("ended") or []):
+        try:
+            listed.add(int(item["outbox_id"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    for folder in _dirs():
+        for name in _names(folder):
+            if not (name.startswith("ob") and name.endswith(".json") and name[2:-5].isdigit()):
+                continue
+            if int(name[2:-5]) in listed:
+                continue
+            try:
+                os.replace(folder / name, folder / (name[:-5] + ".withdrawn"))
+            except OSError:
+                continue                  # a hook took it meanwhile: it was given here, and reported so
+            report.append({"outbox_id": int(name[2:-5]), "withdrawn": folder.name})
+            _log(f"item {name[:-5]}: withdrawn, the server no longer lists it (delivered another way)")
+
+
+def _owe_given(owed: Any, reg: Dict[str, Dict[str, Any]]) -> None:
+    """An Approve given to a session here by the gateway's relay is held at Stop like one the hooks gave: its `.owed`
+    file, kept until it is acted on (never raised again once acted on)."""
+    for o in owed if isinstance(owed, list) else []:
+        if not isinstance(o, dict):
+            continue
+        sid = str(o.get("session_id") or "")
+        try:
+            key = f"{o['id']}.{int(o['n'])}"
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not _SID.fullmatch(sid) or sid not in reg or not _KEY.fullmatch(key):
+            continue
+        folder = inbox_dir() / sid
+        if any((folder / f"{key}.{ext}").exists() for ext in ("owed", "acted")):
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        _owe(sid, {"id": o["id"], "n": int(o["n"]), "caption": o.get("caption") or ""})
 
 
 def run() -> int:

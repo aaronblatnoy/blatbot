@@ -435,7 +435,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # (gate/blockedwrites.py): it is held, asked for, or shown on the card as not prepared.
         done_first = readycard.marked(req) or bool(prepared.get(readycard.MARK))
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__change_code", "mcp__host__set_followup",
-                   "mcp__host__cancel_followup", "mcp__host__wait_for", "mcp__host__claude_session_send", "mcp__host__mac_files",
+                   "mcp__host__cancel_followup", "mcp__host__wait_for", "mcp__host__claude_session_send",
+                   "mcp__host__session_review_send", "mcp__host__mac_files",
                    "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages", "mcp__host__texts_brief", hosttools.MAC_FILES_WRITE_TOOL,
                    hosttools.MAC_SHELL_TOOL}
@@ -528,6 +529,8 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
                 "Do not retry it or try another route. End now with nothing_to_send.", "prepare")
     if name == "mcp__host__claude_session_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", f"Only {_OWNER_FIRST}, as the verified commander, can pass messages into his Claude Code sessions.", "commander_only"
+    if name == "mcp__host__session_review_send" and not (from_owner or hosttools.owner_asked_request(manager, req)):
+        return "deny", f"Only {_OWNER_FIRST}, in his own request, can pass words into the session that sent a proof.", "commander_only"
     if name in ("mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read") and not (
             from_owner or hosttools.owner_asked_request(manager, req)):
         return "deny", f"Only {_OWNER_FIRST}, as the verified commander, can do that with his Claude sessions.", "commander_only"

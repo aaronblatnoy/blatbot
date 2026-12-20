@@ -1152,6 +1152,14 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await claude_session_send(
             args, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
 
+    from . import reviewsend as _reviewsend
+
+    @tool(_reviewsend.NAME, _reviewsend.DESCRIPTION, _reviewsend.SCHEMA)
+    async def _session_review_send(args: Dict[str, Any]) -> Dict[str, Any]:
+        # His words on a proof into the session that sent it; the owner's own request only (gate/reviewsend.py).
+        return {"content": [{"type": "text", "text": await _reviewsend.run_tool(
+            args, manager, request, is_commander if owner_asked is None else bool(owner_asked or is_commander))}]}
+
     @tool("mac_files", MAC_FILES_DESCRIPTION, MAC_FILES_SCHEMA)
     async def _mac_files(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": await mac_files(
@@ -1460,6 +1468,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     if ccsessions.enabled():   # per instance: Blatbot only, never registered for the other instance
         tools.append(_claude_sessions)
         tools.append(_claude_session_send)
+        tools.append(_session_review_send)
     if mac_files_enabled():    # Blatbot only, same switch
         tools.append(_mac_files)
     if mac_control_enabled():   # Blatbot only; MAC_CONTROL_ENABLED=0 turns it off alone
@@ -2087,6 +2096,7 @@ OWN_SEND_TOOLS = frozenset({
 # mac_messages reads his texts, post_stored_file was never held as a message.
 OWN_NOT_SENDS = frozenset({
     "mcp__host__send_proof", "mcp__host__proof_comment", "mcp__host__claude_session_send",
+    "mcp__host__session_review_send",              # his words into his own session (gate/reviewsend.py)
     "mcp__host__nothing_to_send", "mcp__host__mac_messages", "mcp__host__post_stored_file",
     "mcp__host__telegram_delete_own_messages",     # takes back its own messages; sends nothing (gate/tgdelete.py)
 })

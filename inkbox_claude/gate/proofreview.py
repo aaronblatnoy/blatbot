@@ -87,6 +87,7 @@ TEXT_MAX = 200
 ACTION_MAX = 300
 SESSION_MAX = 80
 HOST_MAX = 40
+CWD_MAX = 400
 _SESSION_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{3,79}")
 DELIVERY_DAYS = 7                  # a session's reviews older than this are no longer offered for delivery
 DELIVERY_STATES = ("delivered", "undelivered")
@@ -258,14 +259,15 @@ def source_of(store: Any, payload: Any) -> Dict[str, Any]:
 
 
 def _session_ids(raw: Dict[str, Any]) -> Dict[str, str]:
-    """The session's own id, the machine it runs on and, for a proof a subagent sent, that subagent: checked."""
+    """The session's own id, the machine it runs on, the folder it runs in and, for a proof a subagent sent, that
+    subagent: checked. Together with its name they are how its reviews reach it (gate/reviewsend.py reach_of)."""
     out: Dict[str, str] = {}
     sid = str(raw.get("session_id") or "").strip()
     if sid:
         if not _SESSION_ID_RE.fullmatch(sid):
             raise Refused("the session id is 4 to 80 letters, digits, dots, dashes or underscores")
         out["session_id"] = sid
-    for key, limit in (("host", HOST_MAX), ("agent", SESSION_MAX)):
+    for key, limit in (("host", HOST_MAX), ("agent", SESSION_MAX), ("cwd", CWD_MAX)):
         val = " ".join(str(raw.get(key) or "").split())
         if val:
             if len(val) > limit:
@@ -583,6 +585,10 @@ def _to_outbox(store: Any, item: Dict[str, Any], keyboard: Optional[list] = None
             # A session outside Blatbot sent it: who, and where each of his reviews went (sentcontext shows it).
             meta["proof_review"]["from"] = {k: v for k, v in (item.get("from") or {}).items()
                                             if k in ("session", "session_id", "host")}
+            # How to reach that session, on the message his buttons are under (the button itself carries only
+            # the proof's id: Telegram gives a button 64 bytes). Never its messaging socket: looked up at delivery.
+            from . import reviewsend
+            meta["proof_review"]["reach"] = reviewsend.reach_of(item.get("from"))
             meta["proof_review"]["reviews"] = [{"verdict": r.get("verdict"), "comment": r.get("words") or "",
                                                 "state": r.get("state"), "delivery": delivery_of(item, r, store),
                                                 **({"acted": r["acted"]} if r.get("acted") else
@@ -655,7 +661,12 @@ def event_meta(store: Any, row: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
              "on_approve": on_approve(item), "from": dict(item.get("from") or {})}
     if item.get("pictures"):
         proof["pictures"] = _pictures_of(item)
-    return {"proof": proof, **({"payload": payload} if payload else {})}, _body(item, review)
+    from . import reviewsend
+    # For a session's proof: "pass this review to this session", the reach and the review in full, and the one call
+    # the runner makes (run_review -> reviewsend.after_decide), its arguments taken from here exactly.
+    passing = reviewsend.instruction(token, item, review) if _session_sent(item) else {}
+    return ({"proof": proof, **({"payload": payload} if payload else {}),
+             **({"pass_to_session": passing} if passing else {})}, _body(item, review))
 
 
 def _entered(store: Any, token: str, review: Dict[str, Any], followup_id: int) -> Dict[str, Any]:
@@ -757,7 +768,29 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
         await manager._run_followup(row)
         return review
     await decide(manager, token, int(review["n"]))
+    from . import reviewsend
+    reviewsend.after_decide(manager, token, int(review["n"]))
     return review
+
+
+async def review_in_words(manager: Any, token: str, verdict: str, words: str) -> int:
+    """His words on a session's proof, passed on by a run of his own (gate/reviewsend.py run_tool): kept with the
+    proof like his Comment, one review decided for its session at once (the run is already his request's outcome).
+    Returns the review's number, or 0."""
+    store = manager.store
+    item = _load(store, token)
+    if item is None or not _session_sent(item) or verdict not in ("comment", "disapprove"):
+        return 0
+    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": verdict, "by": "run"})
+    reviews = item.setdefault("reviews", [])
+    review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued",
+              "reply_to": "", "said_in": "a message to the assistant"}
+    review["payload"] = payload_of(token, item, review)
+    reviews.append(review)
+    _record(item, "comment")
+    _save(store, token, item)
+    await decide(manager, token, int(review["n"]))
+    return int(review["n"])
 
 
 def _source(store: Any, item: Dict[str, Any]) -> Tuple[int, Any]:
@@ -947,10 +980,14 @@ def _send_to_session(store: Any, token: str, n: int) -> Optional[int]:
     return rid
 
 
-async def run_review(manager: Any, row: Dict[str, Any], *, raise_errors: bool = False) -> str:
+async def run_review(manager: Any, row: Dict[str, Any], *, raise_errors: bool = False,
+                     event: Optional[Dict[str, Any]] = None) -> str:
     """The follow-up queue's handler for a proof review (manager._run_followup for kind "proof"), reached through
     the event inbox: decide it, then close the follow-up. Returns "open" when the work stays open. A follow-up armed
-    for an Approve not yet acted on is decided by gate/sessionloop.py (run_owed)."""
+    for an Approve not yet acted on is decided by gate/sessionloop.py (run_owed).
+
+    `event` is the inbox event's meta (event_meta). When Decide queued the review for its session, the runner then
+    makes the event's own call, `pass_to_session.call`, exactly as the event carries it (gate/reviewsend.py)."""
     store = manager.store
     found = _find(store, int(row.get("id") or 0))
     if found is None:
@@ -973,6 +1010,8 @@ async def run_review(manager: Any, row: Dict[str, Any], *, raise_errors: bool = 
     item = _load(store, token) or {}
     got = _review_of(item, int(review["n"])) or {}
     store.finish_followup(int(row["id"]), str(got.get("note") or outcome))
+    from . import reviewsend
+    reviewsend.after_decide(manager, token, int(review["n"]), event=event)
     return outcome
 
 
@@ -1652,17 +1691,23 @@ def claim(store: Any, message_id: Any, sender: Any) -> Dict[str, Any]:
         if source.get("session_id") and source["session_id"] != who["session_id"]:
             return {"message_id": mid, "ok": False, "id": token, "error": "another session sent that proof"}
         changed = {k: v for k, v in who.items() if not source.get(k)}
+        # Naming the session itself after the send is a claim (its origin was missing); adding only the rest of its
+        # reach (its name, agent or folder) to an origin it already had completes it and is not.
+        named = bool({"session_id", "host"} & set(changed))
         if changed:
             source.update(changed)
             item["from"] = source
             for review in item.get("reviews") or []:
                 if review.get("state") == "open":
                     review["for"] = _session_name(item)
-            _record(item, "claimed", by=who["session_id"])
+            _record(item, "claimed" if named else "reach completed", by=who["session_id"])
             _save(store, token, item)
             _to_outbox(store, item)
-            logger.info("[proofreview] a proof was claimed by the session that sent it")
-        return {"message_id": mid, "ok": True, "id": token, "changed": bool(changed)}
+            logger.info("[proofreview] a proof was %s by the session that sent it",
+                        "claimed" if named else "completed")
+        return {"message_id": mid, "ok": True, "id": token, "changed": named,
+                **({"completed": sorted(k for k in changed if k not in ("session_id", "host"))}
+                   if changed and not named else {})}
     return {"message_id": mid, "ok": False, "error": "no recent proof has that message id"}
 
 
@@ -1764,6 +1809,17 @@ def owed_list(store: Any, host: str = "") -> List[Dict[str, Any]]:
     return out
 
 
+def given_list(store: Any, host: str = "") -> List[Dict[str, Any]]:
+    """The owed Approves its session has been given (an Outbox item of it delivered, by the relay or by the
+    machine's hooks): the machine keeps each held at Stop until it is acted on."""
+    out = []
+    for o in owed_list(store, host):
+        rids = review_outbox_ids(store, o["id"], o["n"])
+        if any((store.get_outbox(int(r)) or {}).get("status") == "delivered" for r in rids):
+            out.append(dict(o, caption=(_load(store, o["id"]) or {}).get("caption") or ""))
+    return out
+
+
 async def sync(manager: Any, payload: Any) -> Dict[str, Any]:
     """One round with a machine's transport (gate/sessionloop.py sync)."""
     from . import sessionloop
@@ -1845,7 +1901,7 @@ def payload_of(token: str, item: Dict[str, Any], review: Dict[str, Any]) -> Dict
     to its rows and the time of each step. Later stages only add to it."""
     from . import sessionloop
     source = item.get("from") or {}
-    origin = sessionloop.origin_of(source) or {k: source[k] for k in ("session_id", "host", "session", "agent")
+    origin = sessionloop.origin_of(source) or {k: source[k] for k in ("session_id", "host", "session", "agent", "cwd")
                                                if source.get(k)}
     act = on_approve(item)
     proof = {"id": token, "kind": item.get("kind") or "", "caption": item.get("caption") or "",

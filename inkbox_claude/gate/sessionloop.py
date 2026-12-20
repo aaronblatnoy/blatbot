@@ -17,9 +17,13 @@ The loop, for this surface:
   outgoing message has: queued, sent (the machine's transport took it), delivered (the session has it), failed with
   its reason, and retried. The console's Outbox lists it with the rest. Nothing waits addressed to a session outside
   the Outbox.
-* Transport. The machine's job and hooks (gate/proofinbox.py) only carry Outbox items to sessions and bring back what
-  sessions say (`sync`): busy, at its next tool round; idle, woken; ended, failed with that reason. They read no
-  reviews and decide nothing.
+* Transport. The gateway sends the item itself, at once, as a message into the session through Claude Code's own
+  cross-session messaging (gate/reviewsend.py, the tool session_review_send, performed with the arguments the
+  event carries): idle, resting on background work and busy sessions all get it by the same send. Only when that
+  cannot deliver right now does the machine's job and hooks (gate/proofinbox.py) carry it, as before, and bring back
+  what sessions say (`sync`): busy, at its next tool round; at rest, woken; ended, failed with that reason. While the
+  relay holds an item, sync hands it to no machine, so an item is given once. They read no reviews and decide
+  nothing.
 * Back. What the session does next is an inbound event from that session: "acted" (acted.sh / --acted), a proof that
   fixes it (--fixes), or a delivery that failed. Decide sees it, the review closes, and the owner is told once, short,
   through the normal Outbox to his chat (a reply under the proof).
@@ -86,7 +90,7 @@ def origin_of(source: Any) -> Dict[str, str]:
     if not source.get("session_id") or not source.get("host"):
         return {}
     out = {"surface": "session", "session_id": str(source["session_id"]), "host": str(source["host"])}
-    for key in ("session", "agent"):
+    for key in ("session", "agent", "cwd"):
         if source.get(key):
             out[key] = str(source[key])
     return out
@@ -209,9 +213,15 @@ def work_for(store: Any, host: str) -> Dict[str, Any]:
     host = " ".join(str(host or "").split())
     since = time.time() - KEEP_DAYS * 86400
     prefix = f"session:{host}:" if host else "session:"
+    from . import reviewsend
+    now = time.time()
     items = []
     for row in store.session_outbox(statuses=("queued", "sent"), since=since, target_prefix=prefix):
         got = item_of(row)
+        if reviewsend.holds(got, now):
+            continue                 # the relay is sending it right now: no machine is handed it as well
+        if row.get("status") == "queued":
+            reviewsend.note_handed(store, row, host, now)
         payload = got.get("payload") or {}
         origin = payload.get("origin") or {}
         items.append({"outbox_id": int(row["id"]), "status": row.get("status"), "session_id": origin.get("session_id"),
@@ -222,7 +232,8 @@ def work_for(store: Any, host: str) -> Dict[str, Any]:
         if got.get("ended"):
             ended.append({"outbox_id": int(row["id"]),
                           "session_id": ((got.get("payload") or {}).get("origin") or {}).get("session_id")})
-    return {"items": items, "ended": ended, "owed": proofreview.owed_list(store, host)}
+    return {"items": items, "ended": ended, "owed": proofreview.owed_list(store, host),
+            "given": proofreview.given_list(store, host)}
 
 
 async def report(manager: Any, rep: Any) -> Dict[str, Any]:
@@ -316,7 +327,10 @@ async def sync(manager: Any, payload: Any) -> Dict[str, Any]:
     reports += _legacy_reports(store, payload.get("deliveries"))
     recorded = [await report(manager, r) for r in reports]
     host = " ".join(str(payload.get("host") or "").split())[:proofreview.HOST_MAX]
-    return {"ok": True, "claimed": claims, "recorded": recorded, **work_for(store, host)}
+    work = work_for(store, host)
+    from . import reviewsend
+    await reviewsend.retry_due(manager)          # after the work list: an item handed to this machine stays its job's
+    return {"ok": True, "claimed": claims, "recorded": recorded, **work}
 
 
 def _legacy_reports(store: Any, deliveries: Any) -> List[Dict[str, Any]]:
@@ -610,6 +624,9 @@ async def run_owed(manager: Any, row: Dict[str, Any], token: str, n: int) -> str
         _set_owed(store, rid, True)
         proofreview.note_reminder(store, token, n, rid)
         arm_owed(store, token, n)
+        from . import reviewsend
+        # The reminder goes in the same way the review did: sent into the session at once.
+        reviewsend.start(manager, reviewsend.call_args(token, rec, review), by="reminder")
         store.finish_followup(int(row["id"]), "Reminded the session once more.")
         return "done"
     word = {"Sent": "sent", "Saved as a draft": "saved"}.get(_done_word(store, token), "live")

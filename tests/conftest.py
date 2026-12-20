@@ -263,3 +263,15 @@ def _memory_origin_bridge():
 
 
 _memory_origin_bridge()
+
+
+@_pytest.fixture(autouse=True)
+def _no_real_session_relay(monkeypatch):
+    """No test ever passes a message into a real Claude Code session: the review relay (gate/reviewsend.py) is
+    replaced by one that reaches nothing, so an item is left to the machine's job as before. A test of the relay
+    sets its own stand-in."""
+    from inkbox_claude.gate import reviewsend
+
+    def _unreachable(host, session_id, text):
+        return {"ok": False, "skip": True, "reason": "the relay is not reachable in tests"}
+    monkeypatch.setattr(reviewsend, "deliver", _unreachable)

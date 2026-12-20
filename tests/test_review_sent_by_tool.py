@@ -1,0 +1,458 @@
+"""A review of a proof is sent into its session by a tool, driven by the review's event (gate/reviewsend.py).
+
+The owner (2026-12-19): "i would like for there to be a tool to send comments / approvals / disapprovals to an open
+session. the way this works is that when the message reaches me on telegram it has the metadata of how to reach that
+session encoded. then when i click approve/disapprove/comment, it basically comes in as an event saying pass the
+message to so and so session (information attached) and then the runner sends the message." And: "and in the send
+through blatbot tool the session need to attach its info".
+
+Nothing here reaches a real session, chat or machine: the relay is a stand-in that records what it was given, every
+Bot API call is replaced, and every session, machine, folder and proof is invented."""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import time
+from unittest.mock import AsyncMock
+
+import pytest
+
+from inkbox_claude import proofmcp
+from inkbox_claude.gate import ccsend, localproof, proofinbox, proofreview, reviewsend, sessionloop
+from test_proof_review import CAPTION, env, press, say, the_item  # noqa: F401
+from test_proof_review_inbox import queued, send  # noqa: F401
+
+SID = "0f0e0d0c-1111-4222-8333-944455556666"
+REACH = {"session_id": SID, "host": "laptop", "session": "laptop build", "agent": "worker-2",
+         "cwd": "/work/example-app"}
+
+
+class Relay:
+    """Stands in for the checked cross-session send: records each send and answers what the test says."""
+
+    def __init__(self, *answers):
+        self.sends, self.answers = [], list(answers) or [{"ok": True, "reason": "in its inbox"}]
+
+    def __call__(self, host, session_id, text):
+        self.sends.append({"host": host, "session_id": session_id, "text": text})
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+@pytest.fixture
+def relay(monkeypatch):
+    """The invented machine "laptop" is one the relay reaches over the machine's link."""
+    monkeypatch.setenv("REVIEWSEND_LINK_HOSTS", "laptop")
+    r = Relay()
+    monkeypatch.setattr(reviewsend, "deliver", r)
+    return r
+
+
+def decided(env, event):
+    """The inbox reaches a released review: the timer handler, then the sends it started in the background."""
+    async def go():
+        out = await env.m.handle_timer_event({"meta_json": json.dumps(event["meta"])})
+        await reviewsend.settle()
+        return out
+    return asyncio.run(go())
+
+
+def commented(env, queued, words="the heading is cut off"):
+    send(env, **{"from": REACH})
+    press(env, "Comment")
+    say(env, words)
+    env.m.execute = AsyncMock()
+    return the_item(env)["id"]
+
+
+def decided_only(env, queued, monkeypatch):
+    """Decide queues the item; the runner's own send is held back, so the test chooses who carries it first."""
+    with monkeypatch.context() as m:
+        m.setattr(reviewsend, "after_decide", lambda *a, **k: {"started": False})
+        asyncio.run(env.m.handle_timer_event({"meta_json": json.dumps(queued[-1]["meta"])}))
+
+
+def session_rows(env):
+    return env.m.store.session_outbox(statuses=("queued", "sent", "delivered", "failed"))
+
+
+def told(env):
+    return [m[1] for m in env.sent if str(m[1]).startswith("Not delivered")]
+
+
+def sync(env, **extra):
+    return asyncio.run(localproof.sync(env.m, {"host": "laptop", **extra}))
+
+
+def run(coro):
+    async def go():
+        out = await coro
+        await reviewsend.settle()
+        return out
+    return asyncio.run(go())
+
+
+# --- the send attaches how to reach the session, and it is kept with the proof ------------------------------
+
+def test_the_whole_reach_is_kept_on_the_proof_and_on_its_own_outbox_row(env):
+    out = send(env, **{"from": REACH})
+    item = the_item(env)
+    assert item["from"] == REACH
+    row = env.m.store.get_outbox(int(item["outbox_id"]))
+    meta = json.loads(row["meta_json"])
+    # On the message his buttons are under, readable as the row's own meta: never a socket (it changes on restart).
+    assert meta["proof_review"]["reach"] == REACH
+    assert not any("sock" in k for k in meta["proof_review"]["reach"])
+    # The button itself still carries only the proof's id, within Telegram's 64 bytes.
+    datas = [b["callback_data"] for r in meta["telegram_buttons"] for b in r]
+    assert all(len(d.encode()) <= 64 and out["review_id"] in d for d in datas)
+
+
+def test_a_send_from_a_session_that_cannot_say_who_it_is_is_refused(env):
+    for sender, words in (({"session": "laptop build"}, "must carry its origin"),
+                          ({"session_id": SID}, "not the machine it runs on")):
+        with pytest.raises(localproof.Refused) as err:
+            asyncio.run(localproof.accept(env.m, {"path": str(env.shot), "caption": CAPTION, "from": sender}))
+        assert words in str(err.value)
+    assert env.sent == []
+
+
+def test_the_old_send_script_path_takes_the_agent_and_the_folder_too(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(path, caption, **kw):
+        seen.update(kw.get("sender") or {})
+        return {"ok": True, "message_id": "55"}
+    monkeypatch.setattr(localproof, "send_local", fake)
+    shot = tmp_path / "a.png"
+    shot.write_bytes(b"x")
+    code = localproof.main([str(shot), "Panel", "--live", "--session-id", SID, "--session-host", "laptop",
+                            "--session", "laptop build", "--session-agent", "worker-2",
+                            "--session-cwd", "/work/example-app"])
+    assert code == 0 and seen == REACH
+
+
+def test_proof_send_attaches_the_folder_from_the_sessions_record_and_the_calling_agent(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("PROOF_INBOX_HOST", "laptop")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    (tmp_path / "claude" / "sessions").mkdir(parents=True)
+    (tmp_path / "claude" / "sessions" / "4242.json").write_text(json.dumps(
+        {"pid": 4242, "sessionId": SID, "name": "laptop build", "cwd": "/work/example-app", "status": "busy"}))
+    assert proofmcp.identify_session(4242) == {"session_id": SID, "host": "laptop", "session": "laptop build",
+                                               "cwd": "/work/example-app"}
+    assert proofmcp.calling_agent({"claudecode/agentId": "worker-2"}) == "worker-2"
+    assert proofmcp.calling_agent({"something/else": "x"}) == ""
+    got = {}
+
+    def deliver(fields, sender):
+        got.update(sender)
+        return {"ok": True, "review_id": "0a1b2c3d", "message_id": "55"}
+    monkeypatch.setattr(proofmcp, "identify_session", lambda *a: {"session_id": SID, "host": "laptop",
+                                                                    "session": "laptop build",
+                                                                    "cwd": "/work/example-app"})
+    monkeypatch.setattr(proofmcp, "deliver", deliver)
+    pic = tmp_path / "a.png"
+    pic.write_bytes(b"x")
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+           "params": {"name": "proof_send", "_meta": {"claudecode/agentId": "worker-2"},
+                      "arguments": {"pictures": [{"path": str(pic), "caption": "Panel"}],
+                                    "shows": "the deal panel margin on phones, fixed", "live": True}}}
+    proofmcp.handle(msg)
+    assert got == REACH
+    # A session that cannot say who it is sends nothing.
+    got.clear()
+    monkeypatch.setattr(proofmcp, "identify_session", lambda *a: {})
+    text, is_error = proofmcp.proof_send(msg["params"]["arguments"])
+    assert is_error and "could not be identified" in text and got == {}
+
+
+def test_a_claim_after_the_send_completes_the_reach_without_calling_its_origin_missing(env):
+    out = send(env, **{"from": {"session_id": SID, "host": "laptop", "session": "laptop build"}})
+    got = proofreview.claim(env.m.store, out["message_id"], REACH)
+    assert got["ok"] and got["changed"] is False and got["completed"] == ["agent", "cwd"]
+    assert the_item(env)["from"] == REACH
+    assert proofinbox._check_origins([got]) == []          # nothing is logged as a proof sent with no origin
+
+
+# --- his tap arrives as an event that says what it is for --------------------------------------------------
+
+def test_his_tap_enters_as_pass_this_review_to_this_session_with_the_reach_and_the_call(env, queued):
+    token = commented(env, queued)
+    meta = queued[-1]["meta"]
+    plan = meta["pass_to_session"]
+    assert plan["do"] == "pass this review to this session" and plan["to"] == REACH
+    assert plan["review"]["proof"] == token and plan["review"]["verdict"] == "comment"
+    assert plan["review"]["words"] == "the heading is cut off"
+    assert plan["call"] == {"tool": reviewsend.TOOL, "args": {"proof": token, "review": 1, "verdict": "comment",
+                                                              "words": "the heading is cut off"}}
+
+
+def test_an_approve_event_names_what_approve_ships(env, queued):
+    send(env, **{"from": REACH, "on_approve": "merge PR #12 and deploy"})
+    press(env, "Approve")
+    plan = queued[-1]["meta"]["pass_to_session"]
+    assert plan["review"]["on_approve"] == "merge PR #12 and deploy" and plan["review"]["ships"] is True
+    assert plan["call"]["args"]["on_approve"] == "merge PR #12 and deploy"
+
+
+def test_the_runner_makes_the_events_call_and_the_session_gets_the_review_as_the_hooks_would_give_it(
+        env, queued, relay):
+    token = commented(env, queued)
+    assert decided(env, queued[-1]) == "open"
+    [send_] = relay.sends
+    [row] = session_rows(env)
+    payload = sessionloop.item_of(row)["payload"]
+    assert send_["session_id"] == SID and send_["host"] == "laptop"
+    assert send_["text"] == proofinbox.render(payload)          # the same words, the whole payload under them
+    assert "His words, exactly: \"the heading is cut off\"" in send_["text"] and "```json" in send_["text"]
+    assert row["status"] == "delivered"
+    assert sessionloop.item_of(row)["delivered"]["how"] == "message"
+    assert the_item(env)["reviews"][0]["delivery"]["state"] == "delivered"
+    # Given once: the machine's job is handed nothing for it now.
+    assert sync(env)["items"] == []
+    assert token
+
+
+def test_the_call_runs_with_the_events_arguments_exactly_and_a_changed_one_sends_nothing(env, queued, relay):
+    commented(env, queued)
+    event = json.loads(json.dumps(queued[-1]))
+    event["meta"]["pass_to_session"]["call"]["args"]["words"] = "something he never said"
+    decided(env, event)
+    assert relay.sends == []
+    [row] = session_rows(env)
+    assert row["status"] == "queued"                            # left to the machine's job, untouched
+
+
+@pytest.mark.parametrize("status", ["idle", "waiting", "shell", "busy", "a-name-not-known-today"])
+def test_delivery_does_not_depend_on_what_the_session_is_doing(tmp_path, monkeypatch, status):
+    """The relay's own check of a live session: whatever Claude Code says it is doing, the same one send."""
+    sock = tmp_path / "s.sock"
+    sock.write_text("")
+    monkeypatch.setattr(ccsend, "_live_record", lambda sid: {"sessionId": sid, "status": status,
+                                                             "messagingSocketPath": str(sock)})
+    monkeypatch.setattr(ccsend, "_permission_mode", lambda sid: "manual")
+    calls = []
+    monkeypatch.setattr(ccsend, "_run_relay", lambda s, m, mode: calls.append((s, m)) or {"ok": True, "reason": "x"})
+    assert ccsend.deliver_local(SID, "hello")["ok"] and calls == [(str(sock), "hello")]
+
+
+def test_a_session_here_is_sent_to_directly_and_one_on_the_machine_over_its_link(monkeypatch):
+    monkeypatch.setenv("REVIEWSEND_LOCAL_HOSTS", "box-1")
+    monkeypatch.setenv("REVIEWSEND_LINK_HOSTS", "laptop")
+    assert reviewsend.machine_of("box-1") == "here" and reviewsend.machine_of("Laptop") == "machine"
+    assert reviewsend.machine_of("somewhere else") == "" and reviewsend.machine_of("") == ""
+
+
+def test_the_real_send_goes_by_machine_and_marks_an_ended_session(monkeypatch):
+    monkeypatch.setenv("REVIEWSEND_LOCAL_HOSTS", "box-1")
+    monkeypatch.setenv("REVIEWSEND_LINK_HOSTS", "laptop")
+    gone = "That session is not open right now (no running Claude Code process), so nothing was sent."
+    here, there = [], []
+    monkeypatch.setattr(ccsend, "deliver_local", lambda sid, t: here.append(sid) or {"ok": False, "reason": gone})
+    monkeypatch.setattr(ccsend, "deliver_mac", lambda sid, t: there.append(sid) or {"ok": True, "reason": "x"})
+    assert reviewsend.send_once("box-1", SID, "t") == {"ok": False, "ended": True, "reason": gone}
+    assert reviewsend.send_once("laptop", SID, "t")["ok"] and here == [SID] and there == [SID]
+    assert reviewsend.send_once("elsewhere", SID, "t")["skip"] is True
+
+
+# --- given once ------------------------------------------------------------------------------------------
+
+def test_relay_first_then_the_job_the_job_is_handed_nothing_and_withdraws_a_copy(env, queued, relay, tmp_path,
+                                                                                  monkeypatch):
+    commented(env, queued)
+    decided_only(env, queued, monkeypatch)
+    [row] = session_rows(env)
+    rid = int(row["id"])
+    # The relay holds it (a send in flight): sync hands it to no machine meanwhile.
+    assert reviewsend.take(env.m.store, rid, by="event")
+    assert sync(env)["items"] == []
+    out = run(reviewsend._relay(env.m, rid, "event"))
+    assert out["delivered"] and env.m.store.get_outbox(rid)["status"] == "delivered"
+    answer = sync(env)
+    assert answer["items"] == []
+    # A copy the machine had written earlier for it is withdrawn unread on its next round.
+    monkeypatch.setenv("PROOF_INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("PROOF_INBOX_HOST", "laptop")
+    (tmp_path / "claude" / "sessions").mkdir(parents=True)
+    (tmp_path / "claude" / "sessions" / "s.json").write_text(json.dumps(
+        {"pid": os.getpid(), "sessionId": SID, "status": "busy", "updatedAt": time.time()}))
+    (tmp_path / "inbox" / SID).mkdir(parents=True)
+    (tmp_path / "inbox" / SID / f"ob{rid}.json").write_text(json.dumps({"outbox_id": rid, "payload": {}}))
+    feed = tmp_path / "feed.json"
+    feed.write_text(json.dumps(answer))
+    proofinbox.cycle(feed=feed, out=tmp_path / "out.jsonl")
+    assert sorted(os.listdir(tmp_path / "inbox" / SID)) == [f"ob{rid}.withdrawn"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID, "tool_name": "Read"})))
+    assert proofinbox.take(SID, "tool round") == ""          # nothing is given a second time
+    assert len(relay.sends) == 1
+
+
+def test_job_first_then_relay_the_relay_leaves_it_to_the_job(env, queued, relay, monkeypatch):
+    commented(env, queued)
+    decided_only(env, queued, monkeypatch)
+    [handed] = sync(env)["items"]                               # the machine's job was handed it first
+    out = run(reviewsend.perform(env.m, queued[-1]["meta"]["pass_to_session"]["call"]["args"]))
+    assert not out["delivered"] and out["reason"] == "the machine's own job already carries it"
+    assert relay.sends == []
+    rep = {"outbox_id": handed["outbox_id"], "state": "sent", "to": {"session_id": SID}}
+    sync(env, reports=[rep])
+    assert run(reviewsend.retry_due(env.m, now=time.time() + 10 ** 6)) == 0
+    sync(env, reports=[dict(rep, state="delivered", how="tool round")])
+    assert env.m.store.get_outbox(handed["outbox_id"])["status"] == "delivered" and relay.sends == []
+
+
+def test_relay_fails_then_the_job_carries_it_once(env, queued, relay):
+    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep, offline or its link is not "
+                                             "running), so nothing was sent."}]
+    commented(env, queued)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    rid = int(row["id"])
+    assert row["status"] == "queued" and row["last_error"] == "the machine it runs on is not connected right now"
+    relay_rec = sessionloop.item_of(row)["relay"]
+    assert relay_rec["tries"] == 1 and relay_rec["next"] > time.time() and not relay_rec.get("until")
+    assert [s["state"] for s in sessionloop.item_of(row)["states"]] == ["queued", "retried"]
+    [handed] = sync(env)["items"]                               # the machine's job may carry it meanwhile
+    assert handed["outbox_id"] == rid
+    sync(env, reports=[{"outbox_id": rid, "state": "sent", "to": {"session_id": SID}}])
+    assert run(reviewsend.retry_due(env.m, now=time.time() + 10 ** 6)) == 0   # the job carries it: no second send
+    sync(env, reports=[{"outbox_id": rid, "state": "delivered", "how": "wake", "to": {"session_id": SID}}])
+    assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 1 and told(env) == []
+
+
+def test_relay_fails_for_good_and_he_is_told_once_under_the_proof(env, queued, relay):
+    relay.answers = [{"ok": False, "reason": "The hand-off timed out, so it is not known whether the message arrived."}]
+    commented(env, queued)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    rid = int(row["id"])
+    later = time.time()
+    for _ in range(reviewsend.RELAY_TRIES + 2):
+        later += 10 ** 5
+        run(reviewsend.retry_due(env.m, now=later))
+    assert len(relay.sends) == reviewsend.RELAY_TRIES
+    final = env.m.store.get_outbox(rid)
+    assert final["status"] == "failed" and final["last_error"] == "the hand-off did not confirm in time"
+    [line] = told(env)
+    assert line.startswith("Not delivered to the session that sent") and "the hand-off did not confirm in time" in line
+    assert SID not in line and "laptop build" not in line         # no ids, no session names in what he reads
+    reply_to = next(m[3] for m in env.sent if m[1] == line).get("telegram_reply_to")
+    assert reply_to == the_item(env)["message_id"]                  # a reply under the proof
+    assert sync(env)["items"] == []
+
+
+def test_a_session_that_has_ended_is_failed_at_once_and_he_is_told_once(env, queued, relay):
+    relay.answers = [{"ok": False, "ended": True, "reason": "That session is not open right now (no running Claude "
+                                                            "Code process), so nothing was sent."}]
+    commented(env, queued)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    assert row["status"] == "failed" and "the session has ended" in row["last_error"]
+    assert sessionloop.item_of(row)["ended"] is True
+    assert len(told(env)) == 1
+    # It runs again: the machine reports it, and the item is queued to be carried again (as before).
+    sync(env, reports=[{"outbox_id": int(row["id"]), "state": "requeue", "to": {"session_id": SID}}])
+    assert env.m.store.get_outbox(int(row["id"]))["status"] == "queued"
+
+
+def test_a_machine_the_relay_does_not_reach_is_left_to_its_job_at_once(env, queued, monkeypatch):
+    sends = []
+    monkeypatch.setattr(reviewsend, "deliver", lambda *a: sends.append(a) or {"ok": True})
+    commented(env, queued)
+    decided(env, queued[-1])
+    [row] = session_rows(env)
+    assert sends == [] and row["status"] == "queued" and sessionloop.item_of(row)["relay"]["skip"] is True
+    assert [i["outbox_id"] for i in sync(env)["items"]] == [row["id"]]
+
+
+# --- an Approve the relay gave is still held at Stop until acted on ------------------------------------
+
+def test_an_approve_given_by_the_relay_holds_the_session_at_stop_until_acted_on(env, queued, relay, tmp_path,
+                                                                                 monkeypatch, capsys):
+    send(env, **{"from": REACH, "on_approve": "merge PR #12 and deploy"})
+    press(env, "Approve")
+    env.m.execute = AsyncMock()
+    decided(env, queued[-1])
+    token = the_item(env)["id"]
+    answer = sync(env)
+    assert [(g["id"], g["n"], g["session_id"]) for g in answer["given"]] == [(token, 1, SID)]
+    monkeypatch.setenv("PROOF_INBOX_DIR", str(tmp_path / "inbox"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("PROOF_INBOX_HOST", "laptop")
+    (tmp_path / "claude" / "sessions").mkdir(parents=True)
+    (tmp_path / "claude" / "sessions" / "s.json").write_text(json.dumps(
+        {"pid": os.getpid(), "sessionId": SID, "status": "idle", "updatedAt": time.time()}))
+    feed = tmp_path / "feed.json"
+    feed.write_text(json.dumps(answer))
+    proofinbox.cycle(feed=feed, out=tmp_path / "out.jsonl")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID})))
+    proofinbox.hook("stop")
+    held = json.loads(capsys.readouterr().out)
+    assert held["decision"] == "block" and f"review {token}" in held["reason"]
+    # Acted on (acted.sh): the hold lets go, and the next round does not raise it again.
+    proofinbox._settle_owed(SID, token)
+    proofinbox.cycle(feed=feed, out=tmp_path / "out.jsonl")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": SID})))
+    proofinbox.hook("stop")
+    assert capsys.readouterr().out == ""
+
+
+# --- the tool, for a run of his own ---------------------------------------------------------------------
+
+class Request:
+    original_message = "tell the session that sent the checkout proof to make the heading bigger"
+
+
+def test_the_tool_passes_his_words_and_says_whether_it_arrived(env, relay, monkeypatch):
+    monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "1")
+    send(env, **{"from": REACH})
+    token = the_item(env)["id"]
+    line = run(reviewsend.run_tool({"proof": token, "words": "make the heading bigger"}, env.m, Request(), True))
+    assert line.startswith("Delivered to the session that sent") and SID not in line
+    review = the_item(env)["reviews"][0]
+    assert (review["verdict"], review["words"]) == ("comment", "make the heading bigger")
+    assert "His words, exactly: \"make the heading bigger\"" in relay.sends[0]["text"]
+    assert [r["status"] for r in session_rows(env)] == ["delivered"]
+
+
+def test_the_tool_is_the_owners_only_and_an_approve_is_only_his_button(env, relay, monkeypatch):
+    monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "1")
+    send(env, **{"from": REACH})
+    token = the_item(env)["id"]
+    assert run(reviewsend.run_tool({"proof": token, "words": "ship it"}, env.m, Request(), False)) == reviewsend.REFUSAL
+    line = run(reviewsend.run_tool({"proof": token, "words": "ship it", "verdict": "approve"}, env.m, Request(), True))
+    assert "only with the Approve button" in line
+    assert relay.sends == [] and the_item(env)["reviews"] == []
+    monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "0")
+    assert "not switched on" in run(reviewsend.run_tool({"proof": token, "words": "x"}, env.m, Request(), True))
+
+
+def test_the_tool_says_plainly_when_it_could_not_arrive(env, relay, monkeypatch):
+    monkeypatch.setenv("CLAUDE_SESSIONS_ENABLED", "1")
+    relay.answers = [{"ok": False, "reason": "The Mac is not connected right now (asleep), so nothing was sent."}]
+    send(env, **{"from": REACH})
+    token = the_item(env)["id"]
+    line = run(reviewsend.run_tool({"proof": token, "words": "bigger heading"}, env.m, Request(), True))
+    assert line.endswith("the machine it runs on is not connected right now. It stays queued and is tried again.")
+
+
+def test_the_tool_is_registered_where_the_session_tools_are():
+    from inkbox_claude.gate import hosttools, scopes
+    assert reviewsend.TOOL in scopes.TOOL_PURPOSE and reviewsend.TOOL in hosttools.OWN_NOT_SENDS
+    text = open(os.path.join(os.path.dirname(__file__), "fixtures", "instance", "scopes.yaml")).read()
+    block = text[text.index("  claude_sessions_write:"):text.index("  mac_work_change:")]
+    assert "owner_only: true" in block and reviewsend.TOOL in block
+
+
+def test_a_send_cut_off_by_a_restart_is_tried_again_once_its_hold_runs_out(env, queued, relay, monkeypatch):
+    commented(env, queued)
+    decided_only(env, queued, monkeypatch)
+    [row] = session_rows(env)
+    rid = int(row["id"])
+    long_ago = time.time() - reviewsend.HOLD_S - 5
+    assert reviewsend.take(env.m.store, rid, by="event", now=long_ago)        # taken, then the gateway restarted
+    assert run(reviewsend.retry_due(env.m)) == 1
+    assert env.m.store.get_outbox(rid)["status"] == "delivered" and len(relay.sends) == 1
