@@ -175,3 +175,16 @@ def test_console_thread_started_from_console_keeps_only_sessions_first_asked_the
     assert [s["id"] for s in th["sessions"]] == [typed["id"]]
     assert [i["text"] for i in th["items"]] == ["Typed in the console"]
     assert len(console_ws.thread(store, "Lakeside")["sessions"]) == 2
+
+
+def test_conversations_are_the_workstreams_the_owner_made_by_hand(tmp_path, rules):
+    store = Store(str(tmp_path / "g.db"))
+    t = store.create_task("Book Lakeside coffee chat with Dana")          # the rules make "Lakeside" on their own
+    assert [w["name"] for w in console_ws.listing(store)["workstreams"]] == ["Lakeside"]
+    assert console_ws.listing(store, manual_only=True)["workstreams"] == []
+    assert console_ws.create(store, {"name": "Trip planning"})["name"] == "Trip planning"
+    assert [w["name"] for w in console_ws.listing(store, manual_only=True)["workstreams"]] == ["Trip planning"]
+    from inkbox_claude.console.api import ValidationError
+    with pytest.raises(ValidationError):
+        console_ws.create(store, {"name": "Misc"})
+    assert t["id"]

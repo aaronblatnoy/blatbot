@@ -67,12 +67,15 @@ def _task_state(t: Dict[str, Any], waiting: int, running: bool) -> str:
     return "quiet"
 
 
-def listing(store: Any) -> Dict[str, Any]:
+def listing(store: Any, manual_only: bool = False) -> Dict[str, Any]:
     """Every live workstream, most recently active first: its name, its state mark (waiting on
-    The owner, running, quiet), its last activity and what in it waits on the owner."""
+    The owner, running, quiet), its last activity and what in it waits on the owner. manual_only: only the
+    conversations the owner made by hand in the console."""
     if not ws_store.ensure(store):
         return {"available": False, "workstreams": []}
     streams = ws_store.all_workstreams(store)
+    if manual_only:
+        streams = [w for w in streams if int(w.get("manual") or 0)]
     if not streams:
         return {"available": True, "workstreams": []}
     tasks = _rows(store, "SELECT id, title, summary, display_title, state, updated_at, workstream_id FROM tasks WHERE workstream_id IS NOT NULL")
@@ -231,6 +234,16 @@ def move(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValidationError("session must be a number") from None
     try:
         ws = ws_store.move_task(store, task_id, str(payload.get("to") or ""))
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    return {"ok": True, "name": ws["name"]}
+
+
+def create(store: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """The owner makes a conversation by hand: its name, one to three plain words."""
+    from .api import ValidationError
+    try:
+        ws = ws_store.create_manual(store, str(payload.get("name") or ""))
     except ValueError as exc:
         raise ValidationError(str(exc)) from None
     return {"ok": True, "name": ws["name"]}

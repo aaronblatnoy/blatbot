@@ -450,7 +450,8 @@ async def post_wait_clear(request: web.Request) -> web.StreamResponse:
 
 async def get_workstreams(request: web.Request) -> web.StreamResponse:
     from . import workstreams
-    return _json(workstreams.listing(_manager(request).store))
+    manual_only = request.query.get("manual") in ("1", "true")
+    return _json(workstreams.listing(_manager(request).store, manual_only))
 
 
 async def get_workstream(request: web.Request) -> web.StreamResponse:
@@ -471,6 +472,11 @@ async def post_workstream_rename(request: web.Request) -> web.StreamResponse:
 async def post_workstream_move(request: web.Request) -> web.StreamResponse:
     from . import workstreams
     return _json(workstreams.move(_manager(request).store, await _payload(request)))
+
+
+async def post_workstream_create(request: web.Request) -> web.StreamResponse:
+    from . import workstreams
+    return _json(workstreams.create(_manager(request).store, await _payload(request)))
 
 
 async def post_workstream_archive(request: web.Request) -> web.StreamResponse:
@@ -1184,6 +1190,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/workstreams/rename", _endpoint(post_workstream_rename, mutation=True))
     app.router.add_post("/console/api/workstreams/move", _endpoint(post_workstream_move, mutation=True))
     app.router.add_post("/console/api/workstreams/archive", _endpoint(post_workstream_archive, mutation=True))
+    app.router.add_post("/console/api/workstreams/create", _endpoint(post_workstream_create, mutation=True))
     app.router.add_get("/console/api/todos", _endpoint(get_todos))
     app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
@@ -1308,7 +1315,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/scopes", "/console/api/scopes/breakdown", "/console/api/requests",
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/workstreams", "/console/api/workstreams/thread", "/console/api/workstreams/rename",
-        "/console/api/workstreams/move", "/console/api/workstreams/archive",
+        "/console/api/workstreams/move", "/console/api/workstreams/archive", "/console/api/workstreams/create",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/suggestions/not-wanted/undo", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
