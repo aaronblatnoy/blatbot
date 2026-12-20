@@ -58,3 +58,12 @@ async def test_someone_elses_message_on_that_surface_is_not_his_question(tmp_pat
     await m.send_to_approver("Robin asked about the launch.", about=req)
     assert where(channel) == [(TG, "telegram")]
     assert OWNER_TG
+
+
+def test_a_runs_own_message_to_him_goes_where_he_asked_and_only_there(tmp_path, monkeypatch):
+    from inkbox_claude.gate import outcomes
+    m, _ = build(tmp_path, monkeypatch)
+    req = asked(m, CONSOLE_CHAT, "console", CONSOLE_CHAT)
+    for dest in (outcomes._to_requester(m, req, None), outcomes._to_owner(m, req, None)):
+        assert (dest["target"], dest["mode"], dest["owner"]) == (CONSOLE_CHAT, "console", True)
+    assert outcomes._to_owner(m, req, "telegram")["mode"] == "telegram"     # told otherwise

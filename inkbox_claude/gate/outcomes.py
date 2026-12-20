@@ -251,9 +251,17 @@ def _to_owner(manager: Any, req: Any, surface: Optional[str]) -> Dict[str, Any]:
             raise ValueError(f"{_OWNER_FIRST} has no {SURFACE_WORDS[surface]} on record. "
                              f"He can be reached on: {_words(options)}.")
         return options[surface]
+    from . import ownerroute
+    # Wherever the question is from, that is where the answer goes (the owner, 2026-12-20): a request he
+    # asked for in the console, or on any surface of his that is not one of his two private chats, is
+    # answered on that request's own chat (ownerroute.asked_on), and nowhere else.
+    origin = ownerroute.asked_on(manager, req)
+    if origin is not None:
+        from .manager import OWNER_THREAD
+        o_target, o_mode, o_meta = origin
+        return _route_dest(o_target, o_mode, o_meta, _OWNER_FIRST, record=OWNER_THREAD, owner=True)
     # The conversation he is in right now, when this run is answering something he wrote: the chat he
     # started it in, or the one he last wrote about it on (ownerroute.request_channel).
-    from . import ownerroute
     own = ownerroute.request_channel(manager, req) if req is not None else ""
     if own in options:
         return options[own]
@@ -838,7 +846,7 @@ def where_to_reach(args: Dict[str, Any], manager: Any, request: Any) -> str:
     listed = ", ".join(SURFACE_WORDS[s] + (" (used most recently)" if recent and s == recent[0] else "")
                        for s in SURFACE_ORDER if s in options)
     return (f"{chosen['who']} can be reached on: {listed}. "
-            f"send_message without a surface would use {SURFACE_WORDS[chosen['mode']]}.")
+            f"send_message without a surface would use {SURFACE_WORDS.get(chosen['mode'], chosen['mode'])}.")
 
 
 def ask_answer(manager: Any, request: Any) -> str:
