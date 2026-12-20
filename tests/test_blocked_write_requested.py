@@ -374,9 +374,17 @@ def test_the_owners_own_email_may_get_a_connection_but_nothing_passes_without_hi
         run = ask_and_continue(m, req, scope)
         writes = [t for t in scopes_mod.SCOPES[scope]["tools"] if blockedwrites.hard_write(t, {})]
         assert writes
+        from inkbox_claude.gate import toolclass
+        args = {"to": "+15550100999", "body": "anything", "action": "enable"}
         for tool in writes:
-            got = run_call(m, run, tool, {"to": "+15550100999", "body": "anything", "action": "enable"})
-            assert got[0] != "allow", (scope, tool, got)
+            got = run_call(m, run, tool, args)
+            c = toolclass.class_of(tool, args)
+            if c.write and c.sure:
+                # A write the table is sure stays in his own workspace (a draft, a table's rows): a suggested
+                # work-first run makes it (gate/toolclass.py). Nothing else passes without his press.
+                assert got[0] == "allow", (scope, tool, got)
+            else:
+                assert got[0] != "allow", (scope, tool, got)
         m.caller.perform.assert_not_awaited()
 
 

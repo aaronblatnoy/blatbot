@@ -239,6 +239,11 @@ _NOT_A_READ_ACTION = (r"^(?!(?:get|list|read|search|fetch|find|check|count|descr
                       r"inspect|info|overview|history)(?:_|$)).+")
 
 
+# Only tools that can carry guests get a guests rule (a guess, as everything here).
+_EVENT_WORDS = {"event", "events", "calendar", "calendars", "meeting", "meetings", "invite", "invites", "appointment",
+                "appointments", "booking", "schedule", "focus", "time"}
+
+
 def _dispatches(tool: str) -> bool:
     from . import callclass
     toks = callclass.tokens(callclass.short_name(tool))
@@ -276,8 +281,9 @@ def propose(tool: str) -> Dict[str, Any]:
         quiet = today(tool, {"limit": 5})
         if quiet[0] != base[0] and reaching[0] == base[0]:
             rules.append(_rule("carries_nothing", {"carries": "nothing"}, quiet))
+        toks = set(callclass.tokens(callclass.short_name(tool)))
         guests = today(tool, {"attendees": [OTHER_PROBE]}, owner_only=lambda r: False)
-        if guests[0] != base[0]:
+        if guests[0] != base[0] and (toks & _EVENT_WORDS or _dispatches(tool)):
             rules.append(_rule("guests", {"guests": "others"}, guests))
         if callclass.short_name(tool) in _PUSH_TOOLS:
             feature = today(tool, {"branch": "feature-x"})

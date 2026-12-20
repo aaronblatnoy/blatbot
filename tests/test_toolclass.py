@@ -444,6 +444,8 @@ def test_seeding_reproduces_todays_verdicts_on_a_made_up_registry(table):
         for args in PROBES:
             if "action" in args and not toolseed._dispatches(tool):
                 continue        # an action argument is read only for a tool that dispatches on one (manage_...)
+            if "attendees" in args and not ({"event", "calendar"} & set(tool.split("_")) or toolseed._dispatches(tool)):
+                continue        # guests are read only on a tool that can carry them
             want = toolseed.today(tool, args, owner_only=owner_only)[0]
             assert toolclass.class_of(tool, args, owner_only=owner_only).cls == want, (tool, args)
 
