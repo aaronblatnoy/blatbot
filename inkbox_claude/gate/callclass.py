@@ -44,6 +44,8 @@ HELD_KINDS = {
     "account": "changes account or security settings",
     "run": "runs, starts or changes something in a live system",
     "marked": "is marked destructive by the server it runs on",
+    "hard": "is a hard write",
+    "unclassified": "is not classified yet, so it is a hard write until it is",
 }
 
 
@@ -634,14 +636,15 @@ def tool_hints(tool: str) -> Dict[str, bool]:
         return {}
 
 
-def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
+def guess(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
              owner_only: Optional[Callable[[List[str]], bool]] = None,
              read_tools: Iterable[str] = (), read_scope_tools: Iterable[str] = (),
              allowed_hosts: Iterable[str] = (), hints: Optional[Dict[str, bool]] = None) -> Verdict:
-    """The class of one call. `owner_only(recipients)` says whether every recipient is the owner
-    himself; `read_tools` are tools known to only read (feeds); `read_scope_tools` the tools of
-    registry scopes that are read-only through and through; `hints` the tool's MCP annotations
-    (default: as recorded at sync)."""
+    """Today's name-and-argument guess at the class of one call: used ONLY by the seeding command
+    (gate/toolseed.py) to propose the tool table. Every decision reads the table (classify, below).
+    `owner_only(recipients)` says whether every recipient is the owner himself; `read_tools` are tools
+    known to only read (feeds); `read_scope_tools` the tools of registry scopes that are read-only
+    through and through; `hints` the tool's MCP annotations (default: as recorded at sync)."""
     hints = tool_hints(tool) if hints is None else dict(hints)
     verdict = _classify(tool, args, owner_task=owner_task, owner_only=owner_only, read_tools=read_tools,
                         read_scope_tools=read_scope_tools, allowed_hosts=allowed_hosts,
@@ -655,6 +658,36 @@ def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bo
     return verdict
 
 
+def classify(tool: str, args: Optional[Dict[str, Any]] = None, *, owner_task: bool = False,
+             owner_only: Optional[Callable[[List[str]], bool]] = None,
+             read_tools: Iterable[str] = (), read_scope_tools: Iterable[str] = (),
+             allowed_hosts: Iterable[str] = (), hints: Optional[Dict[str, bool]] = None) -> Verdict:
+    """The class of one call, from the tool table (gate/toolclass.py) and nothing else: a read is READ, a write is
+    STEP, a hard write (and any tool the table does not hold) is HELD. The other parameters are kept for the callers
+    of before and decide nothing: no name, scope or server mark is read here."""
+    from . import toolclass
+    c = toolclass.class_of(tool, args or {}, owner_only=owner_only)
+    return verdict_of(c)
+
+
+def verdict_of(c: Any) -> Verdict:
+    """A table answer (toolclass.CallClass) in the Verdict shape the callers read."""
+    from . import toolclass
+    if c.cls == toolclass.READ:
+        return Verdict(READ, "table", c.why, c.sure)
+    if c.cls == toolclass.WRITE:
+        return Verdict(STEP, c.kind if c.kind in ("own", "write") else "write", c.why, c.sure)
+    return Verdict(HELD, c.kind if c.kind in HELD_KINDS else "hard", c.why, c.sure)
+
+
+def browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """A browser call the table says only reads (opening a page, a snapshot, a screenshot, its tabs)."""
+    if server_of(tool) not in ("playwright", "browser-use"):
+        return False
+    from . import toolclass
+    return toolclass.class_of(tool, args or {}).read
+
+
 def content_was_read(tool: str) -> bool:
     """Whether the call's own content decides its class and can be read in full: a script for
     the cloud script tool, whose every operation is named in the script (_aws_operations).
@@ -665,7 +698,7 @@ def content_was_read(tool: str) -> bool:
 def _classify(tool: str, args: Optional[Dict[str, Any]], *, owner_task: bool,
               owner_only: Optional[Callable[[List[str]], bool]], read_tools: Iterable[str],
               read_scope_tools: Iterable[str], allowed_hosts: Iterable[str], read_only_hint: bool) -> Verdict:
-    from .jevagent import is_destructive, is_outbound_message, recipients_of
+    from .jevagent import guess_destructive as is_destructive, guess_outbound_message as is_outbound_message, recipients_of
     args = dict(args or {})
     owner_only = owner_only or (lambda _r: False)
     short = short_name(tool)
@@ -849,8 +882,8 @@ BROWSER_READ_STEPS = frozenset({"browser_navigate", "browser_navigate_back", "br
                                 "browser_tabs"})
 
 
-def browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
-    """A browser call that only goes to a page or reads it (BROWSER_READ_STEPS). A tab call only when it lists or
+def guess_browser_read_step(tool: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """Seeding only (gate/toolseed.py). A browser call that only goes to a page or reads it (BROWSER_READ_STEPS). A tab call only when it lists or
     picks a tab; a page address that names a send, a delete or a payment is not a read."""
     if server_of(tool) not in ("playwright", "browser-use"):
         return False

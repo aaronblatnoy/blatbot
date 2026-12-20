@@ -231,7 +231,7 @@
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_step -> <definition>": {
-      "body": "5565a3603b25f5b0a0e16d8f89c9c0cb60cefd5f6da06863419735c045b34bd8",
+      "body": "fed7ccb88b4925bf6acf0e7628cd5f2edc0a3253dae8b0401b5e36a884223bd9",
       "count": 1
     },
     "inkbox_claude/gate/permhook.py::decide_unjudged -> <definition>": {

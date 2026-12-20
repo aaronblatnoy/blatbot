@@ -263,3 +263,27 @@ def _memory_origin_bridge():
 
 
 _memory_origin_bridge()
+
+
+# The tool table (inkbox_claude/gate/toolclass.py) is what every permission decision reads. A live instance holds it in
+# its database, written by `inkbox-claude tools seed` (gate/toolseed.py). The suite's tests make up their own tools by
+# the hundred and most never seed a table: for those, a tool with no row is answered by the very row the seeding
+# command would write for it, so the older tests pin exactly the day-one table. tests/test_toolclass.py turns this off
+# (the `real_tool_table` fixture) and tests the table itself: a tool with no row is an unclassified hard write.
+def _seeded_tool_table() -> None:
+    from inkbox_claude.gate import toolclass, toolseed
+    toolclass._seeded_stand_in = toolseed.stand_in
+
+
+_seeded_tool_table()
+
+
+@_pytest.fixture
+def real_tool_table(monkeypatch):
+    """The tool table with no stand-in: only the rows a test writes exist."""
+    from inkbox_claude.gate import toolclass
+    monkeypatch.setattr(toolclass, "_seeded_stand_in", None)
+    toolclass.invalidate()
+    yield
+    toolclass.bind(None)
+    toolclass.invalidate()

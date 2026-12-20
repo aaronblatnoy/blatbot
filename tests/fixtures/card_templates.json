@@ -139,8 +139,7 @@
   "buttons": [
    "Read console",
    "Edit",
-   "Skip",
-   "Always allow"
+   "Skip"
   ]
  },
  "other tool": {
