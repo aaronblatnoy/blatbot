@@ -68,7 +68,7 @@ def test_an_interrupted_request_reported_in_his_private_chat_has_try_again_and_t
     m, sent, req = _interrupted(tmp_path, chat, OWNER)
     _, text, mode, meta = _report(sent, chat)
     assert mode == "telegram"
-    assert telegram.visible(text) == "Start that build now didn't go through — interrupted by a restart."
+    assert telegram.visible(text) == "Start that build now didn't go through: interrupted by a restart."
     assert _buttons(meta) == [f"follow:{req.id}:retry"]
     assert m.store.get_request(req.id).state == "failed"
 

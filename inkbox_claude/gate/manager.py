@@ -6374,8 +6374,18 @@ class GateSessionManager:
             self.task_note(req, "request", f"Waiting on {_OWNER_FIRST} to merge " + str(c["args"].get("pr") or ""),
                            state=TASK_WAITING_OWNER)
             from . import askcard
+            # The build's proof goes with its merge card, as one deliverable: the pictures and recording the
+            # session left, right under the card, once (proof["shown"] keeps what he has already seen).
+            evidence = dict(status.get("proof") or {})
+            shown = set(evidence.get("shown") or [])
+            images = [p for p in evidence.get("images") or [] if p not in shown]
+            videos = [p for p in evidence.get("videos") or [] if p not in shown]
             await self.send_to_approver(await askcard.held_card(self, req, c),
-                                        kind="approval", ask=req.id, exact=True)
+                                        kind="approval", ask=req.id, exact=True, images=images or None,
+                                        extra_meta={"generated_videos": videos} if videos else None)
+            if images or videos:
+                evidence["shown"] = sorted(shown | set(images) | set(videos))
+                self.store.put_status(req.id, "proof", evidence)
             return
         if c.get("tool") == "mcp__host__start_agent" and not c.get("prepared"):
             from . import askcard
@@ -9677,7 +9687,7 @@ class GateSessionManager:
             held_line = await limithold.hold(self, req, status, session)
             if held_line is not None:
                 return "" if notify else held_line
-        for key in ("action_parent_id", "silent_action", "proof_capture", "code", "build_started"):
+        for key in ("action_parent_id", "silent_action", "proof_capture", "proof_dir", "code", "build_started"):
             saved_status = (self.store.get_request(req.id) or req).status or {}
             if key in saved_status and key not in status:
                 status[key] = saved_status[key]

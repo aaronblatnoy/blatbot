@@ -261,7 +261,7 @@ def test_a_run_that_outran_the_live_budget_reads_still_working_not_could_not_fin
     other = m.result_notice(pending_ask(m), "Check ur shared with me folder", still, ok=False)
     assert other.startswith("Still working for Sam Lee, all good")
     failed = m.result_notice(req, "x", "It broke.", ok=False, own=True)
-    assert failed == "X didn't go through — hit an error."
+    assert failed == "X didn't go through: hit an error."
 
 
 def test_a_stop_names_what_already_went_out_never_a_chat_id():

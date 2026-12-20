@@ -16,7 +16,9 @@ RULE = (
     "recording, with clicks/fills demonstrating the result; send_proof converts it to MP4. Inspect the "
     "screenshot first. Caption: a bold header of 4 to 10 words saying what changed and what happened (never one "
     "word, a bare name, a repository name or a label like 'Build proof'), then one line. Do not claim completion until proof "
-    "is attached. For a backend-only change, capture a meaningful API/test surface if available; "
+    "is attached. When the request names its coding session's proof folder, look there first with Glob and Read and "
+    "send what is there (send_proof with image/video paths); capture anew only what is not there. "
+    "For a backend-only change, capture a meaningful API/test surface if available; "
     "otherwise explain in the completion why there is no meaningful visible surface. Never invent a URL."
 )
 DESCRIPTION = RULE + " Sends only to the verified owner's originating chat."
@@ -104,11 +106,37 @@ def _first_sentence(text) -> str:
     return first_sentence(str(text or "")).strip().rstrip(".")
 
 
+def why_missing(req) -> str:
+    """Why the missing piece is missing, in plain words: the session's own file that was refused (named, with the
+    reason), a capture that did not succeed, or that the coding session saved none."""
+    evidence = (getattr(req, "status", None) or {}).get("proof") or {}
+    what = missing(req)
+    if not what:
+        return ""
+    video = what == "short video"
+    refused = [r for r in evidence.get("refused") or [] if isinstance(r, dict) and bool(r.get("video")) == video]
+    if refused:
+        return "; ".join(f"{r.get('name')} was not usable ({str(r.get('why') or 'unreadable').rstrip('.')})"
+                         for r in refused[:3])
+    if evidence.get("capture_failed"):
+        return "capturing it did not succeed"
+    return "the coding session saved none"
+
+
+def card_line(req) -> str:
+    """The one plain line a merge card carries when its proof is missing: what is missing and why. "" otherwise."""
+    what = missing(req)
+    if not what:
+        return ""
+    return f"{what[:1].upper() + what[1:]} missing: {why_missing(req)}."
+
+
 def pending(req, store=None) -> tuple[str, dict]:
     what = missing(req)
     if not what:
         return "", {}
-    return (f"<b>Build proof</b>\n\nThe {what} is still missing.",
+    # The header rule (gate/cardrules.py): what it is about and what happened, never a bare label.
+    return (f"<b>The {what} is still missing</b>\n\n{card_line(req)}",
             {"_request_id": req.id, "action_request_id": req.id, "proof_capture": True,
              "reply_action": f"Capture and send the missing {what} of {build_name(req, store)}",
              "telegram_buttons": [[{"text": "Capture proof", "callback_data": "offer:go"},
@@ -128,6 +156,92 @@ def check(path: str, *, video: bool = False) -> Path:
         with Image.open(source) as image:
             image.verify()
     return source
+
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_SUFFIXES = (".mp4",)
+NONVISUAL_FILE = "nonvisual.txt"
+MAX_IMAGES = 10      # said in the coding session's brief (gate/devwork.py); one more is named, never dropped silently
+MAX_VIDEOS = 3
+
+
+def scratch_roots(session_id: str) -> list:
+    """The coding session's own scratch folders: Claude Code keeps a session's temporary files under
+    <tmp>/claude-<uid>/<project>/<session id>/, and the session id is the one agentmux gave it (--session-id), so
+    only that session's own folder matches, never another path on the box."""
+    import os
+    import tempfile
+    sid = str(session_id or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{16,64}", sid):
+        return []
+    try:
+        uid = os.getuid()
+    except AttributeError:
+        return []
+    out = []
+    for tmp in dict.fromkeys(("/tmp", "/private/tmp", tempfile.gettempdir())):
+        base = Path(tmp) / f"claude-{uid}"
+        if base.is_dir():
+            out += [p for p in base.glob(f"*/{sid}") if p.is_dir()]
+    return out
+
+
+def _inside(path: Path, roots) -> bool:
+    for root in roots:
+        try:
+            if path.is_relative_to(Path(root).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def collect(folder, *, listed=(), roots=(), dest: Path, nonvisual: str = "", log_as: str = "") -> dict:
+    """What a coding session left as proof, checked and kept before its worktree goes: every picture and recording
+    in its proof `folder`, plus every path it `listed` (its proof.json) that lies inside `roots` (its worktree, its
+    proof folder, its own scratch folder). Every file passes check(); one that does not is named in "refused" with
+    why (and logged), and never takes the good ones with it. {"images", "videos", "refused", "folder"} and
+    "nonvisual" when the session said there is no visible surface."""
+    import logging
+    log = logging.getLogger(__name__)
+    folder = Path(folder) if folder else None
+    allowed = [Path(r) for r in roots or ()] + ([folder] if folder else [])
+    seen: list = []
+    if folder and folder.is_dir():
+        seen += sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES + VIDEO_SUFFIXES)
+        note = folder / NONVISUAL_FILE
+        if not nonvisual and note.is_file():
+            nonvisual = note.read_text(errors="replace").strip()
+    out = {"images": [], "videos": [], "refused": [], **({"folder": str(folder)} if folder else {})}
+
+    def refuse(name: str, why: str, video: bool) -> None:
+        log.warning("[proof] %s: %s not kept as proof: %s", log_as or "session", name, why)
+        out["refused"].append({"name": name, "why": why, "video": video})
+
+    for raw in listed or ():
+        try:
+            source = Path(str(raw)).expanduser().resolve()
+        except (OSError, RuntimeError):
+            refuse(Path(str(raw)).name, "its path could not be read", str(raw).lower().endswith(".mp4"))
+            continue
+        if not _inside(source, allowed):
+            refuse(source.name, "it is outside the session's own folders", source.suffix.lower() in VIDEO_SUFFIXES)
+            continue
+        seen.append(source)
+    for source in dict.fromkeys(p.resolve() for p in seen):
+        video = source.suffix.lower() in VIDEO_SUFFIXES
+        key = "videos" if video else "images"
+        if len(out[key]) >= (MAX_VIDEOS if video else MAX_IMAGES):
+            refuse(source.name, f"more than {MAX_VIDEOS if video else MAX_IMAGES} {key} were given", video)
+            continue
+        try:
+            out[key].append(keep(str(source), dest, video=video))
+        except Exception as exc:  # noqa: BLE001 - named, never silent
+            refuse(source.name, str(exc) if isinstance(exc, ValueError) else f"it could not be read ({type(exc).__name__})",
+                   video)
+    if nonvisual:
+        out["nonvisual"] = str(nonvisual)[:500]
+    return out
 
 
 def keep(path: str, root: Path, *, video: bool = False) -> str:
@@ -219,7 +333,12 @@ async def send(args, manager, request, log=None):
             return "Proof delivery was not confirmed. Try again before claiming completion."
         fresh = manager.store.get_request(request.id) or request
         old = (fresh.status or {}).get("proof") or {}
+        sent = evidence["images"] + evidence["videos"]
         evidence = {k: list(dict.fromkeys(old.get(k, []) + evidence[k])) for k in ("images", "videos")}
+        # Already in front of him: a merge card laid out again after this does not attach them a second time.
+        evidence["shown"] = list(dict.fromkeys(list(old.get("shown") or []) + sent))
+        if old.get("folder"):
+            evidence["folder"] = old["folder"]
         manager.store.set_state(request.id, fresh.state, status={**(fresh.status or {}), "proof": evidence})
         if log is not None:
             log["proof"] = evidence

@@ -101,6 +101,8 @@ class DevResult:
     # committed and pushed to, or, when that push failed, the worktree left in place. Never thrown away.
     kept: str = ""
     kept_path: str = ""
+    # mode "pr": ok means the pull request is OPEN and waits for the owner's yes, never that it was merged.
+    opened: bool = False
 
     def kept_line(self) -> str:
         if self.kept and not self.kept_path:
@@ -110,6 +112,10 @@ class DevResult:
         return ""
 
     def line(self) -> str:
+        if self.ok and self.opened:
+            # Only open: the session's record says what is true now; it says merged once the merge has happened
+            # (codework.perform_merge, agentmux.note_result).
+            return f"Ready to merge, waiting for {_OWNER_FIRST}'s yes: {self.pr_url} {self.summary}".strip()
         if self.ok:
             return f"Merged: {self.pr_url} {self.summary}".strip()
         if self.pr_url:
@@ -273,7 +279,29 @@ PRIVACY_RULE = (
     "database) and say in the PR how it gets there. Names and GitHub handles already in the repo's history are fine.")
 
 
-def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False, done_so_far: str = "") -> str:
+def proof_dir(run_id: str) -> Path:
+    """THE one place a coding session saves its proof: <devwork>/proof/<run id>, outside the worktree (so the
+    worktree's clean-up never takes it) and kept as long as the session (agentmux sweep). Its brief names it, the
+    session may write there (agentmux: --add-dir), and what is there is the build's proof when it ends."""
+    return base_dir() / "proof" / str(run_id)
+
+
+def proof_step(shots: Any) -> str:
+    """The brief's proof step: where the pictures go, exactly, and what is collected from there."""
+    from . import proof
+    return (f"For a visible change, capture the actual live/local result with headless Playwright (never a visible "
+            f"browser): a screenshot (PNG), and for animation, a panel opening or closing, or any interaction, also a "
+            f"few seconds recorded with Playwright recordVideo and converted to MP4 with ffmpeg. Save every screenshot "
+            f"and recording straight into this folder, and nowhere else: {shots}\n"
+            f"   It is collected from there as the build's proof when you end (at most {proof.MAX_IMAGES} pictures and "
+            f"{proof.MAX_VIDEOS} recordings; a picture of a page with a panel needs its recording too). Save them "
+            f"there as soon as you have them, before the final build and push. Inspect the screenshot. For "
+            f"backend-only work with no meaningful visible surface, write the specific reason in "
+            f"{shots}/{proof.NONVISUAL_FILE} instead. Do not call a visible build done without proof.")
+
+
+def _pr_prompt(ask: DevAsk, branch: str, default_branch: str, *, revising: bool = False, done_so_far: str = "",
+               shots: Any = "") -> str:
     """The coding agent makes and tests the change and opens a PR. It never merges: the merge
     (and with it any deploy) is the one write held for the owner's yes. `done_so_far` (keep_work, a retry)
     is what an earlier session already did on this branch, which this one finishes."""
@@ -294,12 +322,7 @@ Do all of this yourself, without asking anything (nobody can answer):
 1. Read the repo's CLAUDE.md / README first if present. Find where the thing lives yourself
    (grep the code, read the config, the docs and the git history); never stop to ask where it is.
 2. Make the change, keeping it to what was asked. {PRIVACY_RULE}
-3. For a visible change, capture a screenshot of the actual live/local result using headless
-   Playwright (never a visible browser). For animation or interaction, also record a few seconds
-   with Playwright recordVideo and convert to MP4 with ffmpeg. Save proof.json in this worktree:
-   {{"images": ["absolute screenshot path"], "videos": ["absolute mp4 path"]}}.
-   Inspect the screenshot. For backend-only work with no meaningful visible surface, save
-   {{"nonvisual": "specific reason"}} instead. Do not call a visible build done without proof.
+3. {proof_step(shots)}
    Run the repo's quick checks (tests, lint, type check) if there are any and fix what you broke.
 4. Commit on {branch} with a clear message and `git push -u origin {branch}`.
 5. {"The PR already exists; pushing updates it." if revising else f"Open a ready (not draft) PR into {default_branch} with `gh pr create`; its body says what changed and how it was checked."}
@@ -322,7 +345,7 @@ FAILED: <one-line reason>
 """
 
 
-def _prompt(ask: DevAsk, branch: str, default_branch: str, done_so_far: str = "") -> str:
+def _prompt(ask: DevAsk, branch: str, default_branch: str, done_so_far: str = "", shots: Any = "") -> str:
     earlier = (f"An earlier session already did part of this on this branch and ended before it finished; that work is "
                f"committed here. What it did:\n{done_so_far}\nKeep it, check it, and finish the work below.\n"
                if done_so_far else "")
@@ -336,10 +359,7 @@ His request, in his words:
 Do all of this yourself, without asking anything (nobody can answer):
 1. Read the repo's CLAUDE.md / README first if present, then make the change. Keep it to
    what he asked.
-2. Capture proof of visible changes with headless Playwright (never a visible browser): a screenshot,
-   plus a short MP4 recording for motion or interaction. Inspect the screenshot. Save proof.json in
-   this worktree as {{"images": ["absolute image path"], "videos": ["absolute MP4 path"]}}.
-   For backend-only work without a meaningful visible surface save {{"nonvisual": "specific reason"}}.
+2. {proof_step(shots)}
    Run the repo's quick checks if there are any (tests, lint) and fix what you broke.
 3. Commit on {branch} with a clear message, then `git push -u origin {branch}`.
 4. Open a ready (not draft) PR into {default_branch} with `gh pr create`.
@@ -556,15 +576,18 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
             logger.info("[dev %s] %s on %s (from %s), worktree %s, tmux %s, model %s", run_id, ask.slug, branch, default,
                         wt, session, model)
             so_far = await _done_so_far(mirror, branch, default) if kept and not revise else ""
-            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise), done_so_far=so_far)
-                      if mode == "pr" else _prompt(ask, branch, default, so_far))
+            shots = proof_dir(run_id)
+            shots.mkdir(parents=True, exist_ok=True)
+            prompt = (_pr_prompt(ask, branch, default, revising=bool(revise), done_so_far=so_far, shots=shots)
+                      if mode == "pr" else _prompt(ask, branch, default, so_far, shots=shots))
             try:
                 from . import profilehold
                 meta = await agentmux.start(
                     name=session, cwd=str(wt), prompt=prompt, env={**_env(), **proof_env(req_id)}, model=model,
                     mode=mode, default=default,
                     info={"repo": ask.slug, "title": " ".join(ask.task.split())[:300], "req_id": req_id, "run_id": run_id,
-                          "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model},
+                          "mirror": str(mirror), "wt": str(wt), "branch": branch, "model": model,
+                          "proof_dir": str(shots)},
                     connections=profilehold.connections_for(f"{ask.task} {ask.slug}"))
             except agentmux.UsageLimit as exc:
                 logger.warning("[dev %s] %s", run_id, exc)
@@ -596,21 +619,7 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         result.session = session
         result.model = str(meta.get("model") or model)
         if result.ok:
-            from . import proof, imagetool
-            try:
-                evidence = json.loads((wt / "proof.json").read_text())
-                saved = {"images": [], "videos": []}
-                for key in saved:
-                    for path in evidence.get(key, [])[:4]:
-                        source = Path(path).resolve()
-                        if not source.is_relative_to(wt.resolve()):
-                            raise ValueError("Proof must come from this worktree")
-                        saved[key].append(proof.keep(str(source), imagetool.GENERATED_DIR / "proof", video=key == "videos"))
-                if evidence.get("nonvisual"):
-                    saved["nonvisual"] = str(evidence["nonvisual"])[:500]
-                result.proof = saved
-            except (ValueError, OSError, TypeError):
-                result.proof = {}
+            result.proof = collect_proof(meta, wt, run_id)
         if mode == "pr" and not result.ok:
             result.detail = (final or "").strip()[-1500:]
         if result.ok or pr.get("state") == "MERGED":
@@ -622,6 +631,34 @@ async def run(ask: DevAsk, *, run_id: Optional[str] = None, mode: str = "merge",
         _with_kept(result, await _keep(mirror, wt, branch, default, kept), meta)
         await agentmux.finish(meta, result.line())
         return result
+
+
+def collect_proof(meta: Dict[str, Any], wt: Path, run_id: str) -> Dict[str, Any]:
+    """The build's proof, collected before the worktree goes (proof.collect): everything in the session's proof
+    folder, and every file its proof.json names inside its own folders (the worktree, the proof folder, its own
+    scratch folder, found by its session id). A file that does not pass is named, logged and left out; the others
+    are kept."""
+    from . import imagetool, proof
+    shots = Path(str((meta or {}).get("proof_dir") or proof_dir(run_id)))
+    listed: list = []
+    nonvisual = ""
+    path = Path(wt) / "proof.json"
+    if path.is_file():
+        try:
+            given = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            logger.warning("[dev %s] proof.json could not be read (%s)", run_id, type(exc).__name__)
+            given = {}
+        if isinstance(given, dict):
+            listed = [str(p) for key in ("images", "videos") for p in (given.get(key) or []) if isinstance(p, str)]
+            nonvisual = str(given.get("nonvisual") or "")
+    roots = [Path(wt), shots, *proof.scratch_roots(str((meta or {}).get("session_id") or ""))]
+    try:
+        return proof.collect(shots, listed=listed, roots=roots, dest=imagetool.GENERATED_DIR / "proof",
+                             nonvisual=nonvisual, log_as=f"dev {run_id}")
+    except Exception:  # noqa: BLE001 - logged; the card says the proof is missing and why
+        logger.exception("[dev %s] the proof could not be collected", run_id)
+        return {"images": [], "videos": [], "refused": [], "folder": str(shots)}
 
 
 async def _keep(mirror: Path, wt: Path, branch: str, default: str, started_from: str) -> Dict[str, str]:
@@ -671,7 +708,7 @@ def _conclude(ask: DevAsk, mode: str, final: str, last: str, pr: Dict[str, Any],
         if pr.get("state") == "OPEN" and not last.upper().startswith("FAILED:"):
             logger.info("[dev] PR ready %s in %ds", pr.get("url"), seconds)
             return DevResult(ok=True, pr_url=pr.get("url", ""), summary=summary or pr.get("title", ""),
-                             seconds=seconds, deploy=deploy_line(final), branch=branch)
+                             seconds=seconds, deploy=deploy_line(final), branch=branch, opened=True)
         if pr.get("state") == "MERGED":
             # The agent was told never to merge; report it plainly rather than as success.
             return DevResult(ok=False, pr_url=pr.get("url", ""), error="the agent merged the PR itself",

@@ -463,6 +463,23 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
     from . import runguard
     if runguard.is_cancelled(req_id) or fresh.state in ("rejected", "cancelled", "stopped"):
         return
+    before = (fresh.status or {}).get(BEFORE_CARD_KEY) or {}
+    if not result.ok and before.get("pr") and not getattr(result, "limit", None):
+        # The session that was to bring a conflicting branch up to date before its card did not finish: the card
+        # goes out anyway, for the pull request as it is, saying it conflicts and offering Update and merge.
+        from . import failedwrite
+        logger.warning("[code] #%s the branch could not be brought up to date (%s); asking with the conflict said",
+                       req_id, result.error)
+        status = {k: v for k, v in (fresh.status or {}).items() if k != BEFORE_CARD_KEY}
+        summary = str(before.get("summary") or "")
+        status["code"] = {**(status.get("code") or {}), "repo": slug, "change": change, "pr": before["pr"],
+                          "branch": str(before.get("branch") or branch), "summary": summary, "state": "ready"}
+        status["confirm"] = {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
+                             "args": {"repo": slug, "pr": before["pr"], "summary": summary,
+                                      **({"deploy": before["deploy"]} if before.get("deploy") else {})}}
+        status[failedwrite.CONFLICT] = True
+        await ask_merge(manager, req_id, status)
+        return
     if not result.ok:
         status = {**(fresh.status or {}), "code": {**((fresh.status or {}).get("code") or {}), "state": "failed"}}
         manager.store.set_state(req_id, fresh.state, status=status)
@@ -522,14 +539,20 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         manager.store.set_state(req_id, fresh.state, status={k: v for k, v in (fresh.status or {}).items()
                                                              if k != UPDATE_KEY})
         fresh = manager.store.get_request(req_id) or fresh
+    before = (fresh.status or {}).get(BEFORE_CARD_KEY) or {}
     if then and not summary:
         summary = str(then.get("summary") or "")        # the merge he approved, as its card named it
-    status = {**(fresh.status or {}),
+    if before and not summary:
+        summary = str(before.get("summary") or "")
+    deploy = result.deploy or str(before.get("deploy") or "")
+    status = {**{k: v for k, v in (fresh.status or {}).items() if k != BEFORE_CARD_KEY},
               "code": {"repo": slug, "change": change, "pr": result.pr_url, "branch": result.branch or branch,
                        "summary": summary, "state": "ready", "tmux": result.session or session},
               "confirm": {"tool": MERGE_TOOL, "kind": "merge", "about": [summary] if summary else [],
                           "args": {"repo": slug, "pr": result.pr_url, "summary": summary,
-                                   **({"deploy": result.deploy} if result.deploy else {})}}}
+                                   **({"deploy": deploy} if deploy else {})}}}
+    status["proof"] = with_proof((fresh.status or {}).get("proof") or {}, getattr(result, "proof", None) or {},
+                                 change)
     if then:
         # The branch is up to date with the default branch: his press of Update and merge approved exactly this
         # merge, so it is carried out now, once, through the same path as any approved held call; no second card.
@@ -539,32 +562,75 @@ async def run_change(manager: Any, req_id: int, slug: str, change: str, *, branc
         manager.task_note(fresh, "approved", f"Brought the branch up to date in {slug}; merging it as approved")
         await manager.perform_confirmed(manager.store.get_request(req_id) or fresh)
         return
+    from . import failedwrite
+    status.pop(failedwrite.CONFLICT, None)
+    if await conflicts(result.pr_url):
+        if not before and (result.branch or branch):
+            # A merge that cannot work is never offered: the branch is brought up to date with the default branch
+            # first (the Update and merge session, without the merge), and the card goes out for that result.
+            status[BEFORE_CARD_KEY] = {"pr": result.pr_url, "summary": summary, "branch": result.branch or branch,
+                                       **({"deploy": deploy} if deploy else {})}
+            status.pop("confirm", None)
+            manager.store.set_state(req_id, "approved", status=status)
+            manager.task_note(fresh, "approved", f"The pull request in {slug} conflicts with the default branch; "
+                                                 "bringing it up to date before asking to merge it")
+            logger.warning("[code] #%s %s conflicts with the default branch; updating it before the card",
+                           req_id, result.pr_url)
+            from . import agentmux
+            launch(manager, req_id, slug, change, branch=result.branch or branch, note=UPDATE_NOTE,
+                   session=agentmux.reserve("code", req_id))
+            return
+        status[failedwrite.CONFLICT] = True       # the card says so and offers Update and merge
+    await ask_merge(manager, req_id, status)
+
+
+async def ask_merge(manager: Any, req_id: int, status: Dict[str, Any]) -> None:
+    """THE one way a finished, ready pull request reaches him: its merge card (manager.ask_confirmation), always,
+    whatever its proof. Missing proof is a line on that same card with Capture proof beside Merge and Skip
+    (askcard), never a message of its own and never a reason to hold the card back."""
     manager.store.set_state(req_id, "pending", status=status)
-    fresh = manager.store.get_request(req_id) or fresh
-    from . import proof
-    evidence = getattr(result, "proof", None) or {}
-    if evidence.get("images") and manager._asked_by_owner(fresh):
-        # Send before the merge card, in the chat where the owner asked for this build.
-        for i, image in enumerate(evidence["images"]):
-            await proof.send({"image": image,
-                              "video": (evidence.get("videos") or [None])[0] if i == 0 else None,
-                              "caption": "<b>Build proof</b>\nThe proposed change is shown here."},
-                             manager, fresh)
-        fresh = manager.store.get_request(req_id) or fresh
-        status["proof"] = (fresh.status or {}).get("proof", {})
-    backend_only = bool(evidence.get("nonvisual")) and not re.search(
-        r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b", change, re.I)
-    if backend_only:
-        status["proof"] = {"nonvisual": evidence["nonvisual"]}
-    manager.store.set_state(req_id, "pending", status=status)
-    if manager._asked_by_owner(fresh) and proof.missing(manager.store.get_request(req_id)):
-        manager.store.set_state(req_id, "pending", status=status)
-        body, meta = proof.pending(manager.store.get_request(req_id), manager.store)
-        await manager.get(fresh.chat_id).send_to_sender(body, role="notice", extra_meta=meta)
-        return
-    if backend_only:
-        status["proof"] = {"nonvisual": evidence["nonvisual"]}
+    fresh = manager.store.get_request(req_id)
     await manager.ask_confirmation(fresh, status)
+
+
+def with_proof(old: Dict[str, Any], new: Dict[str, Any], change: str) -> Dict[str, Any]:
+    """The request's proof after a session ended: what this session left (proof.collect), on top of what was
+    already there (an update session usually makes none). A backend-only change keeps only its reason."""
+    old, new = dict(old or {}), dict(new or {})
+    if new.get("nonvisual") and not re.search(
+            r"\b(UI|frontend|page|website|dashboard|panel|animation|button|layout|screen)\b", change, re.I):
+        return {"nonvisual": new["nonvisual"]}
+    out = dict(old)
+    for key in ("images", "videos"):
+        out[key] = list(dict.fromkeys(list(old.get(key) or []) + list(new.get(key) or [])))
+    if new.get("refused") is not None or "refused" not in out:
+        out["refused"] = list(new.get("refused") or [])
+    if new.get("folder"):
+        out["folder"] = new["folder"]
+    if new.get("nonvisual"):
+        out["nonvisual"] = new["nonvisual"]
+    return out
+
+
+async def conflicts(pr_url: str) -> bool:
+    """Whether the code host says this pull request cannot merge because it conflicts with its base branch (read
+    now: `gh pr view --json mergeable,mergeStateStatus`). Unknown (still being worked out, or unreadable) is not a
+    conflict: the card goes out as it is."""
+    if not re.match(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+$", str(pr_url or "")):
+        return False
+    for attempt in range(2):
+        code, out = await _gh(["pr", "view", str(pr_url), "--json", "mergeable,mergeStateStatus"])
+        try:
+            view = json.loads(out or "{}") if code == 0 else {}
+        except ValueError:
+            view = {}
+        mergeable = str(view.get("mergeable") or "").upper() if isinstance(view, dict) else ""
+        if mergeable == "CONFLICTING" or str((view or {}).get("mergeStateStatus") or "").upper() == "DIRTY":
+            return True
+        if mergeable != "UNKNOWN" or attempt:
+            return False
+        await asyncio.sleep(3)           # the code host is still working it out
+    return False
 
 
 RETRY_DATA = "code:{}:retry"
@@ -573,6 +639,9 @@ UPDATE_DATA = "code:{}:update"
 SKIP_DATA = "code:{}:skip"
 UPDATE_KEY = "merge_after_update"    # on the request while a session brings its branch up to date: merge when done
 UPDATED_KEY = "merged_after_update"  # on the request once that merge is being carried out
+BEFORE_CARD_KEY = "update_before_card"  # on the request while its conflicting branch is updated before its card
+PROOF_DATA = "code:{}:proof"         # Capture proof, on a merge card whose proof is missing (askcard, followbuttons)
+PROOF_LABEL = "Capture proof"
 UPDATE_NOTE = ("The pull request cannot be merged: this branch conflicts with the default branch. Bring the branch "
                "up to date: fetch, merge the default branch from origin into this branch, resolve every conflict so "
                "both the change in this PR and what is now on the default branch keep working, build and run the "
@@ -623,9 +692,11 @@ def can_update(req: Any) -> bool:
     """An approved merge of `req` was refused for a conflict, said to him with Update and merge (gate/failedwrite.py),
     and nothing has moved it on since: no session is working on it and it was not skipped."""
     from . import failedwrite, ignoretask
-    if req is None or getattr(req, "state", "") != "failed" or busy(req.id):
+    if req is None or getattr(req, "state", "") not in ("failed", "pending") or busy(req.id):
         return False
     status = req.status or {}
+    if getattr(req, "state", "") == "pending" and not (status.get("confirm") or {}).get("tool") == MERGE_TOOL:
+        return False     # pending: only a merge card that says its branch conflicts (run_change)
     call = status.get(failedwrite.CALL) or status.get("confirm") or {}
     args = call.get("args") or {}
     return (call.get("tool") == MERGE_TOOL and bool(status.get(failedwrite.CONFLICT))
@@ -652,6 +723,7 @@ async def update_and_merge(manager: Any, req: Any) -> bool:
     if not branch:
         logger.warning("[code] #%s the PR's branch could not be found to bring it up to date", req.id)
         return False
+    on_card = getattr(req, "state", "") == "pending"       # pressed on the merge card that said it conflicts
     status = dict(req.status or {})
     for key in ("confirm", failedwrite.KEY, failedwrite.CONFLICT, failedwrite.CALL, UPDATED_KEY):
         status.pop(key, None)
@@ -665,10 +737,65 @@ async def update_and_merge(manager: Any, req: Any) -> bool:
     launch(manager, req.id, slug, str(code.get("change") or args.get("summary") or ""), branch=branch,
            note=UPDATE_NOTE, session=session)
     logger.info("[code] #%s bringing %s up to date in %s, then merging (tmux %s)", req.id, branch, slug, session)
+    line = f"Bringing the branch up to date in {slug}; it merges when that is done."
+    if on_card:
+        # The card he pressed it on says so in place, and its buttons go: one message, not a second one.
+        from . import askcard
+        await askcard.settle(manager, int(req.id), f"{line}\ntmux attach -t {session}")
+        return True
     from . import ownerroute
-    await manager.send_to_approver(f"Bringing the branch up to date in {slug}; it merges when that is done.\n"
-                                   f"tmux attach -t {session}", about=req,
+    await manager.send_to_approver(f"{line}\ntmux attach -t {session}", about=req,
                                    unprompted=ownerroute.unprompted(manager, req))
+    return True
+
+
+def can_capture(req: Any) -> bool:
+    """Capture proof, pressed on a merge card: the card still waits on him, its proof is still missing, and no
+    capture for it is running."""
+    from . import proof
+    if req is None or getattr(req, "state", "") != "pending":
+        return False
+    status = req.status or {}
+    return ((status.get("confirm") or {}).get("tool") == MERGE_TOOL and bool(proof.missing(req))
+            and not busy(req.id) and not status.get(CAPTURING_KEY))
+
+
+CAPTURING_KEY = "proof_capture_running"   # on the merge request while the capture its card's button started runs
+
+
+def capture_proof(manager: Any, req: Any) -> bool:
+    """Capture proof, pressed on a merge card (an answer event, gate/cardanswer.py): a run of the assistant's own
+    captures the missing piece and sends it as the build's proof, reading the session's own proof folder (and only
+    that folder: workactions.read_dirs), then the merge card comes again. The card's Merge still works meanwhile.
+    False when there is nothing it could still start."""
+    if not can_capture(req):
+        return False
+    from . import ownerdelivery, proof
+    store = manager.store
+    task_id = store.task_id_for_request(req.id)
+    what = proof.missing(req)
+    folder = str(((req.status or {}).get("proof") or {}).get("folder") or "")
+    action = f"Capture and send the missing {what} of {proof.build_name(req, store)}"
+    where = (f"\nThe coding session's proof folder is {folder}: look there first (Glob, then Read) and send what is "
+             "there with send_proof; capture anew only what is not there." if folder else "")
+    child, created = store.create_request_once(
+        chat_id=req.chat_id, sender=req.sender, sender_name=req.sender_name, mode=req.mode, subject=req.subject,
+        original_message=action, summary=action, scopes=list(req.scopes),
+        prompt=(action + where + "\nOriginal request: " + str(req.original_message or "") +
+                "\nExecute this accepted action now. No acknowledgement or progress messages; deliver only its "
+                "result. Do not start unrelated work and never merge."),
+        state="approved", task_id=task_id, bypass_dedupe=True)
+    store.set_state(child.id, "approved", status={"action_parent_id": int(req.id), "silent_action": True,
+                                                  "proof_capture": True, **({"proof_dir": folder} if folder else {})})
+    store.put_status(int(req.id), CAPTURING_KEY, int(child.id))
+    if created:
+        async def run() -> None:
+            try:
+                await ownerdelivery._run_action(manager, store.get_request(child.id))
+            finally:
+                store.put_status(int(req.id), CAPTURING_KEY, None)
+        asyncio.create_task(run(), name=f"proof-capture-{child.id}")
+    logger.info("[code] #%s capturing its missing %s as #%s", req.id, what, child.id)
     return True
 
 
@@ -753,6 +880,7 @@ async def perform_merge(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[st
     except ValueError:
         state = ""
     if state == "MERGED":
+        _merged_record(req, url)
         command = str(args.get("deploy") or "")
         if not command:
             return {"ok": True, "summary": f"Merged {url}", "raw": out, "tool_calls": [MERGE_TOOL]}
@@ -765,6 +893,20 @@ async def perform_merge(manager: Any, req: Any, args: Dict[str, Any]) -> Dict[st
                 "tool_calls": [MERGE_TOOL]}
     reason = " ".join((out or "").split())[:240] or f"the PR is {str(state).lower() or 'not merged'}"
     return {"ok": False, "error": f"Not merged: {reason} {url}", "raw": out, "tool_calls": [MERGE_TOOL]}
+
+
+def _merged_record(req: Any, url: str) -> None:
+    """The merge happened: the coding session's record line now says so (it said ready and waiting until now)."""
+    session = str((((getattr(req, "status", None) or {}).get("code") or {}).get("tmux")) or "")
+    if not session:
+        return
+    try:
+        from . import agentmux
+        summary = str(((getattr(req, "status", None) or {}).get("code") or {}).get("summary") or "")
+        agentmux.note_result(session, f"Merged: {url} {summary}".strip())
+    except Exception:  # noqa: BLE001 - the request's own record still says merged
+        logger.warning("[code] #%s the session record could not be marked merged", getattr(req, "id", "?"),
+                       exc_info=True)
 
 
 async def revise(manager: Any, req: Any, note: str) -> None:

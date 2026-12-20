@@ -360,9 +360,13 @@ def has_partial_findings(status: Dict[str, Any]) -> bool:
 
 def run_own_explanation(status: Dict[str, Any]) -> str:
     """What a run said for itself when it stopped on its own: no exception, no
-    refused tool, no limit -- it ran, could not go on, and explained. Its closing
-    text, whole, with markdown marks and the STATUS line removed. "" otherwise."""
-    if status.get("error") or _classify(status) != "other":
+    limit -- it ran, could not go on, and explained. Its closing text, whole, with
+    markdown marks and the STATUS line removed. "" otherwise. A run refused a tool
+    that explained itself counts too: its words say what it could not reach and
+    why, and are never swapped for a generic "permission needed" line (2026-12-19:
+    a proof capture refused Read and Glob explained the whole state and he got
+    "A request from 7:20 PM didn't go through")."""
+    if status.get("error") or _classify(status) not in ("other", "refusal"):
         return ""
     final = str(status.get("final_status") or "").strip()
     if not final or final == "(no status text)":
@@ -389,7 +393,7 @@ def failure_message(summary: str, status: Dict[str, Any]) -> str:
         return notice_line(usage_limit_reset_text(status))
     name = work_name(summary)
     if owner_refused(status):
-        return f"{name} — skipped."
+        return f"{name}: skipped."
     own = run_own_explanation(status)
     if own:
         # The run itself stopped and said why (a name it could not match, a detail it needs). That
@@ -397,7 +401,7 @@ def failure_message(summary: str, status: Dict[str, Any]) -> str:
         # dropped on 2026-12-11 and a ten-second run that had explained itself reached a group as
         # "... didn't go through, hit an error." (2026-12-12). Restored.
         return own
-    return f"{name} didn't go through — {failure_in_words(status)}."
+    return f"{name} didn't go through: {failure_in_words(status)}."
 
 
 def same_limit_message(status: Dict[str, Any]) -> str:
@@ -867,6 +871,20 @@ def plain_title(store: Any, req: Any) -> str:
     contact-aware wording (and in case a future hand-off shape ever needs a
     contact lookup); plain_title itself never needs one; it only ever reads
     the caller's own spoken words or the request's own summary."""
+    status = getattr(req, "status", None) or {}
+    parent_id = status.get("action_parent_id") if isinstance(status, dict) else None
+    if parent_id and store is not None and int(parent_id) != int(getattr(req, "id", 0) or 0):
+        # A step of the assistant's own making (a capture of a build's proof, an offered action): named by the
+        # work it is part of, never "a request from <time>" (he made no request then).
+        try:
+            parent = store.get_request(int(parent_id))
+        except Exception:  # noqa: BLE001
+            parent = None
+        if parent is not None and not (getattr(parent, "status", None) or {}).get("action_parent_id"):
+            work = plain_title(store, parent)
+            if status.get("proof_capture"):
+                return f"The proof for {work[:1].lower() + work[1:] if work[:2] != work[:2].upper() else work}"
+            return work
     if is_call_request(req):
         return _call_title(req)
     summary = (getattr(req, "summary", "") or "").strip()

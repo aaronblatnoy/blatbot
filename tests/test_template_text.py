@@ -16,7 +16,7 @@ from tests.test_limithold import FakeManager, ask, LIMIT
 def test_failure_headline_and_actions():
     status = {"ok": False, "error": "TimeoutError: trace kept in logs", "final_status": "Two screenshots captured",
               "tool_calls": ["mcp__host__mac_screenshot"]}
-    assert wording.failure_message("send me screenshots.", status) == "Screenshots didn't go through — Mac link timed out."
+    assert wording.failure_message("send me screenshots.", status) == "Screenshots didn't go through: Mac link timed out."
     row = wording.failure_buttons(12, status)[0]
     assert [b['text'] for b in row] == ['Try again', 'Send what you have']
     assert [b['callback_data'] for b in row] == ['follow:12:retry', 'follow:12:partial']
@@ -243,7 +243,7 @@ def test_telegram_failure_delivery_keeps_headline_and_keyboard(tmp_path):
     session.reply_meta = telegram_meta('42')
     text = wording.failure_message(req.summary, status)
     asyncio.run(session.notify_failure(text, f'Task #{req.id} failed: screenshots\nResult:\ntimeout'))
-    assert sent[-1][1] == "Screenshots didn't go through — Mac link timed out."
+    assert sent[-1][1] == "Screenshots didn't go through: Mac link timed out."
     assert sent[-1][3]['telegram_buttons'] == wording.failure_buttons(req.id, status)
 
 
