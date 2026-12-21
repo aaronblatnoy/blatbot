@@ -112,8 +112,14 @@ def press(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         raise PressError("that is not something a goal's work can do")
     if action == "skip" and not step:
         raise PressError("skip names a step")
-    if step and _step_of(store, g, step, text) is None:
+    a = _step_of(store, g, step, text) if step else None
+    if step and a is None:
         raise PressError("that step changed; look again")
+    if a is not None and action == "run":
+        # A step runs only through the one gate (goalplan.may_start; the owner, 2026-12-21: a goal is a network).
+        ok, why = goals.may_start(store, g, a["id"])
+        if not ok and why != "it is done":
+            raise PressError(why)
     key = _clean_press(body.get("press"))
     fire = {"step": step, "text": text, "press": key, "action": action, "by": _OWNER_FIRST.lower(),
             "surface": SURFACE, "at": time.time()}
@@ -238,6 +244,9 @@ async def _fire_step(manager: Any, g: Dict[str, Any], step: str, text: str) -> D
         return _say(store, g["id"], f"{head}: it is already under way", False)
     if a["kind"] == "reply":
         return _say(store, g["id"], f"{head}: it waits on someone else's reply; nothing started", False)
+    ok, why = goals.may_start(store, g, a["id"])
+    if not ok:
+        return _say(store, g["id"], f"{head}: {why}; nothing started", False)
     if a["kind"] == "goal":
         sub = goals.get(store, int(a["goal_id"])) if a.get("goal_id") else None
         if sub is None or sub["status"] not in goals.OPEN:
@@ -629,3 +638,4 @@ async def _skip(manager: Any, g: Dict[str, Any], step: str, text: str) -> Dict[s
         goals._set(store, g["id"], checklist=items)
     goalbeat.wake(store, g["id"], f"{_OWNER_FIRST} skipped {a['text']}")
     return _say(store, g["id"], f"{head}: it counts as done", True)
+

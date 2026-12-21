@@ -198,27 +198,27 @@ def test_a_done_step_starts_nothing(manager, inbox):
 
 def test_a_step_whose_run_failed_shows_failed_and_is_not_ticked(manager, inbox):
     g = flat(manager)
-    press(manager, g, 's3', 'Send Dana the booking')
+    press(manager, g, 's2', 'Book the spring hall')
     carry(manager, inbox)
     req = runs_of(manager, g)[0]
     manager.store.set_state(req.id, 'done', status={**req.status, 'ok': False, 'error': 'The usage limit is reached.'})
     run(goalbeat.after_run(manager, manager.store.get_request(req.id), {}))
     assert [i['done'] for i in goals.get(manager.store, g['id'])['checklist']] == [True, False, False]
-    s3 = {a['id']: a for a in goals.console_view(manager.store)['goals'][0]['project']['plan']['activities']}['s3']
-    assert s3['run'] == {'state': 'failed', 'at': s3['run']['at'], 'line': 'The usage limit is reached.'}
+    s2_ = {a['id']: a for a in goals.console_view(manager.store)['goals'][0]['project']['plan']['activities']}['s2']
+    assert s2_['run'] == {'state': 'failed', 'at': s2_['run']['at'], 'line': 'The usage limit is reached.'}
 
 
 def test_a_step_held_for_his_yes_shows_waiting_on_him(manager, inbox):
     g = flat(manager)
-    press(manager, g, 's3', 'Send Dana the booking')
+    press(manager, g, 's2', 'Book the spring hall')
     carry(manager, inbox)
     req = runs_of(manager, g)[0]
     manager.store.set_state(req.id, 'pending', status=req.status)
     run(goalbeat.after_run(manager, manager.store.get_request(req.id), {}))
     after = goals.get(manager.store, g['id'])
     assert after['status'] == 'waiting' and after['ask_request_id'] == req.id
-    s3 = {a['id']: a for a in goals.console_view(manager.store)['goals'][0]['project']['plan']['activities']}['s3']
-    assert s3['run']['state'] == 'yes'
+    s2_ = {a['id']: a for a in goals.console_view(manager.store)['goals'][0]['project']['plan']['activities']}['s2']
+    assert s2_['run']['state'] == 'yes'
 
 
 # -- one step of a planned goal ------------------------------------------------------------------------------
@@ -374,11 +374,11 @@ def test_stop_on_a_planned_step_puts_it_back_ready(ev, inbox):
 
 def test_retry_is_run_on_a_failed_step(manager, inbox):
     g = flat(manager)
-    press(manager, g, 's3', 'Send Dana the booking')
+    press(manager, g, 's2', 'Book the spring hall')
     carry(manager, inbox)
     req = runs_of(manager, g)[0]
     manager.store.set_state(req.id, 'failed', status={**req.status, 'ok': False, 'error': 'It did not finish.'})
-    press(manager, g, 's3', 'Send Dana the booking', key='press-0107')
+    press(manager, g, 's2', 'Book the spring hall', key='press-0107')
     carry(manager, inbox)
     assert len(runs_of(manager, g)) == 2 and fired_lines(manager, g)[0][1] == 1.0
 

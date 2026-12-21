@@ -363,6 +363,11 @@ async def start_event(manager: Any, g: Dict[str, Any], a: Dict[str, Any], now: f
     """One ready activity becomes one event: its own task and request, then a timer event in the inbox.
     None when it may not start now (an event for it is already open, or the hourly cap is reached)."""
     store = manager.store
+    ok, why = goals.may_start(store, goals.get(store, g["id"]) or g, a["id"], a)
+    if not ok:
+        # The one gate for starting goal work (goalplan.may_start): never a step whose predecessors are open.
+        logger.info("[goals] goal %s: %s not started: %s", g["id"], a["id"], why)
+        return None
     open_id = _open_event_for(store, g["id"], a["id"])
     if open_id:
         logger.info("[goals] goal %s: %s already has event #%s open", g["id"], a["id"], open_id)

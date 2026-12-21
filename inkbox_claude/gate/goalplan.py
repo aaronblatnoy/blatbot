@@ -71,8 +71,9 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 NUMBER_KEYS = ("request_id", "started_at", "goal_id", "timer_id", "at", "followups", "attempts")
 # replanned: its no or failure was given to a planning run once; late_seen: its lateness was acted on
 # once; added: code added it (the follow-up of a late reply); timer_due: its goal timer fired; skipped: the owner
-# skipped it from the console (it counts as done, with nothing done; goaldrive.py).
-FLAG_KEYS = ("replanned", "late_seen", "added", "timer_due", "skipped")
+# skipped it from the console (it counts as done, with nothing done; goaldrive.py); hours_set: its expected time is a
+# real value (the planning run gave it, or the owner set it), not the default an activity without one is drawn with.
+FLAG_KEYS = ("replanned", "late_seen", "added", "timer_due", "skipped", "hours_set")
 
 
 def words(text: Any) -> str:
@@ -185,6 +186,22 @@ def topo_order(acts: List[Dict[str, Any]]) -> List[str]:
     return order
 
 
+def check_edit(items: List[Dict[str, Any]]) -> str:
+    """Why an edited plan cannot be kept ("" when it can): a dependency on a step that is not there, a step that
+    waits on itself, or a loop (a network of activities has none)."""
+    ids = [str(it.get("id") or "") for it in items if isinstance(it, dict)]
+    known = set(ids)
+    for it in items:
+        for d in it.get("after") or []:
+            if str(d) not in known:
+                return "that step waits on a step that is not there"
+            if str(d) == str(it.get("id")):
+                return "a step cannot wait on itself"
+    if _cycle(normalize(items)):
+        return "that would make a loop"
+    return ""
+
+
 def check_plan(report: Any, previous: Any = None, *, valid_check: Any = None,
                may_have_subgoals: bool = True) -> Tuple[Optional[List[Dict[str, Any]]], str]:
     """(the plan to keep, "") or (None, why it is refused). A refused report changes nothing.
@@ -257,6 +274,10 @@ def check_plan(report: Any, previous: Any = None, *, valid_check: Any = None,
             row["at"] = at
         cleaned.append({**row, "state": "done" if it.get("done") is True else "todo"})
     plan = normalize(cleaned)
+    given = {str(it["id"]) for it in report if it.get("hours") not in (None, "")}
+    for a in plan:
+        if a["id"] in given:
+            a["hours_set"] = True
     if len(plan) != len(report):
         return None, "an activity could not be read"
     if _cycle(plan):
@@ -307,6 +328,28 @@ def set_time(value: Any) -> Optional[float]:
 
 # -- scheduling -------------------------------------------------------------------------------
 
+OPEN_GOAL = ("active", "waiting", "blocked")
+
+
+def may_start(goal_status: str, acts: List[Dict[str, Any]], aid: str) -> Tuple[bool, str]:
+    """THE gate for starting work on one activity (the owner, 2026-12-21: "this needs to be enforced in code wrt how
+    it actually operates"): the goal is being worked on (not paused, dropped, met or only proposed), the activity is
+    there and not done, and every one of its immediate predecessors is done. A skipped activity counts as done; a
+    failed or declined one is not done, so it holds up what follows it until it is retried or skipped. Every way
+    goal work starts passes here (goals.may_start; goalwork.start_event and goalbeat.start_run call it)."""
+    if goal_status not in OPEN_GOAL:
+        return False, "the goal is not being worked on"
+    by = {a["id"]: a for a in acts}
+    a = by.get(aid)
+    if a is None:
+        return False, "there is no such step"
+    if a["state"] == "done":
+        return False, "it is done"
+    if any((by.get(d) or {}).get("state") != "done" for d in a.get("after") or []):
+        return False, "it waits on another step"
+    return True, ""
+
+
 def ready(acts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Activities not started whose predecessors are all done."""
     done = {a["id"] for a in acts if a["state"] == "done"}
@@ -335,20 +378,17 @@ def late(a: Dict[str, Any], now: float) -> bool:
             and (now - float(started)) / 3600.0 > float(a["hours"]) + _EPS)
 
 
-def schedule(acts: List[Dict[str, Any]], now: Optional[float] = None) -> Dict[str, Any]:
-    """The critical path method over the unfinished activities.
-
-    Forward pass: earliest start = the latest earliest finish of its unfinished predecessors (0 when
-    none); earliest finish = earliest start + its time. The goal can be finished, at the soonest,
-    when the last activity finishes. Backward pass: latest finish = the earliest latest start of its
-    unfinished successors (the finish time when none); latest start = latest finish - its time.
-    Slack = latest start - earliest start; zero slack is critical. Hours from now."""
-    now = time.time() if now is None else now
-    open_ = [a for a in acts if a["state"] != "done"]
-    by = {a["id"]: a for a in open_}
-    order = [i for i in topo_order(open_) if i in by]
-    dur = {i: remaining(by[i], now) for i in order}
-    preds = {i: [d for d in by[i]["after"] if d in by] for i in order}
+def cpm(nodes: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The critical path method over a network of activities, each {"id", "after": [ids], "hours"}, in any order
+    (the owner's course, Operations Management session 9). Forward pass: early start = the latest early finish of
+    its predecessors (0 with none), early finish = early start + duration. Backward pass: late finish = the
+    earliest late start of its successors (the project's finish with none), late start = late finish - duration.
+    Slack = late start - early start; an activity with no slack is critical, and the critical path is the longest
+    path, the one that sets the finish. A predecessor not among the nodes is taken as done. Pure: no clock."""
+    by = {str(n["id"]): n for n in nodes}
+    order = [i for i in topo_order([{"id": i, "after": [str(d) for d in by[i].get("after") or []]} for i in by]) if i in by]
+    dur = {i: max(0.0, float(by[i].get("hours") or 0.0)) for i in order}
+    preds = {i: [str(d) for d in by[i].get("after") or [] if str(d) in by] for i in order}
     succs: Dict[str, List[str]] = {i: [] for i in order}
     for i in order:
         for d in preds[i]:
@@ -364,24 +404,29 @@ def schedule(acts: List[Dict[str, Any]], now: Optional[float] = None) -> Dict[st
     for i in reversed(order):
         lf[i] = min((ls[s] for s in succs[i]), default=finish)
         ls[i] = lf[i] - dur[i]
-    rows: Dict[str, Dict[str, Any]] = {}
-    for i in order:
-        slack = max(0.0, ls[i] - es[i])
-        rows[i] = {"es": _r(es[i]), "ef": _r(ef[i]), "ls": _r(ls[i]), "lf": _r(lf[i]), "slack": _r(slack),
-                   "critical": slack <= _EPS}
-    # The holding path: from a critical activity that can start now, follow critical successors that
-    # start the moment it finishes, in plan order, to the end.
-    plan_pos = {a["id"]: n for n, a in enumerate(acts)}
+    rows = {i: {"es": _r(es[i]), "ef": _r(ef[i]), "ls": _r(ls[i]), "lf": _r(lf[i]),
+                "slack": _r(max(0.0, ls[i] - es[i])), "critical": ls[i] - es[i] <= _EPS} for i in order}
+    # The critical path: from a critical activity with no predecessor, through critical successors that start
+    # the moment it finishes, in the nodes' own order, to the end.
+    pos = {str(n["id"]): k for k, n in enumerate(nodes)}
     path: List[str] = []
-    starts = sorted((i for i in order if rows[i]["critical"] and es[i] <= _EPS), key=plan_pos.get)
-    if starts:
-        cur: Optional[str] = starts[0]
-        while cur is not None:
-            path.append(cur)
-            nxt = sorted((s for s in succs[cur] if rows[s]["critical"] and abs(es[s] - ef[cur]) <= _EPS),
-                         key=plan_pos.get)
-            cur = nxt[0] if nxt else None
-    return {"finish_hours": _r(finish), "rows": rows, "path": path}
+    starts = sorted((i for i in order if rows[i]["critical"] and not preds[i]), key=pos.get)
+    cur: Optional[str] = starts[0] if starts else None
+    while cur is not None:
+        path.append(cur)
+        nxt = sorted((x for x in succs[cur] if rows[x]["critical"] and abs(es[x] - ef[cur]) <= _EPS), key=pos.get)
+        cur = nxt[0] if nxt else None
+    return {"finish": _r(finish), "rows": rows, "path": path, "order": order}
+
+
+def schedule(acts: List[Dict[str, Any]], now: Optional[float] = None) -> Dict[str, Any]:
+    """The critical path method (cpm) over the unfinished activities, each with the hours it still needs from now:
+    as activities finish, start or change, the passes run again and the critical path may move. Hours from now.
+    The holding path is the critical path from an activity that can start now."""
+    now = time.time() if now is None else now
+    open_ = [a for a in acts if a["state"] != "done"]
+    out = cpm([{"id": a["id"], "after": a["after"], "hours": remaining(a, now)} for a in open_])
+    return {"finish_hours": out["finish"], "rows": out["rows"], "path": out["path"]}
 
 
 def _r(x: float) -> float:
@@ -451,10 +496,15 @@ def view(items: Any, now: Optional[float] = None) -> Dict[str, Any]:
     for a in acts:
         s = sched["rows"].get(a["id"]) or {}
         rows.append({"id": a["id"], "text": a["text"], "kind": a["kind"], "state": a["state"], "done": a["done"],
-                     "after": list(a["after"]), "hours": a["hours"], "request_id": a.get("request_id"),
+                     "after": list(a["after"]), "hours": a["hours"], "hours_set": bool(a.get("hours_set")),
+                     "skipped": bool(a.get("skipped")), "early_finish": s.get("ef"), "late_finish": s.get("lf"),
+                     "request_id": a.get("request_id"),
                      "ready": a["id"] in ready_ids, "on_path": a["id"] in on_path,
                      "critical": bool(s.get("critical")), "slack_hours": s.get("slack"),
                      "earliest_start": s.get("es"), "latest_start": s.get("ls"), "late": late(a, now),
                      "waiting_on": waiting_on(a, acts, now)})
-    return {"planned": is_plan(items), "activities": rows, "path": sched["path"],
+    # Times are shown only when they are real: every activity still to finish has an expected time that was given
+    # (a plan's run gave it, or the owner set it); a plan without them draws from its dependencies alone.
+    timed = is_plan(items) and all(a.get("hours_set") for a in acts if a["state"] != "done")
+    return {"planned": is_plan(items), "activities": rows, "path": sched["path"], "timed": timed,
             "finish_hours": sched["finish_hours"], "holding": holding_line(acts, now)}
