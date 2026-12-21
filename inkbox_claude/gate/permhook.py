@@ -137,7 +137,8 @@ def asks_for_write_outside(req: Any, name: str, args: Dict[str, Any], manager: A
                            owner_handle: Any = None, protected: Any = ()) -> bool:
     """A write the run was not given, in the owner's own request, on a connection's tool: asked of him with its exact
     call, never refused in silence. Not a read (reads have their own rule), not the assistant's own host tools, not a
-    tool he set to never, not anyone else's request and not background work (a prepared run requests its writes on
+    tool he set to never, not a call carrying a key or password to someone else, not anyone else's request and not
+    background work (a prepared run requests its writes on
     its own card, gate/blockedwrites.py). Any doubt: no, and the call is refused as before."""
     try:
         if not name.startswith("mcp__") or name.startswith(("mcp__host__", "mcp__inkbox__")):
@@ -145,6 +146,11 @@ def asks_for_write_outside(req: Any, name: str, args: Dict[str, Any], manager: A
         if manager is None or not owner_own(req, manager, from_owner):
             return False
         owner_only = _owner_only_fn(owner_handle, protected)
+        from . import secretsend
+        if secretsend.found(args) and secretsend.reaches_others(name, args, owner_only):
+            # A key or password on its way to someone else, outside the run's access: refused as before, never
+            # turned into a card whose yes would run it (tests/test_no_secrets_out.py).
+            return False
         c = toolclass.class_of(name, args, owner_only=owner_only)
         if c.read:
             return False
