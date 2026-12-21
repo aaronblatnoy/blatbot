@@ -85,6 +85,12 @@ class Template:
 
 
 _EDITED = "{edited}: ✏️ after his edit, else empty"
+# A goal change's card (gate/goaltools.py): its fields, one per line, every one filled from the held call's own
+# arguments by code: Goal, Step, Waits on, Takes, Who; before → after for a change; Finish and Critical path when every
+# open step has a real duration. Its action is the change's own named verb, then Edit and Skip.
+_GOAL_WORDS = ("the fields, one per line: Goal, Step, Waits on (by name), Takes, Who; for a change before → after; "
+               "Finish and Critical path when the durations are real")
+GOAL_BUTTONS = ("{verb}", EDIT, SKIP)
 _PERSON = "the person it reaches, by name (never an address, handle or number when a name is known)"
 
 TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
@@ -182,6 +188,36 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
     Template("kept text take back", ("Stop the {role} role reading {title}", "Stop the {role} role reading a text you kept"),
              {"role": "the role's name", "title": "the kept text's title in quotes (never its words)"}, "Stop sharing",
              words="one sentence naming who holds that role now", buttons=("{verb}", SKIP)),
+    # --- a goal's plan, rhythm or outcome (gate/goaltools.py): one card per held call, its fields from the call -----
+    Template("goal step add", ("Add {step} to {goal}{edited}", "Add {step}{edited}"),
+             {"step": "the new step's name", "goal": "the goal's name", "edited": _EDITED}, "Add step",
+             words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal step change", ("Change {step} in {goal}{edited}", "Change {step}{edited}"),
+             {"step": "the step's name (its new one when it changes)", "goal": "the goal's name", "edited": _EDITED},
+             "Change step", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal step remove", ("Remove {step} from {goal}{edited}", "Remove {step}{edited}"),
+             {"step": "the step's name", "goal": "the goal's name", "edited": _EDITED}, "Remove step",
+             words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal step skip", ("Skip {step} in {goal}{edited}", "Skip {step}{edited}"),
+             {"step": "the step's name", "goal": "the goal's name", "edited": _EDITED}, "Skip step",
+             words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal link add", ("Make {step} wait on {other} in {goal}{edited}", "Make {step} wait on {other}{edited}"),
+             {"step": "the step that waits", "other": "the step it waits on", "goal": "the goal's name",
+              "edited": _EDITED}, "Link steps", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal link remove", ("Stop {step} waiting on {other} in {goal}{edited}",
+                                  "Stop {step} waiting on {other}{edited}"),
+             {"step": "the step that waits", "other": "the step it waits on", "goal": "the goal's name",
+              "edited": _EDITED}, "Unlink steps", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal rhythm", ("Change how often I work on {goal}{edited}",),
+             {"goal": "the goal's name", "edited": _EDITED}, "Set rhythm", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal pause", ("Pause {goal}{edited}",), {"goal": "the goal's name", "edited": _EDITED}, "Pause goal",
+             words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal resume", ("Resume {goal}{edited}",), {"goal": "the goal's name", "edited": _EDITED},
+             "Resume goal", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal create", ("Create the goal {goal}{edited}",), {"goal": "the new goal's name", "edited": _EDITED},
+             "Create goal", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
+    Template("goal change", ("Change the goal {goal}{edited}",), {"goal": "the goal's name", "edited": _EDITED},
+             "Change goal", words=_GOAL_WORDS, buttons=GOAL_BUTTONS),
     # --- asks that are not a held call ------------------------------------------------------------
     Template("access", ("Access for {person} — {scopes}: {why}", "Access for {person} — {scopes}",
                         "Access for {person}", "Access to {scopes}: {why}", "Access to {scopes}"),
@@ -237,6 +273,8 @@ TEMPLATES: Dict[str, Template] = {t.kind: t for t in (
 )}
 
 SAVED_TEXT_KINDS = ("kept text share", "kept text take back")
+GOAL_KINDS = ("goal step add", "goal step change", "goal step remove", "goal step skip", "goal link add",
+              "goal link remove", "goal rhythm", "goal pause", "goal resume", "goal create", "goal change")
 
 # The kinds whose place is never its own line on the opened card: an email's recipients are their own
 # line under its subject, and a generic call, a browser step or a page read would be named by its
@@ -786,6 +824,8 @@ def described_kind(d: Optional[Dict[str, Any]], args: Optional[Dict[str, Any]] =
         return "data change"
     if k == "kept text":
         return "kept text take back" if d.get("take_back") else "kept text share"
+    if k == "goal" and str(d.get("goal_kind") or "") in GOAL_KINDS:
+        return str(d["goal_kind"])
     return ""
 
 

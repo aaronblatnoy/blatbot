@@ -332,7 +332,7 @@ def offer(tool: str, args: Optional[Dict[str, Any]], verdict: Optional[callclass
           req: Any = None, manager: Any = None) -> bool:
     """Whether a card for this held call may carry the Always allow button."""
     from . import hosttools
-    if not tool or tool in hosttools.OWN_CHANGES_ALWAYS_HELD:
+    if not tool or tool in hosttools.OWN_CHANGES_ALWAYS_HELD or tool in hosttools.OWN_GOAL_CHANGES:
         return False
     v = verdict or callclass.classify(tool, args or {}, read_scope_tools=callclass.registry_read_tools())
     if v.held:
@@ -347,7 +347,7 @@ def add(store: Any, tool: str, args: Optional[Dict[str, Any]] = None, *, by: str
     """Remember a held call's rule: its tool and kind (a step or a read), or for a message its kind
     and exact target. Refused (None) for everything else that is always held."""
     from . import hosttools
-    if tool in hosttools.OWN_CHANGES_ALWAYS_HELD:
+    if tool in hosttools.OWN_CHANGES_ALWAYS_HELD or tool in hosttools.OWN_GOAL_CHANGES:
         return None             # always asked, never remembered
     args = dict(args or {})
     v = callclass.classify(tool, args, read_scope_tools=callclass.registry_read_tools())

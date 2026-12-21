@@ -418,6 +418,16 @@ def describe(req: Any, tool: str, args: Dict[str, Any], *, manager: Any = None,
         return {"kind": "kept text", "who": c["title"] or "a text you kept", "fields": [], "content": c["sentence"],
                 "role": c["role"], "title": c["title"], "take_back": c["take_back"]}
 
+    # --- a goal's plan, rhythm or outcome changed (gate/goaltools.py) ---------------------------
+    from . import goaltools
+    if tool in goaltools.CONFIG_TOOLS:
+        # Every field from the held call's own arguments, worked out by code over the goal as it stands: the goal,
+        # the step, what it waits on by name, its duration and who does it, before and after for a change, and what
+        # it does to the finish and the critical path when the durations are real. Never an id.
+        c = goaltools.card(getattr(manager, "store", None) if manager is not None else None, tool, args)
+        return {"kind": "goal", "goal_kind": c["kind"], "who": c["goal"], "fields": c["fields"],
+                "content": c["content"], "goal": c["goal"], "step": c["step"], "other": c["other"]}
+
     # --- a coding run's finding carried on as data (handoff.py) -----------------------------
     if source == prepare.HANDOFF_SOURCE:
         from . import handoff
@@ -2267,6 +2277,10 @@ def template_slots(req: Any, text: str, confirm: Any = None, *, manager: Any = N
         if kind in cardtemplates.SAVED_TEXT_KINDS:
             return kind, {"role": cleantext.clean_text(d.get("role") or ""),
                           "title": cleantext.clean_text(d.get("title") or "")}
+        if kind in cardtemplates.GOAL_KINDS:
+            return kind, {"goal": cleantext.clean_text(d.get("goal") or ""),
+                          "step": cleantext.clean_text(d.get("step") or ""),
+                          "other": cleantext.clean_text(d.get("other") or ""), "edited": mark}
     if kind == "access":
         from . import schedprop
         access = status.get("access_request") or {}
