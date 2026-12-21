@@ -123,4 +123,5 @@ def test_auto_followups_do_not_use_the_runs_three_slots(tmp_path):
     m._arm_reminder(req)
     m._arm_checkback(req)
     for n in range(3):
-        assert "I will check back" in hosttools.set_followup({"in_minutes": 5 + n, "note": f"n{n}"}, m, req)
+        # Ten minutes apart: two timers for one task within five minutes are twins (gate/timerguard.py).
+        assert "I will check back" in hosttools.set_followup({"in_minutes": 5 + 10 * n, "note": f"n{n}"}, m, req)

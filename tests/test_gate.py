@@ -1817,11 +1817,12 @@ def test_followup_continues_task_with_saved_scopes_and_only_reports_changes(tmp_
         chat_id="imessage:person", sender="person", sender_name="Person", mode="imessage",
         subject="", original_message="Ask", summary="Ask", scopes=["host_read"], prompt="Ask",
         state="approved", task_id=task["id"])
+    # Ten minutes apart: two timers for one task within five minutes are one job's twins (gate/timerguard.py).
     for n in range(3):
         assert "I will check back" in hosttools.set_followup(
-            {"in_minutes": 5 + n, "note": f"Check reply {n}"}, m, original)
+            {"in_minutes": 5 + 10 * n, "note": f"Check reply {n}"}, m, original)
     assert "three pending" in hosttools.set_followup(
-        {"in_minutes": 10, "note": "fourth"}, m, original)
+        {"in_minutes": 40, "note": "fourth"}, m, original)
     rows = m.store.pending_followups(task["id"])
     assert "cancelled" in hosttools.cancel_followup({"id": rows[2]["id"]}, m, original)
 

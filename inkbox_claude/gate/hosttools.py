@@ -485,6 +485,10 @@ def set_followup(args: Dict[str, Any], manager: Any, request: Any) -> str:
         task_id = manager.store.task_id_for_request(request.id)
         if not task_id:
             return "This run has no task to follow up on."
+        from . import timerguard            # one job, one timer; a timer in a group is a schedule's card
+        refused = timerguard.run_timer_refusal(manager, request, due)
+        if refused:
+            return refused
         fid, pending = manager.store.add_followup(task_id=task_id, request_id=request.id,
             chat_id=request.chat_id, requester=request.sender, scopes=list(request.scopes), due_at=due, note=note)
         if fid is None:
@@ -1222,6 +1226,12 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
     async def _cancel_followup(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"content": [{"type": "text", "text": cancel_followup(args, manager, request)}]}
 
+    from . import timerguard as _timerguard
+
+    @tool("change_schedule", _timerguard.DESCRIPTION, _timerguard.SCHEMA)
+    async def _change_schedule(args: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": [{"type": "text", "text": await _timerguard.change_tool(args or {}, manager, request)}]}
+
     from . import waitfor as _waitfor
 
     @tool("wait_for", _waitfor.DESCRIPTION, _waitfor.SCHEMA)
@@ -1438,7 +1448,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
 
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
-             _cancel_followup, _wait_for, _request_access,
+             _cancel_followup, _change_schedule, _wait_for, _request_access,
              _send_message, _send_proof, _proof_comment, _react_message, _nothing_to_send, _where_to_reach, _ask_owner, _state_why, _deliver_result,
              _vault_search, _vault_read, _vault_list, _skill_list, _skill_read, _memory_search, _memory_episodes,
              _saved_text_save, _saved_text_share,
@@ -2101,7 +2111,9 @@ OWN_READ_ONLY_TOOLS = frozenset({
 # The assistant's own bookkeeping: setting, changing or cancelling its own follow-up timers. Never held for anyone's
 # yes and never a card (permhook.decide_step, jevagent.is_destructive); which follow-ups a request may touch is the
 # tools' own check (cancel_followup: another task's only on the owner's own request, refused otherwise).
-OWN_FOLLOWUP_TOOLS = frozenset({"mcp__host__set_followup", "mcp__host__cancel_followup"})
+# change_schedule (gate/timerguard.py) changes only a schedule question still waiting for him, which is asked again on
+# its card: the same kind of bookkeeping, never a change made without his answer.
+OWN_FOLLOWUP_TOOLS = frozenset({"mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__change_schedule"})
 OWN_BOOKKEEPING_TOOLS = OWN_FOLLOWUP_TOOLS
 # Tools that deliver a message to someone: the only own tools jevagent.is_outbound_message calls a send.
 OWN_SEND_TOOLS = frozenset({

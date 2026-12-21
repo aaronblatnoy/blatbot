@@ -617,6 +617,16 @@ class ScheduleService:
         missing = self._missing(prompt, scopes)
         if missing:
             raise ValueError(f"missing capability: {self._labels(missing)}")
+        # One job, one timer (gate/timerguard.py): a schedule of the same task and title, or a run's pending timer for the
+        # same task or chat, already due within minutes of this one's first run refuses it, naming the one that exists.
+        from . import timerguard
+        first_due = (float(start_at) if start_at is not None and start_at > time.time() and cadence_kind != "once"
+                     else cadence_module.next_run(cadence_kind, cadence, timezone_name, time.time()))
+        twin = timerguard.twin_for_schedule(self.store, task_id=task_id, chat_id=chat_id, due_at=first_due,
+                                            title=title)
+        if twin is not None:
+            logger.info("[schedules] proposal refused: twin of %s %s", twin["kind"], twin["id"])
+            raise timerguard.TwinTimer(twin)
         report_every = (bool(report_every_time) if report_every_time is not None
                         else self._default_report_every_time(prompt, cadence_kind))
         stored_cadence = dict(cadence or {})
