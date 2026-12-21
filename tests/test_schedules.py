@@ -121,7 +121,7 @@ async def test_a_self_serve_reminder_starts_without_a_proposal(env):
                               prompt="Send Robin an iMessage reminding him to have lunch with Anirudh.",
                               cadence_kind="once", cadence={"at": at}, scopes=["imessage_send"], auto_start=True)
     assert schedule.state == "active" and schedule.next_run is not None
-    assert manager.notices[-1][1].startswith("Scheduled for"), manager.notices[-1][1]
+    assert manager.notices[-1][1].startswith('Scheduled "'), manager.notices[-1][1]
     # Without auto_start the same ask is still a proposal, as before.
     plain = await _propose(service, task_id, title="Another reminder", cadence_kind="once",
                            cadence={"at": at}, scopes=["imessage_send"])

@@ -247,10 +247,15 @@ async def test_a_tap_from_anyone_else_or_outside_his_chat_is_refused(tmp_path, m
     delivered(m, text, meta)
     out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", who="99"))
     assert out["result"] == "refused"
-    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", chat="-1007", chat_type="group"))
+    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", who="99", chat="-1007", chat_type="group"))
     assert out["result"] == "refused"
+    # His own tap in a group counts only on a question posted in that group (tests/test_ask_buttons.py): this
+    # question is in his own chat, so a tap from another chat finds no such message and changes nothing.
+    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", chat="-1007", chat_type="group"))
+    assert out["result"] == "unknown"
     assert m.store.get_schedule(schedule.id).state == "proposed"
-    assert tg.said == ["Only the owner can answer this.", "Only the owner can answer this."]
+    assert tg.said == ["Only the owner can answer this.", "Only the owner can answer this.",
+                       "This action is no longer available."]
 
 
 @pytest.mark.asyncio
@@ -263,7 +268,7 @@ async def test_typed_yes_still_works_and_edits_the_card(tmp_path, monkeypatch):
     after = m.store.get_schedule(schedule.id)
     assert after.state == "active"
     assert tg.edits[-1].text.startswith("Set up for ") and tg.edits[-1].buttons == []
-    assert sent[-1][1].startswith("Scheduled for ")    # typed: the line in the chat still follows
+    assert sent[-1][1].startswith('Scheduled "')    # typed: the line in the chat still follows
 
     # A late yes on the answered question changes nothing and says so.
     await say(m, "yes")
@@ -401,7 +406,7 @@ async def test_remind_me_to_follow_up_starts_with_no_question_and_no_send(tmp_pa
     schedule = m.store.schedules(states=["active"])[0]
     assert schedule.scopes == []
     assert "do not contact anyone" in schedule.prompt and "follow up with Sam Rivera" in schedule.prompt
-    assert sent[-1][1].startswith("Scheduled for ")
+    assert sent[-1][1].startswith('Scheduled "')
     assert not any((meta or {}).get("telegram_buttons") for *_rest, meta in sent)
 
 
