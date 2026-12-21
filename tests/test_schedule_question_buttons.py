@@ -247,10 +247,15 @@ async def test_a_tap_from_anyone_else_or_outside_his_chat_is_refused(tmp_path, m
     delivered(m, text, meta)
     out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", who="99"))
     assert out["result"] == "refused"
-    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", chat="-1007", chat_type="group"))
+    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", who="99", chat="-1007", chat_type="group"))
     assert out["result"] == "refused"
+    # His own tap in a group counts only on a question posted in that group (tests/test_ask_buttons.py): this
+    # question is in his own chat, so a tap from another chat finds no such message and changes nothing.
+    out = await followbuttons.tap(m, tap(f"whichs:{schedule.id}:yes", chat="-1007", chat_type="group"))
+    assert out["result"] == "unknown"
     assert m.store.get_schedule(schedule.id).state == "proposed"
-    assert tg.said == ["Only the owner can answer this.", "Only the owner can answer this."]
+    assert tg.said == ["Only the owner can answer this.", "Only the owner can answer this.",
+                       "This action is no longer available."]
 
 
 @pytest.mark.asyncio

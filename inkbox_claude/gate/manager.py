@@ -1020,10 +1020,10 @@ class GateSession:
         if not rows:
             return ""
         rows = sorted(rows, key=lambda s: s.state == "ended")
-        # Edit was tapped on one's question: this message is what to change in it (schedules.ask_edit).
+        # Edit was tapped on one's question: this message is what to change in it (schedules.ask_edit), in the chat
+        # the question is in (his own chat, or the group it was asked in).
         service = getattr(self.m, "schedules", None)
-        editing = (service.editing() if service is not None and hasattr(service, "editing")
-                   and not self.in_group() else None)
+        editing = (service.editing() if service is not None and hasattr(service, "editing") else None)
         editing_id = editing.id if editing is not None and editing.chat_id == self.record_id else None
         return "\n".join(f"{s.title}: {s.state}" + (
             f' (he tapped Edit on it: this message is what to change in it, schedule_command "change" '
@@ -5804,19 +5804,39 @@ class GateSessionManager:
         if ask:
             stamp["ask_request_id"] = int(ask)
         meta = {**meta, **stamp}
-        if buttons and mode == "telegram" and meta.get("conversation_kind") != "group":
-            # A question's buttons (schedules._ask): only where a tap counts, his own chat with the bot. Elsewhere
-            # the same words go without them, and his typed yes, no or edit answers it as before.
-            meta["telegram_buttons"] = buttons
+        plain = text                   # the words as they go on a channel with no buttons (the fallback below)
+        under: List[str] = []          # the rest of a held call's card too long for one message, right under it
+        if mode == "telegram":
+            # Every ask on Telegram carries its buttons, decided here by code (the owner, 2026-12-21: "all of these
+            # should come with a button. it should be a deterministic thing"), in his own chat and in a group alike:
+            # a schedule's question (schedules._ask) its Set up / Edit / Skip, a scheduled run's held call its card's
+            # (askcard.schedule_card). In a group only his own verified tap counts (followbuttons.tap, askcard._tap).
+            if buttons:
+                meta["telegram_buttons"] = buttons
+            elif ask:
+                from . import askcard
+                try:
+                    text, card_meta, under = askcard.schedule_card(self, int(ask), text,
+                                                                   group=meta.get("conversation_kind") == "group")
+                    meta.update(card_meta)
+                except Exception:  # noqa: BLE001 - the ask still goes, in its words; a typed yes answers it
+                    logger.exception("[gate] schedule %s: the held call's card could not be laid out",
+                                     getattr(schedule, "id", "?"))
+                    text, under = plain, []
+        # The card, then (rarely) the rest of a long held call right under it: words only, no buttons.
+        piece = {k: v for k, v in meta.items() if k not in _TELEGRAM_ONLY_META and k != "group_ask"}
+        piece.update({"card_piece": True, "_prepared_exact": True})
+        messages = [(text, meta)] + [(words, dict(piece)) for words in under]
         sent = False
         if target and mode and mode != "console":
             try:
-                if self._outbox_enabled():
-                    await self.send(target, text, mode, meta, record=False, kind=kind,
-                                    retry_on_failure=False)
-                else:
-                    await self.send_fn(target, text, mode, meta)
-                sent = True
+                for words, wmeta in messages:
+                    if self._outbox_enabled():
+                        await self.send(target, words, mode, wmeta, record=False, kind=kind,
+                                        retry_on_failure=False)
+                    else:
+                        await self.send_fn(target, words, mode, wmeta)
+                    sent = True
             except Exception:
                 logger.exception("[gate] schedule %s notice failed on %s/%s; falling back to the owner's thread",
                                  getattr(schedule, "id", "?"), mode, target)
@@ -5825,17 +5845,17 @@ class GateSessionManager:
             mode = "imessage"
             target = f"imessage:{conv}"
             if self._outbox_enabled():
-                await self.send(target, text, mode, {"conversation_id": conv, **stamp}, record=False,
+                await self.send(target, plain, mode, {"conversation_id": conv, **stamp}, record=False,
                                 kind=kind)
             else:
-                await self.send_fn(target, text, mode, {"conversation_id": conv})
+                await self.send_fn(target, plain, mode, {"conversation_id": conv})
         # Said in a group chat, it is written down in that group's own record, so a
         # bare "yes" there finds the proposal it answers.
         record = OWNER_THREAD
         schedule_chat = str(getattr(schedule, "chat_id", "") or "")
         if sent and meta.get("conversation_kind") == "group" and schedule_chat and schedule_chat != OWNER_THREAD:
             record = schedule_chat
-        return self.store.add_message(record, "outbound", text, mode, role="notice",
+        return self.store.add_message(record, "outbound", plain, mode, role="notice",
                                       schedule_id=getattr(schedule, "id", None))
 
     _outage_notified: Dict[str, float] = {}
