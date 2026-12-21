@@ -59,7 +59,10 @@ async def tap(manager, tap):
         return {"result": result}
 
     if in_group and (not match or match.group(1) not in GROUP_KINDS):
-        return await dead("This action is no longer available.", "unknown", lambda b: b.get("callback_data") == data)
+        # Not an ask a group is shown (a failure's Try again, a Stop control): his own chat's, refused there as
+        # before. Nothing is touched.
+        await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
+        return {"result": "refused"}
 
     if match:
         _kind, _rid, _act = match.groups()
