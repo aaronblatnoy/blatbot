@@ -29,7 +29,8 @@ The press is transport, the goal's own event carries it out, as every answer to 
   "fired"; value 1 when work started, 0 when nothing did, and why).
 * What the page reads (`annotate`, from goals.console_view): each step's newest run (running, waiting on his yes,
   done, failed, declined, with its one-line result), and the goal's own: whether any of its work is open now
-  and its newest finished run. Never a message body, never an id in the words.
+  and its newest finished run, and what it waits on from him (`waits_on`: its open question with its answers,
+  or a write held for his yes). Never a message body, never an id in the words.
 """
 from __future__ import annotations
 
@@ -322,7 +323,7 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
             if act.get("text"):
                 last["step"] = ownertext.one_line(act["text"])
     press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
-    return {"running": running, "last": last, "queued": queued(store, int(g["id"])),
+    return {"running": running, "last": last, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
             "press": {"at": press["created_at"], "started": bool(press.get("value")),
                       "line": ownertext.strip_ids(press["text"])} if press else None}
 
@@ -359,3 +360,30 @@ def _open_run(store: Any, g: Dict[str, Any], a: Dict[str, Any]) -> bool:
         if act and (str(act.get("id") or "") == a["id"] if goalplan.is_plan(g.get("checklist")) else _same(act.get("text"), a["text"])):
             return True
     return False
+
+
+def waits_on(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What the goal waits on from him, for the card to answer in place (the owner, 2026-12-21: when a goal is
+    blocked or waiting on him, the card shows what it needs as a control he can act on right there):
+
+    * its one open question (goals.ASKED_STATE): {"kind": "answer", "request_id", "question", "choices", "drop"};
+      he answers on the card exactly as he would on Telegram (POST /console/api/requests/decide, decision
+      "answer": one answer event, carried out once by goals.decide);
+    * a write held for his yes: {"kind": "yes", "request_id"}; its card, with what it would do, is on Approvals.
+
+    The request is the one the goal's own action names (goals._action: the held step on its path first)."""
+    action = project.get("action") or {}
+    rid = action.get("request_id") if action.get("kind") in ("answer", "approve") else None
+    req = store.get_request(int(rid)) if rid else None
+    if req is None:
+        return None
+    if req.state == goals.ASKED_STATE:
+        st = req.status or {}
+        choices = [ownertext.one_line(c, 80) for c in st.get("choices") or [] if str(c).strip()
+                   and ownertext.one_line(c).casefold() != goals.DROP_GOAL.casefold()][:4]
+        question = ownertext.strip_ids(ownertext.one_line(req.original_message or req.prompt or "", 400))
+        return {"kind": "answer", "request_id": int(req.id), "question": question, "choices": choices,
+                "drop": goals.DROP_GOAL}
+    if req.state in _ON_HIM:
+        return {"kind": "yes", "request_id": int(req.id)}
+    return None
