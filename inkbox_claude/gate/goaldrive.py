@@ -39,7 +39,8 @@ The press is transport, the goal's own event carries it out, as every answer to 
   turn's, and the card reads it from that task.
 * What the page reads (`annotate`, from goals.console_view): each step's newest run (running, waiting on his yes,
   done, failed, declined, with its one-line result), and the goal's own: whether any of its work is open now
-  and its newest finished run, what its open run is doing now (`doing`), a write a run holds for his yes (`held`,
+  and its newest finished run, what its open run is doing now (`doing`), its run history (`runs`) and the things its runs made
+  (`made`) for its side panel, a write a run holds for his yes (`held`,
   whose card goes on the goal's card), and what it waits on from him (`waits_on`: its open question with its answers,
   or a write held for his yes). Never a message body, never an id in the words.
 """
@@ -69,6 +70,8 @@ _ON_HIM = ("pending", "waiting")
 _GONE = ("rejected", "expired", "cancelled", "stopped")
 WORK = ("check", "activity", "event")
 ACTIONS = ("run", "stop", "skip")
+RUNS_SHOWN = 15                    # the goal's runs its panel lists, newest first
+MADE_SHOWN = 12                    # the things its runs made, newest first
 
 
 class PressError(ValueError):
@@ -361,6 +364,8 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
     doing: Optional[Dict[str, Any]] = None
     held: Optional[Dict[str, Any]] = None
     last: Optional[Dict[str, Any]] = None
+    runs: List[Dict[str, Any]] = []
+    made: List[Dict[str, Any]] = []
     for link in goals.links(store, g["id"])[:60]:
         if link.get("role") not in WORK:
             continue
@@ -384,12 +389,22 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
                 if (planned and str(act.get("id") or "") == r["id"]) or (not planned and _same(act.get("text"), r["text"])):
                     r["run"] = _run_row(store, req)
                     break
+        if len(runs) < RUNS_SHOWN or state != "running":
+            # The goal's run history for its panel, newest first: when, what each was (a look at the goal, or one
+            # step by its words), its outcome and line, and what it made; and every thing its runs made, once each.
+            row = _run_row(store, req)
+            row["step"] = ownertext.one_line(act.get("text") or "") if act else ""
+            if len(runs) < RUNS_SHOWN:
+                runs.append(row)
+            for m in row.get("made") or []:
+                if len(made) < MADE_SHOWN and not any(x["link"] == m["link"] and x["title"] == m["title"] for x in made):
+                    made.append({**m, "at": row.get("at"), "step": row["step"]})
         if last is None and state != "running":
             last = _run_row(store, req)
             if act.get("text"):
                 last["step"] = ownertext.one_line(act["text"])
     press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
-    return {"running": running, "doing": doing, "held": held, "last": last, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
+    return {"running": running, "doing": doing, "held": held, "last": last, "runs": runs, "made": made, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
             "talk": talk_of(store, int(g["id"])),
             "press": {"at": press["created_at"], "started": bool(press.get("value")),
                       "line": ownertext.strip_ids(press["text"])} if press else None}

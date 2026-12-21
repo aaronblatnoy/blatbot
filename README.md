@@ -565,6 +565,8 @@ A goal has an outcome, a status (proposed, active, waiting, blocked, paused, met
 
 **I watch a goal work, and approve what it holds, on its card** (2026-12-21: while a goal or step is running the card shows it live with Stop; a held action's card appears on the goal's card). `drive.doing` is the goal's open run: the step it works on, its latest step (`doing_now`, as the console's run rows say it) and since when; `drive.held` names a write one of its runs holds for my yes, whose card the console draws on the goal's card from the same pending list as Approvals, so Approve and Skip there are the console's one decide (`POST /console/api/requests/decide`), carried out once. Stop on the card is the press with `action: stop` and no step: every open run of the goal ends through `manager.stop_request`.
 
+**A goal's side panel is its run history and what it made** (2026-12-21: replace the label/value blob with the run history as rows and the things the goal has produced). `drive.runs` is the goal's newest runs (what each was, a look or one step by its words, its state, when, its line, what it made) and `drive.made` every thing its runs made, once each, newest first (kind, plain name, title, link, when, the step), never an id.
+
 I hear from it only when a goal is taken on, a held write needs my yes, a goal is met, a goal is blocked on something only I can give, or a standing goal's number goes off track (once per crossing). Each is one or two plain first-person sentences on my updates chat; changes within `GOAL_NOTICE_BATCH_S` (120 seconds) of each other are one message. Never a digest.
 
 ## Workstreams
