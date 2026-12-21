@@ -171,6 +171,14 @@ def _followup(tool: str, args: Dict[str, Any], store: Any) -> Dict[str, Any]:
     from . import hosttools, ownertext
     short = tool.rsplit("__", 1)[-1]
     row: Dict[str, Any] = {}
+    if short == "change_schedule":
+        # A change to a schedule question still waiting for him (gate/timerguard.py): what changes, never an id.
+        said = ownertext.one_line(str(args.get("add") or args.get("title") or "")).strip()
+        lines = [f"Schedule question: {said}" if said else "Schedule question: a new time"]
+        if args.get("when"):
+            lines.append(f"Due: {args['when']}")
+        action = own_action(short)
+        return {"kind": "followup", "action": action[:1].lower() + action[1:], "lines": lines, "button": action}
     if short == "set_followup":
         row = {"note": args.get("note")}
         try:
