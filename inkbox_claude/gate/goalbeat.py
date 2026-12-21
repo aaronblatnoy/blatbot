@@ -422,6 +422,12 @@ async def advance(manager: Any, g: Dict[str, Any], obs: Dict[str, Any], now: flo
     # A ready step that also waits on something recorded outside its plan (a task, another goal...) is not
     # started until that clears; the clearing wakes the goal (deps.on_ready).
     work = [a for a in work if not deps.held(store, f"step:{int(g['id'])}:{a['id']}")]
+    if work:
+        # The plan as this look now has it (a reply that landed, a follow-up added) is kept before anything starts:
+        # the one gate (goals.may_start) judges each start against the plan as stored.
+        for a in acts:
+            a["done"] = a["state"] == "done"
+        goals._set(store, g["id"], checklist=_stored(acts, before))
     for a in work:
         if room <= 0:
             break
@@ -598,7 +604,10 @@ def apply_plan(store: Any, g: Dict[str, Any], report: Any, request_id: Optional[
     plan, why = goalplan.check_plan(report, g.get("checklist"), valid_check=goals.valid_check,
                                     may_have_subgoals=goals.may_have_subgoals(store, g))
     if plan is None:
+        # Never stored: the previous plan stands, the refusal is in the log (which the next planning run reads), and
+        # the goal is looked at again so the plan is asked for once more.
         goals.add_event(store, g["id"], "plan", f"plan not taken: {why}", request_id=request_id)
+        wake(store, g["id"], f"its plan was not taken: {why}")
         return False
     for a in plan:
         spec = a.pop("goal", None)
@@ -642,7 +651,8 @@ RUN_RULES = (
     f'"{goals.NEEDS_OWNER_KEY}": true|false, "question": "the one thing only {_OWNER_FIRST} can give, asked as one '
     f'complete sentence to him, never steps for him to follow, or empty", "choices": ["two or three concrete '
     f'answers he could tap, when it is a choice"]}}. '
-    'Instead of the checklist you may give the goal\'s plan as "activities": [{"id": "short id", "text": '
+    'Give the goal\'s plan as "activities" rather than a checklist (the owner, 2026-12-21: a goal is not a straight '
+    'line; it is a network of activities, several paths running side by side and merging): [{"id": "short id", "text": '
     '"a few words", "after": ["ids it depends on"], "kind": "read|action|reply|build|goal", "hours": '
     'expected hours, "done": true|false}]: read = look up or check, action = a change held for his '
     'yes, reply = waiting on someone\'s answer, build = an agent\'s build, goal = a smaller outcome '
@@ -650,7 +660,9 @@ RUN_RULES = (
     '{"kind": "env", "name": "UPPER_CASE_NAME"}, {"kind": "http", "url": "https://...", "status": 200}, '
     '{"kind": "pr_merged", "pr": "https://github.com/owner/repo/pull/N"}, {"kind": "request", '
     '"request_id": N} or {"kind": "all", "checks": [up to five of those]}; with no such check, use a read '
-    'activity instead. Never add an activity for this goal\'s own check: code reads it. An activity\'s text '
+    'activity instead. "after" names only the activities this one truly needs finished first: work that does not '
+    'need another activity has no dependency on it, so independent work runs side by side on paths of its own; '
+    'never chain activities one after another by default. Never add an activity for this goal\'s own check: code reads it. An activity\'s text '
     'is a few words, at most 60 characters. Activities that do not depend on each other go at the same '
     'time, each action in its own run; when a reply is late, add a follow-up action on its path. A '
     'declined or failed activity is never tried again as it is: drop it, or replace it with a different '
@@ -705,6 +717,12 @@ async def start_run(manager: Any, g: Dict[str, Any], obs: Dict[str, Any], now: f
     """The look's one run, or (activity) the run of one ready activity that needs his yes: its own
     request, so its one held write is its own card."""
     store = manager.store
+    if activity is not None:
+        ok, why = goals.may_start(store, goals.get(store, g["id"]) or g, str(activity.get("id") or ""), activity)
+        if not ok:
+            # The one gate for starting goal work (goalplan.may_start): never a step whose predecessors are open.
+            logger.info("[goals] goal %s: %s not started: %s", g["id"], activity.get("id"), why)
+            return None
     item = _item(store, g, obs, now)
     task = f"Move this goal forward: {g['outcome']}"
     if acts is not None:

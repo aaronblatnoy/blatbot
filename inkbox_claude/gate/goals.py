@@ -468,7 +468,30 @@ def update(store: Any, gid: int, changes: Dict[str, Any], *, by: str = f"{_OWNER
         values["cadence_s"] = _clamp_check(float(changes["cadence_hours"]) * 3600)
         values["next_check_at"] = min(float(g.get("next_check_at") or time.time()), time.time() + values["cadence_s"])
     if "checklist" in changes:
-        values["checklist"] = changes["checklist"]
+        items = changes["checklist"]
+        if goalplan.is_plan(items):
+            why = goalplan.check_edit(items)
+            if why:
+                raise ValueError(why)
+            # His tick on a step whose predecessors are open is his own decision: kept, and said in the log as his.
+            before = {a["id"]: a for a in plan_of(store, g)}
+            after = goalplan.normalize(items)
+            done_ids = {a["id"] for a in after if a["state"] == "done"}
+            for a in after:
+                was = before.get(a["id"])
+                if a["state"] == "done" and (was is None or was["state"] != "done") and any(d not in done_ids for d in a["after"]):
+                    add_event(store, gid, "status", f"{by} marked {a['text']} done before what it waits on")
+            for a in after:
+                # A duration he gave (a new step's, or one he changed) is a real one; one he left alone keeps what it was.
+                given = next((i for i in items if str(i.get("id")) == a["id"]), {}).get("hours")
+                was = before.get(a["id"]) or {}
+                if isinstance(given, (int, float)) and not isinstance(given, bool) and (
+                        a["id"] not in before or float(given) != float(was.get("hours") or 0) or was.get("hours_set")):
+                    a["hours_set"] = True
+                elif was.get("hours_set"):
+                    a["hours_set"] = True
+            items = after
+        values["checklist"] = items
     if "title" in changes:
         values["title"] = ownertext.one_line(changes["title"], 80) or g["title"]
     if "outcome" in changes and by == f"{_OWNER_FIRST.lower()}":
@@ -808,6 +831,16 @@ def _event_state(store: Any, a: Dict[str, Any]) -> str:
     if req.state == "failed":
         return "failed"
     return a["state"]
+
+
+def may_start(store: Any, g: Dict[str, Any], aid: str, activity: Optional[Dict[str, Any]] = None) -> Tuple[bool, str]:
+    """The one gate for starting work on a goal's activity (goalplan.may_start over its plan as it stands now). An
+    activity code has just added in the same look (the follow-up of a late reply) is judged with its own
+    predecessors against the stored plan."""
+    acts = plan_of(store, g)
+    if activity is not None and not any(a["id"] == str(aid) for a in acts):
+        acts = acts + [{**activity, "state": activity.get("state") or "todo", "after": list(activity.get("after") or [])}]
+    return goalplan.may_start(str(g.get("status") or ""), acts, str(aid))
 
 
 def holding(store: Any, g: Dict[str, Any], now: Optional[float] = None) -> str:
