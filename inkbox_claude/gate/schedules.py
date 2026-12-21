@@ -439,6 +439,29 @@ def _reports_to_group(schedule: Any) -> bool:
     return (meta.get("conversation_kind") == "group" or bool(meta.get("group_title"))
             or target.startswith("tg:-") or target.startswith("-"))
 
+
+# What he is told when a schedule's question is answered: one line per outcome, always the same words, filled from the
+# schedule's own values and nothing else (the owner, 2026-12-21, of three bare "Scheduled for Fri Jan 15, 9:00 AM."
+# lines: "it should actually say what specifically got scheduled", "structured with variables that get filled in to
+# ensure homogeneity"). Every line names the schedule.
+ANSWER_LINES: Dict[str, str] = {
+    "scheduled": 'Scheduled "{title}" for {when}.',
+    "started": 'Started "{title}". First check {when}, then {cadence}.',
+    "changed": 'Changed "{title}". Next check {when}.',
+    "rejected": 'Rejected "{title}".',
+    "kept": 'Left "{title}" as it was.',
+}
+
+
+def answer_line(kind: str, schedule: Any, next_run: Optional[float] = None) -> str:
+    """One of ANSWER_LINES with this schedule's title, time and cadence in it."""
+    title = " ".join(str(getattr(schedule, "title", "") or "").split()).strip('"') or "the schedule"
+    when = _shown(next_run, schedule.timezone) if next_run is not None else ""
+    cadence = (cadence_module.describe(schedule.cadence_kind, schedule.cadence, schedule.timezone)
+               if kind == "started" else "")
+    return ANSWER_LINES[kind].format(title=title, when=when, cadence=cadence)
+
+
 class ScheduleService:
     def __init__(self, manager: Any):
         self.manager = manager
@@ -669,7 +692,7 @@ class ScheduleService:
                     schedule_id, prompt=revert["prompt"], scopes=revert["scopes"], state=state,
                     next_run=next_run, notes=[], last_outcome="a change was rejected; kept as it was")
                 logger.info("[schedules] %s edit rejected; reverted", schedule_id)
-                await self._answered(updated, "kept", None, f"Left {updated.title} as it was.", tapped=tapped)
+                await self._answered(updated, "kept", None, answer_line("kept", updated), tapped=tapped)
                 return updated
             # Either a brand-new proposal, or an edit snapshot whose own pre-edit state
             # was "proposed" (he never actually said yes to it even once): either way
@@ -678,7 +701,7 @@ class ScheduleService:
             updated = self.store.update_schedule(schedule_id, state="ended", next_run=None,
                                                  last_outcome="rejected")
             logger.info("[schedules] %s rejected", schedule_id)
-            await self._answered(updated, "skipped", None, f"Rejected {updated.title}.", tapped=tapped)
+            await self._answered(updated, "skipped", None, answer_line("rejected", updated), tapped=tapped)
             return updated
         cadence = dict(schedule.cadence or {})
         start_now = bool(cadence.pop("start_now", False))
@@ -698,16 +721,14 @@ class ScheduleService:
         updated = self.store.update_schedule(schedule_id, state="active", next_run=next_run, notes=[])
         logger.info("[schedules] %s activated, first run %s", schedule_id, next_run)
         await self._answered(updated, "changed" if change else "set_up", next_run,
-                             f"Changed {updated.title}. Next check {_shown(next_run, updated.timezone)}."
+                             answer_line("changed", updated, next_run)
                              if was_edit else self._started_text(updated, next_run), tapped=tapped)
         return updated
 
     def _started_text(self, schedule: Schedule, next_run: Optional[float]) -> str:
-        when = _shown(next_run, schedule.timezone)
         if schedule.cadence_kind == "once":
-            return f"Scheduled for {when}."
-        words = cadence_module.describe(schedule.cadence_kind, schedule.cadence, schedule.timezone)
-        return f"Started. First check {when}, then {words}."
+            return answer_line("scheduled", schedule, next_run)
+        return answer_line("started", schedule, next_run)
 
     def is_proposal_request(self, req: Request) -> bool:
         """The new model never routes a proposal through the requests table (it is
