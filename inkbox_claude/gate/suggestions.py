@@ -2362,6 +2362,59 @@ def response_prompt(item: Dict[str, Any]) -> str:
 
 # -- console -----------------------------------------------------------------
 
+def source_view(key: str, refs: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """Where a suggestion came from, for the console's row: the feed source it rests on (its key), that source's group
+    (feedspecs.GROUPS), the connection behind it with the name it goes by and its logo domain (connections.logo_of).
+    A mail source names several mailboxes; the one the suggestion rests on is the box its ref names
+    ("<source>:<server>:<message>"). None for no key (what Blatbot raised itself)."""
+    key = str(key or "")
+    if not key:
+        return None
+    from . import connections, feedspecs
+    row = next((r for r in feedspecs.catalog() if r[0] == key), None)
+    title, group, servers = (row[1], row[2], [x.strip() for x in str(row[4] or "").split(",") if x.strip()]) if row else ("", "", [])
+    server = servers[0] if servers else ""
+    for ref in refs or []:
+        parts = str(ref or "").split(":")
+        if len(parts) >= 3 and parts[0] == key and parts[1] in servers:
+            server = parts[1]
+            break
+    named = connections.title_of(server) if server else ""
+    return {"key": key, "group": group, "connection": server, "title": named or title,
+            "logo": connections.logo_of(server) if server else ""}
+
+
+_NUMBER_RE = re.compile(r"\s*\(?#\d+(?:\s*[-–]\s*#\d+)?\)?(?![\w])")   # a request's, a task's or a schedule's number
+
+
+def card_fields(store: Any, sid: int, refs: Optional[List[str]] = None) -> Dict[str, Any]:
+    """What the console's row of a suggestion shows beside its words, derived from its stored record and its card, never
+    cut from its text: the card's own headline (askcard.offer_title, through the card rules: cardtemplates.checked),
+    who it concerns (who the first thing it rests on came from), and the source it came from (source_view: the first
+    arriving item's source, else the first fact's). Empty when the record holds none; never raises."""
+    empty: Dict[str, Any] = {"title": "", "who": "", "source": None}
+    try:
+        req = store.get_request(int(sid))
+        if req is None:
+            return empty
+        from . import askcard, cardtemplates
+        status = req.status or {}
+        offer = status.get(OFFER_KEY) if isinstance(status.get(OFFER_KEY), dict) else {}
+        title = askcard.offer_title(req)
+        if title:
+            title = cardtemplates.checked(title, req=req, kind="suggestion", log=False,
+                                          body=str(offer.get("would_do") or ""))
+        facts = [f for f in (offer.get("sources") or []) if isinstance(f, dict)]
+        items = [f for f in (status.get("from_items") or offer.get("from_items") or []) if isinstance(f, dict)]
+        who = ownertext.one_line(str((facts[0] if facts else {}).get("from") or ""), 80)
+        key = str((items[0] if items else {}).get("source") or (facts[0] if facts else {}).get("source") or "")
+        bare = lambda t: " ".join(_NUMBER_RE.sub("", askcard.no_ids(t)).split())
+        return {"title": bare(ownertext.one_line(title or "", 120)), "who": bare(who), "source": source_view(key, refs)}
+    except Exception:  # noqa: BLE001 - the row shows its words without them
+        logger.debug("[suggest] #%s card fields not read", sid, exc_info=True)
+        return empty
+
+
 def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
     rows = []
     for r in recent(store, limit):
@@ -2371,7 +2424,8 @@ def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
             refs = []
         rows.append({"id": r["id"], "text": r["text"], "task": r["task"], "why": r.get("why") or "",
                      "refs": refs, "status": r["status"], "created_at": r["created_at"],
-                     "decided_at": r.get("decided_at"), "request_id": r.get("request_id"), "kind": kind_of(r)})
+                     "decided_at": r.get("decided_at"), "request_id": r.get("request_id"), "kind": kind_of(r),
+                     **card_fields(store, r["id"], refs)})
     from . import notwanted
     # No fixed times drive suggestions any more (they follow what comes up): "times" stays empty for an
     # older console, "mode" says so, and "not_wanted" lists the families he left, each with an undo.
