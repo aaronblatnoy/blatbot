@@ -152,6 +152,12 @@ def _own_today(tool: str, args: Dict[str, Any], owner_only: Optional[Callable[[L
     from . import toolchat
     if tool == toolchat.CHANGE_TOOL:
         return HARD, "account", f"{short} changes which tools are reads, writes or hard writes and their permissions", True
+    from . import goaltools
+    if tool in goaltools.CONFIG_TOOLS:
+        return HARD, "run", f"{short} changes a goal's plan, rhythm or outcome", True
+    if tool == goaltools.START_TOOL:
+        # Starting a ready step is work, like his Run on its card (the owner's rule, 2026-12-21): it does not ask.
+        return WRITE, "own", f"{short} starts a ready step of a goal, as his Run does", True
     if tool in hosttools.OWN_READ_ONLY_TOOLS or tool in (outcomes.QUIET_TOOL, outcomes.REACH_TOOL, toolchat.LOOKUP_TOOL):
         return READ, "own", f"{short} only reads (its own declaration)", True
     if tool in hosttools.OWN_CHANGES_ALWAYS_HELD:

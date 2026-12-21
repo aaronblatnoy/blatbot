@@ -409,3 +409,21 @@ def test_the_card_reads_what_a_running_step_is_doing_and_the_write_it_holds(mana
     manager.store.set_state(req.id, 'pending', status=req.status)
     drive = goals.console_view(manager.store)['goals'][0]['drive']
     assert drive['doing'] is None and drive['held'] == {'request_id': req.id, 'step': 'Book the spring hall'}
+
+
+def test_the_panel_reads_the_run_history_and_what_the_goal_has_made(manager, inbox):
+    g = flat(manager)
+    press(manager, g)
+    carry(manager, inbox)
+    look = runs_of(manager, g)[0]
+    manager.store.set_state(look.id, 'done', status={**look.status, 'ok': True,
+                                                     'raw': json.dumps({'progress': 'Looked at the halls (#77).'})})
+    press(manager, g, 's2', 'Book the spring hall', key='press-0201')
+    carry(manager, inbox)
+    step = [r for r in runs_of(manager, g) if r.id != look.id][0]
+    manager.store.set_state(step.id, 'done', status={**step.status, 'ok': True, 'raw': json.dumps({'done': True, 'progress': 'Booked.'}),
+                                                     'work_result': {'kind': 'draft', 'link': 'https://mail.example.org/d/1', 'at': 2.0, 'approved': False}})
+    drive = goals.console_view(manager.store)['goals'][0]['drive']
+    assert [(r['step'], r['state']) for r in drive['runs']] == [('Book the spring hall', 'done'), ('', 'done')]
+    assert drive['runs'][1]['line'] == 'Looked at the halls.'
+    assert [(m['kind'], m['link'], m['step']) for m in drive['made']] == [('draft', 'https://mail.example.org/d/1', 'Book the spring hall')]
