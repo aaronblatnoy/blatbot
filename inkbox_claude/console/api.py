@@ -1276,13 +1276,13 @@ def _run_view(run: Dict[str, Any], timezone_name: str) -> Dict[str, Any]:
 
 
 def _state_label(schedule: Any, running: bool) -> str:
-    """The schedule's state in plain words. An active schedule is always "Active" --
-    never "Waiting" -- its next firing is a separate field (next_run_text), not part
-    of the state label."""
+    """The schedule's state in plain words. An approved schedule waiting for its time is "Scheduled" (the
+    owner, 2026-12-21: "if i approve a task, it has to read as approved") -- never "Waiting" -- and its next
+    firing is a separate field (next_run_text), not part of the state label."""
     if schedule.state == "proposed":
         return "Needs your yes"
     if schedule.state == "active":
-        return "Running" if running else "Active"
+        return "Running" if running else "Scheduled"
     if schedule.state == "paused":
         return "Paused"
     if schedule.state == "ended":
@@ -1362,7 +1362,7 @@ def _watch_view(service: Any, schedule: Any) -> Dict[str, Any]:
     }
 
 
-def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
+def _schedule_view(store: Store, service: Any, schedule: Any, label: Optional[Callable[[str], str]] = None) -> Dict[str, Any]:
     if schedule.kind in SYSTEM_TIMER_KINDS:
         return _watch_view(service, schedule)
     running = store.request_running_for_schedule(schedule.id) is not None
@@ -1382,6 +1382,8 @@ def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
             actions = ["repair"] + actions
     return {
         "id": schedule.id, "title": schedule.title, "prompt": schedule.prompt,
+        # Where its runs report: the chat it belongs to, by name, and that chat's channel.
+        "where": label(str(schedule.chat_id or "")) if label else "", "surface": _surface_word(schedule.origin_mode),
         "state": schedule.state, "state_label": _state_label(schedule, running),
         "cadence_kind": schedule.cadence_kind, "cadence": _public_cadence(schedule.cadence),
         "cadence_text": _cadence_text(schedule), "timezone": schedule.timezone,
@@ -1408,7 +1410,8 @@ def _schedule_view(store: Store, service: Any, schedule: Any) -> Dict[str, Any]:
 
 
 def schedule_list(store: Store, service: Any) -> Dict[str, Any]:
-    rows = [_schedule_view(store, service, schedule) for schedule in store.schedules()]
+    label = _chat_labeler(store)
+    rows = [_schedule_view(store, service, schedule, label) for schedule in store.schedules()]
     # The code timers (each watched source, the goal check), listed after the owner's own schedules.
     rows += [_watch_view(service, timer) for kind in SYSTEM_TIMER_KINDS for timer in store.system_timers(kind)
              if timer.state != "ended" or kind != GOAL_TIMER]
@@ -2034,14 +2037,33 @@ def rename_task(store: Store, payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def followups_view(store: Store, limit: int = 100) -> Dict[str, Any]:
+    """Every follow-up timer, each with its state worked out now (timerstate.followup_status): the page shows
+    "state_label", never the stored status word."""
+    from . import timerstate
     label = _chat_labeler(store)
+    records = store.console_followups(limit)
+    runs = store.followup_runs(records) if hasattr(store, "followup_runs") else {}
+    ctx = store.followup_context(records) if hasattr(store, "followup_context") else {}
+    tasks, asks, notes = ctx.get("tasks", {}), ctx.get("requests", {}), ctx.get("cancel_notes", {})
+    now = time.time()
     rows = []
-    for r in store.console_followups(limit):
+    for r in records:
+        shown = timerstate.followup_status(r, runs.get(int(r["id"])), now)
+        ask = asks.get(int(r.get("request_id") or 0), {})
+        tid = int(r.get("task_id") or 0)
+        reason = shown["reason"] or (notes.get(tid, "") if shown["state"] == "cancelled" else "")
         rows.append({
             "id": r["id"], "task_id": r.get("task_id"), "request_id": r.get("request_id"),
+            "kind": str(r.get("kind") or ""),
             "status": str(r.get("status") or ""), "note": r.get("note") or "",
+            # Its short name: the name its task already has (the session's title), never the note cut short.
+            "name": tasks.get(tid, ""),
             "for": label(str(r.get("chat_id") or "")) or str(r.get("requester") or "Someone"), "due_at": r.get("due_at"),
+            "surface": _surface_word(ask.get("mode")), "asked_by": ask.get("sender_name") or "",
+            "message": timerstate.followup_message(r.get("note") or ""),
             "created_at": r.get("created_at"), "fired_at": r.get("fired_at"), "result": r.get("result") or "",
+            "state": shown["state"], "state_label": shown["label"], "at": shown["at"],
+            "answer_request_id": shown["request_id"], "reason": reason,
         })
     pending = sum(1 for r in rows if r["status"] == "pending")
     return {"available": bool(getattr(store, "followups_available", True)), "pending": pending, "rows": rows}

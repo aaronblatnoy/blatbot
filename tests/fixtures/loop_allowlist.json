@@ -195,7 +195,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> <definition>": {
-      "body": "845bf382fc980948eb1f46d09b950fed34ae26f95728ce445a084d8339214822",
+      "body": "0e68b3ac0fcc73a07278ef2c4f031253f8d41b2c21360dfa42fb224b68fa4df2",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> <definition>": {
@@ -211,7 +211,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_approver_command -> <definition>": {
-      "body": "d827b642bd5c51a96f95ebc82bc867788b6208f5c3e1020d3dbe60707285fbd5",
+      "body": "0143f82ede39e5fdfb1048e3ee8d1cdbe162ec5c6bd6fc70e320c07917f55d6b",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_followup_phrase -> <definition>": {
@@ -489,7 +489,7 @@
       "count": 1
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_route -> self._telegram_dispatch": {
-      "body": "733a4302cc3e10fa24e1acc43b7357e0736cf8ba881ef9f35b28ec5e7ac7913a",
+      "body": "5effdf03f8f3402d6939541ea54e073756b84493c06d3aac8323dd8c67eab337",
       "count": 2
     },
     "inkbox_claude/gateway.py::InkboxGateway._telegram_update -> gate.alwaysrules.tap": {
@@ -587,7 +587,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession._route_and_act_turn -> self.m.router.route": {
-      "body": "845bf382fc980948eb1f46d09b950fed34ae26f95728ce445a084d8339214822",
+      "body": "0e68b3ac0fcc73a07278ef2c4f031253f8d41b2c21360dfa42fb224b68fa4df2",
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSession.decide -> .decidegraph.decide": {

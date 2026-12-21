@@ -486,10 +486,34 @@ def default_report_every_time(text: str, cadence_kind: str) -> bool:
     return cadence_kind == "once"
 
 
+# missing_capabilities reads every tool of every scope (about 3,000) against the prompt: about 80 ms a call.
+# The console's schedule list asked it twice per schedule, so the list took four to eight seconds and held the
+# gateway while it did (2026-12-21). The answer depends only on the prompt, the granted scopes and the registry,
+# so it is kept by exactly those: a changed prompt, grant or registry is a new key.
+_MISSING_MEMO: Dict[Any, List[str]] = {}
+_MISSING_MEMO_MAX = 512
+
+
+def _registry_key() -> Any:
+    return (id(SCOPES), len(SCOPES), sum(len(info.get("tools") or []) for info in SCOPES.values()))
+
+
 def missing_capabilities(prompt: str, scopes: Iterable[str]) -> List[str]:
     """Scopes whose tools the prompt names literally but that are not in
     `scopes` -- what a proposal or an activation attempt is missing."""
     granted = set(scopes)
+    key = (str(prompt or ""), frozenset(granted), _registry_key())
+    hit = _MISSING_MEMO.get(key)
+    if hit is not None:
+        return list(hit)
+    out = _missing_capabilities(prompt, granted)
+    if len(_MISSING_MEMO) >= _MISSING_MEMO_MAX:
+        _MISSING_MEMO.clear()
+    _MISSING_MEMO[key] = list(out)
+    return out
+
+
+def _missing_capabilities(prompt: str, granted: set) -> List[str]:
     out: List[str] = []
     for name, info in SCOPES.items():
         if name in granted:

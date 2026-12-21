@@ -120,7 +120,7 @@ _TOOL_KINDS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
                           r"invite|assign|approve|dismiss|close|reopen)_")),
 )
 # The gateway's own bookkeeping tools: never a result by themselves.
-_HOUSEKEEPING = re.compile(r"^mcp__host__(set_followup|wait_for|nothing_to_send|where_to_reach|" + re.escape(ASK_TOOL_NAME)
+_HOUSEKEEPING = re.compile(r"^mcp__host__(set_followup|change_schedule|wait_for|nothing_to_send|where_to_reach|" + re.escape(ASK_TOOL_NAME)
                            + r"|state_why|deliver_result|"
                            r"request_access|memory_\w+|vault_\w+|code_\w+|claude_sessions|send_message|"
                            r"telegram_read_chat|mac_messages|search_stored_files|read_stored_file|change_code)$")

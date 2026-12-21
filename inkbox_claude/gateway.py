@@ -2381,6 +2381,17 @@ class InkboxGateway:
                 handles.append(("telegram_username", "@" + m["username"]))
             index(display=m.get("name") or "", handles=handles, met_in=place)
 
+    @staticmethod
+    def _owner_answers_schedule_question(store: Any, chat_id: Any, text: str) -> bool:
+        """Whether this group message, as a whole, answers the schedule question that is the newest ask the bot
+        posted in this group (gate/schedcmd.answers_open_question). The caller checks it is the owner's own."""
+        try:
+            from .gate import schedcmd
+            return schedcmd.answers_open_question(store, f"tg:{chat_id}", text or "")
+        except Exception:  # noqa: BLE001 - unreadable: judged as any other unnamed message
+            logger.debug("[bridge] could not read the group's open schedule question", exc_info=True)
+            return False
+
     def _telegram_overhear(self, u: Dict[str, Any]) -> None:
         """Record a group message the assistant chose not to answer, so later turns can see it."""
         store = getattr(self.sessions, "store", None) if self.sessions else None
@@ -2867,6 +2878,11 @@ class InkboxGateway:
                        if store else True)
             if (natural and last and last[2] and last[1] == str(from_id)
                     and time.time() - last[0] <= 120.0):
+                u["addressed"] = True
+            elif is_commander and store is not None and self._owner_answers_schedule_question(store, chat_id, text):
+                # His bare "yes" (or "skip", a thumbs up) right under the bot's own schedule question in this group
+                # answers it, in any room mode: never judged as chatter and dropped (2026-12-21). Only his own
+                # account's message counts (is_commander: Telegram's numeric id).
                 u["addressed"] = True
         if u["is_group"] and u.get("for_other_bot"):
             # Aimed at a different bot (an @handle that is not ours, and we are not named).

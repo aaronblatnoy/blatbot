@@ -47,6 +47,7 @@ from . import tgphoto as _tgphoto
 from . import tgdelete as _tgdelete
 from . import proofreview as _proofreview
 from . import waitfor as _waitfor
+from . import timerguard as _timerguard
 from .outcomes import ALL_TOOLS as OUTCOME_TOOLS
 from . import graphmem
 from .store import Request, sha256
@@ -112,6 +113,7 @@ VIRTUAL_TOOLS: Dict[str, Dict[str, Any]] = {
     "mcp__host__request_access": {"description": "Ask for a missing system and stop until access is decided.\n" + hosttools.ACCESS_RULES, "schema": hosttools.REQUEST_ACCESS_SCHEMA},
     "mcp__host__set_followup": {"description": hosttools.SET_FOLLOWUP_DESCRIPTION, "schema": hosttools.SET_FOLLOWUP_SCHEMA},
     "mcp__host__cancel_followup": {"description": hosttools.CANCEL_FOLLOWUP_DESCRIPTION, "schema": hosttools.CANCEL_FOLLOWUP_SCHEMA},
+    _timerguard.CHANGE_TOOL: {"description": _timerguard.DESCRIPTION, "schema": _timerguard.SCHEMA},
     _waitfor.TOOL: {"description": _waitfor.DESCRIPTION, "schema": _waitfor.SCHEMA},
     _proofreview.COMMENT_TOOL: {"description": _proofreview.COMMENT_DESCRIPTION, "schema": _proofreview.COMMENT_SCHEMA},
     "mcp__host__host_status": {"description": hosttools.DESCRIPTION, "schema": hosttools.SCHEMA},
@@ -480,6 +482,8 @@ class ToolBox:
             return hosttools.set_followup(args, self._manager, self._request)
         if name == "mcp__host__cancel_followup":
             return hosttools.cancel_followup(args, self._manager, self._request)
+        if name == _timerguard.CHANGE_TOOL:
+            return await _timerguard.change_tool(args, self._manager, self._request)
         if name == _waitfor.TOOL:
             return _waitfor.run_tool(args, self._manager, self._request)
         if name == _proofreview.COMMENT_TOOL:
@@ -1167,7 +1171,8 @@ class JevAgent:
                    and t not in hosttools.OWN_CHANGES_ALWAYS_HELD and t not in hosttools.OWN_GOAL_CHANGES]
         if req.schedule_id:
             allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup",
-                                                       _waitfor.TOOL, "mcp__host__request_access")]
+                                                       _timerguard.CHANGE_TOOL, _waitfor.TOOL,
+                                                       "mcp__host__request_access")]
         if (req.status or {}).get("followup_id"):
             allowed = [t for t in allowed if t != "mcp__host__request_access"]
         from . import artifactguard

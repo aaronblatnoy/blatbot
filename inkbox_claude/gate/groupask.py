@@ -46,6 +46,7 @@ MAX_READ_CHARS = 400_000
 _GROUP_SAFE_TOOLS = frozenset({
     "memory_search", "memory_episodes", "WebSearch", "WebFetch",
     "send_message", "react_message", "nothing_to_send", "state_why", "set_followup", "cancel_followup",
+    "change_schedule",
 })
 
 _MONTHS = {"jan": "jan", "january": "jan", "feb": "feb", "february": "feb", "mar": "mar", "march": "mar",
