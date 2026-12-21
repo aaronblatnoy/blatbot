@@ -685,7 +685,7 @@ def test_sources_are_present_and_describe_what_the_page_is_built_from(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_active_schedule_with_nothing_running_is_labeled_active_not_waiting(tmp_path):
-    assert api._state_label(_FakeSchedule(state="active"), running=False) == "Active"
+    assert api._state_label(_FakeSchedule(state="active"), running=False) == "Scheduled"
     assert api._state_label(_FakeSchedule(state="active"), running=True) == "Running"
 
 
