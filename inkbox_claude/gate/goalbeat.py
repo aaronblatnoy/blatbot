@@ -773,10 +773,32 @@ async def after_run(manager: Any, req: Any, status: Dict[str, Any]) -> None:
         return
     try:
         await _after_check(manager, g, req, fresh, status)
+        if act_id:
+            # One step of an old flat checklist that the owner started from the console (goaldrive.py): the
+            # step is ticked when its run reports it done; the rest is as after any check run.
+            _tick_flat_step(store, g["id"], str((item.get("activity") or {}).get("text") or ""), fresh,
+                            _report_of(status))
     finally:
         # A planned goal (or one whose run just wrote a plan) looks again now, not at its next beat.
         if goalplan.is_plan((goals.get(store, g["id"]) or g).get("checklist")):
             wake(store, g["id"], f"#{req.id} ended")
+
+
+def _tick_flat_step(store: Any, gid: int, text: str, fresh: Any, report: Dict[str, Any]) -> None:
+    """Tick the flat checklist item with these words when its run finished and reported it done."""
+    if not text or report.get("done") is not True or fresh is None or fresh.state != "done":
+        return
+    g = goals.get(store, gid)
+    if g is None or goalplan.is_plan(g.get("checklist")):
+        return
+    key = " ".join(text.split()).casefold()
+    items = [dict(i) for i in g.get("checklist") or []]
+    hit = next((i for i in items if " ".join(str(i.get("text") or "").split()).casefold() == key and not i.get("done")), None)
+    if hit is None:
+        return
+    hit["done"] = True
+    goals._set(store, gid, checklist=items)
+    goals.add_event(store, gid, "step", hit["text"], request_id=fresh.id)
 
 
 async def _after_check(manager: Any, g: Dict[str, Any], req: Any, fresh: Any, status: Dict[str, Any]) -> None:

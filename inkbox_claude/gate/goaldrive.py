@@ -1,0 +1,361 @@
+"""The owner directs a goal from the console: he starts work on it, or on one of its steps, now.
+
+The owner, 2026-12-20/21, of the console's Goals page: "i want to be able to manipulate goals when i click on
+the various items", "when i said manipulate i meant something much more meaningful then editing the words",
+"like actually being able to interface witih them", "and perhaps being able to fire some off". A goal is
+something the assistant keeps working toward, so directing it means directing that work: start it now, on the
+whole goal or on one step, and see each run's outcome where the step is.
+
+The press is transport, the goal's own event carries it out, as every answer to a card is (gate/cardanswer.py):
+
+* Transport (`press`, called by the console's route). It checks the press names an open goal (and, for a step,
+  a step it has), then writes ONE event into the event inbox: kind "goal", the goal's own, carrying
+  meta["fire"] = {"step", "text", "press", "by", "surface"}. Nothing is started here. With the inbox off the event
+  is carried out at once instead, as a goal's answer is (goalwork.answered).
+* Decide and carry out (`fired`, from goalwork.on_event when the inbox reaches the event). Code only. A press is
+  carried out once: its key is the console's press id, so the same press delivered twice is one inbox event, and
+  a press already carried out (an event a restart cut off and the inbox took again) is recorded in
+  PRESSES_KEY and never carried out again. Then:
+  - the whole goal: one heartbeat for that goal now (goalbeat.beat(only=, force=True)), the same look the timer
+    makes, so everything the look decides (it waits on his yes or his answer, a planned goal starts what is
+    ready, a flat one gets its run) is decided exactly as on the timer;
+  - one step: that step's own run now, as the look would start it (a planned goal's action or build with
+    goal events on is a goal event, goalwork.start_event; anything else is its own prepared run,
+    goalbeat.start_run(activity=)), refused when it is done, already running, a reply someone else owes, or
+    the step changed since the page drew it; a subgoal's step looks at the subgoal.
+  Every run so started is the goal's own work (sender goal:<id>), enters the inbox as the goal's event and
+  passes the Decide step for goal work like any other (goalwork.decide_event): no new way to run anything, the
+  hourly cap GOAL_RUNS_PER_HOUR included. What became of the press is one line in the goal's log (kind
+  "fired"; value 1 when work started, 0 when nothing did, and why).
+* What the page reads (`annotate`, from goals.console_view): each step's newest run (running, waiting on his yes,
+  done, failed, declined, with its one-line result), and the goal's own: whether any of its work is open now
+  and its newest finished run. Never a message body, never an id in the words.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
+
+from . import goalplan, goals, ownertext
+
+logger = logging.getLogger(__name__)
+
+PRESSES_KEY = "GOAL_PRESSES"       # settings: the console presses already carried out (newest last)
+KEEP_PRESSES = 200
+FIRE_KIND = "fired"                # the goal's log line saying what became of a press
+SURFACE = "console"
+_PRESS_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+# Request states, as the page shows a run.
+_RUNNING = ("approved", "running", "held", "queued")
+_ON_HIM = ("pending", "waiting")
+_GONE = ("rejected", "expired", "cancelled", "stopped")
+WORK = ("check", "activity", "event")
+
+
+class PressError(ValueError):
+    """A press that names nothing it can act on (the route answers 400 with the reason)."""
+
+
+# -- transport ----------------------------------------------------------------------------------------
+
+def _clean_press(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if _PRESS_RE.match(text) else uuid.uuid4().hex
+
+
+def _step_of(store: Any, g: Dict[str, Any], step: str, text: str = "") -> Optional[Dict[str, Any]]:
+    """The step a press names, as it stands now: by its id, and, when the page sent its words, only while the
+    step still has them (a flat checklist's ids are its places, so an edit since the page drew it moves them)."""
+    for a in goals.plan_of(store, g):
+        if a["id"] != step:
+            continue
+        if text and " ".join(text.split()).casefold() != " ".join(str(a["text"]).split()).casefold():
+            return None
+        return a
+    return None
+
+
+def press(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    """POST /console/api/goals/fire {goal_id, step?, text?, press}: one event into the inbox. Transport only."""
+    store = manager.store
+    raw = body.get("goal_id")
+    if isinstance(raw, bool) or not str(raw or "").isdigit():
+        raise PressError("give the goal")
+    g = goals.get(store, int(raw))
+    if g is None:
+        raise PressError("that goal does not exist")
+    if g["status"] not in goals.OPEN:
+        raise PressError("that goal is not being worked on")
+    step = str(body.get("step") or "").strip()
+    text = ownertext.one_line(body.get("text") or "")
+    if step and _step_of(store, g, step, text) is None:
+        raise PressError("that step changed; look again")
+    key = _clean_press(body.get("press"))
+    fire = {"step": step, "text": text, "press": key, "by": _OWNER_FIRST.lower(), "surface": SURFACE, "at": time.time()}
+    meta = {"origin": "goal", "goal_id": int(g["id"]), "fire": fire,
+            "what": f"you started {text}" if step else "you started work on it"}
+    from .manager import OWNER_THREAD
+    body_line = f"{ownertext.one_line(g['title'], 80)}: {meta['what']}"
+    queue = getattr(manager, "queue_goal_event", None)
+    queued = False
+    if callable(queue):
+        try:
+            queued = bool(queue(OWNER_THREAD, f"goal:{int(g['id'])}:fire:{key}", meta, body_line))
+        except Exception as exc:  # noqa: BLE001 - carried out at once instead
+            logger.warning("[goals] goal %s: the press could not enter the inbox: %s", g["id"], exc)
+    return {"ok": True, "press": key, "queued": queued, "meta": meta}
+
+
+async def take(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The route's whole job: the press into the inbox; with the inbox off, carried out at once (as a goal's
+    answer is, goalwork.answered). Returns {"ok", "press", "queued"}."""
+    out = press(manager, body)
+    if not out["queued"]:
+        await fired(manager, out["meta"])
+    return {k: v for k, v in out.items() if k != "meta"}
+
+
+# -- carried out, once ----------------------------------------------------------------------------------
+
+def _presses(store: Any) -> List[str]:
+    try:
+        data = json.loads(store.settings().get(PRESSES_KEY) or "[]")
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(x) for x in data if isinstance(x, str)] if isinstance(data, list) else []
+
+
+def _claim(store: Any, key: str) -> bool:
+    """Note the press as carried out; False when it already was."""
+    seen = _presses(store)
+    if key in seen:
+        return False
+    try:
+        store.set_setting(PRESSES_KEY, json.dumps((seen + [key])[-KEEP_PRESSES:]))
+    except Exception as exc:  # noqa: BLE001 - carried out all the same; only a replay could repeat it
+        logger.warning("[goals] the press %s could not be noted: %s", key, exc)
+    return True
+
+
+def _say(store: Any, gid: int, line: str, started: bool, request_id: Optional[int] = None) -> Dict[str, Any]:
+    goals.add_event(store, gid, FIRE_KIND, line, value=1.0 if started else 0.0, request_id=request_id)
+    return {"started": started, "line": line, "request": request_id}
+
+
+_BEAT_LINES = {
+    "run": "a run started",
+    "acted": "it moved on",
+    "waiting": "it waits on your yes; nothing new started",
+    "asked": "it waits on your answer; nothing new started",
+    "held": "it waits on other work it depends on; nothing started",
+    "blocked": "it is blocked; nothing started",
+    "met": "its check reads true: it is met",
+    "resumed": "it picked up again",
+    "skipped": "nothing to start",
+    "over_budget": "the hourly limit on goal runs is reached; nothing started",
+    "error": "it could not be looked at",
+}
+
+
+async def fired(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
+    """The inbox reached a press: carry it out once (module doc). Never raises."""
+    store = manager.store
+    fire = meta.get("fire") or {}
+    gid = int(meta.get("goal_id") or 0)
+    key = str(fire.get("press") or "")
+    g = goals.get(store, gid) if gid else None
+    if g is None:
+        return {"run": False, "why": "the goal is gone", "request": None}
+    if not key or not _claim(store, key):
+        logger.info("[goals] goal %s: press %s already carried out", gid, key)
+        return {"run": False, "why": "already carried out", "request": None}
+    step = str(fire.get("step") or "")
+    try:
+        if g["status"] not in goals.OPEN:
+            out = _say(store, gid, "You started work: it is not being worked on; nothing started", False)
+        elif step:
+            out = await _fire_step(manager, g, step, str(fire.get("text") or ""))
+        else:
+            out = await _fire_goal(manager, g)
+    except Exception as exc:  # noqa: BLE001 - said on the goal, never raised into the inbox
+        logger.warning("[goals] goal %s: the press could not be carried out: %s", gid, exc)
+        out = _say(store, gid, "You started work: it could not start", False)
+    return {"run": bool(out.get("started")), "why": out.get("line") or "", "request": None}
+
+
+async def _fire_goal(manager: Any, g: Dict[str, Any]) -> Dict[str, Any]:
+    from . import goalbeat
+    out = await goalbeat.beat(manager, only=int(g["id"]), force=True)
+    row = next((r for r in out.get("goals") or [] if int(r.get("id") or 0) == int(g["id"])), {})
+    result = str(row.get("result") or "skipped")
+    started = result in ("run", "acted", "resumed")
+    rid = row.get("request") if isinstance(row.get("request"), int) else None
+    return _say(manager.store, g["id"], f"You started work: {_BEAT_LINES.get(result, 'nothing to start')}", started, rid)
+
+
+async def _fire_step(manager: Any, g: Dict[str, Any], step: str, text: str) -> Dict[str, Any]:
+    from . import goalbeat, goalwork
+    store = manager.store
+    now = time.time()
+    a = _step_of(store, g, step, text)
+    head = f"You started {ownertext.one_line(text or (a or {}).get('text') or 'a step')}"
+    if a is None:
+        return _say(store, g["id"], f"{head}: that step changed; nothing started", False)
+    if a["state"] == "done":
+        return _say(store, g["id"], f"{head}: it is done; nothing started", False)
+    if a["state"] in goalplan.OPEN_STATES or _open_run(store, g, a):
+        return _say(store, g["id"], f"{head}: it is already under way", False)
+    if a["kind"] == "reply":
+        return _say(store, g["id"], f"{head}: it waits on someone else's reply; nothing started", False)
+    if a["kind"] == "goal":
+        sub = goals.get(store, int(a["goal_id"])) if a.get("goal_id") else None
+        if sub is None or sub["status"] not in goals.OPEN:
+            return _say(store, g["id"], f"{head}: its goal is not open; nothing started", False)
+        inner = await _fire_goal(manager, sub)
+        return _say(store, g["id"], f"{head}: {inner['line'].split(': ', 1)[-1]}", bool(inner["started"]),
+                    inner.get("request"))
+    planned = goalplan.is_plan(g.get("checklist"))
+    if planned and goalbeat._events_on() and a["kind"] in goalwork.EVENT_KINDS:
+        rid = await goalwork.start_event(manager, g, a, now)
+    else:
+        obs = await goalbeat.observe(manager, g)
+        rid = await goalbeat.start_run(manager, g, obs, now, activity=a)
+    if rid is None:
+        return _say(store, g["id"], f"{head}: the hourly limit on goal runs is reached; nothing started", False)
+    if planned:
+        fresh = goals.get(store, g["id"]) or g
+        acts = goalplan.normalize(fresh["checklist"])
+        for x in acts:
+            if x["id"] == a["id"]:
+                x.update(state="running", request_id=int(rid), started_at=now, attempts=int(x.get("attempts") or 0) + 1)
+                x["done"] = False
+        goals._set(store, g["id"], checklist=acts)
+    return _say(store, g["id"], f"{head}: its run started", True, int(rid))
+
+
+# -- what the page reads --------------------------------------------------------------------------------
+
+def _activity_of(req: Any) -> Dict[str, Any]:
+    st = getattr(req, "status", None) or {}
+    act = (((st.get("prepare") or {}).get("item") or {}).get("activity")
+           or (st.get("goal_event") or {}).get("activity") or {})
+    return act if isinstance(act, dict) else {}
+
+
+def _same(a: Any, b: Any) -> bool:
+    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+
+
+def run_state(req: Any) -> str:
+    """A run as the page marks it: running, yes (waiting on his yes), done, failed, declined."""
+    state = str(getattr(req, "state", "") or "")
+    if state in _RUNNING:
+        return "running"
+    if state in _ON_HIM:
+        return "yes"
+    if state in ("done", "drafted"):
+        return "failed" if (getattr(req, "status", None) or {}).get("ok") is False else "done"
+    if state == "failed":
+        return "failed"
+    if state in _GONE:
+        return "declined"
+    return state
+
+
+def result_line(req: Any) -> str:
+    """What a run came to, in one line of its own words (never a body, never an id): its report's progress,
+    else its step, else its error, else the first lines of its summary before any JSON."""
+    st = getattr(req, "status", None) or {}
+    from .goalbeat import _report_of
+    report = _report_of(st)
+    for value in (report.get("progress"), report.get("step"), report.get("blocker"), st.get("error")):
+        text = ownertext.strip_ids(ownertext.one_line(value or "", 400))
+        if text.strip():
+            return text
+    summary = str(st.get("summary") or "").split("{", 1)[0]
+    summary = re.sub(r"\bSTATUS:\s*\w+\s*$", "", summary.strip())
+    return ownertext.strip_ids(ownertext.one_line(summary, 400))
+
+
+def _run_row(req: Any) -> Dict[str, Any]:
+    st = getattr(req, "status", None) or {}
+    at = st.get("finished_at") or st.get("started_at") or getattr(req, "updated_at", None) or getattr(req, "created_at", None)
+    row = {"state": run_state(req), "at": at}
+    if row["state"] != "running":
+        line = result_line(req)
+        if line:
+            row["line"] = line
+    return row
+
+
+def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str, Any]:
+    """The goal's runs for the page: each step's newest run on its row (project.plan.activities[].run), and the
+    goal's own `drive`: whether any of its work is open now, its newest finished run, and the newest press."""
+    rows = (project.get("plan") or {}).get("activities") or []
+    planned = bool((project.get("plan") or {}).get("planned"))
+    running = False
+    last: Optional[Dict[str, Any]] = None
+    for link in goals.links(store, g["id"])[:60]:
+        if link.get("role") not in WORK:
+            continue
+        req = store.get_request(int(link["request_id"]))
+        if req is None:
+            continue
+        state = run_state(req)
+        running = running or state == "running"
+        act = _activity_of(req)
+        if act:
+            for r in rows:
+                if "run" in r:
+                    continue
+                if (planned and str(act.get("id") or "") == r["id"]) or (not planned and _same(act.get("text"), r["text"])):
+                    r["run"] = _run_row(req)
+                    break
+        if last is None and state != "running":
+            last = _run_row(req)
+            if act.get("text"):
+                last["step"] = ownertext.one_line(act["text"])
+    press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
+    return {"running": running, "last": last, "queued": queued(store, int(g["id"])),
+            "press": {"at": press["created_at"], "started": bool(press.get("value")),
+                      "line": ownertext.strip_ids(press["text"])} if press else None}
+
+
+def queued(store: Any, gid: int) -> List[Dict[str, Any]]:
+    """His presses on this goal still in the inbox (not yet carried out): each its step ("" for the whole goal),
+    so the page shows them starting after a reload too."""
+    try:
+        with store._lock:
+            rows = store._db.execute(
+                "SELECT meta_json, created_at FROM inbox_events WHERE source='goal' AND source_event_id LIKE ? "
+                "AND status IN ('pending','running') ORDER BY id", (f"goal:{int(gid)}:fire:%",)).fetchall()
+    except Exception:  # noqa: BLE001 - nothing shown as starting
+        return []
+    out = []
+    for r in rows:
+        try:
+            fire = (json.loads(r["meta_json"] or "{}").get("fire") or {})
+        except (TypeError, ValueError):
+            continue
+        out.append({"step": str(fire.get("step") or ""), "press": str(fire.get("press") or ""), "at": r["created_at"]})
+    return out
+
+
+def _open_run(store: Any, g: Dict[str, Any], a: Dict[str, Any]) -> bool:
+    """A run of this step is open now (a flat checklist keeps no state of its own: its runs are its links)."""
+    for link in goals.links(store, g["id"])[:60]:
+        if link.get("role") not in WORK:
+            continue
+        req = store.get_request(int(link["request_id"]))
+        if req is None or run_state(req) not in ("running", "yes"):
+            continue
+        act = _activity_of(req)
+        if act and (str(act.get("id") or "") == a["id"] if goalplan.is_plan(g.get("checklist")) else _same(act.get("text"), a["text"])):
+            return True
+    return False
