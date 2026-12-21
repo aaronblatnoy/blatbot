@@ -967,7 +967,7 @@ class Executor:
             from .jevagent import is_write_tool as _is_write
             allowed = [tool for tool in allowed if not _is_write(tool)]
         # Always held for his yes (hosttools.OWN_CHANGES_ALWAYS_HELD): never pre-approved, so every call reaches the hook.
-        allowed = [t for t in allowed if t not in hosttools.OWN_CHANGES_ALWAYS_HELD]
+        allowed = [t for t in allowed if t not in hosttools.OWN_CHANGES_ALWAYS_HELD and t not in hosttools.OWN_GOAL_CHANGES]
         tool_calls: List[str] = []
         page_urls: List[str] = []
         tool_use_names: Dict[str, str] = {}
@@ -1175,8 +1175,11 @@ class Executor:
             if tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD and not permhook.owner_own(req, self.manager, bool(from_owner)):
                 from . import savedtexts as _saved
                 return PermissionResultDeny(message=_saved.SHARE_REFUSAL)
+            if tool_name in hosttools.OWN_GOAL_CHANGES and not permhook.owner_own(req, self.manager, bool(from_owner)):
+                from . import goaltools as _goaltools
+                return PermissionResultDeny(message=_goaltools.REFUSAL)
             if (is_destructive(tool_name, input_data or {}) or tool_name in hosttools.OWN_CHANGES_ASKED_WITH_SENDS
-                    or tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD):
+                    or tool_name in hosttools.OWN_CHANGES_ALWAYS_HELD or tool_name in hosttools.OWN_GOAL_CHANGES):
                 nonlocal held_destructive
                 held_destructive, message = destructive_policy(req, tool_name, input_data or {})
                 return PermissionResultDeny(message=message)

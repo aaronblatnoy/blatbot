@@ -334,9 +334,11 @@ OPEN_GOAL = ("active", "waiting", "blocked")
 def may_start(goal_status: str, acts: List[Dict[str, Any]], aid: str) -> Tuple[bool, str]:
     """THE gate for starting work on one activity (the owner, 2026-12-21: "this needs to be enforced in code wrt how
     it actually operates"): the goal is being worked on (not paused, dropped, met or only proposed), the activity is
-    there and not done, and every one of its immediate predecessors is done. A skipped activity counts as done; a
-    failed or declined one is not done, so it holds up what follows it until it is retried or skipped. Every way
-    goal work starts passes here (goals.may_start; goalwork.start_event and goalbeat.start_run call it)."""
+    there and not done, and every activity it depends on, directly or through others, is done (the owner,
+    2026-12-21: his older goals are flat lists ticked out of order, so a late step whose one predecessor is ticked
+    must still wait for an earlier step that is open). A skipped activity counts as done; a failed or declined one
+    is not done, so it holds up what follows it until it is retried or skipped. Every way goal work starts passes
+    here (goals.may_start; goalwork.start_event and goalbeat.start_run call it)."""
     if goal_status not in OPEN_GOAL:
         return False, "the goal is not being worked on"
     by = {a["id"]: a for a in acts}
@@ -345,15 +347,29 @@ def may_start(goal_status: str, acts: List[Dict[str, Any]], aid: str) -> Tuple[b
         return False, "there is no such step"
     if a["state"] == "done":
         return False, "it is done"
-    if any((by.get(d) or {}).get("state") != "done" for d in a.get("after") or []):
+    if any((by.get(d) or {}).get("state") != "done" for d in ancestors(acts, aid)):
         return False, "it waits on another step"
     return True, ""
 
 
+def ancestors(acts: List[Dict[str, Any]], aid: str) -> List[str]:
+    """Every activity one activity depends on, directly or through others (nearest first; a loop is not followed)."""
+    by = {a["id"]: a for a in acts}
+    seen: List[str] = []
+    queue = list((by.get(aid) or {}).get("after") or [])
+    while queue:
+        d = queue.pop(0)
+        if d in seen or d == aid or d not in by:
+            continue
+        seen.append(d)
+        queue.extend(by[d].get("after") or [])
+    return seen
+
+
 def ready(acts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Activities not started whose predecessors are all done."""
+    """Activities not started whose ancestors (direct and through others) are all done."""
     done = {a["id"] for a in acts if a["state"] == "done"}
-    return [a for a in acts if a["state"] == "todo" and all(d in done for d in a["after"])]
+    return [a for a in acts if a["state"] == "todo" and all(d in done for d in ancestors(acts, a["id"]))]
 
 
 def remaining(a: Dict[str, Any], now: float) -> float:
@@ -466,6 +482,9 @@ def waiting_on(a: Dict[str, Any], acts: List[Dict[str, Any]], now: float) -> str
     names = {x["id"]: x["text"] for x in acts}
     done = {x["id"] for x in acts if x["state"] == "done"}
     before = [names[d] for d in a["after"] if d not in done and d in names]
+    if not before:
+        # Its own predecessors are done but one further back is open (a flat list ticked out of order).
+        before = [names[d] for d in ancestors(acts, a["id"]) if d not in done and d in names][:1]
     return ("after " + ", ".join(words(b) for b in before)) if before else ""
 
 

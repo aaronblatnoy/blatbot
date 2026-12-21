@@ -156,6 +156,9 @@ if _ledgerfiles.registered():   # team instance: the ledger's files; otherwise e
 from . import toolchat as _toolchat  # noqa: E402
 VIRTUAL_TOOLS[_toolchat.LOOKUP_TOOL] = {"description": _toolchat.LOOKUP_DESCRIPTION, "schema": _toolchat.LOOKUP_SCHEMA}
 VIRTUAL_TOOLS[_toolchat.CHANGE_TOOL] = {"description": _toolchat.CHANGE_DESCRIPTION, "schema": _toolchat.CHANGE_SCHEMA}
+from . import goaltools as _goaltools_specs  # noqa: E402
+for _name, (_desc, _schema) in _goaltools_specs.SCHEMAS.items():
+    VIRTUAL_TOOLS[_name] = {"description": _desc, "schema": _schema}
 VIRTUAL_TOOLS["mcp__host__connections_list"] = {"description": hosttools.CONNECTIONS_LIST_DESCRIPTION,
                                                 "schema": hosttools.CONNECTIONS_LIST_SCHEMA}
 VIRTUAL_TOOLS["mcp__host__connection_add"] = {"description": hosttools.CONNECTION_ADD_DESCRIPTION,
@@ -556,6 +559,14 @@ class ToolBox:
             return hosttools.skill_list(args, self._owner_asked())
         if name == "mcp__host__skill_read":
             return hosttools.skill_read(args, self._owner_asked())
+        from . import goaltools as _goaltools
+        if name in _goaltools.TOOLS:
+            # A goal's plan, rhythm or outcome: his own request only; a change only on the confirm path (perform sets
+            # _confirmed after his press on its card, the exact held call).
+            if self._request is not None and not self._owner_asked():
+                return _goaltools.REFUSAL
+            return await _goaltools.call(self._manager, name, args or {},
+                                         approved=getattr(self, "_confirmed", False) is True)
         if name in _toolchat.TOOLS:
             # The owner only, in his own direct chat; a loosening only on the confirm path (perform sets _confirmed).
             allowed = _toolchat.owner_direct(self._request, self._manager, self._owner_asked())
@@ -1157,7 +1168,7 @@ class JevAgent:
         # The Jev agent ends by returning its findings; how a Claude run ends
         # (gate/outcomes.py) is not offered to it, so its result is delivered as before.
         allowed = [t for t in tools_for(req.scopes) if t not in OUTCOME_TOOLS
-                   and t not in hosttools.OWN_CHANGES_ALWAYS_HELD]
+                   and t not in hosttools.OWN_CHANGES_ALWAYS_HELD and t not in hosttools.OWN_GOAL_CHANGES]
         if req.schedule_id:
             allowed = [t for t in allowed if t not in ("mcp__host__set_followup", "mcp__host__cancel_followup",
                                                        _timerguard.CHANGE_TOOL, _waitfor.TOOL,

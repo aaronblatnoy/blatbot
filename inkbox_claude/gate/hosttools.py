@@ -1446,6 +1446,28 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
         return {"content": [{"type": "text", "text": await asyncio.to_thread(
             _toolchat.apply, args or {}, allowed=allowed, approved=approved)}]}
 
+    from . import goaltools as _goaltools_run
+    _goal_owner = bool(is_commander) if owner_asked is None else bool(owner_asked or is_commander)
+
+    def _goal_tool(full: str) -> Any:
+        desc, schema = _goaltools_run.SCHEMAS[full]
+
+        @tool(full.rsplit("__", 1)[-1], desc, schema)
+        async def _call(args: Dict[str, Any]) -> Dict[str, Any]:
+            # His own request only (permhook refuses the rest before this); a change runs only as the exact held
+            # call his press approved, checked again here beneath the hook.
+            from . import permhook as _permhook
+            own = (request is not None and _permhook.owner_own(request, manager, _goal_owner)
+                   and not _permhook.proactive(request))
+            if not own:
+                return {"content": [{"type": "text", "text": _goaltools_run.REFUSAL}]}
+            approved = _goaltools_run.approved_call(request, full, args or {})
+            text = await _goaltools_run.call(manager, full, args or {}, approved=approved)
+            return {"content": [{"type": "text", "text": text}]}
+        return _call
+
+    _goal_tools = [_goal_tool(t) for t in sorted(_goaltools_run.TOOLS)]
+
     tools = [_connections_list, _connection_add, _connection_test, _disconnect_connection,
              _make_page, _render_image, _read_course_file, _look_at_made_file, _host_status, _set_followup,
              _cancel_followup, _change_schedule, _wait_for, _request_access,
@@ -1457,7 +1479,7 @@ def sdk_server(*, vault_prefixes: Optional[List[str]] = None, manager: Any = Non
              _admin_list_settings, _admin_get_setting, _admin_set_setting,
              _admin_list_roles, _admin_set_role_scopes, _admin_create_role, _admin_set_person_role,
              _admin_schedule, _admin_set_chat_mode, _admin_set_person_access, _admin_show_access,
-             _tool_class_lookup, _tool_class_change]
+             _tool_class_lookup, _tool_class_change, *_goal_tools]
     from . import coderead
 
     def _code_tool(name: str) -> Any:
@@ -2100,7 +2122,7 @@ OWN_READ_ONLY_TOOLS = frozenset({
     "mcp__host__connections_list", "mcp__host__search_stored_files",
     "mcp__host__read_stored_file", "mcp__host__read_course_file", "mcp__host__look_at_made_file",
     "mcp__host__where_to_reach", "mcp__host__code_list", "mcp__host__code_search", "mcp__host__code_read",
-    "mcp__host__code_log",
+    "mcp__host__code_log", "mcp__host__goal_plan",
     "mcp__inkbox__inkbox_whoami", "mcp__inkbox__inkbox_get_contact", "mcp__inkbox__inkbox_list_contacts",
     "mcp__inkbox__inkbox_lookup_contact", "mcp__inkbox__inkbox_get_email", "mcp__inkbox__inkbox_list_emails",
     "mcp__inkbox__inkbox_list_calls", "mcp__inkbox__inkbox_get_call_transcript",
@@ -2142,6 +2164,10 @@ OWN_CHANGES_ASKED_WITH_SENDS = frozenset({
 # The owner's own changes that are always held for his yes, in every chat and for every kind of run, and refused
 # outright to anything but his own request (permhook._ordinary_checks): letting a role read a text he asked to keep.
 OWN_CHANGES_ALWAYS_HELD = frozenset({"mcp__host__saved_text_share"})
+# A goal's plan, rhythm or outcome changed (gate/goaltools.py): a hard write held for his yes on its card every time,
+# on his own request only, never pre-approved in a run, carried out once as the exact call he approved.
+from . import goaltools as _goaltools  # noqa: E402
+OWN_GOAL_CHANGES = _goaltools.CONFIG_TOOLS
 
 
 def own_tool(name: str) -> bool:

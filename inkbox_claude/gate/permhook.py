@@ -463,6 +463,17 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return "allow", "", ""
         if name in allowed_set:
             return "allow", "", ""
+    from . import goaltools
+    if name in goaltools.TOOLS:
+        # A goal's plan, rhythm or outcome (gate/goaltools.py): the owner's own request only, never a schedule, a goal's
+        # own run, a timer, a feed, prepared work or anyone else's request. A change is a hard write: held for his
+        # press on a card built from the call's own arguments, every time, in or outside the run's access (the owner,
+        # 2026-12-21: "it shouldn't give up for a hard write. it should request the hard write. always."). Reading
+        # the plan and starting a ready step (his Run) are decided below, by the tool table, as any call.
+        if not owner_own(req, manager, from_owner) or proactive(req):
+            return "deny", goaltools.REFUSAL, "commander_only"
+        if name in goaltools.CONFIG_TOOLS:
+            return "defer", goaltools.hold_reason(name), "destructive"
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD and not owner_own(req, manager, from_owner):
         # Letting a role read a text he asked to keep: his own request only, never a schedule, a goal, a timer,
         # prepared work or anyone else's request (refused, not held: nothing else may ask him for it).
