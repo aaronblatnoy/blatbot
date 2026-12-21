@@ -12,6 +12,9 @@ The tools (host tools, `mcp__host__goal_*`; hosttools registers them, jevagent c
   arguments by `describe`, his press carries out exactly that call once through perform_confirmed). The card
   names the goal, the step, the steps it waits on, its duration and kind, before and after for a change, and what
   it does to the finish and the critical path when the durations are real; never an id.
+* goal_rhythm, goal_create, goal_change: the goal itself (how often it is worked on and whether it is paused; a new
+  goal; its name or outcome), the same hard writes on the same path, through the console's own goals.update and the
+  goals.create every goal comes from.
 * goal_step_start (work, like his Run): a ready step's run now, through the same press his Run makes
   (goaldrive.press: one inbox event, carried out once, refused by the one gate goals.may_start).
 
@@ -24,7 +27,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,12 +42,18 @@ REMOVE_TOOL = PREFIX + "goal_step_remove"
 LINK_TOOL = PREFIX + "goal_link_add"
 UNLINK_TOOL = PREFIX + "goal_link_remove"
 START_TOOL = PREFIX + "goal_step_start"
-CONFIG_TOOLS = frozenset({ADD_TOOL, CHANGE_TOOL, REMOVE_TOOL, LINK_TOOL, UNLINK_TOOL})
+RHYTHM_TOOL = PREFIX + "goal_rhythm"
+CREATE_TOOL = PREFIX + "goal_create"
+GOAL_CHANGE_TOOL = PREFIX + "goal_change"
+PLAN_TOOLS = frozenset({ADD_TOOL, CHANGE_TOOL, REMOVE_TOOL, LINK_TOOL, UNLINK_TOOL})
+GOAL_TOOLS = frozenset({RHYTHM_TOOL, CREATE_TOOL, GOAL_CHANGE_TOOL})
+CONFIG_TOOLS = frozenset(PLAN_TOOLS | GOAL_TOOLS)
 TOOLS = frozenset(CONFIG_TOOLS | {READ_TOOL, START_TOOL})
 
 # The card kind of each change (cardtemplates.TEMPLATES).
 CARD_KIND = {ADD_TOOL: "goal step add", CHANGE_TOOL: "goal step change", REMOVE_TOOL: "goal step remove",
-             LINK_TOOL: "goal link add", UNLINK_TOOL: "goal link remove"}
+             LINK_TOOL: "goal link add", UNLINK_TOOL: "goal link remove", RHYTHM_TOOL: "goal rhythm",
+             CREATE_TOOL: "goal create", GOAL_CHANGE_TOOL: "goal change"}
 SKIP_KIND = "goal step skip"
 CARD_KINDS = tuple(CARD_KIND.values()) + (SKIP_KIND,)
 
@@ -99,10 +107,50 @@ START_DESCRIPTION = (
     "that is not done, is done, is already under way or the goal is not being worked on.")
 START_SCHEMA = {"type": "object", "required": ["goal", "step"], "properties": {"goal": _GOAL, "step": _STEP}}
 
+RHYTHM_DESCRIPTION = (
+    "CHANGE A GOAL'S RHYTHM: how often it is worked on (every_hours) and whether it is paused (paused true) or worked "
+    "on again (paused false). Held for the owner's yes on a card that shows before and after.")
+RHYTHM_SCHEMA = {"type": "object", "required": ["goal"],
+                 "properties": {"goal": _GOAL,
+                                "every_hours": {"type": "number", "description": "Hours between looks at the goal."},
+                                "paused": {"type": "boolean", "description": "true to pause it, false to resume it."}}}
+CREATE_DESCRIPTION = (
+    "CREATE A GOAL: its name, the outcome that must come true, and how often it is worked on. Held for the owner's "
+    "yes on a card that shows it. Steps are added after, with goal_step_add.")
+CREATE_SCHEMA = {"type": "object", "required": ["title", "outcome"],
+                 "properties": {"title": {"type": "string", "description": "The goal's name, a few words."},
+                                "outcome": {"type": "string", "description": "One sentence: what must come true."},
+                                "every_hours": {"type": "number", "description": "Hours between looks (default six)."}}}
+GOAL_CHANGE_DESCRIPTION = (
+    "CHANGE A GOAL: its name or its outcome. Held for the owner's yes on a card that shows before and after.")
+GOAL_CHANGE_SCHEMA = {"type": "object", "required": ["goal"],
+                      "properties": {"goal": _GOAL,
+                                     "title": {"type": "string", "description": "Its new name, when it changes."},
+                                     "outcome": {"type": "string", "description": "Its new outcome, when it changes."}}}
+
 SCHEMAS = {READ_TOOL: (READ_DESCRIPTION, READ_SCHEMA), ADD_TOOL: (ADD_DESCRIPTION, ADD_SCHEMA),
            CHANGE_TOOL: (CHANGE_DESCRIPTION, CHANGE_SCHEMA), REMOVE_TOOL: (REMOVE_DESCRIPTION, REMOVE_SCHEMA),
            LINK_TOOL: (LINK_DESCRIPTION, LINK_SCHEMA), UNLINK_TOOL: (UNLINK_DESCRIPTION, UNLINK_SCHEMA),
-           START_TOOL: (START_DESCRIPTION, START_SCHEMA)}
+           START_TOOL: (START_DESCRIPTION, START_SCHEMA), RHYTHM_TOOL: (RHYTHM_DESCRIPTION, RHYTHM_SCHEMA),
+           CREATE_TOOL: (CREATE_DESCRIPTION, CREATE_SCHEMA),
+           GOAL_CHANGE_TOOL: (GOAL_CHANGE_DESCRIPTION, GOAL_CHANGE_SCHEMA)}
+
+# One line per tool for the run's tool list (scopes.TOOL_PURPOSE).
+PURPOSE = {READ_TOOL: "read a goal's plan: its steps, what each waits on, the finish and the critical path",
+           ADD_TOOL: "add a step to a goal's plan (held for his yes)",
+           CHANGE_TOOL: "change a step of a goal's plan (held for his yes)",
+           REMOVE_TOOL: "remove or skip a step of a goal's plan (held for his yes)",
+           LINK_TOOL: "make a step of a goal wait on another (held for his yes)",
+           UNLINK_TOOL: "stop a step of a goal waiting on another (held for his yes)",
+           RHYTHM_TOOL: "change how often a goal is worked on, or pause or resume it (held for his yes)",
+           CREATE_TOOL: "create a goal (held for his yes)",
+           GOAL_CHANGE_TOOL: "change a goal's name or outcome (held for his yes)",
+           START_TOOL: "start a ready step of a goal now, as his Run does"}
+
+# Who may use the tools at all: the owner's own request (permhook), never a schedule, a goal's own run, a timer, a
+# feed, prepared work or anyone else's request.
+REFUSAL = ("A goal's plan, rhythm or outcome is changed only on the owner's own request, never from a schedule, a "
+           "goal's own run, a timer, a feed or anyone else's request. Do not try another route.")
 
 
 class Refused(ValueError):
@@ -115,14 +163,18 @@ def _same(a: Any, b: Any) -> bool:
     return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
 
 
-def goal_of(store: Any, ref: Any) -> Dict[str, Any]:
-    """The open goal a tool names, by its number or its title (whole, else the one title that holds the words)."""
+WORKABLE = tuple(goals.OPEN) + ("paused",)
+
+
+def goal_of(store: Any, ref: Any, statuses: Tuple[str, ...] = tuple(goals.OPEN)) -> Dict[str, Any]:
+    """The goal a tool names, by its number or its title (whole, else the one title that holds the words), among
+    the goals in `statuses` (the open ones unless said)."""
     text = str(ref if ref is not None else "").strip()
     if text.lstrip("#").isdigit():
         g = goals.get(store, int(text.lstrip("#")))
-        if g is not None:
+        if g is not None and g.get("status") in statuses:
             return g
-    pool = [g for g in goals.listing(store) if g.get("status") in goals.OPEN]
+    pool = [g for g in goals.listing(store) if g.get("status") in statuses]
     exact = [g for g in pool if _same(g.get("title"), text)]
     if len(exact) == 1:
         return exact[0]
@@ -132,6 +184,74 @@ def goal_of(store: Any, ref: Any) -> Dict[str, Any]:
     if not text:
         raise Refused("name the goal")
     raise Refused("there is no open goal by that name" if not near else "more than one goal has that name")
+
+
+def _every(value: Any) -> Optional[float]:
+    """Hours between looks, as the console's rhythm takes them (goals.update clamps them)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        h = float(value)
+    except (TypeError, ValueError):
+        raise Refused("how often is a number of hours") from None
+    if not 0 < h <= 24 * 90:
+        raise Refused("how often is a number of hours above zero")
+    return h
+
+
+def goal_change(store: Any, tool: str, args: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], List[str]]:
+    """(goal or {} for a new one, the changes goals.update / goals.create take, the card's fields) for one call on a
+    goal itself. Writes nothing; raises Refused in plain words."""
+    args = dict(args or {})
+    if tool == CREATE_TOOL:
+        title = " ".join(str(args.get("title") or "").split())
+        outcome = " ".join(str(args.get("outcome") or "").split())
+        if not title or not outcome:
+            raise Refused("a goal needs its name and its outcome")
+        if len(title) > 80 or len(outcome) > 300:
+            raise Refused("a goal's name is at most 80 characters and its outcome at most 300")
+        if any(_same(g.get("title"), title) for g in goals.listing(store) if g.get("status") in WORKABLE):
+            raise Refused("a goal by that name is there already")
+        h = _every(args.get("every_hours"))
+        every = h if h is not None else goals.DEFAULT_CADENCE_S / 3600
+        return {}, {"title": title, "outcome": outcome, "cadence_s": every * 3600}, [
+            f"Goal: {title}", f"Outcome: {outcome}", f"Every: {goalplan.span(every)}"]
+    g = goal_of(store, args.get("goal"), WORKABLE)
+    fields = [f"Goal: {g['title']}"]
+    changes: Dict[str, Any] = {}
+    if tool == RHYTHM_TOOL:
+        h = _every(args.get("every_hours"))
+        was_h = float(g.get("cadence_s") or goals.DEFAULT_CADENCE_S) / 3600
+        if h is not None and abs(h - was_h) > 1e-9:
+            changes["cadence_hours"] = h
+            fields.append(f"Every: {goalplan.span(was_h)} → {goalplan.span(h)}")
+        paused = args.get("paused")
+        if isinstance(paused, bool):
+            if paused and g["status"] != "paused":
+                changes["status"] = "paused"
+                fields.append("Working: on → paused")
+            elif not paused and g["status"] == "paused":
+                changes["status"] = "active"
+                fields.append("Working: paused → on")
+    elif tool == GOAL_CHANGE_TOOL:
+        title = " ".join(str(args.get("title") or "").split())
+        outcome = " ".join(str(args.get("outcome") or "").split())
+        if len(title) > 80 or len(outcome) > 300:
+            raise Refused("a goal's name is at most 80 characters and its outcome at most 300")
+        if title and not _same(title, g["title"]):
+            if any(_same(x.get("title"), title) and x["id"] != g["id"] for x in goals.listing(store)
+                   if x.get("status") in WORKABLE):
+                raise Refused("a goal by that name is there already")
+            changes["title"] = title
+            fields[0] = f"Goal: {g['title']} → {title}"
+        if outcome and outcome != g.get("outcome"):
+            changes["outcome"] = outcome
+            fields.append(f"Outcome: {g.get('outcome') or 'not given'} → {outcome}")
+    else:
+        raise Refused("that is not a change to a goal")
+    if not changes:
+        raise Refused("that changes nothing")
+    return g, changes, fields
 
 
 def _acts(g: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -285,9 +405,33 @@ def effect(before: List[Dict[str, Any]], after: List[Dict[str, Any]]) -> Dict[st
             "path": f"{path(vb, before)} → now {path(va, after)}" if vb["path"] != va["path"] else path(va, after)}
 
 
+def _goal_kind(tool: str, args: Dict[str, Any]) -> str:
+    """The card kind of a call on a goal itself, from its own arguments: a rhythm call that only pauses or only resumes
+    is a pause or a resume."""
+    if tool == RHYTHM_TOOL and args.get("every_hours") is None and isinstance(args.get("paused"), bool):
+        return "goal pause" if args["paused"] else "goal resume"
+    return CARD_KIND[tool]
+
+
 def card(store: Any, tool: str, args: Dict[str, Any]) -> Dict[str, Any]:
     """The card's named slots and fields for one held configuration call, from its own arguments: {"kind", "goal",
     "step", "other", "fields", "content"}; a call the plan cannot take says why in "content". Never an id."""
+    a0 = dict(args or {})
+    if store is None:
+        # Only the kind is wanted (the button's verb, read without a store): from the call's own arguments.
+        kind = (_goal_kind(tool, a0) if tool in GOAL_TOOLS else
+                SKIP_KIND if tool == REMOVE_TOOL and str(a0.get("how")) == "skip" else CARD_KIND.get(tool, ""))
+        return {"kind": kind, "goal": ownertext.one_line(str(a0.get("goal") or a0.get("title") or "")),
+                "step": ownertext.one_line(str(a0.get("step") or "")), "other": "", "fields": [], "content": ""}
+    if tool in GOAL_TOOLS:
+        a = dict(args or {})
+        try:
+            g, changes, fields = goal_change(store, tool, a)
+        except Refused as exc:
+            return {"kind": _goal_kind(tool, a), "goal": ownertext.one_line(str(a.get("goal") or a.get("title") or "")),
+                    "step": "", "other": "", "fields": [], "content": f"This cannot be done: {exc}."}
+        return {"kind": _goal_kind(tool, a), "goal": g.get("title") or changes.get("title", ""), "step": "", "other": "",
+                "fields": fields, "content": ""}
     try:
         g, before, after, ch = proposed(store, tool, args)
     except Refused as exc:
@@ -338,6 +482,23 @@ def _by(owner_approved: bool) -> str:
 def apply(store: Any, tool: str, args: Dict[str, Any], *, approved: bool = True) -> str:
     """Carry out one configuration call (reached only as the held call his press approved; permhook holds every one)
     through the console's own function, goals.update with the whole plan. Returns what was done, in a line."""
+    if tool in GOAL_TOOLS:
+        try:
+            g, changes, _fields = goal_change(store, tool, args)
+            if tool == CREATE_TOOL:
+                g = goals.create(store, title=changes["title"], outcome=changes["outcome"],
+                                 cadence_s=changes["cadence_s"], set_by=_by(approved), origin="goal tool")
+                return f"Created {g.get('title') or changes['title']}."
+            goals.update(store, int(g["id"]), changes, by=_by(approved))
+        except (Refused, ValueError) as exc:
+            return f"Not changed: {exc}."
+        fresh = goals.get(store, int(g["id"])) or g
+        if tool == RHYTHM_TOOL:
+            if changes.get("status") == "paused":
+                return f"Paused {fresh['title']}."
+            every = goalplan.span(float(fresh.get("cadence_s") or 0) / 3600)
+            return f"{fresh['title']}: worked on every {every}{'; resumed' if changes.get('status') else ''}."
+        return f"Changed {fresh['title']}."
     try:
         g, _before, after, ch = proposed(store, tool, args)
         goals.update(store, int(g["id"]), {"checklist": after}, by=_by(approved))
@@ -384,9 +545,9 @@ def read(store: Any, args: Dict[str, Any]) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def start(manager: Any, args: Dict[str, Any]) -> str:
-    """goal_step_start: the press his Run makes (goaldrive.press), refused by the one gate before anything is
-    queued. Returns what happened, in a line."""
+async def start(manager: Any, args: Dict[str, Any]) -> str:
+    """goal_step_start: the press his Run makes (goaldrive.take: one inbox event, carried out once there), as "a run",
+    refused by the one gate before anything is queued. Returns what happened, in a line."""
     from . import goaldrive
     store = manager.store
     try:
@@ -398,28 +559,49 @@ def start(manager: Any, args: Dict[str, Any]) -> str:
     if not ok:
         return f"Not started: {why}."
     try:
-        goaldrive.press(manager, {"goal_id": int(g["id"]), "step": a["id"], "text": a["text"],
-                                  "press": uuid.uuid4().hex, "action": "run"}, by="a run")
+        out = goaldrive.press(manager, {"goal_id": int(g["id"]), "step": a["id"], "text": a["text"],
+                                        "press": uuid.uuid4().hex, "action": "run"}, by="a run")
+        if not out["queued"]:
+            await goaldrive.fired(manager, out["meta"])
     except goaldrive.PressError as exc:
         return f"Not started: {exc}."
     return f"Starting {a['text']} in {g['title']}."
 
 
-def run(manager: Any, tool: str, args: Dict[str, Any], *, approved: bool) -> str:
-    """One goal tool call, by name (hosttools and jevagent both come here)."""
+def approved_call(request: Any, tool: str, args: Dict[str, Any]) -> bool:
+    """The call is the one his press approved on this request: the native hold's decision allows it, and its name and
+    arguments are exactly the held call's (the resumed run's call; toolchat.approved_call is the same check)."""
+    status = getattr(request, "status", None) or {}
+    deferred = status.get("deferred") or {}
+    decision = status.get("deferred_decision") or {}
+    return bool(decision.get("allow") and decision.get("id") and decision.get("id") == deferred.get("id")
+                and deferred.get("name") == tool and deferred.get("input") == dict(args or {}))
+
+
+def hold_reason(tool: str) -> str:
+    """The permission hook's reason when it holds a change (the run reads it; the card is built by code)."""
+    return (f"Ask {_owner()} first: a change to a goal waits for his yes on its card. Stop and say you are waiting.")
+
+
+def _owner() -> str:
+    from inkbox_claude.instance import OWNER_FIRST
+    return OWNER_FIRST
+
+
+async def call(manager: Any, tool: str, args: Dict[str, Any], *, approved: bool) -> str:
+    """One goal tool call, by name (hosttools and jevagent both come here). A change runs only as the held call his
+    press approved (`approved`); permhook holds every one before it gets here."""
+    import asyncio
     store = getattr(manager, "store", None)
     if store is None:
         return "Goals are not available here."
-    if tool == READ_TOOL:
-        return read(store, args)
     if tool == START_TOOL:
-        return start(manager, args)
+        return await start(manager, args)
+    if tool == READ_TOOL:
+        return await asyncio.to_thread(read, store, args)
     if tool in CONFIG_TOOLS:
         if not approved:
-            # Beneath the hook: a change to a plan runs only as the held call his press approved.
-            return "Not changed: a change to a goal's plan needs the owner's yes on its card."
-        return apply(store, tool, args)
+            # Beneath the hook: a change runs only as the held call his press approved.
+            return "Not changed: a change to a goal needs the owner's yes on its card."
+        return await asyncio.to_thread(apply, store, tool, args)
     return "That is not a goal tool."
-
-
-_ID_RE = re.compile(r"\b[sn]\d+\b")
