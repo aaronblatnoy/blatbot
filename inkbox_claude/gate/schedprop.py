@@ -678,10 +678,13 @@ def format_proposal(schedule: Any) -> str:
         hears = ("every time it runs" if schedule.report_every_time
                  else "only when something changed or it could not finish")
     from . import cardids
+    # `checked`: the question's first line is its own template, the schedule's whole name in quotes and a question
+    # mark, whatever its length. The header rule's word count once rebuilt a long one as 'Update for you: Set up
+    # "Send spring schedule' (2026-12-21: cut mid-name, no closing quote, no question).
     return cardids.guard(ownertext.compose(
         "ask", f'Set up "{schedule.title}"?',
-        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)]),
-        where="schedule card")
+        facts=[("When", when), ("Stops when", ends), ("It will", will), ("You hear from it", hears)],
+        checked=True), where="schedule card")
 
 
 def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
@@ -702,4 +705,5 @@ def format_change(schedule: Any, changes: Dict[str, Any]) -> str:
     if not facts:
         return ""
     from . import cardids
-    return cardids.guard(ownertext.compose("ask", f"Change {schedule.title}?", facts=facts), where="schedule card")
+    return cardids.guard(ownertext.compose("ask", f"Change {schedule.title}?", facts=facts, checked=True),
+                         where="schedule card")
