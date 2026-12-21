@@ -1255,6 +1255,8 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/proofs/review", _endpoint(post_proof_review, mutation=True))
     from . import proofs
     proofs.listen()                # every change to a proof is told to the page as "proof.changed"
+    from . import timerstate
+    timerstate.listen()            # a schedule or follow-up that changed: "schedules.changed" / "followups.changed"
     app.router.add_get("/console/api/todos", _endpoint(get_todos))
     app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
