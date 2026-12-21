@@ -263,7 +263,7 @@ async def test_typed_yes_still_works_and_edits_the_card(tmp_path, monkeypatch):
     after = m.store.get_schedule(schedule.id)
     assert after.state == "active"
     assert tg.edits[-1].text.startswith("Set up for ") and tg.edits[-1].buttons == []
-    assert sent[-1][1].startswith("Scheduled for ")    # typed: the line in the chat still follows
+    assert sent[-1][1].startswith('Scheduled "')    # typed: the line in the chat still follows
 
     # A late yes on the answered question changes nothing and says so.
     await say(m, "yes")
@@ -401,7 +401,7 @@ async def test_remind_me_to_follow_up_starts_with_no_question_and_no_send(tmp_pa
     schedule = m.store.schedules(states=["active"])[0]
     assert schedule.scopes == []
     assert "do not contact anyone" in schedule.prompt and "follow up with Sam Rivera" in schedule.prompt
-    assert sent[-1][1].startswith("Scheduled for ")
+    assert sent[-1][1].startswith('Scheduled "')
     assert not any((meta or {}).get("telegram_buttons") for *_rest, meta in sent)
 
 

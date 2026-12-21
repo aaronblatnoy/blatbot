@@ -279,8 +279,8 @@
       "count": 1
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide -> <definition>": {
-      "body": "aaa0f612cb3586810b381e335545bf910599a103b75cf667643ab52f85ec03fa",
-      "count": 1
+      "count": 1,
+      "body": "006ac2e26e493ba0d98f6a9b9c448d3a7805c6052e1e85c0d81f61619a4ff5aa"
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide_proposal -> <definition>": {
       "body": "dd376485d749cbd91c87a3b9656026cc213f3ed61c2c4a187af1ae0e463d9155",
