@@ -432,3 +432,43 @@ def test_a_long_schedule_name_keeps_its_whole_question_line():
     assert schedprop.format_proposal(schedule).split("\n", 1)[0] == f'Set up "{name}"?'
     change = schedprop.format_change(schedule, {"prompt": "Post it in the group."})
     assert change.split("\n", 1)[0] == f"Change {name}?"
+
+
+# -- every goal ask carries its buttons (2026-12-21) ---------------------------------------------------------------
+#
+# The brief, item D: anything a goal makes Blatbot ask him comes with buttons. The goal asks the gateway sends are a
+# goal's one question (goalbeat.ask_once: its answers, then Drop this goal), a write a goal step holds and a goal
+# tool's held change (manager.ask_confirmation: the card's own buttons), and a proposed goal
+# (test_suggestions_telegram: Take on / Skip / More). A failed step is not sent to him as a message (he hears about a
+# goal only when it is taken on, needs his yes, is met, is blocked on him or goes off track); its Retry and Skip are
+# on the goal's card on the console. Made-up goals only.
+
+def test_every_goal_ask_carries_its_buttons(tmp_path, monkeypatch):
+    from tests import cardcases
+    from tests.test_goal_tools import ADD, GOAL, _shop
+    from inkbox_claude.gate import goalbeat
+    m, sent = cardcases.owner_manager(tmp_path, monkeypatch)
+    g = _shop(m)
+    asked = asyncio.run(goalbeat.ask_once(m, goals.get(m.store, g["id"]),
+                                          "Which supplier should I order the first stock from?",
+                                          ["Green Leaf Wholesale", "Seed Barn"]))
+    step = cardcases.held(m, "order the first stock", "mcp__inkbox__send_email",
+                          {"to": ["orders@green-leaf.example"], "subject": "First order",
+                           "body": "Please send the spring starter pack."})
+    change = cardcases.held(m, "add a step after fit out the shop: paint the sign", ADD,
+                            {"goal": GOAL, "step": "Paint the sign", "after": ["Fit out the shop"], "hours": 2})
+    assert asked and asks_without_buttons(sent) == []
+
+    def buttons(rid):
+        metas = [me for _t, _x, mo, me in sent if (me or {}).get("ask_request_id") == rid
+                 and not (me or {}).get("card_piece")]
+        assert metas, rid
+        return [b["text"] for r in metas[-1]["telegram_buttons"] for b in r]
+
+    assert buttons(asked)[:3] == ["Green Leaf Wholesale", "Seed Barn", goals.DROP_GOAL]
+    assert buttons(step.id) and buttons(change.id)[:3] == ["Add step", "Edit", "Skip"]
+
+
+def test_the_check_catches_a_goal_question_sent_without_its_buttons():
+    sent = [("tg:42", "Open the garden shop. Which supplier?", "telegram", {"ask_request_id": 9})]
+    assert asks_without_buttons(sent) == [("tg:42", "Open the garden shop. Which supplier?")]

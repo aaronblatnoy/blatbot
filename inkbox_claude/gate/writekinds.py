@@ -235,6 +235,8 @@ def of_call(tool: str, args: Optional[Dict[str, Any]] = None, kind: str = "") ->
     if own:
         return own
     from . import hosttools, tgdelete
+    if tool in hosttools.OWN_GOAL_CHANGES:
+        return ""                       # a goal change: its card's own named verb ("Add step"), cardtemplates
     if tool == tgdelete.TOOL:
         return "delete"                 # its own Telegram messages, deleted: the verb is the write (gate/tgdelete.py)
     if hosttools.own_tool(tool) and (_DELETE_RE.search(short) or _PAY_RE.search(short)):
