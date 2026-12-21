@@ -216,3 +216,30 @@ def test_a_dependency_edit_that_makes_a_loop_is_refused_and_his_early_tick_is_hi
     goals.update(m.store, g['id'], {'checklist': ticked})
     assert any(e['kind'] == 'status' and 'marked Activity E done before what it waits on' in e['text']
                for e in goals.events(m.store, g['id'], 20))
+
+
+# -- he shapes it on the card (5c): add a step with its predecessors, make one wait on another, remove a dependency,
+# change a duration; a loop is refused ------------------------------------------------------------------------------
+
+def test_he_shapes_a_flat_goal_into_a_network_and_times_become_real_only_where_he_gives_them(manager):
+    m = manager
+    g = goals.create(m.store, title='Spring social booked', outcome='The spring social has a hall booked',
+                     checklist=[{'text': 'List the club rooms', 'done': True}, {'text': 'Book the spring hall', 'done': False},
+                                {'text': 'Send Dana the booking', 'done': False}])
+    plan = [{'id': a['id'], 'text': a['text'], 'done': a['done'], 'after': a['after'], 'kind': 'read', 'hours': a['hours']}
+            for a in goals.plan_of(m.store, g)]
+    # a new step, on its own path after the first, with a duration; the third no longer waits on the second
+    plan.append({'id': 'n1', 'text': 'Order the flowers', 'after': ['s1'], 'kind': 'read', 'hours': 2, 'done': False})
+    plan[2]['after'] = ['s1']
+    plan[1]['hours'] = 3
+    out = goals.update(m.store, g['id'], {'checklist': plan})
+    acts = {a['id']: a for a in goals.plan_of(m.store, out)}
+    assert goalplan.is_plan(out['checklist'])
+    assert acts['n1']['after'] == ['s1'] and acts['s3']['after'] == ['s1']
+    assert acts['n1'].get('hours_set') and acts['s2'].get('hours_set') and not acts['s3'].get('hours_set')
+    assert sorted(a['id'] for a in goalplan.ready(list(acts.values()))) == ['n1', 's2', 's3']   # three paths at once
+    # a dependency that makes a loop is refused, and nothing changes
+    looped = [dict(a, after=['s3']) if a['id'] == 's1' else dict(a) for a in goals.get(m.store, g['id'])['checklist']]
+    with pytest.raises(ValueError, match='loop'):
+        goals.update(m.store, g['id'], {'checklist': looped})
+    assert {a['id']: a['after'] for a in goals.plan_of(m.store, goals.get(m.store, g['id']))}['s1'] == []
