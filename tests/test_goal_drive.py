@@ -286,3 +286,112 @@ def test_a_press_still_in_the_inbox_shows_as_starting_after_a_reload(manager):
     assert [(q['step'], q['press']) for q in drive['queued']] == [('s2', 'press-0003')]
     manager.store.finish_inbox_event(eid, 'done')
     assert goals.console_view(manager.store)['goals'][0]['drive']['queued'] == []
+
+
+# -- stop, skip, retry, and what a run made (2026-12-21: "ready = Run; running = Stop; failed = Retry; any open
+# step = Skip"; a done or failed step opens to what the run produced) ----------------------------------------------
+
+from unittest.mock import AsyncMock  # noqa: E402
+
+
+def stop_with(m):
+    m.stop_request = AsyncMock(return_value='Stopped.')
+    return m.stop_request
+
+
+def test_stop_and_skip_are_presses_too_and_skip_names_a_step(manager, inbox):
+    g = flat(manager)
+    out = press(manager, g, 's2', 'Book the spring hall', key='press-0100')
+    assert inbox[-1][2]['fire']['action'] == 'run'
+    run(goaldrive.take(manager, {'goal_id': g['id'], 'step': 's2', 'text': 'Book the spring hall', 'press': 'press-0101',
+                                 'action': 'stop'}))
+    assert inbox[-1][2]['fire']['action'] == 'stop' and 'you stopped Book the spring hall' in inbox[-1][3]
+    with pytest.raises(goaldrive.PressError):
+        goaldrive.press(manager, {'goal_id': g['id'], 'action': 'skip'})
+    with pytest.raises(goaldrive.PressError):
+        goaldrive.press(manager, {'goal_id': g['id'], 'step': 's2', 'action': 'delete'})
+    assert out['ok']
+
+
+def test_stop_ends_the_steps_open_run_through_the_owners_stop(manager, inbox):
+    stopped = stop_with(manager)
+    g = flat(manager)
+    press(manager, g, 's2', 'Book the spring hall')
+    carry(manager, inbox)
+    req = runs_of(manager, g)[0]
+    run(goaldrive.take(manager, {'goal_id': g['id'], 'step': 's2', 'text': 'Book the spring hall', 'press': 'press-0102',
+                                 'action': 'stop'}))
+    carry(manager, inbox)
+    stopped.assert_awaited_once()
+    assert stopped.await_args.args[0].id == req.id
+    assert fired_lines(manager, g)[0] == ('You stopped Book the spring hall: stopped', 1.0)
+    # Nothing running: nothing to stop, and it says so.
+    manager.store.set_state(req.id, 'rejected', status=req.status)
+    run(goaldrive.take(manager, {'goal_id': g['id'], 'press': 'press-0103', 'action': 'stop'}))
+    carry(manager, inbox)
+    assert stopped.await_count == 1
+    assert fired_lines(manager, g)[0] == ('You stopped its work: nothing was running', 0.0)
+
+
+def test_skip_stops_its_run_and_counts_the_step_done_on_a_flat_checklist(manager, inbox):
+    stopped = stop_with(manager)
+    g = flat(manager)
+    press(manager, g, 's2', 'Book the spring hall')
+    carry(manager, inbox)
+    run(goaldrive.take(manager, {'goal_id': g['id'], 'step': 's2', 'text': 'Book the spring hall', 'press': 'press-0104',
+                                 'action': 'skip'}))
+    carry(manager, inbox)
+    stopped.assert_awaited_once()
+    assert [i['done'] for i in goals.get(manager.store, g['id'])['checklist']] == [True, True, False]
+    assert fired_lines(manager, g)[0] == ('You skipped Book the spring hall: it counts as done', 1.0)
+
+
+def test_skip_on_a_planned_goal_marks_the_activity_done_and_skipped_and_its_successors_get_ready(ev, inbox):
+    m = ev
+    stop_with(m)
+    g = report(m, audit_goal(m, cadence_s=WEEK), {'activities': with_done(AUDIT, 'A')})
+    run(goaldrive.take(m, {'goal_id': g['id'], 'step': 'D', 'text': 'Turn on two-step sign-in', 'press': 'press-0105',
+                           'action': 'skip'}))
+    carry(m, inbox, -1)
+    acts = {a['id']: a for a in goals.plan_of(m.store, goals.get(m.store, g['id']))}
+    assert acts['D']['state'] == 'done' and acts['D'].get('skipped') is True
+    assert events_of(m, g) == {}                      # nothing ran for it
+
+
+def test_stop_on_a_planned_step_puts_it_back_ready(ev, inbox):
+    m = ev
+    stopped = stop_with(m)
+    g = report(m, audit_goal(m, cadence_s=WEEK), {'activities': with_done(AUDIT, 'A')})
+    press(m, g, 'D', 'Turn on two-step sign-in')
+    carry(m, inbox, 0)
+    run(goaldrive.take(m, {'goal_id': g['id'], 'step': 'D', 'text': 'Turn on two-step sign-in', 'press': 'press-0106',
+                           'action': 'stop'}))
+    carry(m, inbox, -1)
+    stopped.assert_awaited_once()
+    acts = {a['id']: a for a in goals.plan_of(m.store, goals.get(m.store, g['id']))}
+    assert acts['D']['state'] == 'todo' and 'request_id' not in acts['D']
+
+
+def test_retry_is_run_on_a_failed_step(manager, inbox):
+    g = flat(manager)
+    press(manager, g, 's3', 'Send Dana the booking')
+    carry(manager, inbox)
+    req = runs_of(manager, g)[0]
+    manager.store.set_state(req.id, 'failed', status={**req.status, 'ok': False, 'error': 'It did not finish.'})
+    press(manager, g, 's3', 'Send Dana the booking', key='press-0107')
+    carry(manager, inbox)
+    assert len(runs_of(manager, g)) == 2 and fired_lines(manager, g)[0][1] == 1.0
+
+
+def test_a_done_step_opens_to_what_its_run_made(manager, inbox):
+    g = flat(manager)
+    press(manager, g, 's2', 'Book the spring hall')
+    carry(manager, inbox)
+    req = runs_of(manager, g)[0]
+    body = {'done': True, 'progress': 'Booked the hall and opened the PR for the booking page.'}
+    manager.store.set_state(req.id, 'done', status={**req.status, 'ok': True, 'raw': json.dumps(body), 'work_result': {
+        'kind': 'merged', 'link': 'https://github.com/example-org/club-site/pull/12', 'at': 1.0, 'approved': True}})
+    s2 = {a['id']: a for a in goals.console_view(manager.store)['goals'][0]['project']['plan']['activities']}['s2']
+    made = s2['run']['made']
+    assert len(made) == 1 and made[0]['kind'] == 'merged' and made[0]['link'].endswith('/pull/12')
+    assert '#' not in made[0]['name'] and '#' not in made[0]['title']

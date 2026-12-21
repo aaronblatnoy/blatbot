@@ -23,6 +23,10 @@ The press is transport, the goal's own event carries it out, as every answer to 
     goal events on is a goal event, goalwork.start_event; anything else is its own prepared run,
     goalbeat.start_run(activity=)), refused when it is done, already running, a reply someone else owes, or
     the step changed since the page drew it; a subgoal's step looks at the subgoal.
+  A press may also stop or skip (2026-12-21, of a step: "ready = Run; running = Stop; failed = Retry; any open
+  step = Skip"): Stop ends the step's open run (or every open run of the goal) through manager.stop_request, the
+  same stop as his "#N stop"; Skip stops its open run, if any, and marks the step done with nothing done (a plan
+  activity keeps `skipped`; a flat checklist item is ticked); Retry is Run on a failed step.
   Every run so started is the goal's own work (sender goal:<id>), enters the inbox as the goal's event and
   passes the Decide step for goal work like any other (goalwork.decide_event): no new way to run anything, the
   hourly cap GOAL_RUNS_PER_HOUR included. What became of the press is one line in the goal's log (kind
@@ -63,6 +67,7 @@ _RUNNING = ("approved", "running", "held", "queued")
 _ON_HIM = ("pending", "waiting")
 _GONE = ("rejected", "expired", "cancelled", "stopped")
 WORK = ("check", "activity", "event")
+ACTIONS = ("run", "stop", "skip")
 
 
 class PressError(ValueError):
@@ -101,12 +106,19 @@ def press(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         raise PressError("that goal is not being worked on")
     step = str(body.get("step") or "").strip()
     text = ownertext.one_line(body.get("text") or "")
+    action = str(body.get("action") or "run").strip().lower()
+    if action not in ACTIONS:
+        raise PressError("that is not something a goal's work can do")
+    if action == "skip" and not step:
+        raise PressError("skip names a step")
     if step and _step_of(store, g, step, text) is None:
         raise PressError("that step changed; look again")
     key = _clean_press(body.get("press"))
-    fire = {"step": step, "text": text, "press": key, "by": _OWNER_FIRST.lower(), "surface": SURFACE, "at": time.time()}
+    fire = {"step": step, "text": text, "press": key, "action": action, "by": _OWNER_FIRST.lower(),
+            "surface": SURFACE, "at": time.time()}
+    verb = {"run": "started", "stop": "stopped", "skip": "skipped"}[action]
     meta = {"origin": "goal", "goal_id": int(g["id"]), "fire": fire,
-            "what": f"you started {text}" if step else "you started work on it"}
+            "what": f"you {verb} {text}" if step else f"you {verb} work on it"}
     from .manager import OWNER_THREAD
     body_line = f"{ownertext.one_line(g['title'], 80)}: {meta['what']}"
     queue = getattr(manager, "queue_goal_event", None)
@@ -183,8 +195,13 @@ async def fired(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         logger.info("[goals] goal %s: press %s already carried out", gid, key)
         return {"run": False, "why": "already carried out", "request": None}
     step = str(fire.get("step") or "")
+    action = str(fire.get("action") or "run")
     try:
-        if g["status"] not in goals.OPEN:
+        if action == "stop":
+            out = await _stop(manager, g, step, str(fire.get("text") or ""))
+        elif action == "skip":
+            out = await _skip(manager, g, step, str(fire.get("text") or ""))
+        elif g["status"] not in goals.OPEN:
             out = _say(store, gid, "You started work: it is not being worked on; nothing started", False)
         elif step:
             out = await _fire_step(manager, g, step, str(fire.get("text") or ""))
@@ -290,7 +307,7 @@ def result_line(req: Any) -> str:
     return ownertext.strip_ids(ownertext.one_line(summary, 400))
 
 
-def _run_row(req: Any) -> Dict[str, Any]:
+def _run_row(store: Any, req: Any) -> Dict[str, Any]:
     st = getattr(req, "status", None) or {}
     at = st.get("finished_at") or st.get("started_at") or getattr(req, "updated_at", None) or getattr(req, "created_at", None)
     row = {"state": run_state(req), "at": at}
@@ -298,7 +315,40 @@ def _run_row(req: Any) -> Dict[str, Any]:
         line = result_line(req)
         if line:
             row["line"] = line
+        made = made_by(store, req)
+        if made:
+            row["made"] = made
+    else:
+        doing = doing_now(req)
+        if doing:
+            row["doing"] = doing
     return row
+
+
+def made_by(store: Any, req: Any) -> List[Dict[str, Any]]:
+    """The real things a finished run made (results.py): each its kind, its plain name and its link when it has one
+    (a PR, a doc, a draft, a page). Nothing for a run that made nothing. Never an id."""
+    if store is None:
+        return []
+    try:
+        from . import results
+        r = results.of_request(store, req)
+    except Exception:  # noqa: BLE001
+        return []
+    if not r or r.get("kind") in ("nothing", "failed", "answer", "", None):
+        return []
+    return [{"kind": str(r["kind"]), "name": ownertext.strip_ids(str(r.get("name") or "")),
+             "title": ownertext.strip_ids(ownertext.one_line(r.get("title") or "", 120)), "link": str(r.get("link") or "")}]
+
+
+def doing_now(req: Any) -> str:
+    """What a running run is doing now, in one line: its latest step, as the console's run rows say it."""
+    try:
+        from . import wording
+        return ownertext.strip_ids(ownertext.one_line(
+            str(wording.latest_step_from_tool_calls((req.status or {}).get("tool_calls")) or ""), 160))
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str, Any]:
@@ -322,10 +372,10 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
                 if "run" in r:
                     continue
                 if (planned and str(act.get("id") or "") == r["id"]) or (not planned and _same(act.get("text"), r["text"])):
-                    r["run"] = _run_row(req)
+                    r["run"] = _run_row(store, req)
                     break
         if last is None and state != "running":
-            last = _run_row(req)
+            last = _run_row(store, req)
             if act.get("text"):
                 last["step"] = ownertext.one_line(act["text"])
     press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
@@ -491,3 +541,81 @@ def thread(store: Any, gid: int, limit: int = 40) -> List[Dict[str, Any]]:
     for r in said:
         out.append({"who": "bot", "text": ownertext.strip_ids(str(r["text"] or "")), "at": float(r["created_at"] or 0)})
     return sorted(out, key=lambda x: x["at"])[-int(limit):]
+
+
+# -- stop and skip ---------------------------------------------------------------------------------------------
+
+def _open_runs(store: Any, g: Dict[str, Any], a: Optional[Dict[str, Any]]) -> List[Any]:
+    """The goal's runs that are under way now: of one step (a), or all of them (a None)."""
+    planned = goalplan.is_plan(g.get("checklist"))
+    out = []
+    for link in goals.links(store, g["id"])[:60]:
+        if link.get("role") not in WORK:
+            continue
+        req = store.get_request(int(link["request_id"]))
+        if req is None or run_state(req) != "running":
+            continue
+        if a is not None:
+            act = _activity_of(req)
+            if not act or not (str(act.get("id") or "") == a["id"] if planned else _same(act.get("text"), a["text"])):
+                continue
+        out.append(req)
+    return out
+
+
+def _back_to_todo(store: Any, gid: int, rids: List[int], *, done: bool = False, step: str = "") -> None:
+    """A planned goal's activities whose runs were stopped: ready to start again (or, skipped, done)."""
+    g = goals.get(store, gid)
+    if g is None or not goalplan.is_plan(g.get("checklist")):
+        return
+    acts = goalplan.normalize(g["checklist"])
+    for x in acts:
+        if (x.get("request_id") in rids and x["state"] in goalplan.OPEN_STATES) or (done and x["id"] == step):
+            if done and x["id"] == step:
+                x.update(state="done", done=True, skipped=True)
+            else:
+                x["state"] = "todo"
+                x.pop("request_id", None)
+                x.pop("started_at", None)
+    goals._set(store, gid, checklist=acts)
+
+
+async def _stop(manager: Any, g: Dict[str, Any], step: str, text: str) -> Dict[str, Any]:
+    store = manager.store
+    a = _step_of(store, g, step, text) if step else None
+    head = f"You stopped {ownertext.one_line(text or (a or {}).get('text') or 'a step')}" if step else "You stopped its work"
+    if step and a is None:
+        return _say(store, g["id"], f"{head}: that step changed; nothing stopped", False)
+    reqs = _open_runs(store, g, a)
+    if not reqs:
+        return _say(store, g["id"], f"{head}: nothing was running", False)
+    for req in reqs:
+        await manager.stop_request(req, by=_OWNER_FIRST.lower())
+    _back_to_todo(store, g["id"], [int(r.id) for r in reqs])
+    return _say(store, g["id"], f"{head}: stopped", True, int(reqs[0].id))
+
+
+async def _skip(manager: Any, g: Dict[str, Any], step: str, text: str) -> Dict[str, Any]:
+    from . import goalbeat
+    store = manager.store
+    a = _step_of(store, g, step, text)
+    head = f"You skipped {ownertext.one_line(text or (a or {}).get('text') or 'a step')}"
+    if a is None:
+        return _say(store, g["id"], f"{head}: that step changed; nothing skipped", False)
+    if a["state"] == "done":
+        return _say(store, g["id"], f"{head}: it is done already", False)
+    reqs = _open_runs(store, g, a)
+    for req in reqs:
+        await manager.stop_request(req, by=_OWNER_FIRST.lower())
+    if goalplan.is_plan(g.get("checklist")):
+        _back_to_todo(store, g["id"], [int(r.id) for r in reqs], done=True, step=a["id"])
+    else:
+        fresh = goals.get(store, g["id"]) or g
+        items = [dict(i) for i in fresh.get("checklist") or []]
+        for i in items:
+            if _same(i.get("text"), a["text"]):
+                i["done"] = True
+                break
+        goals._set(store, g["id"], checklist=items)
+    goalbeat.wake(store, g["id"], f"{_OWNER_FIRST} skipped {a['text']}")
+    return _say(store, g["id"], f"{head}: it counts as done", True)
