@@ -129,6 +129,30 @@ def owner_own(req: Any, manager: Any, from_owner: bool) -> bool:
         return False
 
 
+OUTSIDE_WRITE_REASON = (f"Ask {_OWNER_FIRST} first: this change is outside what this task was given, so this exact call "
+                        "waits for his yes. Say you are waiting for it; do not try another route.")
+
+
+def asks_for_write_outside(req: Any, name: str, args: Dict[str, Any], manager: Any, from_owner: bool, *,
+                           owner_handle: Any = None, protected: Any = ()) -> bool:
+    """A write the run was not given, in the owner's own request, on a connection's tool: asked of him with its exact
+    call, never refused in silence. Not a read (reads have their own rule), not the assistant's own host tools, not a
+    tool he set to never, not anyone else's request and not background work (a prepared run requests its writes on
+    its own card, gate/blockedwrites.py). Any doubt: no, and the call is refused as before."""
+    try:
+        if not name.startswith("mcp__") or name.startswith(("mcp__host__", "mcp__inkbox__")):
+            return False
+        if manager is None or not owner_own(req, manager, from_owner):
+            return False
+        owner_only = _owner_only_fn(owner_handle, protected)
+        c = toolclass.class_of(name, args, owner_only=owner_only)
+        if c.read:
+            return False
+        return toolclass.permission_of(name, args, c, owner_only=owner_only).value != toolclass.NEVER
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def unmarked_read(name: str, args: Dict[str, Any], *, owner_handle: Any = None, protected: Any = ()) -> bool:
     """The tool table says the call is a read (gate/toolclass.py); a server's mark never makes a read anything else.
     Claude Code's file tools are never this (run_read_dirs)."""
@@ -589,6 +613,11 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             return ("deny", f'{name} needs {scope}, which is outside this task\'s scope. '
                     f'Call request_access with access ["{scope}"] and one sentence saying why. '
                     "Then stop and say you are waiting. Do not try another route to the same data.", "scope")
+        if asks_for_write_outside(req, name, args, manager, from_owner, owner_handle=owner_handle, protected=protected):
+            # No access to ask for carries this tool (it is in none, or asking is not offered in this run): his own
+            # request never gives up on a write. The exact call waits for his yes on its card (the owner, 2026-12-21:
+            # "it shouldn't give up for a hard write. it should request the hard write. always.").
+            return "defer", OUTSIDE_WRITE_REASON, "destructive"
         return "deny", f"{name} is outside this task's scope; do not retry it.", "scope"
     if name in hosttools.OWN_CHANGES_ALWAYS_HELD:
         # Always held for his yes on a card, in every chat and for every kind of run (askcard lays it out).
