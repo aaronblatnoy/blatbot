@@ -934,6 +934,25 @@ async def logo_bytes(domain: str) -> bytes:
         return b""
 
 
+
+def logo_of(server: str) -> str:
+    """The logo domain of a connection by its server name: one added here, one set up by hand (BUILTIN_META), or
+    one in the catalogue; "" when none names a domain. The console draws it through GET /connections/logo/<domain>."""
+    server = str(server or "")
+    for meta in ((load().get(server) or {}), BUILTIN_META.get(server) or {}, CATALOG.get(server) or {}):
+        if meta.get("logo"):
+            return str(meta["logo"])
+    return ""
+
+
+def title_of(server: str) -> str:
+    """The name a connection goes by on screen, from the same places as logo_of; "" when none names it."""
+    server = str(server or "")
+    for meta in ((load().get(server) or {}), BUILTIN_META.get(server) or {}, CATALOG.get(server) or {}):
+        if meta.get("title"):
+            return str(meta["title"])
+    return ""
+
 # ---------------------------------------------------------------------------
 # Closing the loop in the chat a connection was asked for in
 # ---------------------------------------------------------------------------
