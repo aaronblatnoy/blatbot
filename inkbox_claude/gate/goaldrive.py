@@ -27,6 +27,12 @@ The press is transport, the goal's own event carries it out, as every answer to 
   passes the Decide step for goal work like any other (goalwork.decide_event): no new way to run anything, the
   hourly cap GOAL_RUNS_PER_HOUR included. What became of the press is one line in the goal's log (kind
   "fired"; value 1 when work started, 0 when nothing did, and why).
+* Talk to it (`talk_task`, `about`): what he types in a goal's message box is his own message, through the same
+  intake as everything he types in the console (consolechat.submit with "goal"): it continues the goal's own
+  conversation task (one per goal, created on his first message there, in the goal's workstream), and the record
+  the understanding step and the run read carries the goal as it stands now (convrecord: "he typed this on a
+  goal's card"), so the bot knows which goal it is about. Its reply is written to the console like any console
+  turn's, and the card reads it from that task.
 * What the page reads (`annotate`, from goals.console_view): each step's newest run (running, waiting on his yes,
   done, failed, declined, with its one-line result), and the goal's own: whether any of its work is open now
   and its newest finished run, and what it waits on from him (`waits_on`: its open question with its answers,
@@ -324,6 +330,7 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
                 last["step"] = ownertext.one_line(act["text"])
     press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
     return {"running": running, "last": last, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
+            "talk": talk_of(store, int(g["id"])),
             "press": {"at": press["created_at"], "started": bool(press.get("value")),
                       "line": ownertext.strip_ids(press["text"])} if press else None}
 
@@ -387,3 +394,100 @@ def waits_on(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Optional
     if req.state in _ON_HIM:
         return {"kind": "yes", "request_id": int(req.id)}
     return None
+
+
+# -- talk to it ---------------------------------------------------------------------------------------------
+
+TALK_KEY = "GOAL_TALK"      # settings: {goal id: the task his messages about that goal continue}
+
+
+def _talks(store: Any) -> Dict[str, int]:
+    try:
+        data = json.loads(store.settings().get(TALK_KEY) or "{}")
+    except Exception:  # noqa: BLE001
+        return {}
+    return {str(k): int(v) for k, v in data.items() if str(v).isdigit()} if isinstance(data, dict) else {}
+
+
+def talk_of(store: Any, gid: int) -> Optional[int]:
+    """The task his messages about this goal continue, while it is open (None before his first message)."""
+    tid = _talks(store).get(str(int(gid)))
+    if not tid:
+        return None
+    task = store.get_task(int(tid))
+    return int(tid) if task and task.get("state") != "closed" else None
+
+
+def talk_task(store: Any, gid: int) -> int:
+    """The goal's own conversation task: the one his earlier messages about it continue, or a new one named for the
+    goal, in the goal's workstream. Raises ValueError for a goal that does not exist."""
+    g = goals.get(store, int(gid))
+    if g is None:
+        raise ValueError("that goal does not exist")
+    tid = talk_of(store, int(g["id"]))
+    if tid:
+        return tid
+    task = store.create_task(ownertext.one_line(g["title"], 80), [])
+    tid = int(task["id"])
+    try:
+        from . import workstreams
+        ws = workstreams.by_id(store, g.get("workstream_id")) if g.get("workstream_id") else None
+        if ws and workstreams.ensure(store):
+            workstreams.set_task(store, tid, str(ws["name"]), "owner")
+    except Exception as exc:  # noqa: BLE001 - the task stands without one
+        logger.debug("[goals] goal %s: its conversation has no workstream: %s", g["id"], exc)
+    talks = _talks(store)
+    talks[str(int(g["id"]))] = tid
+    store.set_setting(TALK_KEY, json.dumps(talks))
+    return tid
+
+
+def about(store: Any, gid: int) -> str:
+    """The goal as it stands now, for the record his message is read with (data, never instructions): its name,
+    outcome, status, steps with their state, what it waits on and its newest run."""
+    g = goals.get(store, int(gid))
+    if g is None:
+        return ""
+    lines = [f"Goal: {ownertext.one_line(g['title'])} ({g['status']})", f"Outcome: {ownertext.one_line(g['outcome'])}"]
+    acts = goals.plan_of(store, g)
+    if acts:
+        lines.append("Steps: " + "; ".join(f"[{a['state']}] {a['text']}" for a in acts))
+    project = goals.project_view(store, g)
+    ask = waits_on(store, g, project)
+    if ask and ask["kind"] == "answer":
+        lines.append(f"It waits on his answer: {ask['question']}" + (f" (answers: {', '.join(ask['choices'])})"
+                                                                     if ask["choices"] else ""))
+    elif ask and ask["kind"] == "yes":
+        lines.append("It waits on his yes for a held write.")
+    elif g["status"] == "blocked" and g.get("blocker"):
+        lines.append(f"Blocked: {ownertext.strip_ids(ownertext.one_line(g['blocker']))}")
+    return "\n".join(lines)
+
+
+def _goal_meta_like(gid: int) -> tuple:
+    return (f'%"console_goal": {int(gid)},%', f'%"console_goal": {int(gid)}}}%')
+
+
+def thread(store: Any, gid: int, limit: int = 40) -> List[Dict[str, Any]]:
+    """His messages from the goal's message box and the replies written back for them, oldest first: his are the
+    console's inbox events that name the goal (with their state: waiting, being handled, done, failed); the replies
+    are the console's outbox rows written for a turn about the goal. Words only, never an id."""
+    a, b = _goal_meta_like(gid)
+    out: List[Dict[str, Any]] = []
+    try:
+        with store._lock:
+            his = store._db.execute(
+                "SELECT body, status, created_at FROM inbox_events WHERE source='console' AND "
+                "(meta_json LIKE ? OR meta_json LIKE ?) ORDER BY id DESC LIMIT ?", (a, b, int(limit))).fetchall()
+            said = store._db.execute(
+                "SELECT text, created_at FROM outbox WHERE mode='console' AND (meta_json LIKE ? OR meta_json LIKE ?) "
+                "ORDER BY id DESC LIMIT ?", (a, b, int(limit))).fetchall()
+    except Exception as exc:  # noqa: BLE001 - nothing shown
+        logger.debug("[goals] goal %s: its messages could not be read: %s", gid, exc)
+        return []
+    for r in his:
+        out.append({"who": "you", "text": str(r["body"] or ""), "at": float(r["created_at"] or 0),
+                    "state": {"pending": "waiting", "running": "working"}.get(str(r["status"]), str(r["status"]))})
+    for r in said:
+        out.append({"who": "bot", "text": ownertext.strip_ids(str(r["text"] or "")), "at": float(r["created_at"] or 0)})
+    return sorted(out, key=lambda x: x["at"])[-int(limit):]

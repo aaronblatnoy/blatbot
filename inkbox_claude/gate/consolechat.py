@@ -11,7 +11,9 @@ any message, and shows in the console's Approvals too.
 
 Where it was typed sets its context, read once when the turn's task is chosen (manager.resolve_task):
 in a session's view the message continues that session's task; in a workstream's view a new task is
-created in that workstream; from Everything it is routed as any new message.
+created in that workstream; from Everything it is routed as any new message. From a goal's message box in the Goals
+page (body "goal", 2026-12-21) it continues the goal's own conversation task (goaldrive.talk_task), and the record
+it is read with carries the goal as it stands (convrecord, meta "console_goal"), so it is his message about that goal.
 """
 from __future__ import annotations
 
@@ -40,7 +42,14 @@ async def submit(gateway: Any, manager: Any, body: Dict[str, Any]) -> Dict[str, 
     meta: Dict[str, Any] = {"sender": CONSOLE_CHAT, "_console_owner": True}
     task_id = body.get("task")
     workstream = str(body.get("workstream") or "").strip()
-    if task_id not in (None, ""):
+    goal_id = body.get("goal")
+    if goal_id not in (None, ""):
+        from . import goaldrive
+        if isinstance(goal_id, bool) or not str(goal_id).isdigit():
+            raise ValueError("that goal does not exist")
+        meta["console_task"] = goaldrive.talk_task(manager.store, int(goal_id))
+        meta["console_goal"] = int(goal_id)
+    elif task_id not in (None, ""):
         try:
             task = manager.store.get_task(int(task_id))
         except (TypeError, ValueError):
