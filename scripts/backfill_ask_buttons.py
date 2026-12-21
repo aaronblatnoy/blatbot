@@ -8,7 +8,8 @@ carries its buttons (manager.send_schedule_notice); this gives the ones sent bef
 Only asks still open: a schedule's question (state proposed) and a goal's one question (goal_asked), on the newest
 Telegram message that asked it, when that message never carried buttons. Nothing is sent, nothing is answered: the
 message's buttons are set (editMessageReplyMarkup, its words and formatting untouched) and its stored copy is given
-the same buttons, so a tap is read exactly as on a message sent today. A message Telegram will not edit (deleted,
+the same buttons, so a tap is read exactly as on a message sent today. A schedule's question whose first line the
+header rule had cut (schedprop.format_proposal, fixed 2026-12-21) also gets its own first line back in the same edit. A message Telegram will not edit (deleted,
 too old) is listed as not editable and left alone.
 
     GATE_DB_PATH=postgresql://... TELEGRAM_BOT_TOKEN=... python scripts/backfill_ask_buttons.py          # dry run
@@ -68,13 +69,26 @@ def candidates(store: Store) -> List[Dict[str, Any]]:
     for schedule in store.schedules(states=["proposed"]):
         sid = int(schedule.id)
         row = _newest(db, f'"ask_schedule_id": {sid}', lambda m, s=sid: int(m.get("ask_schedule_id") or 0) == s)
-        if row is None or "telegram_buttons" in _meta(row):
-            continue        # never asked on Telegram, or its newest question has (or had) its buttons
+        if row is None:
+            continue        # never asked on Telegram
         # A change to one he already approved asks with Change (ScheduleService._is_change); its revert note says so.
         revert = ScheduleService._edit_revert(None, schedule) or {}
         change = revert.get("state") in ("active", "paused")
-        buttons = schedprop.card_buttons(sid, schedprop.action_kind(schedule, change=change))
-        out.append({"what": "schedule question", "row": row, "buttons": buttons, "extra": {}})
+        had = _meta(row).get("telegram_buttons")
+        if "telegram_buttons" in _meta(row) and not had:
+            continue        # its buttons were taken off on purpose (answered or replaced)
+        buttons = had or schedprop.card_buttons(sid, schedprop.action_kind(schedule, change=change))
+        found = {"what": "schedule question", "row": row, "buttons": buttons, "extra": {}}
+        if not change:
+            # A question whose first line the header rule cut ('Update for you: Set up "Send spring schedule', no
+            # closing quote, no question mark) gets its own first line back, the rest of its words as they were.
+            want = f'Set up "{schedule.title}"?'
+            head, sep, rest = str(row.get("text") or "").partition("\n")
+            if head.strip() != want:
+                found["text"] = want + sep + rest
+        if had and not found.get("text"):
+            continue        # has its buttons and its whole first line: nothing to do
+        out.append(found)
     for req_row in db.execute("SELECT id FROM requests WHERE state=?", (goals.ASKED_STATE,)).fetchall():
         req = store.get_request(int(dict(req_row)["id"]))
         if req is None or not (req.status or {}).get("goal_ask"):
@@ -95,7 +109,8 @@ def describe(c: Dict[str, Any]) -> str:
     row, meta = c["row"], _meta(c["row"])
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row.get("sent_at") or 0)))
     labels = " / ".join(b["text"] for r in c["buttons"] for b in r)
-    return f"{_where(meta)} | {_first_line(row.get('text'))} | sent {when} | {c['what']} | buttons: {labels}"
+    fixed = f" | first line becomes: {_first_line(c['text'])}" if c.get("text") else ""
+    return f"{_where(meta)} | {_first_line(row.get('text'))} | sent {when} | {c['what']} | buttons: {labels}{fixed}"
 
 
 async def apply(store: Store, found: List[Dict[str, Any]]) -> None:
@@ -106,7 +121,10 @@ async def apply(store: Store, found: List[Dict[str, Any]]) -> None:
             print("NOT EDITABLE (no message id) |", describe(c))
             continue
         try:
-            await telegram.edit_buttons(m.group(1), m.group(2), c["buttons"])
+            if c.get("text"):
+                await telegram.edit_message(m.group(1), m.group(2), c["text"], buttons=c["buttons"])
+            else:
+                await telegram.edit_buttons(m.group(1), m.group(2), c["buttons"])
         except Exception as exc:  # noqa: BLE001 - deleted, too old, or refused: listed and left alone
             print(f"NOT EDITABLE ({str(exc)[:120]}) |", describe(c))
             continue
@@ -114,6 +132,8 @@ async def apply(store: Store, found: List[Dict[str, Any]]) -> None:
         meta.update(c["extra"])
         meta["telegram_buttons"] = c["buttons"]
         store.set_outbox_meta(int(row["id"]), meta)
+        if c.get("text"):
+            store.set_outbox_text(int(row["id"]), c["text"])
         print("EDITED |", describe(c))
 
 

@@ -419,3 +419,16 @@ def test_the_check_catches_an_ask_sent_without_its_buttons():
             ("imessage:x", "Set up?", "imessage", {"ask_schedule_id": 3}),
             ("tg:-1", "Done.", "telegram", {})]
     assert asks_without_buttons(sent) == [("tg:-1", 'Set up "Seed swap"?')]
+
+
+def test_a_long_schedule_name_keeps_its_whole_question_line():
+    # 2026-12-21: a proposal whose name ran past the header rule's word count went out as 'Update for you: Set up
+    # "Send spring schedule' (cut mid-name, no closing quote, no question mark). Its first line is its own template.
+    from inkbox_claude.gate import schedprop
+    name = "Send the spring schedule to the Garden Club Spring 2031 Board chat"
+    schedule = types.SimpleNamespace(title=name, cadence_kind="once", cadence={"at": "2031-01-05T09:00:00"},
+                                     timezone="America/New_York", scopes=["stored_files"], report_every_time=False,
+                                     until=None, origin_chat_id="", report_mode="")
+    assert schedprop.format_proposal(schedule).split("\n", 1)[0] == f'Set up "{name}"?'
+    change = schedprop.format_change(schedule, {"prompt": "Post it in the group."})
+    assert change.split("\n", 1)[0] == f"Change {name}?"
