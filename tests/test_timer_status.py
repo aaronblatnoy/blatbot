@@ -232,3 +232,19 @@ def test_a_schedule_row_says_where_it_goes(tmp_path):
     schedule = _make_schedule(manager.store, title="Remind the board")
     row = next(r for r in api.schedule_list(manager.store, manager.schedules)["schedules"] if r["id"] == schedule.id)
     assert row["surface"] == "Console" and "where" in row
+
+
+# -- the schedule list is not slow --------------------------------------------------------------------
+
+def test_the_capability_scan_is_kept_by_its_exact_inputs(monkeypatch):
+    from inkbox_claude.gate import schedprop
+    calls = []
+    real = schedprop._missing_capabilities
+    monkeypatch.setattr(schedprop, "_missing_capabilities", lambda p, g: calls.append(p) or real(p, g))
+    schedprop._MISSING_MEMO.clear()
+    first = schedprop.missing_capabilities("check the team page", ["web"])
+    assert schedprop.missing_capabilities("check the team page", ["web"]) == first
+    assert len(calls) == 1
+    schedprop.missing_capabilities("check the team page and post it", ["web"])
+    schedprop.missing_capabilities("check the team page", ["web", "memory_read"])
+    assert len(calls) == 3
