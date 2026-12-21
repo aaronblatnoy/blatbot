@@ -482,8 +482,13 @@ def update(store: Any, gid: int, changes: Dict[str, Any], *, by: str = f"{_OWNER
                 if a["state"] == "done" and (was is None or was["state"] != "done") and any(d not in done_ids for d in a["after"]):
                     add_event(store, gid, "status", f"{by} marked {a['text']} done before what it waits on")
             for a in after:
-                if a["id"] in before and a.get("hours") != before[a["id"]].get("hours") and \
-                        isinstance(next((i for i in items if str(i.get("id")) == a["id"]), {}).get("hours"), (int, float)):
+                # A duration he gave (a new step's, or one he changed) is a real one; one he left alone keeps what it was.
+                given = next((i for i in items if str(i.get("id")) == a["id"]), {}).get("hours")
+                was = before.get(a["id"]) or {}
+                if isinstance(given, (int, float)) and not isinstance(given, bool) and (
+                        a["id"] not in before or float(given) != float(was.get("hours") or 0) or was.get("hours_set")):
+                    a["hours_set"] = True
+                elif was.get("hours_set"):
                     a["hours_set"] = True
             items = after
         values["checklist"] = items
