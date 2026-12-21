@@ -102,6 +102,14 @@ trust switch and consultation path.
 
 `gate/sessionloop.py::on_event` dispatches `_decide_proof`, `_decide_acted` and
 `_decide_failed`. `gate/goalwork.py::on_event` and `run_event` decide goal work.
+The owner's press on a goal's card in the console (Run on the goal or on one step,
+2026-12-21) is transport only: `console/routes.py::post_goals_fire` calls
+`gate/goaldrive.py::take`, which writes one `goal` event (meta `fire`) through
+`queue_goal_event`; `goalwork.on_event` hands it to `goaldrive.fired`, which carries
+it out once (a press id already carried out is kept in the `GOAL_PRESSES` setting)
+through the heartbeat's own starts (`goalbeat.beat`, `goalbeat.start_run`,
+`goalwork.start_event`), whose runs enter the inbox again as the goal's own events.
+With the inbox off the press is carried out at once, as a goal's answer is.
 `gate/manager.py::GateSessionManager.handle_feed_event` decides feed work.
 These consume durable events, but remain separate decisions from the owner
 message step. Group and other-person judgments remain outside this migration's
@@ -165,6 +173,7 @@ it is not a claim that a background maintenance task is a user-message decision.
 | `inkbox_claude/gate/feeds.py::Feeds.poll` | `submit` | 1 | In |
 | `inkbox_claude/gate/feeds.py::submit` | `gateway._ensure_inbox().submit` | 1 | In |
 | `inkbox_claude/gate/goalwork.py::enter` | `submit` | 1 | Outside / review |
+| `inkbox_claude/gate/goaldrive.py::press` | `manager.queue_goal_event` | 1 | In |
 | `inkbox_claude/gate/inbox.py::Inbox.submit` | `self.store.insert_inbox_event` | 1 | In |
 | `inkbox_claude/gate/manager.py::GateSessionManager.queue_goal_event` | `inbox.submit` | 1 | In |
 | `inkbox_claude/gate/manager.py::GateSessionManager.queue_timer` | `inbox.submit` | 1 | Outside / review |

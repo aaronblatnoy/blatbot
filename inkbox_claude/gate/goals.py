@@ -1531,14 +1531,19 @@ def next_step(g: Dict[str, Any], store: Any = None) -> str:
 
 def console_view(store: Any, limit: int = 100) -> Dict[str, Any]:
     from . import deps as _deps
+    from . import goaldrive
     rows = []
     for g in listing(store)[:limit]:
         req_links = links(store, g["id"])
+        project = project_view(store, g)
+        # An open goal's runs for the console's controls (goaldrive.py): each step's newest run on its row, and
+        # whether any of the goal's work is open now.
+        drive = goaldrive.annotate(store, g, project) if g["status"] in OPEN else None
         rows.append({**g, "progress": progress(g), "next_step": next_step(g, store),
                      "check": describe_check(g["done_when"]) if g.get("done_when") else
                      describe_check((g.get("metric") or {}).get("read") or {}),
                      "events": events(store, g["id"], 40), "links": req_links,
-                     "project": project_view(store, g), **_deps.fields(store, f"goal:{int(g['id'])}")})
+                     "project": project, "drive": drive, **_deps.fields(store, f"goal:{int(g['id'])}")})
     return {"enabled": enabled(), "settings": {n: _settings.get(n) for n in SETTING_NAMES},
             "heartbeat": heartbeat_state(store), "goals": rows}
 

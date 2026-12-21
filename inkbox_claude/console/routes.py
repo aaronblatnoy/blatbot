@@ -707,6 +707,16 @@ async def post_goals_heartbeat(request: web.Request) -> web.StreamResponse:
     return web.json_response(await goalbeat.beat(_manager(request), only=only, force=bool(data.get("force"))))
 
 
+async def post_goals_fire(request: web.Request) -> web.StreamResponse:
+    """The owner starts work on a goal, or on one of its steps, now: one press, written to the event inbox as the
+    goal's own event and carried out there once (gate/goaldrive.py). Body: {"goal_id", "step"?, "text"?, "press"}."""
+    from ..gate import goaldrive
+    try:
+        return web.json_response(await goaldrive.take(_manager(request), await _payload(request)))
+    except goaldrive.PressError as exc:
+        raise api.ValidationError(str(exc)) from exc
+
+
 async def get_always_rules(request: web.Request) -> web.StreamResponse:
     """The steps the owner said to always allow (alwaysrules.py), newest last."""
     from ..gate import alwaysrules
@@ -1270,6 +1280,7 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/goals/update", _endpoint(post_goals_update, mutation=True))
     app.router.add_post("/console/api/goals/settings", _endpoint(post_goals_settings, mutation=True))
     app.router.add_post("/console/api/goals/heartbeat", _endpoint(post_goals_heartbeat, mutation=True))
+    app.router.add_post("/console/api/goals/fire", _endpoint(post_goals_fire, mutation=True))
     app.router.add_post("/console/api/goals/proposals/preview", _endpoint(post_goals_proposals_preview, mutation=True))
     app.router.add_get("/console/api/tools", _endpoint(get_tools))
     app.router.add_get("/console/api/tools/changes", _endpoint(get_tool_changes))
@@ -1365,6 +1376,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/suggestions/not-wanted/undo", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
         "/console/api/goals", "/console/api/goals/update", "/console/api/goals/settings", "/console/api/goals/heartbeat",
+        "/console/api/goals/fire",
         "/console/api/goals/proposals/preview", "/console/api/meeting-links", "/console/api/meeting-links/preview",
         "/console/api/run/dry", "/console/api/owner/message",
         "/console/api/always-rules", "/console/api/always-rules/remove",

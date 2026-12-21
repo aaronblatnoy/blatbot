@@ -225,7 +225,12 @@ def decide_event(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
 async def on_event(manager: Any, meta: Dict[str, Any], *, raise_errors: bool = False) -> Dict[str, Any]:
     """The inbox's handler for a goal's event (manager.handle_goal_event): decide it, then start its run in the
     background (his own messages behind it are not held up), or close it with the reason. An event that
-    carries his answer to the goal's question (answered) only wakes the goal: nothing runs from it here."""
+    carries his answer to the goal's question (answered) only wakes the goal: nothing runs from it here. An event
+    that carries his press in the console (goaldrive.press: work on the goal, or one step, now) is carried out
+    once by goaldrive.fired, whose runs enter this inbox again as the goal's own events."""
+    if "fire" in meta:
+        from . import goaldrive
+        return await goaldrive.fired(manager, meta)
     if "answer" in meta:
         _take_answer(manager, meta)
         return {"run": False, "why": "his answer, taken by the goal", "request": None}
