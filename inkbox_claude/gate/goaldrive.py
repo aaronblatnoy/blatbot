@@ -94,8 +94,9 @@ def _step_of(store: Any, g: Dict[str, Any], step: str, text: str = "") -> Option
     return None
 
 
-def press(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
-    """POST /console/api/goals/fire {goal_id, step?, text?, press}: one event into the inbox. Transport only."""
+def press(manager: Any, body: Dict[str, Any], *, by: str = "") -> Dict[str, Any]:
+    """POST /console/api/goals/fire {goal_id, step?, text?, press}: one event into the inbox. Transport only. `by` is
+    who pressed: the owner (the console's Run) unless a run's goal_step_start says "a run"."""
     store = manager.store
     raw = body.get("goal_id")
     if isinstance(raw, bool) or not str(raw or "").isdigit():
@@ -121,11 +122,12 @@ def press(manager: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         if not ok and why != "it is done":
             raise PressError(why)
     key = _clean_press(body.get("press"))
-    fire = {"step": step, "text": text, "press": key, "action": action, "by": _OWNER_FIRST.lower(),
+    by = str(by or _OWNER_FIRST.lower())
+    fire = {"step": step, "text": text, "press": key, "action": action, "by": by,
             "surface": SURFACE, "at": time.time()}
     verb = {"run": "started", "stop": "stopped", "skip": "skipped"}[action]
     meta = {"origin": "goal", "goal_id": int(g["id"]), "fire": fire,
-            "what": f"you {verb} {text}" if step else f"you {verb} work on it"}
+            "what": (f"{_who(fire).lower()} {verb} {text}" if step else f"{_who(fire).lower()} {verb} work on it")}
     from .manager import OWNER_THREAD
     body_line = f"{ownertext.one_line(g['title'], 80)}: {meta['what']}"
     queue = getattr(manager, "queue_goal_event", None)
@@ -203,39 +205,45 @@ async def fired(manager: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         return {"run": False, "why": "already carried out", "request": None}
     step = str(fire.get("step") or "")
     action = str(fire.get("action") or "run")
+    who = _who(fire)
     try:
         if action == "stop":
             out = await _stop(manager, g, step, str(fire.get("text") or ""))
         elif action == "skip":
             out = await _skip(manager, g, step, str(fire.get("text") or ""))
         elif g["status"] not in goals.OPEN:
-            out = _say(store, gid, "You started work: it is not being worked on; nothing started", False)
+            out = _say(store, gid, f"{who} started work: it is not being worked on; nothing started", False)
         elif step:
-            out = await _fire_step(manager, g, step, str(fire.get("text") or ""))
+            out = await _fire_step(manager, g, step, str(fire.get("text") or ""), who=who)
         else:
-            out = await _fire_goal(manager, g)
+            out = await _fire_goal(manager, g, who=who)
     except Exception as exc:  # noqa: BLE001 - said on the goal, never raised into the inbox
         logger.warning("[goals] goal %s: the press could not be carried out: %s", gid, exc)
-        out = _say(store, gid, "You started work: it could not start", False)
+        out = _say(store, gid, f"{who} started work: it could not start", False)
     return {"run": bool(out.get("started")), "why": out.get("line") or "", "request": None}
 
 
-async def _fire_goal(manager: Any, g: Dict[str, Any]) -> Dict[str, Any]:
+def _who(fire: Dict[str, Any]) -> str:
+    """Who pressed, for the goal's log: You (the owner's Run) or A run (a run's goal_step_start)."""
+    return "You" if str(fire.get("by") or _OWNER_FIRST.lower()) == _OWNER_FIRST.lower() else "A run"
+
+
+async def _fire_goal(manager: Any, g: Dict[str, Any], *, who: str = "You") -> Dict[str, Any]:
     from . import goalbeat
     out = await goalbeat.beat(manager, only=int(g["id"]), force=True)
     row = next((r for r in out.get("goals") or [] if int(r.get("id") or 0) == int(g["id"])), {})
     result = str(row.get("result") or "skipped")
     started = result in ("run", "acted", "resumed")
     rid = row.get("request") if isinstance(row.get("request"), int) else None
-    return _say(manager.store, g["id"], f"You started work: {_BEAT_LINES.get(result, 'nothing to start')}", started, rid)
+    return _say(manager.store, g["id"], f"{who} started work: {_BEAT_LINES.get(result, 'nothing to start')}", started, rid)
 
 
-async def _fire_step(manager: Any, g: Dict[str, Any], step: str, text: str) -> Dict[str, Any]:
+async def _fire_step(manager: Any, g: Dict[str, Any], step: str, text: str, *, who: str = "You") -> Dict[str, Any]:
     from . import goalbeat, goalwork
     store = manager.store
     now = time.time()
     a = _step_of(store, g, step, text)
-    head = f"You started {ownertext.one_line(text or (a or {}).get('text') or 'a step')}"
+    head = f"{who} started {ownertext.one_line(text or (a or {}).get('text') or 'a step')}"
     if a is None:
         return _say(store, g["id"], f"{head}: that step changed; nothing started", False)
     if a["state"] == "done":
