@@ -286,3 +286,17 @@ def test_a_press_still_in_the_inbox_shows_as_starting_after_a_reload(manager):
     assert [(q['step'], q['press']) for q in drive['queued']] == [('s2', 'press-0003')]
     manager.store.finish_inbox_event(eid, 'done')
     assert goals.console_view(manager.store)['goals'][0]['drive']['queued'] == []
+
+
+def test_the_panel_lists_the_goals_runs_newest_first_with_what_each_was(manager, inbox):
+    g = flat(manager)
+    press(manager, g)
+    carry(manager, inbox)
+    look = runs_of(manager, g)[0]
+    manager.store.set_state(look.id, 'done', status={**look.status, 'ok': True,
+                                                     'raw': json.dumps({'progress': 'Looked at the halls (#77).'})})
+    press(manager, g, 's2', 'Book the spring hall', key='press-0009')
+    carry(manager, inbox, -1)
+    runs = goals.console_view(manager.store)['goals'][0]['drive']['runs']
+    assert [(r['step'], r['state']) for r in runs] == [('Book the spring hall', 'running'), ('', 'done')]
+    assert runs[1]['line'] == 'Looked at the halls.' and 'line' not in runs[0]
