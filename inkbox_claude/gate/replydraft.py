@@ -51,8 +51,10 @@ GUIDE = (
     "gives their address), whatever its kind (a reply, work the email asks for, a follow-up, a deadline it mentions), "
     "and given for every offer whose kind is reply or whose writes include send (one without it is drafted before its "
     "card is made); null otherwise. It is the response "
-    f"{_OWNER_FIRST} would send to that email, complete and ready to send as written, in his voice: to (the people it "
-    "goes to, at least one, usually the sender), cc (a list, may be empty), subject (Re: the email's subject), body "
+    f"{_OWNER_FIRST} would send to that email, complete and ready to send as written, in his voice. A reply goes to "
+    f"everyone on the email unless {_OWNER_FIRST}'s own words ask for fewer people: to (the sender, at least one), "
+    f"cc (everyone else the email was sent or copied to, never {_OWNER_FIRST}'s own addresses; empty when there is "
+    "no one else), subject (Re: the email's subject), body "
     "(the whole email from greeting to sign-off). When the right response is a short acknowledgement, that is the "
     "response. A part that needs his own words or a fact you do not have is ONE blank in square brackets naming what "
     "is needed, e.g. [the start date you can offer]; nothing else may read as a placeholder (no TODO, no <...>, no "
@@ -304,6 +306,102 @@ def from_message(msg: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return out if out["to"] and out["body"].strip() else None
 
 
+# -- reply all: the default of the first draft --------------------------------------------------------------------
+#
+# The owner, 2026-12-21: "default should be reply all." A reply to an email goes to everyone on it: the sender in To,
+# everyone else the email was sent or copied to in Cc, never his own addresses. Code completes the response the first
+# time it is made (a new offer's response as its original is attached, suggestions.with_attachments; an older offer's
+# first response, suggestions.ensure_response; the response a prepared reply starts from, prepare.prepare and
+# readycard.draft_card_for_item; the direct draft of a draft card, readycard.draft_card_after). Once his own words
+# change it (Edit, a redraft) nothing is added back: reply all is the default of the first draft only. The people
+# added are on the response itself, so the card shows exactly who gets the email.
+
+def _his(mine: Any, also: Any = ()) -> set:
+    out = {str(a).strip().lower() for a in (mine or ()) if "@" in str(a or "")}
+    for a in also or ():
+        for _n, addr in _addrs_of(a):
+            out.add(addr)
+    return out
+
+
+def _addrs_of(value: Any) -> List[tuple]:
+    """(name, address lowercased) of each person in a value: "Name <address>", an address, [name, address] pairs."""
+    from . import emailcard
+    return [(" ".join(str(n or "").split()), str(a or "").strip().lower())
+            for n, a in emailcard._person(value if isinstance(value, list) else [value]) if "@" in str(a or "")]
+
+
+def everyone_on(original: Any) -> List[List[str]]:
+    """Everyone the original email was from, to or copied to, as [name, address] (each address once), from the
+    original read by code (originals.read: its "email") or the email itself; [] when it was not read."""
+    if not isinstance(original, dict) or original.get("missing"):
+        return []
+    msg = original.get("email") if isinstance(original.get("email"), dict) else original
+    from . import emailcard
+    out: List[List[str]] = []
+    seen = set()
+    for key in ("from", "to", "cc"):
+        for name, addr in emailcard._person(msg.get(key) or []):
+            a = str(addr or "").strip()
+            if "@" in a and a.lower() not in seen:
+                seen.add(a.lower())
+                out.append([" ".join(str(name or "").split()), a])
+    return out
+
+
+def reply_all(resp: Any, original: Any, mine: Any, *, also: Any = ()) -> Any:
+    """The response completed to reply all: every person the original email was from, to or copied to who is not
+    already on its To or Cc (by address, or by name when the response names them without one) and is not one of his
+    own addresses (`mine`: originals.owner_addresses; `also`: the account the reply goes out from) is added to its
+    Cc. The response unchanged when it does not hold, the original was not read, or his own addresses are not known
+    (nobody is added who might be him)."""
+    if not valid(resp):
+        return resp
+    people = everyone_on(original)
+    if not _his(mine) or not people:
+        return resp
+    his = _his(mine, also)
+    resp = clean(resp)
+    have_addrs = {a for v in resp["to"] + resp["cc"] for _n, a in _addrs_of(v)}
+    have_names = {" ".join(v.split()).casefold() for v in resp["to"] + resp["cc"] if "@" not in v}
+    from . import emailcard
+    added = [emailcard.people([[name, addr]]) for name, addr in people
+             if addr.lower() not in his and addr.lower() not in have_addrs and
+             not (name and name.casefold() in have_names)]
+    if not added:
+        return resp
+    logger.info("[response] reply all: %d more on its Cc", len(added))
+    return clean({**resp, "cc": resp["cc"] + added})
+
+
+def first_draft(resp: Any, original: Any, *, store: Any = None, item: Optional[Dict[str, Any]] = None,
+                also: Any = None) -> Any:
+    """reply_all for the first draft of a response, with his own addresses as the code already knows them
+    (originals.owner_addresses), the account the email arrived on (prepare.account_for), the mailbox the reply goes
+    out from when the caller knows it (`also`) and the assistant's own mailbox, none of whom is ever added."""
+    if not valid(resp):
+        return resp
+    from . import originals
+    try:
+        mine = originals.owner_addresses(store)
+    except Exception:  # noqa: BLE001 - not known: nobody is added
+        mine = set()
+    from . import emailcard
+    also = [emailcard.people([p]) for p in emailcard._person(also)] if also else []
+    if isinstance(item, dict) and item:
+        try:
+            from . import prepare
+            also.append(str(prepare.account_for(item)[1] or ""))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from inkbox_claude.instance import ASSISTANT_EMAIL
+        also.append(str(ASSISTANT_EMAIL or ""))
+    except Exception:  # noqa: BLE001
+        pass
+    return reply_all(resp, original, mine, also=[a for a in also if "@" in a])
+
+
 def stored(prepared: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The response kept on a prepared request (its item), when it holds."""
     got = ((prepared or {}).get("item") or {}).get(ITEM_KEY)
@@ -323,7 +421,8 @@ def prompt_line(item: Dict[str, Any]) -> str:
         return ""
     return ("\nThe item's suggested_response is the response drafted so far, from the email alone. Start from it: "
             "read what it needs (the thread, the records the task names), then make it right and complete. Keep "
-            "any one blank in square brackets that still needs his words.")
+            "any one blank in square brackets that still needs his words. Keep its to and cc (everyone on the "
+            "email) unless his words ask for fewer people.")
 
 
 # -- the one direct draft --------------------------------------------------------------------------------------
@@ -340,7 +439,8 @@ DIRECT_SYSTEM = (
     + " Answer what can be answered from the email; a fact you do not have, or a choice that is his, is ONE blank "
     "in square brackets naming what is needed (e.g. [the start date you can offer]). When the email asks for work, "
     "say what he would say back now (that he will look into it), never that it is done, under way or waiting on an "
-    "approval. Answer with JSON only: "
+    "approval. The reply goes to everyone on the email: the sender in to, everyone else it was sent or copied to in "
+    "cc, never his own addresses; fewer people only when his change asks for fewer. Answer with JSON only: "
     "{{\"response\": {{\"to\": [\"Name <address>\"], \"cc\": [], \"subject\": \"Re: ...\", \"body\": \"...\"}}}}. "
     "The body is the reply itself, complete, from greeting to sign-off.")
 

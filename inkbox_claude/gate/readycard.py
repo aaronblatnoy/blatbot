@@ -1672,9 +1672,10 @@ async def draft_card_after(manager: Any, req: Any, why: str, *, response: Option
     else:
         logger.info("[arrive] %s: prepared first, with no held write: %s", str(mark.get("ref") or f"#{fresh.id}"),
                     ownertext.one_line(why, 200))
+    so_far = None
     if resp is None:
         checked = False
-        resp = replydraft.stored(p) or held_reply(p)
+        resp = so_far = replydraft.stored(p) or held_reply(p)
         if resp is not None and replydraft.work_asked(p) and replydraft.promises_work(resp):
             # The draft card carries no write for the work: its reply must not promise it (gate/replydraft.py).
             logger.info("[ready] #%s the reply drafted so far promised the work; drafted again", fresh.id)
@@ -1683,6 +1684,9 @@ async def draft_card_after(manager: Any, req: Any, why: str, *, response: Option
         resp = await replydraft.drafted(replydraft.email_of_original(original_of(fresh), _item_facts(fresh)),
                                         ask=_ask_model(), where=str(mark.get("ref") or f"#{fresh.id}"),
                                         work_asked=replydraft.work_asked(p))
+        if so_far is None:
+            # The first draft of its reply: completed to reply all from the original (gate/replydraft.py reply_all).
+            resp = replydraft.first_draft(resp, original_of(fresh), store=manager.store, item=p.get("item") or {})
     if resp is None:
         await _not_drafted(manager, fresh, why)
         return None
@@ -1835,6 +1839,8 @@ async def draft_card_for_item(manager: Any, source: str, d: Dict[str, Any], *, w
     except Exception as exc:  # noqa: BLE001 - read() never raises; the last guard
         att = originals.missing("item", f"the read failed ({type(exc).__name__})")
     original = (originals.stored([att], originals.ref_folder(str(item.get("key") or ""))) or [att])[0]
+    # Its first draft: completed to reply all from the original just read (gate/replydraft.py reply_all).
+    item[replydraft.ITEM_KEY] = replydraft.first_draft(item[replydraft.ITEM_KEY], att, store=manager.store, item=item)
     rows = suggestions._rows(manager.store, "SELECT id FROM tasks WHERE title=? ORDER BY id LIMIT 1",
                              ("Prepared actions",))
     task_id = rows[0]["id"] if rows else manager.store.create_task("Prepared actions", [])["id"]
