@@ -212,7 +212,7 @@ def test_a_read_off_the_loop_carries_exactly_what_it_did_on_it(tmp_path, monkeyp
     before; and a body the loop built is still cleaned (off the loop) on its way out."""
     monkeypatch.setattr(access, "is_tailnet_peer", lambda r: True)
     data = {"title": "Café plan — draft", "rows": [{"n": 1, "text": "token sk-test-0000000000000000000000 here",
-                                                    "path": "/home/someone/projects/demo/notes.md"}],
+                                                    "path": "/srv/demo/projects/notes.md"}],
             "count": 3, "none": None, "ok": True, "x": 1.5}
 
     async def old(request):
