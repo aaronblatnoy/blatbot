@@ -192,14 +192,17 @@ def test_a_slow_read_does_not_hold_up_a_fast_one_or_the_loop(tmp_path, monkeypat
             start = time.perf_counter()
             slow = asyncio.create_task(timed("/console/api/roles/summary"))
             await asyncio.sleep(0.05)   # the slow read is under way first
-            fast = await timed("/console/api/tasks")
+            await timed("/console/api/tasks")
+            # Measured from the moment both were under way: the test's client shares the server's loop, so a loop
+            # held by the slow read would hold the fast one's clock too.
+            fast_done = time.perf_counter() - start
             slow_took = await slow
             tick.cancel()
-            return fast, slow_took, time.perf_counter() - start, max(gaps)
+            return fast_done, slow_took, time.perf_counter() - start, max(gaps)
 
-    fast, slow_took, total, worst_gap = asyncio.run(go())
+    fast_done, slow_took, total, worst_gap = asyncio.run(go())
     assert slow_took >= slow_s
-    assert fast < 0.5, f"the fast read waited {fast:.2f}s behind the slow one"
+    assert fast_done < 0.6, f"the fast read answered {fast_done:.2f}s after the slow one began"
     assert worst_gap < 0.5, f"the event loop stood still for {worst_gap:.2f}s"
     assert total < slow_s + 1.0
 
