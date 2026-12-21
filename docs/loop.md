@@ -110,6 +110,10 @@ it out once (a press id already carried out is kept in the `GOAL_PRESSES` settin
 through the heartbeat's own starts (`goalbeat.beat`, `goalbeat.start_run`,
 `goalwork.start_event`), whose runs enter the inbox again as the goal's own events.
 With the inbox off the press is carried out at once, as a goal's answer is.
+A message typed in a goal's message box is the owner's console message
+(`consolechat.submit` with `goal`): the same `post_owner_message` intake, with the
+goal's own conversation task as `console_task` and `console_goal` in its meta, which
+`convrecord.build` turns into the goal's section of the record.
 `gate/manager.py::GateSessionManager.handle_feed_event` decides feed work.
 These consume durable events, but remain separate decisions from the owner
 message step. Group and other-person judgments remain outside this migration's
