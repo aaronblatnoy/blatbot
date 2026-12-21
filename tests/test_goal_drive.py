@@ -395,3 +395,17 @@ def test_a_done_step_opens_to_what_its_run_made(manager, inbox):
     made = s2['run']['made']
     assert len(made) == 1 and made[0]['kind'] == 'merged' and made[0]['link'].endswith('/pull/12')
     assert '#' not in made[0]['name'] and '#' not in made[0]['title']
+
+
+def test_the_card_reads_what_a_running_step_is_doing_and_the_write_it_holds(manager, inbox):
+    g = flat(manager)
+    press(manager, g, 's2', 'Book the spring hall')
+    carry(manager, inbox)
+    req = runs_of(manager, g)[0]
+    manager.store.set_state(req.id, 'running', status={**req.status, 'tool_calls': ['mcp__example-calendar__list_events']})
+    drive = goals.console_view(manager.store)['goals'][0]['drive']
+    assert drive['running'] is True and drive['doing']['step'] == 'Book the spring hall' and drive['held'] is None
+    assert '#' not in drive['doing']['now']
+    manager.store.set_state(req.id, 'pending', status=req.status)
+    drive = goals.console_view(manager.store)['goals'][0]['drive']
+    assert drive['doing'] is None and drive['held'] == {'request_id': req.id, 'step': 'Book the spring hall'}
