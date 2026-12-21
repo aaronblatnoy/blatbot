@@ -54,7 +54,8 @@ def _proofs(store: Any, limit: int) -> List[Dict[str, Any]]:
             withheld = "[withheld]" in (title, said)
             out.append({"key": f"proof-{item.get('id')}-{n}", "what": "Proof", "verdict": verdict, "at": at,
                         "title": "" if withheld else title, "said": "" if withheld else said,
-                        "withheld": withheld, "surface": "Telegram"})
+                        "withheld": withheld,
+                        "surface": "Console" if review.get("via") == "console" else "Telegram"})
     out.sort(key=lambda r: -r["at"])
     return out[:limit]
 

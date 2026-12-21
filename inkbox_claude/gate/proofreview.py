@@ -838,13 +838,14 @@ def _find(store: Any, followup_id: int) -> Optional[Tuple[str, Dict[str, Any], D
 
 async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
                  reply_to: Optional[str] = None, tap: Optional[Dict[str, Any]] = None,
-                 who: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+                 who: Optional[Dict[str, Any]] = None, via: str = "") -> Optional[Dict[str, Any]]:
     """One review (one tap, or his words after one) onto the follow-up queue, due at once, and released from
     there into the event inbox. With the follow-up queue off it is decided here at once. Returns the review.
 
     The review carries one payload from here on (payload_of): every later stage passes it on and only adds to it.
     `reply_to` is the message he answered: the photo for a tap, the photo or the question for his words ("" when
-    his words were not a reply)."""
+    his words were not a reply). `via` names where he pressed when it was not Telegram (CONSOLE): kept on the
+    review and on its tap record, so the ledger and the session both see it."""
     store = manager.store
     item = _load(store, token)
     if item is None:
@@ -852,6 +853,9 @@ async def _enter(manager: Any, token: str, verdict: str, words: str = "", *,
     reviews = item.setdefault("reviews", [])
     review = {"n": len(reviews) + 1, "verdict": verdict, "words": words, "at": time.time(), "state": "queued",
               "reply_to": str(item.get("message_id") or "") if reply_to is None else str(reply_to or "")}
+    if via:
+        review["via"] = via
+        tap = dict(tap or {"proof": token, "button": verdict, "at": review["at"]}, via=via)
     if tap:
         review["tap"] = dict(tap)          # which proof, which button, when: it travels with his words
     if who:
@@ -1259,9 +1263,9 @@ async def _do_tick(manager: Any, token: str, n: int) -> Dict[str, Any]:
             done.set()
 
 
-async def _approve(manager: Any, token: str) -> Dict[str, Any]:
+async def _approve(manager: Any, token: str, via: str = "") -> Dict[str, Any]:
     """His Approve: onto the follow-up queue and into the event inbox. A box is ticked when the inbox reaches it
-    (waited for here, so the tap can say how it went). Returns the item as it ends."""
+    (waited for here, so the tap can say how it went). Returns the item as it ends. `via`: see _enter."""
     store = manager.store
     async with _lock(token):
         item = _load(store, token) or {}
@@ -1280,7 +1284,7 @@ async def _approve(manager: Any, token: str) -> Dict[str, Any]:
             _settled[token] = asyncio.Event()
             await _show(manager, token, item)
     try:
-        await _enter(manager, token, "approve")
+        await _enter(manager, token, "approve", via=via)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[proofreview] the Approve did not enter the inbox: %s", type(exc).__name__)
         _inflight.discard(token)
@@ -1342,13 +1346,16 @@ async def _ask(manager: Any, token: str, item: Dict[str, Any], kind: str) -> Non
     _save(store, token, item)
 
 
-async def _disapprove(manager: Any, token: str, item: Dict[str, Any]) -> None:
+async def _disapprove(manager: Any, token: str, item: Dict[str, Any], *, ask: bool = True) -> None:
+    """His Disapprove: settled, the buttons show it, then the one question for his words. With `ask` False his words
+    came with the press (the console) and are kept by the caller (keep_comment), so nothing is asked."""
     store = manager.store
     item.update(status="disapproved", disapproved_at=time.time())
     _record(item, "disapprove")
     _save(store, token, item)
     await _show(manager, token, item)
-    await _ask(manager, token, item, "disapprove")
+    if ask:
+        await _ask(manager, token, item, "disapprove")
 
 
 def _other_button(store: Any, token: str, action: str) -> None:
@@ -1361,6 +1368,40 @@ def _other_button(store: Any, token: str, action: str) -> None:
         if action != own and not asking.get("other_tap_at"):
             asking["other_tap_at"] = time.time()
             _save(store, token, item)
+
+
+def _stands(item: Dict[str, Any], token: str, action: str, *, held: bool = False) -> Optional[Tuple[str, str]]:
+    """Where a proof already stands for his Approve or Disapprove (`action` "a" or "d"), wherever he pressed it (a
+    Telegram tap, the console): (result, the plain words he is told), or None when the press goes ahead. The one
+    place these guards live, so both surfaces say exactly the same thing. `held`: the caller holds the proof's lock,
+    so the lock being taken is not a tick in progress."""
+    status = item.get("status")
+    if commented(item):
+        return "commented", COMMENTED_TAP
+    said = chosen(item, "approve" if status == "approved" else "disapprove")
+    if status == "approved":
+        return "already", ((f"Already {said[:1].lower()}{said[1:]}. Nothing changed." if said else
+                            "Already approved. Nothing changed.") if action == "a" else
+                           (f"Already {said[:1].lower()}{said[1:]}; it stays that way." if said else
+                            "Already approved; it stays approved."))
+    if status == "ticked":
+        return "already", ("Already ticked. Nothing changed." if action == "a" else "Already ticked; it stays ticked.")
+    if status == "ticking" or (not held and _lock(token).locked()) or token in _inflight:
+        return "busy", f"Ticking {item.get('box')}."
+    if status == "disapproved":
+        return "already", (f"Already {said[:1].lower()}{said[1:]}." if said
+                           else "Already disapproved. Nothing was ticked.")
+    return None
+
+
+def _repair_cut_tick(store: Any, token: str, item: Dict[str, Any], *, record: bool = True) -> Dict[str, Any]:
+    """A tick that was cut off (a restart while it ran) may or may not have gone in: it reads as failed, unconfirmed."""
+    if item.get("status") == "ticking" and not _lock(token).locked() and token not in _inflight:
+        item.update(status="failed", result="unconfirmed")
+        if record:
+            _record(item, "interrupted")
+            _save(store, token, item)
+    return item
 
 
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
@@ -1425,29 +1466,13 @@ async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
         _record(item, "comment asked")
         await _ask(manager, token, item, "comment")
         return {"result": "comment"}
-    if action in ("a", "d") and commented(item):
-        await say(COMMENTED_TAP)
-        await _show(manager, token, item)              # an old copy's buttons: the screen matches the item again
-        return {"result": "commented"}
-    said = chosen(item, "approve" if status == "approved" else "disapprove")
-    if status == "approved":
-        await say((f"Already {said[:1].lower()}{said[1:]}. Nothing changed." if said else
-                   "Already approved. Nothing changed.") if action == "a" else
-                  (f"Already {said[:1].lower()}{said[1:]}; it stays that way." if said else
-                   "Already approved; it stays approved."))
-        await _show(manager, token, item)
-        return {"result": "already"}
-    if status == "ticked":
-        await say("Already ticked. Nothing changed." if action == "a" else "Already ticked; it stays ticked.")
-        await _show(manager, token, item)
-        return {"result": "already"}
-    if status == "ticking" or _lock(token).locked() or token in _inflight:
-        await say(f"Ticking {item.get('box')}.")
-        return {"result": "busy"}
-    if status == "disapproved":
-        await say(f"Already {said[:1].lower()}{said[1:]}." if said else "Already disapproved. Nothing was ticked.")
-        await _show(manager, token, item)
-        return {"result": "already"}
+    settled = _stands(item, token, action)
+    if settled is not None:
+        result, line = settled
+        await say(line)
+        if result != "busy":
+            await _show(manager, token, item)          # an old copy's buttons: the screen matches the item again
+        return {"result": result}
     if action == "d":
         await say(status_line(dict(item, status="disapproved")))
         await _disapprove(manager, token, item)
@@ -1619,9 +1644,10 @@ def kept_line(store: Any, token: str, kind: str = "comment") -> str:
     return line
 
 
-async def keep_comment(manager: Any, token: str, words: str, kind: str = "comment", *, reply_to: str = "") -> str:
+async def keep_comment(manager: Any, token: str, words: str, kind: str = "comment", *, reply_to: str = "",
+                       via: str = "") -> str:
     """His words kept with the proof and sent on as a review (the follow-up queue into the event inbox). Returns
-    the line that says what happened to them."""
+    the line that says what happened to them. `via`: where he wrote them when it was not Telegram (see _enter)."""
     store = manager.store
     item = _load(store, token)
     if item is None:
@@ -1629,7 +1655,8 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
     asking = _asking(item)
     tap_record = dict((asking or {}).get("tap") or {}) if isinstance(asking, dict) else {}
     item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind,
-                                            **({"tap": tap_record} if tap_record else {})})
+                                            **({"tap": tap_record} if tap_record else {}),
+                                            **({"via": via} if via else {})})
     item["asking"] = False if asking else item.get("asking")
     _record(item, "comment")
     mark = kind == "comment" and item.get("status") in ("open", "failed")
@@ -1638,7 +1665,7 @@ async def keep_comment(manager: Any, token: str, words: str, kind: str = "commen
     _save(store, token, item)
     _to_outbox(store, item)
     logger.info("[proofreview] his words on a proof were kept (%s)", kind)
-    await _enter(manager, token, kind, words, reply_to=reply_to, tap=tap_record)
+    await _enter(manager, token, kind, words, reply_to=reply_to, tap=tap_record, via=via)
     if mark:
         await _show_commented(manager, token)
     line = kept_line(store, token, kind)
@@ -2718,3 +2745,164 @@ async def _lapse_multi(manager: Any, item: Dict[str, Any]) -> int:
             await _enter(manager, token, "disapprove", "", tap=dict(a.get("tap") or {}), who=who)
             n += 1
     return n
+
+
+# --- his review from the console --------------------------------------------------------------------------------
+#
+# The owner, 2026-12-20: "i should be able to approve from blatbot console", "if i approve on telegram the console
+# should be updated. if i approve on console, telegram buttons should be updated", "or disapprove or comment or
+# whatever", "it all needs to be logged here." A press in the console is the same press as a tap on Telegram: the same
+# guards (_stands), the same functions (_approve, _disapprove, keep_comment), so the review is recorded once, goes
+# through the follow-up queue into the event inbox exactly as a tap's does, and _show edits the Telegram message so its
+# buttons show the outcome. The one difference is that the console sends his words with Disapprove or Comment, so
+# nothing is asked: the words are kept at once. Each review made here carries via="console" (_enter).
+
+CONSOLE = "console"
+WORDS_MAX = 4000
+
+
+def open_for_review(item: Dict[str, Any]) -> bool:
+    """Whether a proof is still waiting on his Approve, Disapprove or Comment: sent, not settled, not ticking, and not
+    commented on (a comment waits for a new proof, not for him)."""
+    return (isinstance(item, dict) and bool(item.get("message_id")) and item.get("status") in ("open", "failed")
+            and not commented(item))
+
+
+def open_items(store: Any) -> List[Dict[str, Any]]:
+    """Every proof still waiting on him, newest first, each with its id. A proof a later one answers (`fixes`) is not
+    waiting: the newer proof is."""
+    every = items(store)
+    answered = {str(i.get("fixes")) for i in every if i.get("fixes")}
+    return [i for i in every if i["id"] not in answered and open_for_review(i)]
+
+
+def console_buttons(item: Dict[str, Any]) -> Dict[str, str]:
+    """The three presses as the proof's own buttons name them: {"approve", "disapprove", "comment"}. A proof whose
+    tick failed reads Try again, as on Telegram."""
+    yes, no = labels(item)
+    return {"approve": "Try again" if item.get("status") == "failed" else yes, "disapprove": no, "comment": "Comment"}
+
+
+def _owner_posting(item: Dict[str, Any]) -> Dict[str, Any]:
+    return next((p for p in postings(item) if p.get("owner_chat")), postings(item)[0])
+
+
+def _owner_who(manager: Any, p: Dict[str, Any]) -> Dict[str, Any]:
+    owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
+    who = _who(manager, {"from_id": owner}, p) if owner else {
+        "tg_id": "", "is_bot": False, "chat": str(p.get("chat") or ""), "chat_name": _chat_name(p),
+        "posting": int(p.get("n") or 0), "owner": True, "name": instance.OWNER_FIRST, "role": "owner"}
+    who["allowed_to_approve"] = True
+    return who
+
+
+async def console_review(manager: Any, token: str, verdict: str, words: str = "") -> Dict[str, Any]:
+    """His Approve, Disapprove or Comment pressed in the console. Disapprove and Comment carry his words. Returns
+    {"ok", "result", "line", "status"}: `line` is what a tap on Telegram would have told him."""
+    store = manager.store
+    words = " ".join(str(words or "").split())
+    if verdict not in VERDICTS:
+        raise ValueError("verdict must be approve, disapprove or comment")
+    if verdict != "approve" and not words:
+        raise ValueError(f"{verdict} needs his words")
+    item = _load(store, token)
+    if item is None or not item.get("message_id") or item.get("status") in ("sending", "unsent"):
+        return {"ok": False, "result": "unknown", "line": "This is no longer available.", "status": ""}
+    if is_multi(item):
+        return await _console_multi(manager, token, verdict, words)
+    item = _repair_cut_tick(store, token, item)
+    if verdict == "comment":
+        # His words answer the question waiting on this proof, if one is (as a reply on Telegram would).
+        kind = (_asking(item) or {}).get("kind") or "comment"
+        line = await keep_comment(manager, token, words, kind, via=CONSOLE)
+        return _console_out(store, token, True, "comment" if kind == "comment" else "disapproved", line)
+    action = "a" if verdict == "approve" else "d"
+    _other_button(store, token, action)
+    settled = _stands(_load(store, token) or item, token, action)
+    if settled is not None:
+        if settled[0] != "busy":
+            await _show(manager, token, _load(store, token) or item)  # the screen matches the item again
+        return _console_out(store, token, False, *settled)
+    if verdict == "disapprove":
+        async with _lock(token):
+            item = _load(store, token) or item
+            settled = _stands(item, token, action, held=True)
+            if settled is None:
+                await _disapprove(manager, token, item, ask=False)
+        if settled is not None:
+            return _console_out(store, token, False, *settled)
+        line = await keep_comment(manager, token, words, "disapprove", via=CONSOLE)
+        return _console_out(store, token, True, "disapproved", line)
+    early = not has_target(item)
+    work = asyncio.create_task(_approve(manager, token, via=CONSOLE), name="proof-tick")
+    _tasks.add(work)
+    work.add_done_callback(_tasks.discard)
+    done, _ = await asyncio.wait({work}, timeout=TAP_WAIT_S)
+    if not done:
+        return _console_out(store, token, True, "ticking", f"Ticking {item.get('box')}.")
+    end = work.result()
+    result = end.get("status") if end.get("status") in ("ticked", "approved") else "failed"
+    line = status_line(dict(item, status="approved")) if early and result == "approved" else _answer(end)
+    return _console_out(store, token, result != "failed", result, line)
+
+
+def _console_out(store: Any, token: str, ok: bool, result: str, line: str) -> Dict[str, Any]:
+    return {"ok": bool(ok), "result": result, "line": line, "status": str((_load(store, token) or {}).get("status") or "")}
+
+
+async def _console_multi(manager: Any, token: str, verdict: str, words: str) -> Dict[str, Any]:
+    """The same for a proof posted in several chats (_tap_multi, posting_comment): he acts as the owner in his own chat,
+    and every posting's card shows what he did."""
+    store = manager.store
+    item = _load(store, token) or {}
+    p = _owner_posting(item)
+    who = _owner_who(manager, p)
+    now = time.time()
+    tap_record = {"proof": token, "button": verdict, "at": now, "chat": who.get("chat"),
+                  "chat_name": who.get("chat_name"), "message_id": str(p.get("message_id") or ""),
+                  "tg_id": who.get("tg_id"), "person_id": "", "name": who.get("name"), "via": CONSOLE}
+    if verdict in ("approve", "disapprove"):
+        async with _lock(token):
+            item = _load(store, token) or {}
+            if item.get("status") in ("approved", "disapproved"):
+                return _console_out(store, token, False, "already", _closed_line(item))
+            if commented(item):
+                return _console_out(store, token, False, "commented", COMMENTED_TAP)
+            item.update(status="approved" if verdict == "approve" else "disapproved",
+                        closed_by=reviewer_record(who), closed_at=now,
+                        **({"approved_at": now} if verdict == "approve" else {"disapproved_at": now}))
+            _record(item, verdict, by=who.get("name"), chat=who.get("chat_name"), via=CONSOLE)
+            _save(store, token, item)
+        logger.info("[proofreview] %s on a proof in several chats, from the console", verdict)
+        await _notice(manager, token, verdict, who, closed=True)
+        _to_outbox(store, _load(store, token) or item)
+        if verdict == "approve":
+            await _enter(manager, token, "approve", tap=tap_record, who=who, reply_to=str(p.get("message_id") or ""),
+                         via=CONSOLE)
+            return _console_out(store, token, True, "approved",
+                                f"{chosen(item, 'approve') or 'Approved'}.")
+    return await _console_multi_words(manager, token, verdict, words, who, tap_record)
+
+
+async def _console_multi_words(manager: Any, token: str, kind: str, words: str, who: Dict[str, Any],
+                               tap_record: Dict[str, Any]) -> Dict[str, Any]:
+    """His words with Disapprove or Comment on a proof in several chats, kept the way posting_comment keeps them."""
+    store = manager.store
+    item = _load(store, token) or {}
+    item.get("askings", {}).pop(f"{who.get('chat')}:{who.get('tg_id')}", None)   # a question on Telegram is answered
+    item.setdefault("comments", []).append({"at": time.time(), "text": words, "kind": kind, "via": CONSOLE,
+                                            "by": {k: who.get(k) for k in ("name", "role", "owner", "chat_name")},
+                                            "tap": dict(tap_record)})
+    _record(item, "comment", by=who.get("name"), chat=who.get("chat_name"), via=CONSOLE)
+    if kind == "comment" and item.get("status") in ("open", "failed"):
+        item["commented_at"] = time.time()
+    _save(store, token, item)
+    _to_outbox(store, item)
+    if kind == "comment":
+        await _notice(manager, token, "comment", who, closed=(item.get("status") in ("approved", "disapproved")))
+    await _enter(manager, token, kind, words, tap=tap_record, who=who, via=CONSOLE)
+    line = kept_line(store, token, kind)
+    if not line:
+        from . import reviewsend
+        reviewsend.arm(manager, token)
+    return _console_out(store, token, True, "disapproved" if kind == "disapprove" else "comment", line)

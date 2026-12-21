@@ -566,6 +566,7 @@ it is not a claim that a background maintenance task is a user-message decision.
 | `inkbox_claude/gate/proofreview.py::_start` | `manager.execute` | 1 | Outside / review |
 | `inkbox_claude/gate/proofreview.py::run_review` | `.sessionloop.run_owed` | 1 | Outside / review |
 | `inkbox_claude/gate/proofreview.py::tap` | `asyncio.create_task` | 1 | Outside / review |
+| `inkbox_claude/gate/proofreview.py::console_review` | `asyncio.create_task` | 1 | Outside / review |
 | `inkbox_claude/gate/replay/rewind.py::Db.q` | `self.conn.execute` | 1 | Outside / review |
 | `inkbox_claude/gate/replay/rewind.py::Db.x` | `self.conn.execute` | 1 | Outside / review |
 | `inkbox_claude/gate/replay/runner.py::new_case` | `conn.execute` | 2 | Outside / review |
