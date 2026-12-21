@@ -1946,9 +1946,13 @@ async def with_attachments(manager: Any, item: Dict[str, Any]) -> None:
     d = item.get("draft") if isinstance(item.get("draft"), dict) else {}
     mail = None
     if replydraft.valid(item.get("response")) and replydraft.suggests_reply(item):
-        # The offer's response is its draft reply (gate/replydraft.py), laid out from its own To, Cc and Subject.
-        resp = replydraft.clean(item["response"])
+        # The offer's response is its draft reply (gate/replydraft.py), laid out from its own To, Cc and Subject: its
+        # first draft, so completed to reply all from the original just read (replydraft.first_draft).
         to = (orig.get("email") or {}).get("to") if isinstance(orig.get("email"), dict) else None
+        frm = to if isinstance(to, list) and len(to) == 1 else None     # the mailbox it goes out from: never on Cc
+        resp = replydraft.first_draft(replydraft.clean(item["response"]), orig,
+                                      store=getattr(manager, "store", None), item=it, also=frm)
+        item["response"] = resp
         mail = replydraft.as_message(resp, frm=to if isinstance(to, list) and len(to) == 1 else None)
         sender = (orig.get("email") or {}).get("from") if isinstance(orig.get("email"), dict) else None
         if sender and mail["to"] and all(not a for _, a in mail["to"]) and \
@@ -2309,8 +2313,12 @@ async def ensure_response(manager: Any, sid: int) -> bool:
         store.set_state(int(sid), "failed", status={"suggestion_id": int(sid), "error": "no reply could be drafted"})
         await not_drafted(manager, {**offer, "from_items": status.get("from_items") or []})
         return False
-    offer["response"] = got
+    froms = [f.get("item") for f in status.get("from_items") or [] if isinstance(f, dict) and isinstance(
+        f.get("item"), dict)]
     to = (orig or {}).get("email", {}).get("to") if isinstance((orig or {}).get("email"), dict) else None
+    got = replydraft.first_draft(got, orig, store=store, item=froms[0] if froms else None,     # its first draft
+                                 also=to if isinstance(to, list) and len(to) == 1 else None)
+    offer["response"] = got
     from . import originals
     mail = replydraft.as_message(got, frm=to if isinstance(to, list) and len(to) == 1 else None)
     draft = originals.draft(got["body"], name=cardspec.DRAFT, email=mail)
