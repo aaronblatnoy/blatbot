@@ -1741,6 +1741,7 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
     label = _chat_labeler(store)
     rows = store.console_inbox(limit)
     lanes: Dict[str, Dict[str, Any]] = {}
+    shown: List[Dict[str, Any]] = []        # every event with its record, for its subject and outcome (inboxfacts)
     for r in rows:
         lane = str(r.get("lane") or r.get("chat_id") or "")
         entry = lanes.setdefault(lane, {"lane": lane, "label": label(lane) or label(str(r.get("chat_id") or "")) or "Someone",
@@ -1769,6 +1770,10 @@ def inbox_view(store: Store, limit: int = 200) -> Dict[str, Any]:
             **({"pictures": list(meta["proof"]["pictures"])} if kind == "proof"
                and isinstance(meta["proof"].get("pictures"), list) else {}),
         })
+        shown.append({"row": r, "meta": meta, "kind": kind, "event": entry["events"][-1]})
+    # A short subject naming what each event belongs to, and what became of it (console/inboxfacts.py).
+    from . import inboxfacts
+    inboxfacts.fill(store, shown)
     _mark_held(store, lanes)
     ordered = sorted(lanes.values(), key=lambda e: (-(e["counts"]["pending"] + e["counts"]["running"]), -e["last_at"]))
     return {"counts": store.inbox_counts(), "lanes": ordered}

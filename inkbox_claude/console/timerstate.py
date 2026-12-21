@@ -10,18 +10,21 @@ shows its label and nothing else.
 The one state that waits on the owner is a fired follow-up whose run stopped for his yes: its row carries the
 run's request id so the page can offer the answer there.
 
-on_change() turns the store's change notices for schedules, follow-ups and requests (Store.notify_change, kinds
-"schedule", "followup" and "request") into the console's event stream ("schedules.changed", "followups.changed",
-"request.state_changed"), so a schedule approved in Telegram, a timer that fires, or a run that starts, stops for
-his yes or ends reads right on an open page with no reload. Before this, "request.state_changed" was told only
+on_change() turns the store's change notices for schedules, follow-ups, requests and inbox events
+(Store.notify_change, kinds "schedule", "followup", "request" and "inbox") into the console's event stream
+("schedules.changed", "followups.changed", "request.state_changed", "inbox.changed"), so a schedule approved in
+Telegram, a timer that fires, or a run that starts, stops for his yes or ends reads right on an open page with no
+reload. Before this, "request.state_changed" was told only
 when he answered in the console or on a card, so a run that finished left every page showing it running.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from . import events
 
@@ -91,10 +94,60 @@ def followup_message(note: str) -> str:
 
 EVENTS = {"schedule": "schedules.changed", "followup": "followups.changed", "request": "request.state_changed"}
 
+# An inbox event that arrived or changed state (Store.insert_inbox_event, claim, finish, requeue, recovery, a message
+# joining a running request): "inbox.changed", so the Event inbox page re-reads with no timer. An event is told up to
+# three times in a second (arrived, taken, finished) and a feed or a restart brings many at once, so the hints of a
+# short burst are told as one, naming the events that moved ({"ids": [...]}; 0 for "several, re-read them all").
+INBOX_EVENT = "inbox.changed"
+INBOX_COALESCE_S = 0.3
+_inbox_lock = threading.Lock()
+_inbox_ids: Set[int] = set()
+_inbox_armed = False
+_inbox_armed_at = 0.0
+
+
+def _inbox_flush() -> None:
+    global _inbox_armed
+    with _inbox_lock:
+        ids = sorted(_inbox_ids)
+        _inbox_ids.clear()
+        _inbox_armed = False
+    events.publish(INBOX_EVENT, {"ids": ids[-50:]})
+
+
+def inbox_changed(event_id: int) -> None:
+    """Tell the console an inbox event moved, folded with the others of the next INBOX_COALESCE_S seconds.
+    From the loop's thread or a worker thread; with no stream ever opened there is no one to tell."""
+    global _inbox_armed, _inbox_armed_at
+    try:
+        loop = asyncio.get_running_loop()
+        here = True
+    except RuntimeError:
+        loop, here = events._LOOP, False
+    if loop is None or loop.is_closed() or not loop.is_running():
+        return
+    with _inbox_lock:
+        _inbox_ids.add(int(event_id))
+        # Armed and not yet told: the hint already on its way carries this one too. One armed on a loop that has
+        # since stopped never fires; after a few windows it is armed again.
+        if _inbox_armed and time.monotonic() - _inbox_armed_at < INBOX_COALESCE_S * 10:
+            return
+        _inbox_armed, _inbox_armed_at = True, time.monotonic()
+    if here:
+        loop.call_later(INBOX_COALESCE_S, _inbox_flush)
+    else:
+        loop.call_soon_threadsafe(loop.call_later, INBOX_COALESCE_S, _inbox_flush)
+
 
 def on_change(store: Any, kind: str, key: Any) -> None:
-    """Store.CHANGE_LISTENERS: a schedule, a follow-up or a request changed (made, approved, edited, fired,
-    finished, cancelled): the console hears which, and re-reads it."""
+    """Store.CHANGE_LISTENERS: a schedule, a follow-up, a request or an inbox event changed (made, approved,
+    edited, fired, arrived, finished, cancelled): the console hears which, and re-reads it."""
+    if kind == "inbox":
+        try:
+            inbox_changed(int(key or 0))
+        except (TypeError, ValueError):
+            inbox_changed(0)
+        return
     name = EVENTS.get(kind)
     if name is None:
         return

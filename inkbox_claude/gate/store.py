@@ -1933,6 +1933,8 @@ class Store:
                  json.dumps(meta, default=str), now),
             ).fetchone()
             self._db.commit()
+        if row:
+            self.notify_change("inbox", int(row["id"]))     # the console's inbox hears it arrived
         return int(row["id"]) if row else None
 
     def list_pending_inbox(self, lane: str) -> List[Dict[str, Any]]:
@@ -2002,6 +2004,8 @@ class Store:
                 "WHERE id=? AND status='pending' RETURNING id", (time.time(), event_id)
             ).fetchone()
             self._db.commit()
+        if row is not None:
+            self.notify_change("inbox", int(event_id))
         return row is not None
 
     def finish_inbox_event(self, event_id: int, status: str, error: str = "") -> None:
@@ -2011,6 +2015,7 @@ class Store:
                 (status, error or None, time.time(), event_id),
             )
             self._db.commit()
+        self.notify_change("inbox", int(event_id))
 
     def requeue_failed_inbox_event(self, source: str, source_event_id: str) -> Optional[str]:
         # A2A catch-up can retry a task that its registry still calls unfinished.
@@ -2021,6 +2026,8 @@ class Store:
                 "AND status='failed' RETURNING chat_id", (source, source_event_id)
             ).fetchone()
             self._db.commit()
+        if row:
+            self.notify_change("inbox", 0)
         return str(row["chat_id"]) if row else None
 
     def inbox_counts(self) -> Dict[str, int]:
@@ -2115,6 +2122,8 @@ class Store:
                                      (event["id"],))
                 replay.append(event)
             self._db.commit()
+        if rows:
+            self.notify_change("inbox", 0)
         return replay
 
     # -- what was sent, kept in the brain (gate/sentbrain.py) ---------------------------------------
@@ -5849,6 +5858,8 @@ class Store:
                     meta.update(added_to=req.summary, request_id=req.id)
                     self._db.execute("UPDATE inbox_events SET meta_json=? WHERE id=?", (json.dumps(meta), event_id))
             self._db.commit()
+        for event_id in inbox_ids:
+            self.notify_change("inbox", int(event_id))      # it now shows the request it joined
 
     def claim_run_message(self, message_id: Optional[int], request_id: int) -> None:
         if not message_id:
