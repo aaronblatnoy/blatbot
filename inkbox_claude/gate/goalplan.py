@@ -70,8 +70,9 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 # follow-ups a late reply has had); attempts (how many times its work was started).
 NUMBER_KEYS = ("request_id", "started_at", "goal_id", "timer_id", "at", "followups", "attempts")
 # replanned: its no or failure was given to a planning run once; late_seen: its lateness was acted on
-# once; added: code added it (the follow-up of a late reply); timer_due: its goal timer fired.
-FLAG_KEYS = ("replanned", "late_seen", "added", "timer_due")
+# once; added: code added it (the follow-up of a late reply); timer_due: its goal timer fired; skipped: the owner
+# skipped it from the console (it counts as done, with nothing done; goaldrive.py).
+FLAG_KEYS = ("replanned", "late_seen", "added", "timer_due", "skipped")
 
 
 def words(text: Any) -> str:
