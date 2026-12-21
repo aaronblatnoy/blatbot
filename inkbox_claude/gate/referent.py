@@ -31,6 +31,7 @@ The rule now, on every owner channel (Telegram, iMessage), for every instance al
 from __future__ import annotations
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST  # noqa: F401
 
+import asyncio
 import html as _html
 import json
 import logging
@@ -281,14 +282,42 @@ def prompt_section(reqs: List[Any]) -> str:
 
 DRAFT_TOOLS = {"send_gmail_message": "draft_gmail_message"}
 DRAFTED_LINE = "In your drafts. Not sent."      # the outcome on a card settled as drafted
-_DRAFT_KEYS = {"user_google_email", "to", "cc", "bcc", "subject", "body", "body_format", "thread_id",
-               "in_reply_to", "references", "attachments", "from_name", "from_email", "include_signature",
-               "quote_original"}
+_EMPTY = (None, "", [], {})
+FIELDS_WAIT_S = 15.0         # how long the connection is given to say what its draft tool takes
+# A field of an email in plain words, for the one line that says a draft cannot keep it. A field with no words
+# here is "one of its settings": a raw field name never reaches him.
+_FIELD_WORDS = {"reply_all": "reply all", "attachments": "its attachments", "bcc": "its bcc",
+                "from_email": "the address it is from", "from_name": "the name it is from",
+                "priority": "its priority", "direction": "its text direction",
+                "forward_message_id": "the email it forwards",
+                "include_forwarded_attachments": "the forwarded attachments",
+                "quote_original": "the quoted original", "include_signature": "your signature"}
+
+
+def field_words(keys: Any) -> str:
+    """Fields of an email named in a sentence ("reply all and one of its settings"), never by raw name."""
+    named = [_FIELD_WORDS[k] for k in keys if k in _FIELD_WORDS]
+    rest = len([k for k in keys if k not in _FIELD_WORDS])
+    if rest:
+        named.append("one of its settings" if rest == 1 else f"{rest} of its settings")
+    return " and ".join([", ".join(named[:-1]), named[-1]] if len(named) > 1 else named)
+
+
+def email_words(args: Dict[str, Any]) -> str:
+    """A held email named in a sentence, never by number: the reply on “Re: X”, “X”, or the email."""
+    subject = ownertext.one_line((args or {}).get("subject") or "", 120)
+    return (f"the reply on “{subject}”" if (args or {}).get("thread_id") and subject else
+            f"“{subject}”" if subject else "the email")
 
 
 def draft_call(tool: str, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any], str]:
     """(draft tool, its args, why not). The same server's draft tool and the held call's own
-    fields, unchanged; "why not" is set when no exact draft can be made on that connection."""
+    fields, unchanged; "why not" is set when no exact draft can be made on that connection.
+
+    Every field the held send carries goes to the draft (2026-12-21: a list of fields kept here once
+    refused a reply-all email, because the connection's tools had gained a field the list did not
+    name). What a draft on that connection keeps is said by its own draft tool: `unkept`, asked
+    before a draft is made."""
     parts = str(tool or "").split("__")
     if len(parts) < 3:
         return "", {}, "that email connection has no drafts"
@@ -301,11 +330,25 @@ def draft_call(tool: str, args: Dict[str, Any]) -> Tuple[str, Dict[str, Any], st
     target = DRAFT_TOOLS.get(short)
     if not target:
         return "", {}, "that email connection has no drafts"
-    extra = sorted(k for k, v in (args or {}).items() if k not in _DRAFT_KEYS and v not in (None, "", [], {}))
-    if extra:
-        return "", {}, "a draft there cannot hold " + ", ".join(extra)
     draft_tool = f"mcp__{server}__{target}"
-    return draft_tool, mailheaders.clean(draft_tool, {k: v for k, v in (args or {}).items() if k in _DRAFT_KEYS}), ""
+    return draft_tool, mailheaders.clean(draft_tool, dict(args or {})), ""
+
+
+async def unkept(conn: Any, draft_tool: str, args: Dict[str, Any]) -> List[str]:
+    """The fields of a held email that the connection's draft tool does not take, by that tool's own
+    definition ([] when it takes them all). A connection that cannot say gives []: the draft tool
+    itself then refuses a field it does not take, and what it makes is read back as always."""
+    fields = getattr(conn, "fields", None)
+    if not callable(fields):
+        return []
+    try:
+        taken = await asyncio.wait_for(fields(draft_tool), FIELDS_WAIT_S)
+    except Exception as exc:
+        logger.warning("[referent] could not read what %s takes: %s", draft_tool, type(exc).__name__)
+        return []
+    if not taken:
+        return []
+    return sorted(k for k, v in (args or {}).items() if k not in taken and v not in _EMPTY)
 
 
 class MailConnection:
@@ -325,6 +368,14 @@ class MailConnection:
         from .executor import _USER_MCP_SERVERS
         async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
             return str(await box.call(tool, args))
+
+    async def fields(self, tool: str) -> Optional[set]:
+        """The field names the connection's own tool takes, from its definition; None when it gives none."""
+        from . import jevagent
+        from .executor import _USER_MCP_SERVERS
+        async with jevagent.ToolBox(None, _USER_MCP_SERVERS) as box:
+            definition = await box.schema(tool)
+        return set(((definition or {}).get("schema") or {}).get("properties") or {}) or None
 
     def owns(self, server: str) -> bool:
         """Whether a mail server is one of his own connections (the ones a confirmed call reaches)."""
@@ -444,12 +495,9 @@ def where_words(req: Any, info: Dict[str, Any]) -> str:
     tool = info.get("tool") or held(req).get("tool") or ""
     account = mailbox_name(askcard.describe(req, tool, args))
     place = f"your {account} email drafts" if account else "your email drafts"
-    subject = ownertext.one_line(args.get("subject") or "", 120)
-    what = (f"the reply on “{subject}”" if args.get("thread_id") and subject else
-            f"“{subject}”" if subject else "the email")
     to = ", ".join(_addrs(args.get("to"))) or "no one yet"
     cc = len(_addrs(args.get("cc")))
-    return f"{place}: {what}, to {to}" + (f", cc {cc} more" if cc else "")
+    return f"{place}: {email_words(args)}, to {to}" + (f", cc {cc} more" if cc else "")
 
 
 @results.recorded
@@ -464,15 +512,24 @@ async def make_draft(manager: Any, session: Any, req: Any, *, conn: Any = None, 
         d = askcard.describe(req, c.get("tool") or "", c.get("args") or {}) if c else None
         kind = str((d or {}).get("kind") or "")
         what = (("an " if kind[:1].lower() in "aeiou" else "a ") + kind + " ask, not an email") if kind else "not an email"
-        return f"#{req.id} is {what}, so there is nothing to put in drafts. It is still waiting on you."
+        return f"That is {what}, so there is nothing to put in drafts. It is still waiting on you."
     if req.state == "drafted":
         info = (req.status or {}).get("drafted") or {}
-        return f"#{req.id} is already in {where_words(req, info)}."
+        return f"It is already in {where_words(req, info)}."
     if req.state != "pending":
         return manager.already_text(req)
     draft_tool, args, why_not = draft_call(c["tool"], c.get("args") or {})
+    what = email_words(c.get("args") or {})
     if why_not:
-        return f"I can't put #{req.id} in drafts: {why_not}. It is still waiting on you."
+        return f"I can't put {what} in drafts: {why_not}. It is still waiting on you."
+    conn = conn or getattr(manager, "referent_mail", None) or MailConnection(manager)
+    if draft_tool != c["tool"]:
+        # A send turned into a draft: the connection's own draft tool says what a draft there keeps.
+        lost = await unkept(conn, draft_tool, args)
+        if lost:
+            logger.warning("[referent] #%s not drafted: %s does not take %s", req.id, draft_tool, ", ".join(lost))
+            return (f"I can't put {what} in drafts: a draft in that mailbox cannot keep {field_words(lost)}. "
+                    "It is still waiting on you.")
     if not manager.store.claim_for_draft(req.id):
         return manager.already_text(manager.store.get_request(req.id) or req)
     from . import draftcopy
@@ -495,7 +552,7 @@ async def make_draft(manager: Any, session: Any, req: Any, *, conn: Any = None, 
         if not ok or not m:
             manager.store.set_state(req.id, "pending")
             logger.warning("[referent] #%s draft failed: %s", req.id, ownertext.one_line(said, 200))
-            return f"I couldn't make the draft for #{req.id}; Gmail said: {ownertext.one_line(said, 160)}. It is still waiting on you."
+            return f"I couldn't make the draft of {what}; Gmail said: {ownertext.one_line(said, 160)}. It is still waiting on you."
         check = await verify(conn, draft_tool, args)
         info = {"draft_id": m.group(1), "tool": c["tool"], "draft_tool": draft_tool, "args": args, "at": time.time(),
                 "verified": bool(check.get("ok")), "checked": bool(check.get("checked")),
@@ -506,8 +563,8 @@ async def make_draft(manager: Any, session: Any, req: Any, *, conn: Any = None, 
         status["draft_attempts"] = list(status.get("draft_attempts") or []) + [info]
         status.pop("drafted", None)
         manager.store.set_state(req.id, "pending", status=status)
-        return (f"I made a draft for #{req.id}, but it does not match the card: {'; '.join(info['diffs'])}. "
-                f"Nothing was sent and #{req.id} is still waiting on you.")
+        return (f"I made a draft of {what}, but it does not match the card: {'; '.join(info['diffs'])}. "
+                "Nothing was sent and it is still waiting on you.")
     manager.store.set_state(req.id, "drafted", status=status)
     manager.store.set_thread(req.chat_id, "idle")
     if hasattr(manager, "_cancel_auto_followups"):
@@ -526,8 +583,8 @@ async def make_draft(manager: Any, session: Any, req: Any, *, conn: Any = None, 
         await manager.family_moved(fresh, False, "went to your drafts instead")
     where = where_words(req, info)
     if not check.get("checked"):
-        return f"I put #{req.id} in {where}, but I could not read it back to check it."
-    return f"I put #{req.id} in {where}. Nothing was sent."
+        return f"I put it in {where}, but I could not read it back to check it."
+    return f"I put it in {where}. Nothing was sent."
 
 
 def last_drafted(manager: Any) -> Optional[Any]:
@@ -563,7 +620,7 @@ async def _act(manager: Any, session: Any, req: Any, want: str, text: str, *, co
             # He is looking for a draft of this card and there is none made from it: make it now.
             line = await make_draft(manager, session, req, conn=conn)
             if line.startswith("I put"):
-                line = f"#{req.id} was not in your drafts yet. " + line.replace(f"I put #{req.id} in", "I just put it in", 1)
+                line = "It was not in your drafts yet. " + line.replace("I put it in", "I just put it in", 1)
             await _say(manager, session, line)
             return True
         return False

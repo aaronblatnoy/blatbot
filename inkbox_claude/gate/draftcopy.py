@@ -184,6 +184,13 @@ async def _save(manager: Any, req: Any, status: Dict[str, Any]) -> Dict[str, Any
             logger.warning("[draftcopy] #%s held email not saved to drafts: %s is not one of his connections",
                            req.id, server)
             return {}
+        lost = await referent.unkept(conn, draft_tool, args)
+        if lost:
+            # The connection's own draft tool does not take a field this email carries: no draft that is
+            # not the email on the card.
+            logger.warning("[draftcopy] #%s held email not saved to drafts: %s does not take %s",
+                           req.id, draft_tool, ", ".join(lost))
+            return {}
         rec = {"hash": h, "state": "making", "at": time.time(), "server": server, "draft_tool": draft_tool,
                "account": str(args.get("user_google_email") or "")}
         # Claimed before the mailbox is touched: a restart or a second send never makes another.

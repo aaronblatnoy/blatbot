@@ -333,7 +333,7 @@ def test_put_this_in_my_drafts_settles_the_card_with_the_saved_draft(saving):
     fresh = saving.store.get_request(req.id)
     assert fresh.state == 'drafted'
     assert fresh.status['drafted']['draft_id'] == 'r-ex-1' and fresh.status['drafted']['message_id'] == 'msg-ex-1'
-    assert said(s)[-1].startswith(f'I put #{req.id} in your Example email drafts') and said(s)[-1].endswith('Nothing was sent.')
+    assert said(s)[-1].startswith('I put it in your Example email drafts') and said(s)[-1].endswith('Nothing was sent.')
     assert saving.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
     saving.caller.perform.assert_not_awaited()
     assert saving.mail_drafts.labels == []

@@ -115,7 +115,7 @@ def test_put_that_email_in_my_drafts_drafts_the_card_under_it_not_an_older_ask(o
     info = fresh.status['drafted']
     assert info['draft_id'] == 'r-ex-1' and info['verified'] and info['message_id'] == 'msg-ex-1'
     line = said(s)[-1]
-    assert line.startswith(f'I put #{req.id} in your Example email drafts: the reply on “{HELD["subject"]}”')
+    assert line.startswith(f'I put it in your Example email drafts: the reply on “{HELD["subject"]}”')
     assert 'to dale@example.com' in line and 'cc 6 more' in line and '\n' not in line
     assert OLDER['subject'] not in line
     assert owner.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
@@ -150,7 +150,7 @@ def test_where_is_the_draft_with_none_made_from_the_card_makes_the_right_one(own
     s = owner_session(owner)
     assert run(owner, s, "where's the draft?")
     assert owner.mail.made == [(DRAFT, HELD)]
-    assert said(s)[-1].startswith(f'#{req.id} was not in your drafts yet. I just put it in your Example email drafts')
+    assert said(s)[-1].startswith('It was not in your drafts yet. I just put it in your Example email drafts')
 
 
 @pytest.mark.parametrize('words', [
@@ -224,7 +224,7 @@ def test_a_held_write_that_is_not_an_email_has_no_draft(owner):
     s = owner_session(owner)
     assert run(owner, s, 'put it in my drafts')
     assert owner.mail.made == []
-    assert said(s)[-1] == f'#{req.id} is a calendar ask, not an email, so there is nothing to put in drafts. It is still waiting on you.'
+    assert said(s)[-1] == 'That is a calendar ask, not an email, so there is nothing to put in drafts. It is still waiting on you.'
     assert owner.store.get_request(req.id).state == 'pending'
 
 
@@ -285,11 +285,12 @@ def test_the_same_on_imessage(owner):
     assert owner.store.get_request(req.id).state == 'drafted'
 
 
-def test_draft_call_keeps_every_field_and_refuses_what_a_draft_cannot_hold():
+def test_draft_call_keeps_every_field_of_the_held_send():
     tool, args, why = referent.draft_call(SEND, HELD)
     assert tool == DRAFT and args == HELD and why == ''
     assert referent.draft_call('mcp__example-mail__send_email', HELD)[2] == 'that email connection has no drafts'
-    assert 'schedule_at' in referent.draft_call(SEND, {**HELD, 'schedule_at': 'later'})[2]
+    # A field no list here names goes to the draft tool, which says whether a draft keeps it (referent.unkept).
+    assert referent.draft_call(SEND, {**HELD, 'schedule_at': 'later'}) == (DRAFT, {**HELD, 'schedule_at': 'later'}, '')
 
 
 def test_compare_names_each_difference():
