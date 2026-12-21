@@ -1,6 +1,7 @@
 """A goal is a network of activities, not a straight line (the owner, 2026-12-21: "with goals, it's not just a
 casual straight line. sometimes there are multiple paths/dependencies"). The critical path method from his course
-(Operations Management, session 9), computed by code; a step runs only when all its immediate predecessors are done;
+(Operations Management, session 9), computed by code; a step runs only when everything it depends on, directly or
+through others, is done;
 ready steps on different paths run side by side; the planner gives real predecessors. Every goal is invented."""
 import asyncio
 import json
@@ -162,6 +163,36 @@ def test_the_gate_refuses_a_paused_goal_and_a_failed_predecessor_holds_its_succe
     assert goalplan.may_start('active', acts, 'D') == (True, '')                              # skipped counts as done
     assert goalplan.may_start('paused', acts, 'D') == (False, 'the goal is not being worked on')
     assert goalplan.may_start('active', acts, 'A') == (True, '')                              # a retry of A
+
+
+def test_a_flat_list_ticked_out_of_order_waits_on_every_earlier_open_step():
+    # An old flat goal reads as a chain. He ticked the third and fourth items while the first still waits on his answer:
+    # the fifth's one predecessor is done, but an ancestor is open, so it is not ready and the gate refuses it.
+    items = [{'text': 'Ask the landlord about the lease', 'done': False}, {'text': 'Measure the back room', 'done': False},
+             {'text': 'Price the shelving', 'done': True}, {'text': 'Pick a paint colour', 'done': True},
+             {'text': 'Book the painters', 'done': False}]
+    acts = goalplan.activities(items)
+    acts[0]['state'] = 'waiting'
+    assert goalplan.ancestors(acts, 's5') == ['s4', 's3', 's2', 's1']
+    assert goalplan.may_start('active', acts, 's5') == (False, 'it waits on another step')
+    assert goalplan.may_start('active', acts, 's2') == (False, 'it waits on another step')
+    assert goalplan.ready(acts) == []
+    assert goalplan.waiting_on(acts[4], acts, 0) == 'after Measure the back room'
+    acts[0]['state'] = 'done'
+    assert [a['id'] for a in goalplan.ready(acts)] == ['s2']
+    assert goalplan.may_start('active', acts, 's5') == (False, 'it waits on another step')
+    acts[1]['state'] = 'done'
+    assert [a['id'] for a in goalplan.ready(acts)] == ['s5']
+    assert goalplan.may_start('active', acts, 's5') == (True, '')
+
+
+def test_on_a_consistent_network_every_ancestor_is_the_same_rule_as_the_immediate_ones():
+    acts = goalplan.normalize([dict(n, text=n['id']) for n in SLIDE])
+    for a in acts:
+        a['state'] = 'done' if a['id'] in ('A', 'C') else 'todo'
+    assert [a['id'] for a in goalplan.ready(acts)] == ['B', 'D']
+    assert goalplan.may_start('active', acts, 'E') == (False, 'it waits on another step')
+    assert sorted(goalplan.ancestors(acts, 'E')) == ['A', 'B', 'C', 'D']
 
 
 def test_the_course_example_runs_in_its_order_through_the_gate(ev, inbox):
