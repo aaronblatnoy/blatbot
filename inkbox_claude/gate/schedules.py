@@ -12,6 +12,7 @@ from __future__ import annotations
 from inkbox_claude.instance import OWNER_FIRST as _OWNER_FIRST
 
 import asyncio
+import functools
 import json
 import logging
 import re
@@ -51,7 +52,17 @@ def names_tool(prompt: str, tool: str) -> str:
     short = tool.rsplit("__", 1)[-1]
     if "_" not in short and short.lower() == short:
         return ""
-    return short if re.search(r"\b" + re.escape(short) + r"\b", prompt) else ""
+    # A whole-word match needs the name somewhere in the prompt: the plain substring test settles almost every
+    # tool at once. The word pattern is compiled once per name: there are thousands of tool names, more than re's
+    # own cache keeps, so building it per call recompiled every one on every schedule shown (seconds a page).
+    if short not in prompt:
+        return ""
+    return short if _tool_word(short).search(prompt) else ""
+
+
+@functools.lru_cache(maxsize=None)
+def _tool_word(short: str) -> "re.Pattern[str]":
+    return re.compile(r"\b" + re.escape(short) + r"\b")
 
 
 def run_outcome(status: Dict[str, Any]) -> str:
@@ -375,7 +386,10 @@ def _repair_prompt_paragraphs(prompt: str) -> "tuple[List[Dict[str, str]], str]"
     registry, with why, and the prompt that remains once they are cut.
     Paragraphs are split on a blank line, matching how these old prompts were
     written (one instruction block per paragraph)."""
-    known = _repair_known_tool_names()
+    # The set of every known tool name is thousands long: built only when the prompt has a call-shaped phrase at
+    # all (a paragraph can only match where the whole prompt does), not for every schedule the console lists.
+    calls = _REPAIR_TOOL_CALL_RE.search(prompt or "") or _REPAIR_CALL_PREFIX_RE.search(prompt or "")
+    known = _repair_known_tool_names() if calls else set()
     paragraphs = re.split(r"\n\s*\n", prompt or "")
     changes: List[Dict[str, str]] = []
     kept: List[str] = []

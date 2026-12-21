@@ -7,7 +7,11 @@ and the /console/events stream -- no page routes, no static asset routes.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import functools
 import json
+import logging
 import time
 from typing import Any, Awaitable, Callable, Dict, List
 from urllib.parse import urlsplit
@@ -25,15 +29,55 @@ async def clean_responses(request: web.Request, handler):
     the way out, so nothing stored is changed and no endpoint can forget it."""
     resp = await handler(request)
     if (not request.path.startswith("/console/api/") or not isinstance(resp, web.Response)
-            or "json" not in (resp.content_type or "") or resp.body is None):
+            or "json" not in (resp.content_type or "") or resp.body is None or resp.get(_CLEANED)):
         return resp
     try:
-        from ..gate import cleantext
-        data = json.loads(resp.body)
-        resp.body = json.dumps(cleantext.clean_data(data), ensure_ascii=False).encode("utf-8")
+        resp.body = await _off(_clean_body, resp.body)
     except Exception:  # noqa: BLE001  a cleaning fault must never take a page down
-        import logging
         logging.getLogger(__name__).exception("console response cleaning failed for %s", request.path)
+    return resp
+
+
+# -- reads run off the event loop ----------------------------------------------------------------------------------
+# The gateway is one process with one event loop, and the bot's own message handling runs on that loop too. A console
+# read built on the loop held every other request, and the bot, until it was done: a page that asks for several
+# reads at once got them one after another. A read's store work, its display pass and its JSON run on these threads
+# instead. The store guards its one database connection with its own lock (gate/store.py), so its reads are safe
+# from any thread; only a statement waits for another statement, never for another page's building.
+_READS = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="console-read")
+# Set on a response whose body is already cleaned, so clean_responses passes it by.
+_CLEANED: Any = web.ResponseKey("console.cleaned", bool) if hasattr(web, "ResponseKey") else "console.cleaned"
+
+
+async def _off(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """fn(*args, **kwargs) on a console read thread; the loop stays free while it runs."""
+    return await asyncio.get_running_loop().run_in_executor(_READS, functools.partial(fn, *args, **kwargs))
+
+
+def _clean_body(body: Any) -> bytes:
+    """What clean_responses does to a JSON body (gate/cleantext.py)."""
+    from ..gate import cleantext
+    return json.dumps(cleantext.clean_data(json.loads(body)), ensure_ascii=False).encode("utf-8")
+
+
+def _rendered(fn: Callable[..., Any], args: tuple, display: bool) -> bytes:
+    """The body _json(fn(*args)) (or web.json_response, display=False) would carry once clean_responses ran."""
+    data = fn(*args)
+    text = json.dumps(api.display_data(data) if display else data)
+    try:
+        return _clean_body(text)
+    except Exception:  # noqa: BLE001  a cleaning fault must never take a page down
+        logging.getLogger(__name__).exception("console response cleaning failed for %s",
+                                              getattr(fn, "__name__", "a read"))
+        return text.encode("utf-8")
+
+
+async def _json_off(fn: Callable[..., Any], *args: Any, display: bool = True) -> web.Response:
+    """A read answered entirely off the loop: fn(*args), the display pass, the JSON and its cleaning. The same
+    body and headers as _json(fn(*args)) (display=False: web.json_response(fn(*args)))."""
+    resp = web.Response(body=await _off(_rendered, fn, args, display), content_type="application/json",
+                        charset="utf-8")
+    resp[_CLEANED] = True
     return resp
 
 
@@ -100,25 +144,25 @@ def _endpoint(
 
 async def get_overview(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
-    return _json(api.overview(request.app["console.gateway"], manager.store))
+    return await _json_off(api.overview, request.app["console.gateway"], manager.store)
 
 
 async def get_architecture(request: web.Request) -> web.StreamResponse:
-    return _json(api.architecture(request.app["console.gateway"], _manager(request).store))
+    return await _json_off(api.architecture, request.app["console.gateway"], _manager(request).store)
 
 
 async def get_results(request: web.Request) -> web.StreamResponse:
-    return _json(api.results(request.app["console.gateway"], _manager(request).store))
+    return await _json_off(api.results, request.app["console.gateway"], _manager(request).store)
 
 
 async def get_home(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
-    return _json(api.home(request.app["console.gateway"], manager.store))
+    return await _json_off(api.home, request.app["console.gateway"], manager.store)
 
 
 async def get_people(request: web.Request) -> web.StreamResponse:
     store = _manager(request).store
-    return _json({
+    return await _json_off(lambda: {
         "people": api.people(store),
         "count": api.people_count(store),
         "last_sync": api.people_last_sync(store),
@@ -223,7 +267,7 @@ async def get_page_preview(request: web.Request) -> web.StreamResponse:
 
 # -- person directory endpoints ---------------------------------------------
 async def get_people_directory(request: web.Request) -> web.StreamResponse:
-    return _json(api.people_directory(_manager(request).store))
+    return await _json_off(api.people_directory, _manager(request).store)
 
 
 async def post_people_create(request: web.Request) -> web.StreamResponse:
@@ -260,7 +304,7 @@ async def post_people_link(request: web.Request) -> web.StreamResponse:
 
 
 async def get_people_review(request: web.Request) -> web.StreamResponse:
-    return _json(api.people_review(_manager(request).store))
+    return await _json_off(api.people_review, _manager(request).store)
 
 
 async def post_people_review_link(request: web.Request) -> web.StreamResponse:
@@ -272,7 +316,7 @@ async def post_people_review_dismiss(request: web.Request) -> web.StreamResponse
 
 
 async def get_roles(request: web.Request) -> web.StreamResponse:
-    return _json(api.roles(_manager(request).store))
+    return await _json_off(api.roles, _manager(request).store)
 
 
 async def post_roles(request: web.Request) -> web.StreamResponse:
@@ -312,7 +356,7 @@ async def post_roles_chats_unbind(request: web.Request) -> web.StreamResponse:
 
 
 async def get_roles_summary(request: web.Request) -> web.StreamResponse:
-    return _json(api.roles_summary(_manager(request).store))
+    return await _json_off(api.roles_summary, _manager(request).store)
 
 
 async def post_roles_set_level(request: web.Request) -> web.StreamResponse:
@@ -332,27 +376,27 @@ async def post_roles_set_memory(request: web.Request) -> web.StreamResponse:
 
 
 async def get_knowledge(request: web.Request) -> web.StreamResponse:
-    return _json(api.knowledge_access(_manager(request).store))
+    return await _json_off(api.knowledge_access, _manager(request).store)
 
 
 async def get_roles_who_can(request: web.Request) -> web.StreamResponse:
     q = request.query.get("q", "")
-    return _json(api.roles_who_can(_manager(request).store, q))
+    return await _json_off(api.roles_who_can, _manager(request).store, q)
 
 
 async def get_roles_delete_preview(request: web.Request) -> web.StreamResponse:
     role = request.query.get("role", "")
-    return _json(api.roles_delete_preview(_manager(request).store, role))
+    return await _json_off(api.roles_delete_preview, _manager(request).store, role)
 
 
 async def get_scopes(request: web.Request) -> web.StreamResponse:
     store = _manager(request).store
-    return _json(api.scopes(store))
+    return await _json_off(api.scopes, store)
 
 
 async def get_scopes_breakdown(request: web.Request) -> web.StreamResponse:
     store = _manager(request).store
-    return _json(api.scopes_breakdown(store))
+    return await _json_off(api.scopes_breakdown, store)
 
 
 async def get_requests(request: web.Request) -> web.StreamResponse:
@@ -377,12 +421,12 @@ async def post_request_dismiss(request: web.Request) -> web.StreamResponse:
 
 async def get_tasks(request: web.Request) -> web.StreamResponse:
     started_from = "".join(c for c in request.query.get("from", "") if c.isalnum())[:32]
-    return _json(api.tasks(_manager(request).store, started_from))
+    return await _json_off(api.tasks, _manager(request).store, started_from)
 
 
 async def get_schedules(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
-    return _json(api.schedule_list(manager.store, manager.schedules))
+    return await _json_off(api.schedule_list, manager.store, manager.schedules)
 
 
 async def get_schedule_runs(request: web.Request) -> web.StreamResponse:
@@ -390,7 +434,7 @@ async def get_schedule_runs(request: web.Request) -> web.StreamResponse:
         schedule_id = int(request.match_info["id"])
     except (KeyError, ValueError):
         raise api.ValidationError("schedule id must be an integer") from None
-    result = api.schedule_runs_view(_manager(request).store, schedule_id)
+    result = await _off(api.schedule_runs_view, _manager(request).store, schedule_id)
     return _json(result) if result is not None else _json({"error": f"no schedule {schedule_id}"}, status=404)
 
 
@@ -415,7 +459,7 @@ async def get_schedule_repair(request: web.Request) -> web.StreamResponse:
         schedule_id = int(request.match_info["id"])
     except (KeyError, ValueError):
         raise api.ValidationError("schedule id must be an integer") from None
-    result = api.schedule_repair_plan(_manager(request), schedule_id)
+    result = await _off(api.schedule_repair_plan, _manager(request), schedule_id)
     return _json(result) if result is not None else _json({"error": f"no schedule {schedule_id}"}, status=404)
 
 
@@ -432,12 +476,12 @@ async def get_task(request: web.Request) -> web.StreamResponse:
         task_id = int(request.match_info["id"])
     except (KeyError, ValueError):
         raise api.ValidationError("task id must be an integer") from None
-    row = api.task(_manager(request).store, task_id)
+    row = await _off(api.task, _manager(request).store, task_id)
     return _json(row) if row else _json({"error": f"no task {task_id}"}, status=404)
 
 
 async def get_waits(request: web.Request) -> web.StreamResponse:
-    return _json(api.waits(_manager(request).store, str(request.query.get("ref") or "")))
+    return await _json_off(api.waits, _manager(request).store, str(request.query.get("ref") or ""))
 
 
 async def post_wait(request: web.Request) -> web.StreamResponse:
@@ -451,7 +495,7 @@ async def post_wait_clear(request: web.Request) -> web.StreamResponse:
 async def get_workstreams(request: web.Request) -> web.StreamResponse:
     from . import workstreams
     manual_only = request.query.get("manual") in ("1", "true")
-    return _json(workstreams.listing(_manager(request).store, manual_only))
+    return await _json_off(workstreams.listing, _manager(request).store, manual_only)
 
 
 async def get_workstream(request: web.Request) -> web.StreamResponse:
@@ -460,7 +504,7 @@ async def get_workstream(request: web.Request) -> web.StreamResponse:
     if not name:
         raise api.ValidationError("name the workstream")
     started_from = "".join(c for c in request.query.get("from", "") if c.isalnum())[:32]
-    row = workstreams.thread(_manager(request).store, name, started_from)
+    row = await _off(workstreams.thread, _manager(request).store, name, started_from)
     return _json(row) if row else _json({"error": "no such workstream"}, status=404)
 
 
@@ -480,12 +524,12 @@ async def get_approvals_ledger(request: web.Request) -> web.StreamResponse:
         limit = int(request.query.get("limit") or 200)
     except ValueError:
         limit = 200
-    return _json(approvalsledger.ledger(_manager(request).store, limit))
+    return await _json_off(approvalsledger.ledger, _manager(request).store, limit)
 
 
 async def get_proofs_open(request: web.Request) -> web.StreamResponse:
     from . import proofs
-    return _json(proofs.open_view(_manager(request).store))
+    return await _json_off(proofs.open_view, _manager(request).store)
 
 
 async def get_proof_picture(request: web.Request) -> web.StreamResponse:
@@ -527,8 +571,9 @@ async def get_todos(request: web.Request) -> web.StreamResponse:
     store = _manager(request).store
     name = request.query.get("workstream")
     if name is None:
-        return _json(todos.listing(store))
-    return _json(todos.workstream(store, str(name), closed=str(request.query.get("closed") or "") in ("1", "true")))
+        return await _json_off(todos.listing, store)
+    closed = str(request.query.get("closed") or "") in ("1", "true")
+    return await _json_off(lambda: todos.workstream(store, str(name), closed=closed))
 
 
 async def post_todo_done(request: web.Request) -> web.StreamResponse:
@@ -548,7 +593,7 @@ async def post_todo_move(request: web.Request) -> web.StreamResponse:
 
 async def get_health(request: web.Request) -> web.StreamResponse:
     manager = _manager(request)
-    return _json(api.health(request.app["console.gateway"], manager.store))
+    return await _json_off(api.health, request.app["console.gateway"], manager.store)
 
 
 def _limit(request: web.Request, default: int, cap: int) -> int:
@@ -559,11 +604,11 @@ def _limit(request: web.Request, default: int, cap: int) -> int:
 
 
 async def get_inbox(request: web.Request) -> web.StreamResponse:
-    return _json(api.inbox_view(_manager(request).store, _limit(request, 200, 1000)))
+    return await _json_off(api.inbox_view, _manager(request).store, _limit(request, 200, 1000))
 
 
 async def get_outbox(request: web.Request) -> web.StreamResponse:
-    return _json(api.outbox_view(_manager(request).store, _limit(request, 200, 1000)))
+    return await _json_off(api.outbox_view, _manager(request).store, _limit(request, 200, 1000))
 
 
 def _ids(request: web.Request, key: str) -> List[int]:
@@ -578,12 +623,12 @@ def _ids(request: web.Request, key: str) -> List[int]:
 
 
 async def get_message_texts(request: web.Request) -> web.StreamResponse:
-    return _json(api.message_texts(_manager(request).store, _ids(request, "in"), _ids(request, "out")))
+    return await _json_off(api.message_texts, _manager(request).store, _ids(request, "in"), _ids(request, "out"))
 
 
 async def get_suggestions(request: web.Request) -> web.StreamResponse:
     from ..gate import suggestions
-    return _json(suggestions.console_view(_manager(request).store, _limit(request, 100, 500)))
+    return await _json_off(suggestions.console_view, _manager(request).store, _limit(request, 100, 500))
 
 
 async def post_suggestions_preview(request: web.Request) -> web.StreamResponse:
@@ -626,7 +671,7 @@ async def post_prepare_preview(request: web.Request) -> web.StreamResponse:
 async def get_prepared(request: web.Request) -> web.StreamResponse:
     from . import prepared
     manager = _manager(request)
-    return _json(prepared.listing(manager.store, manager, _limit(request, prepared.MAX_ROWS, 300)))
+    return await _json_off(prepared.listing, manager.store, manager, _limit(request, prepared.MAX_ROWS, 300))
 
 
 async def post_prepared_feed(request: web.Request) -> web.StreamResponse:
@@ -636,7 +681,7 @@ async def post_prepared_feed(request: web.Request) -> web.StreamResponse:
 
 async def get_learned(request: web.Request) -> web.StreamResponse:
     from . import prepared
-    return _json(prepared.learned_listing(_manager(request).store))
+    return await _json_off(prepared.learned_listing, _manager(request).store)
 
 
 async def post_learned(request: web.Request) -> web.StreamResponse:
@@ -662,7 +707,7 @@ async def post_prepared_post(request: web.Request) -> web.StreamResponse:
 async def get_goals(request: web.Request) -> web.StreamResponse:
     """Goals with progress, recent events and linked requests (gate/goals.py)."""
     from ..gate import goals
-    return web.json_response(goals.console_view(_manager(request).store, _limit(request, 100, 300)))
+    return await _json_off(goals.console_view, _manager(request).store, _limit(request, 100, 300), display=False)
 
 
 async def post_goals(request: web.Request) -> web.StreamResponse:
@@ -724,13 +769,15 @@ async def get_goals_talk(request: web.Request) -> web.StreamResponse:
     raw = request.query.get("goal_id", "")
     if not raw.isdigit():
         raise api.ValidationError("give the goal")
-    return web.json_response({"messages": goaldrive.thread(_manager(request).store, int(raw))})
+    store = _manager(request).store
+    return await _json_off(lambda: {"messages": goaldrive.thread(store, int(raw))}, display=False)
 
 
 async def get_always_rules(request: web.Request) -> web.StreamResponse:
     """The steps the owner said to always allow (alwaysrules.py), newest last."""
     from ..gate import alwaysrules
-    return web.json_response({"rules": alwaysrules.rules(_manager(request).store)})
+    store = _manager(request).store
+    return await _json_off(lambda: {"rules": alwaysrules.rules(store)}, display=False)
 
 
 async def post_always_rules_remove(request: web.Request) -> web.StreamResponse:
@@ -763,15 +810,16 @@ async def get_tools(request: web.Request) -> web.StreamResponse:
     """Every tool with its class, argument rules, who set it and when, and the permission that applies now and why."""
     from . import tools as tooltable
     q = request.rel_url.query
-    return _tool_table_call(lambda: tooltable.table(
-        _manager(request).store, tool=str(q.get("tool") or ""), cls=str(q.get("class") or ""),
+    store = _manager(request).store
+    return await _off(_tool_table_call, lambda: tooltable.table(
+        store, tool=str(q.get("tool") or ""), cls=str(q.get("class") or ""),
         unclassified_only=str(q.get("unclassified") or "").lower() in ("1", "true", "yes")))
 
 
 async def get_tool_changes(request: web.Request) -> web.StreamResponse:
     from . import tools as tooltable
     limit = str(request.rel_url.query.get("limit") or "200")
-    return _tool_table_call(tooltable.changes, _manager(request).store, int(limit) if limit.isdigit() else 200)
+    return await _off(_tool_table_call, tooltable.changes, _manager(request).store, int(limit) if limit.isdigit() else 200)
 
 
 async def post_tool_class(request: web.Request) -> web.StreamResponse:
@@ -883,11 +931,11 @@ async def post_code_handoff(request: web.Request) -> web.StreamResponse:
 
 
 async def get_followups(request: web.Request) -> web.StreamResponse:
-    return _json(api.followups_view(_manager(request).store, _limit(request, 100, 1000)))
+    return await _json_off(api.followups_view, _manager(request).store, _limit(request, 100, 1000))
 
 
 async def get_memory(request: web.Request) -> web.StreamResponse:
-    return _json(api.memory_view(request.app["console.gateway"], _manager(request).store))
+    return await _json_off(api.memory_view, request.app["console.gateway"], _manager(request).store)
 
 
 def _named(request: web.Request, fn):
@@ -1100,7 +1148,7 @@ def _days(body: Dict[str, Any]) -> Any:
 
 async def get_dreams(request: web.Request) -> web.StreamResponse:
     from ..gate import dream
-    return web.json_response(dream.console_view(_manager(request).store, _limit(request, 30, 200)))
+    return await _json_off(dream.console_view, _manager(request).store, _limit(request, 30, 200), display=False)
 
 
 async def get_dream_changes(request: web.Request) -> web.StreamResponse:
@@ -1153,7 +1201,7 @@ async def post_dream_dry(request: web.Request) -> web.StreamResponse:
 
 
 async def get_pages(request: web.Request) -> web.StreamResponse:
-    return _json(api.pages_view(_limit(request, 200, 1000)))
+    return await _json_off(api.pages_view, _limit(request, 200, 1000))
 
 
 async def get_events(request: web.Request) -> web.StreamResponse:
@@ -1162,7 +1210,7 @@ async def get_events(request: web.Request) -> web.StreamResponse:
 
 
 async def get_settings(request: web.Request) -> web.StreamResponse:
-    return _json(api.settings_list(_manager(request).store))
+    return await _json_off(api.settings_list, _manager(request).store)
 
 
 async def post_settings(request: web.Request) -> web.StreamResponse:
@@ -1170,7 +1218,8 @@ async def post_settings(request: web.Request) -> web.StreamResponse:
 
 
 async def get_groups(request: web.Request) -> web.StreamResponse:
-    return _json({"groups": api.groups_list(_manager(request).store)})
+    store = _manager(request).store
+    return await _json_off(lambda: {"groups": api.groups_list(store)})
 
 
 async def post_groups_mode(request: web.Request) -> web.StreamResponse:
@@ -1516,7 +1565,7 @@ async def post_instances_remove(request: web.Request) -> web.StreamResponse:
 
 async def get_connections(request: web.Request) -> web.StreamResponse:
     from ..gate import connections
-    return _json(connections.listing())
+    return await _json_off(connections.listing)
 
 
 def _conn_reply(res: Dict[str, Any]) -> web.StreamResponse:
