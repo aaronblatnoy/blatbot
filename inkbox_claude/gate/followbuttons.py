@@ -20,16 +20,27 @@ async def _answered(manager, req, tap, choice, *, surface="telegram card", text=
     return bool(out.get("ok"))
 
 
+# The asks these buttons carry that can be posted in a group: a schedule's question (whichs, schedules._ask) and the
+# "Yes to which?" choice (which / whichs, manager._ask_which). Anything else here is his own chat's.
+GROUP_KINDS = ("which", "whichs")
+
+
 async def tap(manager, tap):
+    """A tap counts only from the verified owner (the Telegram user id Telegram stamps on the tap; the sender cannot
+    set it): in his own chat with the bot, or in a group on an ask posted in that group (GROUP_KINDS). Anyone else's
+    tap is refused with one short line, shown to that person alone, and changes nothing."""
     from .. import telegram
     owner = str(getattr(manager, "approver_telegram_id", "") or "")
+    in_group = str(tap.get("chat_type") or "") in ("group", "supergroup")
     if (not owner or str(tap.get("from_id")) != owner or tap.get("is_bot")
-            or tap.get("chat_type") != "private" or str(tap.get("chat_id")) != owner):
+            or not (in_group or (tap.get("chat_type") == "private" and str(tap.get("chat_id")) == owner))):
         await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
         return {"result": "refused"}
     match = re.fullmatch(r"(follow|which|whichs|control|code):(\d+):(retry|partial|allow|yes|no|edit|stop|keep|model|update|skip|proof)",
                          tap.get("data", ""))
-    row = manager.store.outbox_by_provider_id(f"tg:{owner}:{tap['message_id']}")
+    # The message tapped, in the chat it was tapped in: his own chat, or the group it was posted in.
+    chat = str(tap.get("chat_id")) if in_group else owner
+    row = manager.store.outbox_by_provider_id(f"tg:{chat}:{tap['message_id']}")
     try:
         meta = json.loads((row or {}).get("meta_json") or "{}")
     except (ValueError, TypeError):
@@ -42,10 +53,16 @@ async def tap(manager, tap):
         `drop` names the buttons that are dead when the others on the message are still good."""
         await telegram.answer_tap(tap["id"], answer)
         if row is not None:
-            await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], drop=drop,
+            await stalebuttons.settle(manager, row, chat_id=chat, message_id=tap["message_id"], drop=drop,
                                       html=bool(meta.get("_reply_shaped")), force=True,
                                       fallback=str(meta.get("reply_rest") or ""))
         return {"result": result}
+
+    if in_group and (not match or match.group(1) not in GROUP_KINDS):
+        # Not an ask a group is shown (a failure's Try again, a Stop control): his own chat's, refused there as
+        # before. Nothing is touched.
+        await telegram.answer_tap(tap["id"], "Only the owner can answer this.")
+        return {"result": "refused"}
 
     if match:
         _kind, _rid, _act = match.groups()
@@ -154,14 +171,14 @@ async def tap(manager, tap):
                 cb = str(b.get("callback_data") or "")
                 return cb == _data or (cb.startswith("control:") and bool(manager.store.settings().get(
                     f"TELEGRAM_ACTION:{tap['chat_id']}:{tap['message_id']}:" + cb.split(":")[1])))
-        await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"], drop=drop,
+        await stalebuttons.settle(manager, row, chat_id=chat, message_id=tap["message_id"], drop=drop,
                                   html=bool(meta.get("_reply_shaped")), force=True,
                                   fallback=wording.work_name(getattr(req, "summary", "Work")))
     else:
         # The handler found nothing it could still do (the retry window passed): the button is dead.
         manager.store.clear_setting(used)
         if row is not None:
-            await stalebuttons.settle(manager, row, chat_id=owner, message_id=tap["message_id"],
+            await stalebuttons.settle(manager, row, chat_id=chat, message_id=tap["message_id"],
                                       drop=_gone(kind, rid, data), html=bool(meta.get("_reply_shaped")), force=True,
                                       fallback=wording.work_name(getattr(req, "summary", "Work")))
     return {"result": "handled" if done else "stale"}

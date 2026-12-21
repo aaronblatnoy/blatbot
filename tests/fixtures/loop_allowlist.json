@@ -6,7 +6,7 @@
     },
     "inkbox_claude/gate/askcard.py::_tap -> .telegram.edit_message": {
       "count": 1,
-      "body": "6f9337b95e06bcedd481a5b51abaa86568a5f1faec4dc3ab2b3bc2c4968e2664"
+      "body": "a13286c5cb735df52eaa6785f665f98438e76d9cae16bfabb7e8b0fbc5672b9e"
     },
     "inkbox_claude/gate/askcard.py::_tap_offer -> .telegram.edit_message": {
       "count": 1,
@@ -45,7 +45,7 @@
       "count": 2
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.send_schedule_notice -> self.send_fn": {
-      "body": "63a1ef8b366752c91af62d1525bf411c0b37f189bf474c9ab464fdb89934a0b2",
+      "body": "828fb6c424d6edb48beb1fc933eeafddc8cdea9185fb89d05ce7d58e866f7c33",
       "count": 2
     },
     "inkbox_claude/gate/proofreview.py::_show -> .telegram.edit_buttons": {
@@ -279,8 +279,8 @@
       "count": 1
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide -> <definition>": {
-      "body": "aaa0f612cb3586810b381e335545bf910599a103b75cf667643ab52f85ec03fa",
-      "count": 1
+      "count": 1,
+      "body": "006ac2e26e493ba0d98f6a9b9c448d3a7805c6052e1e85c0d81f61619a4ff5aa"
     },
     "inkbox_claude/gate/schedules.py::ScheduleService.decide_proposal -> <definition>": {
       "body": "dd376485d749cbd91c87a3b9656026cc213f3ed61c2c4a187af1ae0e463d9155",
