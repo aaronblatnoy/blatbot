@@ -1698,7 +1698,8 @@ def test_host_read_scope_maps_to_the_status_tool():
     assert "WebSearch" in web
     assert [t for t in tools_for(["host_read"]) if t not in web] == ["mcp__host__host_status", "mcp__host__rows_where",
                                        "mcp__host__set_followup", "mcp__host__cancel_followup",
-                                       "mcp__host__wait_for", "mcp__host__request_access", "mcp__host__send_message",
+                                       "mcp__host__wait_for", "mcp__host__change_schedule",
+                                       "mcp__host__request_access", "mcp__host__send_message",
                                        "mcp__host__nothing_to_send", "mcp__host__where_to_reach",
                                        "mcp__host__react_message", "mcp__host__ask_owner"]
     out = asyncio.run(hosttools.host_status({"parts": ["uptime_load", "nope"]}))
@@ -1817,11 +1818,12 @@ def test_followup_continues_task_with_saved_scopes_and_only_reports_changes(tmp_
         chat_id="imessage:person", sender="person", sender_name="Person", mode="imessage",
         subject="", original_message="Ask", summary="Ask", scopes=["host_read"], prompt="Ask",
         state="approved", task_id=task["id"])
+    # Ten minutes apart: two timers for one task within five minutes are one job's twins (gate/timerguard.py).
     for n in range(3):
         assert "I will check back" in hosttools.set_followup(
-            {"in_minutes": 5 + n, "note": f"Check reply {n}"}, m, original)
+            {"in_minutes": 5 + 10 * n, "note": f"Check reply {n}"}, m, original)
     assert "three pending" in hosttools.set_followup(
-        {"in_minutes": 10, "note": "fourth"}, m, original)
+        {"in_minutes": 40, "note": "fourth"}, m, original)
     rows = m.store.pending_followups(task["id"])
     assert "cancelled" in hosttools.cancel_followup({"id": rows[2]["id"]}, m, original)
 

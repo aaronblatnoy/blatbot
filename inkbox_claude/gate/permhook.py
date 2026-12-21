@@ -121,6 +121,13 @@ READS_GRANTED_KEY = "reads_granted"
 VAULT_TOOLS = frozenset({"mcp__host__vault_search", "mcp__host__vault_read", "mcp__host__vault_list"})
 
 
+def timed_run(req: Any) -> bool:
+    """A run a timer started: a schedule's, or a follow-up's (gate/timerguard.py). Its message to anyone other than
+    the owner or the person who asked waits for his yes: a schedule's card covered only where it reports, and a
+    follow-up was never asked about at all."""
+    return bool(getattr(req, "schedule_id", None) or (getattr(req, "status", None) or {}).get("followup_id"))
+
+
 def owner_own(req: Any, manager: Any, from_owner: bool) -> bool:
     """The owner's own request, in his own words, on any channel: not proactive work. Any doubt: no."""
     try:
@@ -492,7 +499,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
         # (gate/blockedwrites.py): it is held, asked for, or shown on the card as not prepared.
         done_first = readycard.marked(req) or bool(prepared.get(readycard.MARK))
         blocked = {outcomes.ASK_TOOL, "mcp__host__request_access", "mcp__host__change_code", "mcp__host__set_followup",
-                   "mcp__host__cancel_followup", "mcp__host__wait_for", "mcp__host__claude_session_send",
+                   "mcp__host__cancel_followup", "mcp__host__change_schedule", "mcp__host__wait_for", "mcp__host__claude_session_send",
                    "mcp__host__session_review_send", "mcp__host__mac_files",
                    "mcp__host__change_mac_work", "mcp__host__get_mac_work", "mcp__host__claude_session_read",
                    "mcp__host__mac_messages", "mcp__host__texts_brief", hosttools.MAC_FILES_WRITE_TOOL,
@@ -745,7 +752,7 @@ def _ordinary_checks(req: Any, name: str, args: Dict[str, Any], allowed_set: set
             # Deferring the call instead parked the whole run, and a second deferral in
             # a resumed session came back to the run as "blocked" (#536, 2026-11-18).
             return "allow", "", ""
-        if req.schedule_id or confirm_sends:
+        if timed_run(req) or confirm_sends:
             return "defer", f"Ask {_OWNER_FIRST} before sending to {outcomes.describe(dest)}.", "send"
         return "allow", "", ""
     if blocks_requester_send(req, name, args, protected):
@@ -1028,7 +1035,7 @@ def _own_hard(req: Any, name: str, args: Dict[str, Any], c: Any, *, protected: l
     someone, and a change to his own settings, roles or access, ask under the send settings as always; anything
     else asks."""
     if c.send:
-        if req.schedule_id or confirm_sends:
+        if timed_run(req) or confirm_sends:
             who = ", ".join(recipients_of(args)) or "(no recipient in the call)"
             return "defer", f"Ask {_OWNER_FIRST} before sending to {who}.", "send"
         return "allow", "", ""

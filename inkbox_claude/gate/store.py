@@ -978,6 +978,14 @@ def _trust_key(value: str) -> str:
     return v
 
 
+# The schedule columns a page shows (its state, its name and words, when and how it runs). A change to one is
+# announced (notify_change("schedule")) so the console re-reads it; the bookkeeping a code timer writes on
+# every poll (last_run, run_count, next_run) is not, or a watch timer would announce itself all day.
+SCHEDULE_SHOWN_COLUMNS = frozenset({
+    "state", "title", "prompt", "kind", "cron", "run_at", "timezone", "scopes_json", "report_mode",
+    "cadence_kind", "cadence_json", "report_every_time", "until", "deadline", "max_runs", "retry_at"})
+
+
 # Both database paths create the timer table after their core schema. Keeping it
 # separate lets the gate start normally if only the timer table cannot be made.
 FOLLOWUPS_SCHEMA = """
@@ -6009,7 +6017,9 @@ class Store:
                  origin_mode, origin_chat_id or chat_id, now, now),
             )
             self._db.commit()
-        return self.get_schedule(int(cur.lastrowid))  # type: ignore[return-value]
+        sid = int(cur.lastrowid)
+        self.notify_change("schedule", sid)
+        return self.get_schedule(sid)  # type: ignore[return-value]
 
     def get_schedule(self, schedule_id: int) -> Optional[Schedule]:
         with self._lock:
@@ -6114,12 +6124,16 @@ class Store:
         with self._lock:
             self._db.execute(f"UPDATE schedules SET {sets} WHERE id=?", (*changes.values(), int(schedule_id)))
             self._db.commit()
+        if SCHEDULE_SHOWN_COLUMNS & set(changes):
+            self.notify_change("schedule", int(schedule_id))
         return self.get_schedule(schedule_id)  # type: ignore[return-value]
 
     def delete_schedule(self, schedule_id: int) -> bool:
         with self._lock:
             cur = self._db.execute("DELETE FROM schedules WHERE id=?", (int(schedule_id),))
             self._db.commit()
+        if cur.rowcount:
+            self.notify_change("schedule", int(schedule_id))
         return bool(cur.rowcount)
 
     # -- schedule runs ----------------------------------------------------
@@ -6135,7 +6149,9 @@ class Store:
                 (int(schedule_id), request_id, started_at),
             )
             self._db.commit()
-            return int(cur.lastrowid)
+            run_id = int(cur.lastrowid)
+        self.notify_change("schedule", int(schedule_id))
+        return run_id
 
     def finish_schedule_run(self, run_id: int, *, finished_at: float, complete: bool,
                             outcome: str, result_line: str, final_status: str,
@@ -6153,6 +6169,9 @@ class Store:
                  json.dumps(denied or []), note, int(bool(changed)), cost_usd, failure_class, failure_reason, reset_at, int(run_id)),
             )
             self._db.commit()
+            row = self._db.execute("SELECT schedule_id FROM schedule_runs WHERE id=?", (int(run_id),)).fetchone()
+        if row:
+            self.notify_change("schedule", int(row["schedule_id"]))
 
     def schedule_runs(self, schedule_id: int, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """Every recorded run of one schedule, newest first."""
@@ -7134,6 +7153,7 @@ class Store:
             self._db.commit()
             fid = cur.lastrowid
         self.notify_change("task", int(task_id))
+        self.notify_change("followup", int(fid))
         return fid, pending
 
     def arm_auto_followup(self, *, kind: str, request_id: int, task_id: int, chat_id: str,
@@ -7158,6 +7178,7 @@ class Store:
             self._db.commit()
             fid = cur.lastrowid
         self.notify_change("task", int(task_id))
+        self.notify_change("followup", int(fid))
         return fid, True
 
     def cancel_auto_followups(self, request_id: int, kinds: Optional[List[str]] = None) -> int:
@@ -7172,6 +7193,7 @@ class Store:
             n = cur.rowcount or 0
         if n:
             self.notify_change("request", int(request_id))
+            self.notify_change("followup", 0)
         return n
 
     def count_auto_followups(self, request_id: int, kind: str) -> int:
@@ -7195,6 +7217,62 @@ class Store:
                 (time.time() if now is None else now,)).fetchall()
         return [dict(r) for r in rows]
 
+    def followup_runs(self, followups: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
+        """The run each fired follow-up started, keyed by follow-up id: {"id", "state"}. A follow-up that
+        fires starts a request on its own task whose summary is "Follow-up: <note>" (Manager._run_followup);
+        the first such request made at its firing is its run. Read-only; for the console's follow-up status."""
+        fired = sorted((f for f in followups if f.get("fired_at") and not f.get("kind")),
+                       key=lambda f: (float(f["fired_at"]), int(f["id"])))
+        if not fired:
+            return {}
+        tids = sorted({int(f["task_id"]) for f in fired})
+        since = float(fired[0]["fired_at"]) - 5
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(
+                "SELECT id,task_id,state,created_at FROM requests WHERE task_id IN (" + ",".join("?" * len(tids)) + ") "
+                "AND created_at>=? AND summary LIKE ? ORDER BY id", (*tids, since, "Follow-up:%")).fetchall()]
+        out: Dict[int, Dict[str, Any]] = {}
+        used: set = set()
+        for f in fired:
+            at = float(f["fired_at"])
+            for r in rows:
+                if (int(r["id"]) not in used and int(r["task_id"]) == int(f["task_id"])
+                        and at - 5 <= float(r["created_at"]) <= at + 600):
+                    used.add(int(r["id"]))
+                    out[int(f["id"])] = {"id": int(r["id"]), "state": str(r["state"] or "")}
+                    break
+        return out
+
+    def followup_context(self, followups: List[Dict[str, Any]]) -> Dict[str, Dict[int, Any]]:
+        """What the console shows beside each follow-up, read in three queries: its task's short name
+        ("tasks": id -> display title, else title), the request that set it ("requests": id -> {sender_name,
+        mode}), and for a cancelled one the note recorded on its task when it was cancelled ("cancel_notes":
+        task id -> text). Read-only."""
+        tids = sorted({int(f["task_id"]) for f in followups if f.get("task_id") is not None})
+        rids = sorted({int(f["request_id"]) for f in followups if f.get("request_id") is not None})
+        out: Dict[str, Dict[int, Any]] = {"tasks": {}, "requests": {}, "cancel_notes": {}}
+        if not tids and not rids:
+            return out
+        with self._lock:
+            if tids:
+                marks = ",".join("?" * len(tids))
+                from . import cleantext
+                for r in self._db.execute(f"SELECT id,title,summary,display_title FROM tasks WHERE id IN ({marks})",
+                                          tuple(tids)).fetchall():
+                    out["tasks"][int(r["id"])] = str(r["display_title"] or cleantext.clean_title(r["title"], r["summary"]) or "")
+                cancelled = sorted({int(f["task_id"]) for f in followups if f.get("status") == "cancelled"})
+                if cancelled:
+                    cm = ",".join("?" * len(cancelled))
+                    for r in self._db.execute(
+                            f"SELECT task_id,text FROM task_events WHERE task_id IN ({cm}) AND kind='note' "
+                            "AND text LIKE ? ORDER BY id", (*cancelled, "Follow-up%cancelled%")).fetchall():
+                        out["cancel_notes"][int(r["task_id"])] = str(r["text"] or "")
+            if rids:
+                marks = ",".join("?" * len(rids))
+                for r in self._db.execute(f"SELECT id,sender_name,mode FROM requests WHERE id IN ({marks})", tuple(rids)).fetchall():
+                    out["requests"][int(r["id"])] = {"sender_name": str(r["sender_name"] or ""), "mode": str(r["mode"] or "")}
+        return out
+
     def get_followup(self, followup_id: int) -> Optional[Dict[str, Any]]:
         with self._lock:
             row = self._db.execute("SELECT * FROM followups WHERE id=?", (followup_id,)).fetchone()
@@ -7210,6 +7288,7 @@ class Store:
             row = self._db.execute("SELECT task_id FROM followups WHERE id=?", (followup_id,)).fetchone()
         if fired and row:
             self.notify_change("task", int(row["task_id"]))
+            self.notify_change("followup", int(followup_id))
         return fired
 
     def cancel_followup(self, followup_id: int, task_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
@@ -7222,6 +7301,7 @@ class Store:
             done = cur.rowcount == 1
         if done:
             self.notify_change("task", int(row["task_id"]))
+            self.notify_change("followup", int(followup_id))
         return dict(row) if done else None
 
     def snooze_followup(self, followup_id: int, due_at: float) -> Optional[Dict[str, Any]]:
@@ -7234,6 +7314,7 @@ class Store:
             if cur.rowcount != 1:
                 return None
             row = self._db.execute("SELECT * FROM followups WHERE id=?", (followup_id,)).fetchone()
+        self.notify_change("followup", int(followup_id))
         return dict(row) if row else None
 
     def finish_followup(self, followup_id: int, result: str, *, failed: bool = False) -> None:
@@ -7241,6 +7322,7 @@ class Store:
             self._db.execute("UPDATE followups SET status=?,result=? WHERE id=? AND status='fired'",
                              ("failed" if failed else "fired", result, followup_id))
             self._db.commit()
+        self.notify_change("followup", int(followup_id))
 
     def decision_events(self, chat_id: str, since: float, *, kinds: Tuple[str, ...] = ("approved", "rejected"),
                         limit: int = 60) -> List[Dict[str, Any]]:

@@ -32,9 +32,52 @@ from .store import Schedule
 YES_PHRASES = {"yes", "y", "yep", "yeah", "yup", "yes please", "yes do it"}
 NO_PHRASES = {"no", "n", "nope", "nah", "no thanks", "cancel that"}
 
+# When the newest ask in the thread IS the schedule's question (its card), his answer to it is read a little wider
+# (2026-12-21: "yes @bot" in a group became a new request and the proposal stayed open): the narrow words above, the
+# card's own buttons typed (schedprop.typed_answer), "do it" and "skip", each with at most a few filler words after
+# it ("yes please", "no thanks"). Anything else in the message ("yes but at 10", "no, make it Friday") is not an
+# answer: it goes on as a message.
+_CARD_YES_HEADS = {"yes", "y", "yep", "yeah", "yup", "ya", "yea"}
+_CARD_NO_HEADS = {"no", "n", "nope", "nah", "skip"}
+_CARD_YES_PHRASES = {"do it", "go ahead", "set it up", "start it"}
+_CARD_NO_PHRASES = {"skip it", "skip that", "skip this", "don't", "dont", "not now", "cancel that", "cancel it"}
+_CARD_FILLER = {"please", "thanks", "thank", "you", "do", "it", "that", "this", "go", "ahead", "now", "sure"}
+_CARD_FILLER_MAX = 3
+_THUMBS_YES = ("\U0001F44D", "\U0001F44C", "✅", "✔")
+_THUMBS_NO = ("\U0001F44E", "❌", "\U0001F6AB", "✖")
+
+
+def _bot_names() -> List[str]:
+    """The bot's own @handle and names, as he types them at it in a group ("yes @handle", "blatbot yes")."""
+    import os
+    from inkbox_claude.instance import ASSISTANT
+    names = [(os.getenv("TELEGRAM_BOT_USERNAME") or "").lstrip("@"), os.getenv("TELEGRAM_BOT_NAME") or "", ASSISTANT]
+    return [n.strip().lower() for n in names if n and n.strip()]
+
+
+def without_bot_mention(text: str) -> str:
+    """His words with the group's routing tag and any call to the bot itself taken off: its @handle anywhere, an
+    @handle ending in "bot" when the bot's own handle is not known here, and its name as the first or last word.
+    Nothing else is touched."""
+    t = schedprop.strip_group_tag(text or "")
+    names = _bot_names()
+    handle = (__import__("os").getenv("TELEGRAM_BOT_USERNAME") or "").lstrip("@").strip().lower()
+    if handle:
+        t = re.sub(r"(?<![\w@])@" + re.escape(handle) + r"\b", " ", t, flags=re.I)
+    else:
+        t = re.sub(r"(?<![\w@])@\w*bot\b", " ", t, flags=re.I)
+    for name in names:
+        word = re.escape(name)
+        t = re.sub(r"^\s*@?" + word + r"\b\s*[,:;\-]?\s*", "", t, flags=re.I)
+        t = re.sub(r"\s*[,;\-]?\s*@?\b" + word + r"\s*([.!]*)\s*$", r"\1", t, flags=re.I)
+    return " ".join(t.split())
+
 
 def _norm(text: str) -> str:
-    return " ".join((text or "").strip().lower().split())
+    """The whole message as plain lower-case words: the group tag, the bot's own @mention or name, punctuation and
+    emoji gone ("Yes.", "yes @handle", "@handle yes", "yes \U0001F44D" all read "yes")."""
+    t = without_bot_mention(text).lower().replace("’", "'")
+    return " ".join(re.sub(r"[^\w\s']", " ", t).split())
 
 
 def is_yes(text: str) -> bool:
@@ -43,6 +86,78 @@ def is_yes(text: str) -> bool:
 
 def is_no(text: str) -> bool:
     return _norm(text) in NO_PHRASES
+
+
+def card_answer(text: str) -> str:
+    """"yes", "no" or "": his whole message as the answer to the schedule question that is the newest ask in his
+    thread (see _CARD_* above). A lone thumbs up or down counts as his tap would."""
+    raw = without_bot_mention(text)
+    said = _norm(text)
+    if not said:
+        if any(m in raw for m in _THUMBS_YES) and not any(m in raw for m in _THUMBS_NO):
+            return "yes"
+        if any(m in raw for m in _THUMBS_NO) and not any(m in raw for m in _THUMBS_YES):
+            return "no"
+        return ""
+    if "?" in raw:
+        return ""
+    if said in YES_PHRASES or said in _CARD_YES_PHRASES:
+        return "yes"
+    if said in NO_PHRASES or said in _CARD_NO_PHRASES:
+        return "no"
+    words = said.split()
+    rest = words[1:]
+    if len(rest) > _CARD_FILLER_MAX or any(w not in _CARD_FILLER for w in rest):
+        return ""
+    if words[0] in _CARD_YES_HEADS:
+        return "yes"
+    if words[0] in _CARD_NO_HEADS:
+        return "no"
+    return ""
+
+
+_ASK_WINDOW_S = 3 * 3600
+
+
+def open_question(store: Any, target: str) -> Optional[Schedule]:
+    """The schedule whose question is the newest ask sent to `target` (a chat's outbox target, e.g. a group's
+    "tg:<id>") in the last three hours, while that schedule still waits for his answer; else None. Only the newest
+    ask counts, as for manager._chat_asks."""
+    import json
+    try:
+        rows = store.recent_sent_outbox(target, 100)
+    except Exception:  # noqa: BLE001 - no outbox to read: no open question
+        return None
+    for row in rows:
+        if row.get("kind") not in ("approval", "proactive"):
+            continue
+        if time.time() - float(row.get("sent_at") or 0) > _ASK_WINDOW_S:
+            return None
+        try:
+            sid = int(json.loads(row.get("meta_json") or "{}").get("ask_schedule_id") or 0)
+        except (ValueError, TypeError):
+            sid = 0
+        schedule = store.get_schedule(sid) if sid else None
+        return schedule if schedule is not None and schedule.state == "proposed" else None
+    # No card recorded in the outbox (sent before the outbox, or with it off): the one proposal on this thread whose
+    # notice is still the newest thing said there or went out in the last 15 minutes, as answer_proposal reads it.
+    try:
+        waiting = [p for p in _open_proposals(store, target) if _captures_bare_answer(store, target, p)]
+    except Exception:  # noqa: BLE001
+        return None
+    return waiting[0] if len(waiting) == 1 else None
+
+
+def answers_open_question(store: Any, target: str, text: str) -> bool:
+    """Whether `text`, as a whole message, answers the schedule question that is the newest ask sent to `target`:
+    a yes or a no (card_answer) or a button of its card typed ("Set up", "Change", "Skip", "Edit")."""
+    schedule = open_question(store, target)
+    if schedule is None:
+        return False
+    if card_answer(text):
+        return True
+    bare = without_bot_mention(text)
+    return bool(schedprop.typed_answer(bare, schedule) or schedprop.typed_answer(bare, schedule, change=True))
 
 
 def _field(command: Any, name: str, default: Any = None) -> Any:

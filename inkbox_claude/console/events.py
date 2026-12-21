@@ -10,7 +10,7 @@ from aiohttp import web
 
 from . import access
 
-_QUEUE_SIZE = 32
+_QUEUE_SIZE = 256   # every request, schedule and follow-up change is told (console/timerstate.py): room for a burst
 _HEARTBEAT_SECONDS = 20
 _subscribers: Set[asyncio.Queue[Dict[str, Any]]] = set()
 

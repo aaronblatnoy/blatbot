@@ -916,7 +916,8 @@ class Executor:
             scoped_allowed = [t for t in scoped_allowed if t != "mcp__host__request_access"]
         if req.schedule_id:
             scoped_allowed = [t for t in scoped_allowed if t not in
-                              ("mcp__host__set_followup", "mcp__host__cancel_followup", "mcp__host__wait_for",
+                              ("mcp__host__set_followup", "mcp__host__cancel_followup",
+                               "mcp__host__change_schedule", "mcp__host__wait_for",
                                "mcp__host__request_access",
                                _ASK_TOOL)]
         if (req.status or {}).get("followup_id"):

@@ -106,6 +106,17 @@ def run_tool(args: Dict[str, Any], manager: Any, request: Any) -> str:
         if target is None:
             return (f"Not recorded: {raw or 'nothing'} is not something a task can wait on. Name it as task:<id>, "
                     "todo:<id>, goal:<id>, step:<goal id>:<step id>, reply:<task id> or time:<ISO time>.")
+        if target.startswith("time:"):
+            # A wait on a set time is a timer: one job has one, and a timer in a group is a schedule's card
+            # (gate/timerguard.py), exactly as for set_followup.
+            from . import timerguard
+            try:
+                at = float(deps.parse(deps.normalize(target))[1][0])
+            except (ValueError, TypeError):
+                at = None
+            refused = timerguard.run_timer_refusal(manager, request, at) if at is not None else ""
+            if refused:
+                return refused
         waiter = deps.ref("task", int(task_id))
         try:
             link = deps.add(store, waiter, target, origin="run")

@@ -3422,8 +3422,10 @@ class GateSession:
                     cadence_kind=out.schedule.cadence_kind, cadence=out.schedule.cadence,
                     timezone=out.schedule.timezone, report_every_time=out.schedule.report_every_time,
                     until=until_epoch, scopes=scopes, start_now=out.schedule.start_now,
+                    # Set up in a group, it posts there: asked on its card first, never started unasked
+                    # (gate/timerguard.py, 2026-12-21).
                     auto_start=starts_unasked(out.schedule.cadence_kind, scopes,
-                                              reminder=bool(reminder)) and not stop_when,
+                                              reminder=bool(reminder)) and not stop_when and not self.in_group(),
                     start_at=start_at, stop_when=stop_when or None,
                     origin_mode=self.mode,
                     origin_chat_id=json.dumps({"chat_id": self.chat_id, "meta": self.reply_meta or {}}),
@@ -8300,9 +8302,14 @@ class GateSessionManager:
             except (ValueError, TypeError):
                 sid = 0
             proposal = self.store.get_schedule(sid) if sid else None
+            from . import schedcmd
             said = ("yes" if own_word in _YES else "no") if own_word in (_YES | _NO) else ""
+            # "yes @bot", "@bot yes", "Yes.", "yep \U0001F44D", "do it", "skip": his answer to the schedule's question,
+            # whatever he put around the word (2026-12-21: "yes @bot" in a group became a new request).
+            said = said or (schedcmd.card_answer(text) if sid else "")
             if proposal is not None and proposal.state == "proposed":
-                said = said or schedprop.typed_answer(text, proposal, change=self.schedules._is_change(proposal))
+                said = said or schedprop.typed_answer(schedcmd.without_bot_mention(text), proposal,
+                                                      change=self.schedules._is_change(proposal))
                 if said == "edit":
                     await self.schedules.ask_edit(sid)
                     return True
@@ -8333,6 +8340,12 @@ class GateSessionManager:
                 text = f"#{pointed['request']} {own}"
             elif own.lower().rstrip(".!") in (_YES | _NO):
                 if await self._answer_pointed(pointed, "yes" if own.lower().rstrip(".!") in _YES else "no"):
+                    return True
+            elif pointed.get("schedule"):
+                # A reply on the schedule's question itself, with the bot's @mention or a word around it.
+                from . import schedcmd
+                answer = schedcmd.card_answer(text)
+                if answer and await self._answer_pointed(pointed, answer):
                     return True
         elif not pointed and own.lower().rstrip(".!") in (_YES | _NO):
             # A bare yes or no right after an offer from the suggestion pass answers that offer.
