@@ -3625,6 +3625,37 @@ async def settle(manager: Any, rid: int, line: str) -> bool:
     return True
 
 
+# What the owner's tap may answer on an ask posted in a group: an answer, the write, Draft or Skip, opening and folding.
+# Edit (his next message there is the change) and Always allow are his own chat's.
+GROUP_CHOICES = re.compile(r"^(?:o[0-3]|yes|no|draft|more|less|w_[a-z_]{2,12})$")
+
+
+def schedule_card(manager: Any, rid: int, text: str, *, group: bool) -> Tuple[str, Dict[str, Any], List[str]]:
+    """A scheduled run's held call, asked on its schedule's own Telegram chat (manager.send_schedule_notice): the
+    card laid out as every other ask card is (render_card), with its buttons, so a tap answers it (the owner's rule,
+    2026-12-12 and 2026-12-21: every ask comes with its buttons). In a group (`group`) the card carries no Edit and
+    no Always allow, and is marked as posted there, so only his own tap on it counts (groupask.tap_allowed).
+    Returns (the card's words, the meta it goes with, the messages that go right under it)."""
+    req = manager.store.get_request(int(rid))
+    if req is None:
+        return text, {}, []
+    held = bool(((getattr(req, "status", None) or {}).get("confirm") or {}).get("tool"))
+    answer = laid_out_as_question(req)
+    options = options_of(req) if answer else None
+    shown, markup, full, follow = render_card(text, int(rid), "telegram", edit=held and not group, always=False,
+                                              answer=answer, options=options, req=req, manager=manager)
+    if not markup:
+        return text, {}, []
+    meta: Dict[str, Any] = {"telegram_buttons": markup, "card_for": f"#{int(rid)}", "card_hash": card_hash(req)}
+    if options:
+        meta["ask_options"] = [str(o) for o in options][:4]
+    if full:
+        meta["card_more"] = full
+    if group:
+        meta["group_ask"] = True
+    return shown, meta, list(follow or [])
+
+
 async def tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     """One button tap. Counts only from the verified owner, in his own one-to-one chat with the bot,
     on the newest card of an ask that is still open and still holds exactly what the card shows;
@@ -3661,14 +3692,23 @@ async def _tap(manager: Any, t: Dict[str, Any]) -> Dict[str, Any]:
     owner = str(getattr(manager, "approver_telegram_id", "") or "").strip()
     in_group = str(t.get("chat_type") or "") in ("group", "supergroup")
     if in_group:
-        # A question about his own request posted in the group he asked in (gate/groupask.py): only his own
-        # tap on one of its answers counts. Anyone else's tap is refused quietly: nothing shows in the chat.
+        # An ask posted in a group (a question about his own request, gate/groupask.py; a scheduled run's held
+        # call, schedule_card): only his own tap counts, on a button that message offers. Anyone else's tap is
+        # refused with one short line, shown to that person alone; nothing changes and nothing shows in the chat.
         from . import groupask
         posted = manager.store.outbox_by_provider_id(f"tg:{t.get('chat_id')}:{t.get('message_id')}")
         _, picked = parse_data(t.get("data") or "")
-        if not groupask.tap_allowed(owner, t, posted) or not (picked.startswith("o") and picked[1:].isdigit()):
-            logger.info("[cards] a tap on a group question from another account was refused (message %s)",
+        offered = groupask.card_meta(posted)
+        shown = [b for rows in (offered.get("telegram_buttons") or [], offered.get("card_more_buttons") or [])
+                 for row in rows for b in row]
+        if not groupask.tap_allowed(owner, t, posted):
+            logger.info("[cards] a tap on a group ask from another account was refused (message %s)",
                         t.get("message_id"))
+            await say("Only the owner can answer this." if str(t.get("from_id") or "") != owner else "")
+            return {"result": "refused"}
+        fold = lambda d: re.sub(r":less$", ":more", str(d or ""))  # noqa: E731 - More and its Hide are one button
+        if not GROUP_CHOICES.match(picked) or not any(fold(b.get("callback_data")) == fold(t.get("data"))
+                                                      for b in shown):
             await say("")
             return {"result": "refused"}
     elif not owner or str(t.get("from_id") or "") != owner or t.get("is_bot"):
