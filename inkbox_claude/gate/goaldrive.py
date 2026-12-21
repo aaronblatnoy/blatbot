@@ -39,7 +39,8 @@ The press is transport, the goal's own event carries it out, as every answer to 
   turn's, and the card reads it from that task.
 * What the page reads (`annotate`, from goals.console_view): each step's newest run (running, waiting on his yes,
   done, failed, declined, with its one-line result), and the goal's own: whether any of its work is open now
-  and its newest finished run, and what it waits on from him (`waits_on`: its open question with its answers,
+  and its newest finished run, what its open run is doing now (`doing`), a write a run holds for his yes (`held`,
+  whose card goes on the goal's card), and what it waits on from him (`waits_on`: its open question with its answers,
   or a write held for his yes). Never a message body, never an id in the words.
 """
 from __future__ import annotations
@@ -357,6 +358,8 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
     rows = (project.get("plan") or {}).get("activities") or []
     planned = bool((project.get("plan") or {}).get("planned"))
     running = False
+    doing: Optional[Dict[str, Any]] = None
+    held: Optional[Dict[str, Any]] = None
     last: Optional[Dict[str, Any]] = None
     for link in goals.links(store, g["id"])[:60]:
         if link.get("role") not in WORK:
@@ -367,6 +370,13 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
         state = run_state(req)
         running = running or state == "running"
         act = _activity_of(req)
+        if state == "running" and doing is None:
+            # What it is doing now, for the card's live line: the step it works on and its latest step.
+            doing = {"step": ownertext.one_line(act.get("text") or "") if act else "", "now": doing_now(req),
+                     "since": (req.status or {}).get("started_at") or getattr(req, "created_at", None)}
+        if state == "yes" and held is None:
+            # A write it holds for his yes: its card (the same card as on Approvals) goes on the goal's card.
+            held = {"request_id": int(req.id), "step": ownertext.one_line(act.get("text") or "") if act else ""}
         if act:
             for r in rows:
                 if "run" in r:
@@ -379,7 +389,7 @@ def annotate(store: Any, g: Dict[str, Any], project: Dict[str, Any]) -> Dict[str
             if act.get("text"):
                 last["step"] = ownertext.one_line(act["text"])
     press = next((e for e in goals.events(store, g["id"], 40) if e.get("kind") == FIRE_KIND), None)
-    return {"running": running, "last": last, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
+    return {"running": running, "doing": doing, "held": held, "last": last, "queued": queued(store, int(g["id"])), "ask": waits_on(store, g, project),
             "talk": talk_of(store, int(g["id"])),
             "press": {"at": press["created_at"], "started": bool(press.get("value")),
                       "line": ownertext.strip_ids(press["text"])} if press else None}
