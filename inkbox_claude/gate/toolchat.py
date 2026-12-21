@@ -68,10 +68,15 @@ def owner_direct(req: Any, manager: Any, from_owner: bool) -> bool:
     background work (a schedule, a timer, a goal, a feed or prepared item), not anyone else's message."""
     if req is None:
         return False
-    from . import permhook
-    from .manager import OWNER_THREAD
+    from . import ownerroute, permhook
+    from .manager import CONSOLE_CHAT, OWNER_THREAD
     try:
-        if str(getattr(req, "chat_id", "") or "") != OWNER_THREAD:
+        # His own direct chats, as a request records them: his one record ("owner"), his private Telegram or iMessage
+        # chat with the assistant by its own id (a request he types on Telegram is kept under "tg:<his id>", which is
+        # why "always allow this action" typed in his own chat was refused on 2026-12-20), and the console. A group
+        # chat's id is never one of these.
+        chat = str(getattr(req, "chat_id", "") or "")
+        if chat not in (OWNER_THREAD, CONSOLE_CHAT) and not ownerroute.is_owner_dm(manager, chat):
             return False
         return permhook.owner_own(req, manager, from_owner) and not permhook.proactive(req)
     except Exception:  # noqa: BLE001 - any doubt: no

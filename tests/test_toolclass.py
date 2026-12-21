@@ -392,6 +392,28 @@ def test_lifting_a_never_is_a_loosening(table):
     assert _chat(table, {"what": "permission", "of_class": "write", "to": "never"})[0] == ("allow", "", "")
 
 
+@pytest.mark.parametrize("chat_id", ["owner", "tg:700100", "imessage:conv-1", "conv-1", "console:owner"])
+def test_his_own_direct_chat_is_his_own_however_the_request_records_it(table, chat_id):
+    """A request he types on Telegram is kept under his Telegram chat's own id, not "owner": it is still his direct chat
+    (2026-12-20: "always allow this action", typed in his own chat, was refused as not his direct chat)."""
+    m = _Manager(table)
+    m.approver_telegram_id, m.approver_conv = "700100", "conv-1"
+    args = {"what": "class", "tool": WRITE_TOOL, "to": "hard_write"}        # a tightening: made at once
+    r = _req(chat_id=chat_id)
+    assert toolchat.owner_direct(r, m, True)
+    assert permhook.decide(r, CHANGE, args, [CHANGE], **_kw(m))[0] != "deny"
+
+
+@pytest.mark.parametrize("chat_id", ["tg:-100777", "tg:999", "imessage:someone-else", "sms:15550001111", ""])
+def test_no_other_chat_is_his_direct_chat(table, chat_id):
+    m = _Manager(table)
+    m.approver_telegram_id, m.approver_conv = "700100", "conv-1"
+    r = _req(chat_id=chat_id)
+    assert not toolchat.owner_direct(r, m, True)
+    assert permhook.decide(r, CHANGE, {"what": "class", "tool": WRITE_TOOL, "to": "hard_write"}, [CHANGE], **_kw(m)) \
+        == ("deny", toolchat.REFUSAL, "commander_only")
+
+
 @pytest.mark.parametrize("where", ["group", "someone else", "a feed item", "a schedule"])
 def test_a_group_someone_else_or_background_work_cannot_change_anything(table, where):
     args = {"what": "class", "tool": WRITE_TOOL, "to": "hard_write"}
