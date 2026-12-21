@@ -46,6 +46,7 @@ READS = [
     "/console/api/followups",
     "/console/api/tasks",
     "/console/api/inbox",
+    "/console/api/inbox?limit=1000",
     "/console/api/outbox",
     "/console/api/settings",
 ]
@@ -98,6 +99,37 @@ def full_store(tmp_path_factory):
         for k in range(3):
             store.add_followup(task_id=tasks[i], request_id=0, chat_id="owner", requester="Person 1",
                                scopes=[], due_at=now + 3600 * (k + 1), note=f"Check back on item {i}.{k}")
+    # The event inbox: a thousand events of every kind, most of them tied to the request, schedule, follow-up or
+    # proof they belong to, so the inbox read works out every subject and outcome (console/inboxfacts.py).
+    scheds = [s.id for s in store.schedules()][:50]
+    fups = [f["id"] for f in store.pending_followups()][:50]
+    for i in range(1000):
+        k = i % 5
+        if k == 0:
+            eid = store.insert_inbox_event(f"chat-{i % 40}", "telegram", f"m-{i}", "telegram", f"Made-up note {i}",
+                                           {"sender": f"person-{i % 60}"})
+            store.claim_inbox_event(eid)
+            mid = store.add_message(f"chat-{i % 40}", "inbound", f"Made-up note {i}", "telegram")
+            store.record_inbound_arrival(mid, arrived_at=float(store.inbox_event(eid)["created_at"]),
+                                         sender=f"person-{i % 60}", chat_id=f"chat-{i % 40}")
+            store.create_request(
+                chat_id=f"chat-{i % 40}", sender=f"person-{i % 60}", sender_name=f"Person {i % 60}", mode="telegram",
+                subject="", original_message=f"Made-up note {i}", summary=f"Answer note {i}", scopes=[],
+                prompt=f"note {i}", state="done", task_id=tasks[i % len(tasks)], inbound_id=mid)
+            store.finish_inbox_event(eid, "done")
+        elif k == 1:
+            store.insert_inbox_event("owner", "schedule", f"s-{i}", "schedule", f"Made-up run {i}",
+                                     {"schedule_id": scheds[i % len(scheds)] if scheds else 0,
+                                      "request_id": 1 + i % 3000}, kind="timer")
+        elif k == 2:
+            store.insert_inbox_event("owner", "followup", f"f-{i}", "followup", f"Made-up check {i}",
+                                     {"followup_id": fups[i % len(fups)] if fups else 0}, kind="timer")
+        elif k == 3:
+            store.insert_inbox_event("owner", "proof", f"p-{i}", "proof", f"Made-up review {i}",
+                                     {"proof": {"caption": f"Made-up proof {i}"}}, kind="timer")
+        else:
+            store.insert_inbox_event(f"chat-{i % 40}", "telegram", f"x-{i}", "telegram", f"Steer {i}",
+                                     {"sender": "person-1", "request_id": 1 + (i * 7) % 3000})
     assert suggestions._ensure(store)
     for i in range(500):
         suggestions._write(store, "INSERT INTO suggestions(id, pass_slot, text, task, why, source_refs, dedupe_key, "
@@ -153,6 +185,24 @@ def test_the_schedules_read_lists_every_schedule_and_timer(full_store, monkeypat
     rows = asyncio.run(go())["schedules"]
     assert sum(1 for r in rows if not r.get("system")) == 200
     assert sum(1 for r in rows if r.get("system")) == 300
+
+
+def test_the_inbox_read_names_and_follows_every_event_it_can(full_store, monkeypatch):
+    """The inbox read on the full store works out a subject for the events whose records name them, and the
+    request each became, inside the same budget as every other read (one batch of queries, never one per row)."""
+    monkeypatch.setattr(access, "is_tailnet_peer", lambda r: True)
+
+    async def go():
+        async with TestClient(TestServer(_app(full_store))) as client:
+            return await (await client.get("/console/api/inbox?limit=1000")).json()
+
+    events = [e for lane in asyncio.run(go())["lanes"] for e in lane["events"]]
+    assert len(events) == 1000
+    named = [e for e in events if e.get("subject")]
+    followed = [e for e in events if e.get("outcome")]
+    assert len(named) >= 800, len(named)
+    assert len(followed) >= 600, len(followed)
+    assert all(e["outcome"]["state"] for e in followed)
 
 
 def test_a_slow_read_does_not_hold_up_a_fast_one_or_the_loop(tmp_path, monkeypatch):
