@@ -177,7 +177,7 @@ async def test_full_flow_propose_approve_fire_complete_notice(tmp_path):
     activated = await m.schedules.decide(schedule.id, True)
     assert activated.state == "active"
     started_text = sent[-1][1]
-    assert started_text.startswith("Started. First check ")
+    assert started_text.startswith('Started "') and ". First check " in started_text
     assert "every 4 hours" in started_text
 
     m.executor.results.append({"ok": True, "result_line": "total went from $4,027.39 to $4,922.45",
@@ -728,7 +728,7 @@ async def test_rejecting_an_edit_puts_the_schedule_back_as_it_was(tmp_path):
     assert reverted.scopes == activated.scopes
     assert reverted.next_run is not None
     assert m.schedules._edit_revert(reverted) is None
-    assert sent[-1][1] == f"Left {reverted.title} as it was."
+    assert sent[-1][1] == f'Left "{reverted.title}" as it was.'
 
 
 @pytest.mark.asyncio
