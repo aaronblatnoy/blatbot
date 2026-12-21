@@ -625,3 +625,43 @@ def test_a_label_change_on_the_items_email_waits_for_his_press_in_a_work_first_r
     held = permhook.decide(r, label, args, [label], **_kw(m, from_owner=False))
     assert held[0] == "deny" and held[1].startswith(permhook.HELD_PREFIX)
     assert [h["tool"] for h in prepare.holds_of(table.get_request(r.id).status["prepare"])] == [label]
+
+
+
+# -- a write outside the run's access is asked of him, never given up on ----------------------------------
+
+OUTSIDE = "mcp__docs__copy_file"        # a connection's write tool that no access carries
+
+
+def test_his_own_request_asks_for_a_write_it_was_not_given(table):
+    """2026-12-21: a run with write access to a drive tried to copy a file; the copy tool was in no access, so it was
+    refused, the access ask had nothing to name, and the run ended "Blocked". It is held for his yes instead."""
+    toolclass.set_class(OUTSIDE, WRITE, by="test", store=table)
+    m = _Manager(table)
+    decision = permhook.decide(_req(chat_id="tg:-100777"), OUTSIDE, {"file_id": "f1"}, [WRITE_TOOL], **_kw(m))
+    assert decision == ("defer", permhook.OUTSIDE_WRITE_REASON, "destructive")
+
+
+def test_a_hard_write_it_was_not_given_is_asked_too(table):
+    toolclass.set_class(OUTSIDE, HARD, by="test", store=table)
+    assert permhook.decide(_req(), OUTSIDE, {}, [WRITE_TOOL], **_kw(_Manager(table)))[0] == "defer"
+
+
+@pytest.mark.parametrize("who", ["someone else", "a schedule", "a feed item"])
+def test_nobody_elses_work_gets_a_write_outside_its_access_asked(table, who):
+    toolclass.set_class(OUTSIDE, WRITE, by="test", store=table)
+    m = _Manager(table, owner=who != "someone else")
+    status = {"feed_source": "mail"} if who == "a feed item" else None
+    r = _req(status, schedule_id=3 if who == "a schedule" else None)
+    assert permhook.decide(r, OUTSIDE, {}, [WRITE_TOOL], **_kw(m, from_owner=who != "someone else"))[0] == "deny"
+
+
+def test_a_read_or_a_never_or_his_own_host_tool_outside_access_is_not_held(table):
+    m = _Manager(table)
+    toolclass.set_class("mcp__docs__list_files", READ, by="test", store=table)
+    assert permhook.decide(_req(), "mcp__docs__list_files", {}, [WRITE_TOOL], **_kw(m))[0] != "defer"
+    toolclass.set_class(OUTSIDE, WRITE, by="test", store=table)
+    toolclass.set_override(OUTSIDE, NEVER, by="test", store=table)
+    assert permhook.decide(_req(), OUTSIDE, {}, [WRITE_TOOL], **_kw(m))[0] == "deny"
+    assert permhook.decide(_req(), "mcp__host__admin_set", {}, [WRITE_TOOL], **_kw(m))[0] == "deny"
+

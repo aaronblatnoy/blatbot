@@ -5,7 +5,8 @@ something, the question is posted in that group, as a reply to his message, with
 it does not move to his private chat. Three things keep that safe:
 
 * Only his answer resolves it. A tap counts only from his own account (askcard._tap, through
-  `tap_allowed`); anyone else's tap is refused quietly (an empty acknowledgement, nothing in the chat).
+  `tap_allowed`); anyone else's tap is refused with one short line shown to that person alone ("Only the
+  owner can answer this."), nothing in the chat (2026-12-21; it was an empty acknowledgement before).
   A message answers it only when it is his (handle_approver_command runs for the verified owner alone)
   and it is matched the way his answers in his own chat are: a reply on the question, a typed answer
   button, or the answer judgment (manager._waiting_question_answered). Anyone else's message, a reply
@@ -304,8 +305,8 @@ def is_group_card(row: Optional[Dict[str, Any]]) -> bool:
 
 
 def tap_allowed(owner: str, t: Dict[str, Any], row: Optional[Dict[str, Any]]) -> bool:
-    """A tap on a group question counts only from the owner's own account, on that question's own
-    message in that group."""
+    """A tap on an ask posted in a group (a run's question, or a scheduled run's held call: askcard.schedule_card)
+    counts only from the owner's own account, on that ask's own message in that group."""
     return (bool(owner) and str(t.get("from_id") or "") == owner and not t.get("is_bot")
             and str(t.get("chat_type") or "") in ("group", "supergroup") and is_group_card(row))
 

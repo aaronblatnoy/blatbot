@@ -6,7 +6,8 @@ lock, with one answer button, and the question went to his private chat instead 
 it should have gone to the group chat.
 
 Now the question is posted in the group as a reply to his message, its answers as buttons; only his tap or
-his reply answers it; anyone else's tap is refused quietly and anyone else's message is their own; a
+his reply answers it; anyone else's tap is refused with one short line shown to that person alone (nothing in
+the chat; 2026-12-21) and anyone else's message is their own; a
 question that would show the group something from his private reads still goes to him privately; someone
 else's request in a group is unchanged. A real manager on a throwaway store; the channel is a recording stub,
 so nothing is sent anywhere. Every person, group and id here is made up."""
@@ -120,7 +121,7 @@ async def test_tonights_question_is_posted_in_the_group_as_a_reply_to_his_messag
 
 
 @pytest.mark.asyncio
-async def test_only_his_tap_answers_it_and_anyone_elses_is_refused_quietly(tmp_path, monkeypatch):
+async def test_only_his_tap_answers_it_and_anyone_elses_is_refused(tmp_path, monkeypatch):
     m, channel = build(tmp_path, monkeypatch)
     said, edits = taps(monkeypatch)
     resumed = record_resumes(m)
@@ -130,7 +131,8 @@ async def test_only_his_tap_answers_it_and_anyone_elses_is_refused_quietly(tmp_p
     tap = {"id": "t1", "chat_id": GROUP_ID, "chat_type": "supergroup", "message_id": msg,
            "data": f"ask:{req.id}:o0", "is_bot": False}
     out = await askcard.tap(m, {**tap, "from_id": OTHER_TG})
-    assert out["result"] == "refused" and said == [""] and edits == []      # quiet: nothing in the chat
+    # One short line to the one who tapped (Telegram shows it to that person alone); nothing in the chat.
+    assert out["result"] == "refused" and said == ["Only the owner can answer this."] and edits == []
     assert m.store.get_request(req.id).state == "pending" and resumed == []
     out = await askcard.tap(m, {**tap, "id": "t2", "from_id": OTHER_TG, "data": f"ask:{req.id}:yes"})
     assert out["result"] == "refused" and m.store.get_request(req.id).state == "pending"
