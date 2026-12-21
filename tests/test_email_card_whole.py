@@ -240,7 +240,7 @@ def test_drafts_words_after_edit_make_that_cards_draft_and_rerun_nothing(owner, 
     fresh = owner.store.get_request(req.id)
     assert fresh.state == 'drafted' and 'card_edit_at' not in fresh.status, said(s)
     assert not fresh.status['prepare'].get('revised')
-    assert said(s)[-1].startswith(f'I put #{req.id} in your Example email drafts')
+    assert said(s)[-1].startswith('I put it in your Example email drafts')
     assert owner.calls['edits'][-1][2].endswith('In your drafts. Not sent.')
 
 
@@ -277,7 +277,7 @@ def test_make_draft_on_a_held_draft_call_makes_it_as_held(owner):
     s = owner_session(owner)
     line = asyncio.run(referent.make_draft(owner, s, req))
     assert owner.mail.made == [(DRAFT, REPLY_ALL)]
-    assert line.startswith(f'I put #{req.id} in your Example email drafts') and line.endswith('Nothing was sent.')
+    assert line.startswith('I put it in your Example email drafts') and line.endswith('Nothing was sent.')
     fresh = owner.store.get_request(req.id)
     assert fresh.state == 'drafted' and fresh.status['drafted']['draft_tool'] == DRAFT
     owner.caller.perform.assert_not_awaited()

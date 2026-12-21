@@ -610,7 +610,7 @@ def mailbox_writes(source: str, item: Dict[str, Any]) -> Dict[str, bool]:
     return {"send": any(is_send_tool(t) for t in mine), "draft": any(askcard.mail_draft(t) for t in mine)}
 
 
-# The mail tools whose arguments code knows exactly (the same keys a draft of a send keeps, referent._DRAFT_KEYS): a
+# The mail tools whose arguments code builds itself (a draft of a send keeps every field of it, referent.draft_call): a
 # reply code builds from a response goes out only through one of these.
 CODE_SEND_TOOLS = ("send_gmail_message",)
 CODE_DRAFT_TOOLS = ("draft_gmail_message",)
