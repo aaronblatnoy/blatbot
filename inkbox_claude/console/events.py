@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Dict, Set
+from typing import Any, Dict, Optional, Set
 
 from aiohttp import web
 
@@ -28,6 +28,22 @@ def publish(kind: str, payload: Any) -> None:
         _subscribers.discard(queue)
 
 
+_LOOP: Optional[asyncio.AbstractEventLoop] = None   # the loop the stream runs on, kept by event_stream
+
+
+def publish_soon(kind: str, payload: Any) -> None:
+    """publish() from anywhere: on the loop's own thread at once, from a worker thread handed to the loop (the
+    subscribers' queues are not thread-safe). With no stream ever opened there is no one to tell."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = _LOOP
+        if loop is not None and not loop.is_closed() and loop.is_running():
+            loop.call_soon_threadsafe(publish, kind, payload)
+        return
+    publish(kind, payload)
+
+
 async def event_stream(request: web.Request) -> web.StreamResponse:
     """Hold one bounded subscription open and heartbeat it through proxies.
 
@@ -39,6 +55,8 @@ async def event_stream(request: web.Request) -> web.StreamResponse:
     A browser EventSource for an allowed cross-origin frontend would otherwise be
     blocked by CORS even though the frontend's origin is on the allow-list.
     """
+    global _LOOP
+    _LOOP = asyncio.get_running_loop()
     origin = request.headers.get("Origin", "")
     headers = {
         "Content-Type": "text/event-stream",

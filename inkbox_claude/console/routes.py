@@ -483,6 +483,35 @@ async def get_approvals_ledger(request: web.Request) -> web.StreamResponse:
     return _json(approvalsledger.ledger(_manager(request).store, limit))
 
 
+async def get_proofs_open(request: web.Request) -> web.StreamResponse:
+    from . import proofs
+    return _json(proofs.open_view(_manager(request).store))
+
+
+async def get_proof_picture(request: web.Request) -> web.StreamResponse:
+    """One kept picture or clip of a proof, for its card's thumbnail (served the way get_media serves a photo: a
+    proof whose words may concern patient data is never served, 403; an unknown one is 404)."""
+    from . import proofs
+    found = proofs.picture(_manager(request).store, request.query.get("key", ""), request.query.get("n", ""))
+    if found.get("phi"):
+        return _json({"error": "withheld"}, status=403)
+    if not found.get("path"):
+        raise web.HTTPNotFound()
+    return web.FileResponse(found["path"], headers={"Content-Type": found["mime"],
+                                                    "Cache-Control": "private, max-age=86400"})
+
+
+async def post_proof_review(request: web.Request) -> web.StreamResponse:
+    """His Approve, Disapprove or Comment on a proof, pressed in the console (console/proofs.py). 409 when the proof
+    already stands where the press would put it (the line says where, in the words a Telegram tap gets)."""
+    from . import proofs
+    try:
+        result = await proofs.review(_manager(request), await _payload(request))
+    except proofs.Invalid as exc:
+        raise api.ValidationError(str(exc)) from None
+    return _json(result, status=200 if result.get("ok") else 409)
+
+
 async def post_workstream_create(request: web.Request) -> web.StreamResponse:
     from . import workstreams
     return _json(workstreams.create(_manager(request).store, await _payload(request)))
@@ -1201,6 +1230,11 @@ def register(app: web.Application, gateway: Any) -> None:
     app.router.add_post("/console/api/workstreams/archive", _endpoint(post_workstream_archive, mutation=True))
     app.router.add_post("/console/api/workstreams/create", _endpoint(post_workstream_create, mutation=True))
     app.router.add_get("/console/api/approvals/ledger", _endpoint(get_approvals_ledger))
+    app.router.add_get("/console/api/proofs/open", _endpoint(get_proofs_open))
+    app.router.add_get("/console/api/proofs/picture", _endpoint(get_proof_picture))
+    app.router.add_post("/console/api/proofs/review", _endpoint(post_proof_review, mutation=True))
+    from . import proofs
+    proofs.listen()                # every change to a proof is told to the page as "proof.changed"
     app.router.add_get("/console/api/todos", _endpoint(get_todos))
     app.router.add_post("/console/api/todos/done", _endpoint(post_todo_done, mutation=True))
     app.router.add_post("/console/api/todos/move", _endpoint(post_todo_move, mutation=True))
@@ -1326,6 +1360,7 @@ def register(app: web.Application, gateway: Any) -> None:
         "/console/api/requests/decide", "/console/api/tasks", "/console/api/health",
         "/console/api/workstreams", "/console/api/workstreams/thread", "/console/api/workstreams/rename",
         "/console/api/workstreams/move", "/console/api/workstreams/archive", "/console/api/workstreams/create", "/console/api/approvals/ledger",
+        "/console/api/proofs/open", "/console/api/proofs/picture", "/console/api/proofs/review",
         "/console/api/settings", "/console/api/groups", "/console/api/groups/mode",
         "/console/api/inbox", "/console/api/outbox", "/console/api/messages/text", "/console/api/media", "/console/api/tasks/rename", "/console/api/followups", "/console/api/suggestions",
         "/console/api/suggestions/preview", "/console/api/suggestions/not-wanted/undo", "/console/api/prepare/preview", "/console/api/prepared/feed", "/console/api/prepared/post", "/console/api/learned", "/console/api/learned/edit", "/console/api/learned/retire", "/console/api/code/change", "/console/api/code/handoff", "/console/api/code/handoff/preview", "/console/api/memory", "/console/api/memory/graph", "/console/api/memory/graph/search", "/console/api/memory/graph/facts", "/console/api/memory/readers", "/console/api/memory/viewas", "/console/api/memory/access/set", "/console/api/memory/access/forget", "/console/api/memory/access/changes", "/console/api/memory/access/undo", "/console/api/memory/grants", "/console/api/memory/reads", "/console/api/memory/fact/history", "/console/api/memory/entity", "/console/api/memory/grants/preview", "/console/api/memory/grants/apply", "/console/api/pages",
