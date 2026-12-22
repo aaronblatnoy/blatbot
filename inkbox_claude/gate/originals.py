@@ -483,9 +483,31 @@ def person_original(item: Dict[str, Any], facts: Optional[Dict[str, Any]] = None
     return att
 
 
+def _owner_name() -> str:
+    """The owner's own name as the instance gives it; "" when it gives none (never a stand-in word)."""
+    from .. import instance
+    return " ".join(str(getattr(instance, "_OWNER", "") or "").split())
+
+
+def _chat_sent_to(source: str, item: Dict[str, Any]) -> str:
+    """Who or where a chat message was sent to: the group it was said in, by the group's own title (the first line
+    of the item's detail, put there at the source: feedspecs, accountledger), else, for a direct chat (its title is
+    the sender's own name, or it has none), the owner by name. "" when the instance names no owner."""
+    from . import prepare
+    chat = " ".join((str(item.get("detail") or "").split("\n", 1)[0]).split())
+    senders = {" ".join(str(m.get("sender") or "").split()) for m in (item.get("messages") or [])
+               if isinstance(m, dict)}
+    senders.add(" ".join(str(item.get("title") or "").split(":", 1)[0].split()))
+    senders.add(prepare.item_who(item, source))
+    if chat and chat not in senders:
+        return chat[:120]
+    return _owner_name()[:120]
+
+
 def sent_to(source: str, item: Optional[Dict[str, Any]] = None) -> str:
     """Who or where a message was sent to, by structure and never invented, for the To line of its original: where
-    the item says it was sent (feedspecs.SENT_TO, put on it at the source), else the source's own plain name when its
+    the item says it was sent (feedspecs.SENT_TO, put on it at the source), else, for a chat message, its group by
+    title or the owner by name for a direct chat (_chat_sent_to), else the source's own plain name when its
     items are messages sent through it (a contact form: feedspecs.place_name; an item stored before it carried one),
     else the owner's own account the source received it on (prepare.account_for), else, for a mailbox the instance
     reads, that mailbox by its own name (feedspecs.LEGACY: an email whose headers were not read arrived there). ""
@@ -495,6 +517,8 @@ def sent_to(source: str, item: Optional[Dict[str, Any]] = None) -> str:
     named = " ".join(str(it.get(feedspecs.SENT_TO) or "").split())
     if named:
         return named[:120]
+    if str(source or "") in prepare.CHAT_SOURCES:
+        return _chat_sent_to(str(source), it)
     spec = feedspecs.by_name().get(str(source or ""))
     if spec is not None and feedspecs.place_name(spec):
         return feedspecs.place_name(spec)
