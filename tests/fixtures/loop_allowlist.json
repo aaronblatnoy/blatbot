@@ -219,7 +219,7 @@
       "count": 1
     },
     "inkbox_claude/gate/manager.py::GateSessionManager.handle_task_command -> <definition>": {
-      "body": "ac0c5a78f4561fa484e401378157b4bbb36bd4991874470d275879bfb3be898e",
+      "body": "53f50161871767322235b233c1876ccf0ae224ff23ca26093625fc8fcea8c771",
       "count": 1
     },
     "inkbox_claude/gate/ownerdeferral.py::decide -> <definition>": {

@@ -337,7 +337,7 @@ def test_cobalt_mail_registry_account_and_query(monkeypatch):
         calls.append((tool, args))
         return json.dumps({'messages': [{'id': 'mail-a', 'subject': 'Review', 'from': 'dana@example.org'}]})
     monkeypatch.setattr(feeds, 'call', call)
-    assert [s.name for s in feeds.registry()] == ['cobalt_mail']
+    assert [s.name for s in feeds.registry()] == ['cobalt_mail', 'sent_cobalt_mail']
     result = asyncio.run(feeds.work_mail(100))
     assert result[0]['key'] == 'cobalt-google:mail-a'
     tool, args = calls[0]

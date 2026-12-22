@@ -363,6 +363,25 @@ async def backfill_correspondents(state: dict, reader: 'Reader', now: float | No
     return read
 
 
+async def keep(server: str, account: str, msg: dict, post=graphmem.write_now) -> bool:
+    """One message of a mailbox the sweep does not read, kept as the same episode the sweep would write (its name, its
+    pointer, its access label, who was on it), so a later sweep of that mailbox finds it already there. False when the
+    sweep reads this mailbox itself, the ledger is off, or the message is one it leaves out. Raises when the graph
+    refused it: the caller tries again."""
+    if not enabled() or (server, account.lower()) in {(s, a.lower()) for s, a in accounts()}:
+        return False
+    ep = episode(server, account, msg)
+    if ep is None:
+        return False
+    try:
+        mailpeople.record(ep['messages'][0]['name'], participants(msg), 'ingest')
+    except Exception as exc:  # noqa: BLE001 - who was on it is unknown then, and nobody reads it by correspondence
+        logger.warning('[mail-ledger] participants not kept (%s)', type(exc).__name__)
+    if not await asyncio.to_thread(post, ep):
+        raise RuntimeError('graph rejected mail episode')
+    return True
+
+
 class Reader:
     async def call(self, tool: str, args: dict) -> str:
         short = tool.split('__')[-1]

@@ -6315,6 +6315,8 @@ class GateSessionManager:
                 await self.send_to_approver("I could not cancel that follow-up right now.")
             return True
         if t.lower() in ("tasks", "task list", "open tasks", "what's open", "whats open"):
+            from . import outside
+            await outside.fresh(self)       # what he did himself since: his mailboxes, asked now
             rows = self.store.open_tasks(limit=25)
             if not rows:
                 await self.send_to_approver("No open tasks.")
@@ -10101,7 +10103,12 @@ class GateSessionManager:
         (gate/arrive.py), which alone says whether he gets a card, what it is, and whether a to-do is
         recorded. No run is started to decide whether to tell him; a run starts only for work it prepares."""
         meta = json.loads(event["meta_json"])
-        from . import arrive, eventfacts
+        from . import arrive, eventfacts, feedspecs
+        if feedspecs.is_own_act(str(meta.get("source") or "")):
+            # What he did himself settles the open work it finishes; it is never something to do.
+            from . import outside
+            await outside.on_event(self, meta)
+            return
         # Each item's facts came with the event (built by the watcher, gate/eventfacts.py); an event written before
         # events carried them has them built on pickup.
         given = eventfacts.of(meta).get("items")

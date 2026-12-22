@@ -432,6 +432,17 @@ def instrument(manager: Any, turn: Turn) -> None:
     except Exception:  # noqa: BLE001 - a version without the one-step reading
         pass
 
+    try:
+        from inkbox_claude.gate import outside
+
+        async def unread(*a: Any, **kw: Any) -> Any:
+            # His connections as they stand today say nothing about that moment, and a replay reads none of them: an
+            # answer about open work then says they were not checked.
+            raise RuntimeError("his connections are not read in a replay")
+        outside.check = unread
+    except Exception:  # noqa: BLE001 - a version without it
+        pass
+
     ex = manager.executor
     real_run = ex.run
 

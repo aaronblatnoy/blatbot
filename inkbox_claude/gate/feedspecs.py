@@ -199,6 +199,19 @@ CUSTOM = (
     Meta("mac_messages", "Messages on the Mac", "Chats", "chat", "Mac link", interval=600),
 )
 
+# What the owner himself sends from each watched mailbox (gate/outside.py): not something to do, but what settles it.
+# One source per group of mailboxes, like the inboxes', so a mailbox that cannot be read never holds back the others.
+SENT_MAIL, SENT_WORK_MAIL = "sent_mail", "sent_" + WORK_MAIL
+OWN_ACTS = (
+    Meta(SENT_MAIL, "Sent mail", "Mail", "mail", LEGACY[0].connection),
+    Meta(SENT_WORK_MAIL, "Sent work mail", "Mail", "mail", WORK_GOOGLE_SERVER),
+)
+
+
+def is_own_act(source: str) -> bool:
+    """A source of what he did himself: its items settle open work and are never decided on as something arriving."""
+    return source in {m.name for m in OWN_ACTS}
+
 SPECS: tuple = (
     Spec("crm_tasks", "CRM tasks", "Work", "tasks", _CRM_SERVER, "crm_tasks_mine",
          args={"limit": 50}, lists=("recommended", "held", "others_wait"), id=("id",),
@@ -348,7 +361,7 @@ def read_tools() -> set:
 
 def catalog() -> list:
     """Every source this code knows, in display order: (name, title, group, icon, connection)."""
-    out = [(m.name, m.title, m.group, m.icon, m.connection) for m in LEGACY + CUSTOM]
+    out = [(m.name, m.title, m.group, m.icon, m.connection) for m in LEGACY + CUSTOM + OWN_ACTS]
     out += [(s.name, s.title, s.group, s.icon, s.server) for s in SPECS]
     order = {g: i for i, g in enumerate(GROUPS)}
     return sorted(out, key=lambda r: order.get(r[2], len(order)))

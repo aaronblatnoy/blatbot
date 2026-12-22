@@ -749,6 +749,7 @@ def summary(rec: Record) -> Dict[str, Any]:
 
 def request_states(session: Any, referenced: Optional[List[int]] = None) -> List[Dict[str, Any]]:
     """Recent request evidence, plus older cards explicitly present in this conversation."""
+    from . import outside
     store = session.m.store
     chats = set(_owner_chats(session))
     rows = {r.id: r for r in store.recent_requests(limit=100) if r.chat_id in chats}
@@ -761,6 +762,7 @@ def request_states(session: Any, referenced: Optional[List[int]] = None) -> List
              "started": (r.status or {}).get("started_at"),
              "finished": (r.status or {}).get("finished_at"),
              "stopped": (r.status or {}).get("cancelled_at") if (r.status or {}).get("cancelled") else None,
+             "himself": outside.said((r.status or {}).get(outside.NOTE)),
              "evidence": r.state in ("done", "drafted") or
              any(t.get("ok") for t in (r.status or {}).get("tool_results", [])) or
              bool((r.status or {}).get("sends"))}
@@ -774,7 +776,8 @@ def render_requests(rows: List[Dict[str, Any]]) -> str:
             "\n".join(f"R{r['id']} · {r['name']} · {r['state']} · created {r['created']} · "
                       f"updated {r['updated']} · started {r['started'] or 'not recorded'} · "
                       f"finished {r['finished'] or 'not recorded'} · "
-                      f"completion evidence: {'yes' if r['evidence'] else 'none'}" for r in rows))
+                      f"completion evidence: {'yes' if r['evidence'] else 'none'}"
+                      + (f" · {r['himself']}" if r.get("himself") else "") for r in rows))
 
 
 _COMPLETED = re.compile(r"\b(?:(?:is|are|was|were|has been|have been)\s+(?:already\s+)?"

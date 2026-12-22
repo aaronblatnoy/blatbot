@@ -291,15 +291,20 @@ async def _mail(account_list: list[tuple[str, str]]) -> list[dict]:
             for block in blocks:
                 parsed = lookahead.parse_mail(block)
                 if parsed:
-                    messages.append({**parsed[0], 'id': block.splitlines()[0].strip()})
+                    thread = re.search(r'(?im)^\s*Thread ID:\s*(\S+)', block)
+                    messages.append({**parsed[0], 'id': block.splitlines()[0].strip(),
+                                     'thread_id': thread.group(1) if thread else ''})
             if not messages:
                 raise ValueError('mail response has no message identifiers')
         for msg in messages:
             key = msg.get('id') or msg.get('message_id')
             if not key:
                 raise ValueError('mail message has no identifier')
-            out.append(item(f'{server}:{key}', msg.get('subject', ''), msg.get('date'),
-                            msg.get('from', msg.get('sender', ''))))
+            one = item(f'{server}:{key}', msg.get('subject', ''), msg.get('date'),
+                       msg.get('from', msg.get('sender', '')))
+            if msg.get('thread_id') or msg.get('threadId'):
+                one['thread_id'] = str(msg.get('thread_id') or msg.get('threadId'))
+            out.append(one)
     return out
 
 
@@ -309,6 +314,16 @@ async def mail(now: float) -> list[dict]:
 
 async def work_mail(now: float) -> list[dict]:
     return await _mail([(WORK_GOOGLE_SERVER, work_account())])
+
+
+async def sent_mail(now: float) -> list[dict]:
+    from . import outside
+    return await outside.sent_mail(accounts(), call)
+
+
+async def sent_work_mail(now: float) -> list[dict]:
+    from . import outside
+    return await outside.sent_mail([(WORK_GOOGLE_SERVER, work_account())], call)
 
 
 def calendar_ids(text: str) -> list[str]:
@@ -516,6 +531,11 @@ def registry() -> list[Source]:
         sources.append(Source(WORK_MAIL, work_mail))
     if systems & {m['system'] for m in feedspecs.MAIL_ACCOUNTS}:
         sources.append(Source('mail', mail))
+    # What he sends himself, read from the same mailboxes (gate/outside.py).
+    if any(x.name == WORK_MAIL for x in sources):
+        sources.append(Source(feedspecs.SENT_WORK_MAIL, sent_work_mail, timeout=150))
+    if any(x.name == 'mail' for x in sources):
+        sources.append(Source(feedspecs.SENT_MAIL, sent_mail, timeout=150))
     if systems & {m.get('calendar_system') or m['system'] for m in feedspecs.MAIL_ACCOUNTS}:
         sources.append(Source('calendar', calendar))
     if feedspecs.COURSEWORK_SYSTEM in systems:
@@ -577,16 +597,27 @@ async def submit(manager: Any, source: str, items: list[dict], *,
 
     fresh = unseen()
     item_facts: dict = {}
-    if fresh and not seed:
+    own = feedspecs.is_own_act(source)
+    late: list[dict] = []
+    if own and not seed:
+        # What he did himself (gate/outside.py): every new one is carried, with its facts; and one already seen comes
+        # again when an item opened since is about it.
+        from . import outside
+        late = [it for it in outside.again(store, items) if it['key'] not in {x['key'] for x in fresh}]
+        if fresh or late:
+            item_facts = await outside.mail_facts(fresh + late, call, open_units=outside.units(store))
+            fresh = unseen()
+    elif fresh and not seed:
         from . import eventfacts
         item_facts = await eventfacts.arriving_items(store, source, _shown(source, fresh))
         fresh = unseen()
-    if fresh and not seed:
+    if (fresh or late) and not seed:
         from . import learned
-        learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
-        shown = _shown(source, fresh)
+        if not own:
+            learned.on_feed_items(store, source, fresh, now)    # a person's answer to a reply he sent
+        shown = fresh + late if own else _shown(source, fresh)
         meta = {'event_type': 'feed', 'source': source, 'items': shown,
-                'more_count': len(fresh) - len(shown), 'facts': {'items': item_facts}}
+                'more_count': max(0, len(fresh) - len(shown)), 'facts': {'items': item_facts}}
         if origin:
             # The timer that read these: its id and the source it watches.
             meta['origin'] = {'kind': 'timer', 'timer_id': origin.get('timer_id'), 'source': source}
@@ -595,7 +626,7 @@ async def submit(manager: Any, source: str, items: list[dict], *,
         if gateway is None:
             raise RuntimeError('feed inbox unavailable')
         gateway._ensure_inbox().submit(OWNER_THREAD, 'feeds',
-            f'feed:{source}:{digest(sorted(it["key"] for it in fresh))}',
+            f'feed:{source}:{digest(sorted([it["key"] for it in fresh] + [[it["key"], *it["for"]] for it in late], key=str))}',
             'external', f'New {source} items', meta, kind='external')
     with store._lock:
         for it in fresh:
