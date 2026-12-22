@@ -202,7 +202,9 @@ CUSTOM = (
 # What the owner himself sends from each watched mailbox (gate/outside.py): not something to do, but what settles it.
 # One source per group of mailboxes, like the inboxes', so a mailbox that cannot be read never holds back the others.
 SENT_MAIL, SENT_WORK_MAIL = "sent_mail", "sent_" + WORK_MAIL
+DONE_ELSEWHERE = "done_elsewhere"       # the other connections: only what an open item names is looked at (gate/ownacts.py)
 OWN_ACTS = (
+    Meta(DONE_ELSEWHERE, "Done elsewhere", "Work", "tasks", "telegram, calendar, github, brightspace", interval=900),
     Meta(SENT_MAIL, "Sent mail", "Mail", "mail", LEGACY[0].connection),
     Meta(SENT_WORK_MAIL, "Sent work mail", "Mail", "mail", WORK_GOOGLE_SERVER),
 )

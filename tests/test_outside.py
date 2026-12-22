@@ -665,7 +665,7 @@ def test_the_open_work_answer_checks_the_mailbox_first(world, monkeypatch):
     m.box.add("m-lee", LEE, CAME, subject="Lunch order", thread="m-lee").sent()
     monkeypatch.setattr(prepare, "ask_model", says())
     text = asyncio.run(outside.open_work({}, m, asked()))
-    open_part, done_part = text.split("Done by him himself")
+    open_part, done_part = text.split("Done outside the assistant")
     assert "Lunch order (waiting on you)" in open_part and "Sample proposals" not in open_part
     assert "Sample proposals: Already answered from your" in done_part
     assert todos.get(m.store, other)["closed_at"] is None
@@ -691,7 +691,7 @@ def test_the_request_states_a_run_reads_say_what_he_did_himself():
     row = {"id": 4, "name": "Reply to Dana", "state": "done", "created": 1, "updated": 2, "started": None,
            "finished": None, "evidence": True,
            "himself": outside.said([{"outcome": "settled", "line": "Already answered."}])}
-    assert "he did this himself: Already answered." in convrecord.render_requests([row])
+    assert "done outside the assistant: Already answered." in convrecord.render_requests([row])
 
 
 # -- reading the mailbox's own words ------------------------------------------------------------------------------------

@@ -85,6 +85,7 @@ READ_TOOLS = frozenset({
     f'mcp__{WORK_GOOGLE_SERVER}__get_gmail_messages_content_batch',
     # The thread an email belongs to, read whole for the card's original (gate/originals.py).
     f'mcp__{WORK_GOOGLE_SERVER}__get_gmail_thread_content',
+    f'mcp__{WORK_GOOGLE_SERVER}__get_events',
     *(f'mcp__{server}__{tool}' for server in [a['server'] for a in feedspecs.MAIL_ACCOUNTS]
       for tool in ('search_gmail_messages', 'get_gmail_messages_content_batch', 'get_gmail_thread_content',
                    'list_calendars', 'get_events')),
@@ -326,6 +327,11 @@ async def sent_work_mail(now: float) -> list[dict]:
     return await outside.sent_mail([(WORK_GOOGLE_SERVER, work_account())], call)
 
 
+async def done_elsewhere(now: float) -> list[dict]:
+    from . import outside
+    return await outside.acts(_STORE, call) if _STORE is not None else []
+
+
 def calendar_ids(text: str) -> list[str]:
     if text.lstrip().startswith(('{', '[')):
         return [str(row['id']) for row in rows(text, 'calendars')]
@@ -536,6 +542,8 @@ def registry() -> list[Source]:
         sources.append(Source(feedspecs.SENT_WORK_MAIL, sent_work_mail, timeout=150))
     if any(x.name == 'mail' for x in sources):
         sources.append(Source(feedspecs.SENT_MAIL, sent_mail, timeout=150))
+    if sources:
+        sources.append(Source(feedspecs.DONE_ELSEWHERE, done_elsewhere, 900, min_interval=900, timeout=200))
     if systems & {m.get('calendar_system') or m['system'] for m in feedspecs.MAIL_ACCOUNTS}:
         sources.append(Source('calendar', calendar))
     if feedspecs.COURSEWORK_SYSTEM in systems:
@@ -603,8 +611,11 @@ async def submit(manager: Any, source: str, items: list[dict], *,
         # What he did himself (gate/outside.py): every new one is carried, with its facts; and one already seen comes
         # again when an item opened since is about it.
         from . import outside
-        late = [it for it in outside.again(store, items) if it['key'] not in {x['key'] for x in fresh}]
-        if fresh or late:
+        sent = source != feedspecs.DONE_ELSEWHERE
+        late = [it for it in outside.again(store, items) if it['key'] not in {x['key'] for x in fresh}] if sent else []
+        if not sent:
+            item_facts = {it['key']: it.pop('fact') for it in fresh if 'fact' in it}
+        elif fresh or late:
             item_facts = await outside.mail_facts(fresh + late, call, open_units=outside.units(store))
             fresh = unseen()
     elif fresh and not seed:
@@ -810,7 +821,9 @@ class Feeds:
                 items = await asyncio.wait_for(source.fetch(now), source.timeout or TIMEOUT)
                 await _notes(self.manager, source.name, items, now)
                 fresh_count = await submit(self.manager, source.name, items, now=now,
-                                           seed=previous.get('last_ok') is None, origin=origin)
+                                           # What he did about an open item is news whenever it is found.
+                                           seed=(previous.get('last_ok') is None
+                                                 and source.name != feedspecs.DONE_ELSEWHERE), origin=origin)
                 save_snapshot(self.store, source.name, items, now)
                 # Quizzes go to the school routine first (a card replaces the 36-hour notice).
                 await _school(self.manager, source.name, items, now)

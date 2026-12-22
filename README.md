@@ -640,6 +640,16 @@ In chat (`todos.handle_chat`, from my own chats only, before the task commands):
 
 What leaves an item open: a draft or a scheduled message, a message sent before the item came in, someone writing again after mine, a message that did not go to the person the item is about, a card that holds more than the reply, an item about more than one email, a task that has moved on to newer work, a conversation that could not be read, any doubt in the judgment. A message that answers part of an item is recorded on it with what is still owed. A tap that lands first stands.
 
+The same step takes facts from my other connections (`gate/ownacts.py`, `tests/test_ownacts.py`). One more watched source, `done_elsewhere`, looks every 15 minutes at the exact things the open items name, and at nothing when none does:
+
+| Open item | What counts | What does not |
+|---|---|---|
+| A message in a direct chat (Telegram, iMessage) | my own message there after it, with nobody writing after me, that covers it | a group (its messages do not say which one I was answering); work that words do not finish |
+| An event a card would create | one on that calendar with the same title and start, created by that account | an event by someone else, another time or title |
+| An invitation | the answer the calendar records for me | no answer yet |
+| A pull request a card would merge, or a review asked of me | GitHub says merged or closed | still open; merged with its deploy still to do (recorded, stays open) |
+| An assignment | the course site has a submission of mine | handed in some other way |
+
 An answer about open work is checked first (`outside.fresh`, at most once a minute): my list in chat, `tasks`, and the host tool `open_work`, which a run of mine in my own chat uses for any question about what is open or unsent. It says which mailbox could not be read. `python -m inkbox_claude.gate.outside dry` prints what the open items would become and changes nothing; `apply <item> ...` settles only the items named.
 
 The first sync on an empty log is the backfill: what is open that day is logged and nothing finished is. `python -m inkbox_claude.gate.todos dry` prints, read only, how many open entries each list would hold and how many of each kind (the assistant's, forwarded to me, waiting on me). `TODO_LOG=0` turns the log off. The console's To do page (`GET /console/api/todos`, `?workstream=<name>[&closed=1]`, `POST /todos/done {id}`, `POST /todos/move {id, to}`) shows one list at a time: where each entry stands, whose it is, where it came from, what it waits on and when it is due; my check-off and my move are kept (the sync never moves an entry I placed).
@@ -1243,7 +1253,7 @@ Every text the console API returns passes one cleaner, the `clean_responses` mid
 | `inkbox_claude/gate/ccsend.py`, `ccsessions.py`, `macfiles.py`, `macctl.py`, `macmessages.py`, `groupnames.py`, `ccwork.py`, `workround.py` | The Mac link: Claude Code sessions (and `claudeledger.py`, what lasts from them, into the brain), files (reading and changing), commands, Messages, iMessage group names, and changing what a session made |
 | `inkbox_claude/gate/goals.py`, `goalbeat.py`, `goallook.py`, `goalplan.py`, `goalwork.py`, `goaldrive.py`, `goaltools.py` | Goals, their heartbeat, each look (gather, wait, act, finish), their plans, their steps as ordinary tasks with timers, the press that starts work, and the goal tools whose writes wait for my card |
 | `inkbox_claude/gate/workstreams.py`, `deploy/workstreams/` | Workstreams: the line of work each task and goal belongs to, its rules and the model sort |
-| `inkbox_claude/gate/outside.py`, `inkbox_claude/gate/mailthread.py` | What I did myself outside the assistant settles the open work it finishes; how a mailbox's searches and conversations are read, drafts told apart |
+| `inkbox_claude/gate/outside.py`, `inkbox_claude/gate/mailthread.py` | What I did myself outside the assistant settles the open work it finishes (`gate/ownacts.py`: on the connections other than mail); how a mailbox's searches and conversations are read, drafts told apart |
 | `inkbox_claude/gate/todos.py`, `inkbox_claude/console/todos.py` | The to-do log: one entry per thing that needs doing, siloed by my to-do workstreams, and its console read |
 | `inkbox_claude/gate/workscope.py` | Which workstream an owner's request is about, and the scopes it starts with |
 | `inkbox_claude/gate/meetlinks.py` | Meeting links: each meeting's join link to me before it starts |

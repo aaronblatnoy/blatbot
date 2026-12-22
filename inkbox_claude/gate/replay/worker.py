@@ -442,6 +442,16 @@ def instrument(manager: Any, turn: Turn) -> None:
         outside.check = unread
     except Exception:  # noqa: BLE001 - a version without it
         pass
+    try:
+        from inkbox_claude.gate import profilehold
+
+        async def no_browser(*a: Any, **kw: Any) -> Any:
+            # The gateway's own copy of a browser connection is never started in a replay: the run is told it is not
+            # answering, instead of the case being thrown out.
+            raise RuntimeError("the shared browser connection is not started in a replay")
+        profilehold.shared_list = profilehold.shared_call = no_browser
+    except Exception:  # noqa: BLE001 - a version without it
+        pass
 
     ex = manager.executor
     real_run = ex.run
