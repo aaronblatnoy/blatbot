@@ -974,6 +974,24 @@ def check_off(store: Any, todo_id: int, by: str = "owner", now: Optional[float] 
     return get(store, int(e["id"]))
 
 
+def note_outside(store: Any, todo_id: int, key: str, entry: Dict[str, Any], limit: int = 10) -> None:
+    """What he did himself about an entry (gate/outside.py), kept on it once; its state is not changed here."""
+    e = get(store, todo_id)
+    if e is None:
+        return
+    item = dict(e.get("item") or {})
+    kept = [n for n in item.get(key) or [] if isinstance(n, dict) and n.get("id") != entry.get("id")]
+    item[key] = (kept + [entry])[-limit:]
+    _write(store, "UPDATE todos SET item_json = ?, updated_at = ? WHERE id = ?",
+           (json.dumps(item), time.time(), int(todo_id)))
+
+
+def close_outside(store: Any, todo_id: int, by: str, now: Optional[float] = None) -> None:
+    """An entry he finished himself: off the list at once, in the log with who closed it, and the console told."""
+    _close(store, int(todo_id), by, time.time() if now is None else now)
+    _publish(store, [], [], [int(todo_id)])
+
+
 def move(store: Any, todo_id: int, workstream: str) -> Dict[str, Any]:
     """He put an entry in a workstream by hand (or back in the holding list); the sync never changes it again."""
     name = resolve(workstream)
@@ -1061,7 +1079,7 @@ def log_arrival(store: Any, source: str, item: Dict[str, Any], *, kind: str = ""
         if same:
             return _decode(same[0])         # the card it became is already this one entry
     now = time.time() if now is None else now
-    keep = {k: item[k] for k in ("key", "title", "subject", "detail", "from", "gist", "thread", "when", "due")
+    keep = {k: item[k] for k in ("key", "title", "subject", "detail", "from", "gist", "thread", "thread_id", "when", "due")
             if k in item and isinstance(item[k], (str, int, float))}
     path = path if path in PATHS else "owner"
     row = {"source": "feed", "source_key": key, "task_id": None, "request_id": own, "goal_id": None,
@@ -1391,6 +1409,8 @@ async def handle_chat(manager: Any, session: Any, text: str) -> bool:
         await session.send_to_sender(GROUP_REFUSAL, role="answer", extra_meta={"_prepared_exact": True})
         return True
     if cmd["do"] == "list":
+        from . import outside
+        await outside.fresh(manager)        # what he did himself since: his mailboxes, asked now
         try:                                # the list as it stands this moment, not as it stood at the last look
             await asyncio.to_thread(sync, store)
         except Exception as exc:  # noqa: BLE001

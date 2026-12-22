@@ -905,6 +905,12 @@ class Executor:
             from .proofreview import COMMENT_TOOL
             if not prepare_run and not feed_run and COMMENT_TOOL not in scoped_allowed:
                 scoped_allowed.append(COMMENT_TOOL)
+            # What is open on his lists, checked against his mailboxes: his own requests in his own chat.
+            from . import todos
+            from .outside import OPEN_WORK
+            if (todos.enabled() and not prepare_run and not feed_run and not req.schedule_id
+                    and getattr(self.manager, "_is_owner_request", lambda _: False)(req)):
+                scoped_allowed.append(OPEN_WORK)
         offered_work = workactions.offered_tools(req)
         from . import codework
         code_offered = codework.offered(self.manager, req, bool(from_owner))

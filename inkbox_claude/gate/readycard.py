@@ -1956,8 +1956,7 @@ async def thread_change(manager: Any, req: Any, *, reader: Any = None) -> Option
     """One read of the email's thread before an old card's email goes out: {"line", "newest"} when a newer message
     arrived in the thread after the one it answers, or he already replied there; None when nothing changed or the
     thread cannot be read (then the card does what he tapped, as before)."""
-    from . import draftcopy, mailquote
-    from .. import mailledger
+    from . import draftcopy, mailquote, mailthread
     item = prepared(req).get("item") or {}
     server, account, mid = mailquote.message_ref(item)
     thread = _thread_of(req)
@@ -1966,26 +1965,27 @@ async def thread_change(manager: Any, req: Any, *, reader: Any = None) -> Option
     try:
         raw = await (reader or mailquote._read)(f"mcp__{server}__get_gmail_thread_content",
                                                 {"user_google_email": account, "thread_id": thread})
-        rows = mailledger.content_rows(str(raw or ""))
+        rows = mailthread.rows(str(raw or ""))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ready] #%s its thread could not be read (%s)", getattr(req, "id", 0), type(exc).__name__)
         return None
-    ids = [str(r.get("id") or r.get("message_id") or "").strip() for r in rows]
-    if mid not in ids:
+    # The message the card answers, by its id, else (this read names no ids) by its exact time and sender.
+    who = next(iter(mailthread.addresses(item.get("detail") or item.get("from") or item.get("sender"))), "")
+    at = mailthread.find(rows, mid=mid, at=mailthread.epoch(item.get("when")), who=who)
+    if at is None:
         return None
     own_copy = {str(v) for v in (_status(req).get(draftcopy.KEY) or {}).values() if isinstance(v, str)}
-    newer = [r for r, i in zip(rows[ids.index(mid) + 1:], ids[ids.index(mid) + 1:]) if i and i not in own_copy]
+    # A draft in the conversation is not a reply: nothing was sent.
+    newer = [r for r in rows[at + 1:] if not r["draft"] and not (r["id"] and r["id"] in own_copy)]
     if not newer:
         return None
     last = newer[-1]
-    newest = str(last.get("id") or last.get("message_id") or "")
-    if any(account.lower() in str(r.get("from") or "").lower() for r in newer):
+    newest = last["id"] or f"{last['from']}@{int(last['at'])}"
+    if any(r["from"] == account.lower() for r in newer):
         line = "You already replied in this thread. Nothing was sent."
     else:
-        from email.utils import parseaddr
-        name, addr = parseaddr(str(last.get("from") or ""))
-        who = ownertext.one_line(name or addr or "someone", 60)
-        line = f"A newer message from {who} arrived in this thread. Nothing was sent."
+        name = ownertext.one_line(last["name"] or last["from"] or "someone", 60)
+        line = f"A newer message from {name} arrived in this thread. Nothing was sent."
     return {"line": line, "newest": newest}
 
 

@@ -791,7 +791,8 @@ PERSON_SOURCES = MAIL_SOURCES + CHAT_SOURCES + (
 OWN_SYSTEM_SOURCES = (
     "coursework", "overdue", "crm_tasks", "linear_issues", DEAL_TASKS_SOURCE, "deal_reviews", "meetings",
     "deal_meetings", "code", "github_reviews", "work_deploys", "runpod_pods", GOAL_SOURCE, HANDOFF_SOURCE) + tuple(
-    f"{inst[0]}_issues" for inst in feedspecs._COOLIFY)
+    f"{inst[0]}_issues" for inst in feedspecs._COOLIFY) + tuple(
+    m.name for m in feedspecs.OWN_ACTS)         # what he did himself: never an item to answer (gate/outside.py)
 
 
 # --- one ask per piece of work --------------------------------------------------------------

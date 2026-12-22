@@ -5928,6 +5928,39 @@ class Store:
             ).fetchall()
         return [{"id": int(r["id"]), "text": r["text"]} for r in rows]
 
+    def requests_for_task(self, task_id: int) -> List[Request]:
+        """Every request on one task, oldest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM requests WHERE task_id=? ORDER BY id", (int(task_id),)).fetchall()
+        return [Request.from_row(r) for r in rows]
+
+    def finish_outside(self, rid: int, key: str, entry: Dict[str, Any], states: Tuple[str, ...], limit: int = 10) -> bool:
+        """An ask still waiting on the owner that he did himself (gate/outside.py): done, with what he did kept under
+        `key`, in one step under the row's lock. False when it is no longer in one of `states`: a tap that landed first
+        stands. Nobody is told here (the caller closes the to-do first, then notifies)."""
+        with self._lock:
+            try:
+                if not self._is_pg:
+                    self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT state,status_json FROM requests WHERE id=?" +
+                                       (" FOR UPDATE" if self._is_pg else ""), (int(rid),)).fetchone()
+                if row is None or row["state"] not in states:
+                    self._db.commit()
+                    return False
+                status = json.loads(row["status_json"] or "{}") or {}
+                kept = [n for n in status.get(key) or [] if isinstance(n, dict) and n.get("id") != entry.get("id")]
+                status[key] = (kept + [entry])[-max(1, int(limit)):]
+                self._db.execute("UPDATE requests SET state='done', status_json=?, updated_at=? WHERE id=?",
+                                 (json.dumps(status), time.time(), int(rid)))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+            tid = self._db.execute("SELECT task_id FROM requests WHERE id=?", (int(rid),)).fetchone()
+        if tid and tid["task_id"]:
+            self.reindex_task(int(tid["task_id"]))
+        return True
+
     def cancel_request(self, rid: int, *, by: str = _OWNER_FIRST.lower()) -> None:
         """The owner stopped this request. It goes to the same state a declined request
         is in ('rejected'), flagged cancelled, and set_state never moves it out again:
